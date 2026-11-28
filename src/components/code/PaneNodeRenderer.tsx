@@ -238,7 +238,7 @@ export const PaneNodeRenderer: React.FC<PaneNodeRendererProps> = ({
   }
 
   const isVertical = node.axis === 'vertical';
-  const gutter = 'var(--layout-code-gutter, 8px)';
+  const gutter = 'var(--layout-code-gutter, 1px)';
   const gridTemplate = node.ratios
     .map((ratio, index) => {
       const share = `${Math.max(ratio, 0.05)}fr`;

@@ -1098,6 +1098,131 @@ body.kite-app .workspace-pane-item__engine {
 body.kite-app .app-frame > .workspace-shell {
   position: relative;
   z-index: 1;
+  gap: 0;
+  padding: 0;
+  border-top: 1px solid var(--separator);
+}
+
+body.kite-app .workspace-shell--rail-floating > .sidebar {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 0;
+}
+
+@container app-frame (width <= 960px) {
+  body.kite-app .workspace-shell > .sidebar {
+    width: min(var(--sidebar-width, 252px), 216px) !important;
+    min-width: 0 !important;
+    max-width: 216px !important;
+  }
+}
+
+@container app-frame (width <= 860px) {
+  body.kite-app .workspace-shell > .sidebar:not(.sidebar--settings) {
+    --sidebar-width: 184px;
+    width: 184px !important;
+    min-width: 0 !important;
+    max-width: 184px !important;
+  }
+}
+
+body.kite-app .workspace-shell > .sidebar {
+  border: 0;
+  border-right: 1px solid var(--separator);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.kite-app .workspace-shell > .sidebar.sidebar--resizing {
+  transition: none;
+}
+
+body.kite-app .sidebar > .sidebar__primary,
+body.kite-app .sidebar > .sidebar__footer {
+  width: 100%;
+  min-width: 0;
+}
+
+body.kite-app .sidebar > .sidebar__grip {
+  width: 6px;
+  min-width: 6px;
+}
+
+body.kite-app .workspace-shell > .main-pane .pane,
+body.kite-app .workspace-shell > .main-pane .chat-surface,
+body.kite-app .workspace-shell > .main-pane .code-pane-panel,
+body.kite-app .workspace-shell > .main-pane .empty-surface:not(.empty-surface--embedded),
+body.kite-app .workspace-shell > .main-pane .terminal-view-container {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.kite-app .workspace-shell > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen),
+body.kite-app .workspace-shell--sidebar-hidden > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+  border: 0;
+  border-left: 1px solid var(--separator);
+  border-radius: 0;
+  box-shadow: none;
+  margin-left: 0;
+  margin-top: 0;
+}
+
+body.kite-app .app-browser-sidebar__tasks,
+body.kite-app .app-browser-sidebar__prompts {
+  border-radius: 0;
+}
+
+body.kite-app .tickets-offline__pane {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--separator);
+  border-radius: 0;
+}
+
+/* Flush 1px hairline split dividers for Code workspace panes */
+body.kite-app .pane-tree {
+  --layout-code-gutter: 1px;
+}
+
+body.kite-app .pane-divider {
+  background: var(--separator);
+  overflow: visible;
+  z-index: 6;
+}
+
+body.kite-app .pane-divider--vertical::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+}
+
+body.kite-app .pane-divider--horizontal::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  bottom: -4px;
+}
+
+body.kite-app .pane-divider::after {
+  border-radius: 0;
+}
+
+body.kite-app .pane-divider:hover::after,
+body.kite-app .pane-divider:active::after,
+body.kite-app .pane-divider[data-dragging='true']::after,
+body.kite-app .pane-divider:focus-visible::after {
+  background: var(--accent, var(--text-faint));
+}
+
+body.kite-app .pane-tree .code-pane-panel--focused > .code-pane-header {
+  box-shadow: inset 0 2px 0 0 var(--accent);
 }
 
 html[data-backdrop]:not([data-backdrop='none']) body.kite-app .app-frame {
@@ -1335,7 +1460,11 @@ body.kite-app .glass-overlay {
   box-shadow: var(--glass-shadow);
 }
 
-/* Top-level Translucent Tinted Glass Islands layered over pre-blurred StageBackdrop */
+/* Top-level Translucent Tinted Glass Surfaces layered over pre-blurred StageBackdrop */
+html[data-surface-glass='true'] body.kite-app .app-frame > .workspace-shell {
+  border-top-color: var(--glass-border);
+}
+
 html[data-surface-glass='true'] body.kite-app .sidebar,
 html[data-surface-glass='true'] body.kite-app .SettingsSidebar:not(.settings-modal-window .SettingsSidebar),
 html[data-surface-glass='true'] body.kite-app .app-browser-sidebar:not(.app-browser-sidebar--fullscreen),
@@ -1344,7 +1473,7 @@ html[data-surface-glass='true'] body.kite-app .right-dock {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border-color: var(--glass-border) !important;
-  box-shadow: var(--glass-shadow);
+  box-shadow: none !important;
 }
 
 html[data-surface-glass='true'] body.kite-app .pane,
@@ -1357,7 +1486,7 @@ html[data-surface-glass='true'] body.kite-app .app-browser-sidebar--fullscreen {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border-color: var(--glass-border) !important;
-  box-shadow: var(--glass-shadow);
+  box-shadow: none !important;
 }
 
 html[data-surface-glass='true'] body.kite-app .settings-modal-window,

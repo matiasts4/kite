@@ -265,7 +265,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                     <AgentAvatar
                       id={agent.id}
                       choice={agent.avatar}
-                      size={30}
+                      size={28}
                       state={runningCount > 0 ? 'running' : needsYou ? 'needsYou' : 'idle'}
                     />
                     <span className="entity-row__copy">
@@ -358,7 +358,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                   <AgentAvatar
                     id={agent.id}
                     choice={agent.avatar}
-                    size={30}
+                    size={28}
                     state={runningCount > 0 ? 'running' : needsYou ? 'needsYou' : 'idle'}
                   />
                   <span className="entity-row__copy">

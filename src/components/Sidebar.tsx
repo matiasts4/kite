@@ -59,6 +59,46 @@ const RoutinesClockIcon: React.FC<{ size?: number }> = ({ size = 12 }) => (
   </svg>
 );
 
+export const SIDEBAR_WIDTH_STORAGE_KEY = 'kite:sidebar-width';
+export const SIDEBAR_DEFAULT_WIDTH = 252;
+export const SIDEBAR_MIN_WIDTH = 200;
+export const SIDEBAR_MAX_WIDTH = 360;
+const SIDEBAR_STEP_PX = 12;
+
+export function clampSidebarWidth(width: number, viewportWidth: number): number {
+  const safe = Number.isFinite(width) ? width : SIDEBAR_DEFAULT_WIDTH;
+  const bounded = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(safe)));
+  if (viewportWidth <= 860) {
+    return Math.min(bounded, 184);
+  }
+  if (viewportWidth <= 960) {
+    return Math.min(bounded, 216);
+  }
+  return bounded;
+}
+
+function loadInitialSidebarWidth(): number {
+  if (typeof window === 'undefined') return SIDEBAR_DEFAULT_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return SIDEBAR_DEFAULT_WIDTH;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return SIDEBAR_DEFAULT_WIDTH;
+    return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(parsed)));
+  } catch {
+    return SIDEBAR_DEFAULT_WIDTH;
+  }
+}
+
+function persistSidebarWidth(width: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
+
 const SidebarInner: React.FC<
   SidebarProps & ThreadSidebarCallbacks & { routinesOpen?: boolean }
 > = ({
@@ -124,6 +164,89 @@ const SidebarInner: React.FC<
   const [railActivity, setRailActivity] = useState<NonNullable<SidebarProps['agentActivity']>>({});
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const [railMounted, setRailMounted] = useState(!hidden);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadInitialSidebarWidth());
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366
+  );
+  const [isResizing, setIsResizing] = useState(false);
+  const sidebarWidthRef = useRef(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleViewportResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', handleViewportResize);
+    return () => window.removeEventListener('resize', handleViewportResize);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const effectiveWidth = clampSidebarWidth(sidebarWidth, viewportWidth);
+
+  const commitSidebarWidth = (nextWidth: number) => {
+    const clamped = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(nextWidth)));
+    setSidebarWidth(clamped);
+    sidebarWidthRef.current = clamped;
+    persistSidebarWidth(clamped);
+  };
+
+  const handleGripPointerDown = (e: React.PointerEvent<HTMLHRElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startWidth = effectiveWidth;
+    setIsResizing(true);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const next = Math.max(
+        SIDEBAR_MIN_WIDTH,
+        Math.min(SIDEBAR_MAX_WIDTH, Math.round(startWidth + (moveEvent.clientX - startX)))
+      );
+      setSidebarWidth(next);
+      sidebarWidthRef.current = next;
+    };
+
+    const stopDragging = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', stopDragging);
+      window.removeEventListener('pointercancel', stopDragging);
+      dragCleanupRef.current = null;
+      setIsResizing(false);
+      persistSidebarWidth(sidebarWidthRef.current);
+    };
+
+    dragCleanupRef.current = stopDragging;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', stopDragging);
+    window.addEventListener('pointercancel', stopDragging);
+  };
+
+  const handleGripKeyDown = (e: React.KeyboardEvent<HTMLHRElement>) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      commitSidebarWidth(sidebarWidth - SIDEBAR_STEP_PX);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      commitSidebarWidth(sidebarWidth + SIDEBAR_STEP_PX);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      commitSidebarWidth(SIDEBAR_MIN_WIDTH);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      commitSidebarWidth(SIDEBAR_MAX_WIDTH);
+    }
+  };
+
+  const handleGripDoubleClick = () => {
+    commitSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+  };
 
   useEffect(() => {
     if (!hidden) setRailMounted(true);
@@ -393,15 +516,22 @@ const SidebarInner: React.FC<
   };
 
   return (
-    <AnimatePresence onExitComplete={() => setRailMounted(false)}>
-      {!hidden && (
-        <motion.aside
-          key="sidebar"
-          {...surfaceMotion('panel-left', { exitMs: MOTION_EXIT_MS })}
-          className="sidebar"
-          data-testid="sidebar"
-          style={{ width: 'var(--sidebar-width, 232px)' }}
-        >
+    <>
+      {isResizing && <div className="sidebar-resize-overlay" aria-hidden="true" />}
+      <AnimatePresence onExitComplete={() => setRailMounted(false)}>
+        {!hidden && (
+          <motion.aside
+            key="sidebar"
+            {...surfaceMotion('panel-left', { exitMs: MOTION_EXIT_MS })}
+            className={`sidebar${isResizing ? ' sidebar--resizing' : ''}`}
+            data-testid="sidebar"
+            style={
+              {
+                '--sidebar-width': `${effectiveWidth}px`,
+                width: `${effectiveWidth}px`,
+              } as React.CSSProperties
+            }
+          >
           {/* Primary Rail Section */}
           <section aria-labelledby="rail-heading" className="sidebar__primary">
             <div className="sidebar__section-heading">
@@ -536,9 +666,25 @@ const SidebarInner: React.FC<
               setAddMenuOpen(false);
             }}
           />
+
+          <hr
+            role="separator"
+            className="sidebar__grip"
+            aria-label="Resize sidebar"
+            aria-orientation="vertical"
+            aria-valuemin={SIDEBAR_MIN_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            aria-valuenow={effectiveWidth}
+            data-dragging={isResizing ? 'true' : undefined}
+            tabIndex={0}
+            onPointerDown={handleGripPointerDown}
+            onKeyDown={handleGripKeyDown}
+            onDoubleClick={handleGripDoubleClick}
+          />
         </motion.aside>
       )}
     </AnimatePresence>
+    </>
   );
 };
 

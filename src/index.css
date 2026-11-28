@@ -13,7 +13,7 @@
 
 /* Root theme presets */
 :root {
-  --sidebar-width: 232px;
+  --sidebar-width: 252px;
   color-scheme: dark;
 }
 
@@ -98,14 +98,16 @@
 .workspace-shell--sidebar-hidden > .app-browser-sidebar--fullscreen {
   position: absolute !important;
   top: 0 !important;
-  right: var(--layout-gutter, 14px) !important;
-  bottom: var(--layout-gutter, 14px) !important;
-  left: var(--layout-gutter, 14px) !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
   width: auto !important;
   min-width: 0 !important;
   max-width: none !important;
   height: auto !important;
   margin-left: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
   z-index: 10 !important;
   background: var(--glass-island-bg, var(--pane, #141414)) !important;
   -webkit-backdrop-filter: none !important;
@@ -117,16 +119,17 @@
 }
 
 .workspace-shell--sidebar-hidden > .app-browser-sidebar__spacer {
-  margin-left: var(--layout-gutter, 14px);
+  margin-left: 0;
+  margin-top: 0;
 }
 
-/* Authentic grip centered precisely in the layout-gutter between main pane and right dock */
+/* Grip centered precisely over the 1px hairline seam between main pane and right dock */
 .app-browser-sidebar__grip {
   position: absolute !important;
   top: 0 !important;
   bottom: 0 !important;
-  left: calc(-1 * var(--layout-gutter, 14px) - 2px) !important;
-  width: calc(var(--layout-gutter, 14px) + 4px) !important;
+  left: -4px !important;
+  width: 8px !important;
   z-index: 50 !important;
   box-sizing: border-box !important;
   cursor: col-resize !important;
@@ -157,7 +160,55 @@
 .app-browser-sidebar__grip:active::after,
 .app-browser-sidebar__grip[data-dragging="true"]::after,
 .app-browser-sidebar__grip:focus-visible::after {
-  background: var(--text-faint, #6e6e6e) !important;
+  background: var(--accent, var(--text-faint, #6e6e6e)) !important;
+}
+
+/* Left Sidebar right-edge resize grip centered over the 1px separator seam */
+.sidebar__grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 6px;
+  min-width: 6px;
+  z-index: 35;
+  box-sizing: border-box;
+  cursor: col-resize;
+  outline: none;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+.sidebar__grip::after {
+  content: "";
+  width: 2px;
+  height: 100%;
+  background: transparent;
+  transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out);
+  display: block;
+}
+
+.sidebar__grip:hover::after,
+.sidebar__grip:active::after,
+.sidebar__grip[data-dragging="true"]::after,
+.sidebar__grip:focus-visible::after {
+  background: var(--accent, var(--text-faint));
+}
+
+.sidebar-resize-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  cursor: col-resize;
+  background: transparent;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 html, body, #root {
@@ -490,13 +541,102 @@ select option:hover {
   }
 }
 
+/* Sidebar spacing, recessed search, nested guide rails, and flush footer */
+.sidebar__primary {
+  padding: 0 6px 6px;
+}
+
+.sidebar__section-heading {
+  height: 36px;
+  min-height: 36px;
+  padding: 8px 6px 6px 8px;
+  gap: 6px;
+}
+
+.sidebar__footer {
+  position: relative;
+  padding: 6px 8px;
+  border-top: 1px solid var(--separator);
+}
+
+.account-row {
+  min-height: 28px;
+  padding: 3px 4px 3px 6px;
+}
+
+.account-row__name {
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: var(--leading-row, 16px);
+}
+
+.entity-row--agent {
+  min-height: 40px;
+}
+
+.entity-row--agent .entity-row__select {
+  padding: 6px 8px;
+  gap: 8px;
+}
+
+.workspace-row {
+  min-height: var(--control-row, 28px);
+  padding: 4px 8px;
+}
+
+.workspace-branch > .workspace-tabs {
+  margin-left: 11px;
+  padding-left: 7px;
+  border-left: 1px solid var(--separator);
+}
+
+.workspace-branch > .workspace-tabs .workspace-tab-row__select {
+  padding-left: 8px;
+}
+
+.chat-rail .chat-thread-list--nested {
+  position: relative;
+  margin-left: 11px;
+  padding-left: 7px;
+  border-left: 1px solid var(--separator);
+}
+
+.chat-rail .chat-thread-list--nested .chat-thread-row--nested .chat-thread-row__select {
+  padding-left: 8px;
+}
+
+.chat-thread-workspace__more {
+  padding: 4px 8px;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
 /* Workspace folder items & thread rail utility classes (design-token compliant) */
 .chat-rail__search {
-  padding: 6px 8px;
+  margin: 2px 2px 6px;
+  padding: 0 8px;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
   display: flex;
   align-items: center;
   gap: 6px;
-  border-bottom: 1px solid var(--separator);
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: var(--glass-field-bg, var(--chip-fill));
+  transition: border-color var(--duration-ink, 0.12s) var(--ease-ink, ease);
+}
+
+.chat-rail__search:focus-within {
+  border-color: var(--accent);
+}
+
+.chat-rail__search > svg {
+  color: var(--text-faint);
+  flex-shrink: 0;
 }
 
 .chat-rail__search-input {
@@ -506,7 +646,7 @@ select option:hover {
   outline: none;
   font-size: var(--text-caption);
   color: var(--text-primary);
-  padding: 2px 0;
+  padding: 0;
 }
 
 .chat-rail__search-clear {

@@ -53,7 +53,8 @@ Test runner: `npx vitest run src/components/Sidebar.test.tsx src/components/side
   > "Ya no quiero que sean tres cards separadas, lo que defina nuestra aplicación quiere decir. Nosotros tenemos como un espacio entre cada. Parte, por ejemplo, la seita de la izquierda, luego el contenido. Que puede ser agent, code o threads. Y luego viene la sidebar izquierda donde están ciertos componentes. Bueno quisiera realmente fusionar. Eso como lo hacen todos, y dividirlo por una simple línea, en lugar de por un espacio tan grande. Y también utilizar la parte de abajo. Que queda como un espacio también entre. Sin utilizar. Bueno, siguiendo, habría que mejorar también el formato de ciertas cosas como el espacio de la sidebar. Derecha, no izquierda, perdón. Donde me aparecen los contenidos de agentes y demás, o dreads."
   > "Bueno, con respecto a las modificaciones visuales, sí quiero que se apliquen como tal."
 
-- **L2 (2026-11-28 — Verification & Closeout)**:
-  - **Unit Tests & Static Checks**: Targeted Vitest (`10 passed (10)`, `70 passed (70)` including 4 new `Sidebar resize grip` tests), `tsc --noEmit` PASS, `verify:ipc` PASS (`441` registered, `0` new broken calls), `verify:design` PASS (`0` errors), `audit-references.mjs --check` `[AUDIT CLEAN]` (`92` files scanned).
+- **L2 (2026-11-28 — Verification & Closeout, commit `a52317e`)**:
+  - **Commit**: `a52317e` (`feat(shell): fuse workspace layout with hairline dividers and resizable sidebar` on `feat/unified-shell-and-sidebar`).
+  - **Unit Tests & Static Checks**: Targeted Vitest (`10 passed (10)`, `70 passed (70)` including 4 new `Sidebar resize grip` tests), `tsc --noEmit` PASS, `verify:ipc` PASS (`441` registered, `0` new broken calls), `verify:design` PASS (`0` errors), `audit-references.mjs --check` `[AUDIT CLEAN]`.
   - **Tier 3 Gate (`2026-11-28T13-22-57-874Z`)**: `VERDICT: PASS` (`agents-routines`, `desktop-smoke`, `ui-layout`, `code-diffs`: `4/4 passed, 0 failed`).
   - **Independent Visual Verifier (`reviewer`, `thread:4426d38f-ab6d-4750-b42a-e6ffe8f4d5dd`)**: `APPROVE` after inspecting `report.json`, `process-logs.txt` across all 4 specs, and all 16 `1366x840` / `960x680` screenshots.

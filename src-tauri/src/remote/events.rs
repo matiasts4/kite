@@ -8,6 +8,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 const EVENT_BUS_CAPACITY: usize = 512;
 const WATCHER_POLL_INTERVAL_MS: u64 = 120;
+const ACTIVITY_WATCHER_INTERVAL_MS: u64 = 1000;
 pub const CONTEXT_UPDATED_THROTTLE_MS: i64 = 3_000;
 
 pub const GOVERNANCE_EVENT_MAPPINGS: [(&str, &str); 3] = [
@@ -63,6 +64,8 @@ pub struct RemoteEventBus {
     last_context_updated_ms: Mutex<HashMap<String, i64>>,
     governance_bridge_installed: AtomicBool,
     self_weak: OnceLock<Weak<Self>>,
+    notified_approvals: Mutex<HashMap<String, String>>,
+    notified_finished: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl RemoteEventBus {
@@ -82,6 +85,8 @@ impl RemoteEventBus {
             last_context_updated_ms: Mutex::new(HashMap::new()),
             governance_bridge_installed: AtomicBool::new(false),
             self_weak: OnceLock::new(),
+            notified_approvals: Mutex::new(HashMap::new()),
+            notified_finished: Mutex::new(HashMap::new()),
         });
         let _ = bus.self_weak.set(Arc::downgrade(&bus));
         bus.ensure_governance_event_bridge();
@@ -168,6 +173,35 @@ impl RemoteEventBus {
         );
     }
 
+    /// Broadcasts `thread.approval_required` to all connected clients (not only active thread
+    /// subscribers) so background phone notifications fire for desktop-started runs, deduplicating
+    /// repeated polls of the same approval key.
+    pub fn publish_thread_approval(
+        &self,
+        thread_id: &str,
+        title: &str,
+        profile_id: Option<&str>,
+        approval: &Value,
+    ) {
+        let key = approval_dedup_key(approval);
+        {
+            let mut guard = self.notified_approvals.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.get(thread_id).map(String::as_str) == Some(key.as_str()) {
+                return;
+            }
+            guard.insert(thread_id.to_string(), key);
+        }
+        self.publish(
+            "thread.approval_required",
+            json!({
+                "threadId": thread_id,
+                "title": title,
+                "profileId": profile_id,
+                "approval": approval,
+            }),
+        );
+    }
+
     pub fn publish_context_updated(&self, workspace_id: Option<&str>, payload: Value) -> bool {
         self.publish_context_updated_at(workspace_id, payload, now_unix_ms())
     }
@@ -202,6 +236,48 @@ impl RemoteEventBus {
         }
         self.publish("context.updated", payload);
         true
+    }
+
+    pub fn clear_thread_approval_dedup(&self, thread_id: &str) {
+        let mut guard = self.notified_approvals.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(thread_id);
+    }
+
+    /// Broadcasts `thread.finished` to all connected clients with optional thread metadata so
+    /// mobile notifications can name the thread/agent without requiring prior thread subscription.
+    pub fn publish_thread_finished(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        status: &str,
+        title: &str,
+        profile_id: Option<&str>,
+    ) {
+        let dedup = (run_id.to_string(), status.to_string());
+        {
+            let mut guard = self.notified_finished.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.get(thread_id) == Some(&dedup) {
+                return;
+            }
+            guard.insert(thread_id.to_string(), dedup);
+        }
+        self.publish(
+            "thread.finished",
+            json!({
+                "threadId": thread_id,
+                "runId": run_id,
+                "status": status,
+                "title": title,
+                "profileId": profile_id,
+            }),
+        );
+    }
+
+    pub fn has_active_watcher(&self, thread_id: &str) -> bool {
+        self.active_watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(thread_id)
     }
 
     fn emit_internal(&self, thread_id: Option<String>, event: String, payload: Value) {
@@ -729,28 +805,20 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
         last_summary_state_key = Some(summary_state_key);
 
         if let Some(approval) = pending_approval.as_ref() {
-            let key = approval
-                .get("requestId")
-                .or_else(|| approval.get("id"))
-                .or_else(|| approval.get("title"))
-                .and_then(Value::as_str)
-                .unwrap_or("approval")
-                .to_string();
+            let key = approval_dedup_key(approval);
             if last_approval_key.as_deref() != Some(key.as_str()) {
                 last_approval_key = Some(key);
-                bus.publish_for_thread(
+                bus.publish_thread_approval(
                     &thread_id,
-                    "thread.approval_required",
-                    json!({
-                        "threadId": thread_id,
-                        "title": thread_title,
-                        "profileId": thread_profile_id,
-                        "approval": approval,
-                    }),
+                    &thread_title,
+                    thread_profile_id.as_deref(),
+                    approval,
                 );
             }
         } else {
-            last_approval_key = None;
+            if last_approval_key.take().is_some() {
+                bus.clear_thread_approval_dedup(&thread_id);
+            }
         }
 
         if user_input_key != last_input_key {
@@ -833,10 +901,12 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                 } else {
                     "idle"
                 };
-                bus.publish_for_thread(
+                bus.publish_thread_finished(
                     &thread_id,
-                    "thread.finished",
-                    json!({ "threadId": thread_id, "runId": run_id, "status": final_status }),
+                    &run_id,
+                    final_status,
+                    &thread_title,
+                    thread_profile_id.as_deref(),
                 );
                 if let Some(summary) = thread_summary_snapshot(&thread_id) {
                     bus.publish_thread_summary_updated(&thread_id, summary);
@@ -881,10 +951,12 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                     "idle"
                 };
                 let _ = emit_projected_snapshot(&bus, &thread_id).await;
-                bus.publish_for_thread(
+                bus.publish_thread_finished(
                     &thread_id,
-                    "thread.finished",
-                    json!({ "threadId": thread_id, "runId": run_id, "status": final_status }),
+                    &run_id,
+                    final_status,
+                    &thread_title,
+                    thread_profile_id.as_deref(),
                 );
                 if let Some(summary) = thread_summary_snapshot(&thread_id) {
                     bus.publish_thread_summary_updated(&thread_id, summary);
@@ -926,5 +998,189 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
         }
 
         tokio::time::sleep(Duration::from_millis(WATCHER_POLL_INTERVAL_MS)).await;
+    }
+}
+
+fn approval_dedup_key(approval: &Value) -> String {
+    approval
+        .get("requestId")
+        .or_else(|| approval.get("id"))
+        .or_else(|| approval.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("approval")
+        .to_string()
+}
+
+/// Watches desktop-wide live runs and pending approvals while at least one remote client is
+/// connected, broadcasting `thread.approval_required` and `thread.finished` for threads that
+/// are not currently open/subscribed on the phone.
+pub fn spawn_activity_watcher(
+    bus: Arc<RemoteEventBus>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tracked_runs: HashMap<String, String> = HashMap::new();
+        let mut tracked_approvals: HashSet<String> = HashSet::new();
+        let mut ticker = tokio::time::interval(Duration::from_millis(ACTIVITY_WATCHER_INTERVAL_MS));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if bus.connected_clients() == 0 {
+                        tracked_runs.clear();
+                        tracked_approvals.clear();
+                        continue;
+                    }
+
+                    let active_runs: HashMap<String, (String, bool)> = {
+                        let live = crate::chat::runtime::state::live_turns()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        live.by_thread
+                            .iter()
+                            .filter_map(|(tid, rid)| {
+                                live.runs
+                                    .get(rid)
+                                    .map(|run| (tid.clone(), (rid.clone(), run.finished)))
+                            })
+                            .collect()
+                    };
+
+                    let thread_snapshots: HashMap<String, (String, String, Option<String>, Option<Value>, bool)> = {
+                        let items = crate::persist::threads()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        items
+                            .iter()
+                            .filter_map(|t| {
+                                let id = t.get("id").and_then(Value::as_str)?.to_string();
+                                let st = t.get("status").and_then(Value::as_str).unwrap_or("idle").to_string();
+                                let title = t.get("title").and_then(Value::as_str).unwrap_or("Chat").to_string();
+                                let profile_id = t
+                                    .get("profileId")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                let approval = t.get("pendingApproval").filter(|v| !v.is_null()).cloned();
+                                let has_input = t.get("pendingUserInput").is_some_and(|v| !v.is_null());
+                                Some((id, (st, title, profile_id, approval, has_input)))
+                            })
+                            .collect()
+                    };
+
+                    let mut current_approvals: HashSet<String> = HashSet::new();
+                    for (tid, (_st, title, profile_id, approval, _has_input)) in &thread_snapshots {
+                        if let Some(apr) = approval {
+                            current_approvals.insert(tid.clone());
+                            if !bus.has_active_watcher(tid) {
+                                bus.publish_thread_approval(tid, title, profile_id.as_deref(), apr);
+                            }
+                        }
+                    }
+                    for prev_tid in tracked_approvals.difference(&current_approvals) {
+                        if !bus.has_active_watcher(prev_tid) {
+                            bus.clear_thread_approval_dedup(prev_tid);
+                        }
+                    }
+                    tracked_approvals = current_approvals;
+
+                    let mut finished_tids: Vec<(String, String)> = Vec::new();
+                    for (tid, (rid, is_finished)) in &active_runs {
+                        if *is_finished {
+                            if !bus.has_active_watcher(tid) {
+                                finished_tids.push((tid.clone(), rid.clone()));
+                            }
+                            tracked_runs.remove(tid);
+                        } else {
+                            tracked_runs.insert(tid.clone(), rid.clone());
+                        }
+                    }
+                    let disappeared: Vec<(String, String)> = tracked_runs
+                        .iter()
+                        .filter(|(tid, _)| !active_runs.contains_key(*tid))
+                        .map(|(tid, rid)| (tid.clone(), rid.clone()))
+                        .collect();
+                    for (tid, rid) in disappeared {
+                        tracked_runs.remove(&tid);
+                        if !bus.has_active_watcher(&tid) {
+                            finished_tids.push((tid, rid));
+                        }
+                    }
+
+                    for (tid, rid) in finished_tids {
+                        let (st, title, profile_id, approval, has_input) = thread_snapshots
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_else(|| ("idle".to_string(), "Chat".to_string(), None, None, false));
+                        let final_status = if st == "waiting" || approval.is_some() || has_input {
+                            "waiting"
+                        } else if st == "error" {
+                            "error"
+                        } else if st == "cancelled" {
+                            "cancelled"
+                        } else {
+                            "idle"
+                        };
+                        bus.publish_thread_finished(
+                            &tid,
+                            &rid,
+                            final_status,
+                            &title,
+                            profile_id.as_deref(),
+                        );
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RemoteEventBus;
+    use serde_json::json;
+
+    #[test]
+    fn thread_approval_and_finished_broadcast_globally_and_deduplicate() {
+        let bus = RemoteEventBus::new();
+        let mut rx = bus.subscribe_events();
+
+        let apr = json!({ "id": "apr-1", "title": "Run tests" });
+        bus.publish_thread_approval("t-bg", "Refactor auth", Some("agent-arch"), &apr);
+        // Duplicate with same approval key is suppressed
+        bus.publish_thread_approval("t-bg", "Refactor auth", Some("agent-arch"), &apr);
+
+        let ev1 = rx.try_recv().expect("approval event");
+        assert!(ev1.thread_id.is_none(), "must broadcast globally to unsubscribed clients");
+        assert_eq!(ev1.event, "thread.approval_required");
+        assert_eq!(ev1.payload["threadId"], "t-bg");
+        assert_eq!(ev1.payload["profileId"], "agent-arch");
+        assert!(rx.try_recv().is_err(), "duplicate approval must be suppressed");
+
+        // Clearing dedup allows re-notifying a later approval
+        bus.clear_thread_approval_dedup("t-bg");
+        bus.publish_thread_approval("t-bg", "Refactor auth", Some("agent-arch"), &apr);
+        assert!(rx.try_recv().is_ok());
+
+        bus.publish_thread_finished("t-bg", "run-1", "idle", "Refactor auth", Some("agent-arch"));
+        bus.publish_thread_finished("t-bg", "run-1", "idle", "Refactor auth", Some("agent-arch"));
+        let ev2 = rx.try_recv().expect("finished event");
+        assert!(ev2.thread_id.is_none(), "must broadcast globally to unsubscribed clients");
+        assert_eq!(ev2.event, "thread.finished");
+        assert_eq!(ev2.payload["status"], "idle");
+        assert_eq!(ev2.payload["title"], "Refactor auth");
+        assert_eq!(ev2.payload["profileId"], "agent-arch");
+        assert!(rx.try_recv().is_err(), "duplicate finished must be suppressed");
     }
 }

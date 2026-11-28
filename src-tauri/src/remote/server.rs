@@ -62,6 +62,7 @@ pub async fn start_server_with_previews(
     crate::remote::mobile_update::spawn_update_watcher(Arc::clone(&events), shutdown_rx.clone());
     #[cfg(not(test))]
     spawn_endpoint_watcher(Arc::clone(&events), shutdown_rx.clone());
+    crate::remote::events::spawn_activity_watcher(Arc::clone(&events), shutdown_rx.clone());
 
     let preview_sessions_loop = Arc::clone(&preview_sessions);
     let join_handle = tokio::spawn(async move {

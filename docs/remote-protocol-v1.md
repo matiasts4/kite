@@ -344,8 +344,8 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 
 - **`thread.delta`**: `{ "threadId": string, "runId": string, "events": [TurnUpdateEvent], "nextSequence": number }`
 - **`thread.snapshot`**: `{ "threadId": string, "thread": ExtendedChatThread }`
-- **`thread.approval_required`**: `{ "threadId": string, "title": string, "approval": object }`
-- **`thread.finished`**: `{ "threadId": string, "runId": string, "status": "idle" | "error" | "cancelled" | "waiting" }`
+- **`thread.approval_required`**: `{ "threadId": string, "title": string, "profileId"?: string | null, "approval": object }` (broadcast to all connected devices so background notifications fire even when the thread is not open)
+- **`thread.finished`**: `{ "threadId": string, "runId": string, "status": "idle" | "error" | "cancelled" | "waiting", "title"?: string, "profileId"?: string | null }` (broadcast to all connected devices so background notifications fire for desktop-started runs)
 - **`voice.argos_status`**: `{ "turnId": string, "phase": "transcribing" | "thinking" | "speaking" | "done" | "error", "detail"?: string }`
 - **`voice.realtime_event`**: `{ "eventType": string, "payload": object }`
 - **`gateway.devices_changed`**: `{ "count": number }`

@@ -10,8 +10,9 @@ html[data-surface-glass='true'] body.kite-app .pane.empty-roster-surface {
   background: var(--glass-island-bg) !important;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  border-color: var(--glass-border) !important;
-  box-shadow: var(--glass-shadow);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .agent-pane {

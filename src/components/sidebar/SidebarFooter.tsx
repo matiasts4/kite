@@ -41,12 +41,11 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   }, [state.status]);
 
   return (
-    <footer className="sidebar__footer" style={{ position: 'relative' }}>
+    <footer className="sidebar__footer">
       <UpdateDetailCard
         isOpen={showUpdateDetails}
         onClose={() => setShowUpdateDetails(false)}
       />
-      <div className="sidebar__rule" />
       <div className="account-row">
         <button
           aria-label="Account"
@@ -59,18 +58,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
             {accountName ? accountName.trim().charAt(0).toUpperCase() : 'K'}
           </span>
           <span className="account-row__copy">
-            <span
-              className="account-row__name"
-              style={{
-                fontSize: 'var(--text-row, 12px)',
-                fontWeight: 'var(--weight-medium, 500)',
-                color: 'var(--text-primary)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                lineHeight: 'var(--leading-row, 16px)',
-              }}
-            >
+            <span className="account-row__name">
               {accountName || 'Kite'}
             </span>
           </span>

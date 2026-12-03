@@ -154,8 +154,14 @@ pub fn filter_js_test_with_ccr(
         if t.starts_with("FAIL ")
             || t.starts_with("×")
             || t.starts_with("✗")
+            || t.starts_with("✕")
+            || t.starts_with("●")
             || t.starts_with("AssertionError")
             || t.starts_with("Error:")
+            || t.starts_with("TypeError:")
+            || t.starts_with("SyntaxError:")
+            || t.starts_with("ReferenceError:")
+            || t.starts_with("RangeError:")
         {
             in_fail_block = true;
             raw_failures.push(line.to_string());
@@ -222,7 +228,12 @@ fn compact_js_failure_lines(lines: &[String]) -> Vec<String> {
 
     for line in lines {
         let t = line.trim();
-        if t.starts_with("FAIL ") || t.starts_with("× ") || t.starts_with("✗ ") {
+        if t.starts_with("FAIL ")
+            || t.starts_with("× ")
+            || t.starts_with("✗ ")
+            || t.starts_with("✕ ")
+            || t.starts_with("● ")
+        {
             flush_node_mods(&mut node_mod_run, &mut out);
             flush_dom(&mut dom_omitted, &mut in_dom_dump, &mut dom_lines_seen, &mut out);
             if !seen_headers.insert(t.to_string()) {
@@ -269,6 +280,24 @@ fn compact_js_failure_lines(lines: &[String]) -> Vec<String> {
     out
 }
 
+fn is_playwright_summary_line(t: &str) -> bool {
+    let mut words = t.split_whitespace();
+    let Some(count) = words.next() else {
+        return false;
+    };
+    let Some(kind) = words.next() else {
+        return false;
+    };
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let clean_kind = kind.trim_end_matches(',');
+    matches!(
+        clean_kind,
+        "passed" | "failed" | "skipped" | "flaky" | "interrupted"
+    )
+}
+
 pub fn filter_playwright_with_ccr(
     output: &str,
     exit_code: i32,
@@ -284,10 +313,11 @@ pub fn filter_playwright_with_ccr(
         if (t.starts_with("✓") || t.starts_with("ok ")) && exit_code == 0 {
             continue;
         }
-        if t.contains(" passed ") || t.contains(" failed ") || t.starts_with("Running ") {
-            if t.contains(" passed") || t.contains(" failed") {
-                summaries.push(t.to_string());
-            }
+        if t.starts_with("Running ") && (t.contains(" test using ") || t.contains(" tests using ")) {
+            continue;
+        }
+        if is_playwright_summary_line(t) {
+            summaries.push(t.to_string());
             continue;
         }
         if exit_code != 0 {
@@ -435,6 +465,27 @@ pub fn filter_tsc(output: &str) -> Option<(&'static str, String)> {
                 continue;
             }
         }
+        // Shape (`tsc --pretty`): `src/foo.ts:12:5 - error TS2322: ...` or `C:\repo\foo.ts:12:5 - error TS2322: ...`
+        if let Some(sep_idx) = t.find(" - error ") {
+            let loc_part = &t[..sep_idx];
+            let msg = &t[sep_idx + 3..];
+            if let Some((prefix, col)) = loc_part.rsplit_once(':') {
+                if let Some((file, line_no)) = prefix.rsplit_once(':') {
+                    if !file.is_empty()
+                        && !line_no.is_empty()
+                        && line_no.bytes().all(|b| b.is_ascii_digit())
+                        && !col.is_empty()
+                        && col.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        grouped
+                            .entry(file.to_string())
+                            .or_default()
+                            .push(format!("  {line_no}:{col} {msg}"));
+                        continue;
+                    }
+                }
+            }
+        }
         other.push(line.to_string());
     }
 
@@ -539,5 +590,62 @@ Ignored nodes: comments, script, style
         let (_, build_out) = filter_build_or_verify_with_ccr(&long_build, 1, Some(&ccr)).unwrap();
         assert!(build_out.contains("FATAL_TRAILING_BUILD_ERROR: missing export in bundle"));
         assert!(build_out.contains("<<ccr:"));
+    }
+
+    #[test]
+    fn parses_tsc_pretty_with_windows_and_unix_paths() {
+        let raw = "\
+src/app.ts:12:5 - error TS2322: Type 'number' is not assignable to type 'string'.
+C:\\repo\\src\\win.ts:8:3 - error TS2339: Property 'bar' does not exist on type 'Foo'.
+src/old.ts(4,1): error TS2304: Cannot find name 'Baz'.
+Found 3 errors in 3 files.
+";
+        let (_, out) = filter_tsc(raw).unwrap();
+        assert!(out.contains("src/app.ts (1):"), "out:\n{out}");
+        assert!(out.contains("  12:5 error TS2322:"), "out:\n{out}");
+        assert!(out.contains("C:\\repo\\src\\win.ts (1):"), "out:\n{out}");
+        assert!(out.contains("  8:3 error TS2339:"), "out:\n{out}");
+        assert!(out.contains("src/old.ts (1):"), "out:\n{out}");
+    }
+
+    #[test]
+    fn preserves_playwright_failure_lines_mentioning_passed_or_failed() {
+        let raw = "\
+Running 2 tests using 1 worker
+  1) [chromium] › auth.spec.ts:14:5 › rejects when previous check failed
+    Error: expected status \"passed\" but step failed during redirect
+    at auth.spec.ts:16:11
+  1 failed
+  1 passed (3.2s)
+";
+        let (_, out) = filter_playwright_with_ccr(raw, 1, None).unwrap();
+        let detail_pos = out
+            .find("expected status \"passed\" but step failed")
+            .expect("failure detail line mentioning passed/failed was dropped");
+        let summary_pos = out.find("1 failed").expect("summary missing");
+        assert!(detail_pos < summary_pos, "detail should precede summary:\n{out}");
+    }
+
+    #[test]
+    fn recognizes_jest_bullet_failure_headers_and_type_syntax_errors() {
+        let raw = "\
+PASS src/ok.test.ts
+  ● Suite › handles missing payload
+
+    TypeError: Cannot read properties of undefined (reading 'id')
+      at src/bad.test.ts:12:9
+
+  ● Suite › parses config
+
+    SyntaxError: Unexpected token '}'
+      at src/bad.test.ts:24:3
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       2 failed, 3 passed, 5 total
+";
+        let (_, out) = filter_js_test(raw, 1).unwrap();
+        assert!(out.contains("● Suite › handles missing payload"), "out:\n{out}");
+        assert!(out.contains("TypeError: Cannot read properties"), "out:\n{out}");
+        assert!(out.contains("SyntaxError: Unexpected token"), "out:\n{out}");
     }
 }

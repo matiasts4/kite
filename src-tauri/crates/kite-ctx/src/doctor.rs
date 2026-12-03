@@ -1,0 +1,418 @@
+//! Comprehensive diagnostic health check (`kite ctx doctor`).
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::audit::audit_host_prompts;
+use crate::hooks::{apply_agent_setup, resolve_home_dir, AgentTarget};
+use crate::snapshot::{build_workspace_snapshot, SnapshotOptions, MAX_SNAPSHOT_BYTES};
+use crate::CURRENT_SCHEMA_VERSION;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub status: String,
+    pub latency_ms: u64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoctorReport {
+    pub ok: bool,
+    pub engine_version: String,
+    pub checks: Vec<DoctorCheck>,
+}
+
+/// Run diagnostic checks against the SQLite store, `SessionStart` snapshot generator,
+/// installed agent hooks/skills, Turn-0 prompt audit, and `kite` binary reachability.
+pub fn run_doctor(engine: &crate::ContextEngine, home: &Path, workspace: &Path) -> DoctorReport {
+    let checks = vec![
+        check_sqlite_store(engine),
+        check_session_start_snapshot(workspace),
+        check_agent_hooks(home, workspace),
+        check_prompt_audit(home, workspace),
+        check_kite_binary(home),
+    ];
+    let ok = checks.iter().all(|c| c.status != "fail");
+
+    DoctorReport {
+        ok,
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        checks,
+    }
+}
+
+/// Render a human-readable diagnostic summary for `kite ctx doctor`.
+pub fn format_doctor_text(report: &DoctorReport) -> String {
+    let overall = if report.ok { "OK" } else { "FAILED" };
+    let mut lines = Vec::with_capacity(report.checks.len() + 1);
+    lines.push(format!(
+        "kite-ctx doctor v{} [{}]",
+        report.engine_version, overall
+    ));
+    for check in &report.checks {
+        lines.push(format!(
+            "[{}] {} ({} ms): {}",
+            check.status.to_ascii_uppercase(),
+            check.name,
+            check.latency_ms,
+            check.detail
+        ));
+    }
+    lines.join("\n")
+}
+
+fn check_sqlite_store(engine: &crate::ContextEngine) -> DoctorCheck {
+    let started = Instant::now();
+    let res: crate::Result<i64> = engine.store().with_conn(|conn| {
+        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS _kite_doctor_probe (id INTEGER PRIMARY KEY);
+             INSERT OR REPLACE INTO _kite_doctor_probe (id) VALUES (1);",
+        )?;
+        let probe: i64 =
+            conn.query_row("SELECT id FROM _kite_doctor_probe WHERE id = 1", [], |r| {
+                r.get(0)
+            })?;
+        conn.execute_batch("DROP TABLE IF EXISTS _kite_doctor_probe;")?;
+        if probe != 1 {
+            return Err(crate::CtxError::InvalidInput(
+                "sqlite temp probe mismatch".to_string(),
+            ));
+        }
+        Ok(user_version)
+    });
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let db_label = engine
+        .store()
+        .db_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ":memory:".to_string());
+
+    match res {
+        Ok(ver) if ver >= CURRENT_SCHEMA_VERSION => DoctorCheck {
+            name: "sqlite_store".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: format!("schema v{ver} healthy ({db_label})"),
+        },
+        Ok(ver) => DoctorCheck {
+            name: "sqlite_store".to_string(),
+            status: "warn".to_string(),
+            latency_ms,
+            detail: format!(
+                "schema v{ver} < expected v{CURRENT_SCHEMA_VERSION} ({db_label})"
+            ),
+        },
+        Err(err) => DoctorCheck {
+            name: "sqlite_store".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("sqlite check failed ({db_label}): {err}"),
+        },
+    }
+}
+
+fn check_session_start_snapshot(workspace: &Path) -> DoctorCheck {
+    let started = Instant::now();
+    let snap = build_workspace_snapshot(workspace, &SnapshotOptions::default());
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    if let Some(reason) = snap.skipped_reason {
+        return DoctorCheck {
+            name: "session_start_snapshot".to_string(),
+            status: "warn".to_string(),
+            latency_ms,
+            detail: format!("snapshot skipped ({reason})"),
+        };
+    }
+
+    let mut warnings = Vec::new();
+    if snap.elapsed_ms >= 250 {
+        warnings.push(format!("slow scan ({} ms >= 250 ms)", snap.elapsed_ms));
+    }
+    if snap.text.len() > MAX_SNAPSHOT_BYTES {
+        warnings.push(format!(
+            "oversized snapshot ({} B > {} B)",
+            snap.text.len(),
+            MAX_SNAPSHOT_BYTES
+        ));
+    }
+    if !snap.oversized_rules.is_empty() {
+        let names: Vec<String> = snap
+            .oversized_rules
+            .iter()
+            .map(|r| format!("{} ({} B)", r.path, r.bytes))
+            .collect();
+        warnings.push(format!("rule file(s) >24 KB cap: {}", names.join(", ")));
+    }
+
+    if warnings.is_empty() {
+        DoctorCheck {
+            name: "session_start_snapshot".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: format!("{} B generated in {} ms", snap.text.len(), snap.elapsed_ms),
+        }
+    } else {
+        DoctorCheck {
+            name: "session_start_snapshot".to_string(),
+            status: "warn".to_string(),
+            latency_ms,
+            detail: warnings.join("; "),
+        }
+    }
+}
+
+fn check_agent_hooks(home: &Path, workspace: &Path) -> DoctorCheck {
+    let started = Instant::now();
+    let res = apply_agent_setup(AgentTarget::All, home, workspace, true);
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match res {
+        Ok(actions) => {
+            let mut installed = 0usize;
+            let mut would_install = 0usize;
+            let mut skipped = 0usize;
+            let mut pending_targets = Vec::new();
+            for action in &actions {
+                match action.status.as_str() {
+                    "already_installed" | "installed" => installed += 1,
+                    "would_install" => {
+                        would_install += 1;
+                        pending_targets.push(action.target.clone());
+                    }
+                    _ => skipped += 1,
+                }
+            }
+
+            if would_install > 0 {
+                DoctorCheck {
+                    name: "agent_hooks".to_string(),
+                    status: "warn".to_string(),
+                    latency_ms,
+                    detail: format!(
+                        "{installed} installed, {would_install} pending ({}) - run `kite ctx init`",
+                        pending_targets.join(", ")
+                    ),
+                }
+            } else if installed == 0 {
+                DoctorCheck {
+                    name: "agent_hooks".to_string(),
+                    status: "warn".to_string(),
+                    latency_ms,
+                    detail: format!("0 installed, {skipped} skipped (no agent homes detected)"),
+                }
+            } else {
+                DoctorCheck {
+                    name: "agent_hooks".to_string(),
+                    status: "ok".to_string(),
+                    latency_ms,
+                    detail: format!("{installed} installed/up-to-date, {skipped} skipped"),
+                }
+            }
+        }
+        Err(err) => DoctorCheck {
+            name: "agent_hooks".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("hook check failed: {err}"),
+        },
+    }
+}
+
+fn check_prompt_audit(home: &Path, workspace: &Path) -> DoctorCheck {
+    let started = Instant::now();
+    let summary = audit_host_prompts(home, workspace);
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    if summary.wasted_tokens > 0 || summary.oversized_files > 0 {
+        let oversized_rule_bytes = summary
+            .findings
+            .iter()
+            .filter(|f| f.kind == "oversized_rule_bytes")
+            .count();
+        DoctorCheck {
+            name: "prompt_audit".to_string(),
+            status: "warn".to_string(),
+            latency_ms,
+            detail: format!(
+                "{} file(s), {} wasted tokens, {} oversized file(s) ({} >24 KB rule cap)",
+                summary.total_files,
+                summary.wasted_tokens,
+                summary.oversized_files,
+                oversized_rule_bytes
+            ),
+        }
+    } else {
+        DoctorCheck {
+            name: "prompt_audit".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: format!(
+                "{} file(s), {} static tokens, 0 wasted",
+                summary.total_files, summary.total_tokens
+            ),
+        }
+    }
+}
+
+fn check_kite_binary(home: &Path) -> DoctorCheck {
+    let started = Instant::now();
+    let bin_name = if cfg!(windows) { "kite.exe" } else { "kite" };
+    let mut candidates: Vec<PathBuf> = vec![
+        home.join("AppData")
+            .join("Roaming")
+            .join("Kite Code")
+            .join("bin")
+            .join("kite.exe"),
+        home.join(".kite").join("bin").join(bin_name),
+    ];
+
+    let is_real_home = home == resolve_home_dir();
+    if is_real_home {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            candidates.push(
+                PathBuf::from(appdata)
+                    .join("Kite Code")
+                    .join("bin")
+                    .join("kite.exe"),
+            );
+        }
+    }
+
+    for cand in &candidates {
+        if cand.is_file() {
+            return DoctorCheck {
+                name: "kite_binary".to_string(),
+                status: "ok".to_string(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: format!("found at {}", cand.to_string_lossy()),
+            };
+        }
+    }
+
+    if is_real_home {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let p = dir.join(bin_name);
+                if p.is_file() {
+                    return DoctorCheck {
+                        name: "kite_binary".to_string(),
+                        status: "ok".to_string(),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        detail: format!("found on PATH at {}", p.to_string_lossy()),
+                    };
+                }
+            }
+        }
+    }
+
+    DoctorCheck {
+        name: "kite_binary".to_string(),
+        status: "warn".to_string(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        detail: format!(
+            "{bin_name} not found under %APPDATA%\\Kite Code\\bin or PATH"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::{apply_agent_setup, AgentTarget};
+    use crate::ContextEngine;
+
+    #[test]
+    fn doctor_passes_on_healthy_isolated_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(home.join(".gemini").join("antigravity")).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "# Workspace rules\n").unwrap();
+
+        apply_agent_setup(AgentTarget::All, &home, &ws, false).unwrap();
+
+        let bin_dir = home.join("AppData").join("Roaming").join("Kite Code").join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join("kite.exe"), b"stub").unwrap();
+
+        let db_path = tmp.path().join("ctx.db");
+        let engine = ContextEngine::open(&db_path).unwrap();
+
+        let report = run_doctor(&engine, &home, &ws);
+        assert!(report.ok);
+        assert_eq!(report.checks.len(), 5);
+
+        let by_name = |name: &str| {
+            report
+                .checks
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("missing check {name}"))
+        };
+
+        assert_eq!(by_name("sqlite_store").status, "ok");
+        assert_eq!(by_name("session_start_snapshot").status, "ok");
+        assert_eq!(by_name("agent_hooks").status, "ok");
+        assert_eq!(by_name("prompt_audit").status, "ok");
+        assert_eq!(by_name("kite_binary").status, "ok");
+
+        let rendered = format_doctor_text(&report);
+        assert!(rendered.contains("sqlite_store"));
+        assert!(rendered.contains("session_start_snapshot"));
+        assert!(rendered.contains("agent_hooks"));
+        assert!(rendered.contains("prompt_audit"));
+        assert!(rendered.contains("kite_binary"));
+    }
+
+    #[test]
+    fn doctor_warns_on_oversized_rule_file_and_uninstalled_hooks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "x".repeat(25_000)).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let report = run_doctor(&engine, &home, &ws);
+        assert!(report.ok);
+
+        let snap = report
+            .checks
+            .iter()
+            .find(|c| c.name == "session_start_snapshot")
+            .unwrap();
+        assert_eq!(snap.status, "warn");
+        assert!(snap.detail.contains("24 KB"));
+
+        let audit = report
+            .checks
+            .iter()
+            .find(|c| c.name == "prompt_audit")
+            .unwrap();
+        assert_eq!(audit.status, "warn");
+        assert!(audit.detail.contains("24 KB"));
+
+        let hooks = report
+            .checks
+            .iter()
+            .find(|c| c.name == "agent_hooks")
+            .unwrap();
+        assert_eq!(hooks.status, "warn");
+        assert!(hooks.detail.contains("pending"));
+
+        let bin = report
+            .checks
+            .iter()
+            .find(|c| c.name == "kite_binary")
+            .unwrap();
+        assert_eq!(bin.status, "warn");
+    }
+}

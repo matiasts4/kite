@@ -99,6 +99,8 @@ impl SmartCrusher {
 
     /// Fit an already stage-compacted string within `max_tokens` using `head_ratio` and `tail_ratio`,
     /// spilling the full `original_for_ccr` into [`CcrStore`] when truncated.
+    ///
+    /// Preserves any trailing `<<ccr:HASH>>` directive intact at the tail when clipping.
     pub fn fit_budget(
         &self,
         compacted: &str,
@@ -113,6 +115,22 @@ impl SmartCrusher {
         }
 
         let max_chars = budget.saturating_mul(4).max(4);
+        let (body, existing_directive) = split_trailing_ccr_directive(trimmed);
+
+        if let Some(directive) = existing_directive {
+            let dir_chars = directive.chars().count();
+            if dir_chars <= max_chars {
+                let packed = pack_body_with_trailing_directive(
+                    body,
+                    directive,
+                    max_chars,
+                    self.config.head_ratio,
+                    self.config.tail_ratio,
+                );
+                return (packed, None);
+            }
+        }
+
         let ccr_hash = if max_chars >= 100 && !CcrStore::is_bare_marker(original_for_ccr) {
             ccr.and_then(|store| {
                 let preview: String = trimmed.chars().take(240).collect();
@@ -130,31 +148,45 @@ impl SmartCrusher {
         };
         let sentinel_chars = sentinel.chars().count();
         if max_chars <= sentinel_chars + 8 {
+            if let Some(ref hash) = ccr_hash {
+                let compact_dir = format!("<<ccr:{hash}>>");
+                if compact_dir.chars().count() <= max_chars {
+                    let packed = pack_body_with_trailing_directive(
+                        trimmed,
+                        &compact_dir,
+                        max_chars,
+                        self.config.head_ratio,
+                        self.config.tail_ratio,
+                    );
+                    return (packed, ccr_hash);
+                }
+            }
             let clipped: String = trimmed.chars().take(max_chars).collect();
             return (clipped, ccr_hash);
         }
 
         let usable_chars = max_chars.saturating_sub(sentinel_chars);
         let ratio_sum = (self.config.head_ratio + self.config.tail_ratio).max(0.01);
-        let head_budget = ((usable_chars as f64) * (self.config.head_ratio / ratio_sum)).floor() as usize;
-        let tail_budget = usable_chars.saturating_sub(head_budget);
+        let mut head_budget =
+            ((usable_chars as f64) * (self.config.head_ratio / ratio_sum)).floor() as usize;
+        let mut tail_budget = usable_chars.saturating_sub(head_budget);
 
-        let head: String = trimmed.chars().take(head_budget).collect();
-        let tail: String = trimmed
-            .chars()
-            .rev()
-            .take(tail_budget)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-
-        let packed = format!("{}{}{}", head.trim_end(), sentinel, tail.trim_start());
-        if estimate_tokens(&packed) <= budget {
-            (packed, ccr_hash)
-        } else {
-            let clipped: String = packed.chars().take(max_chars).collect();
-            (clipped, ccr_hash)
+        loop {
+            let head: String = trimmed.chars().take(head_budget).collect();
+            let tail: String = take_tail_chars(trimmed, tail_budget);
+            let packed = format!("{}{}{}", head.trim_end(), sentinel, tail.trim_start());
+            if estimate_tokens(&packed) <= budget || (head_budget == 0 && tail_budget == 0) {
+                return (packed, ccr_hash);
+            }
+            let overflow = packed.chars().count().saturating_sub(max_chars).max(1);
+            if head_budget >= overflow {
+                head_budget -= overflow;
+            } else if tail_budget >= overflow {
+                tail_budget -= overflow;
+            } else {
+                head_budget = 0;
+                tail_budget = 0;
+            }
         }
     }
 
@@ -343,16 +375,15 @@ impl SmartCrusher {
         }
 
         let core_threshold = ((n as f64) * self.config.core_field_fraction).ceil() as usize;
-        let columns: Vec<String> = key_counts
-            .iter()
-            .filter(|(_, &cnt)| cnt >= core_threshold.max(1))
-            .map(|(k, _)| k.clone())
-            .collect();
-        if columns.is_empty() {
+        let has_core_column = key_counts
+            .values()
+            .any(|&cnt| cnt >= core_threshold.max(1));
+        if !has_core_column {
             return None;
         }
-        // Only emit tabular encoding if every key present across rows is covered (lossless!).
-        if columns.len() != key_counts.len() {
+        // Cover every key across rows (lossless!); optional keys (<80%) emit empty cells.
+        let columns: Vec<String> = key_counts.keys().cloned().collect();
+        if columns.is_empty() {
             return None;
         }
 
@@ -468,6 +499,88 @@ impl SmartCrusher {
         let mut indices: Vec<usize> = selected_set.into_iter().collect();
         indices.sort_unstable();
         indices
+    }
+}
+
+fn split_trailing_ccr_directive(text: &str) -> (&str, Option<&str>) {
+    let trimmed = text.trim_end();
+    if !trimmed.ends_with(">>") {
+        return (trimmed, None);
+    }
+    if let Some(start) = trimmed.rfind("<<ccr:") {
+        let candidate = &trimmed[start..];
+        if candidate.find(">>") == Some(candidate.len() - 2) {
+            return (trimmed[..start].trim_end(), Some(candidate));
+        }
+    }
+    (trimmed, None)
+}
+
+fn take_tail_chars(text: &str, count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    text.chars()
+        .rev()
+        .take(count)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+fn pack_body_with_trailing_directive(
+    body: &str,
+    directive: &str,
+    max_chars: usize,
+    head_ratio: f64,
+    tail_ratio: f64,
+) -> String {
+    let dir_chars = directive.chars().count();
+    if body.is_empty() || max_chars <= dir_chars + 1 {
+        return directive.to_string();
+    }
+    let sep = "\n";
+    let avail = max_chars.saturating_sub(dir_chars + sep.len());
+    if body.chars().count() <= avail {
+        return format!("{body}{sep}{directive}");
+    }
+    let mid = "\n...\n";
+    if avail <= mid.chars().count() + 8 {
+        let head: String = body.chars().take(avail).collect();
+        let trimmed_head = head.trim_end();
+        if trimmed_head.is_empty() {
+            return directive.to_string();
+        }
+        return format!("{trimmed_head}{sep}{directive}");
+    }
+
+    let usable = avail.saturating_sub(mid.chars().count());
+    let ratio_sum = (head_ratio + tail_ratio).max(0.01);
+    let mut head_budget = ((usable as f64) * (head_ratio / ratio_sum)).floor() as usize;
+    let mut tail_budget = usable.saturating_sub(head_budget);
+    loop {
+        let head: String = body.chars().take(head_budget).collect();
+        let tail = take_tail_chars(body, tail_budget);
+        let packed = if head.trim_end().is_empty() && tail.trim_start().is_empty() {
+            directive.to_string()
+        } else if tail.trim_start().is_empty() {
+            format!("{}{sep}{directive}", head.trim_end())
+        } else {
+            format!("{}{mid}{}{sep}{directive}", head.trim_end(), tail.trim_start())
+        };
+        if packed.chars().count() <= max_chars || (head_budget == 0 && tail_budget == 0) {
+            return packed;
+        }
+        let overflow = packed.chars().count().saturating_sub(max_chars).max(1);
+        if tail_budget >= overflow {
+            tail_budget -= overflow;
+        } else if head_budget >= overflow {
+            head_budget -= overflow;
+        } else {
+            head_budget = 0;
+            tail_budget = 0;
+        }
     }
 }
 
@@ -778,5 +891,52 @@ mod tests {
         assert!(packed.contains("HEAD_STATUS: 3 files modified"));
         assert!(packed.contains("TAIL_RESULT: build green"));
         assert!(hash.is_some());
+    }
+
+    #[test]
+    fn tabular_lossless_supports_optional_keys_with_empty_cells() {
+        let rows: Vec<Value> = (0..10)
+            .map(|i| {
+                if i < 2 {
+                    serde_json::json!({
+                        "id": i,
+                        "service": "kite-ctx-worker-daemon",
+                        "status": "ok",
+                        "note": format!("slow_{i}")
+                    })
+                } else {
+                    serde_json::json!({
+                        "id": i,
+                        "service": "kite-ctx-worker-daemon",
+                        "status": "ok"
+                    })
+                }
+            })
+            .collect();
+        let raw = serde_json::to_string_pretty(&rows).unwrap();
+        let crusher = SmartCrusher::default();
+        let res = crusher.crush(&raw, None).unwrap();
+
+        assert_eq!(res.stage, "tabular_lossless");
+        assert!(res.output.contains("note:str?"));
+        assert!(res.output.contains("slow_0"));
+        // Rows without the optional `note` key emit an empty cell (leading/trailing comma).
+        assert!(res.output.lines().any(|l| l.starts_with("2,,")));
+    }
+
+    #[test]
+    fn fit_budget_never_truncates_trailing_ccr_directive() {
+        let crusher = SmartCrusher::new(CrusherConfig::voice());
+        let directive = "<<ccr:0123456789abcdef omitted=40 total=60>>";
+        let compacted = format!(
+            "HEAD_ROW: item_1\n{}\nTAIL_ROW: item_20\n{directive}",
+            "row: intermediate padded tabular line\n".repeat(40)
+        );
+        let (packed, _) = crusher.fit_budget(&compacted, Some(22), None, &compacted);
+        assert!(
+            packed.ends_with(directive),
+            "expected trailing CCR directive intact, got: {packed}"
+        );
+        assert!(estimate_tokens(&packed) <= 22);
     }
 }

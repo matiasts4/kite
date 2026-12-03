@@ -28,8 +28,9 @@ pub fn filter_git_with_ccr(
     match sub {
         "status" => Some(("git_status", compact_git_status(output, ccr))),
         "diff" => Some(("git_diff", compact_git_diff(output, ccr))),
-        "show" => output
-            .contains("diff --git ")
+        "show" => (output.contains("diff --git ")
+            || output.contains("diff --cc ")
+            || output.contains("diff --combined "))
             .then(|| ("git_show", compact_git_diff(output, ccr))),
         "grep" => filter_search_with_ccr(output, ccr).map(|(_, txt)| ("git_grep", txt)),
         "log" => Some(("git_log", compact_git_log(output))),
@@ -70,6 +71,13 @@ fn compact_git_status(output: &str, ccr: Option<&CcrStore>) -> String {
             branch = Some(rest.split("...").next().unwrap_or(rest).trim().to_string());
             continue;
         }
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            branch = Some(rest.trim().to_string());
+            continue;
+        }
+        if line.starts_with("# ") {
+            continue;
+        }
         if line.starts_with("HEAD detached") {
             branch = Some(line.to_string());
             continue;
@@ -78,7 +86,7 @@ fn compact_git_status(output: &str, ccr: Option<&CcrStore>) -> String {
             section = Section::Staged;
             continue;
         }
-        if line.starts_with("Changes not staged") {
+        if line.starts_with("Changes not staged") || line.starts_with("Unmerged paths") {
             section = Section::Unstaged;
             continue;
         }
@@ -90,23 +98,75 @@ fn compact_git_status(output: &str, ccr: Option<&CcrStore>) -> String {
             continue;
         }
 
-        if !verbose_mode && raw.len() >= 4 {
-            let bytes = raw.as_bytes();
-            if bytes[2] == b' ' {
-                let x = bytes[0] as char;
-                let y = bytes[1] as char;
-                let path = raw[3..].trim();
-                if x == '?' && y == '?' {
-                    untracked.push(path.to_string());
+        if !verbose_mode {
+            if let Some(rest) = raw.strip_prefix("? ") {
+                untracked.push(rest.trim().to_string());
+                continue;
+            }
+            if raw.starts_with("! ") {
+                continue;
+            }
+            if raw.starts_with("1 ") {
+                let fields: Vec<&str> = raw.splitn(9, ' ').collect();
+                if fields.len() == 9 && fields[1].len() == 2 {
+                    let b = fields[1].as_bytes();
+                    let x = b[0] as char;
+                    let y = b[1] as char;
+                    let path = fields[8].trim();
+                    if x != '.' && x != '?' {
+                        staged.push(format!("{x} {path}"));
+                    }
+                    if y != '.' && y != '?' {
+                        modified.push(format!("{y} {path}"));
+                    }
                     continue;
                 }
-                if x != ' ' && x != '?' {
-                    staged.push(format!("{x} {path}"));
+            }
+            if raw.starts_with("2 ") {
+                let fields: Vec<&str> = raw.splitn(10, ' ').collect();
+                if fields.len() == 10 && fields[1].len() == 2 {
+                    let b = fields[1].as_bytes();
+                    let x = b[0] as char;
+                    let y = b[1] as char;
+                    let path_part = fields[9].trim();
+                    let display_path = match path_part.split_once('\t') {
+                        Some((new_p, orig_p)) => format!("{orig_p} -> {new_p}"),
+                        None => path_part.to_string(),
+                    };
+                    if x != '.' && x != '?' {
+                        staged.push(format!("{x} {display_path}"));
+                    }
+                    if y != '.' && y != '?' {
+                        modified.push(format!("{y} {display_path}"));
+                    }
+                    continue;
                 }
-                if y != ' ' && y != '?' {
-                    modified.push(format!("{y} {path}"));
+            }
+            if raw.starts_with("u ") {
+                let fields: Vec<&str> = raw.splitn(11, ' ').collect();
+                if fields.len() == 11 && fields[1].len() == 2 {
+                    modified.push(format!("{} {}", fields[1], fields[10].trim()));
+                    continue;
                 }
-                continue;
+            }
+            if raw.len() >= 4 {
+                let bytes = raw.as_bytes();
+                if bytes[2] == b' ' {
+                    let x = bytes[0] as char;
+                    let y = bytes[1] as char;
+                    let path = raw[3..].trim();
+                    if x == '?' && y == '?' {
+                        untracked.push(path.to_string());
+                        continue;
+                    }
+                    if x != ' ' && x != '?' {
+                        staged.push(format!("{x} {path}"));
+                    }
+                    if y != ' ' && y != '?' {
+                        modified.push(format!("{y} {path}"));
+                    }
+                    continue;
+                }
             }
         }
 
@@ -228,6 +288,8 @@ fn split_status_prefix(item: &str) -> (&str, &str) {
     let bytes = item.as_bytes();
     if bytes.len() >= 3 && bytes[1] == b' ' {
         (&item[..1], item[2..].trim())
+    } else if bytes.len() >= 4 && bytes[2] == b' ' {
+        (&item[..2], item[3..].trim())
     } else {
         ("", item.trim())
     }
@@ -255,8 +317,8 @@ fn compact_git_diff(output: &str, ccr: Option<&CcrStore>) -> String {
     for sec in &sections.files {
         if is_lock_or_generated_path(&sec.path) && sec.line_count > 12 {
             folded_parts.push(format!(
-                "diff --git a/{0} b/{0}\n[folded generated/lockfile diff: +{1}/-{2} lines]",
-                sec.path, sec.adds, sec.dels
+                "{}\n[folded generated/lockfile diff: +{}/-{} lines]",
+                sec.header, sec.adds, sec.dels
             ));
         } else {
             folded_parts.push(sec.body.trim_end().to_string());
@@ -336,6 +398,7 @@ struct ParsedDiff {
 }
 
 struct DiffSection {
+    header: String,
     path: String,
     adds: usize,
     dels: usize,
@@ -343,13 +406,35 @@ struct DiffSection {
     body: String,
 }
 
+fn parse_diff_header(line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("diff --git ") {
+        return Some(extract_diff_path(rest));
+    }
+    if let Some(rest) = line
+        .strip_prefix("diff --cc ")
+        .or_else(|| line.strip_prefix("diff --combined "))
+    {
+        return Some(
+            rest.trim()
+                .trim_start_matches("a/")
+                .trim_start_matches("b/")
+                .to_string(),
+        );
+    }
+    None
+}
+
 fn parse_diff_sections(text: &str) -> ParsedDiff {
     let mut preamble = String::new();
     let mut files: Vec<DiffSection> = Vec::new();
     let mut current_lines: Vec<&str> = Vec::new();
+    let mut current_header = String::new();
     let mut current_path = String::new();
 
-    let flush = |lines: &mut Vec<&str>, path: &mut String, out: &mut Vec<DiffSection>| {
+    let flush = |lines: &mut Vec<&str>,
+                 header: &mut String,
+                 path: &mut String,
+                 out: &mut Vec<DiffSection>| {
         if lines.is_empty() {
             return;
         }
@@ -363,6 +448,7 @@ fn parse_diff_sections(text: &str) -> ParsedDiff {
             }
         }
         out.push(DiffSection {
+            header: std::mem::take(header),
             path: std::mem::take(path),
             adds,
             dels,
@@ -373,9 +459,10 @@ fn parse_diff_sections(text: &str) -> ParsedDiff {
     };
 
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            flush(&mut current_lines, &mut current_path, &mut files);
-            current_path = extract_diff_path(rest);
+        if let Some(path) = parse_diff_header(line) {
+            flush(&mut current_lines, &mut current_header, &mut current_path, &mut files);
+            current_header = line.to_string();
+            current_path = path;
             current_lines.push(line);
         } else if current_lines.is_empty() && files.is_empty() {
             preamble.push_str(line);
@@ -384,7 +471,7 @@ fn parse_diff_sections(text: &str) -> ParsedDiff {
             current_lines.push(line);
         }
     }
-    flush(&mut current_lines, &mut current_path, &mut files);
+    flush(&mut current_lines, &mut current_header, &mut current_path, &mut files);
 
     ParsedDiff { preamble, files }
 }
@@ -429,6 +516,15 @@ fn compact_status_entry(line: &str) -> String {
         ("new file:", "A"),
         ("deleted:", "D"),
         ("renamed:", "R"),
+        ("copied:", "C"),
+        ("typechange:", "T"),
+        ("both modified:", "UU"),
+        ("both added:", "AA"),
+        ("both deleted:", "DD"),
+        ("added by us:", "AU"),
+        ("added by them:", "UA"),
+        ("deleted by us:", "DU"),
+        ("deleted by them:", "UD"),
     ] {
         if let Some(rest) = line.strip_prefix(prefix) {
             return format!("{code} {}", rest.trim());
@@ -436,6 +532,8 @@ fn compact_status_entry(line: &str) -> String {
     }
     line.to_string()
 }
+
+const MAX_GIT_LOG_BODY_LINES: usize = 5;
 
 fn compact_git_log(output: &str) -> String {
     if !output.contains("commit ") {
@@ -445,11 +543,15 @@ fn compact_git_log(output: &str) -> String {
     let mut sha = String::new();
     let mut author = String::new();
     let mut subject = String::new();
+    let mut body: Vec<String> = Vec::new();
+    let mut omitted_body = 0usize;
 
     let flush = |entries: &mut Vec<String>,
                  sha: &mut String,
                  author: &mut String,
-                 subject: &mut String| {
+                 subject: &mut String,
+                 body: &mut Vec<String>,
+                 omitted_body: &mut usize| {
         if !sha.is_empty() {
             let short: String = sha.chars().take(7).collect();
             if author.is_empty() {
@@ -457,15 +559,30 @@ fn compact_git_log(output: &str) -> String {
             } else {
                 entries.push(format!("{short} {} ({})", subject.trim(), author.trim()));
             }
+            for b in body.iter() {
+                entries.push(format!("  {b}"));
+            }
+            if *omitted_body > 0 {
+                entries.push(format!("  ... (+{} more lines)", *omitted_body));
+            }
             sha.clear();
             author.clear();
             subject.clear();
+            body.clear();
+            *omitted_body = 0;
         }
     };
 
     for line in output.lines() {
         if let Some(rest) = line.strip_prefix("commit ") {
-            flush(&mut entries, &mut sha, &mut author, &mut subject);
+            flush(
+                &mut entries,
+                &mut sha,
+                &mut author,
+                &mut subject,
+                &mut body,
+                &mut omitted_body,
+            );
             sha = rest.split_whitespace().next().unwrap_or("").to_string();
         } else if let Some(rest) = line.strip_prefix("Author:") {
             author = rest
@@ -474,13 +591,31 @@ fn compact_git_log(output: &str) -> String {
                 .unwrap_or(rest)
                 .trim()
                 .to_string();
-        } else if line.starts_with("Date:") || line.starts_with("Merge:") {
+        } else if line.starts_with("Date:")
+            || line.starts_with("Merge:")
+            || line.starts_with("AuthorDate:")
+            || line.starts_with("Commit:")
+            || line.starts_with("CommitDate:")
+        {
             continue;
-        } else if !line.trim().is_empty() && subject.is_empty() && !sha.is_empty() {
-            subject = line.trim().to_string();
+        } else if !line.trim().is_empty() && !sha.is_empty() {
+            if subject.is_empty() {
+                subject = line.trim().to_string();
+            } else if body.len() < MAX_GIT_LOG_BODY_LINES {
+                body.push(line.trim().to_string());
+            } else {
+                omitted_body += 1;
+            }
         }
     }
-    flush(&mut entries, &mut sha, &mut author, &mut subject);
+    flush(
+        &mut entries,
+        &mut sha,
+        &mut author,
+        &mut subject,
+        &mut body,
+        &mut omitted_body,
+    );
 
     if entries.is_empty() {
         output.to_string()
@@ -553,5 +688,99 @@ Date:   Mon Nov 18 00:00:00 2026 -0300
         let (_, status_out) = filter_git(&["status".to_string()], &short_status, 0).unwrap();
         assert!(status_out.contains("src/components/views/"));
         assert!(status_out.len() < short_status.len() * 3 / 4);
+    }
+
+    #[test]
+    fn parses_git_status_porcelain_v2_and_extended_verbose_entries() {
+        let v2 = "\
+# branch.oid 1234567890abcdef
+# branch.head feat/v3
+# branch.upstream origin/feat/v3
+# branch.ab +1 -0
+1 .M N... 100644 100644 100644 abc def src/lib.rs
+1 A. N... 000000 100644 100644 000 abc src/new.rs
+2 R. N... 100644 100644 100644 abc def R100 src/renamed.rs\tsrc/old.rs
+u UU N... 100644 100644 100644 100644 abc def ghi src/conflict.rs
+? scratch.txt
+";
+        let (_, v2_out) =
+            filter_git(&["status".to_string(), "--porcelain=v2".to_string()], v2, 0).unwrap();
+        assert!(v2_out.contains("branch: feat/v3"), "v2_out:\n{v2_out}");
+        assert!(v2_out.contains("A src/new.rs"), "v2_out:\n{v2_out}");
+        assert!(
+            v2_out.contains("R src/old.rs -> src/renamed.rs"),
+            "v2_out:\n{v2_out}"
+        );
+        assert!(v2_out.contains("M src/lib.rs"), "v2_out:\n{v2_out}");
+        assert!(v2_out.contains("UU src/conflict.rs"), "v2_out:\n{v2_out}");
+        assert!(v2_out.contains("scratch.txt"), "v2_out:\n{v2_out}");
+        assert!(!v2_out.contains("branch.oid"), "v2_out:\n{v2_out}");
+
+        let verbose = "\
+On branch main
+Changes to be committed:
+\tcopied:     src/a.rs -> src/b.rs
+\ttypechange: scripts/run.sh
+Unmerged paths:
+\tboth modified:   src/merge.rs
+";
+        let (_, verbose_out) = filter_git(&["status".to_string()], verbose, 0).unwrap();
+        assert!(verbose_out.contains("C src/a.rs -> src/b.rs"), "verbose_out:\n{verbose_out}");
+        assert!(verbose_out.contains("T scripts/run.sh"), "verbose_out:\n{verbose_out}");
+        assert!(verbose_out.contains("UU src/merge.rs"), "verbose_out:\n{verbose_out}");
+    }
+
+    #[test]
+    fn supports_diff_cc_and_no_prefix_headers_in_compact_git_diff() {
+        let mut cc_diff = String::from(
+            "diff --cc package-lock.json\nindex 111,222..333\n--- a/package-lock.json\n+++ b/package-lock.json\n@@@ -1,2 -1,2 +1,180 @@@\n",
+        );
+        for i in 0..180 {
+            cc_diff.push_str(&format!("++  \"dep-{i}\": \"1.0.0\",\n"));
+        }
+        cc_diff.push_str(
+            "diff --cc src/merge.rs\nindex 444,555..666\n--- a/src/merge.rs\n+++ b/src/merge.rs\n@@@ -1,2 -1,2 +1,2 @@@\n++merged();\n",
+        );
+        let (_, cc_out) = filter_git(&["diff".to_string()], &cc_diff, 0).unwrap();
+        assert!(cc_out.contains("diff --cc package-lock.json"), "cc_out:\n{cc_out}");
+        assert!(cc_out.contains("folded generated/lockfile diff"), "cc_out:\n{cc_out}");
+        assert!(cc_out.contains("++merged();"), "cc_out:\n{cc_out}");
+
+        let mut no_prefix = String::from(
+            "diff --git package-lock.json package-lock.json\nindex 111..222 100644\n--- package-lock.json\n+++ package-lock.json\n@@ -1,2 +1,180 @@\n",
+        );
+        for i in 0..180 {
+            no_prefix.push_str(&format!("+  \"dep-{i}\": \"1.0.0\",\n"));
+        }
+        no_prefix.push_str(
+            "diff --git src/app.rs src/app.rs\nindex 333..444 100644\n--- src/app.rs\n+++ src/app.rs\n@@ -1,2 +1,2 @@\n-old();\n+new();\n",
+        );
+        let (_, np_out) =
+            filter_git(&["diff".to_string(), "--no-prefix".to_string()], &no_prefix, 0).unwrap();
+        assert!(
+            np_out.contains("diff --git package-lock.json package-lock.json"),
+            "np_out:\n{np_out}"
+        );
+        assert!(np_out.contains("+new();"), "np_out:\n{np_out}");
+    }
+
+    #[test]
+    fn preserves_concise_multiline_git_log_body_while_compacting_metadata() {
+        let log = "\
+commit abcdef1234567890
+Author: Alice <alice@example.com>
+Date:   Mon Nov 18 01:00:00 2026 -0300
+
+    feat(ctx): preserve error diagnostics
+
+    - Keep --> file:line:col blocks intact
+    - Avoid dropping compiler notes
+";
+        let compact = compact_git_log(log);
+        assert!(compact.contains("abcdef1 feat(ctx): preserve error diagnostics (Alice)"));
+        assert!(compact.contains("Keep --> file:line:col blocks intact"));
+        assert!(compact.contains("Avoid dropping compiler notes"));
+        assert!(!compact.contains("Date:"));
+        assert!(!compact.contains("alice@example.com"));
     }
 }

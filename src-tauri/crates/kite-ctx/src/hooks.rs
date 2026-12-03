@@ -50,14 +50,16 @@ pub struct HookInstallAction {
 }
 
 pub const KITE_CTX_INSTRUCTION: &str = r#"<!-- kite-ctx:start -->
-## Kite Context Engine (`kite ctx`)
+## Kite Context Engine (`kite ctx`) — Hybrid Routing & Cache Hygiene
 
-Use `kite ctx` to minimize redundant file reads and noisy terminal outputs across sessions:
-- Prefer `kite ctx read <path> --mode signatures|map|diff|lines:N-M` when surveying files; repeated unchanged reads inside a session return compact cache stubs automatically.
-- Wrap noisy build, test, lint, search, or git commands with `kite ctx exec -- <command>` to filter redundant logs while keeping all failures and exit codes intact.
-- When retrieving truncated `<<ccr:HASH>>` blocks, run `kite ctx retrieve <hash> [--lines N-M] [--search <term>]`.
-- Share compressed agent handoffs with `kite ctx share put <key>` and `kite ctx share get <key> [--full]`.
-- Inspect live token savings with `kite ctx stats [--json]` and audit missed command optimizations with `kite ctx discover`.
+- **Tier-1 native reads first**: Keep `1–2` small files (`<=800` lines) and known line ranges on built-in `read_file` (fast local path, zero extra process overhead). Do not shell out `kite ctx read` for simple single-file reads.
+- **Batch multi-op work (`1/N` turns)**:
+  - `>=2` text/regex/glob/fuzzy/read-only-git/codegraph queries -> `kite_batch_search` (or `kite ctx tool search` in workers without MCP).
+  - Single unknown file `>800` lines or `>=3` unknown `>300`-line files -> `kite_outline` / `kite_read_slices` (with automatic session `read_cache` stubs/diffs; or `kite ctx tool outline|slice`).
+  - `>=2` independent build/lint/test commands (or noisy `>10 KB` logs) -> `kite_run_checks` (compact pass summaries + Head-Tail failure folding under `8.8 KB`; or `kite ctx tool check`).
+- **Tiered multimodal hygiene (`>150k` context)**: In `<150k`-token sessions, `1–2` direct UI/design screenshots are fine (suggest `/compact` before long coding). In `>=150k`-token sessions or bulk screenshot/QA audits, delegate image inspection to a subagent returning **text-only** findings so prompt caches stay hot.
+- **Cache & session hygiene**: Read the `SessionStart` workspace snapshot before running `ls`/`git status`. Avoid mid-session model/Plan-Mode switching and solo progress-only turns. Wrap noisy single shell commands with `kite ctx exec -- <command>`, retrieve `<<ccr:HASH>>` blocks with `kite ctx retrieve <hash> [--search <term>] [--lines N-M]`, share handoffs via `kite ctx share put|get`, and audit with `kite ctx stats` / `kite ctx benchmark` / `kite ctx doctor`.
+- **Local overrides**: Place personal rules in `rules/AGENTS.local.md` (preserved across `kite ctx init` syncs).
 <!-- kite-ctx:end -->"#;
 
 pub const OPENCODE_PLUGIN_TS: &str = r#"// kite-ctx OpenCode plugin — automatically rewrites eligible shell commands through `kite ctx exec`.
@@ -421,30 +423,14 @@ fn rewrite_single_segment(segment: &str) -> Option<String> {
     let first_word = words.first()?;
     let bin = crate::cmd_filters::normalize_bin_name(first_word);
 
-    // Skip git interactive/commit mutations and zero-saving metadata commands.
+    // Strict allowlist for git: only rewrite subcommands that `cmd_filters::git` actually filters.
     if bin == "git" {
-        if let Some((_, sub)) = crate::cmd_filters::resolve_subcommand_for_bin("git", &words[1..]) {
-            if matches!(
-                sub.as_str(),
-                "commit"
-                    | "rebase"
-                    | "merge"
-                    | "add"
-                    | "checkout"
-                    | "switch"
-                    | "reset"
-                    | "clean"
-                    | "rev-parse"
-                    | "branch"
-                    | "remote"
-                    | "push"
-                    | "fetch"
-                    | "tag"
-                    | "config"
-                    | "worktree"
-            ) {
-                return None;
-            }
+        let Some((_, sub)) = crate::cmd_filters::resolve_subcommand_for_bin("git", &words[1..])
+        else {
+            return None;
+        };
+        if !matches!(sub.as_str(), "status" | "diff" | "show" | "grep" | "log") {
+            return None;
         }
     }
 
@@ -601,7 +587,38 @@ pub fn fail_open_response(agent_hint: Option<AgentTarget>) -> Option<String> {
     }
 }
 
+fn is_fast_local_readonly_git(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.contains("&&") || trimmed.contains(';') || trimmed.contains('|') {
+        return false;
+    }
+    let words = split_shell_words(trimmed);
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if crate::cmd_filters::normalize_bin_name(first) != "git" {
+        return false;
+    }
+    let Some((sub_idx, sub)) = crate::cmd_filters::resolve_subcommand_for_bin("git", &words[1..])
+    else {
+        return false;
+    };
+    let tail = &words[1 + sub_idx + 1..];
+    match sub.as_str() {
+        "status" => true,
+        "diff" => tail.iter().any(|a| a == "--stat" || a == "--name-only" || a == "--name-status"),
+        "log" => tail
+            .iter()
+            .any(|a| a == "--oneline" || a.starts_with("-n") || a == "--max-count"),
+        _ => false,
+    }
+}
+
 fn evaluate_antigravity_hook(parsed: &Value) -> Option<String> {
+    evaluate_antigravity_hook_with_platform(parsed, cfg!(windows))
+}
+
+fn evaluate_antigravity_hook_with_platform(parsed: &Value, is_windows: bool) -> Option<String> {
     let Some(tool_call) = parsed.get("toolCall") else {
         return Some(r#"{"decision":"allow"}"#.to_string());
     };
@@ -615,6 +632,14 @@ fn evaluate_antigravity_hook(parsed: &Value) -> Option<String> {
     let Some(args) = tool_call.get("args") else {
         return Some(r#"{"decision":"allow"}"#.to_string());
     };
+    // On Windows, Antigravity's default sandbox cannot access `%APPDATA%\Kite Code\bin\kite.exe`,
+    // so rewriting sandboxed `run_command` calls to `kite ctx exec` breaks execution.
+    if is_windows
+        && name == "run_command"
+        && args.get("BypassSandbox").and_then(Value::as_bool) != Some(true)
+    {
+        return Some(r#"{"decision":"allow"}"#.to_string());
+    }
     let (cmd_key, cmd_val) = if let Some(c) = args.get("CommandLine").and_then(Value::as_str) {
         ("CommandLine", c)
     } else if let Some(c) = args.get("command").and_then(Value::as_str) {
@@ -622,6 +647,11 @@ fn evaluate_antigravity_hook(parsed: &Value) -> Option<String> {
     } else {
         return Some(r#"{"decision":"allow"}"#.to_string());
     };
+
+    // Preserve fast locally allowlisted read-only git commands without adding rewrite overhead.
+    if is_fast_local_readonly_git(cmd_val) {
+        return Some(r#"{"decision":"allow"}"#.to_string());
+    }
 
     let Some(rewritten) = rewrite_hook_command(cmd_val) else {
         return Some(r#"{"decision":"allow"}"#.to_string());
@@ -1174,8 +1204,16 @@ fn install_antigravity_plugin(plugin_dir: &Path, check_only: bool) -> Result<Hoo
         "kite ctx hook-rewrite --agent antigravity",
         Some(r#"{"decision":"allow"}"#),
     );
+    let session_start_cmd = format_fail_open_hook_command("kite ctx session-start", Some("{}"));
     let hooks_json = serde_json::to_string_pretty(&json!({
         "kite-ctx": {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "timeout": 5,
+                    "command": session_start_cmd
+                }
+            ],
             "PreToolUse": [
                 {
                     "matcher": "run_command",
@@ -1399,6 +1437,15 @@ mod tests {
         assert_eq!(rewrite_hook_command("git branch --show-current"), None);
         assert_eq!(rewrite_hook_command("git push origin main"), None);
         assert_eq!(
+            rewrite_hook_command("git clone https://github.com/example/repo.git C:\\refs\\repo"),
+            None
+        );
+        assert_eq!(rewrite_hook_command("git pull --rebase"), None);
+        assert_eq!(rewrite_hook_command("git stash pop"), None);
+        assert_eq!(rewrite_hook_command("git init"), None);
+        assert_eq!(rewrite_hook_command("git restore src/main.rs"), None);
+        assert_eq!(rewrite_hook_command("git submodule update --init"), None);
+        assert_eq!(
             rewrite_hook_command("rg \"foo\\é\" src 2>&1"),
             Some("kite ctx exec -- rg \"foo\\é\" src".to_string())
         );
@@ -1446,8 +1493,8 @@ mod tests {
 
     #[test]
     fn evaluates_all_agent_hook_protocols_correctly() {
-        // 1. Antigravity PreToolUse (`run_command`)
-        let agy_in = r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"cd src-tauri && cargo test -p kite-ctx","WaitMsBeforeAsync":5000}}}"#;
+        // 1. Antigravity PreToolUse (`run_command`) — unsandboxed rewrites cleanly
+        let agy_in = r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"cd src-tauri && cargo test -p kite-ctx","WaitMsBeforeAsync":5000,"BypassSandbox":true}}}"#;
         let agy_out: Value = serde_json::from_str(
             &evaluate_hook_input(Some(AgentTarget::Antigravity), agy_in, None).unwrap(),
         )
@@ -1459,8 +1506,40 @@ mod tests {
         );
         assert_eq!(agy_out["overwrite"]["WaitMsBeforeAsync"], 5000);
 
+        // Windows sandboxed `run_command` (BypassSandbox omitted or false) MUST pass through untouched.
+        let agy_sandboxed = serde_json::from_str::<Value>(
+            r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"cargo test -p kite-ctx","WaitMsBeforeAsync":5000}}}"#,
+        )
+        .unwrap();
+        let agy_win_sandbox_out: Value = serde_json::from_str(
+            &evaluate_antigravity_hook_with_platform(&agy_sandboxed, true).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(agy_win_sandbox_out, json!({"decision": "allow"}));
+
+        // Unix (non-Windows) still rewrites cleanly without BypassSandbox.
+        let agy_unix_out: Value = serde_json::from_str(
+            &evaluate_antigravity_hook_with_platform(&agy_sandboxed, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_unix_out["overwrite"]["CommandLine"],
+            "kite ctx exec -- cargo test -p kite-ctx"
+        );
+
+        // Fast single-segment local read-only git commands stay untouched on Antigravity.
+        let agy_fast_git = serde_json::from_str::<Value>(
+            r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"git status -sb","BypassSandbox":true}}}"#,
+        )
+        .unwrap();
+        let agy_fast_git_out: Value = serde_json::from_str(
+            &evaluate_antigravity_hook_with_platform(&agy_fast_git, true).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(agy_fast_git_out, json!({"decision": "allow"}));
+
         // Antigravity passthrough returns fail-open allow
-        let agy_noop = r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hello"}}}"#;
+        let agy_noop = r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hello","BypassSandbox":true}}}"#;
         let agy_noop_out: Value = serde_json::from_str(
             &evaluate_hook_input(Some(AgentTarget::Antigravity), agy_noop, None).unwrap(),
         )
@@ -1569,6 +1648,12 @@ mod tests {
         )
         .unwrap();
         let agy_hooks: Value = serde_json::from_str(&agy_hooks_raw).unwrap();
+        let agy_session_entry = &agy_hooks["kite-ctx"]["SessionStart"][0];
+        assert_eq!(agy_session_entry["timeout"], 5);
+        let agy_session_cmd = agy_session_entry["command"].as_str().unwrap();
+        assert!(agy_session_cmd.contains("kite ctx session-start"));
+        assert!(agy_session_cmd.contains("{}"));
+
         let agy_entry = &agy_hooks["kite-ctx"]["PreToolUse"][0]["hooks"][0];
         assert_eq!(agy_entry["timeout"], 5);
         let agy_cmd = agy_entry["command"].as_str().unwrap();
@@ -1638,5 +1723,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cur["hooks"]["preToolUse"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn preserves_user_owned_agents_local_md_across_plugin_syncs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        let rules_dir = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-ctx")
+            .join("rules");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        std::fs::create_dir_all(home.join(".gemini").join("antigravity-cli")).unwrap();
+        let local_override = "---\ntrigger: always_on\n---\nCustom user override.\n";
+        std::fs::write(rules_dir.join("AGENTS.local.md"), local_override).unwrap();
+
+        apply_agent_setup(AgentTarget::Antigravity, &home, &ws, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(rules_dir.join("AGENTS.local.md")).unwrap(),
+            local_override
+        );
+        let rules_body = std::fs::read_to_string(rules_dir.join("AGENTS.md")).unwrap();
+        assert!(rules_body.contains("Tier-1 native reads first"));
+        assert!(rules_body.contains("Tiered multimodal hygiene"));
+        assert!(rules_body.contains("AGENTS.local.md"));
     }
 }

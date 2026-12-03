@@ -5,23 +5,30 @@
 //! without spawning per-agent Python processes or HTTP proxies.
 
 pub mod audit;
+pub mod benchmark;
 pub mod browser_cache;
+pub mod browser_cost;
 pub mod browser_recipes;
 pub mod ccr_store;
 pub mod cmd_filters;
 pub mod crusher;
 pub mod discover;
+pub mod doctor;
 pub mod error;
 pub mod hooks;
 pub mod kv_aligner;
 pub mod ledger;
 pub mod lossless;
 pub mod mcp_proxy;
+pub mod output_budget;
 pub mod pipeline;
+pub mod pricing;
 pub mod read_cache;
 pub mod shared_ctx;
+pub mod snapshot;
 pub mod store;
 pub mod tokens;
+pub mod tools;
 
 use std::path::Path;
 use std::time::Instant;
@@ -30,15 +37,25 @@ use serde::{Deserialize, Serialize};
 
 pub use audit::{
     audit_host_prompts, fix_host_prompts, PromptAuditFinding, PromptAuditFixResult,
-    PromptAuditSummary,
+    PromptAuditSummary, OVERSIZED_RULE_FILE_BYTES,
+};
+pub use benchmark::{
+    analyze_local_transcripts, analyze_transcript_files, compare_benchmarks,
+    discover_local_transcript_files, format_benchmark_markdown, format_comparison_markdown,
+    BenchmarkComparison, BenchmarkOptions, BenchmarkSummary, CacheMissBreakdown,
 };
 pub use browser_cache::{
     canonicalize_route, compute_ax_hashes, extract_origin, parse_ax_snapshot_text,
     redact_sensitive_browser_text, AxNode, BrowserReadCache, BrowserReadMode, BrowserSnapshotInput,
     BrowserSnapshotOutcome, BrowserSnapshotResult,
 };
+pub use browser_cost::{
+    default_pricing_profiles, resolve_pricing_from_rows, BrowserCostOpInput, BrowserCostRun,
+    BrowserCostStore, BrowserCostSummary, BrowserCostTotals, ModelPricingRow,
+};
 pub use browser_recipes::{
-    BrowserActionStep, BrowserRecipe, BrowserRecipeStore, LocatorSpec, RecipeLookupResult,
+    derive_param_slot_name, is_secret_locator, BrowserActionStep, BrowserRecipe,
+    BrowserRecipeStore, BrowserRecipeSummary, LocatorSpec, RecipeLookupResult,
 };
 pub use ccr_store::{CcrEntry, CcrRetrieveResult, CcrStore, DEFAULT_RETRIEVE_MAX_CHARS};
 pub use cmd_filters::{
@@ -50,6 +67,7 @@ pub use cmd_filters::{
 pub const MAX_EXEC_OUTPUT_CHARS: usize = 16_000;
 pub use crusher::{CrushResult, CrusherConfig, DataPattern, SmartCrusher};
 pub use discover::{discover_from_host, scan_command_strings, DiscoverCandidate, DiscoverySummary};
+pub use doctor::{format_doctor_text, run_doctor, DoctorCheck, DoctorReport};
 pub use error::{CtxError, Result};
 pub use hooks::{
     apply_agent_setup, evaluate_hook_input, evaluate_pre_tool_use_json, resolve_home_dir,
@@ -68,9 +86,40 @@ pub use mcp_proxy::{
     compress_mcp_jsonrpc_line, compress_mcp_jsonrpc_line_stateful, run_mcp_stdio_proxy,
     McpProxySessionState, McpToolCallMeta, DEFAULT_MCP_MIN_BYTES,
 };
+pub use output_budget::{
+    compact_failure_output, compute_water_fill_budgets, fit_sections_to_byte_budget,
+    fold_green_build_lines, is_json_low_level_log_line, slice_utf8_prefix, slice_utf8_suffix,
+    strip_benign_zero_counts, summarize_passing_output, truncate_utf8_head_tail,
+    DEFAULT_INLINE_MAX_BYTES, FAILURE_HEAD_RATIO, GENERAL_HEAD_RATIO,
+};
 pub use pipeline::{detect_content_kind, CompressedPayload, CompressionStrategy, ContentKind};
-pub use read_cache::{ReadCache, ReadMode, ReadResult, ReadStatus};
+pub use pricing::{
+    cache_read_factor_for_model, resolve_input_usd_rates_with_conn, weighted_input_usd_per_token,
+    DEFAULT_CACHED_CONTEXT_SHARE,
+};
+pub use read_cache::{
+    extract_file_outline, extract_outline_symbols, OutlineSymbol, ReadCache, ReadMode, ReadResult,
+    ReadStatus,
+};
 pub use shared_ctx::{ContextScope, SharedContextStore, SharedEntry, ToolCacheEntry};
+pub use snapshot::{
+    build_workspace_snapshot, detect_oversized_workspace_rule_files, evaluate_session_start_input,
+    format_antigravity_session_start_json, format_rule_limit_notice, is_unsafe_snapshot_dir,
+    resolve_workspace_from_payload, OversizedRuleFile, SnapshotOptions, WorkspaceSnapshot,
+    DEFAULT_SCAN_TIMEOUT_MS, MAX_SNAPSHOT_BYTES, RULE_FILE_CAP_BYTES,
+};
+pub use tools::batch_search::{
+    execute_batch_search, BatchSearchRequest, BatchSearchResponse, SearchQueryItem,
+    MAX_BATCH_CONCURRENCY, MAX_BATCH_QUERIES,
+};
+pub use tools::outline_slices::{
+    execute_outline, execute_read_slices, parse_line_range_spec, FileSliceSpec, OutlineRequest,
+    OutlineSlicesResponse, ReadSlicesRequest,
+};
+pub use tools::run_checks::{
+    execute_run_checks, try_parse_direct_allowlisted_exec, unwrap_trivial_windows_powershell,
+    CheckCommandItem, CheckCommandResult, RunChecksRequest, RunChecksResponse,
+};
 pub use store::{
     default_db_path, now_unix_secs, ContextStore, CURRENT_SCHEMA_VERSION, ENV_DB_PATH,
 };
@@ -96,6 +145,7 @@ pub struct ContextEngine {
     ledger: SavingsLedger,
     browser_cache: BrowserReadCache,
     browser_recipes: BrowserRecipeStore,
+    browser_cost: BrowserCostStore,
 }
 
 impl ContextEngine {
@@ -119,6 +169,7 @@ impl ContextEngine {
         let ledger = SavingsLedger::new(store.clone());
         let browser_cache = BrowserReadCache::new(store.clone());
         let browser_recipes = BrowserRecipeStore::new(store.clone());
+        let browser_cost = BrowserCostStore::new(store.clone());
         Ok(Self {
             store,
             ccr,
@@ -128,6 +179,7 @@ impl ContextEngine {
             ledger,
             browser_cache,
             browser_recipes,
+            browser_cost,
         })
     }
 
@@ -161,6 +213,10 @@ impl ContextEngine {
 
     pub fn browser_recipes(&self) -> &BrowserRecipeStore {
         &self.browser_recipes
+    }
+
+    pub fn browser_cost(&self) -> &BrowserCostStore {
+        &self.browser_cost
     }
 
     /// Compress arbitrary text through `SmartCrusher` (JSON) or Stage-0 lossless folds,

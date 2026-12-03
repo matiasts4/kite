@@ -1,0 +1,889 @@
+//! Batched multi-language symbol outlines and targeted line slices backed by `ReadCache`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use crate::ledger::LedgerEventInput;
+use crate::output_budget::{
+    fit_sections_to_byte_budget, truncate_utf8_head_tail, DEFAULT_INLINE_MAX_BYTES,
+    GENERAL_HEAD_RATIO,
+};
+use crate::read_cache::{extract_file_outline, ReadMode, DEFAULT_SESSION_READ_TTL_SECS};
+use crate::store::now_unix_secs;
+use crate::tokens::{estimate_tokens, sha256_hex};
+use crate::ContextEngine;
+
+const MAX_OUTLINE_PATHS: usize = 40;
+const MAX_SLICE_SPECS: usize = 30;
+const MIN_MAX_BYTES: usize = 1_000;
+
+/// Request payload for `kite_outline` (batched structural symbol extraction).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct OutlineRequest {
+    pub cwd: Option<String>,
+    pub paths: Vec<String>,
+    pub max_bytes: Option<usize>,
+    pub fresh: Option<bool>,
+    pub session_id: Option<String>,
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// Targeted line ranges (`[start, end]`, 1-based inclusive) within a single file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileSliceSpec {
+    pub path: String,
+    pub ranges: Vec<[usize; 2]>,
+}
+
+/// Request payload for `kite_read_slices` (combined outlines + targeted file slices).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ReadSlicesRequest {
+    pub cwd: Option<String>,
+    pub outlines: Option<Vec<String>>,
+    pub slices: Option<Vec<FileSliceSpec>>,
+    pub line_ranges: Option<Vec<String>>,
+    pub max_bytes: Option<usize>,
+    pub fresh: Option<bool>,
+    pub session_id: Option<String>,
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// Response returned by both `execute_outline` and `execute_read_slices`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OutlineSlicesResponse {
+    pub text: String,
+    pub files_processed: usize,
+    pub cache_hits: usize,
+    pub diff_deltas: usize,
+    pub raw_bytes: usize,
+    pub delivered_bytes: usize,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Default)]
+struct ExecutionCounters {
+    processed_files: BTreeSet<String>,
+    cache_hits: usize,
+    diff_deltas: usize,
+    raw_bytes: usize,
+}
+
+struct TelemetryMeta<'a> {
+    session_id: &'a str,
+    agent: &'a str,
+    provider: &'a str,
+    model: &'a str,
+    fresh: bool,
+}
+
+/// Parse shorthand `"path:start-end,start2-end2"` (supporting Windows `C:\...` drive prefixes).
+pub fn parse_line_range_spec(spec: &str) -> Option<FileSliceSpec> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let colon = trimmed.rfind(':')?;
+    let bytes = trimmed.as_bytes();
+    if colon == 1 && bytes.first().is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+
+    let path = trimmed[..colon].trim();
+    let ranges_part = trimmed[colon + 1..].trim();
+    if path.is_empty() || ranges_part.is_empty() {
+        return None;
+    }
+
+    let mut ranges = Vec::new();
+    for token in ranges_part.split(',') {
+        let part = token.trim();
+        if part.is_empty() {
+            return None;
+        }
+        if let Some((start_str, end_str)) = part.split_once('-') {
+            let start = start_str.trim().parse::<usize>().ok()?;
+            let end = end_str.trim().parse::<usize>().ok()?;
+            if start == 0 || end < start {
+                return None;
+            }
+            ranges.push([start, end]);
+        } else {
+            let line = part.parse::<usize>().ok()?;
+            if line == 0 {
+                return None;
+            }
+            ranges.push([line, line]);
+        }
+    }
+
+    if ranges.is_empty() {
+        return None;
+    }
+
+    Some(FileSliceSpec {
+        path: path.to_string(),
+        ranges,
+    })
+}
+
+/// Execute batched structural symbol outlines across up to 40 files under a strict UTF-8 byte cap.
+pub fn execute_outline(
+    engine: Option<&ContextEngine>,
+    req: &OutlineRequest,
+) -> OutlineSlicesResponse {
+    let start = Instant::now();
+    let max_bytes = clamp_max_bytes(req.max_bytes);
+    let meta = TelemetryMeta {
+        session_id: non_empty_or(req.session_id.as_deref(), "default"),
+        agent: non_empty_or(req.agent.as_deref(), "kite"),
+        provider: non_empty_or(req.provider.as_deref(), "local"),
+        model: non_empty_or(req.model.as_deref(), "kite-ctx"),
+        fresh: req.fresh.unwrap_or(false),
+    };
+
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut counters = ExecutionCounters::default();
+
+    for raw_path in req.paths.iter().take(MAX_OUTLINE_PATHS) {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        process_outline_path(
+            engine,
+            req.cwd.as_deref(),
+            trimmed,
+            &meta,
+            &mut sections,
+            &mut counters,
+        );
+    }
+
+    finalize_response(sections, max_bytes, counters, start)
+}
+
+/// Execute batched outlines + targeted file slices backed by session `ReadCache`.
+pub fn execute_read_slices(
+    engine: Option<&ContextEngine>,
+    req: &ReadSlicesRequest,
+) -> OutlineSlicesResponse {
+    let start = Instant::now();
+    let max_bytes = clamp_max_bytes(req.max_bytes);
+    let meta = TelemetryMeta {
+        session_id: non_empty_or(req.session_id.as_deref(), "default"),
+        agent: non_empty_or(req.agent.as_deref(), "kite"),
+        provider: non_empty_or(req.provider.as_deref(), "local"),
+        model: non_empty_or(req.model.as_deref(), "kite-ctx"),
+        fresh: req.fresh.unwrap_or(false),
+    };
+
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut counters = ExecutionCounters::default();
+
+    if let Some(outlines) = req.outlines.as_ref() {
+        for raw_path in outlines.iter().take(MAX_OUTLINE_PATHS) {
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            process_outline_path(
+                engine,
+                req.cwd.as_deref(),
+                trimmed,
+                &meta,
+                &mut sections,
+                &mut counters,
+            );
+        }
+    }
+
+    let mut slice_specs: Vec<FileSliceSpec> = Vec::new();
+    if let Some(slices) = req.slices.as_ref() {
+        for spec in slices.iter().take(MAX_SLICE_SPECS) {
+            slice_specs.push(spec.clone());
+        }
+    }
+    if let Some(line_ranges) = req.line_ranges.as_ref() {
+        for raw_spec in line_ranges.iter().take(MAX_SLICE_SPECS) {
+            let trimmed = raw_spec.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(parsed) = parse_line_range_spec(trimmed) {
+                slice_specs.push(parsed);
+            } else {
+                sections.push((
+                    format!("## {trimmed}\n"),
+                    "[error: invalid line range spec]".to_string(),
+                ));
+            }
+        }
+    }
+
+    for spec in slice_specs.iter().take(MAX_SLICE_SPECS) {
+        process_slice_spec(
+            engine,
+            req.cwd.as_deref(),
+            spec,
+            &meta,
+            &mut sections,
+            &mut counters,
+        );
+    }
+
+    finalize_response(sections, max_bytes, counters, start)
+}
+
+fn clamp_max_bytes(requested: Option<usize>) -> usize {
+    requested
+        .unwrap_or(DEFAULT_INLINE_MAX_BYTES)
+        .clamp(MIN_MAX_BYTES, DEFAULT_INLINE_MAX_BYTES)
+}
+
+fn non_empty_or<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+}
+
+fn resolve_path(cwd: Option<&str>, raw_path: &str) -> PathBuf {
+    let p = Path::new(raw_path);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(base) => Path::new(base).join(p),
+        None => std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(p),
+    }
+}
+
+fn canonicalize_display(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path)
+        }
+    });
+    let s = resolved.to_string_lossy().replace('\\', "/");
+    s.strip_prefix("//?/").unwrap_or(&s).to_string()
+}
+
+fn extract_slice_lines(text: &str, start: usize, end: usize) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let s = start.max(1).min(lines.len());
+    let e = end.max(s).min(lines.len());
+    lines[s - 1..e].join("\n")
+}
+
+fn min_created_at_for_session(session_id: &str) -> i64 {
+    if session_id == "default" {
+        now_unix_secs() - DEFAULT_SESSION_READ_TTL_SECS
+    } else {
+        i64::MIN
+    }
+}
+
+fn find_fresh_outline_hit(
+    engine: &ContextEngine,
+    session_id: &str,
+    canonical_path: &str,
+    file_sha: &str,
+) -> Option<usize> {
+    let min_created_at = min_created_at_for_session(session_id);
+    engine
+        .store()
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT turn_index
+                 FROM read_records
+                 WHERE session_id = ?1
+                   AND canonical_path = ?2
+                   AND status = 'fresh'
+                   AND mode = 'signatures'
+                   AND sha256 = ?3
+                   AND created_at >= ?4
+                 ORDER BY id DESC
+                 LIMIT 1",
+            )?;
+            let mut rows = stmt.query(params![session_id, canonical_path, file_sha, min_created_at])?;
+            if let Some(row) = rows.next()? {
+                Ok(Some(row.get::<_, i64>(0)?.max(0) as usize))
+            } else {
+                Ok(None)
+            }
+        })
+        .ok()
+        .flatten()
+}
+
+fn has_modified_prior_read(
+    engine: &ContextEngine,
+    session_id: &str,
+    canonical_path: &str,
+    file_sha: &str,
+) -> bool {
+    let min_created_at = min_created_at_for_session(session_id);
+    engine
+        .store()
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT sha256
+                 FROM read_records
+                 WHERE session_id = ?1
+                   AND canonical_path = ?2
+                   AND status = 'fresh'
+                   AND created_at >= ?3
+                 ORDER BY id DESC
+                 LIMIT 1",
+            )?;
+            let mut rows = stmt.query(params![session_id, canonical_path, min_created_at])?;
+            if let Some(row) = rows.next()? {
+                let prior_sha: String = row.get(0)?;
+                Ok(prior_sha != file_sha)
+            } else {
+                Ok(false)
+            }
+        })
+        .unwrap_or(false)
+}
+
+fn record_outline_ledger(
+    engine: &ContextEngine,
+    meta: &TelemetryMeta<'_>,
+    command_or_tool: &str,
+    raw_text: &str,
+    delivered_text: &str,
+    cache_hit: bool,
+    overhead_ms: u64,
+) {
+    let _ = engine.ledger().record(&LedgerEventInput {
+        session_id: meta.session_id.to_string(),
+        agent: meta.agent.to_string(),
+        provider: meta.provider.to_string(),
+        model: meta.model.to_string(),
+        category: "read".to_string(),
+        command_or_tool: command_or_tool.to_string(),
+        raw_tokens: estimate_tokens(raw_text),
+        compressed_tokens: estimate_tokens(delivered_text),
+        cache_hit,
+        overhead_ms,
+    });
+}
+
+fn process_outline_path(
+    engine: Option<&ContextEngine>,
+    cwd: Option<&str>,
+    display_path: &str,
+    meta: &TelemetryMeta<'_>,
+    sections: &mut Vec<(String, String)>,
+    counters: &mut ExecutionCounters,
+) {
+    let resolved = resolve_path(cwd, display_path);
+    let full_text = match std::fs::read_to_string(&resolved) {
+        Ok(text) => text,
+        Err(err) => {
+            sections.push((
+                format!("## {display_path}\n"),
+                format!("[error: {err}]"),
+            ));
+            return;
+        }
+    };
+
+    let op_start = Instant::now();
+    let total_lines = full_text.lines().count().max(1);
+    let canonical = canonicalize_display(&resolved);
+    counters.processed_files.insert(canonical.clone());
+    counters.raw_bytes += full_text.len();
+
+    let header = format!("## {display_path} ({total_lines} lines)\n");
+
+    let Some(eng) = engine else {
+        let outline = extract_file_outline(display_path, &full_text);
+        sections.push((header, outline));
+        return;
+    };
+
+    let file_sha = sha256_hex(&full_text);
+    if !meta.fresh {
+        if let Some(turn_index) = find_fresh_outline_hit(eng, meta.session_id, &canonical, &file_sha) {
+            counters.cache_hits += 1;
+            let short_sha = &file_sha[..12];
+            let stub = format!(
+                "[Unchanged outline since read #{turn_index} — sha256:{short_sha} ({total_lines} lines). Pass fresh: true for full outline]"
+            );
+            record_outline_ledger(
+                eng,
+                meta,
+                "outline:stub",
+                &full_text,
+                &stub,
+                true,
+                op_start.elapsed().as_millis() as u64,
+            );
+            sections.push((header, stub));
+            return;
+        }
+    }
+
+    let outline = extract_file_outline(display_path, &full_text);
+    // Persist as `ReadMode::Signatures` (`line_start = 0, line_end = 0`) so outline reads
+    // never falsely satisfy future `Lines`/`Full` body-coverage checks in `ReadCache`.
+    let _ = eng
+        .reads()
+        .read_file(meta.session_id, &resolved, ReadMode::Signatures, meta.fresh);
+    record_outline_ledger(
+        eng,
+        meta,
+        "read:outline",
+        &full_text,
+        &outline,
+        false,
+        op_start.elapsed().as_millis() as u64,
+    );
+    sections.push((header, outline));
+}
+
+fn process_slice_spec(
+    engine: Option<&ContextEngine>,
+    cwd: Option<&str>,
+    spec: &FileSliceSpec,
+    meta: &TelemetryMeta<'_>,
+    sections: &mut Vec<(String, String)>,
+    counters: &mut ExecutionCounters,
+) {
+    let display_path = spec.path.trim();
+    if display_path.is_empty() || spec.ranges.is_empty() {
+        return;
+    }
+
+    let resolved = resolve_path(cwd, display_path);
+    let full_text = match std::fs::read_to_string(&resolved) {
+        Ok(text) => text,
+        Err(err) => {
+            sections.push((
+                format!("## {display_path}\n"),
+                format!("[error: {err}]"),
+            ));
+            return;
+        }
+    };
+
+    let total_lines = full_text.lines().count().max(1);
+    let canonical = canonicalize_display(&resolved);
+    counters.processed_files.insert(canonical.clone());
+    let file_sha = sha256_hex(&full_text);
+
+    for &[raw_s, raw_e] in &spec.ranges {
+        let start_line = raw_s.max(1).min(total_lines);
+        let end_line = raw_e.max(start_line).min(total_lines);
+        let slice_text = extract_slice_lines(&full_text, start_line, end_line);
+        counters.raw_bytes += slice_text.len();
+
+        let header = format!("## {display_path}:{start_line}-{end_line}\n");
+
+        let Some(eng) = engine else {
+            sections.push((header, slice_text));
+            continue;
+        };
+
+        let body = if !meta.fresh && has_modified_prior_read(eng, meta.session_id, &canonical, &file_sha) {
+            match eng.read_file_with_telemetry(
+                meta.session_id,
+                &resolved,
+                ReadMode::Diff,
+                false,
+                meta.agent,
+                meta.provider,
+                meta.model,
+            ) {
+                Ok(res) if res.delta_diff => {
+                    counters.diff_deltas += 1;
+                    res.content
+                }
+                Ok(res) if res.deduplicated => {
+                    counters.cache_hits += 1;
+                    res.content
+                }
+                Ok(_) => slice_text,
+                Err(err) => format!("[error: {err}]"),
+            }
+        } else {
+            match eng.read_file_with_telemetry(
+                meta.session_id,
+                &resolved,
+                ReadMode::Lines(start_line, end_line),
+                meta.fresh,
+                meta.agent,
+                meta.provider,
+                meta.model,
+            ) {
+                Ok(res) => {
+                    if res.deduplicated {
+                        counters.cache_hits += 1;
+                    }
+                    if res.delta_diff {
+                        counters.diff_deltas += 1;
+                    }
+                    res.content
+                }
+                Err(err) => format!("[error: {err}]"),
+            }
+        };
+
+        sections.push((header, body));
+    }
+}
+
+fn finalize_response(
+    sections: Vec<(String, String)>,
+    max_bytes: usize,
+    counters: ExecutionCounters,
+    start: Instant,
+) -> OutlineSlicesResponse {
+    let text = if sections.is_empty() {
+        String::new()
+    } else {
+        let sep_bytes = sections.len().saturating_sub(1) * 2;
+        let budget = max_bytes.saturating_sub(sep_bytes);
+        let fitted = fit_sections_to_byte_budget(&sections, budget, GENERAL_HEAD_RATIO);
+        let mut joined = fitted
+            .into_iter()
+            .map(|(label, body)| {
+                if body.is_empty() {
+                    label.trim_end_matches('\n').to_string()
+                } else {
+                    format!("{label}{body}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if joined.len() > max_bytes {
+            joined = truncate_utf8_head_tail(&joined, max_bytes, GENERAL_HEAD_RATIO, None);
+        }
+        joined
+    };
+
+    let delivered_bytes = text.len();
+    OutlineSlicesResponse {
+        text,
+        files_processed: counters.processed_files.len(),
+        cache_hits: counters.cache_hits,
+        diff_deltas: counters.diff_deltas,
+        raw_bytes: counters.raw_bytes,
+        delivered_bytes,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    fn temp_workspace(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kite_ctx_outline_slices_{name}_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parse_line_range_spec_handles_windows_paths_and_multi_ranges() {
+        let win = parse_line_range_spec(r"C:\Users\dev\kite\src\app.rs:10-25,40-50").unwrap();
+        assert_eq!(win.path, r"C:\Users\dev\kite\src\app.rs");
+        assert_eq!(win.ranges, vec![[10, 25], [40, 50]]);
+
+        let win_fwd = parse_line_range_spec("D:/repo/main.ts:5-12").unwrap();
+        assert_eq!(win_fwd.path, "D:/repo/main.ts");
+        assert_eq!(win_fwd.ranges, vec![[5, 12]]);
+
+        let single = parse_line_range_spec("src/lib.rs:42").unwrap();
+        assert_eq!(single.path, "src/lib.rs");
+        assert_eq!(single.ranges, vec![[42, 42]]);
+
+        assert!(parse_line_range_spec(r"C:\Users\dev\no_ranges.rs").is_none());
+        assert!(parse_line_range_spec("C:").is_none());
+        assert!(parse_line_range_spec("src/lib.rs:20-10").is_none());
+        assert!(parse_line_range_spec("src/lib.rs:0-10").is_none());
+        assert!(parse_line_range_spec(":10-20").is_none());
+        assert!(parse_line_range_spec("src/lib.rs:10-20,").is_none());
+    }
+
+    #[test]
+    fn execute_outline_extracts_multiple_languages_and_deduplicates_per_session() {
+        let dir = temp_workspace("multi_lang");
+        std::fs::write(
+            dir.join("lib.rs"),
+            "pub struct Engine {\n    pub port: u16,\n}\n\npub fn start_server() -> bool {\n    true\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("api.ts"),
+            "export interface User {\n  id: string;\n}\nexport const fetchUser = async (id: string) => {\n  return id;\n};\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("worker.py"),
+            "class Worker:\n    def run(self):\n        return 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.go"),
+            "package main\nfunc serve() {\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("App.vue"),
+            "<template>\n  <main id=\"app\"></main>\n</template>\n<script setup>\nexport function init() {}\n</script>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("theme.scss"),
+            "@media (min-width: 600px) {\n  .card { color: red; }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("README.md"),
+            "# Architecture\nOverview text\n## Storage\nDetails\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[package]\nname = \"kite\"\n[dependencies]\nserde = \"1\"\n",
+        )
+        .unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let req = OutlineRequest {
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            paths: vec![
+                "lib.rs".to_string(),
+                "api.ts".to_string(),
+                "worker.py".to_string(),
+                "main.go".to_string(),
+                "App.vue".to_string(),
+                "theme.scss".to_string(),
+                "README.md".to_string(),
+                "config.toml".to_string(),
+            ],
+            session_id: Some("sess-outline-1".to_string()),
+            ..Default::default()
+        };
+
+        let first = execute_outline(Some(&engine), &req);
+        assert_eq!(first.files_processed, 8);
+        assert_eq!(first.cache_hits, 0);
+        assert!(first.text.contains("[1-3] pub struct Engine"));
+        assert!(first.text.contains("[5-7] pub fn start_server"));
+        assert!(first.text.contains("export interface User"));
+        assert!(first.text.contains("class Worker"));
+        assert!(first.text.contains("func serve()"));
+        assert!(first.text.contains("export function init()"));
+        assert!(first.text.contains("@media (min-width: 600px)"));
+        assert!(first.text.contains("# Architecture"));
+        assert!(first.text.contains("[package]"));
+        assert!(first.delivered_bytes <= DEFAULT_INLINE_MAX_BYTES);
+        assert_eq!(first.delivered_bytes, first.text.len());
+
+        // Repeat unchanged outline inside the same session -> cache stubs!
+        let second = execute_outline(Some(&engine), &req);
+        assert_eq!(second.files_processed, 8);
+        assert_eq!(second.cache_hits, 8);
+        assert!(second.text.contains("Unchanged outline"));
+
+        // `fresh: true` bypasses cache stubs
+        let mut fresh_req = req.clone();
+        fresh_req.fresh = Some(true);
+        let third = execute_outline(Some(&engine), &fresh_req);
+        assert_eq!(third.cache_hits, 0);
+        assert!(third.text.contains("pub fn start_server"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_outline_respects_water_filling_byte_cap() {
+        let dir = temp_workspace("waterfill");
+        let mut paths = Vec::new();
+        for idx in 0..8 {
+            let name = format!("mod_{idx}.rs");
+            let mut body = String::new();
+            for f in 0..80 {
+                body.push_str(&format!(
+                    "pub fn module_{idx}_function_{f}(arg: usize) -> usize {{ arg + {f} }} // 🚀\n"
+                ));
+            }
+            std::fs::write(dir.join(&name), body).unwrap();
+            paths.push(name);
+        }
+
+        let res = execute_outline(
+            None,
+            &OutlineRequest {
+                cwd: Some(dir.to_string_lossy().into_owned()),
+                paths: paths.clone(),
+                max_bytes: Some(2_400),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res.files_processed, 8);
+        assert!(res.text.len() <= 2_400);
+        assert_eq!(res.delivered_bytes, res.text.len());
+        assert!(res.raw_bytes > res.delivered_bytes);
+
+        // Clamping checks: above 8800 clamps to DEFAULT_INLINE_MAX_BYTES (8800)
+        let capped = execute_outline(
+            None,
+            &OutlineRequest {
+                cwd: Some(dir.to_string_lossy().into_owned()),
+                paths,
+                max_bytes: Some(25_000),
+                ..Default::default()
+            },
+        );
+        assert!(capped.text.len() <= DEFAULT_INLINE_MAX_BYTES);
+        assert_eq!(capped.delivered_bytes, capped.text.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_read_slices_emits_cache_stubs_and_diff_deltas() {
+        let dir = temp_workspace("slices_cache_diff");
+        let file_path = dir.join("service.rs");
+        let v1 = (1..=60)
+            .map(|i| format!("pub fn step_{i}() -> usize {{ {i} }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file_path, &v1).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let req = ReadSlicesRequest {
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            line_ranges: Some(vec!["service.rs:10-20".to_string()]),
+            session_id: Some("sess-slices-1".to_string()),
+            ..Default::default()
+        };
+
+        // 1. Initial slice read delivers targeted lines
+        let r1 = execute_read_slices(Some(&engine), &req);
+        assert_eq!(r1.files_processed, 1);
+        assert_eq!(r1.cache_hits, 0);
+        assert_eq!(r1.diff_deltas, 0);
+        assert!(r1.text.contains("step_10"));
+        assert!(r1.text.contains("step_20"));
+        assert!(!r1.text.contains("step_1("));
+        assert!(r1.text.len() <= DEFAULT_INLINE_MAX_BYTES);
+
+        // 2. Unchanged repeat slice inside same session emits compact cache stub
+        let r2 = execute_read_slices(Some(&engine), &req);
+        assert_eq!(r2.files_processed, 1);
+        assert_eq!(r2.cache_hits, 1);
+        assert_eq!(r2.diff_deltas, 0);
+        assert!(r2.text.contains("Unchanged since read #1"));
+
+        // 3. Edit file on disk -> emits unified diff delta
+        let v2 = v1.replace("step_15() -> usize { 15 }", "step_15() -> usize { 999 }");
+        std::fs::write(&file_path, &v2).unwrap();
+
+        let r3 = execute_read_slices(Some(&engine), &req);
+        assert_eq!(r3.files_processed, 1);
+        assert_eq!(r3.diff_deltas, 1);
+        assert!(r3.text.contains("Modified since read #"));
+        assert!(r3.text.contains("-pub fn step_15() -> usize { 15 }"));
+        assert!(r3.text.contains("+pub fn step_15() -> usize { 999 }"));
+
+        // 4. `fresh: true` delivers exact fresh lines instead of stub
+        let mut fresh_req = req.clone();
+        fresh_req.fresh = Some(true);
+        let r4 = execute_read_slices(Some(&engine), &fresh_req);
+        assert_eq!(r4.cache_hits, 0);
+        assert_eq!(r4.diff_deltas, 0);
+        assert!(r4.text.contains("step_15() -> usize { 999 }"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_read_slices_combines_outlines_and_slices_without_breaking_read_cache_invariants() {
+        let dir = temp_workspace("combined");
+        let a_path = dir.join("alpha.rs");
+        let b_path = dir.join("beta.ts");
+        let a_src = (1..=40)
+            .map(|i| format!("pub fn alpha_{i}() -> usize {{ {i} }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&a_path, &a_src).unwrap();
+        std::fs::write(
+            &b_path,
+            "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+        )
+        .unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+
+        // First outline alpha.rs, then slice alpha.rs:5-10 in the same session:
+        // Outline must NOT satisfy the slice body read!
+        let outline_res = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: Some(dir.to_string_lossy().into_owned()),
+                paths: vec!["alpha.rs".to_string()],
+                session_id: Some("sess-combined".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(outline_res.cache_hits, 0);
+        assert!(outline_res.text.contains("[1-1] pub fn alpha_1"));
+
+        let combined = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd: Some(dir.to_string_lossy().into_owned()),
+                outlines: Some(vec!["beta.ts".to_string()]),
+                slices: Some(vec![FileSliceSpec {
+                    path: "alpha.rs".to_string(),
+                    ranges: vec![[5, 10]],
+                }]),
+                session_id: Some("sess-combined".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(combined.files_processed, 2);
+        assert_eq!(combined.cache_hits, 0);
+        assert!(combined.text.contains("export function greet"));
+        assert!(combined.text.contains("pub fn alpha_5()"));
+        assert!(combined.text.contains("pub fn alpha_10()"));
+        assert!(combined.text.len() <= DEFAULT_INLINE_MAX_BYTES);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

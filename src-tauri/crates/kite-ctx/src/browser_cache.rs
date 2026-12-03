@@ -164,7 +164,7 @@ fn radix_id_re() -> &'static Regex {
 
 fn ref_handle_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?:^|\s)\[?(?:ref=)?@?e\d+\]?(?:\s|$)").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?:^|\s)\[?(?:ref=)?@?[ea]\d+\]?(?:\s|$)").unwrap())
 }
 
 fn jwt_secret_re() -> &'static Regex {
@@ -552,7 +552,7 @@ fn parse_ax_json(raw: &str) -> Option<Vec<AxNode>> {
 
 fn line_ref_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?:\[(?:ref=)?(@?e\d+)\]|^(@e\d+)\s+|\((@e\d+)\))").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?:\[(?:ref=)?(@?[ea]\d+)\]|^(@[ea]\d+)\s+|\((@[ea]\d+)\))").unwrap())
 }
 
 fn line_value_re() -> &'static Regex {
@@ -767,7 +767,7 @@ pub fn compute_ax_hashes(nodes: &[AxNode]) -> (String, String) {
     )
 }
 
-fn format_ax_node_line(n: &AxNode) -> String {
+pub(crate) fn format_ax_node_line(n: &AxNode) -> String {
     let indent = "  ".repeat(n.depth.min(8));
     let mut line = format!("{indent}{}", n.role);
     if !n.name.is_empty() {
@@ -793,7 +793,7 @@ fn format_ax_node_line(n: &AxNode) -> String {
     line
 }
 
-fn render_nodes_canonical(nodes: &[AxNode]) -> String {
+pub fn render_nodes_canonical(nodes: &[AxNode]) -> String {
     nodes
         .iter()
         .map(format_ax_node_line)
@@ -841,6 +841,108 @@ fn sanitize_and_key_nodes(raw_nodes: Vec<AxNode>) -> Vec<AxNode> {
             n
         })
         .collect()
+}
+
+fn is_overlay_container_role(role: &str) -> bool {
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "listbox" | "dialog" | "alertdialog" | "menu"
+    )
+}
+
+fn has_overlay_container(nodes: &[AxNode]) -> bool {
+    nodes.iter().any(|n| {
+        is_overlay_container_role(&n.role)
+            || n.landmark
+                .as_deref()
+                .is_some_and(|lm| matches!(lm, "dialog" | "alertdialog"))
+    })
+}
+
+fn compute_overlay_only_delta(
+    prior: &[AxNode],
+    current: &[AxNode],
+) -> (String, usize, usize, usize) {
+    let prior_map: HashMap<&str, &AxNode> =
+        prior.iter().map(|n| (n.stable_key.as_str(), n)).collect();
+    let current_keys: HashSet<&str> = current.iter().map(|n| n.stable_key.as_str()).collect();
+
+    let mut lines = Vec::new();
+    let mut added = 0usize;
+    let mut modified = 0usize;
+    let mut removed = 0usize;
+
+    for node in current {
+        match prior_map.get(node.stable_key.as_str()) {
+            None => {
+                added += 1;
+                lines.push(format!("+ {}", format_ax_node_line(node).trim_start()));
+            }
+            Some(prev) => {
+                let changed = prev.name != node.name
+                    || prev.value != node.value
+                    || prev.disabled != node.disabled
+                    || prev.checked != node.checked
+                    || prev.expanded != node.expanded;
+                if changed {
+                    modified += 1;
+                    lines.push(format!("~ {}", format_ax_node_line(node).trim_start()));
+                }
+            }
+        }
+    }
+
+    for prev in prior {
+        if !current_keys.contains(prev.stable_key.as_str()) {
+            removed += 1;
+        }
+    }
+
+    (lines.join("\n"), added, modified, removed)
+}
+
+fn is_unlabeled_chrome_cluster(nodes: &[AxNode]) -> bool {
+    if nodes.len() < 6 {
+        return false;
+    }
+    let nav_like = nodes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.role.to_ascii_lowercase().as_str(),
+                "link"
+                    | "button"
+                    | "menuitem"
+                    | "menuitemcheckbox"
+                    | "menuitemradio"
+                    | "tab"
+                    | "textbox"
+                    | "searchbox"
+                    | "clickable"
+                    | "heading"
+            )
+        })
+        .count();
+    let nav_actions = nodes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.role.to_ascii_lowercase().as_str(),
+                "link" | "button" | "menuitem" | "tab"
+            )
+        })
+        .count();
+    nav_like * 2 >= nodes.len() && nav_actions >= 4
+}
+
+fn format_ref_range_hint(nodes: &[AxNode]) -> String {
+    let first = nodes.iter().find_map(|n| n.ref_id.as_deref());
+    let last = nodes.iter().rev().find_map(|n| n.ref_id.as_deref());
+    match (first, last) {
+        (Some(a), Some(b)) if a != b => format!(", refs {a}..{b}"),
+        (Some(a), _) => format!(", ref {a}"),
+        _ => String::new(),
+    }
 }
 
 fn compute_semantic_delta(prior: &[AxNode], current: &[AxNode]) -> (String, usize, usize, usize) {
@@ -927,13 +1029,13 @@ impl BrowserReadCache {
         Self { store }
     }
 
-    /// Invalidate all fresh snapshots for `(session_id, tab_id)` (e.g. on reload/navigation).
+    /// Invalidate all fresh/stale snapshots for `(session_id, tab_id)` (e.g. on reload/navigation).
     pub fn invalidate_tab(&self, session_id: &str, tab_id: &str) -> Result<usize> {
         let updated = self.store.with_conn(|conn| {
             let count = conn.execute(
                 "UPDATE browser_snapshots
-                 SET status = 'stale'
-                 WHERE session_id = ?1 AND tab_id = ?2 AND status = 'fresh'",
+                 SET status = 'invalidated'
+                 WHERE session_id = ?1 AND tab_id = ?2 AND status IN ('fresh', 'stale')",
                 params![session_id, tab_id],
             )?;
             Ok(count)
@@ -941,15 +1043,29 @@ impl BrowserReadCache {
         Ok(updated)
     }
 
-    /// Ingest an accessibility snapshot, returning an unchanged stub, semantic delta,
-    /// origin-chrome-stripped view, or full snapshot while storing full recovery in CCR.
+    /// Ingest an accessibility snapshot, returning an unchanged/restored stub, semantic delta,
+    /// overlay delta, origin-chrome-stripped view, or full snapshot while storing full recovery in CCR.
     pub fn ingest_snapshot(
         &self,
         input: &BrowserSnapshotInput,
         ccr: &CcrStore,
         ledger: &SavingsLedger,
     ) -> Result<BrowserSnapshotResult> {
+        self.ingest_snapshot_for_channel(input, ccr, ledger, "browser", None)
+    }
+
+    /// Channel-aware snapshot ingestion (`"browser"` vs `"android"`), preserving identical
+    /// delta/stub/chrome mechanics while separating ledger telemetry and baseline token accounting.
+    pub fn ingest_snapshot_for_channel(
+        &self,
+        input: &BrowserSnapshotInput,
+        ccr: &CcrStore,
+        ledger: &SavingsLedger,
+        channel: &str,
+        raw_tokens_override: Option<usize>,
+    ) -> Result<BrowserSnapshotResult> {
         let start = std::time::Instant::now();
+        let is_android = channel == "android";
         let origin = extract_origin(&input.url);
         let canonical_route = canonicalize_route(&input.url);
         let redacted_raw = redact_sensitive_browser_text(&input.raw_text);
@@ -963,142 +1079,217 @@ impl BrowserReadCache {
         } else {
             redacted_raw.clone()
         };
-        let raw_tokens = estimate_tokens(&canonical_text);
+        let ax_tokens = estimate_tokens(&canonical_text);
+        let raw_tokens = raw_tokens_override.unwrap_or(ax_tokens).max(ax_tokens);
         let (full_hash, structure_hash) = compute_ax_hashes(&nodes);
 
+        let ccr_kind = if is_android {
+            "android_layout"
+        } else {
+            "browser_snapshot"
+        };
         let ccr_hash = if !canonical_text.trim().is_empty() {
             let preview: String = canonical_text.chars().take(240).collect();
-            Some(ccr.put(
-                &canonical_text,
-                &preview,
-                "browser_snapshot",
-                &canonical_route,
-            )?)
+            Some(ccr.put(&canonical_text, &preview, ccr_kind, &canonical_route)?)
         } else {
             None
         };
 
-        let prior = self.latest_fresh_snapshot(
+        let recent = self.recent_route_snapshots(
             &input.session_id,
             &input.tab_id,
             &origin,
             &canonical_route,
+            4,
         )?;
-        let next_turn = prior.as_ref().map_or(1, |p| p.turn_index + 1);
+        let prior = recent.first();
+        let next_turn = prior.map_or(1, |p| p.turn_index + 1);
 
-        // 1. Unchanged stub (~18-25 tokens) when full_hash matches.
+        // 1. Unchanged or restored base-layer stub (~18-28 tokens) when full_hash matches any layer in the ring.
         if !input.fresh && input.mode != BrowserReadMode::Full {
-            if let Some(ref prev) = prior {
-                if prev.full_hash == full_hash {
-                    let ccr_ref = prev
-                        .ccr_hash
-                        .clone()
-                        .or_else(|| ccr_hash.clone())
-                        .unwrap_or_default();
-                    let short_h = &full_hash[..8.min(full_hash.len())];
-                    let stub = if ccr_ref.is_empty() {
-                        format!("[Unchanged #{} ({}) h:{short_h}]", prev.turn_index, canonical_route)
-                    } else {
-                        format!(
-                            "[Unchanged #{} ({}) h:{short_h} — <<ccr:{ccr_ref}>>]",
-                            prev.turn_index, canonical_route
-                        )
-                    };
-                    let delivered_tokens = estimate_tokens(&stub);
-                    let _ = ledger.record(&LedgerEventInput {
-                        session_id: input.session_id.clone(),
-                        agent: input.agent.clone(),
-                        provider: input.provider.clone(),
-                        model: input.model.clone(),
-                        category: "browser".to_string(),
-                        command_or_tool: "browser:snapshot_stub".to_string(),
-                        raw_tokens,
-                        compressed_tokens: delivered_tokens,
-                        cache_hit: true,
-                        overhead_ms: start.elapsed().as_millis() as u64,
-                    });
-                    return Ok(BrowserSnapshotResult {
-                        outcome: BrowserSnapshotOutcome::UnchangedStub,
-                        text: stub,
-                        origin,
-                        canonical_route,
-                        full_hash,
-                        structure_hash,
-                        chrome_hash: None,
-                        ccr_hash: Some(ccr_ref).filter(|s| !s.is_empty()),
-                        raw_tokens,
+            if let Some((ring_idx, matched)) = recent
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.full_hash == full_hash)
+            {
+                let ccr_ref = matched
+                    .ccr_hash
+                    .clone()
+                    .or_else(|| ccr_hash.clone())
+                    .unwrap_or_default();
+                let short_h = &full_hash[..8.min(full_hash.len())];
+                let verb = if ring_idx == 0 { "Unchanged" } else { "Restored" };
+                let stub = if ccr_ref.is_empty() {
+                    format!("[{verb} #{} ({}) h:{short_h}]", matched.turn_index, canonical_route)
+                } else {
+                    format!(
+                        "[{verb} #{} ({}) h:{short_h} — <<ccr:{ccr_ref}>>]",
+                        matched.turn_index, canonical_route
+                    )
+                };
+                let delivered_tokens = estimate_tokens(&stub);
+                if ring_idx > 0 {
+                    if let Some(latest) = prior {
+                        self.mark_snapshot_status(latest.id, "stale")?;
+                    }
+                    self.insert_snapshot_row(
+                        &input.session_id,
+                        &input.tab_id,
+                        &origin,
+                        &canonical_route,
+                        &full_hash,
+                        &structure_hash,
+                        None,
+                        next_turn,
+                        Some(ccr_ref.as_str()).filter(|s| !s.is_empty()),
+                        &nodes,
                         delivered_tokens,
-                        tokens_saved: raw_tokens.saturating_sub(delivered_tokens),
-                        turn_index: prev.turn_index,
-                        node_count: nodes.len(),
-                    });
+                    )?;
                 }
+                let _ = ledger.record(&LedgerEventInput {
+                    session_id: input.session_id.clone(),
+                    agent: input.agent.clone(),
+                    provider: input.provider.clone(),
+                    model: input.model.clone(),
+                    category: channel.to_string(),
+                    command_or_tool: if is_android {
+                        "android:layout_stub".to_string()
+                    } else {
+                        "browser:snapshot_stub".to_string()
+                    },
+                    raw_tokens,
+                    compressed_tokens: delivered_tokens,
+                    cache_hit: true,
+                    overhead_ms: start.elapsed().as_millis() as u64,
+                });
+                return Ok(BrowserSnapshotResult {
+                    outcome: BrowserSnapshotOutcome::UnchangedStub,
+                    text: stub,
+                    origin,
+                    canonical_route,
+                    full_hash,
+                    structure_hash,
+                    chrome_hash: None,
+                    ccr_hash: Some(ccr_ref).filter(|s| !s.is_empty()),
+                    raw_tokens,
+                    delivered_tokens,
+                    tokens_saved: raw_tokens.saturating_sub(delivered_tokens),
+                    turn_index: if ring_idx == 0 { matched.turn_index } else { next_turn },
+                    node_count: nodes.len(),
+                });
             }
         }
 
-        // 2. Semantic delta on mutated same-route snapshots (with >45% & break-even fallback).
-        if !input.fresh && matches!(input.mode, BrowserReadMode::Auto | BrowserReadMode::Diff) {
-            if let Some(ref prev) = prior {
-                if prev.full_hash != full_hash {
-                    if let Ok(prev_nodes) = serde_json::from_str::<Vec<AxNode>>(&prev.nodes_json) {
-                        let (delta_body, added, modified, removed) =
-                            compute_semantic_delta(&prev_nodes, &nodes);
-                        let changed = added + modified + removed;
-                        let denom = prev_nodes.len().max(nodes.len()).max(1);
-                        let ccr_tag = ccr_hash
-                            .as_deref()
-                            .map(|h| format!(" — <<ccr:{h}>>"))
-                            .unwrap_or_default();
-                        let delta_text = format!(
-                            "[AX delta vs #{} ({}) +{added} ~{modified} -{removed}{ccr_tag}]\n{delta_body}",
-                            prev.turn_index, canonical_route
+        // 2. Overlay-aware semantic delta against best matching snapshot in the route ring.
+        if !input.fresh && matches!(input.mode, BrowserReadMode::Auto | BrowserReadMode::Diff) && !recent.is_empty() {
+            let ccr_tag = ccr_hash
+                .as_deref()
+                .map(|h| format!(" — <<ccr:{h}>>"))
+                .unwrap_or_default();
+
+            let mut best_delta: Option<(usize, String, usize)> = None;
+            let mut latest_prev_nodes: Option<Vec<AxNode>> = None;
+
+            for (idx, cand) in recent.iter().enumerate() {
+                if cand.full_hash == full_hash {
+                    continue;
+                }
+                let Ok(prev_nodes) = serde_json::from_str::<Vec<AxNode>>(&cand.nodes_json) else {
+                    continue;
+                };
+                if idx == 0 {
+                    latest_prev_nodes = Some(prev_nodes.clone());
+                }
+                let (delta_body, added, modified, removed) =
+                    compute_semantic_delta(&prev_nodes, &nodes);
+                let changed = added + modified + removed;
+                let denom = prev_nodes.len().max(nodes.len()).max(1);
+                let delta_header = if is_android { "Layout delta" } else { "AX delta" };
+                let delta_text = format!(
+                    "[{delta_header} vs #{} ({}) +{added} ~{modified} -{removed}{ccr_tag}]\n{delta_body}",
+                    cand.turn_index, canonical_route
+                );
+                let delta_tokens = estimate_tokens(&delta_text);
+                if changed * 100 <= denom * 45 && delta_tokens < ax_tokens {
+                    let take = match &best_delta {
+                        None => true,
+                        Some((_, _, best_tok)) => delta_tokens < *best_tok,
+                    };
+                    if take {
+                        best_delta = Some((idx, delta_text, delta_tokens));
+                    }
+                }
+            }
+
+            // Overlay-open fast path (Radix/Shadcn aria-hidden hides background while adding dropdown/dialog).
+            if best_delta.is_none() && has_overlay_container(&nodes) {
+                if let (Some(latest), Some(prev_nodes)) = (prior, latest_prev_nodes.as_ref()) {
+                    let (overlay_body, added, modified, removed) =
+                        compute_overlay_only_delta(prev_nodes, &nodes);
+                    if removed * 100 >= prev_nodes.len().max(1) * 45
+                        && (added + modified) > 0
+                        && (added + modified) <= 64
+                    {
+                        let overlay_text = format!(
+                            "[Overlay opened over #{} ({}) +{added} ~{modified} (background aria-hidden: {removed}){ccr_tag}]\n{overlay_body}",
+                            latest.turn_index, canonical_route
                         );
-                        let delta_tokens = estimate_tokens(&delta_text);
-                        if changed * 100 <= denom * 45 && delta_tokens < raw_tokens {
-                            self.mark_snapshot_status(prev.id, "stale")?;
-                            self.insert_snapshot_row(
-                                &input.session_id,
-                                &input.tab_id,
-                                &origin,
-                                &canonical_route,
-                                &full_hash,
-                                &structure_hash,
-                                None,
-                                next_turn,
-                                ccr_hash.as_deref(),
-                                &nodes,
-                                delta_tokens,
-                            )?;
-                            let _ = ledger.record(&LedgerEventInput {
-                                session_id: input.session_id.clone(),
-                                agent: input.agent.clone(),
-                                provider: input.provider.clone(),
-                                model: input.model.clone(),
-                                category: "browser".to_string(),
-                                command_or_tool: "browser:ax_diff".to_string(),
-                                raw_tokens,
-                                compressed_tokens: delta_tokens,
-                                cache_hit: false,
-                                overhead_ms: start.elapsed().as_millis() as u64,
-                            });
-                            return Ok(BrowserSnapshotResult {
-                                outcome: BrowserSnapshotOutcome::SemanticDelta,
-                                text: delta_text,
-                                origin,
-                                canonical_route,
-                                full_hash,
-                                structure_hash,
-                                chrome_hash: None,
-                                ccr_hash,
-                                raw_tokens,
-                                delivered_tokens: delta_tokens,
-                                tokens_saved: raw_tokens.saturating_sub(delta_tokens),
-                                turn_index: next_turn,
-                                node_count: nodes.len(),
-                            });
+                        let overlay_tokens = estimate_tokens(&overlay_text);
+                        if overlay_tokens < ax_tokens {
+                            best_delta = Some((0, overlay_text, overlay_tokens));
                         }
                     }
                 }
+            }
+
+            if let Some((_, delta_text, delta_tokens)) = best_delta {
+                if let Some(latest) = prior {
+                    self.mark_snapshot_status(latest.id, "stale")?;
+                }
+                self.insert_snapshot_row(
+                    &input.session_id,
+                    &input.tab_id,
+                    &origin,
+                    &canonical_route,
+                    &full_hash,
+                    &structure_hash,
+                    None,
+                    next_turn,
+                    ccr_hash.as_deref(),
+                    &nodes,
+                    delta_tokens,
+                )?;
+                let _ = ledger.record(&LedgerEventInput {
+                    session_id: input.session_id.clone(),
+                    agent: input.agent.clone(),
+                    provider: input.provider.clone(),
+                    model: input.model.clone(),
+                    category: channel.to_string(),
+                    command_or_tool: if is_android {
+                        "android:layout_diff".to_string()
+                    } else {
+                        "browser:ax_diff".to_string()
+                    },
+                    raw_tokens,
+                    compressed_tokens: delta_tokens,
+                    cache_hit: false,
+                    overhead_ms: start.elapsed().as_millis() as u64,
+                });
+                return Ok(BrowserSnapshotResult {
+                    outcome: BrowserSnapshotOutcome::SemanticDelta,
+                    text: delta_text,
+                    origin,
+                    canonical_route,
+                    full_hash,
+                    structure_hash,
+                    chrome_hash: None,
+                    ccr_hash,
+                    raw_tokens,
+                    delivered_tokens: delta_tokens,
+                    tokens_saved: raw_tokens.saturating_sub(delta_tokens),
+                    turn_index: next_turn,
+                    node_count: nodes.len(),
+                });
             }
         }
 
@@ -1118,7 +1309,7 @@ impl BrowserReadCache {
             }
         };
 
-        if let Some(ref prev) = prior {
+        if let Some(prev) = prior {
             let status = if prev.full_hash == full_hash {
                 "superseded"
             } else {
@@ -1142,23 +1333,24 @@ impl BrowserReadCache {
             delivered_tokens,
         )?;
 
-        let outcome = if chrome_stripped && delivered_tokens < raw_tokens {
+        let outcome = if chrome_stripped && delivered_tokens < ax_tokens {
             BrowserSnapshotOutcome::ChromeStrippedFull
         } else {
             BrowserSnapshotOutcome::Full
         };
 
-        let feature_label = if outcome == BrowserSnapshotOutcome::ChromeStrippedFull {
-            "browser:chrome_strip"
-        } else {
-            "browser:snapshot_full"
+        let feature_label = match (is_android, outcome == BrowserSnapshotOutcome::ChromeStrippedFull) {
+            (true, true) => "android:chrome_strip",
+            (true, false) => "android:layout_full",
+            (false, true) => "browser:chrome_strip",
+            (false, false) => "browser:snapshot_full",
         };
         let _ = ledger.record(&LedgerEventInput {
             session_id: input.session_id.clone(),
             agent: input.agent.clone(),
             provider: input.provider.clone(),
             model: input.model.clone(),
-            category: "browser".to_string(),
+            category: channel.to_string(),
             command_or_tool: feature_label.to_string(),
             raw_tokens,
             compressed_tokens: delivered_tokens,
@@ -1183,6 +1375,98 @@ impl BrowserReadCache {
         })
     }
 
+    fn factor_chrome_run(
+        &self,
+        session_id: &str,
+        origin: &str,
+        role_key: &str,
+        subtree: &[AxNode],
+        ccr: &CcrStore,
+        out_lines: &mut Vec<String>,
+        chrome_hashes: &mut Vec<String>,
+    ) -> Result<bool> {
+        let subtree_text = render_nodes_canonical(subtree);
+        // Hash canonical node semantics without @eN ref handles so shifts never bust chrome cache.
+        let (lm_hash, _) = compute_ax_hashes(subtree);
+        chrome_hashes.push(format!("{role_key}:{lm_hash}"));
+
+        let summary_label = subtree
+            .iter()
+            .find(|n| !n.name.is_empty())
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| role_key.to_string());
+        let refs_hint = format_ref_range_hint(subtree);
+
+        let prior = self.lookup_chrome(session_id, origin, role_key)?;
+        match prior {
+            Some(prev) if prev.chrome_hash == lm_hash => {
+                out_lines.push(format!(
+                    "[chrome:{role_key}:{lm_hash} \"{}\" (unchanged, {} nodes{refs_hint})]",
+                    prev.summary_label,
+                    subtree.len()
+                ));
+                Ok(true)
+            }
+            Some(prev) => {
+                let prev_nodes = parse_ax_snapshot_text(&prev.compact_text);
+                let (delta_body, added, modified, removed) =
+                    compute_semantic_delta(&prev_nodes, subtree);
+                let changed = added + modified + removed;
+                let chrome_ccr = if !subtree_text.is_empty() {
+                    ccr.put(&subtree_text, &summary_label, "browser_chrome", origin)
+                        .ok()
+                } else {
+                    None
+                };
+                self.upsert_chrome(
+                    session_id,
+                    origin,
+                    role_key,
+                    &lm_hash,
+                    chrome_ccr.as_deref(),
+                    &subtree_text,
+                    &summary_label,
+                )?;
+                if changed == 0 {
+                    out_lines.push(format!(
+                        "[chrome:{role_key}:{lm_hash} \"{summary_label}\" (unchanged, {} nodes{refs_hint})]",
+                        subtree.len()
+                    ));
+                    Ok(true)
+                } else if changed <= 2 && changed * 100 <= subtree.len().max(1) * 45 {
+                    out_lines.push(format!(
+                        "[chrome:{role_key}:{lm_hash} \"{summary_label}\" delta]\n{delta_body}"
+                    ));
+                    Ok(true)
+                } else {
+                    out_lines.push(format!("[chrome:{role_key}:{lm_hash}]"));
+                    out_lines.push(subtree_text);
+                    Ok(false)
+                }
+            }
+            None => {
+                let chrome_ccr = if !subtree_text.is_empty() {
+                    ccr.put(&subtree_text, &summary_label, "browser_chrome", origin)
+                        .ok()
+                } else {
+                    None
+                };
+                self.upsert_chrome(
+                    session_id,
+                    origin,
+                    role_key,
+                    &lm_hash,
+                    chrome_ccr.as_deref(),
+                    &subtree_text,
+                    &summary_label,
+                )?;
+                out_lines.push(format!("[chrome:{role_key}:{lm_hash}]"));
+                out_lines.push(subtree_text);
+                Ok(false)
+            }
+        }
+    }
+
     fn render_with_origin_chrome_factoring(
         &self,
         session_id: &str,
@@ -1194,10 +1478,11 @@ impl BrowserReadCache {
             return Ok((String::new(), None, false));
         }
 
-        // Group contiguous runs of nodes by whether they belong to a chrome landmark.
+        // Group contiguous runs by explicit chrome landmarks or repeated unlabeled nav clusters.
         let mut out_lines: Vec<String> = Vec::new();
         let mut chrome_hashes: Vec<String> = Vec::new();
         let mut chrome_stripped = false;
+        let mut unlabeled_slot = 0usize;
 
         let mut i = 0usize;
         while i < nodes.len() {
@@ -1208,76 +1493,51 @@ impl BrowserReadCache {
                 while i < nodes.len() && nodes[i].landmark.as_deref() == Some(role) {
                     i += 1;
                 }
-                let subtree = &nodes[start..i];
-                let subtree_text = render_nodes_canonical(subtree);
-                let lm_hash = short_hash(&subtree_text);
-                chrome_hashes.push(format!("{role}:{lm_hash}"));
-
-                let summary_label = subtree
-                    .iter()
-                    .find(|n| !n.name.is_empty())
-                    .map(|n| n.name.clone())
-                    .unwrap_or_else(|| role.to_string());
-
-                let prior = self.lookup_chrome(session_id, origin, role)?;
-                match prior {
-                    Some(prev) if prev.chrome_hash == lm_hash => {
-                        out_lines.push(format!(
-                            "[chrome:{role}:{lm_hash} \"{}\" (unchanged, {} nodes)]",
-                            prev.summary_label,
-                            subtree.len()
-                        ));
+                if self.factor_chrome_run(
+                    session_id,
+                    origin,
+                    role,
+                    &nodes[start..i],
+                    ccr,
+                    &mut out_lines,
+                    &mut chrome_hashes,
+                )? {
+                    chrome_stripped = true;
+                }
+            } else if lm.is_none() {
+                let start = i;
+                while i < nodes.len()
+                    && nodes[i].landmark.is_none()
+                    && !matches!(
+                        nodes[i].role.to_ascii_lowercase().as_str(),
+                        "rootwebarea" | "table" | "alert" | "progressbar" | "dialog" | "alertdialog"
+                    )
+                {
+                    i += 1;
+                }
+                if i == start {
+                    out_lines.push(format_ax_node_line(&nodes[i]));
+                    i += 1;
+                    continue;
+                }
+                let run = &nodes[start..i];
+                if is_unlabeled_chrome_cluster(run) {
+                    let role_key = format!("unlabeled_nav:{unlabeled_slot}");
+                    unlabeled_slot += 1;
+                    if self.factor_chrome_run(
+                        session_id,
+                        origin,
+                        &role_key,
+                        run,
+                        ccr,
+                        &mut out_lines,
+                        &mut chrome_hashes,
+                    )? {
                         chrome_stripped = true;
                     }
-                    Some(prev) => {
-                        let prev_nodes = parse_ax_snapshot_text(&prev.compact_text);
-                        let (delta_body, added, modified, removed) =
-                            compute_semantic_delta(&prev_nodes, subtree);
-                        let changed = added + modified + removed;
-                        let chrome_ccr = if !subtree_text.is_empty() {
-                            ccr.put(&subtree_text, &summary_label, "browser_chrome", origin)
-                                .ok()
-                        } else {
-                            None
-                        };
-                        self.upsert_chrome(
-                            session_id,
-                            origin,
-                            role,
-                            &lm_hash,
-                            chrome_ccr.as_deref(),
-                            &subtree_text,
-                            &summary_label,
-                        )?;
-                        if changed > 0 && changed <= 2 && changed * 100 <= subtree.len().max(1) * 45
-                        {
-                            out_lines.push(format!(
-                                "[chrome:{role}:{lm_hash} \"{summary_label}\" delta]\n{delta_body}"
-                            ));
-                            chrome_stripped = true;
-                        } else {
-                            out_lines.push(format!("[chrome:{role}:{lm_hash}]"));
-                            out_lines.push(subtree_text);
-                        }
-                    }
-                    None => {
-                        let chrome_ccr = if !subtree_text.is_empty() {
-                            ccr.put(&subtree_text, &summary_label, "browser_chrome", origin)
-                                .ok()
-                        } else {
-                            None
-                        };
-                        self.upsert_chrome(
-                            session_id,
-                            origin,
-                            role,
-                            &lm_hash,
-                            chrome_ccr.as_deref(),
-                            &subtree_text,
-                            &summary_label,
-                        )?;
-                        out_lines.push(format!("[chrome:{role}:{lm_hash}]"));
-                        out_lines.push(subtree_text);
+                } else {
+                    for node in run {
+                        out_lines.push(format_ax_node_line(node));
                     }
                 }
             } else {
@@ -1295,21 +1555,25 @@ impl BrowserReadCache {
         Ok((out_lines.join("\n"), combined_chrome_hash, chrome_stripped))
     }
 
-    fn latest_fresh_snapshot(
+    fn recent_route_snapshots(
         &self,
         session_id: &str,
         tab_id: &str,
         origin: &str,
         canonical_route: &str,
-    ) -> Result<Option<PriorSnapshot>> {
-        self.store.with_conn(|conn| {
-            conn.query_row(
+        limit: usize,
+    ) -> Result<Vec<PriorSnapshot>> {
+        let cap = limit.clamp(1, 8) as i64;
+        let mut out = self.store.with_conn(|conn| {
+            let mut stmt = conn.prepare(
                 "SELECT id, full_hash, turn_index, ccr_hash, nodes_json
                  FROM browser_snapshots
                  WHERE session_id = ?1 AND tab_id = ?2 AND origin = ?3
-                   AND canonical_route = ?4 AND status = 'fresh'
-                 ORDER BY id DESC LIMIT 1",
-                params![session_id, tab_id, origin, canonical_route],
+                   AND canonical_route = ?4 AND status IN ('fresh', 'stale')
+                 ORDER BY id DESC LIMIT ?5",
+            )?;
+            let rows = stmt.query_map(
+                params![session_id, tab_id, origin, canonical_route, cap],
                 |r| {
                     Ok(PriorSnapshot {
                         id: r.get(0)?,
@@ -1319,10 +1583,52 @@ impl BrowserReadCache {
                         nodes_json: r.get(4)?,
                     })
                 },
-            )
-            .optional()
-            .map_err(Into::into)
-        })
+            )?;
+            let mut list = Vec::new();
+            for row in rows {
+                list.push(row?);
+            }
+            Ok(list)
+        })?;
+
+        if out.is_empty() {
+            out = self.store.with_conn(|conn| {
+                let was_invalidated: bool = conn.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM browser_snapshots
+                        WHERE session_id = ?1 AND tab_id = ?2 AND origin = ?3
+                          AND canonical_route = ?4 AND status = 'invalidated'
+                    )",
+                    params![session_id, tab_id, origin, canonical_route],
+                    |r| r.get(0),
+                )?;
+                if was_invalidated {
+                    return Ok(Vec::new());
+                }
+                let mut stmt = conn.prepare(
+                    "SELECT id, full_hash, turn_index, ccr_hash, nodes_json
+                     FROM browser_snapshots
+                     WHERE session_id = ?1 AND origin = ?2
+                       AND canonical_route = ?3 AND status IN ('fresh', 'stale')
+                     ORDER BY id DESC LIMIT 2",
+                )?;
+                let rows = stmt.query_map(params![session_id, origin, canonical_route], |r| {
+                    Ok(PriorSnapshot {
+                        id: r.get(0)?,
+                        full_hash: r.get(1)?,
+                        turn_index: r.get::<_, i64>(2)? as usize,
+                        ccr_hash: r.get(3)?,
+                        nodes_json: r.get(4)?,
+                    })
+                })?;
+                let mut list = Vec::new();
+                for row in rows {
+                    list.push(row?);
+                }
+                Ok(list)
+            })?;
+        }
+        Ok(out)
     }
 
     fn mark_snapshot_status(&self, id: i64, status: &str) -> Result<()> {
@@ -1605,5 +1911,171 @@ RootWebArea "Settings"
         assert!(r2.text.contains("[chrome:navigation:"));
         assert!(r2.text.contains("unchanged"));
         assert!(r2.delivered_tokens < r2.raw_tokens);
+    }
+
+    #[test]
+    fn factors_unlabeled_sidebar_ignores_ref_shifts_and_handles_overlay_cycles_and_cross_tab() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let ccr = CcrStore::new(store.clone());
+        let ledger = SavingsLedger::new(store.clone());
+        let cache = BrowserReadCache::new(store);
+
+        // Build a realistic CRM page with an unlabeled sidebar (landmark = None) + main form (75 nodes).
+        let mut sidebar = String::new();
+        for i in 1..=14 {
+            sidebar.push_str(&format!("  link \"Nav {i}\" [@e{i}]\n"));
+        }
+        let mut form_route_a = format!("RootWebArea \"Create Deal\"\n{sidebar}  main\n    heading \"New Deal\"\n");
+        for i in 15..=80 {
+            form_route_a.push_str(&format!("    button \"Field {i}\" [@e{i}]\n"));
+        }
+
+        let r1 = cache
+            .ingest_snapshot(
+                &mk_input("s-crm", "http://localhost:3005/deals/create", &form_route_a),
+                &ccr,
+                &ledger,
+            )
+            .unwrap();
+        assert_eq!(r1.outcome, BrowserSnapshotOutcome::Full);
+
+        // Route B on same origin with shifted @eN refs still collapses the unlabeled sidebar!
+        let mut shifted_sidebar = String::new();
+        for i in 1..=14 {
+            shifted_sidebar.push_str(&format!("  link \"Nav {i}\" [@e{}]\n", i + 20));
+        }
+        let form_route_b = format!(
+            "RootWebArea \"Deals\"\n{shifted_sidebar}  main\n    heading \"All Deals\"\n    button \"Export\" [@e99]\n"
+        );
+        let r_b = cache
+            .ingest_snapshot(
+                &mk_input("s-crm", "http://localhost:3005/deals", &form_route_b),
+                &ccr,
+                &ledger,
+            )
+            .unwrap();
+        assert_eq!(r_b.outcome, BrowserSnapshotOutcome::ChromeStrippedFull);
+        assert!(r_b.text.contains("[chrome:unlabeled_nav:0:"));
+        assert!(r_b.text.contains("unchanged"));
+
+        // Radix Select opens over /deals/create: hides 50 background nodes while keeping ~24 visible wrapper/form nodes + adds 12 listbox options.
+        let mut overlay_open = String::from("RootWebArea \"Create Deal\"\n  main\n");
+        for i in 15..=38 {
+            overlay_open.push_str(&format!("    button \"Field {i}\" [@e{i}]\n"));
+        }
+        overlay_open.push_str("  listbox \"Account\"\n");
+        for i in 1..=12 {
+            overlay_open.push_str(&format!("    option \"Account Corp {i}\" [@e{}]\n", 200 + i));
+        }
+        let r_open = cache
+            .ingest_snapshot(
+                &mk_input("s-crm", "http://localhost:3005/deals/create", &overlay_open),
+                &ccr,
+                &ledger,
+            )
+            .unwrap();
+        assert_eq!(r_open.outcome, BrowserSnapshotOutcome::SemanticDelta);
+        assert!(r_open.text.contains("Overlay opened over #1"));
+        assert!(r_open.delivered_tokens < r_open.raw_tokens);
+        assert!(r_open.text.contains("Account Corp 12"));
+
+        // Overlay closes and 1 field changed -> diffs against base #1 (NOT Full!).
+        let form_updated = form_route_a.replace("button \"Field 20\" [@e20]", "button \"Field 20\" [@e20] [disabled]");
+        let r_closed = cache
+            .ingest_snapshot(
+                &mk_input("s-crm", "http://localhost:3005/deals/create", &form_updated),
+                &ccr,
+                &ledger,
+            )
+            .unwrap();
+        assert_eq!(r_closed.outcome, BrowserSnapshotOutcome::SemanticDelta);
+        assert!(r_closed.text.contains("[AX delta vs #1"));
+        assert!(r_closed.delivered_tokens < 120);
+
+        // Exact restoration back to route_a hits base ring Restored stub.
+        let r_restored = cache
+            .ingest_snapshot(
+                &mk_input("s-crm", "http://localhost:3005/deals/create", &form_route_a),
+                &ccr,
+                &ledger,
+            )
+            .unwrap();
+        assert_eq!(r_restored.outcome, BrowserSnapshotOutcome::UnchangedStub);
+        assert!(r_restored.text.contains("[Restored #1"));
+
+        // Cross-tab fallback in the same session reuses tab-1's route snapshot!
+        let mut tab2_input = mk_input("s-crm", "http://localhost:3005/deals/create", &form_route_a);
+        tab2_input.tab_id = "tab-2".to_string();
+        let r_tab2 = cache.ingest_snapshot(&tab2_input, &ccr, &ledger).unwrap();
+        assert_eq!(r_tab2.outcome, BrowserSnapshotOutcome::UnchangedStub);
+    }
+
+    #[test]
+    fn benchmark_realistic_crm_flow_achieves_high_token_savings() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let ccr = CcrStore::new(store.clone());
+        let ledger = SavingsLedger::new(store.clone());
+        let cache = BrowserReadCache::new(store);
+
+        let mut sidebar = String::new();
+        for i in 1..=25 {
+            sidebar.push_str(&format!("  link \"CRM Section {i}\" [@e{i}]\n"));
+        }
+        let mut form = format!("RootWebArea \"CRM\"\n{sidebar}  main\n    heading \"Opportunity\"\n");
+        for i in 26..=70 {
+            form.push_str(&format!("    button \"Row {i}\" [@e{i}]\n"));
+        }
+        form.push_str("    textbox \"Deal Name\" [@e71] value=\"\"\n");
+        form.push_str("    combobox \"Account\" [@e72] value=\"\"\n");
+
+        let mut raw_total = 0usize;
+        let mut delivered_total = 0usize;
+        let mut record = |res: BrowserSnapshotResult| {
+            raw_total += res.raw_tokens;
+            delivered_total += res.delivered_tokens;
+        };
+
+        // Turn 1: initial create page
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps/create", &form), &ccr, &ledger).unwrap());
+        // Turn 2: unchanged re-read
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps/create", &form), &ccr, &ledger).unwrap());
+        // Turn 3: fill Deal Name
+        let form_named = form.replace("textbox \"Deal Name\" [@e71] value=\"\"", "textbox \"Deal Name\" [@e71] value=\"Q4 Expansion\"");
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps/create", &form_named), &ccr, &ledger).unwrap());
+        // Turn 4: open combobox overlay (background aria-hidden hides sidebar + half form, keeps 20 form rows + 10 options)
+        let mut select_open = String::from("RootWebArea \"CRM\"\n  main\n");
+        for i in 26..=45 {
+            select_open.push_str(&format!("    button \"Row {i}\" [@e{i}]\n"));
+        }
+        select_open.push_str("  listbox \"Account\"\n");
+        for i in 1..=10 {
+            select_open.push_str(&format!("    option \"Client {i}\" [@e{}]\n", 100 + i));
+        }
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps/create", &select_open), &ccr, &ledger).unwrap());
+        // Turn 5: close combobox with selected value (diffs against Turn 3 base!)
+        let form2 = form_named.replace("combobox \"Account\" [@e72] value=\"\"", "combobox \"Account\" [@e72] value=\"Client 3\"");
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps/create", &form2), &ccr, &ledger).unwrap());
+        // Turn 6: unchanged re-read after save check
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps/create", &form2), &ccr, &ledger).unwrap());
+        // Turn 7: navigate to list route sharing same unlabeled sidebar
+        let mut list_page = format!("RootWebArea \"CRM List\"\n{sidebar}  main\n    heading \"All Opps\"\n");
+        for i in 1..=20 {
+            list_page.push_str(&format!("    link \"Deal #{i}\" [@e{}]\n", 50 + i));
+        }
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps", &list_page), &ccr, &ledger).unwrap());
+        // Turn 8: unchanged re-read on list page
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps", &list_page), &ccr, &ledger).unwrap());
+        // Turn 9: new deal row added on list page
+        let mut list_page2 = list_page.clone();
+        list_page2.push_str("    link \"Q4 Expansion\" [@e71]\n");
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps", &list_page2), &ccr, &ledger).unwrap());
+        // Turn 10: unchanged verification
+        record(cache.ingest_snapshot(&mk_input("bench", "http://localhost:3005/opps", &list_page2), &ccr, &ledger).unwrap());
+
+        let savings_pct = ((raw_total - delivered_total) as f64 / raw_total as f64) * 100.0;
+        assert!(
+            savings_pct >= 75.0,
+            "expected >=75% token reduction on realistic CRM flow, got {savings_pct:.1}% (raw={raw_total}, delivered={delivered_total})"
+        );
     }
 }

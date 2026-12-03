@@ -1,7 +1,7 @@
 //! Persistent warm `agy --input-format stream-json` transport for the Zed Operator.
 //! Reuses one headless Antigravity CLI process across turns so repeated commands avoid
 //! cold CLI/auth/workspace startup overhead, while cleaning up on timeout, model switch,
-//! turn cap, 90-second idle TTL, or application exit.
+//! turn cap, 300-second idle TTL, or application exit.
 
 use crate::chat::persistent::antigravity::{parse_antigravity_line, turn_line};
 use crate::chat::persistent::controls::ANTIGRAVITY_STREAM_ARGS;
@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const WARM_ANTIGRAVITY_MAX_TURNS: u32 = 24;
-const WARM_ANTIGRAVITY_IDLE_TTL: Duration = Duration::from_secs(90);
+const WARM_ANTIGRAVITY_IDLE_TTL: Duration = Duration::from_secs(300);
 const WARM_STDERR_TAIL_LIMIT: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,9 +42,16 @@ pub(crate) trait StreamSessionIO: Send {
 struct WarmEntry {
     bin: PathBuf,
     model: Option<String>,
+    system_prompt_hash: Option<String>,
     turn_count: u32,
     last_used: Instant,
     io: Box<dyn StreamSessionIO>,
+}
+
+fn compute_prompt_hash(prefix: Option<&str>) -> Option<String> {
+    let clean = prefix.map(str::trim).filter(|s| !s.is_empty())?;
+    use sha2::Digest;
+    Some(format!("{:x}", sha2::Sha256::digest(clean.as_bytes())))
 }
 
 #[derive(Default)]
@@ -79,8 +86,41 @@ impl WarmAntigravityPool {
         prompt: &str,
         timeout: Duration,
     ) -> Result<String, WarmTurnError> {
+        self.execute_turn_with_prefix(spawner, bin, model, None, None, prompt, timeout)
+    }
+
+    pub(crate) fn execute_turn_with_prefix(
+        &self,
+        spawner: &dyn Fn(&Path, Option<&str>) -> Result<Box<dyn StreamSessionIO>, String>,
+        bin: &Path,
+        model: Option<&str>,
+        static_prefix: Option<&str>,
+        delta_prompt: Option<&str>,
+        fallback_prompt: &str,
+        timeout: Duration,
+    ) -> Result<String, WarmTurnError> {
         let _turn_guard = self.turn_lock.lock().unwrap_or_else(|p| p.into_inner());
         let normalized_model = model.map(str::trim).filter(|s| !s.is_empty());
+        let expected_hash = compute_prompt_hash(static_prefix);
+        let clean_prefix = static_prefix.map(str::trim).filter(|s| !s.is_empty());
+        let clean_delta = delta_prompt.map(str::trim).filter(|s| !s.is_empty());
+        let full_prompt_owned: String;
+        let full_prompt = {
+            let clean_fallback = fallback_prompt.trim();
+            if !clean_fallback.is_empty() {
+                clean_fallback
+            } else {
+                match (clean_prefix, clean_delta) {
+                    (Some(p), Some(d)) => {
+                        full_prompt_owned = format!("{p}\n\n{d}");
+                        full_prompt_owned.as_str()
+                    }
+                    (Some(p), None) => p,
+                    (None, Some(d)) => d,
+                    (None, None) => "",
+                }
+            }
+        };
 
         let mut taken = self.take_matching_or_kill_stale(bin, normalized_model)?;
         let deadline = Instant::now() + timeout;
@@ -97,6 +137,7 @@ impl WarmAntigravityPool {
                     WarmEntry {
                         bin: bin.to_path_buf(),
                         model: normalized_model.map(str::to_string),
+                        system_prompt_hash: None,
                         turn_count: 0,
                         last_used: Instant::now(),
                         io,
@@ -104,7 +145,17 @@ impl WarmAntigravityPool {
                 }
             };
 
-            if let Err(err) = entry.io.write_line(&turn_line(prompt)) {
+            let reuse_delta = was_reused
+                && expected_hash.is_some()
+                && entry.system_prompt_hash == expected_hash
+                && clean_delta.is_some();
+            let outgoing_prompt = if reuse_delta {
+                clean_delta.unwrap_or(full_prompt)
+            } else {
+                full_prompt
+            };
+
+            if let Err(err) = entry.io.write_line(&turn_line(outgoing_prompt)) {
                 let tail = entry.io.stderr_tail();
                 entry.io.kill_and_wait();
                 if was_reused && attempt == 0 {
@@ -138,6 +189,7 @@ impl WarmAntigravityPool {
                         for ev in parsed.events {
                             match ev {
                                 TransportEvent::TurnEnded => {
+                                    entry.system_prompt_hash = expected_hash.clone();
                                     entry.turn_count += 1;
                                     entry.last_used = Instant::now();
                                     self.park_entry(entry);
@@ -215,10 +267,11 @@ impl WarmAntigravityPool {
         let _turn_guard = self.turn_lock.lock().unwrap_or_else(|p| p.into_inner());
         let normalized_model = model.map(str::trim).filter(|s| !s.is_empty());
 
-        if let Some(existing) = self
+        if let Some(mut existing) = self
             .take_matching_or_kill_stale(bin, normalized_model)
             .map_err(|e| e.message)?
         {
+            existing.last_used = Instant::now();
             self.park_entry(existing);
             return Ok(false);
         }
@@ -227,6 +280,7 @@ impl WarmAntigravityPool {
         self.park_entry(WarmEntry {
             bin: bin.to_path_buf(),
             model: normalized_model.map(str::to_string),
+            system_prompt_hash: None,
             turn_count: 0,
             last_used: Instant::now(),
             io,
@@ -560,10 +614,29 @@ pub(crate) fn run_warm_antigravity_turn(
     prompt: &str,
     timeout: Duration,
 ) -> Result<String, WarmTurnError> {
+    run_warm_antigravity_turn_with_prefix(bin, model, None, None, prompt, timeout)
+}
+
+pub(crate) fn run_warm_antigravity_turn_with_prefix(
+    bin: &Path,
+    model: Option<&str>,
+    static_prefix: Option<&str>,
+    delta_prompt: Option<&str>,
+    fallback_prompt: &str,
+    timeout: Duration,
+) -> Result<String, WarmTurnError> {
     let pool = WARM_ANTIGRAVITY_POOL.get_or_init(|| {
         WarmAntigravityPool::new(WARM_ANTIGRAVITY_MAX_TURNS, WARM_ANTIGRAVITY_IDLE_TTL)
     });
-    pool.execute_turn(&RealHiddenChildIO::spawn, bin, model, prompt, timeout)
+    pool.execute_turn_with_prefix(
+        &RealHiddenChildIO::spawn,
+        bin,
+        model,
+        static_prefix,
+        delta_prompt,
+        fallback_prompt,
+        timeout,
+    )
 }
 
 pub(crate) fn prewarm_warm_antigravity_session(
@@ -997,11 +1070,11 @@ mod tests {
     }
 
     #[test]
-    fn warm_pool_uses_90s_idle_ttl_and_reap_if_idle_evicts_expired_slot() {
-        assert_eq!(WARM_ANTIGRAVITY_IDLE_TTL, Duration::from_secs(90));
+    fn warm_pool_uses_300s_idle_ttl_and_reap_if_idle_evicts_expired_slot() {
+        assert_eq!(WARM_ANTIGRAVITY_IDLE_TTL, Duration::from_secs(300));
         assert!(!reap_idle_warm_operator() || WARM_ANTIGRAVITY_POOL.get().is_some());
 
-        let pool = WarmAntigravityPool::new(24, Duration::from_secs(90));
+        let pool = WarmAntigravityPool::new(24, Duration::from_secs(300));
         let spawns = Arc::new(AtomicUsize::new(0));
         let kills = Arc::new(AtomicUsize::new(0));
         let models = Arc::new(Mutex::new(Vec::new()));
@@ -1018,7 +1091,20 @@ mod tests {
 
         assert!(pool.prewarm_session(&spawner, Path::new("agy"), Some("m")).unwrap());
         assert_eq!(spawns.load(Ordering::SeqCst), 1);
-        assert!(!pool.reap_if_idle(), "freshly warmed slot must not be reaped before 90s");
+        assert!(!pool.reap_if_idle(), "freshly warmed slot must not be reaped before 300s");
+        assert_eq!(kills.load(Ordering::SeqCst), 0);
+
+        std::thread::sleep(Duration::from_millis(25));
+        // Re-prewarming an active matching slot refreshes `last_used` so the reaper does not evict it mid-session.
+        assert_eq!(
+            pool.prewarm_session(&spawner, Path::new("agy"), Some("m"))
+                .unwrap(),
+            false
+        );
+        assert!(
+            !pool.reap_if_idle_after(Duration::from_millis(20)),
+            "refreshed prewarmed slot must not be reaped immediately"
+        );
         assert_eq!(kills.load(Ordering::SeqCst), 0);
 
         std::thread::sleep(Duration::from_millis(25));
@@ -1033,5 +1119,91 @@ mod tests {
         );
         pool.shutdown();
         assert_eq!(kills.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn warm_pool_sends_delta_only_on_matching_hash_and_resends_full_on_change_or_respawn() {
+        let pool = WarmAntigravityPool::new(8, Duration::from_secs(300));
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let kills = Arc::new(AtomicUsize::new(0));
+        let models = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::new(Mutex::new(Vec::new()));
+
+        let proc1_script = VecDeque::from([
+            FakeAction::Lines(ok_turn_lines(&["R1"])),
+            FakeAction::Lines(ok_turn_lines(&["R2"])),
+            FakeAction::Lines(ok_turn_lines(&["R3"])),
+            FakeAction::WriteErr("broken pipe"),
+        ]);
+        let proc2_script = VecDeque::from([FakeAction::Lines(ok_turn_lines(&["R4"]))]);
+        let scripts = Arc::new(Mutex::new(VecDeque::from([proc1_script, proc2_script])));
+        let spawner = make_spawner(
+            Arc::clone(&spawns),
+            Arc::clone(&kills),
+            Arc::clone(&models),
+            Arc::clone(&written),
+            scripts,
+        );
+
+        let r1 = pool
+            .execute_turn_with_prefix(
+                &spawner,
+                Path::new("agy"),
+                Some("gemini-4-flash"),
+                Some("STATIC_PREFIX_A"),
+                Some("DELTA_1"),
+                "STATIC_PREFIX_A\n\nDELTA_1",
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(r1, "R1");
+
+        let r2 = pool
+            .execute_turn_with_prefix(
+                &spawner,
+                Path::new("agy"),
+                Some("gemini-4-flash"),
+                Some("STATIC_PREFIX_A"),
+                Some("DELTA_2"),
+                "STATIC_PREFIX_A\n\nDELTA_2",
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(r2, "R2");
+
+        let r3 = pool
+            .execute_turn_with_prefix(
+                &spawner,
+                Path::new("agy"),
+                Some("gemini-4-flash"),
+                Some("STATIC_PREFIX_B"),
+                Some("DELTA_3"),
+                "STATIC_PREFIX_B\n\nDELTA_3",
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(r3, "R3");
+
+        let r4 = pool
+            .execute_turn_with_prefix(
+                &spawner,
+                Path::new("agy"),
+                Some("gemini-4-flash"),
+                Some("STATIC_PREFIX_B"),
+                Some("DELTA_4"),
+                "STATIC_PREFIX_B\n\nDELTA_4",
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(r4, "R4");
+
+        let sent = written.lock().unwrap().clone();
+        assert_eq!(sent.len(), 5);
+        assert!(sent[0].contains("STATIC_PREFIX_A") && sent[0].contains("DELTA_1"));
+        assert!(!sent[1].contains("STATIC_PREFIX_A") && sent[1].contains("DELTA_2"));
+        assert!(sent[2].contains("STATIC_PREFIX_B") && sent[2].contains("DELTA_3"));
+        assert!(sent[4].contains("STATIC_PREFIX_B") && sent[4].contains("DELTA_4"));
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
+        pool.shutdown();
     }
 }

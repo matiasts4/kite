@@ -19,6 +19,10 @@ pub const DEFAULT_OPENAI_REALTIME_ENDPOINT: &str =
 pub const DEFAULT_GEMINI_LIVE_ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 pub const DEFAULT_GEMINI_LIVE_MODEL: &str =
     "models/gemini-2.5-flash-native-audio-preview-09-2025";
+pub const DEFAULT_ELEVENLABS_REALTIME_ENDPOINT: &str =
+    "wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini";
+pub const DEFAULT_ELEVENLABS_REALTIME_MODEL: &str = "eleven_realtime_v1_mini";
+pub const DEFAULT_ELEVENLABS_REALTIME_VOICE: &str = "21m00Tcm4TlvDq8ikWAM";
 
 pub const REALTIME_SAMPLE_RATE: u32 = 24000;
 pub const GEMINI_INPUT_SAMPLE_RATE: u32 = 16000;
@@ -34,6 +38,12 @@ pub enum RealtimeProviderKind {
     GeminiLive,
     #[serde(alias = "openai")]
     OpenAi,
+    #[serde(
+        rename = "elevenlabs",
+        alias = "eleven_labs",
+        alias = "elevenlabs_realtime"
+    )]
+    ElevenLabs,
 }
 
 impl RealtimeProviderKind {
@@ -42,13 +52,14 @@ impl RealtimeProviderKind {
             Self::Xai => "xai",
             Self::GeminiLive => "gemini_live",
             Self::OpenAi => "openai",
+            Self::ElevenLabs => "elevenlabs",
         }
     }
 
     pub fn capture_sample_rate(self) -> u32 {
         match self {
             Self::GeminiLive => GEMINI_INPUT_SAMPLE_RATE,
-            Self::Xai | Self::OpenAi => REALTIME_SAMPLE_RATE,
+            Self::Xai | Self::OpenAi | Self::ElevenLabs => REALTIME_SAMPLE_RATE,
         }
     }
 
@@ -133,6 +144,7 @@ fn redact_prefixed_tokens(
     prefix: &str,
     skip_after_prefix_ws: bool,
     keep_prefix: bool,
+    require_boundary: bool,
 ) {
     let mut search_from = 0;
     while search_from < out.len() {
@@ -140,6 +152,14 @@ fn redact_prefixed_tokens(
             break;
         };
         let idx = search_from + rel_idx;
+        if require_boundary && idx > 0 {
+            if let Some(prev) = out[..idx].chars().next_back() {
+                if prev.is_ascii_alphanumeric() || prev == '_' {
+                    search_from = idx + prefix.len();
+                    continue;
+                }
+            }
+        }
         let mut token_start = idx + prefix.len();
         if skip_after_prefix_ws {
             while token_start < out.len() {
@@ -172,12 +192,14 @@ fn redact_prefixed_tokens(
 
 pub fn redact_realtime_error(msg: &str) -> String {
     let mut out = msg.to_string();
-    redact_prefixed_tokens(&mut out, "Bearer ", true, false);
-    redact_prefixed_tokens(&mut out, "bearer ", true, false);
-    redact_prefixed_tokens(&mut out, "key=", false, true);
-    redact_prefixed_tokens(&mut out, "AIza", false, false);
-    redact_prefixed_tokens(&mut out, "xai-", false, false);
-    redact_prefixed_tokens(&mut out, "sk-", false, false);
+    redact_prefixed_tokens(&mut out, "Bearer ", true, false, false);
+    redact_prefixed_tokens(&mut out, "bearer ", true, false, false);
+    redact_prefixed_tokens(&mut out, "key=", false, true, false);
+    redact_prefixed_tokens(&mut out, "AIza", false, false, true);
+    redact_prefixed_tokens(&mut out, "xai-", false, false, true);
+    redact_prefixed_tokens(&mut out, "sk-", false, false, true);
+    redact_prefixed_tokens(&mut out, "sk_", false, false, true);
+    redact_prefixed_tokens(&mut out, "ek_", false, false, true);
     out
 }
 
@@ -212,6 +234,10 @@ pub fn resolve_provider_kind(
             "openai" | "open_ai" | "openai_realtime" | "openai-realtime" => {
                 return RealtimeProviderKind::OpenAi;
             }
+            "elevenlabs" | "eleven_labs" | "elevenlabs_realtime" | "elevenlabs-realtime"
+            | "eleven" => {
+                return RealtimeProviderKind::ElevenLabs;
+            }
             "xai" | "x_ai" | "grok" | "grok_realtime" | "grok-realtime" => {
                 return RealtimeProviderKind::Xai;
             }
@@ -229,6 +255,12 @@ pub fn resolve_provider_kind(
         }
         if host == "api.openai.com" || host.ends_with(".openai.com") {
             return RealtimeProviderKind::OpenAi;
+        }
+        if host == "api.elevenlabs.io"
+            || host.ends_with(".elevenlabs.io")
+            || ep.to_ascii_lowercase().contains("/convai/realtime")
+        {
+            return RealtimeProviderKind::ElevenLabs;
         }
     }
 
@@ -249,6 +281,13 @@ pub fn default_endpoint_for_provider(
                 DEFAULT_OPENAI_REALTIME_ENDPOINT.to_string()
             }
         }
+        RealtimeProviderKind::ElevenLabs => {
+            if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+                format!("wss://api.elevenlabs.io/v1/convai/realtime?model={m}")
+            } else {
+                DEFAULT_ELEVENLABS_REALTIME_ENDPOINT.to_string()
+            }
+        }
     }
 }
 
@@ -256,6 +295,7 @@ pub fn vault_credential_candidates(provider: RealtimeProviderKind) -> &'static [
     match provider {
         RealtimeProviderKind::GeminiLive => &["gemini_live", "gemini", "google_ai"],
         RealtimeProviderKind::OpenAi => &["openai_realtime", "openai"],
+        RealtimeProviderKind::ElevenLabs => &["elevenlabs"],
         RealtimeProviderKind::Xai => &["grok_realtime", "grok", "grok_transcription"],
     }
 }
@@ -319,7 +359,9 @@ pub fn build_realtime_ws_request(
                 format!("{clean_endpoint}?key={clean_key}")
             }
         }
-        RealtimeProviderKind::Xai | RealtimeProviderKind::OpenAi => clean_endpoint.to_string(),
+        RealtimeProviderKind::Xai
+        | RealtimeProviderKind::OpenAi
+        | RealtimeProviderKind::ElevenLabs => clean_endpoint.to_string(),
     };
 
     let mut request = connect_url
@@ -342,6 +384,19 @@ pub fn build_realtime_ws_request(
                 HeaderName::from_static("openai-beta"),
                 HeaderValue::from_static("realtime=v1"),
             );
+        }
+        RealtimeProviderKind::ElevenLabs => {
+            if clean_key.starts_with("ek_") {
+                let auth_header = HeaderValue::from_str(&format!("Bearer {clean_key}"))
+                    .map_err(|_| "invalid_credentials".to_string())?;
+                request.headers_mut().insert(AUTHORIZATION, auth_header);
+            } else {
+                let xi_header = HeaderValue::from_str(clean_key)
+                    .map_err(|_| "invalid_credentials".to_string())?;
+                request
+                    .headers_mut()
+                    .insert(HeaderName::from_static("xi-api-key"), xi_header);
+            }
         }
         RealtimeProviderKind::Xai => {
             let auth_header = HeaderValue::from_str(&format!("Bearer {clean_key}"))
@@ -453,6 +508,60 @@ pub fn build_openai_session_update_event(
     })
 }
 
+pub fn build_elevenlabs_session_update_event(
+    model: &str,
+    voice: &str,
+    instructions: &str,
+    tools: &[Value],
+) -> Value {
+    let clean_model = model.trim();
+    let resolved_model = if clean_model.is_empty() {
+        DEFAULT_ELEVENLABS_REALTIME_MODEL
+    } else {
+        clean_model
+    };
+    let clean_voice = voice.trim();
+    let resolved_voice = if clean_voice.is_empty() {
+        DEFAULT_ELEVENLABS_REALTIME_VOICE
+    } else {
+        clean_voice
+    };
+    let normalized_tools = normalize_flat_realtime_tools(tools);
+    json!({
+        "type": "session.update",
+        "session": {
+            "type": "realtime",
+            "model": resolved_model,
+            "instructions": instructions,
+            "output_modalities": ["audio"],
+            "audio": {
+                "input": {
+                    "format": {
+                        "type": "audio/pcm",
+                        "rate": REALTIME_SAMPLE_RATE
+                    },
+                    "transcription": {
+                        "language": "es"
+                    },
+                    "turn_detection": {
+                        "type": "semantic_vad",
+                        "eagerness": "medium",
+                        "create_response": true,
+                        "interrupt_response": true
+                    }
+                },
+                "output": {
+                    "format": {
+                        "type": "audio/pcm"
+                    },
+                    "voice": resolved_voice
+                }
+            },
+            "tools": normalized_tools
+        }
+    })
+}
+
 fn sanitize_gemini_schema(schema: &Value) -> Value {
     match schema {
         Value::Object(map) => {
@@ -460,6 +569,17 @@ fn sanitize_gemini_schema(schema: &Value) -> Value {
             for (k, v) in map {
                 if k == "$schema" || k == "additionalProperties" {
                     continue;
+                }
+                if k == "type" {
+                    if let Value::Array(types) = v {
+                        let resolved = types
+                            .iter()
+                            .filter_map(|item| item.as_str())
+                            .find(|s| !s.eq_ignore_ascii_case("null"))
+                            .unwrap_or("string");
+                        clean.insert(k.clone(), json!(resolved));
+                        continue;
+                    }
                 }
                 clean.insert(k.clone(), sanitize_gemini_schema(v));
             }
@@ -587,7 +707,9 @@ pub fn build_gemini_audio_input_event(pcm16: &[i16]) -> Value {
 pub fn build_provider_audio_input_event(provider: RealtimeProviderKind, pcm16: &[i16]) -> Value {
     match provider {
         RealtimeProviderKind::GeminiLive => build_gemini_audio_input_event(pcm16),
-        RealtimeProviderKind::Xai | RealtimeProviderKind::OpenAi => build_audio_append_event(pcm16),
+        RealtimeProviderKind::Xai
+        | RealtimeProviderKind::OpenAi
+        | RealtimeProviderKind::ElevenLabs => build_audio_append_event(pcm16),
     }
 }
 
@@ -597,7 +719,9 @@ pub fn build_provider_audio_base64_event(
 ) -> Value {
     match provider {
         RealtimeProviderKind::GeminiLive => build_gemini_audio_input_base64_event(pcm_base64),
-        RealtimeProviderKind::Xai | RealtimeProviderKind::OpenAi => json!({
+        RealtimeProviderKind::Xai
+        | RealtimeProviderKind::OpenAi
+        | RealtimeProviderKind::ElevenLabs => json!({
             "type": "input_audio_buffer.append",
             "audio": pcm_base64
         }),
@@ -644,6 +768,55 @@ pub fn build_gemini_tool_response_event(call_id: &str, name: &str, output_json: 
             }]
         }
     })
+}
+
+pub fn build_openai_xai_text_events(text: &str, role: &str, respond: bool) -> Vec<Value> {
+    let normalized_role = if role.trim().eq_ignore_ascii_case("system") {
+        "system"
+    } else {
+        "user"
+    };
+    let mut events = vec![json!({
+        "type": "conversation.item.create",
+        "item": {
+            "type": "message",
+            "role": normalized_role,
+            "content": [{
+                "type": "input_text",
+                "text": text
+            }]
+        }
+    })];
+    if respond {
+        events.push(json!({ "type": "response.create" }));
+    }
+    events
+}
+
+pub fn build_gemini_text_event(text: &str, respond: bool) -> Value {
+    json!({
+        "clientContent": {
+            "turns": [{
+                "role": "user",
+                "parts": [{ "text": text }]
+            }],
+            "turnComplete": respond
+        }
+    })
+}
+
+pub fn build_provider_text_events(
+    provider: RealtimeProviderKind,
+    text: &str,
+    role: &str,
+    respond: bool,
+) -> Vec<Value> {
+    match provider {
+        RealtimeProviderKind::GeminiLive => vec![build_gemini_text_event(text, respond)],
+        RealtimeProviderKind::Xai
+        | RealtimeProviderKind::OpenAi
+        | RealtimeProviderKind::ElevenLabs => build_openai_xai_text_events(text, role, respond),
+    }
 }
 
 pub fn build_mute_silence_flush_frames(provider: RealtimeProviderKind) -> Vec<Value> {
@@ -854,7 +1027,10 @@ pub fn parse_openai_xai_server_message(
     let mut result = OpenAiXaiServerParseResult::default();
     let ev_type = parsed.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
-    if ev_type == "conversation.item.created" {
+    if matches!(
+        ev_type,
+        "conversation.item.created" | "conversation.item.added"
+    ) {
         if let Some(item_id) = parsed.pointer("/item/id").and_then(|v| v.as_str()) {
             result.created_item_id = Some(item_id.to_string());
         }
@@ -953,7 +1129,10 @@ pub fn parse_openai_xai_server_message(
         "response.audio_transcript.delta"
         | "response.audio_transcript.done"
         | "response.output_audio_transcript.delta"
-        | "response.output_audio_transcript.done" => {
+        | "response.output_audio_transcript.done"
+        | "response.audio.done"
+        | "response.output_audio.done"
+        | "response.done" => {
             result.events.push(ParsedRealtimeEvent {
                 event_name: "voice:realtime-transcript",
                 payload: parsed.clone(),
@@ -1088,7 +1267,11 @@ pub async fn voice_realtime_connect(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default_endpoint_for_provider(provider_kind, model.as_deref()));
 
-    if provider_kind == RealtimeProviderKind::OpenAi && !target_endpoint.contains("model=") {
+    if matches!(
+        provider_kind,
+        RealtimeProviderKind::OpenAi | RealtimeProviderKind::ElevenLabs
+    ) && !target_endpoint.contains("model=")
+    {
         if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let sep = if target_endpoint.contains('?') { '&' } else { '?' };
             target_endpoint = format!("{target_endpoint}{sep}model={m}");
@@ -1158,6 +1341,7 @@ pub async fn voice_realtime_connect(
     let default_voice = match provider_kind {
         RealtimeProviderKind::GeminiLive => "Aoede",
         RealtimeProviderKind::OpenAi => "alloy",
+        RealtimeProviderKind::ElevenLabs => DEFAULT_ELEVENLABS_REALTIME_VOICE,
         RealtimeProviderKind::Xai => "Ara",
     };
     let raw_voice = voice.as_deref().map(str::trim).unwrap_or("");
@@ -1184,6 +1368,12 @@ pub async fn voice_realtime_connect(
             tools.as_deref().unwrap_or(&[]),
             prefix_padding_ms.unwrap_or(300),
             silence_duration_ms.unwrap_or(500),
+        ),
+        RealtimeProviderKind::ElevenLabs => build_elevenlabs_session_update_event(
+            model.as_deref().unwrap_or(DEFAULT_ELEVENLABS_REALTIME_MODEL),
+            resolved_voice,
+            instructions.as_deref().unwrap_or(""),
+            tools.as_deref().unwrap_or(&[]),
         ),
         RealtimeProviderKind::Xai => build_session_update_event(
             resolved_voice,
@@ -1272,7 +1462,9 @@ pub async fn voice_realtime_connect(
                                         }
                                     }
                                 }
-                                RealtimeProviderKind::Xai | RealtimeProviderKind::OpenAi => {
+                                RealtimeProviderKind::Xai
+                                | RealtimeProviderKind::OpenAi
+                                | RealtimeProviderKind::ElevenLabs => {
                                     let res = parse_openai_xai_server_message(provider_kind, &parsed);
                                     if let Some(item_id) = res.created_item_id.as_deref() {
                                         let deletions = {
@@ -1386,7 +1578,9 @@ pub async fn voice_realtime_submit_tool_result(
                 let ok = handle.outbound_tx.send(resp_ev.to_string()).is_ok();
                 json!({ "ok": ok, "callId": call_id, "toolName": resolved_name })
             }
-            RealtimeProviderKind::Xai | RealtimeProviderKind::OpenAi => {
+            RealtimeProviderKind::Xai
+            | RealtimeProviderKind::OpenAi
+            | RealtimeProviderKind::ElevenLabs => {
                 let (item_ev, resp_ev) = build_tool_output_events(&call_id, &output_json);
                 let ok1 = handle.outbound_tx.send(item_ev.to_string()).is_ok();
                 let ok2 = handle.outbound_tx.send(resp_ev.to_string()).is_ok();
@@ -1400,6 +1594,40 @@ pub async fn voice_realtime_submit_tool_result(
 #[tauri::command]
 pub async fn voice_realtime_status() -> RealtimeStatus {
     get_realtime_status()
+}
+
+#[tauri::command]
+pub async fn voice_realtime_send_text(
+    text: String,
+    role: Option<String>,
+    respond: Option<bool>,
+) -> Value {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return json!({ "ok": false, "error": "empty_text" });
+    }
+    let slot = session_slot().lock().unwrap();
+    if let Some(handle) = slot.as_ref() {
+        let role_str = role.as_deref().unwrap_or("user");
+        let should_respond = respond.unwrap_or(true);
+        let events = build_provider_text_events(handle.provider, trimmed, role_str, should_respond);
+        let mut sent = 0usize;
+        let mut all_ok = true;
+        for ev in events {
+            if handle.outbound_tx.send(ev.to_string()).is_ok() {
+                sent += 1;
+            } else {
+                all_ok = false;
+                break;
+            }
+        }
+        return json!({
+            "ok": all_ok,
+            "provider": handle.provider.as_str(),
+            "sentEvents": sent
+        });
+    }
+    json!({ "ok": false, "error": "Realtime session not connected" })
 }
 
 #[tauri::command]
@@ -1936,5 +2164,646 @@ mod tests {
         assert!(!status.connected);
         assert!(!status.muted);
         assert_eq!(status.provider, None);
+    }
+
+    #[test]
+    fn provider_text_events_support_user_and_proactive_injection_for_xai_openai_and_gemini() {
+        let xai_events = build_provider_text_events(
+            RealtimeProviderKind::Xai,
+            "¿Qué tal van los agentes?",
+            "user",
+            true,
+        );
+        assert_eq!(xai_events.len(), 2);
+        assert_eq!(xai_events[0]["type"], "conversation.item.create");
+        assert_eq!(xai_events[0]["item"]["role"], "user");
+        assert_eq!(
+            xai_events[0]["item"]["content"][0]["text"],
+            "¿Qué tal van los agentes?"
+        );
+        assert_eq!(xai_events[1]["type"], "response.create");
+
+        let sys_silent = build_provider_text_events(
+            RealtimeProviderKind::OpenAi,
+            "[Contexto actualizado]",
+            "system",
+            false,
+        );
+        assert_eq!(sys_silent.len(), 1);
+        assert_eq!(sys_silent[0]["item"]["role"], "system");
+
+        let gem_events = build_provider_text_events(
+            RealtimeProviderKind::GeminiLive,
+            "Nova terminó y propuso un fix.",
+            "user",
+            true,
+        );
+        assert_eq!(gem_events.len(), 1);
+        assert_eq!(
+            gem_events[0]["clientContent"]["turns"][0]["parts"][0]["text"],
+            "Nova terminó y propuso un fix."
+        );
+        assert_eq!(gem_events[0]["clientContent"]["turnComplete"], true);
+    }
+
+    #[test]
+    fn gemini_live_setup_sanitizes_union_type_arrays_for_control_subagent() {
+        let tools = vec![json!({
+            "type": "function",
+            "name": "control_subagent",
+            "description": "Steer or cancel subagent",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "operation": { "type": "string", "enum": ["send", "cancel", "read_finding"] },
+                    "target": { "type": ["string", "number"] }
+                },
+                "required": ["operation", "target"]
+            }
+        })];
+
+        let setup = build_gemini_live_setup_event("", "Aoede", "Instrucciones", &tools, 300, 500);
+        let decl = &setup["setup"]["tools"][0]["functionDeclarations"][0];
+        assert_eq!(decl["name"], "control_subagent");
+        assert_eq!(decl["parameters"]["properties"]["target"]["type"], "string");
+    }
+
+    #[test]
+    fn resolves_elevenlabs_provider_rates_endpoints_and_credentials() {
+        assert_eq!(RealtimeProviderKind::ElevenLabs.as_str(), "elevenlabs");
+        assert_eq!(
+            serde_json::to_value(RealtimeProviderKind::ElevenLabs).unwrap(),
+            json!("elevenlabs")
+        );
+        for alias in [
+            r#""elevenlabs""#,
+            r#""eleven_labs""#,
+            r#""elevenlabs_realtime""#,
+        ] {
+            assert_eq!(
+                serde_json::from_str::<RealtimeProviderKind>(alias).unwrap(),
+                RealtimeProviderKind::ElevenLabs
+            );
+        }
+
+        for raw in [
+            "elevenlabs",
+            "eleven_labs",
+            "elevenlabs_realtime",
+            "elevenlabs-realtime",
+            "eleven",
+            "ElevenLabs",
+        ] {
+            assert_eq!(
+                resolve_provider_kind(Some(raw), None),
+                RealtimeProviderKind::ElevenLabs
+            );
+        }
+        assert_eq!(
+            resolve_provider_kind(None, Some(DEFAULT_ELEVENLABS_REALTIME_ENDPOINT)),
+            RealtimeProviderKind::ElevenLabs
+        );
+        assert_eq!(
+            resolve_provider_kind(
+                None,
+                Some("wss://eu.api.elevenlabs.io/v1/convai/realtime")
+            ),
+            RealtimeProviderKind::ElevenLabs
+        );
+        assert_eq!(
+            resolve_provider_kind(None, Some("ws://127.0.0.1:9123/v1/convai/realtime")),
+            RealtimeProviderKind::ElevenLabs
+        );
+
+        assert_eq!(
+            RealtimeProviderKind::ElevenLabs.capture_sample_rate(),
+            24000
+        );
+        assert_eq!(
+            RealtimeProviderKind::ElevenLabs.output_sample_rate(),
+            24000
+        );
+
+        assert_eq!(
+            default_endpoint_for_provider(RealtimeProviderKind::ElevenLabs, None),
+            DEFAULT_ELEVENLABS_REALTIME_ENDPOINT
+        );
+        assert_eq!(
+            default_endpoint_for_provider(RealtimeProviderKind::ElevenLabs, Some("  ")),
+            DEFAULT_ELEVENLABS_REALTIME_ENDPOINT
+        );
+        assert_eq!(
+            default_endpoint_for_provider(
+                RealtimeProviderKind::ElevenLabs,
+                Some("eleven_realtime_v1_max")
+            ),
+            "wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_max"
+        );
+
+        assert_eq!(
+            vault_credential_candidates(RealtimeProviderKind::ElevenLabs),
+            &["elevenlabs"]
+        );
+        let vault = |key: &str| -> Option<String> {
+            if key == "elevenlabs" {
+                Some("  sk_vault_eleven_key_123  ".to_string())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            resolve_realtime_api_key_with(RealtimeProviderKind::ElevenLabs, None, &vault),
+            "sk_vault_eleven_key_123"
+        );
+        assert_eq!(
+            resolve_realtime_api_key_with(
+                RealtimeProviderKind::ElevenLabs,
+                Some("  ek_explicit_token_456 "),
+                &vault
+            ),
+            "ek_explicit_token_456"
+        );
+    }
+
+    #[test]
+    fn builds_elevenlabs_ws_request_and_redacts_sk_ek_tokens() {
+        let sk_req = build_realtime_ws_request(
+            RealtimeProviderKind::ElevenLabs,
+            DEFAULT_ELEVENLABS_REALTIME_ENDPOINT,
+            "sk_test_elevenlabs_secret_123",
+        )
+        .expect("elevenlabs xi-api-key request");
+        assert_eq!(
+            sk_req
+                .headers()
+                .get("xi-api-key")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "sk_test_elevenlabs_secret_123"
+        );
+        assert!(sk_req.headers().get(AUTHORIZATION).is_none());
+
+        let ek_req = build_realtime_ws_request(
+            RealtimeProviderKind::ElevenLabs,
+            DEFAULT_ELEVENLABS_REALTIME_ENDPOINT,
+            "ek_ephemeral_token_456",
+        )
+        .expect("elevenlabs bearer request");
+        assert_eq!(
+            ek_req
+                .headers()
+                .get(AUTHORIZATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "Bearer ek_ephemeral_token_456"
+        );
+        assert!(ek_req.headers().get("xi-api-key").is_none());
+
+        let redacted = redact_realtime_error(
+            "ElevenLabs auth failed with xi-api-key sk_live_secret_987 and ek_ephemeral_token_654",
+        );
+        assert!(!redacted.contains("sk_live_secret_987"));
+        assert!(!redacted.contains("ek_ephemeral_token_654"));
+        assert!(redacted.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn builds_elevenlabs_session_update_without_output_rate_and_parses_ga_events() {
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "peek_work_status",
+                "description": "Inspect running agents and threads",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                }
+            }
+        })];
+
+        let default_ev = build_elevenlabs_session_update_event("", "", "Sé breve.", &tools);
+        assert_eq!(default_ev["type"], "session.update");
+        assert_eq!(default_ev["session"]["type"], "realtime");
+        assert_eq!(
+            default_ev["session"]["model"],
+            DEFAULT_ELEVENLABS_REALTIME_MODEL
+        );
+        assert_eq!(default_ev["session"]["instructions"], "Sé breve.");
+        assert_eq!(
+            default_ev["session"]["output_modalities"],
+            json!(["audio"])
+        );
+        assert_eq!(
+            default_ev["session"]["audio"]["input"]["format"],
+            json!({ "type": "audio/pcm", "rate": 24000 })
+        );
+        assert_eq!(
+            default_ev["session"]["audio"]["input"]["transcription"],
+            json!({ "language": "es" })
+        );
+        assert_eq!(
+            default_ev["session"]["audio"]["input"]["turn_detection"],
+            json!({
+                "type": "semantic_vad",
+                "eagerness": "medium",
+                "create_response": true,
+                "interrupt_response": true
+            })
+        );
+        assert_eq!(
+            default_ev["session"]["audio"]["output"]["format"],
+            json!({ "type": "audio/pcm" })
+        );
+        assert!(
+            default_ev["session"]["audio"]["output"]["format"]
+                .get("rate")
+                .is_none(),
+            "audio.output.format must omit rate for ElevenLabs Realtime"
+        );
+        assert_eq!(
+            default_ev["session"]["audio"]["output"]["voice"],
+            DEFAULT_ELEVENLABS_REALTIME_VOICE
+        );
+        assert_eq!(default_ev["session"]["tools"][0]["type"], "function");
+        assert_eq!(
+            default_ev["session"]["tools"][0]["name"],
+            "peek_work_status"
+        );
+        assert!(default_ev["session"]["tools"][0]
+            .get("function")
+            .is_none());
+
+        let custom_ev = build_elevenlabs_session_update_event(
+            "eleven_realtime_v1_max",
+            "customVoiceId",
+            "Hola",
+            &[],
+        );
+        assert_eq!(custom_ev["session"]["model"], "eleven_realtime_v1_max");
+        assert_eq!(
+            custom_ev["session"]["audio"]["output"]["voice"],
+            "customVoiceId"
+        );
+
+        let audio_ev = build_provider_audio_input_event(
+            RealtimeProviderKind::ElevenLabs,
+            &[100, -100],
+        );
+        assert_eq!(audio_ev["type"], "input_audio_buffer.append");
+        let audio_b64_ev =
+            build_provider_audio_base64_event(RealtimeProviderKind::ElevenLabs, "AQID");
+        assert_eq!(audio_b64_ev["type"], "input_audio_buffer.append");
+        assert_eq!(audio_b64_ev["audio"], "AQID");
+        let text_events = build_provider_text_events(
+            RealtimeProviderKind::ElevenLabs,
+            "Di solo: listo.",
+            "user",
+            true,
+        );
+        assert_eq!(text_events.len(), 2);
+        assert_eq!(text_events[0]["type"], "conversation.item.create");
+        assert_eq!(text_events[1]["type"], "response.create");
+
+        let added = parse_openai_xai_server_message(
+            RealtimeProviderKind::ElevenLabs,
+            &json!({
+                "type": "conversation.item.added",
+                "item": { "id": "item-el-42", "type": "message" }
+            }),
+        );
+        assert_eq!(added.created_item_id.as_deref(), Some("item-el-42"));
+
+        let out_audio = parse_openai_xai_server_message(
+            RealtimeProviderKind::ElevenLabs,
+            &json!({
+                "type": "response.output_audio.delta",
+                "delta": "AQIDBA=="
+            }),
+        );
+        assert_eq!(out_audio.events.len(), 1);
+        assert_eq!(out_audio.events[0].event_name, "voice:realtime-audio-delta");
+        assert_eq!(out_audio.events[0].payload["delta"], "AQIDBA==");
+
+        let out_tr = parse_openai_xai_server_message(
+            RealtimeProviderKind::ElevenLabs,
+            &json!({
+                "type": "response.output_audio_transcript.delta",
+                "delta": "listo"
+            }),
+        );
+        assert_eq!(out_tr.events.len(), 1);
+        assert_eq!(out_tr.events[0].event_name, "voice:realtime-transcript");
+        assert_eq!(out_tr.events[0].payload["delta"], "listo");
+
+        let tool_call = parse_openai_xai_server_message(
+            RealtimeProviderKind::ElevenLabs,
+            &json!({
+                "type": "response.function_call_arguments.done",
+                "call_id": "call-el-7",
+                "name": "peek_work_status",
+                "arguments": "{}"
+            }),
+        );
+        assert_eq!(
+            tool_call.tool_call,
+            Some(("call-el-7".to_string(), "peek_work_status".to_string()))
+        );
+        assert_eq!(tool_call.events.len(), 1);
+        assert_eq!(tool_call.events[0].event_name, "voice:realtime-tool-call");
+    }
+
+    #[ignore]
+    #[tokio::test]
+    async fn elevenlabs_realtime_live_canary_probe() {
+        let vault_map = crate::credentials::read_real_roaming_vault_read_only();
+        let api_key = vault_map
+            .get("elevenlabs")
+            .cloned()
+            .or_else(|| crate::credentials::get_vault_credential("elevenlabs"))
+            .or_else(|| std::env::var("ELEVENLABS_API_KEY").ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        if api_key.is_empty() {
+            let out = json!({
+                "ok": false,
+                "configured": false,
+                "provider": RealtimeProviderKind::ElevenLabs.as_str(),
+                "model": DEFAULT_ELEVENLABS_REALTIME_MODEL,
+                "voice": DEFAULT_ELEVENLABS_REALTIME_VOICE,
+                "error": "Missing ElevenLabs API key in vault or ELEVENLABS_API_KEY",
+            });
+            println!("ARGOS_REALTIME_CANARY_JSON:{out}");
+            panic!("Missing ElevenLabs API key in vault or ELEVENLABS_API_KEY");
+        }
+
+        let request = match build_realtime_ws_request(
+            RealtimeProviderKind::ElevenLabs,
+            DEFAULT_ELEVENLABS_REALTIME_ENDPOINT,
+            &api_key,
+        ) {
+            Ok(req) => req,
+            Err(err) => {
+                let safe = redact_realtime_error(&err);
+                let out = json!({
+                    "ok": false,
+                    "configured": true,
+                    "provider": RealtimeProviderKind::ElevenLabs.as_str(),
+                    "model": DEFAULT_ELEVENLABS_REALTIME_MODEL,
+                    "voice": DEFAULT_ELEVENLABS_REALTIME_VOICE,
+                    "error": safe,
+                });
+                println!("ARGOS_REALTIME_CANARY_JSON:{out}");
+                panic!("ElevenLabs realtime WS request build failed: {out}");
+            }
+        };
+
+        let connect_start = std::time::Instant::now();
+        let ws_stream = match tokio::time::timeout(
+            Duration::from_secs(12),
+            tokio_tungstenite::connect_async(request),
+        )
+        .await
+        {
+            Ok(Ok((stream, _))) => stream,
+            Ok(Err(err)) => {
+                let safe = redact_realtime_error(&err.to_string());
+                let out = json!({
+                    "ok": false,
+                    "configured": true,
+                    "provider": RealtimeProviderKind::ElevenLabs.as_str(),
+                    "model": DEFAULT_ELEVENLABS_REALTIME_MODEL,
+                    "voice": DEFAULT_ELEVENLABS_REALTIME_VOICE,
+                    "connectMs": connect_start.elapsed().as_millis() as u64,
+                    "error": safe,
+                });
+                println!("ARGOS_REALTIME_CANARY_JSON:{out}");
+                panic!("ElevenLabs realtime WS connect failed: {out}");
+            }
+            Err(_) => {
+                let out = json!({
+                    "ok": false,
+                    "configured": true,
+                    "provider": RealtimeProviderKind::ElevenLabs.as_str(),
+                    "model": DEFAULT_ELEVENLABS_REALTIME_MODEL,
+                    "voice": DEFAULT_ELEVENLABS_REALTIME_VOICE,
+                    "connectMs": connect_start.elapsed().as_millis() as u64,
+                    "error": "realtime_connect_timeout",
+                });
+                println!("ARGOS_REALTIME_CANARY_JSON:{out}");
+                panic!("ElevenLabs realtime WS connect timed out: {out}");
+            }
+        };
+        let connect_ms = connect_start.elapsed().as_millis() as u64;
+
+        let (mut ws_tx, mut ws_rx) = ws_stream.split();
+        let session_ev = build_elevenlabs_session_update_event(
+            DEFAULT_ELEVENLABS_REALTIME_MODEL,
+            DEFAULT_ELEVENLABS_REALTIME_VOICE,
+            "Responde solo lo que te pida el usuario, en una palabra.",
+            &[],
+        );
+        let session_start = std::time::Instant::now();
+        let mut session_updated_ms: Option<u64> = None;
+        let mut first_audio_ms: Option<u64> = None;
+        let mut total_turn_ms: Option<u64> = None;
+        let mut audio_chunks: usize = 0;
+        let mut audio_bytes: usize = 0;
+        let mut transcript = String::new();
+        let mut saw_response_done = false;
+        let mut error_msg: Option<String> = None;
+
+        if let Err(err) = ws_tx.send(Message::Text(session_ev.to_string())).await {
+            error_msg = Some(redact_realtime_error(&err.to_string()));
+        }
+
+        if error_msg.is_none() {
+            let setup_deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                let incoming = match tokio::time::timeout_at(setup_deadline, ws_rx.next()).await {
+                    Ok(frame) => frame,
+                    Err(_) => {
+                        error_msg = Some("session.updated timeout".to_string());
+                        break;
+                    }
+                };
+                let frame_text = match incoming {
+                    Some(Ok(Message::Text(txt))) => Some(txt),
+                    Some(Ok(Message::Binary(bytes))) => String::from_utf8(bytes).ok(),
+                    Some(Ok(Message::Close(frame))) => {
+                        let detail = frame
+                            .map(|f| format!("code={} reason={}", f.code, redact_realtime_error(&f.reason)))
+                            .unwrap_or_else(|| "no close frame".to_string());
+                        error_msg = Some(format!("Socket closed before session.updated ({detail})"));
+                        break;
+                    }
+                    None => {
+                        error_msg = Some("Socket ended before session.updated".to_string());
+                        break;
+                    }
+                    Some(Err(err)) => {
+                        error_msg = Some(redact_realtime_error(&err.to_string()));
+                        break;
+                    }
+                    _ => None,
+                };
+                if let Some(txt) = frame_text {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&txt) {
+                        match parsed.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "session.updated" => {
+                                session_updated_ms =
+                                    Some(session_start.elapsed().as_millis() as u64);
+                                break;
+                            }
+                            "error" => {
+                                error_msg = Some(redact_realtime_error(&txt));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if session_updated_ms.is_some() && error_msg.is_none() {
+            let turn_events = build_provider_text_events(
+                RealtimeProviderKind::ElevenLabs,
+                "Di solo: listo.",
+                "user",
+                true,
+            );
+            let turn_start = std::time::Instant::now();
+            for ev in turn_events {
+                if let Err(err) = ws_tx.send(Message::Text(ev.to_string())).await {
+                    error_msg = Some(redact_realtime_error(&err.to_string()));
+                    break;
+                }
+            }
+
+            if error_msg.is_none() {
+                let turn_deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+                loop {
+                    let incoming =
+                        match tokio::time::timeout_at(turn_deadline, ws_rx.next()).await {
+                            Ok(frame) => frame,
+                            Err(_) => {
+                                error_msg = Some("response.done timeout".to_string());
+                                break;
+                            }
+                        };
+                    let frame_text = match incoming {
+                        Some(Ok(Message::Text(txt))) => Some(txt),
+                        Some(Ok(Message::Binary(bytes))) => String::from_utf8(bytes).ok(),
+                        Some(Ok(Message::Close(frame))) => {
+                            if !saw_response_done {
+                                let detail = frame
+                                    .map(|f| {
+                                        format!(
+                                            "code={} reason={}",
+                                            f.code,
+                                            redact_realtime_error(&f.reason)
+                                        )
+                                    })
+                                    .unwrap_or_else(|| "no close frame".to_string());
+                                error_msg =
+                                    Some(format!("Socket closed before response.done ({detail})"));
+                            }
+                            break;
+                        }
+                        None => {
+                            if !saw_response_done {
+                                error_msg =
+                                    Some("Socket ended before response.done".to_string());
+                            }
+                            break;
+                        }
+                        Some(Err(err)) => {
+                            error_msg = Some(redact_realtime_error(&err.to_string()));
+                            break;
+                        }
+                        _ => None,
+                    };
+                    if let Some(txt) = frame_text {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&txt) {
+                            match parsed.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "response.output_audio.delta" | "response.audio.delta" => {
+                                    if let Some(delta) = parsed
+                                        .get("delta")
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        if first_audio_ms.is_none() {
+                                            first_audio_ms =
+                                                Some(turn_start.elapsed().as_millis() as u64);
+                                        }
+                                        audio_chunks += 1;
+                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD
+                                            .decode(delta)
+                                        {
+                                            audio_bytes += bytes.len();
+                                        }
+                                    }
+                                }
+                                "response.output_audio_transcript.delta"
+                                | "response.audio_transcript.delta" => {
+                                    if let Some(delta) =
+                                        parsed.get("delta").and_then(Value::as_str)
+                                    {
+                                        transcript.push_str(delta);
+                                    }
+                                }
+                                "response.output_audio_transcript.done"
+                                | "response.audio_transcript.done" => {
+                                    if transcript.trim().is_empty() {
+                                        if let Some(full) =
+                                            parsed.get("transcript").and_then(Value::as_str)
+                                        {
+                                            transcript = full.to_string();
+                                        }
+                                    }
+                                }
+                                "response.done" => {
+                                    saw_response_done = true;
+                                    break;
+                                }
+                                "error" => {
+                                    error_msg = Some(redact_realtime_error(&txt));
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            total_turn_ms = Some(turn_start.elapsed().as_millis() as u64);
+        }
+
+        let _ = tokio::time::timeout(Duration::from_millis(400), ws_tx.close()).await;
+
+        let ok = session_updated_ms.is_some()
+            && saw_response_done
+            && audio_chunks > 0
+            && error_msg.is_none();
+        let out = json!({
+            "ok": ok,
+            "configured": true,
+            "provider": RealtimeProviderKind::ElevenLabs.as_str(),
+            "model": DEFAULT_ELEVENLABS_REALTIME_MODEL,
+            "voice": DEFAULT_ELEVENLABS_REALTIME_VOICE,
+            "connectMs": connect_ms,
+            "sessionUpdatedMs": session_updated_ms,
+            "firstAudioMs": first_audio_ms,
+            "totalTurnMs": total_turn_ms,
+            "audioChunks": audio_chunks,
+            "audioBytes": audio_bytes,
+            "transcript": transcript.trim(),
+            "error": error_msg,
+        });
+        println!("ARGOS_REALTIME_CANARY_JSON:{out}");
+        assert!(ok, "ElevenLabs realtime live canary failed: {out}");
     }
 }

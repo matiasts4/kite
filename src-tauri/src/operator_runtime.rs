@@ -33,7 +33,27 @@ pub fn query_operator_agent_direct(request: Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let prompt_owned = file_prompt.unwrap_or_else(|| inline_prompt.to_string());
+    let static_prefix = req
+        .get("staticPrefix")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let delta_prompt = req
+        .get("deltaPrompt")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut prompt_owned = file_prompt.unwrap_or_else(|| inline_prompt.to_string());
+    if prompt_owned.trim().is_empty() {
+        prompt_owned = match (static_prefix, delta_prompt) {
+            (Some(p), Some(d)) => format!("{p}\n\n{d}"),
+            (Some(p), None) => p.to_string(),
+            (None, Some(d)) => d.to_string(),
+            (None, None) => String::new(),
+        };
+    }
     let prompt = prompt_owned.trim();
 
     let model = req
@@ -45,7 +65,7 @@ pub fn query_operator_agent_direct(request: Value) -> Value {
     let timeout_secs = req
         .get("timeoutSecs")
         .and_then(|v| v.as_u64())
-        .unwrap_or(20);
+        .unwrap_or(60);
 
     let start = Instant::now();
 
@@ -58,9 +78,11 @@ pub fn query_operator_agent_direct(request: Value) -> Value {
             });
         };
 
-        return match warm_agy::run_warm_antigravity_turn(
+        return match warm_agy::run_warm_antigravity_turn_with_prefix(
             &bin,
             model,
+            static_prefix,
+            delta_prompt,
             prompt,
             Duration::from_secs(timeout_secs),
         ) {
@@ -314,6 +336,7 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
         .timeout(Duration::from_secs(timeout_secs));
 
     let mut has_authorization = false;
+    let mut has_xi_api_key = false;
     let mut sent_authorization: Option<String> = None;
     let mut opencode_session: Option<String> = None;
     if let Some(headers) = req.get("headers").and_then(|v| v.as_object()) {
@@ -325,6 +348,9 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
                 if k.eq_ignore_ascii_case("authorization") {
                     has_authorization = true;
                     sent_authorization = Some(val_str.to_string());
+                }
+                if k.eq_ignore_ascii_case("xi-api-key") {
+                    has_xi_api_key = true;
                 }
                 if k.eq_ignore_ascii_case("x-opencode-session") {
                     opencode_session = Some(val_str.to_string());
@@ -384,6 +410,29 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
             let session = format!("ses_kite_{}", uuid::Uuid::new_v4().simple());
             builder = builder.header("x-opencode-session", &session);
             opencode_session = Some(session);
+        }
+    }
+
+    if req
+        .get("credentialProvider")
+        .and_then(|v| v.as_str())
+        == Some("elevenlabs")
+        && !has_xi_api_key
+    {
+        match crate::credentials::get_vault_credential("elevenlabs") {
+            Some(api_key) if !api_key.trim().is_empty() => {
+                builder = builder.header("xi-api-key", api_key.trim());
+            }
+            _ => {
+                let message = "No ElevenLabs API key found in vault or request headers.";
+                return Err(json!({
+                    "success": false,
+                    "status": 401,
+                    "body": json!({ "error": { "message": message } }).to_string(),
+                    "error": message,
+                    "latencyMs": 0
+                }));
+            }
         }
     }
 
@@ -486,6 +535,76 @@ pub async fn proxy_operator_http(request: Value) -> Value {
                         "success": false,
                         "status": status,
                         "error": format!("Failed to read response body: {e}"),
+                        "latencyMs": latency_ms
+                    })
+                }
+            }
+        }
+        Err(e) => {
+            let latency_ms = start.elapsed().as_millis() as u64;
+            json!({
+                "success": false,
+                "error": format!("HTTP request failed: {e}"),
+                "latencyMs": latency_ms
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn proxy_operator_http_bytes(request: Value) -> Value {
+    let req = request.get("request").unwrap_or(&request);
+    let start = Instant::now();
+
+    let prepared = match prepare_operator_http_request(req) {
+        Ok(p) => p,
+        Err(err_json) => return err_json,
+    };
+
+    match prepared.builder.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            match resp.bytes().await {
+                Ok(bytes) => {
+                    let latency_ms = start.elapsed().as_millis() as u64;
+                    if (200..300).contains(&status) {
+                        let body_base64 = base64::Engine::encode(
+                            &base64::engine::general_purpose::STANDARD,
+                            &bytes,
+                        );
+                        json!({
+                            "success": true,
+                            "status": status,
+                            "contentType": content_type,
+                            "bodyBase64": body_base64,
+                            "byteLength": bytes.len(),
+                            "latencyMs": latency_ms
+                        })
+                    } else {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        json!({
+                            "success": false,
+                            "status": status,
+                            "contentType": content_type,
+                            "body": text,
+                            "error": format!("HTTP {status}"),
+                            "latencyMs": latency_ms
+                        })
+                    }
+                }
+                Err(e) => {
+                    let latency_ms = start.elapsed().as_millis() as u64;
+                    json!({
+                        "success": false,
+                        "status": status,
+                        "contentType": content_type,
+                        "error": format!("Failed to read response bytes: {e}"),
                         "latencyMs": latency_ms
                     })
                 }
@@ -1045,5 +1164,311 @@ mod tests {
         let s2 = safe_workspace_memory_slug("ws-alpha");
         let s3 = safe_workspace_memory_slug("ws-beta");
         assert_ne!(s2, s3);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_operator_http_bytes_missing_url_returns_error() {
+        let res = proxy_operator_http_bytes(json!({ "method": "POST" })).await;
+        assert_eq!(res["success"], Value::Bool(false));
+        assert!(res["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Missing 'url' parameter"));
+    }
+
+    #[test]
+    fn test_prepare_operator_http_request_accepts_explicit_elevenlabs_header() {
+        let prepared = prepare_operator_http_request(&json!({
+            "url": "http://127.0.0.1:41999/v1/text-to-speech/voice/stream",
+            "method": "POST",
+            "credentialProvider": "elevenlabs",
+            "headers": {
+                "xi-api-key": "test-xi-key"
+            },
+            "body": "{\"text\":\"hola\"}"
+        }));
+        assert!(prepared.is_ok());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn argos_live_canary_vault_probe() {
+        let vault_map = crate::credentials::read_real_roaming_vault_read_only();
+        let settings_raw = vault_map
+            .get("operator_settings_json")
+            .cloned()
+            .or_else(|| crate::credentials::get_vault_credential("operator_settings_json"));
+        let settings: Value = settings_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| json!({}));
+
+        let voice_id = settings
+            .get("elevenlabsVoiceId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("21m00Tcm4TlvDq8ikWAM");
+        let configured_model = settings
+            .get("elevenlabsModel")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("eleven_v4_turbo");
+        let active_provider = settings
+            .get("activeProvider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("antigravity");
+        let agy_model = settings
+            .get("antigravityModel")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("gemini-4-hydrogen");
+
+        let api_key = vault_map
+            .get("elevenlabs")
+            .cloned()
+            .or_else(|| crate::credentials::get_vault_credential("elevenlabs"))
+            .or_else(|| std::env::var("ELEVENLABS_API_KEY").ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        let mut eleven_report = json!({
+            "ok": false,
+            "configured": !api_key.is_empty(),
+            "requestedModel": configured_model,
+            "voiceId": voice_id,
+        });
+
+        if api_key.is_empty() {
+            eleven_report["error"] = Value::String("Missing ElevenLabs API key in vault or ELEVENLABS_API_KEY".into());
+        } else if let Ok(client) = shared_http_client() {
+            let url = format!(
+                "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=mp3_44100_128"
+            );
+            let mut used_model = configured_model.to_string();
+            let start = Instant::now();
+            let mut resp_opt = client
+                .post(&url)
+                .timeout(Duration::from_secs(20))
+                .header("Content-Type", "application/json")
+                .header("xi-api-key", &api_key)
+                .json(&json!({
+                    "text": "Prueba silenciosa de voz.",
+                    "model_id": used_model,
+                    "voice_settings": { "stability": 0.5, "similarity_boost": 0.8, "speed": 1.0 }
+                }))
+                .send()
+                .await;
+
+            if let Ok(ref resp) = resp_opt {
+                let code = resp.status().as_u16();
+                if matches!(code, 400 | 404 | 422 | 500..=599) && used_model != "eleven_flash_v2_5" {
+                    used_model = "eleven_flash_v2_5".to_string();
+                    resp_opt = client
+                        .post(&url)
+                        .timeout(Duration::from_secs(20))
+                        .header("Content-Type", "application/json")
+                        .header("xi-api-key", &api_key)
+                        .json(&json!({
+                            "text": "Prueba silenciosa de voz.",
+                            "model_id": used_model,
+                            "voice_settings": { "stability": 0.5, "similarity_boost": 0.8, "speed": 1.0 }
+                        }))
+                        .send()
+                        .await;
+                }
+            }
+
+            let latency_ms = start.elapsed().as_millis() as u64;
+            match resp_opt {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let ct = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let body_bytes = resp.bytes().await.unwrap_or_default();
+                    let ok = (200..300).contains(&status) && body_bytes.len() > 256;
+                    eleven_report = json!({
+                        "ok": ok,
+                        "configured": true,
+                        "status": status,
+                        "requestedModel": configured_model,
+                        "usedModel": used_model,
+                        "contentType": ct,
+                        "byteLength": body_bytes.len(),
+                        "latencyMs": latency_ms,
+                        "error": if ok { Value::Null } else { Value::String(String::from_utf8_lossy(&body_bytes).chars().take(200).collect()) }
+                    });
+                }
+                Err(e) => {
+                    eleven_report["latencyMs"] = Value::Number(latency_ms.into());
+                    eleven_report["error"] = Value::String(format!("Request error: {e}"));
+                }
+            }
+        }
+
+        let planner_report = {
+            let agy_cmd = settings
+                .get("antigravityCommand")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("agy");
+            let bin_opt = crate::chat::utils::resolve_agy_bin()
+                .or_else(|| resolve_bin(agy_cmd, &[]));
+            if let Some(bin) = bin_opt {
+                let cli_version = hidden_exec::run(&bin, &["--version"], Duration::from_secs(10))
+                    .ok()
+                    .filter(|o| o.success())
+                    .map(|o| o.stdout_lossy().trim().to_string())
+                    .unwrap_or_default();
+
+                let prewarm_start = Instant::now();
+                let prewarm_ok = warm_agy::prewarm_warm_antigravity_session(&bin, Some(agy_model))
+                    .unwrap_or(false);
+                let turn_start = Instant::now();
+                let turn_res = warm_agy::run_warm_antigravity_turn(
+                    &bin,
+                    Some(agy_model),
+                    "Responde UNICAMENTE en JSON valido de una sola linea sin markdown ni backticks: {\"reply\":\"Canario Argos listo.\",\"actions\":[]}",
+                    Duration::from_secs(30),
+                );
+                let plan_ms = turn_start.elapsed().as_millis() as u64;
+                let total_ms = prewarm_start.elapsed().as_millis() as u64;
+                warm_agy::shutdown_warm_operator_sessions();
+
+                match turn_res {
+                    Ok(raw) => {
+                        let trimmed = raw.trim();
+                        let json_slice = trimmed
+                            .find('{')
+                            .and_then(|s| trimmed.rfind('}').map(|e| &trimmed[s..=e]))
+                            .unwrap_or(trimmed);
+                        let parsed = serde_json::from_str::<Value>(json_slice).ok();
+                        let valid_json_actions = parsed
+                            .as_ref()
+                            .map(|v| {
+                                v.get("reply").and_then(|r| r.as_str()).is_some()
+                                    && v.get("actions").and_then(|a| a.as_array()).is_some()
+                            })
+                            .unwrap_or(false);
+                        json!({
+                            "ok": valid_json_actions,
+                            "provider": "antigravity",
+                            "configuredProvider": active_provider,
+                            "model": agy_model,
+                            "cliVersion": cli_version,
+                            "prewarmed": prewarm_ok,
+                            "validJsonActions": valid_json_actions,
+                            "latencyMs": plan_ms,
+                            "totalMs": total_ms,
+                            "error": if valid_json_actions { Value::Null } else { Value::String(format!("Invalid JSON action output: {}", trimmed.chars().take(160).collect::<String>())) }
+                        })
+                    }
+                    Err(err) => json!({
+                        "ok": false,
+                        "provider": "antigravity",
+                        "configuredProvider": active_provider,
+                        "model": agy_model,
+                        "cliVersion": cli_version,
+                        "prewarmed": prewarm_ok,
+                        "validJsonActions": false,
+                        "latencyMs": plan_ms,
+                        "error": err.message,
+                    }),
+                }
+            } else {
+                json!({
+                    "ok": false,
+                    "provider": active_provider,
+                    "error": format!("Antigravity CLI ({agy_cmd}) not found"),
+                })
+            }
+        };
+
+        let stt_key = vault_map
+            .get("grok_transcription")
+            .or_else(|| vault_map.get("grok"))
+            .cloned()
+            .or_else(|| crate::credentials::get_vault_credential("grok_transcription"))
+            .or_else(|| crate::credentials::get_vault_credential("grok"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let mut stt_report = json!({
+            "configured": !stt_key.is_empty(),
+            "ok": true,
+            "skipped": stt_key.is_empty(),
+        });
+        if !stt_key.is_empty() {
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+            use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
+            let stt_start = Instant::now();
+            if let Ok(mut req) = "wss://api.x.ai/v1/stt".into_client_request() {
+                if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {stt_key}")) {
+                    req.headers_mut().insert(AUTHORIZATION, auth_val);
+                    match tokio::time::timeout(
+                        Duration::from_secs(6),
+                        tokio_tungstenite::connect_async(req),
+                    )
+                    .await
+                    {
+                        Ok(Ok((mut ws, _))) => {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(400),
+                                ws.close(None),
+                            )
+                            .await;
+                            stt_report = json!({
+                                "configured": true,
+                                "ok": true,
+                                "provider": "xai_stt_ws",
+                                "latencyMs": stt_start.elapsed().as_millis() as u64,
+                            });
+                        }
+                        Ok(Err(e)) => {
+                            stt_report = json!({
+                                "configured": true,
+                                "ok": false,
+                                "provider": "xai_stt_ws",
+                                "latencyMs": stt_start.elapsed().as_millis() as u64,
+                                "error": e.to_string(),
+                            });
+                        }
+                        Err(_) => {
+                            stt_report = json!({
+                                "configured": true,
+                                "ok": false,
+                                "provider": "xai_stt_ws",
+                                "latencyMs": stt_start.elapsed().as_millis() as u64,
+                                "error": "xAI STT WS handshake timeout",
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let out = json!({
+            "source": "rust-vault",
+            "silentAudioMode": true,
+            "elevenlabs": eleven_report,
+            "planner": planner_report,
+            "stt": stt_report,
+        });
+        println!("ARGOS_CANARY_JSON:{out}");
+        assert!(
+            eleven_report["ok"].as_bool().unwrap_or(false),
+            "ElevenLabs vault canary failed: {eleven_report}"
+        );
+        assert!(
+            planner_report["ok"].as_bool().unwrap_or(false),
+            "Antigravity CLI canary failed: {planner_report}"
+        );
+        assert!(
+            stt_report["ok"].as_bool().unwrap_or(false),
+            "xAI STT WS canary failed: {stt_report}"
+        );
     }
 }

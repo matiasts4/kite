@@ -404,15 +404,18 @@ pub fn start_dictation_direct(request: Option<Value>) -> Value {
         .map(|s| s.to_string());
 
     let result = match crate::voice_audio::capture::start_capture(device_id, 16000) {
-        Ok(_) => json!({
-            "schemaVersion": 1,
-            "requestId": id,
-            "phase": "listening",
-            "level": 0.0,
-            "durationMs": 0,
-            "transcript": "",
-            "error": Value::Null
-        }),
+        Ok(_) => {
+            crate::audio_ducking::acquire_duck_hold("dictation", 0.20);
+            json!({
+                "schemaVersion": 1,
+                "requestId": id,
+                "phase": "listening",
+                "level": 0.0,
+                "durationMs": 0,
+                "transcript": "",
+                "error": Value::Null
+            })
+        }
         Err(err) => json!({
             "schemaVersion": 1,
             "requestId": id,
@@ -460,6 +463,7 @@ pub async fn read_dictation(request: Option<Value>) -> Value {
 pub fn stop_dictation_direct(request: Option<Value>) -> Value {
     let id = request_id(&request);
     let wav = crate::voice_audio::capture::stop_capture_and_export_wav();
+    crate::audio_ducking::release_duck_hold("dictation");
     let settings = current_settings();
     let language = settings
         .get("language")
@@ -550,6 +554,7 @@ pub async fn stop_dictation(request: Option<Value>) -> Value {
 pub fn cancel_dictation_direct(request: Option<Value>) -> Value {
     let id = request_id(&request);
     crate::voice_audio::capture::stop_capture();
+    crate::audio_ducking::release_duck_hold("dictation");
     dictation_takes().lock().unwrap().remove(&id);
     Value::Null
 }
@@ -622,15 +627,18 @@ pub fn start_agent_voice_create_direct(request: Option<Value>) -> Value {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     let result = match crate::voice_audio::capture::start_capture(device_id, 16000) {
-        Ok(_) => json!({
-            "schemaVersion": 1,
-            "requestId": id,
-            "phase": "listening",
-            "level": 0.0,
-            "transcript": "",
-            "error": Value::Null,
-            "draft": Value::Null
-        }),
+        Ok(_) => {
+            crate::audio_ducking::acquire_duck_hold("dictation", 0.20);
+            json!({
+                "schemaVersion": 1,
+                "requestId": id,
+                "phase": "listening",
+                "level": 0.0,
+                "transcript": "",
+                "error": Value::Null,
+                "draft": Value::Null
+            })
+        }
         Err(err) => json!({
             "schemaVersion": 1,
             "requestId": id,
@@ -683,6 +691,7 @@ pub async fn stop_agent_voice_create(request: Option<Value>) -> Value {
 pub fn cancel_agent_voice_create_direct(request: Option<Value>) -> Value {
     let id = request_id(&request);
     crate::voice_audio::capture::stop_capture();
+    crate::audio_ducking::release_duck_hold("dictation");
     voice_takes().lock().unwrap().remove(&id);
     Value::Null
 }

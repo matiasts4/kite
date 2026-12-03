@@ -16,13 +16,18 @@ import { subscriptionQuotaManager } from '../../lib/quota/quotaManager';
 import { FolderIcon, PlusIcon } from './codeIcons';
 import { getAllLeaves, findLeaf, type PaneDropEdge } from './treeUtils';
 import { PaneDragOverlay } from './PaneDragOverlay';
+import { CodeWorkbenchTabBar } from './CodeWorkbenchTabBar';
+import { readWorkspaceChanges } from '../../lib/ipc/git';
+import { openDiffsInRightDock } from '../../lib/diffPreviewNav';
 import type {
+  PaneAxis,
   PaneNode,
   PaneLeaf,
   PaneOccupantTerminal,
   AgentEngineDescriptor,
 } from './types';
 import '../views/workspaces.css';
+import './code-workbench.css';
 import { startAgentInboxPolling } from '../../lib/agentInboxLoop';
 import { getActiveAgentTerminals } from '../../lib/terminalRegistry';
 import { AGENT_CODENAMES, getNextAgentName, cleanAgentTitle } from '../../lib/agentNames';
@@ -56,6 +61,7 @@ export interface CodeWorkspaceProps {
   onSelectWorkspace: (id: string) => void;
   onRefresh: () => Promise<void> | void;
   onAddWorkspace?: () => Promise<void> | void;
+  onConnectSsh?: () => void;
   agents?: AgentProfile[];
   selectedAgentId?: string | null;
   availability?: Record<string, boolean>;
@@ -74,6 +80,7 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
   onSelectWorkspace,
   onRefresh,
   onAddWorkspace,
+  onConnectSsh,
   agents = [],
   selectedAgentId = null,
   availability,
@@ -120,6 +127,48 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
     id: string;
     label: string;
   } | null>(null);
+  const [gitBranch, setGitBranch] = useState<string | null>(null);
+  const [changedFilesCount, setChangedFilesCount] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const wsId = selectedWorkspace?.id;
+    if (!wsId) {
+      setGitBranch(null);
+      setChangedFilesCount(0);
+      return;
+    }
+
+    const fetchGitStatus = async () => {
+      try {
+        const changes = await readWorkspaceChanges(wsId);
+        if (cancelled) return;
+        if (changes && changes.isRepo) {
+          setGitBranch(changes.branch || null);
+          setChangedFilesCount(Array.isArray(changes.files) ? changes.files.length : 0);
+        } else {
+          setGitBranch(null);
+          setChangedFilesCount(0);
+        }
+      } catch (err) {
+        console.warn('[CodeWorkspace] Failed to read workspace git changes:', err);
+        if (!cancelled) {
+          setGitBranch(null);
+          setChangedFilesCount(0);
+        }
+      }
+    };
+
+    void fetchGitStatus();
+    const handleWindowFocus = () => {
+      void fetchGitStatus();
+    };
+    window.addEventListener('focus', handleWindowFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleWindowFocus);
+    };
+  }, [selectedWorkspace?.id]);
 
   useEffect(() => {
     const onOpenSwitcher = (e: Event) => {
@@ -168,6 +217,33 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
     requestedTabId,
     onTabRequestedHandled,
   });
+
+  const handleSelectTab = useCallback(
+    (tabId: string) => {
+      const current = latestLayoutRef.current;
+      const targetTab = current.tabs.find((t) => t.id === tabId);
+      if (!targetTab) return;
+      const targetLeafId =
+        targetTab.focusedLeafId || getAllLeaves(targetTab.root)[0]?.id || null;
+      setFocusedLeafId(targetLeafId);
+      void persistLayout({
+        ...current,
+        activeTabId: tabId,
+        fullscreenLeafId: null,
+      });
+    },
+    [latestLayoutRef, persistLayout, setFocusedLeafId]
+  );
+
+  const handleWorkbenchSplit = useCallback(
+    (axis: PaneAxis, engine?: { id: string; name: string }) => {
+      if (!activeTab) return;
+      const targetLeafId = focusedLeafId || getAllLeaves(activeTab.root)[0]?.id;
+      if (!targetLeafId) return;
+      handleSplitLeaf(targetLeafId, axis, engine);
+    },
+    [activeTab, focusedLeafId, handleSplitLeaf]
+  );
 
   const [activeDrag, setActiveDrag] = useState<{
     sourceLeafId: string;
@@ -393,7 +469,13 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
   };
 
   if (!selectedWorkspace || workspaces.length === 0) {
-    return <CodeHome onAddWorkspace={() => void handleAddWorkspaceClick()} isAdding={isAddingWs} />;
+    return (
+      <CodeHome
+        onAddWorkspace={() => void handleAddWorkspaceClick()}
+        onConnectSsh={onConnectSsh}
+        isAdding={isAddingWs}
+      />
+    );
   }
 
   const renderEmptyLauncher = () => (
@@ -473,7 +555,7 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
         onCancel={() => setComposerOpen(false)}
         onLaunch={(engineId, count) => {
           handleLaunchMultiSeat({
-            title: `Ventana ${layout.tabs.length + 1}`,
+            title: `Window ${layout.tabs.length + 1}`,
             engines: Array.from({ length: count }, () => engineId),
             task: '',
           });
@@ -550,22 +632,54 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
       className="workspace-pane-canvas"
       data-fullscreen={layout.fullscreenLeafId !== null || undefined}
     >
-      {layout.tabs.map((tab) => {
-        const resolvedActiveId =
-          layout.tabs.find((t) => t.id === layout.activeTabId)?.id ||
-          layout.tabs[0]?.id ||
-          null;
-        const isActive = tab.id === resolvedActiveId;
-        return (
-          <div
-            key={tab.id}
-            className={`workspace-tab-layer${isActive ? ' workspace-tab-layer--active' : ''}`}
-            aria-hidden={!isActive}
-          >
-            <div className="workspace-tab-layer__tree">{renderPaneNode(tab.root)}</div>
-          </div>
-        );
-      })}
+      {layout.fullscreenLeafId === null ? (
+        <CodeWorkbenchTabBar
+          workspaceName={selectedWorkspace.displayName}
+          gitBranch={gitBranch}
+          changedFilesCount={changedFilesCount}
+          tabs={layout.tabs}
+          activeTabId={activeTab.id}
+          focusedLeafId={focusedLeafId}
+          terminalStatus={terminalStatus}
+          availableEngines={availableEngines}
+          onSelectTab={handleSelectTab}
+          onCloseTab={handleCloseTab}
+          onSplit={handleWorkbenchSplit}
+          onEqualize={handleEqualize}
+          onLaunchTerminal={handleLaunchTerminal}
+          onLaunchAgent={handleLaunchAgent}
+          onNewSession={() => setComposerOpen(true)}
+          onOpenDiffs={() =>
+            openDiffsInRightDock({
+              workspaceId: selectedWorkspace.id,
+              workspaceName: selectedWorkspace.displayName,
+            })
+          }
+          onOpenFiles={() => {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('kite:open-right-dock-file'));
+            }
+          }}
+        />
+      ) : null}
+      <div className="workspace-pane-canvas__stage">
+        {layout.tabs.map((tab) => {
+          const resolvedActiveId =
+            layout.tabs.find((t) => t.id === layout.activeTabId)?.id ||
+            layout.tabs[0]?.id ||
+            null;
+          const isActive = tab.id === resolvedActiveId;
+          return (
+            <div
+              key={tab.id}
+              className={`workspace-tab-layer${isActive ? ' workspace-tab-layer--active' : ''}`}
+              aria-hidden={!isActive}
+            >
+              <div className="workspace-tab-layer__tree">{renderPaneNode(tab.root)}</div>
+            </div>
+          );
+        })}
+      </div>
       {allTerminalLeaves.map(({ leaf: l }) => {
         const occ = l.occupant as PaneOccupantTerminal;
         const slotEl = getOrCreateTerminalSlotHost(l.id);

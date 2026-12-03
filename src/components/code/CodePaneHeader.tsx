@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { Sparkles } from 'lucide-react';
 import type { AgentEngineDescriptor, PaneOccupant } from './types';
 import {
   SquareTerminalIcon,
@@ -104,7 +105,7 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
       antigravityVault.unregisteredLiveSession?.email ||
       antigravityVault.authTelemetry?.cliEmail ||
       antigravityVault.authTelemetry?.credEmail ||
-      'Cuenta'
+      'Account'
     : null;
   return (
     <header
@@ -193,8 +194,8 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
               type="button"
               className="code-pane-account-pill"
               data-testid="pane-account-pill"
-              title={`Cuenta activa de Antigravity: ${accountAttributionLabel}. Clic para cambiar`}
-              aria-label={`Cuenta activa de Antigravity: ${accountAttributionLabel}`}
+              title={`Active Antigravity account: ${accountAttributionLabel}. Click to switch`}
+              aria-label={`Active Antigravity account: ${accountAttributionLabel}`}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -209,7 +210,7 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
                 }
               }}
             >
-              <span aria-hidden="true">✦</span>
+              <Sparkles size={11} aria-hidden="true" />
               <span>{accountAttributionLabel}</span>
             </button>
           )}

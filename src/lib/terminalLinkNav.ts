@@ -1,3 +1,4 @@
+import type { BrowserSurfaceView } from '../types';
 import { invokeCommand, isTauriEnvironment } from './ipc';
 
 export type TerminalWebLinksTarget = 'internal' | 'external';
@@ -7,7 +8,9 @@ export const TERMINAL_WEB_LINKS_TARGET_CHANGED_EVENT = 'kite:terminal-web-links-
 export const OPEN_RIGHT_DOCK_BROWSER_EVENT = 'kite:open-right-dock-browser';
 
 export interface OpenBrowserInDockRequest {
-  url: string;
+  url?: string;
+  surfaceId?: string;
+  surface?: BrowserSurfaceView;
   workspaceId?: string | null;
 }
 

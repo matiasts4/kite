@@ -168,7 +168,7 @@ describe('TerminalView provider-scoped command bus', () => {
     await waitFor(() => {
       expect(vi.mocked(listSavedAccountsFull)).toHaveBeenCalled();
     });
-    const activateBtn = await screen.findByRole('button', { name: /activar/i });
+    const activateBtn = await screen.findByRole('button', { name: /activate/i });
     vi.mocked(invokeCommand).mockClear();
 
     fireEvent.click(activateBtn);

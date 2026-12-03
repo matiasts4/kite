@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { Bookmark, CheckCircle2, Play } from 'lucide-react';
 import { invokeCommand } from '../../lib/ipc';
 import type { AgentEngineDescriptor } from './types';
 import { BrandLogo, getEngineDisplayName } from '../views/agents/engineMetadata';
 import { CloseIcon, FolderIcon, PlusIcon } from './codeIcons';
+import './code-workbench.css';
 
 interface LaunchPreset {
   id: string;
@@ -32,46 +34,6 @@ function readPresets(workspaceId: string): LaunchPreset[] {
     return [];
   }
 }
-
-const BookmarkIcon = () => (
-  <svg
-    aria-hidden="true"
-    width="12"
-    height="12"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z" />
-  </svg>
-);
-
-const CircleCheckIcon = () => (
-  <svg
-    aria-hidden="true"
-    className="workspace-launcher__check"
-    width="12"
-    height="12"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <circle cx="12" cy="12" r="10" />
-    <path d="m9 12 2 2 4-4" />
-  </svg>
-);
-
-const PlayIcon = () => (
-  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-    <polygon points="6 4 20 12 6 20" />
-  </svg>
-);
 
 export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
   workspaceId,
@@ -188,7 +150,7 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
           <BrandLogo engine={wireId} size={15} />
         </span>
         <span className="workspace-launcher__name">{label}</span>
-        {isPressed ? <CircleCheckIcon /> : null}
+        {isPressed ? <CheckCircle2 size={13} className="workspace-launcher__check" aria-hidden="true" /> : null}
       </button>
     );
   };
@@ -223,19 +185,15 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
             </div>
             <div className="workspace-launcher__presets">
               {presets.map((preset) => (
-                <div
-                  key={preset.id}
-                  style={{ position: 'relative', display: 'flex' }}
-                >
+                <div key={preset.id} className="workspace-launcher__preset-wrap">
                   <button
                     type="button"
                     className="workspace-launcher__preset"
-                    style={{ width: '100%' }}
                     aria-pressed={selectedPresetId === preset.id}
                     onClick={() => applyPreset(preset)}
                   >
                     <span className="workspace-launcher__preset-title">
-                      <BookmarkIcon />
+                      <Bookmark size={12} aria-hidden="true" />
                       <span>{preset.name}</span>
                       <b>{preset.count}</b>
                     </span>
@@ -250,33 +208,6 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
                     aria-label={`Delete ${preset.name} preset`}
                     title="Delete preset"
                     className="workspace-launcher__preset-delete"
-                    style={{
-                      position: 'absolute',
-                      top: '6px',
-                      right: '6px',
-                      background: 'transparent',
-                      border: 0,
-                      color: 'var(--text-secondary, #9da2b4)',
-                      cursor: 'pointer',
-                      padding: '2px',
-                      borderRadius: '4px',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: 0.6,
-                      transition: 'opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease',
-                      zIndex: 2,
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.opacity = '1';
-                      e.currentTarget.style.background = 'var(--hover-fill, rgba(255,255,255,0.08))';
-                      e.currentTarget.style.color = 'var(--danger-text, #f85149)';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.opacity = '0.6';
-                      e.currentTarget.style.background = 'transparent';
-                      e.currentTarget.style.color = 'var(--text-secondary, #9da2b4)';
-                    }}
                     onClick={(e) => deletePreset(preset.id, e)}
                   >
                     <CloseIcon size={10} />
@@ -355,7 +286,7 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
           onClick={() => onLaunch(engineId, count)}
         >
           <span aria-hidden="true" className="action-button__icon">
-            <PlayIcon />
+            <Play size={12} fill="currentColor" aria-hidden="true" />
           </span>
           {count === 1 ? `Launch ${selectedName}` : `Launch ${count} sessions`}
         </button>

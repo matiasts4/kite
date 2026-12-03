@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "crates/kite-ctx"]
+members = [".", "crates/kite-ctx", "crates/kite-ctx-qa"]
 
 [package]
 name = "kite-code"
-version = "0.1.96"
+version = "0.1.103"
 description = "Kite Code Desktop Application"
 authors = ["Kite Code Authors"]
 edition = "2021"
@@ -36,6 +36,7 @@ dotenvy = "0.15"
 regex = "1"
 vt100 = "0.15"
 kite-ctx = { path = "crates/kite-ctx" }
+kite-ctx-qa = { path = "crates/kite-ctx-qa" }
 cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
@@ -51,6 +52,7 @@ windows = { version = "0.62", features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_Registry",
     "Win32_System_Threading",

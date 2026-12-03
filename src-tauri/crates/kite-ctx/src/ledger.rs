@@ -30,6 +30,8 @@ pub struct TotalsSummary {
     pub cache_hit_rate: f64,
     pub estimated_usd_saved: f64,
     #[serde(default)]
+    pub weighted_usd_saved: f64,
+    #[serde(default)]
     pub gross_tokens_saved: usize,
     #[serde(default)]
     pub ccr_retrieved_tokens: usize,
@@ -117,6 +119,10 @@ pub struct MonitorSnapshot {
     pub tool_cache_entries: usize,
     #[serde(default)]
     pub audit: crate::audit::PromptAuditSummary,
+    #[serde(default)]
+    pub benchmark: crate::benchmark::BenchmarkSummary,
+    #[serde(default)]
+    pub browser_cost: crate::browser_cost::BrowserCostSummary,
     pub quota_preservation: QuotaPreservation,
 }
 
@@ -163,6 +169,7 @@ impl SavingsLedger {
     pub fn reset(&self) -> Result<()> {
         self.store.with_conn(|conn| {
             conn.execute("DELETE FROM ledger_events", [])?;
+            conn.execute("DELETE FROM browser_cost_runs", [])?;
             Ok(())
         })
     }
@@ -279,6 +286,9 @@ impl SavingsLedger {
                 tier_20x_pct: ((saved_tokens_30d as f64 / 100_000_000.0) * 100.0).min(100.0),
             };
 
+            let browser_cost =
+                crate::browser_cost::summary_with_conn(conn, resolved_session.as_deref(), 20)?;
+
             Ok(MonitorSnapshot {
                 ok: true,
                 engine_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -305,6 +315,8 @@ impl SavingsLedger {
                 kv_prefix_hits,
                 tool_cache_entries,
                 audit: crate::audit::PromptAuditSummary::default(),
+                benchmark: crate::benchmark::BenchmarkSummary::default(),
+                browser_cost,
                 quota_preservation,
             })
         })
@@ -321,23 +333,15 @@ fn empty_totals() -> TotalsSummary {
         cache_hits: 0,
         cache_hit_rate: 0.0,
         estimated_usd_saved: 0.0,
+        weighted_usd_saved: 0.0,
         gross_tokens_saved: 0,
         ccr_retrieved_tokens: 0,
         ccr_retrieve_calls: 0,
     }
 }
 
-fn estimate_usd_per_token(model: &str) -> f64 {
-    let lower = model.to_ascii_lowercase();
-    if lower.contains("opus") {
-        15.0 / 1_000_000.0
-    } else if lower.contains("sonnet") || lower.contains("grok") || lower.contains("gpt") {
-        3.0 / 1_000_000.0
-    } else if lower.contains("haiku") || lower.contains("flash") {
-        0.50 / 1_000_000.0
-    } else {
-        3.0 / 1_000_000.0
-    }
+fn estimate_usd_per_token_with_conn(conn: &rusqlite::Connection, model: &str) -> f64 {
+    crate::pricing::resolve_input_usd_rates_with_conn(conn, model).0
 }
 
 fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result<TotalsSummary> {
@@ -413,6 +417,7 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
     };
     let mut stmt = conn.prepare(model_sql)?;
     let mut usd = 0.0;
+    let mut weighted_usd = 0.0;
     let mut rows = match param_val {
         Some(sid) => stmt.query(params![sid])?,
         None => stmt.query([])?,
@@ -422,7 +427,10 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
         let gross: i64 = r.get(1)?;
         let ccr_cost: i64 = r.get(2)?;
         let net = (gross - ccr_cost).max(0) as f64;
-        usd += net * estimate_usd_per_token(&model);
+        let (uncached_rate, weighted_rate) =
+            crate::pricing::resolve_input_usd_rates_with_conn(conn, &model);
+        usd += net * uncached_rate;
+        weighted_usd += net * weighted_rate;
     }
 
     let savings_percent = if raw_tokens > 0 {
@@ -445,6 +453,7 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
         cache_hits,
         cache_hit_rate,
         estimated_usd_saved: usd,
+        weighted_usd_saved: weighted_usd,
         gross_tokens_saved,
         ccr_retrieved_tokens,
         ccr_retrieve_calls,
@@ -520,7 +529,7 @@ fn query_models(conn: &rusqlite::Connection) -> Result<Vec<ModelBreakdown>> {
         let gross = r.get::<_, i64>(3)?.max(0) as usize;
         let ccr_cost = r.get::<_, i64>(4)?.max(0) as usize;
         let saved = gross.saturating_sub(ccr_cost);
-        let savings_usd = (saved as f64) * estimate_usd_per_token(&model);
+        let savings_usd = (saved as f64) * estimate_usd_per_token_with_conn(conn, &model);
         let savings_percent = if raw > 0 {
             (saved as f64 / raw as f64) * 100.0
         } else {

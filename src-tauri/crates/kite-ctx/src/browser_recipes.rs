@@ -31,7 +31,24 @@ pub struct BrowserActionStep {
     pub fallback_locators: Vec<LocatorSpec>,
     pub value_or_param: Option<String>,
     pub param_slot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
     pub expected_landmark_hash: Option<String>,
+}
+
+/// Compact recipe descriptor surfaced on `open` / `discover`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserRecipeSummary {
+    pub recipe_key: String,
+    pub origin: String,
+    pub route_pattern: String,
+    pub intent: String,
+    pub step_count: usize,
+    pub success_count: u64,
+    pub last_verified_at: i64,
+    #[serde(default)]
+    pub param_slots: Vec<String>,
 }
 
 /// Verified multi-step browser interaction recipe keyed by `(origin, route_pattern, intent)`.
@@ -329,12 +346,16 @@ impl BrowserRecipeStore {
         for step in steps {
             let mut cloned = step.clone();
             if let Some(slot) = &cloned.param_slot {
-                let Some(val) = params.get(slot) else {
+                let resolved = params
+                    .get(slot)
+                    .cloned()
+                    .or_else(|| cloned.default_value.clone());
+                let Some(val) = resolved else {
                     return Err(CtxError::InvalidInput(format!(
                         "missing required recipe parameter '{slot}'"
                     )));
                 };
-                cloned.value_or_param = Some(val.clone());
+                cloned.value_or_param = Some(val);
             } else if let Some(raw_val) = &cloned.value_or_param {
                 let mut replaced = raw_val.clone();
                 for (k, v) in params {
@@ -375,6 +396,39 @@ impl BrowserRecipeStore {
             }
             Ok(out)
         })
+    }
+
+    /// List active, non-quarantined recipes whose origin and route pattern match `(origin, route)`.
+    pub fn list_matching_recipes(
+        &self,
+        origin: &str,
+        route: &str,
+    ) -> Result<Vec<BrowserRecipeSummary>> {
+        let candidates = self.list_for_origin(origin)?;
+        Ok(candidates
+            .into_iter()
+            .filter(|r| !r.quarantined && route_matches(&r.route_pattern, route))
+            .map(|r| {
+                let mut param_slots = Vec::new();
+                for st in &r.steps {
+                    if let Some(slot) = &st.param_slot {
+                        if !slot.trim().is_empty() && !param_slots.contains(slot) {
+                            param_slots.push(slot.clone());
+                        }
+                    }
+                }
+                BrowserRecipeSummary {
+                    recipe_key: r.recipe_key,
+                    origin: r.origin,
+                    route_pattern: r.route_pattern,
+                    intent: r.intent,
+                    step_count: r.steps.len(),
+                    success_count: r.success_count,
+                    last_verified_at: r.last_verified_at,
+                    param_slots,
+                }
+            })
+            .collect())
     }
 
     fn get_recipe(&self, recipe_key: &str) -> Result<Option<BrowserRecipe>> {
@@ -422,45 +476,95 @@ fn is_template_placeholder(val: &str) -> bool {
     t.starts_with("{{") && t.ends_with("}}") && t.len() > 4
 }
 
+/// Returns `true` when the locator targets a credential, password, token, or payment field.
+pub fn is_secret_locator(role: &str, name: &str) -> bool {
+    let locator_label = name.to_ascii_lowercase();
+    let locator_role = role.to_ascii_lowercase();
+    locator_role.contains("password")
+        || [
+            "password",
+            "passwd",
+            "passcode",
+            "contraseña",
+            "clave",
+            "pin",
+            "secret",
+            "token",
+            "api key",
+            "api_key",
+            "cvv",
+            "cvc",
+            "cc-number",
+            "cc-csc",
+            "credit card",
+        ]
+        .iter()
+        .any(|kw| locator_label.contains(kw))
+}
+
+/// Derives a normalized snake_case parameter slot name from a control's accessible label/role.
+pub fn derive_param_slot_name(role: &str, name: &str, idx: usize) -> String {
+    let mut slug = String::new();
+    let mut prev_underscore = false;
+    for ch in name.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            slug.push(lower);
+            prev_underscore = false;
+        } else if !prev_underscore && !slug.is_empty() {
+            slug.push('_');
+            prev_underscore = true;
+        }
+        if slug.len() >= 28 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        let role_clean: String = role
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let prefix = if role_clean.is_empty() {
+            "field"
+        } else {
+            &role_clean
+        };
+        format!("{prefix}_{idx}")
+    } else {
+        trimmed
+    }
+}
+
+fn validate_value_not_secret(val: &str, is_secret_field: bool, step_index: usize) -> Result<()> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() || is_template_placeholder(trimmed) {
+        return Ok(());
+    }
+    if is_secret_field {
+        return Err(CtxError::InvalidInput(format!(
+            "refusing to persist raw secret/password literal in recipe step {}; use a {{{{param}}}} slot",
+            step_index
+        )));
+    }
+    if redact_sensitive_browser_text(trimmed) != trimmed {
+        return Err(CtxError::InvalidInput(format!(
+            "refusing to persist sensitive credential/token pattern in recipe step {}",
+            step_index
+        )));
+    }
+    Ok(())
+}
+
 fn validate_steps_no_secrets(steps: &[BrowserActionStep]) -> Result<()> {
     for step in steps {
-        let locator_label = step.primary_locator.name.to_ascii_lowercase();
-        let locator_role = step.primary_locator.role.to_ascii_lowercase();
-        let is_secret_field = locator_role.contains("password")
-            || [
-                "password",
-                "passwd",
-                "passcode",
-                "pin",
-                "secret",
-                "token",
-                "api key",
-                "api_key",
-                "cvv",
-                "cvc",
-                "cc-number",
-                "cc-csc",
-                "credit card",
-            ]
-            .iter()
-            .any(|kw| locator_label.contains(kw));
-
+        let is_secret_field = is_secret_locator(&step.primary_locator.role, &step.primary_locator.name);
         if let Some(val) = &step.value_or_param {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() && !is_template_placeholder(trimmed) {
-                if is_secret_field {
-                    return Err(CtxError::InvalidInput(format!(
-                        "refusing to persist raw secret/password literal in recipe step {}; use a {{{{param}}}} slot",
-                        step.step_index
-                    )));
-                }
-                if redact_sensitive_browser_text(trimmed) != trimmed {
-                    return Err(CtxError::InvalidInput(format!(
-                        "refusing to persist sensitive credential/token pattern in recipe step {}",
-                        step.step_index
-                    )));
-                }
-            }
+            validate_value_not_secret(val, is_secret_field, step.step_index)?;
+        }
+        if let Some(def_val) = &step.default_value {
+            validate_value_not_secret(def_val, is_secret_field, step.step_index)?;
         }
     }
     Ok(())
@@ -526,6 +630,7 @@ mod tests {
             fallback_locators: vec![],
             value_or_param: val.map(str::to_string),
             param_slot: param.map(str::to_string),
+            default_value: None,
             expected_landmark_hash: Some("lm-main".to_string()),
         }
     }
@@ -720,5 +825,73 @@ mod tests {
             created_at: 0,
         };
         assert!(recipes.upsert_recipe(safe_pw).is_ok());
+    }
+
+    #[test]
+    fn uses_default_value_for_non_secret_params_and_rejects_secret_defaults() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let recipes = BrowserRecipeStore::new(store);
+
+        let mut note_step = mk_step(0, "fill", "Note", Some("note"), Some("{{note}}"));
+        note_step.default_value = Some("Default Note".to_string());
+
+        let saved = recipes
+            .upsert_recipe(BrowserRecipe {
+                recipe_key: String::new(),
+                origin: "http://localhost:5173".to_string(),
+                route_pattern: "http://localhost:5173/notes".to_string(),
+                structure_hash: "s-notes".to_string(),
+                landmark_keys: vec!["main".to_string()],
+                intent: "add note".to_string(),
+                steps: vec![note_step, mk_step(1, "click", "Save", None, None)],
+                success_count: 1,
+                failure_count: 0,
+                consecutive_failures: 0,
+                quarantined: false,
+                last_verified_at: 0,
+                expires_at: 0,
+                created_at: 0,
+            })
+            .unwrap();
+
+        let summaries = recipes
+            .list_matching_recipes("http://localhost:5173", "http://localhost:5173/notes")
+            .unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].param_slots, vec!["note".to_string()]);
+
+        // Replays cleanly without explicit params by falling back to default_value.
+        let empty_params = HashMap::new();
+        let with_default = recipes.substitute_params(&saved.steps, &empty_params).unwrap();
+        assert_eq!(with_default[0].value_or_param.as_deref(), Some("Default Note"));
+
+        // Explicit params override default_value.
+        let mut override_params = HashMap::new();
+        override_params.insert("note".to_string(), "Custom Note".to_string());
+        let with_override = recipes
+            .substitute_params(&saved.steps, &override_params)
+            .unwrap();
+        assert_eq!(with_override[0].value_or_param.as_deref(), Some("Custom Note"));
+
+        // Secret default_value must NEVER be persisted.
+        let mut secret_step = mk_step(0, "fill", "Password", Some("password"), Some("{{password}}"));
+        secret_step.default_value = Some("hunter2".to_string());
+        let bad_recipe = BrowserRecipe {
+            recipe_key: String::new(),
+            origin: "http://localhost:5173".to_string(),
+            route_pattern: "http://localhost:5173/login".to_string(),
+            structure_hash: "s-login".to_string(),
+            landmark_keys: vec!["form".to_string()],
+            intent: "login_bad_default".to_string(),
+            steps: vec![secret_step],
+            success_count: 0,
+            failure_count: 0,
+            consecutive_failures: 0,
+            quarantined: false,
+            last_verified_at: 0,
+            expires_at: 0,
+            created_at: 0,
+        };
+        assert!(recipes.upsert_recipe(bad_recipe).is_err());
     }
 }

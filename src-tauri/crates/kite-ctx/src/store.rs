@@ -10,7 +10,7 @@ use crate::error::Result;
 pub const ENV_DB_PATH: &str = "KITE_CTX_DB_PATH";
 
 /// Current SQLite schema revision tracked via `PRAGMA user_version` to skip redundant DDL.
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 /// Default path under `~/.kite/ctx/store.db`.
 pub fn default_db_path() -> PathBuf {
@@ -107,8 +107,11 @@ fn ensure_initialized(conn: &Connection, is_memory: bool) -> Result<()> {
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;",
         )?;
+        if version > 0 && version < 5 && has_column(conn, "ccr_chunks_fts", "hash") {
+            conn.execute_batch("DROP TABLE IF EXISTS ccr_chunks_fts;")?;
+        }
         init_schema(conn)?;
-        migrate_schema(conn)?;
+        migrate_schema(conn, version)?;
         conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
     } else {
         conn.execute_batch(
@@ -137,23 +140,30 @@ fn has_column(conn: &Connection, table: &str, col_name: &str) -> bool {
     false
 }
 
-fn migrate_schema(conn: &Connection) -> Result<()> {
+fn migrate_schema(conn: &Connection, prior_version: i64) -> Result<()> {
     if !has_column(conn, "kv_sessions", "prefix_hits") {
         conn.execute(
             "ALTER TABLE kv_sessions ADD COLUMN prefix_hits INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
-    // Virtual FTS5 table with Porter stemming + Unicode tokenizer for chunked CCR search.
-    let _ = conn.execute_batch(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS ccr_chunks_fts USING fts5(
-            hash UNINDEXED,
-            line_start UNINDEXED,
-            line_end UNINDEXED,
-            content,
-            tokenize='porter unicode61'
-        );",
-    );
+    if prior_version > 0 && prior_version < 5 {
+        let mut to_index: Vec<(String, String)> = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT e.hash, e.original_text
+                 FROM ccr_entries e
+                 WHERE NOT EXISTS (SELECT 1 FROM ccr_chunks c WHERE c.hash = e.hash)",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                to_index.push((r.get(0)?, r.get(1)?));
+            }
+        }
+        for (hash, original) in to_index {
+            let _ = crate::ccr_store::index_ccr_chunks(conn, &hash, &original);
+        }
+    }
     Ok(())
 }
 
@@ -174,6 +184,33 @@ fn init_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_ccr_expires ON ccr_entries(expires_at);
         CREATE INDEX IF NOT EXISTS idx_ccr_lru ON ccr_entries(last_accessed_at);
+
+        CREATE TABLE IF NOT EXISTS ccr_chunks (
+            id INTEGER PRIMARY KEY,
+            hash TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            content TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ccr_chunks_hash ON ccr_chunks(hash);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS ccr_chunks_fts USING fts5(
+            content,
+            content='ccr_chunks',
+            content_rowid='id',
+            tokenize='porter unicode61'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS trg_ccr_chunks_ai AFTER INSERT ON ccr_chunks BEGIN
+            INSERT INTO ccr_chunks_fts(rowid, content) VALUES (new.id, new.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_ccr_chunks_ad AFTER DELETE ON ccr_chunks BEGIN
+            INSERT INTO ccr_chunks_fts(ccr_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_ccr_chunks_au AFTER UPDATE ON ccr_chunks BEGIN
+            INSERT INTO ccr_chunks_fts(ccr_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+            INSERT INTO ccr_chunks_fts(rowid, content) VALUES (new.id, new.content);
+        END;
 
         CREATE TABLE IF NOT EXISTS read_records (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -304,8 +341,74 @@ fn init_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_browser_recipes_origin_route
             ON browser_recipes(origin, route_pattern, quarantined);
+
+        CREATE TABLE IF NOT EXISTS model_pricing (
+            model_pattern TEXT PRIMARY KEY,
+            input_usd_per_1m REAL NOT NULL,
+            cached_input_usd_per_1m REAL NOT NULL,
+            output_usd_per_1m REAL NOT NULL,
+            image_tokens_per_shot INTEGER NOT NULL DEFAULT 1300,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS browser_cost_runs (
+            session_id TEXT PRIMARY KEY,
+            thread_id TEXT,
+            agent TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            last_origin TEXT NOT NULL DEFAULT '',
+            action_count INTEGER NOT NULL DEFAULT 0,
+            raw_tokens INTEGER NOT NULL DEFAULT 0,
+            delivered_tokens INTEGER NOT NULL DEFAULT 0,
+            tokens_saved INTEGER NOT NULL DEFAULT 0,
+            screenshot_count INTEGER NOT NULL DEFAULT 0,
+            screenshot_dedup_hits INTEGER NOT NULL DEFAULT 0,
+            recipe_replays INTEGER NOT NULL DEFAULT 0,
+            ax_stubs INTEGER NOT NULL DEFAULT 0,
+            ax_diffs INTEGER NOT NULL DEFAULT 0,
+            chrome_strips INTEGER NOT NULL DEFAULT 0,
+            baseline_usd REAL NOT NULL DEFAULT 0.0,
+            actual_usd REAL NOT NULL DEFAULT 0.0,
+            saved_usd REAL NOT NULL DEFAULT 0.0,
+            started_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_browser_cost_runs_updated
+            ON browser_cost_runs(updated_at DESC);
         ",
     )?;
+    seed_default_model_pricing(conn)?;
+    Ok(())
+}
+
+fn seed_default_model_pricing(conn: &Connection) -> Result<()> {
+    const DEFAULTS: &[(&str, f64, f64, f64, i64)] = &[
+        ("opus", 15.0, 1.50, 75.0, 1600),
+        ("sonnet", 3.0, 0.30, 15.0, 1300),
+        ("haiku", 0.80, 0.08, 4.0, 1000),
+        ("gemini-4-neon", 2.50, 0.25, 15.0, 1024),
+        ("neon", 2.50, 0.25, 15.0, 1024),
+        ("gemini-4-hydrogen", 1.25, 0.125, 7.50, 768),
+        ("hydrogen", 1.25, 0.125, 7.50, 768),
+        ("gemini-pro", 1.25, 0.31, 10.0, 1024),
+        ("pro", 1.25, 0.31, 10.0, 1024),
+        ("flash", 0.30, 0.075, 2.50, 768),
+        ("gpt-5", 2.50, 0.625, 10.0, 1100),
+        ("gpt-4o", 2.50, 0.625, 10.0, 1100),
+        ("mini", 0.40, 0.10, 1.60, 768),
+        ("grok", 3.0, 0.75, 15.0, 1100),
+        ("default", 3.0, 0.30, 15.0, 1300),
+    ];
+    for (pattern, input, cached, output, img_tokens) in DEFAULTS {
+        conn.execute(
+            "INSERT OR IGNORE INTO model_pricing (
+                model_pattern, input_usd_per_1m, cached_input_usd_per_1m,
+                output_usd_per_1m, image_tokens_per_shot, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            rusqlite::params![pattern, input, cached, output, img_tokens],
+        )?;
+    }
     Ok(())
 }
 
@@ -358,7 +461,7 @@ mod tests {
             .with_conn(|conn| {
                 let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 assert_eq!(version, CURRENT_SCHEMA_VERSION);
-                assert_eq!(version, 3);
+                assert_eq!(version, 5);
 
                 let ccr_text: String = conn.query_row(
                     "SELECT original_text FROM ccr_entries WHERE hash = 'abc12345'",
@@ -376,12 +479,142 @@ mod tests {
 
                 let table_count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
-                        'browser_snapshots', 'browser_chrome', 'browser_recipes'
+                        'browser_snapshots', 'browser_chrome', 'browser_recipes', 'model_pricing', 'browser_cost_runs'
                     )",
                     [],
                     |r| r.get(0),
                 )?;
-                assert_eq!(table_count, 3);
+                assert_eq!(table_count, 5);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn migrates_v3_database_to_v4_without_losing_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v3.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                PRAGMA user_version = 3;
+                CREATE TABLE browser_recipes (
+                    recipe_key TEXT PRIMARY KEY,
+                    origin TEXT NOT NULL,
+                    route_pattern TEXT NOT NULL,
+                    structure_hash TEXT NOT NULL,
+                    landmark_keys_json TEXT NOT NULL,
+                    intent TEXT NOT NULL,
+                    steps_json TEXT NOT NULL,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                    quarantined INTEGER NOT NULL DEFAULT 0,
+                    last_verified_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO browser_recipes VALUES (
+                    'rk-1', 'http://localhost:5173', '/', 'sh-1', '[]', 'open dash', '[]', 2, 0, 0, 0, 100, 9999999999, 100
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = ContextStore::open(&db_path).unwrap();
+        store
+            .with_conn(|conn| {
+                let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(version, CURRENT_SCHEMA_VERSION);
+                let intent: String = conn.query_row(
+                    "SELECT intent FROM browser_recipes WHERE recipe_key = 'rk-1'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(intent, "open dash");
+                let pricing_count: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM model_pricing", [], |r| r.get(0))?;
+                assert!(pricing_count >= 10);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn migrates_v4_database_to_v5_with_indexed_ccr_chunks_and_fts5() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v4.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                PRAGMA user_version = 4;
+                CREATE TABLE ccr_entries (
+                    hash TEXT PRIMARY KEY,
+                    original_text TEXT NOT NULL,
+                    compressed_preview TEXT NOT NULL,
+                    strategy TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    original_tokens INTEGER NOT NULL,
+                    compressed_tokens INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    last_accessed_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
+                INSERT INTO ccr_entries VALUES (
+                    'deadbeef01234567',
+                    'alpha line\nerror[E0425]: cannot find value foo\nomega line',
+                    'preview',
+                    'auto_ccr',
+                    'cargo',
+                    20,
+                    5,
+                    1,
+                    1,
+                    9999999999
+                );
+                CREATE VIRTUAL TABLE ccr_chunks_fts USING fts5(
+                    hash UNINDEXED,
+                    line_start UNINDEXED,
+                    line_end UNINDEXED,
+                    content,
+                    tokenize='porter unicode61'
+                );
+                INSERT INTO ccr_chunks_fts VALUES (
+                    'deadbeef01234567', 1, 3, 'alpha line\nerror[E0425]: cannot find value foo\nomega line'
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = ContextStore::open(&db_path).unwrap();
+        store
+            .with_conn(|conn| {
+                let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(version, 5);
+                let idx_exists: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_ccr_chunks_hash'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(idx_exists, 1);
+                let chunk_count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM ccr_chunks WHERE hash = 'deadbeef01234567'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert!(chunk_count >= 1);
+                let fts_hits: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM ccr_chunks_fts JOIN ccr_chunks c ON c.id = ccr_chunks_fts.rowid WHERE c.hash = 'deadbeef01234567' AND ccr_chunks_fts MATCH '\"E0425\"'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(fts_hits, 1);
                 Ok(())
             })
             .unwrap();

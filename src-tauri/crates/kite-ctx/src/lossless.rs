@@ -116,11 +116,111 @@ fn join_keep_trailing(lines: &[String], had_trailing: bool) -> String {
     out
 }
 
+fn is_line_erase_csi(seq: &str) -> bool {
+    matches!(seq, "\x1b[K" | "\x1b[0K" | "\x1b[1K" | "\x1b[2K")
+}
+
 /// Remove non-semantic ANSI CSI/SGR escape sequences and collapse `\r`-overwritten
-/// terminal progress bars while preserving CRLF line endings cleanly.
+/// terminal progress bars together with line-erase CSI sequences (`\x1b[2K`, `\x1b[K`,
+/// `\x1b[0K`, `\x1b[1K`) while preserving CRLF line endings cleanly.
 pub fn strip_ansi(text: &str) -> String {
-    let no_ansi = ansi_re().replace_all(text, "");
-    strip_carriage_return_progress(&no_ansi)
+    if !text.contains('\x1b') && !text.contains('\r') {
+        return text.to_string();
+    }
+    let no_other_ansi = ansi_re().replace_all(text, |caps: &regex::Captures| {
+        let seq = &caps[0];
+        if is_line_erase_csi(seq) {
+            seq.to_string()
+        } else {
+            String::new()
+        }
+    });
+    if !no_other_ansi.contains("\x1b[") {
+        return strip_carriage_return_progress(&no_other_ansi);
+    }
+    resolve_line_erase_and_cr(&no_other_ansi)
+}
+
+fn resolve_line_erase_and_cr(text: &str) -> String {
+    let (lines, had_trailing) = split_keep_trailing(text);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        if !line.contains("\x1b[") {
+            let stripped_crlf = line.strip_suffix('\r').unwrap_or(line);
+            if stripped_crlf.contains('\r') {
+                let final_frame = stripped_crlf
+                    .rsplit('\r')
+                    .find(|seg| !seg.is_empty())
+                    .unwrap_or("");
+                out.push(final_frame.to_string());
+            } else {
+                out.push(line.to_string());
+            }
+            continue;
+        }
+        if let Some(resolved) = apply_line_erase_buffer(line) {
+            out.push(resolved);
+        }
+    }
+    if out.is_empty() {
+        return String::new();
+    }
+    join_keep_trailing(&out, had_trailing)
+}
+
+fn apply_line_erase_buffer(line: &str) -> Option<String> {
+    let mut buf: Vec<char> = Vec::new();
+    let mut cursor = 0usize;
+    let mut had_erase = false;
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let rest = &line[i..];
+            if rest.starts_with("\x1b[2K") {
+                buf.clear();
+                cursor = 0;
+                had_erase = true;
+                i += 4;
+                continue;
+            } else if rest.starts_with("\x1b[0K") {
+                buf.truncate(cursor);
+                had_erase = true;
+                i += 4;
+                continue;
+            } else if rest.starts_with("\x1b[1K") {
+                buf.drain(..cursor.min(buf.len()));
+                cursor = 0;
+                had_erase = true;
+                i += 4;
+                continue;
+            } else if rest.starts_with("\x1b[K") {
+                buf.truncate(cursor);
+                had_erase = true;
+                i += 3;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next()?;
+        i += ch.len_utf8();
+        if ch == '\r' {
+            cursor = 0;
+        } else {
+            if cursor < buf.len() {
+                buf[cursor] = ch;
+            } else {
+                buf.push(ch);
+            }
+            cursor += 1;
+        }
+    }
+
+    if had_erase && buf.is_empty() {
+        None
+    } else {
+        Some(buf.into_iter().collect())
+    }
 }
 
 /// Resolve `\r`-overwritten terminal progress lines (keeping the final frame per line)
@@ -845,5 +945,26 @@ src/components/telemetry/C.tsx:9:export const C = 3;
         assert!(stripped.contains(">Save</button>"));
         assert!(stripped.len() < html.len() / 2);
         assert_eq!(compact_lossless(&html, ContentKind::Dom), minify_blank_lines(&stripped));
+    }
+
+    #[test]
+    fn resolves_line_erase_csi_with_carriage_return_progress() {
+        let spinner = "\x1b[36m⠋\x1b[0m Installing...\r\x1b[2K\x1b[36m⠙\x1b[0m Installing...\r\x1b[2K\x1b[32m✔\x1b[0m Installed\n";
+        assert_eq!(strip_ansi(spinner), "✔ Installed\n");
+
+        let erase_before_cr = "Thinking...\x1b[2K\rReady\n";
+        assert_eq!(strip_ansi(erase_before_cr), "Ready\n");
+
+        let erase_to_eol = "Very long previous progress line\rShort\x1b[K\nNext\rOk\x1b[0K\n";
+        assert_eq!(strip_ansi(erase_to_eol), "Short\nOk\n");
+
+        let cleared_lines = "header\n⠋ working...\x1b[2K\n⠙ working...\r\x1b[K\nfooter\n";
+        assert_eq!(strip_ansi(cleared_lines), "header\nfooter\n");
+
+        let only_cleared = "⠋ working...\r\x1b[2K\n";
+        assert_eq!(strip_ansi(only_cleared), "");
+
+        let crlf_untouched = "alpha\r\nbeta\r\n";
+        assert_eq!(strip_ansi(crlf_untouched), "alpha\r\nbeta\r\n");
     }
 }

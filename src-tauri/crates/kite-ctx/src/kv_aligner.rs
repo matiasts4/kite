@@ -48,7 +48,7 @@ impl CacheEconomics {
             "anthropic" | "claude" | "bedrock" => Self {
                 provider: "anthropic",
                 write_factor: 1.25,
-                read_factor: 0.10,
+                read_factor: crate::pricing::cache_read_factor_for_model("sonnet"),
                 ttl_secs: 300.0,
             },
             "openai" | "codex" => Self {
@@ -60,7 +60,7 @@ impl CacheEconomics {
             "gemini" | "google" | "antigravity" => Self {
                 provider: "gemini",
                 write_factor: 1.0,
-                read_factor: 0.10,
+                read_factor: crate::pricing::cache_read_factor_for_model("gemini-4-neon"),
                 ttl_secs: 3600.0,
             },
             _ => Self {

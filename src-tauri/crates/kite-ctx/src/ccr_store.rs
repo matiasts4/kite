@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CtxError, Result};
 use crate::store::{now_unix_secs, ContextStore};
-use crate::tokens::{estimate_tokens, short_hash};
+use crate::tokens::{estimate_tokens, sha256_hex};
 
 pub const DEFAULT_CCR_TTL_SECS: i64 = 3600;
 pub const DEFAULT_CCR_MAX_ENTRIES: usize = 2000;
@@ -92,18 +92,19 @@ impl CcrStore {
             ));
         }
 
-        let hash = short_hash(original);
+        let full_sha = sha256_hex(original);
         let now = now_unix_secs();
         let expires_at = now + self.default_ttl_secs;
         let original_tokens = estimate_tokens(original) as i64;
         let compressed_tokens = estimate_tokens(compressed_preview) as i64;
 
-        self.store.with_conn(|conn| {
-            let _ = conn.execute(
-                "DELETE FROM ccr_chunks_fts WHERE hash IN (SELECT hash FROM ccr_entries WHERE expires_at <= ?1)",
+        let hash = self.store.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM ccr_chunks WHERE hash IN (SELECT hash FROM ccr_entries WHERE expires_at <= ?1)",
                 params![now],
-            );
+            )?;
             conn.execute("DELETE FROM ccr_entries WHERE expires_at <= ?1", params![now])?;
+            let chosen_hash = resolve_ccr_hash(conn, &full_sha, original)?;
             let prev_max: i64 = conn.query_row(
                 "SELECT COALESCE(MAX(last_accessed_at), 0) FROM ccr_entries",
                 [],
@@ -121,7 +122,7 @@ impl CcrStore {
                     last_accessed_at = excluded.last_accessed_at,
                     expires_at = excluded.expires_at",
                 params![
-                    hash,
+                    chosen_hash,
                     original,
                     compressed_preview,
                     strategy,
@@ -134,18 +135,25 @@ impl CcrStore {
                 ],
             )?;
 
-            let _ = index_ccr_chunks(conn, &hash, original);
+            let has_chunks: i64 = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ccr_chunks WHERE hash = ?1)",
+                params![chosen_hash],
+                |r| r.get(0),
+            )?;
+            if has_chunks == 0 {
+                index_ccr_chunks(conn, &chosen_hash, original)?;
+            }
 
             let count: i64 =
                 conn.query_row("SELECT COUNT(*) FROM ccr_entries", [], |row| row.get(0))?;
             if count as usize > self.max_entries {
                 let excess = count - (self.max_entries as i64);
-                let _ = conn.execute(
-                    "DELETE FROM ccr_chunks_fts WHERE hash IN (
+                conn.execute(
+                    "DELETE FROM ccr_chunks WHERE hash IN (
                         SELECT hash FROM ccr_entries ORDER BY last_accessed_at ASC, created_at ASC LIMIT ?1
                     )",
                     params![excess],
-                );
+                )?;
                 conn.execute(
                     "DELETE FROM ccr_entries WHERE hash IN (
                         SELECT hash FROM ccr_entries ORDER BY last_accessed_at ASC, created_at ASC LIMIT ?1
@@ -153,7 +161,7 @@ impl CcrStore {
                     params![excess],
                 )?;
             }
-            Ok(())
+            Ok(chosen_hash)
         })?;
 
         Ok(hash)
@@ -228,42 +236,31 @@ impl CcrStore {
         context_lines: usize,
     ) -> Result<CcrRetrieveResult> {
         let entry = self.retrieve(hash)?;
-        let all_lines: Vec<&str> = entry.original_text.lines().collect();
-        let total_lines = all_lines.len();
 
-        let (content, returned_lines, truncated, search_mode) =
+        let (total_lines, content, returned_lines, truncated, search_mode) =
             if let Some(query) = search.filter(|q| !q.trim().is_empty()) {
-                self.search_entry_lines(&entry.hash, &all_lines, query, force_full, context_lines)
+                let all_lines: Vec<&str> = entry.original_text.lines().collect();
+                let total = all_lines.len();
+                let (c, r, t, m) =
+                    self.search_entry_lines(&entry.hash, &all_lines, query, force_full, context_lines);
+                (total, c, r, t, m)
             } else if let Some((start, end)) = lines {
-                let s = start.max(1);
-                let e = end.max(s).min(total_lines.max(1));
-                if s > total_lines || all_lines.is_empty() {
-                    (String::new(), 0, false, "lines".to_string())
-                } else {
-                    let slice = &all_lines[s - 1..e];
-                    let joined = slice.join("\n");
-                    if !force_full && joined.chars().count() > DEFAULT_RETRIEVE_MAX_CHARS {
-                        let (clipped, kept_count) =
-                            clip_lines_to_budget(slice, DEFAULT_RETRIEVE_MAX_CHARS - 200);
-                        let out = format!(
-                            "{clipped}\n... [truncated {kept_count}/{} lines at {} chars — narrow --lines or pass --force]",
-                            slice.len(),
-                            DEFAULT_RETRIEVE_MAX_CHARS
-                        );
-                        (out, kept_count, true, "lines".to_string())
-                    } else {
-                        (joined, slice.len(), false, "lines".to_string())
-                    }
-                }
+                let (total, c, r, t) =
+                    slice_lines_bounded(&entry.original_text, start, end, force_full);
+                (total, c, r, t, "lines".to_string())
             } else if !force_full && entry.original_text.chars().count() > DEFAULT_RETRIEVE_MAX_CHARS
             {
+                let all_lines: Vec<&str> = entry.original_text.lines().collect();
+                let total = all_lines.len();
                 let out = cap_unfiltered_output(&all_lines, &entry.hash, entry.original_tokens);
                 let kept_lines = out.lines().count();
-                (out, kept_lines, true, "capped".to_string())
+                (total, out, kept_lines, true, "capped".to_string())
             } else {
+                let total = entry.original_text.lines().count();
                 (
+                    total,
                     entry.original_text.clone(),
-                    total_lines,
+                    total,
                     false,
                     "full".to_string(),
                 )
@@ -399,10 +396,10 @@ impl CcrStore {
     pub fn evict_expired(&self) -> Result<usize> {
         let now = now_unix_secs();
         self.store.with_conn(|conn| {
-            let _ = conn.execute(
-                "DELETE FROM ccr_chunks_fts WHERE hash IN (SELECT hash FROM ccr_entries WHERE expires_at <= ?1)",
+            conn.execute(
+                "DELETE FROM ccr_chunks WHERE hash IN (SELECT hash FROM ccr_entries WHERE expires_at <= ?1)",
                 params![now],
-            );
+            )?;
             let removed = conn.execute(
                 "DELETE FROM ccr_entries WHERE expires_at <= ?1",
                 params![now],
@@ -420,8 +417,110 @@ impl CcrStore {
     }
 }
 
-fn index_ccr_chunks(conn: &Connection, hash: &str, original: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM ccr_chunks_fts WHERE hash = ?1", params![hash])?;
+fn resolve_ccr_hash(
+    conn: &Connection,
+    full_sha: &str,
+    original: &str,
+) -> rusqlite::Result<String> {
+    let candidates = [&full_sha[..16], &full_sha[..24], &full_sha[..32], full_sha];
+    for candidate in candidates {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT original_text FROM ccr_entries WHERE hash = ?1",
+                params![candidate],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match existing {
+            None => return Ok(candidate.to_string()),
+            Some(prev) if prev == original => return Ok(candidate.to_string()),
+            Some(_) => continue,
+        }
+    }
+    let mut suffix = 1usize;
+    loop {
+        let candidate = format!("{}-{suffix}", &full_sha[..16]);
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT original_text FROM ccr_entries WHERE hash = ?1",
+                params![candidate],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match existing {
+            None => return Ok(candidate),
+            Some(prev) if prev == original => return Ok(candidate),
+            Some(_) => suffix += 1,
+        }
+    }
+}
+
+fn slice_lines_bounded(
+    text: &str,
+    start: usize,
+    end: usize,
+    force_full: bool,
+) -> (usize, String, usize, bool) {
+    let s = start.max(1);
+    let e = end.max(s);
+    let max_chars = if force_full {
+        usize::MAX
+    } else {
+        DEFAULT_RETRIEVE_MAX_CHARS.saturating_sub(200)
+    };
+
+    let mut total_lines = 0usize;
+    let mut requested_lines = 0usize;
+    let mut kept = Vec::new();
+    let mut used_chars = 0usize;
+    let mut truncated = false;
+
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        total_lines = line_no;
+        if line_no < s || line_no > e {
+            continue;
+        }
+        requested_lines += 1;
+        if truncated {
+            continue;
+        }
+        let line_chars = line.chars().count();
+        let add_chars = if kept.is_empty() { line_chars } else { line_chars + 1 };
+        if kept.is_empty() && add_chars > max_chars {
+            let clipped: String = line.chars().take(max_chars).collect();
+            kept.push(clipped);
+            truncated = true;
+        } else if !kept.is_empty() && used_chars + add_chars > max_chars {
+            truncated = true;
+        } else {
+            used_chars += add_chars;
+            kept.push(line.to_string());
+        }
+    }
+
+    if total_lines == 0 || s > total_lines {
+        return (total_lines, String::new(), 0, false);
+    }
+
+    let kept_count = kept.len();
+    let joined = kept.join("\n");
+    if truncated {
+        let out = format!(
+            "{joined}\n... [truncated {kept_count}/{requested_lines} lines at {DEFAULT_RETRIEVE_MAX_CHARS} chars — narrow --lines or pass --force]"
+        );
+        (total_lines, out, kept_count, true)
+    } else {
+        (total_lines, joined, kept_count, false)
+    }
+}
+
+pub(crate) fn index_ccr_chunks(
+    conn: &Connection,
+    hash: &str,
+    original: &str,
+) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM ccr_chunks WHERE hash = ?1", params![hash])?;
     let all_lines: Vec<&str> = original.lines().collect();
     if all_lines.is_empty() {
         return Ok(());
@@ -432,7 +531,7 @@ fn index_ccr_chunks(conn: &Connection, hash: &str, original: &str) -> rusqlite::
         all_lines.len().div_ceil(FTS_MAX_CHUNKS)
     };
     let mut stmt = conn.prepare(
-        "INSERT INTO ccr_chunks_fts (hash, line_start, line_end, content) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO ccr_chunks (hash, start_line, end_line, content) VALUES (?1, ?2, ?3, ?4)",
     )?;
     for (idx, chunk) in all_lines.chunks(chunk_size).enumerate() {
         let line_start = (idx * chunk_size + 1) as i64;
@@ -466,9 +565,10 @@ fn query_fts_chunks(store: &ContextStore, hash: &str, terms: &[String]) -> Vec<(
     store
         .with_conn(|conn| {
             let Ok(mut stmt) = conn.prepare(
-                "SELECT line_start, line_end
+                "SELECT c.start_line, c.end_line
                  FROM ccr_chunks_fts
-                 WHERE hash = ?1 AND ccr_chunks_fts MATCH ?2
+                 JOIN ccr_chunks c ON c.id = ccr_chunks_fts.rowid
+                 WHERE c.hash = ?1 AND ccr_chunks_fts MATCH ?2
                  ORDER BY bm25(ccr_chunks_fts) ASC
                  LIMIT ?3",
             ) else {
@@ -545,6 +645,7 @@ fn cap_unfiltered_output(all_lines: &[&str], hash: &str, original_tokens: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::short_hash;
 
     #[test]
     fn stores_retrieves_slices_and_searches_ccr_entries() {
@@ -648,5 +749,57 @@ mod tests {
         assert!(clipped_match.truncated);
         assert!(clipped_match.content.chars().count() <= DEFAULT_RETRIEVE_MAX_CHARS);
         assert!(clipped_match.content.contains("single_needle_token"));
+    }
+
+    #[test]
+    fn handles_64bit_hash_collision_without_corrupting_existing_entry() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let ccr = CcrStore::new(store.clone());
+
+        let new_payload = "brand new payload with distinct text and needle_new_token";
+        let colliding_key = short_hash(new_payload);
+
+        // Seed an existing unexpired entry occupying the same 16-hex-char prefix with different content.
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO ccr_entries (
+                        hash, original_text, compressed_preview, strategy, tool_name,
+                        original_tokens, compressed_tokens, created_at, last_accessed_at, expires_at
+                    ) VALUES (?1, ?2, 'old_prev', 'auto_ccr', 'old_tool', 10, 5, 100, 100, 9999999999)",
+                    params![colliding_key, "original legacy payload needle_old_token"],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let stored_key = ccr
+            .put(new_payload, "new_prev", "auto_ccr", "new_tool")
+            .unwrap();
+        assert_ne!(stored_key, colliding_key);
+        assert_eq!(
+            ccr.retrieve(&colliding_key).unwrap().original_text,
+            "original legacy payload needle_old_token"
+        );
+        assert_eq!(ccr.retrieve(&stored_key).unwrap().original_text, new_payload);
+    }
+
+    #[test]
+    fn lines_retrieval_remains_bounded_without_overflow() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let ccr = CcrStore::new(store);
+        let raw = (1..=1500)
+            .map(|i| format!("line-{i:04}: payload content padding for bounded slicing test"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let hash = ccr.put(&raw, "prev", "auto_ccr", "read").unwrap();
+
+        let res = ccr
+            .retrieve_filtered_with_options(&hash, Some((10, 1400)), None, false, 0)
+            .unwrap();
+        assert!(res.truncated);
+        assert!(res.content.chars().count() <= DEFAULT_RETRIEVE_MAX_CHARS);
+        assert!(res.content.contains("line-0010:"));
+        assert!(!res.content.contains("line-1400:"));
     }
 }

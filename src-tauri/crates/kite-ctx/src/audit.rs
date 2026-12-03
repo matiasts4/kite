@@ -14,6 +14,7 @@ use crate::error::Result;
 use crate::tokens::estimate_tokens;
 
 pub const OVERSIZED_PROMPT_TOKENS: usize = 8_000;
+pub const OVERSIZED_RULE_FILE_BYTES: usize = 24_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PromptAuditFinding {
@@ -380,6 +381,30 @@ fn analyze_prompt_files(
                 ),
             });
         }
+
+        let file_bytes = file.content.len();
+        if file_bytes > OVERSIZED_RULE_FILE_BYTES {
+            if file.tokens <= OVERSIZED_PROMPT_TOKENS {
+                oversized_files += 1;
+            }
+            let excess_tokens = (file_bytes - OVERSIZED_RULE_FILE_BYTES).div_ceil(4);
+            findings.push(PromptAuditFinding {
+                kind: "oversized_rule_bytes".to_string(),
+                agent: file.agent.to_string(),
+                path: file.path.to_string_lossy().into_owned(),
+                label: file
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("prompt")
+                    .to_string(),
+                wasted_tokens: excess_tokens,
+                fixable: false,
+                detail: format!(
+                    "{file_bytes} UTF-8 bytes exceeds {OVERSIZED_RULE_FILE_BYTES}-byte rule-file cap"
+                ),
+            });
+        }
     }
 
     findings.sort_by(|a, b| {
@@ -659,5 +684,33 @@ Use kite_subagent_run for delegation.
         assert!(updated.contains("kite-dispatch:start"));
         assert!(updated.contains("## CodeGraph"));
         assert!(updated.contains("codegraph_explore"));
+    }
+
+    #[test]
+    fn flags_rule_files_exceeding_24kb_byte_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(home.join(".gemini").join("config").join("rules")).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // ~25,000 UTF-8 bytes (~6,250 tokens, below 8,000 token threshold but above 24,000 bytes).
+        let rule_path = home
+            .join(".gemini")
+            .join("config")
+            .join("rules")
+            .join("huge-rules.md");
+        let line = "Always validate inputs carefully before executing changes.\n";
+        let content = line.repeat(440);
+        assert!(content.len() > 24_000);
+        assert!(estimate_tokens(&content) < OVERSIZED_PROMPT_TOKENS);
+        std::fs::write(&rule_path, &content).unwrap();
+
+        let summary = audit_host_prompts(&home, &ws);
+        assert_eq!(summary.oversized_files, 1);
+        assert!(summary
+            .findings
+            .iter()
+            .any(|f| f.kind == "oversized_rule_bytes" && !f.fixable));
     }
 }

@@ -1,0 +1,10 @@
+[package]
+name = "kite-ctx-qa"
+version = "0.3.0"
+edition = "2021"
+description = "Browser and Android QA context-reuse companion crate for Kite Code (built on kite-ctx)"
+
+[dependencies]
+kite-ctx = { path = "../kite-ctx" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

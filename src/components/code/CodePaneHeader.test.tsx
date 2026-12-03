@@ -579,6 +579,9 @@ describe('CodePaneHeader - Behavioral Tests', () => {
 
     const pill = screen.getByTestId('pane-account-pill');
     expect(pill).toBeInTheDocument();
+    expect(pill).toHaveAttribute('aria-label', expect.stringMatching(/^Active Antigravity account: /));
+    expect(pill.textContent).not.toContain('Cuenta');
+    expect(pill.textContent).not.toContain('✦');
     await user.click(pill);
     expect(onOpenSwitcher).toHaveBeenCalledWith('antigravity');
 

@@ -251,6 +251,14 @@ export function useWorkspaceLayoutState({
     const nextActiveId =
       current.activeTabId === tabId ? remainingTabs[0]?.id || null : current.activeTabId;
 
+    if (current.activeTabId === tabId) {
+      const nextTab = remainingTabs[0];
+      setFocusedLeafId(
+        nextTab?.focusedLeafId ||
+          (nextTab ? getAllLeaves(nextTab.root)[0]?.id || null : null)
+      );
+    }
+
     void persistLayout({
       ...current,
       tabs: remainingTabs,
@@ -341,7 +349,7 @@ export function useWorkspaceLayoutState({
     const tabNum = current.tabs.length + 1;
     const newTab: WorkspaceTab = {
       id: globalThis.crypto.randomUUID(),
-      title: `Ventana ${tabNum}`,
+      title: `Window ${tabNum}`,
       root: leaf,
       focusedLeafId: leaf.id,
     };
@@ -416,7 +424,7 @@ export function useWorkspaceLayoutState({
       const tabNum = current.tabs.length + 1;
       const newTab: WorkspaceTab = {
         id: globalThis.crypto.randomUUID(),
-        title: `Ventana ${tabNum}`,
+        title: `Window ${tabNum}`,
         root: newLeaf,
         focusedLeafId: newLeaf.id,
       };
@@ -465,7 +473,7 @@ export function useWorkspaceLayoutState({
       const tabNum = current.tabs.length + 1;
       const newTab: WorkspaceTab = {
         id: globalThis.crypto.randomUUID(),
-        title: `Ventana ${tabNum}`,
+        title: `Window ${tabNum}`,
         root: newLeaf,
         focusedLeafId: newLeaf.id,
       };
@@ -567,7 +575,7 @@ export function useWorkspaceLayoutState({
 
       const current = latestLayoutRef.current;
       const tabNum = current.tabs.length + 1;
-      const defaultTitle = `Ventana ${tabNum}`;
+      const defaultTitle = `Window ${tabNum}`;
       const isGeneric = !title || title === 'Terminal' || title === 'Multi-seat Session';
       const isAgent = AGENT_CODENAMES.some((name) => name.toLowerCase() === title?.toLowerCase());
       const newTab: WorkspaceTab = {

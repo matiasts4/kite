@@ -319,7 +319,7 @@ export function useWorkspaceEventListeners({
         const tabNum = current.tabs.length + 1;
         const newTab: WorkspaceTab = {
           id: globalThis.crypto.randomUUID(),
-          title: `Ventana ${tabNum}`,
+          title: `Window ${tabNum}`,
           root: newLeaf,
           focusedLeafId: newLeaf.id,
         };

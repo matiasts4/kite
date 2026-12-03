@@ -95,8 +95,13 @@ export function sanitizeWorkspaceLayout(layout: WorkspaceLayout): WorkspaceLayou
     tabs: (layout.tabs || []).map((tab, idx) => {
       const clean = cleanAgentTitle(tab.title);
       const isAgentName = AGENT_CODENAMES.some((name) => name.toLowerCase() === clean?.toLowerCase());
+      const legacyDefaultMatch = clean ? /^Ventana\s+(\d+)$/i.exec(clean) : null;
       const isGeneric = !clean || clean === 'Terminal' || clean === 'Multi-seat Session' || clean === 'Untitled';
-      const title = isGeneric || isAgentName ? `Ventana ${idx + 1}` : clean;
+      const title = legacyDefaultMatch
+        ? `Window ${legacyDefaultMatch[1]}`
+        : isGeneric || isAgentName
+          ? `Window ${idx + 1}`
+          : clean;
       return {
         ...tab,
         title,

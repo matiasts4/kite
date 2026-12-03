@@ -23,6 +23,7 @@ import {
   withTurnTimeout,
   withPriorTurnHistory,
   OperatorTurnTimeoutError,
+  OperatorTurnInterruptedError,
   OPERATOR_TURN_TIMEOUT_MESSAGE,
   type QueuedTurn,
   type TurnStage,
@@ -63,6 +64,7 @@ export interface UseOperatorTurnReturn {
   clearLogs: () => void;
   rerunTurn: (turnId: string) => Promise<OperatorTurnResult | undefined>;
   resetStage: () => void;
+  cancelActiveTurn: () => void;
 }
 
 export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperatorTurnReturn {
@@ -75,6 +77,10 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
   const busyRef = useRef(false);
   const generationRef = useRef(0);
   const pendingRef = useRef<QueuedTurn<RunOperatorTurnOptions> | null>(null);
+  const activeRejectRef = useRef<((err: Error) => void) | null>(null);
+  const activeTurnIdRef = useRef<string | null>(null);
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const interruptedTurnIdsRef = useRef<Set<string>>(new Set());
   const defaultWorkspaceIdRef = useRef(defaultWorkspaceId);
   defaultWorkspaceIdRef.current = defaultWorkspaceId;
 
@@ -89,6 +95,9 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
     setTurns(getTurnTraces());
     const unsubscribe = subscribeTrace((ev: TraceEvent) => {
       setTurns(getTurnTraces());
+      if (ev.turnId && interruptedTurnIdsRef.current.has(ev.turnId)) {
+        return;
+      }
 
       // Update stage based on live event stream
       if (ev.ev === 'turn.start') {
@@ -140,11 +149,27 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
   const executeTurn = useCallback(
     async (input: string, opts?: RunOperatorTurnOptions): Promise<OperatorTurnResult> => {
       const turnGeneration = ++generationRef.current;
+      const resolvedTurnId =
+        opts?.turnId || `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const abortController = new AbortController();
+      const externalSignal = opts?.signal;
+      const forwardExternalAbort = () => {
+        abortController.abort();
+      };
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          abortController.abort();
+        } else {
+          externalSignal.addEventListener('abort', forwardExternalAbort, { once: true });
+        }
+      }
 
       busyRef.current = true;
       setBusy(true);
       setStage('planning');
       setStageLabel(getStageLabelEs('planning'));
+      activeTurnIdRef.current = resolvedTurnId;
+      activeAbortControllerRef.current = abortController;
 
       try {
         const vs = voiceSessionStore.getSnapshot();
@@ -162,20 +187,41 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
                 ? { history: voiceThreadHistory }
                 : {}
               : withPriorTurnHistory(input, opts, getTurnTraces());
-        const result = await withTurnTimeout(
+        const turnPromise = withTurnTimeout(
           runOperatorTurn(input, {
             workspaceId: defaultWorkspaceIdRef.current,
             ttsEnabled: opts?.ttsEnabled ?? false,
             ...opts,
             ...historyOptions,
+            turnId: resolvedTurnId,
+            signal: abortController.signal,
           })
         );
+        turnPromise.catch(() => undefined);
+        activeTurnIdRef.current = resolvedTurnId;
+        const cancelRacePromise = new Promise<never>((_resolve, reject) => {
+          activeRejectRef.current = reject;
+        });
+
+        const result = await Promise.race([turnPromise, cancelRacePromise]);
 
         if (generationRef.current === turnGeneration) {
+          activeRejectRef.current = null;
+          activeTurnIdRef.current = null;
+          activeAbortControllerRef.current = null;
           setLastTurn(result);
+          const nextStage: TurnStage = result.overallSuccess ? 'done' : 'error';
+          const errDetail = result.overallSuccess
+            ? undefined
+            : result.receipts?.find((r) => Boolean(r.error))?.error || result.reply;
+          setStage(nextStage);
+          setStageLabel(getStageLabelEs(nextStage, errDetail));
         }
         return result;
       } catch (err) {
+        if (err instanceof OperatorTurnInterruptedError) {
+          throw err;
+        }
         if (generationRef.current === turnGeneration) {
           if (err instanceof OperatorTurnTimeoutError) {
             generationRef.current += 1;
@@ -197,12 +243,20 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
         }
         throw err instanceof Error ? err : new Error(String(err));
       } finally {
-        busyRef.current = false;
-        setBusy(false);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', forwardExternalAbort);
+        }
+        if (generationRef.current === turnGeneration) {
+          activeRejectRef.current = null;
+          activeTurnIdRef.current = null;
+          activeAbortControllerRef.current = null;
+          busyRef.current = false;
+          setBusy(false);
 
-        const next = takeQueuedTurn(pendingRef);
-        if (next) {
-          void executeTurnRef.current(next.input, next.opts).then(next.resolve, next.reject);
+          const next = takeQueuedTurn(pendingRef);
+          if (next) {
+            void executeTurnRef.current(next.input, next.opts).then(next.resolve, next.reject);
+          }
         }
       }
     },
@@ -280,6 +334,37 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
     setStageLabel('');
   }, []);
 
+  const cancelActiveTurn = useCallback((): void => {
+    generationRef.current += 1;
+    const abortedTurnId = activeTurnIdRef.current;
+    if (abortedTurnId) {
+      interruptedTurnIdsRef.current.add(abortedTurnId);
+      if (interruptedTurnIdsRef.current.size > 32) {
+        const oldest = interruptedTurnIdsRef.current.values().next().value;
+        if (oldest !== undefined) interruptedTurnIdsRef.current.delete(oldest);
+      }
+      activeTurnIdRef.current = null;
+    }
+    const activeAbort = activeAbortControllerRef.current;
+    activeAbortControllerRef.current = null;
+    activeAbort?.abort();
+    if (pendingRef.current) {
+      const queued = takeQueuedTurn(pendingRef);
+      queued?.reject(new OperatorTurnInterruptedError());
+    }
+    busyRef.current = false;
+    setBusy(false);
+    if (resetTimerRef.current) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+    setStage('idle');
+    setStageLabel('');
+    const rejectActive = activeRejectRef.current;
+    activeRejectRef.current = null;
+    rejectActive?.(new OperatorTurnInterruptedError());
+  }, []);
+
   return useMemo(
     () => ({
       busy,
@@ -293,6 +378,7 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
       clearLogs,
       rerunTurn,
       resetStage,
+      cancelActiveTurn,
     }),
     [
       busy,
@@ -306,6 +392,7 @@ export function useOperatorTurn(defaultWorkspaceId?: string | null): UseOperator
       clearLogs,
       rerunTurn,
       resetStage,
+      cancelActiveTurn,
     ]
   );
 }

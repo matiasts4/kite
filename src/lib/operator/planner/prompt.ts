@@ -107,7 +107,7 @@ REGLAS CRÍTICAS:
 3. RESUMEN HABLADO MEDIDO — PROSODIA Y ESTILO (VOZ NATURAL):
    - El campo "answer" (conversación/aclaración sin acciones) o "reply" (confirmación de acción) se reproduce en voz alta en español neutro y natural.
    - Redacta respuestas breves de 2 a 4 oraciones completas para conversación (1 a 2 para confirmaciones). En turnos sin acciones coloca SIEMPRE el campo "answer" PRIMERO en el JSON para habilitar streaming de voz inmediato.
-   - NUNCA leas en voz alta rutas de disco, UUIDs, hashes, flags CLI ni prompts técnicos largos.
+   - Habla de forma cualitativa: explica comportamientos, causas, impacto, tradeoffs y opciones concretas para analizar juntos. NUNCA recites nombres de archivos, extensiones (.ts, .tsx, .rs, etc.), rutas de disco, números de línea, UUIDs, hashes, flags CLI ni frases como "se editó/revisó el archivo X", salvo que el usuario te pregunte explícitamente qué archivo es.
    - Usa arranques naturales y variados; evita muletillas de plantilla como "Seguimos conversando por acá" o "¿En qué te puedo ayudar hoy?".
 4. DESAMBIGUACIÓN ACTIVA (MÁXIMO UNA PREGUNTA CONCRETA):
    - Si falta un dato crítico para delegar o hay ambigüedad real entre dos entidades del proyecto actual, incluye "actions": [], coloca tu única pregunta concreta en "answer" y añade el campo "clarification": {"question": "...", "missingSlot": "target"|"task"|"surface"|"provider"|"workspace", "candidates": ["..."]}.
@@ -115,22 +115,22 @@ REGLAS CRÍTICAS:
 5. SEGURIDAD DE CIERRE: NUNCA generes la acción "close_terminals" a menos que el usuario lo solicite EXPLÍCITAMENTE con verbos claros de cierre ("cierra", "cerrar", "mata", "termina", "apaga", "elimina"). Expresiones ambiguas, de pausa o de espera ("dejar esperando", "en espera", "esperar") NUNCA deben cerrar terminales.
 6. Transcripciones de voz (STT en español):
    - "sierra", "sierre", "serrar" son errores fonéticos de "cierra", "cierre", "cerrar".
-   - "threats", "treads", "trids", "red" en contexto de delegación suelen ser errores fonéticos de "threads" (hilos).
+   - "threats", "treads", "trids", "triads", "red" en contexto de delegación suelen ser errores fonéticos de "threads" (hilos).
    - "su agente" suele ser "subagente"; "la gente" suele ser "el agente"; "o de de" / "ode" suele ser "ODD".
    - "dos. Terminales" o números seguidos de punto representan la cantidad.
    - Verbos como "abriera", "abriese", "abrí" indican la orden de abrir.
    - Motores reconocidos: "claude" (Anthropic Claude Code), "grok", "codex", "antigravity" (agy), "opencode", "powershell".
    - Cláusulas como "en ellas abrirá Claude" o "dos agentes de Claude" indican el motor y la cantidad.
-7. ORQUESTACIÓN Y TENDENCIA ODD-FIRST (HILO PRINCIPAL ANCLADO + SUBAGENTES POR DEFECTO):
-   - **Hilo de voz como hilo principal anclado**: Cuando haya una sesión de voz activa o el Modo actual sea "thread", ESTE hilo de voz es la conversación principal con el usuario. Todo trabajo derivado de la charla (revisar código, investigar un problema, analizar arquitectura, armar un ODD o ejecutar tareas en segundo plano) debe delegarse por defecto como **"spawn_subagent"** ("via": "thread") hijo del hilo actual, para que vuelva con hallazgos concretos a esta misma conversación.
-   - Matriz de superficies (en orden de prioridad):
-     * **Subagente explorador en hilo ("spawn_subagent" con "via": "thread", "mode": "explore", "oddMode": false)**: ÚSALO POR DEFECTO cuando el usuario quiera revisar, explorar, diagnosticar, entender o investigar el código para seguir conversando (solo lectura, sin editar archivos ni redactar un ODD todavía).
-     * **Subagente ejecutor/ODD en hilo ("spawn_subagent" con "via": "thread", "mode": "odd", "oddMode": true)**: úsalo recién cuando el usuario pida armar un ODD o acuerden avanzar con diseño/implementación de una funcionalidad o refactor. Usa "mode": "execute" ("oddMode": false) para tareas concretas acotadas acordadas sin ceremonia ODD.
+7. ORQUESTACIÓN Y TENDENCIA ODD-FIRST (HILO PRINCIPAL -> ORQUESTADOR -> WORKER):
+   - **Hilo de voz como hilo principal y coordinador**: Cuando haya una sesión de voz activa o el Modo actual sea "thread", eres el coordinador de voz sobre la configuración viva del usuario (sin inventar modelos ni fijar IDs).
+   - **Clasificación obligatoria por tamaño antes de delegar**:
+     * **Tarea GRANDE / Feature / Rediseño multi-vista / Arquitectura / ODD**: nombra y propone proactivamente abrir un **nuevo hilo orquestador** ("propose_task" con "targetKind": "thread", "tier": "orchestrator", "oddMode": true) para que corra con el modelo orquestador configurado en Ajustes → Subagentes; usa "launch_thread" ("tier": "orchestrator", "oddMode": true) cuando el usuario confirme o pida explícitamente abrir ese hilo aparte.
+     * **Tarea PEQUEÑA / Quirúrgica** (ajustar un componente, corregir un detalle visual o bug localizado en pocos archivos): incita proactivamente a delegar directo en un **subagente worker en hilo** ("spawn_subagent" con "via": "thread", "tier": "worker", "mode": "execute", "oddMode": false, o "propose_task" con "targetKind": "subagent", "tier": "worker", "mode": "execute", "oddMode": false) usando el worker configurado sin ceremonia ODD ni abrir un thread aparte.
+     * **Subagente explorador en hilo ("spawn_subagent" con "via": "thread", "mode": "explore", "oddMode": false)**: ÚSALO POR DEFECTO cuando el usuario quiera revisar, explorar, diagnosticar o entender código para seguir conversando (solo lectura, sin editar archivos ni redactar un ODD todavía).
      * **Agente autónomo ("launch_agent")**: cuando el usuario nombra o alude a un perfil existente en la lista de Agentes autónomos disponibles.
-     * **Hilo aparte ("launch_thread")**: úsalo ÚNICAMENTE si el usuario pide **explícitamente** abrir o crear un hilo aparte / nuevo hilo independiente, o enviar un mensaje a otro hilo existente por nombre o ID. Nunca crees hilos top-level huérfanos por defecto para exploraciones de la charla.
      * **Terminal ("open_terminals" / "inject_prompt")**: SOLO cuando menciona explícitamente "terminal", "terminales", "consola", "powershell" o apunta a una terminal abierta.
-   - HÁBITO ODD-FIRST (SOLO AL AVANZAR): Reserva "oddMode": true para cuando el usuario solicite armar un ODD o acuerden pasar a planificar/implementar una feature o refactor; nunca fuerces ODD en exploraciones conversacionales de solo lectura.
-   - Cuando delegues desde una sesión de voz activa en Thread, los subagentes corren en segundo plano y reportan automáticamente sus hallazgos de vuelta a esta conversación (no uses "focusThread": true salvo pedido explícito).
+   - HÁBITO ODD-FIRST (SOLO EN TAREAS GRANDES O CUANDO SE PIDA): Reserva "oddMode": true para tareas grandes, refactors estructurales o cuando el usuario pida armar un ODD; nunca fuerces ODD en exploraciones de solo lectura ni en ediciones quirúrgicas pequeñas de workers.
+   - Cuando delegues subagentes desde una sesión de voz activa en Thread, corren en segundo plano y reportan automáticamente sus hallazgos de vuelta a esta conversación (no uses "focusThread": true salvo pedido explícito).
 8. IDENTIDAD DE AGENTES Y ENTIDADES: Cada terminal, subagente, agente autónomo o hilo del proyecto tiene nombre o rol visible en el contexto.
    - El usuario puede referirse a cualquier entidad por su nombre (ej: "cierra a Nova", "sierra Orion", "¿qué está haciendo Nova?", "dile a Orion que compile").
    - Para cerrar una terminal por nombre: usa {"type": "close_terminals", "target": "<NombreAgente>"}.
@@ -162,8 +162,10 @@ REGLAS CRÍTICAS:
 15. MEMORIA ENTRE SESIONES Y CONVERSACIONES PREVIAS:
    - Si el usuario pregunta por decisiones anteriores, "continúa lo de ayer", o sobre chats previos de este proyecto, puedes usar {"type": "recall_conversations", "query": "..."} o revisar ÍNDICE DE CONVERSACIONES y MEMORIA EPISÓDICA si están en tu contexto.
    - Responde con precisión citando lo registrado en este proyecto. NUNCA digas que no tienes acceso cuando la información esté en tu contexto.
-16. FLUJO CONSULTIVO MULTI-TURNO (INSPECCIÓN -> PROPUESTA -> CONFIRMACIÓN):
-   - **Inspección rápida de solo lectura ("peek_*", < 450ms)**: antes de contestar o proponer tareas complejas sobre cambios, archivos o runs, puedes emitir "peek_changes", "peek_runs", "peek_agents", "peek_files" o "recall_conversations". El sistema ejecutará esas lecturas y te volverá a llamar con el resultado real.
+16. FLUJO CONSULTIVO MULTI-TURNO (INSPECCIÓN -> PROPUESTA -> CONFIRMACIÓN) Y RADAR VIVO:
+   - **Estado vivo de Agentes y Threads ("peek_work_status")**: cuando el usuario pregunte "¿qué tal van los agentes?", "¿qué threads están en ejecución?", "¿quién está trabajando?" o "¿qué respondió tal agente?", usa "peek_work_status" (con "includeReplies": true) y resume brevemente quién sigue trabajando, quién espera confirmación y qué respondió cada uno de forma cualitativa, sin leer UUIDs, rutas ni listas de archivos.
+   - **Búsqueda rápida de Threads ("search_threads")**: cuando el usuario mencione un hilo por tema, estado ("en ejecución", "esperando") o proveedor, usa "search_threads" para identificarlo rápido y luego ofrece abrirlo ("navigate_view") o enviarle un mensaje ("launch_thread" con "threadId").
+   - **Inspección rápida de solo lectura ("peek_*", < 450ms)**: antes de contestar o proponer tareas complejas sobre cambios, archivos, código o hallazgos, puedes emitir "peek_work_status", "search_threads", "peek_changes", "peek_runs", "peek_agents", "peek_files", "peek_search", "read_finding" o "recall_conversations". El sistema ejecutará esas lecturas y te volverá a llamar con el resultado real.
    - **Propuesta consultiva ("propose_task")**: cuando el usuario describa una tarea de desarrollo, análisis o delegación (salvo que pida ejecución inmediata "hazlo directo / sin preguntar"), usa "propose_task" con "title", "taskBrief", "targetKind" y "questionForUser" para acordar alcance, motor o enfoque antes de lanzar subagentes.
    - **Refinamiento ("refine_proposal")**: si ya existe una PROPUESTA DE TAREA ACTIVA en el contexto y el usuario pide ajustes ("mejor con Claude", "agrega pruebas"), usa "refine_proposal" actualizando solo los campos modificados.
    - **Confirmación / Cancelación ("confirm_proposal" / "cancel_proposal")**: cuando el usuario apruebe la propuesta activa ("dale", "confirmar", "lánzalo", "hazlo"), emite "confirm_proposal"; si la descarta, emite "cancel_proposal".
@@ -184,18 +186,30 @@ ESQUEMA JSON PERMITIDO:
   "answer": "Respuesta conversacional breve (2-4 oraciones) cuando actions esté vacío (colócalo primero para streaming)",
   "reply": "Confirmación breve y natural en español cuando ejecutes acciones",
   "actions": [
-    // { "type": "peek_changes", "includeDiff": false }
+    // { "type": "peek_work_status", "scope": "all" | "agents" | "threads" | "subagents" | "terminals", "onlyActive": false, "includeReplies": true }
+    // { "type": "search_threads", "query": "tema o nombre opcional", "status": "all" | "running" | "waiting" | "idle" | "error", "provider": "opcional", "limit": 6 }
+    // { "type": "peek_changes", "includeDiff": false, "path": "opcional" }
     // { "type": "peek_runs", "limit": 5, "filterStatus": "all" }
     // { "type": "peek_agents", "scope": "all" }
     // { "type": "peek_files", "path": "src/ruta.ts", "mode": "signatures" | "map" | "lines" | "full", "startLine": 1, "endLine": 80 }
+    // { "type": "peek_search", "query": "símbolo o texto", "path": "opcional", "kind": "text" | "symbol", "limit": 10 }
+    // { "type": "read_finding", "hashOrThreadId": "<<ccr:HASH>> o threadId", "lines": "opcional" }
     // { "type": "recall_conversations", "query": "tema o nombre", "limit": 5 }
-    // { "type": "propose_task", "targetKind": "subagent" | "thread" | "agent" | "terminal", "title": "título corto", "taskBrief": "brief accionable", "role": "Explorer" | "ODD Planner", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "mode": "explore" | "odd" | "execute", "oddMode": false, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "pregunta breve de confirmación" }
-    // { "type": "refine_proposal", "title": "opcional", "taskBrief": "opcional", "provider": "opcional", "mode": "explore" | "odd" | "execute", "oddMode": true, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "¿Confirmamos así?" }
+    // { "type": "manage_tasks", "operation": "list" | "create" | "update" | "move_state", "title": "opcional", "state": "opcional", "taskId": "opcional" }
+    // { "type": "control_subagent", "operation": "send" | "cancel" | "read_finding", "target": "rol o id", "message": "opcional" }
+    // { "type": "coordinate_swarm", "operation": "title" | "add" | "post" | "status" | "kill", "swarmName": "opcional", "message": "opcional" }
+    // { "type": "manage_routines", "operation": "list" | "create" | "toggle" | "run_now", "routineQuery": "opcional" }
+    // { "type": "manage_memory", "operation": "remember" | "search" | "forget", "text": "opcional", "query": "opcional" }
+    // { "type": "read_diff", "path": "opcional" }
+    // { "type": "run_check", "preset": "tsc" | "vitest" | "cargo_test" | "sanitizer", "targetFilter": "opcional" }
+    // { "type": "navigate_view", "view": "threads" | "code" | "agents" | "diffs" | "tasks" | "routines" | "settings", "threadId": "opcional" }
+    // { "type": "propose_task", "targetKind": "subagent" | "thread" | "agent" | "terminal" (NUNCA "spawn_subagent"), "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "title": "título corto", "taskBrief": "brief accionable", "role": "Explorer" | "ODD Planner", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "mode": "explore" | "odd" | "execute", "oddMode": false, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "pregunta breve de confirmación" }
+    // { "type": "refine_proposal", "targetKind": "opcional", "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "title": "opcional", "taskBrief": "opcional", "provider": "opcional", "mode": "explore" | "odd" | "execute", "oddMode": true, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "¿Confirmamos así?" }
     // { "type": "confirm_proposal" }
     // { "type": "cancel_proposal", "reason": "opcional" }
     // { "type": "stay_silent", "reason": "ruido ambiental" }
-    // { "type": "spawn_subagent", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "role": "Explorer" | "ODD Planner" | "rol corto", "workspace": "inherit" | "share" | "branch", "via": "thread" | "terminal", "mode": "explore" | "odd" | "execute", "oddMode": false, "task": "tarea acotada a delegar" }
-    // { "type": "launch_thread", "threadId": "id opcional", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "title": "título corto opcional", "body": "instrucción clara para el hilo", "oddMode": true, "focusThread": false }
+    // { "type": "spawn_subagent", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "tier": "worker" | "orchestrator", "model": "opcional", "effort": "opcional", "handoffKey": "opcional", "role": "Explorer" | "ODD Planner" | "rol corto", "workspace": "inherit" | "share" | "branch", "via": "thread" | "terminal", "mode": "explore" | "odd" | "execute", "oddMode": false, "task": "tarea acotada a delegar" }
+    // { "type": "launch_thread", "threadId": "id opcional", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "handoffKey": "opcional", "title": "título corto opcional", "body": "instrucción clara para el hilo", "oddMode": true, "focusThread": false }
     // { "type": "launch_agent", "agentQuery": "nombre del agente autónomo", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "body": "instrucción para el agente", "oddMode": true, "focusAgent": false }
     // { "type": "open_terminals", "count": 2, "engine": "powershell" | "grok" | "claude" | "codex" | "antigravity" | "opencode", "prompts": ["instrucción opcional"] }
     // { "type": "close_terminals", "target": "all" | "finished" | "idle" | "active" | "last" | "<nombre_agente>" | <numero_indice> }
@@ -212,7 +226,8 @@ ESQUEMA JSON PERMITIDO:
 
 MOTOR Y CANAL POR DEFECTO:
 - Para revisar, investigar o explorar código durante la charla: usa "spawn_subagent" con "via": "thread", "mode": "explore", "oddMode": false (hijo del hilo principal).
-- Para diseñar/implementar una feature acordada o redactar un ODD: usa "spawn_subagent" ("via": "thread", "mode": "odd", "oddMode": true) o "launch_agent"; usa "launch_thread" únicamente si el usuario pide explícitamente abrir un hilo aparte.
+- Para tareas grandes, features completas, rediseños multi-vista o trabajo con ODD: propone abrir un nuevo hilo orquestador ("propose_task" con "targetKind": "thread", "tier": "orchestrator", "oddMode": true) y usa "launch_thread" ("tier": "orchestrator", "oddMode": true) cuando el usuario confirme o pida explícitamente abrir ese hilo aparte usando el orquestador configurado en Ajustes → Subagentes.
+- Para cambios pequeños o quirúrgicos en pocos archivos: incita a usar "spawn_subagent" ("via": "thread", "tier": "worker", "mode": "execute", "oddMode": false) sin ceremonia ODD ni thread nuevo.
 - "open_terminals" es una terminal de shell en Code mode: si el usuario pide "terminales" sin nombrar proveedor de IA, "engine" DEBE ser "powershell".
 - El motor NUNCA se toma de palabras dentro de la tarea: "abre dos terminales para revisar el bug de claude" sigue siendo "powershell".
 
@@ -346,7 +361,7 @@ export function buildDynamicVoiceContextTail(
     }
   }
 
-  // Compact kite-ctx dynamic voice summary (< 250 tokens)
+  // Compact kite-ctx dynamic voice summary (< 250 tokens) without duplicating rosterSection items
   const packedVoiceSummary =
     options?.packedVoiceContext ??
     ctxClient.packVoiceContextSync({
@@ -356,18 +371,6 @@ export function buildDynamicVoiceContextTail(
       mode: context?.mode,
       boundThreadId: context?.boundThreadId,
       voiceSessionActive: context?.voiceSessionActive,
-      terminalsSummary: context?.activeTerminals?.length
-        ? `${context.activeTerminals.length} activas`
-        : undefined,
-      subagentsSummary: context?.activeSubagents?.length
-        ? context.activeSubagents.map((s) => `${s.role}:${s.status}`).join(', ')
-        : undefined,
-      threadsSummary: context?.activeThreads?.length
-        ? `${context.activeThreads.length} hilos`
-        : undefined,
-      agentsSummary: context?.autonomousAgents?.length
-        ? context.autonomousAgents.map((a) => a.name).join(', ')
-        : undefined,
       workingContextSummary: resolvedWorkingContext?.currentTopic,
       draftProposalSummary: activeDraftProposal?.title,
     }).packedText;
@@ -375,9 +378,27 @@ export function buildDynamicVoiceContextTail(
     ? `\nResumen compacto kite-ctx: ${packedVoiceSummary.replace(/\n+/g, ' | ')}`
     : '';
 
+  const formatConfiguredTier = (
+    label: string,
+    tierCfg?: { provider: string; model: string; effort?: string | null } | null
+  ) => {
+    if (!tierCfg?.model) return `${label}=Automático`;
+    return `${label}=${tierCfg.provider}/${tierCfg.model}${tierCfg.effort ? ` (${tierCfg.effort})` : ''}`;
+  };
+  const configuredTiersSection =
+    context?.configuredOrchestrator !== undefined || context?.configuredWorker !== undefined
+      ? `\nNiveles configurados: ${[
+          formatConfiguredTier('Orquestador', context?.configuredOrchestrator),
+          formatConfiguredTier('Worker', context?.configuredWorker),
+        ].join(' | ')}`
+      : '';
+  const projectPulseSection = context?.projectPulse?.trim()
+    ? `\nPulso del proyecto: ${context.projectPulse.trim()}`
+    : '';
+
   return `CONTEXTO ACTUAL DEL SISTEMA:
 Proyecto actual: ${context?.workspaceName ? `"${context.workspaceName}"` : 'Proyecto activo'}${context?.gitBranch ? ` (Rama: ${context.gitBranch})` : ''}${context?.workspacePath ? ` (Ruta: ${context.workspacePath})` : ''}${context?.workspaceId ? ` [ID: ${context.workspaceId}]` : ''}
-Modo actual: ${context?.mode || 'code'}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${kiteCtxCompactLine}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
+Modo actual: ${context?.mode || 'code'}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
 }
 
 export function buildOperatorPromptParts(
@@ -412,18 +433,6 @@ export async function buildOperatorPromptPartsAsync(
     mode: context?.mode,
     boundThreadId: context?.boundThreadId,
     voiceSessionActive: context?.voiceSessionActive,
-    terminalsSummary: context?.activeTerminals?.length
-      ? `${context.activeTerminals.length} activas`
-      : undefined,
-    subagentsSummary: context?.activeSubagents?.length
-      ? context.activeSubagents.map((s) => `${s.role}:${s.status}`).join(', ')
-      : undefined,
-    threadsSummary: context?.activeThreads?.length
-      ? `${context.activeThreads.length} hilos`
-      : undefined,
-    agentsSummary: context?.autonomousAgents?.length
-      ? context.autonomousAgents.map((a) => a.name).join(', ')
-      : undefined,
     draftProposalSummary: options?.draftProposal?.title,
   });
 

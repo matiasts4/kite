@@ -19,6 +19,7 @@ export type TraceEventKind =
   | 'tts.first_sentence'
   | 'tts.first_audio'
   | 'tts.speak'
+  | 'tts.error'
   | 'turn.end';
 
 export interface BaseTraceEvent {
@@ -171,6 +172,14 @@ export interface TtsSpeakTraceEvent extends BaseTraceEvent {
   lang?: string;
 }
 
+export interface TtsErrorTraceEvent extends BaseTraceEvent {
+  ev: 'tts.error';
+  engine?: string;
+  stage?: 'ws' | 'http' | 'playback';
+  error: string;
+  fallbackEngine?: string;
+}
+
 export interface TurnEndTraceEvent extends BaseTraceEvent {
   ev: 'turn.end';
   overallSuccess: boolean;
@@ -211,6 +220,7 @@ export type TraceEvent =
   | TtsFirstSentenceTraceEvent
   | TtsFirstAudioTraceEvent
   | TtsSpeakTraceEvent
+  | TtsErrorTraceEvent
   | TurnEndTraceEvent;
 
 export interface LatencyPercentileBucket {

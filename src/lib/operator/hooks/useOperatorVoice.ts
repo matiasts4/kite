@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { toast } from '../../toast';
 import { ttsNarrator } from '../ttsNarrator';
+import { voiceSessionStore } from '../voice/voiceSessionStore';
 import {
   startOperatorListening,
   stopOperatorListening,
@@ -28,6 +29,7 @@ export interface UseOperatorVoiceResult {
   transcript: string;
   interimTranscript: string;
   audioLevel: number;
+  getAudioLevel: () => number;
   error: string | null;
   isFatalError: boolean;
   engineStatus: VoiceEngineStatus;
@@ -46,10 +48,11 @@ export function useOperatorVoice({
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
-  const [audioLevel, setAudioLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [isFatalError, setIsFatalError] = useState(false);
 
+  const audioLevelRef = useRef(0);
+  const lastAudioEmitMsRef = useRef(0);
   const levelRafRef = useRef<number | null>(null);
   const isListeningRef = useRef(false);
   const listenEpochRef = useRef(0);
@@ -91,11 +94,18 @@ export function useOperatorVoice({
     }
   }, []);
 
-  // Audio level monitoring RAF loop while listening
-  const monitorAudio = useCallback(() => {
+  const getAudioLevel = useCallback(() => audioLevelRef.current, []);
+
+  // Throttled imperative audio level monitor (~20 Hz) bypassing React re-renders
+  const monitorAudio = useCallback((now?: number) => {
     if (!isListeningRef.current) return;
-    const current = getCurrentAudioLevel();
-    setAudioLevel(current);
+    const t = typeof now === 'number' ? now : performance.now();
+    if (t - lastAudioEmitMsRef.current >= 50) {
+      lastAudioEmitMsRef.current = t;
+      const current = getCurrentAudioLevel();
+      audioLevelRef.current = current;
+      voiceSessionStore.setLiveAudioLevel(current);
+    }
     levelRafRef.current = requestAnimationFrame(monitorAudio);
   }, []);
 
@@ -106,7 +116,9 @@ export function useOperatorVoice({
       cancelAnimationFrame(levelRafRef.current);
       levelRafRef.current = null;
     }
-    setAudioLevel(0);
+    audioLevelRef.current = 0;
+    lastAudioEmitMsRef.current = 0;
+    voiceSessionStore.setLiveAudioLevel(0);
     if (opts?.release) {
       void releaseOperatorCapture();
     } else {
@@ -130,6 +142,7 @@ export function useOperatorVoice({
     setIsTranscribing(false);
     setIsListening(true);
     isListeningRef.current = true;
+    lastAudioEmitMsRef.current = 0;
 
     // Start audio level visual feedback
     levelRafRef.current = requestAnimationFrame(monitorAudio);
@@ -152,7 +165,9 @@ export function useOperatorVoice({
             cancelAnimationFrame(levelRafRef.current);
             levelRafRef.current = null;
           }
-          setAudioLevel(0);
+          audioLevelRef.current = 0;
+          lastAudioEmitMsRef.current = 0;
+          voiceSessionStore.setLiveAudioLevel(0);
         },
         onError: (err) => {
           if (epoch !== listenEpochRef.current) return;
@@ -174,7 +189,9 @@ export function useOperatorVoice({
         cancelAnimationFrame(levelRafRef.current);
         levelRafRef.current = null;
       }
-      setAudioLevel(0);
+      audioLevelRef.current = 0;
+      lastAudioEmitMsRef.current = 0;
+      voiceSessionStore.setLiveAudioLevel(0);
 
       const trimmed = finalResult?.trim() || '';
       if (trimmed.length > 0) {
@@ -204,7 +221,9 @@ export function useOperatorVoice({
         cancelAnimationFrame(levelRafRef.current);
         levelRafRef.current = null;
       }
-      setAudioLevel(0);
+      audioLevelRef.current = 0;
+      lastAudioEmitMsRef.current = 0;
+      voiceSessionStore.setLiveAudioLevel(0);
     }
   }, [clearError, language, monitorAudio, setErrorWithAutoClear]);
 
@@ -238,7 +257,8 @@ export function useOperatorVoice({
     isTranscribing,
     transcript,
     interimTranscript,
-    audioLevel,
+    audioLevel: 0,
+    getAudioLevel,
     error,
     isFatalError,
     engineStatus,

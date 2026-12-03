@@ -18,8 +18,12 @@ import {
   resetOperatorConfigDebounceForTest,
   OPERATOR_CONFIG_STORAGE_KEY,
   DEFAULT_OPERATOR_CONFIG,
+  DEFAULT_REALTIME_ENDPOINTS,
+  ELEVENLABS_TTS_MODELS,
+  ELEVENLABS_REALTIME_MODELS,
 } from './operatorConfig';
 import * as operatorProvidersModule from './operatorProviders';
+import { CliPlannerProvider } from './providers/cli';
 import * as terminalRegistry from '../terminalRegistry';
 
 vi.mock('../ipc', () => ({
@@ -1019,6 +1023,252 @@ describe('OperatorConfig SQLite Vault Sync & Protection', () => {
     expect(afterRaceSync.elevenlabsApiKey).toBe('xi-key-from-vault');
     expect(loadOperatorConfig().activeProvider).toBe('antigravity');
     expect(loadOperatorConfig().antigravityModel).toBe('gemini-4-hydrogen-low');
+  });
+
+  it('S5/T5: aborts streaming TTS queue, cancels playback, and releases agent_speaking hold when LLM fails mid-stream', async () => {
+    const { runOperatorTurn } = await import('./index');
+    const plannerLlm = await import('./planner/llm');
+    const resolveMod = await import('./providers/resolvePlanner');
+    const duckMod = await import('./voice/audioDucking');
+    const { ttsNarrator } = await import('./ttsNarrator');
+
+    duckMod._resetAudioContextForTesting();
+    saveOperatorConfig({ activeProvider: 'opencode', ttsEngine: 'browser', ttsEnabled: true });
+
+    const fakeProvider = {
+      id: 'opencode',
+      model: 'deepseek-v4.1-flash',
+      complete: vi.fn(),
+    } as any;
+    const resolveSpy = vi.spyOn(resolveMod, 'resolvePlannerProvider').mockReturnValue(fakeProvider);
+    const planSpy = vi.spyOn(plannerLlm, 'planTurnLLM').mockImplementation(async (_in, _prov, _ctx, _tid, _hist, opts) => {
+      opts?.onStreamSentence?.('Primera oración emitida antes del fallo de red.');
+      throw new Error('Simulated mid-stream provider error');
+    });
+    const speakFallbackSpy = vi.spyOn(ttsNarrator, 'speak').mockResolvedValue(undefined);
+
+    try {
+      const res = await runOperatorTurn('cuéntame cómo van las pruebas del repositorio', {
+        ttsEnabled: true,
+        muted: false,
+      });
+
+      expect(res.overallSuccess).toBe(false);
+      // Streaming queue must have been aborted in finally -> agent_speaking hold released
+      expect(duckMod.isAudioDuckingHoldActive('agent_speaking')).toBe(false);
+    } finally {
+      resolveSpy.mockRestore();
+      planSpy.mockRestore();
+      speakFallbackSpy.mockRestore();
+      ttsNarrator.stop();
+      duckMod._resetAudioContextForTesting();
+    }
+  });
+
+  it('T2: saving full config snapshot does not poison ttsEngineExplicit when ElevenLabs key is added, while preserving explicit browser opt-out', () => {
+    localStorage.clear();
+    const initial = loadOperatorConfig();
+    expect(initial.ttsEngine).toBe('browser');
+    expect(initial.ttsEngineExplicit).toBeUndefined();
+
+    // Unrelated snapshot save (like changing ducking or persona) must NOT lock out ElevenLabs auto-activation
+    const afterUnrelatedSnapshot = saveOperatorConfig({
+      ...initial,
+      audioDuckingEnabled: false,
+    });
+    expect(afterUnrelatedSnapshot.ttsEngine).toBe('browser');
+    expect(afterUnrelatedSnapshot.ttsEngineExplicit).toBeUndefined();
+    expect(afterUnrelatedSnapshot.audioDuckingEnabled).toBe(false);
+
+    // Pasting ElevenLabs key in snapshot mode auto-activates 'elevenlabs'
+    const afterKey = saveOperatorConfig({
+      ...afterUnrelatedSnapshot,
+      elevenlabsApiKey: 'xi-snapshot-auto-enable-123',
+    });
+    expect(afterKey.ttsEngine).toBe('elevenlabs');
+
+    // Explicit switch back to browser sets ttsEngineExplicit = true and sticks across key updates
+    const afterOptOut = saveOperatorConfig({
+      ...afterKey,
+      ttsEngine: 'browser',
+    });
+    expect(afterOptOut.ttsEngine).toBe('browser');
+    expect(afterOptOut.ttsEngineExplicit).toBe(true);
+
+    const afterKeyUpdateWithOptOut = saveOperatorConfig({
+      ...afterOptOut,
+      elevenlabsApiKey: 'xi-updated-key-456',
+    });
+    expect(afterKeyUpdateWithOptOut.ttsEngine).toBe('browser');
+    expect(afterKeyUpdateWithOptOut.ttsEngineExplicit).toBe(true);
+  });
+
+  it('T2/S2: exposes eleven_flash_v2_5 first in ELEVENLABS_TTS_MODELS, exports ELEVENLABS_REALTIME_MODELS, and persists/vault-hydrates elevenlabsRealtimeModel', async () => {
+    expect(ELEVENLABS_TTS_MODELS[0].id).toBe('eleven_flash_v2_5');
+    expect(ELEVENLABS_REALTIME_MODELS.map((m) => m.id)).toEqual([
+      'eleven_realtime_v1_mini',
+      'eleven_realtime_v1_max',
+    ]);
+    expect(DEFAULT_OPERATOR_CONFIG.elevenlabsModel).toBe('eleven_flash_v2_5');
+    expect(DEFAULT_OPERATOR_CONFIG.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_mini');
+    expect(DEFAULT_REALTIME_ENDPOINTS.elevenlabs).toBe(
+      'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini'
+    );
+
+    const { invokeCommand } = await import('../ipc');
+    const saved = saveOperatorConfig({
+      realtimeProvider: 'elevenlabs',
+      elevenlabsModel: 'eleven_v4_turbo',
+      elevenlabsRealtimeModel: 'eleven_realtime_v1_max',
+    });
+    expect(saved.realtimeProvider).toBe('elevenlabs');
+    expect(saved.elevenlabsModel).toBe('eleven_v4_turbo');
+    expect(saved.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_max');
+
+    const snapshotCall = vi
+      .mocked(invokeCommand)
+      .mock.calls.find(
+        ([cmd, args]: any) =>
+          cmd === 'save_provider_credential' && args?.provider === 'operator_settings_json'
+      );
+    expect(snapshotCall).toBeTruthy();
+    const snapshotPayload = JSON.parse((snapshotCall![1] as any).key);
+    expect(snapshotPayload.realtimeProvider).toBe('elevenlabs');
+    expect(snapshotPayload.elevenlabsModel).toBe('eleven_v4_turbo');
+    expect(snapshotPayload.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_max');
+
+    localStorage.clear();
+    resetOperatorConfigDebounceForTest();
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'get_active_provider_key' && args?.provider === 'operator_settings_json') {
+        return {
+          success: true,
+          key: JSON.stringify({
+            realtimeProvider: 'eleven_labs',
+            elevenlabsModel: 'eleven_flash_v2_5',
+            elevenlabsRealtimeModel: 'eleven_realtime_v1_max',
+          }),
+        };
+      }
+      return { success: false, key: null };
+    });
+
+    const hydrated = await syncNativeCredentialsWithVault();
+    expect(hydrated.realtimeProvider).toBe('elevenlabs');
+    expect(hydrated.elevenlabsModel).toBe('eleven_flash_v2_5');
+    expect(hydrated.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_max');
+  });
+
+  it('S8: runOperatorTurn aborts via AbortSignal when planner resolves late after barge-in, executing zero actions or TTS', async () => {
+    const { runOperatorTurn, OperatorTurnInterruptedError } = await import('./index');
+    const plannerLlm = await import('./planner/llm');
+    const resolveMod = await import('./providers/resolvePlanner');
+    const { ttsNarrator } = await import('./ttsNarrator');
+    const { voiceSessionStore } = await import('./voice/voiceSessionStore');
+    const { invokeCommand } = await import('../ipc');
+
+    const now = Date.now();
+    voiceSessionStore.startSession('voice-abort-thread', 'thread');
+    voiceSessionStore.setDraftProposal('voice-abort-thread', {
+      proposalId: 'prop-orig',
+      status: 'awaiting_confirmation',
+      targetKind: 'subagent',
+      title: 'Original Notificaciones',
+      taskBrief: 'Original brief',
+      role: 'Explorer',
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    saveOperatorConfig({ activeProvider: 'antigravity', ttsEngine: 'browser', ttsEnabled: true });
+
+    const resolveSpy = vi.spyOn(resolveMod, 'resolvePlannerProvider').mockReturnValue({
+      id: 'cli-antigravity',
+      model: 'gemini-4-hydrogen-low',
+      complete: vi.fn(),
+    } as any);
+
+    let resolvePlanner!: (plan: any) => void;
+    const planSpy = vi.spyOn(plannerLlm, 'planTurnLLM').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePlanner = resolve;
+        })
+    );
+    const speakSpy = vi.spyOn(ttsNarrator, 'speak').mockResolvedValue(undefined);
+    vi.mocked(invokeCommand).mockClear();
+
+    const controller = new AbortController();
+    const turnPromise = runOperatorTurn('cámbialo a directo mejor', {
+      ttsEnabled: true,
+      muted: false,
+      context: { workspaceId: 'ws-1', mode: 'thread', boundThreadId: 'voice-abort-thread', voiceSessionActive: true },
+      signal: controller.signal,
+    } as any);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort();
+
+    resolvePlanner({
+      strategy: 'llm',
+      reply: 'Actualicé la propuesta tarde.',
+      actions: [
+        {
+          type: 'refine_proposal',
+          role: 'ODD Planner',
+          taskBrief: 'Mutación tardía que no debe aplicarse',
+        },
+        {
+          type: 'spawn_subagent',
+          task: 'Subagente fantasma que no debe lanzarse',
+        },
+      ],
+    });
+
+    try {
+      await expect(turnPromise).rejects.toBeInstanceOf(OperatorTurnInterruptedError);
+      expect(voiceSessionStore.getDraftProposal('voice-abort-thread')?.revision).toBe(1);
+      expect(voiceSessionStore.getDraftProposal('voice-abort-thread')?.taskBrief).toBe('Original brief');
+      expect(vi.mocked(invokeCommand)).not.toHaveBeenCalledWith('dispatch_run', expect.anything());
+      expect(speakSpy).not.toHaveBeenCalled();
+    } finally {
+      resolveSpy.mockRestore();
+      planSpy.mockRestore();
+      speakSpy.mockRestore();
+      voiceSessionStore.clearDraftProposal('voice-abort-thread');
+      voiceSessionStore.stopSession();
+    }
+  });
+
+  it('S3: CliPlannerProvider passes staticPrefix and deltaPrompt alongside combined prompt', async () => {
+    const { invokeCommand } = await import('../ipc');
+    vi.mocked(invokeCommand).mockResolvedValueOnce({
+      success: true,
+      stdout: '{"answer":"Listo","actions":[]}',
+    } as any);
+
+    const provider = new CliPlannerProvider({
+      engine: 'antigravity',
+      model: 'gemini-4-hydrogen-low',
+      defaultTimeoutSecs: 20,
+    });
+    await provider.plan([
+      { role: 'system', content: 'STATIC_PREFIX_BLOCK' },
+      { role: 'system', content: 'DYNAMIC_TAIL_BLOCK' },
+      { role: 'user', content: 'USER_TURN_INPUT' },
+    ]);
+
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'query_operator_agent',
+      expect.objectContaining({
+        engine: 'antigravity',
+        model: 'gemini-4-hydrogen-low',
+        staticPrefix: 'SYSTEM:\nSTATIC_PREFIX_BLOCK',
+        deltaPrompt: 'SYSTEM:\nDYNAMIC_TAIL_BLOCK\n\nUSER:\nUSER_TURN_INPUT',
+        prompt: 'SYSTEM:\nSTATIC_PREFIX_BLOCK\n\nSYSTEM:\nDYNAMIC_TAIL_BLOCK\n\nUSER:\nUSER_TURN_INPUT',
+      })
+    );
   });
 });
 

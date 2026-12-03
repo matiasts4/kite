@@ -32,15 +32,61 @@ const ANALYSER_FFT_SIZE = 256;
 const RMS_LEVEL_GAIN = 5;
 
 let activeTimingGetter: (() => number) | null = null;
+let activeTimingOwner: string | null = null;
 
 /**
  * Registers the live playback clock getter so `VoiceTeleprompterDock` can read
- * `AudioContext.currentTime` at 60 fps without tight coupling to the player instance.
+ * audible audio time at 60 fps without tight coupling to a specific player instance.
  */
 export function registerActiveVoiceAudioTimingGetter(
-  getter: (() => number) | null
+  getter: (() => number) | null,
+  owner?: string
 ): void {
+  if (getter === null) {
+    if (!owner || activeTimingOwner === owner) {
+      activeTimingGetter = null;
+      activeTimingOwner = null;
+    }
+    return;
+  }
   activeTimingGetter = getter;
+  activeTimingOwner = owner ?? null;
+}
+
+/**
+ * Returns the audible Web Audio playback time (compensating output hardware latency via
+ * `getOutputTimestamp().contextTime` when positive or `baseLatency + outputLatency`).
+ */
+export function getAudibleAudioContextTime(ctx: AudioContext | null | undefined): number {
+  if (!ctx) return 0;
+  const rawNow = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+  const withTiming = ctx as AudioContext & {
+    outputLatency?: number;
+    getOutputTimestamp?: () => { contextTime?: number; performanceTime?: number };
+  };
+  if (typeof withTiming.getOutputTimestamp === 'function') {
+    try {
+      const ts = withTiming.getOutputTimestamp();
+      if (
+        typeof ts?.contextTime === 'number' &&
+        Number.isFinite(ts.contextTime) &&
+        ts.contextTime > 0
+      ) {
+        return Math.max(0, ts.contextTime);
+      }
+    } catch {}
+  }
+  const baseLatency =
+    typeof ctx.baseLatency === 'number' && Number.isFinite(ctx.baseLatency) && ctx.baseLatency > 0
+      ? ctx.baseLatency
+      : 0;
+  const outputLatency =
+    typeof withTiming.outputLatency === 'number' &&
+    Number.isFinite(withTiming.outputLatency) &&
+    withTiming.outputLatency > 0
+      ? withTiming.outputLatency
+      : 0;
+  return Math.max(0, rawNow - baseLatency - outputLatency);
 }
 
 /**
@@ -367,7 +413,7 @@ export function createPcm24kPlayer(initialVolume = 1): Pcm24kPlayer {
       return { currentTime: 0, scheduledEnd: 0 };
     }
     return {
-      currentTime: Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0,
+      currentTime: getAudibleAudioContextTime(ctx),
       scheduledEnd,
     };
   };

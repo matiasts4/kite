@@ -262,12 +262,12 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                   label="Modelo de ElevenLabs"
                   variant="field"
                   className="settings-select"
-                  value={config.elevenlabsModel || 'eleven_v4_turbo'}
+                  value={config.elevenlabsModel || 'eleven_flash_v2_5'}
                   rows={ELEVENLABS_TTS_MODELS.map((model) => ({ id: model.id, title: model.label }))}
                   triggerLabel={menuTitle(
                     ELEVENLABS_TTS_MODELS.map((model) => ({ id: model.id, title: model.label })),
-                    config.elevenlabsModel || 'eleven_v4_turbo',
-                    config.elevenlabsModel || 'eleven_v4_turbo'
+                    config.elevenlabsModel || 'eleven_flash_v2_5',
+                    config.elevenlabsModel || 'eleven_flash_v2_5'
                   )}
                   onSelect={(id) => onFieldChange('elevenlabsModel', id)}
                 />

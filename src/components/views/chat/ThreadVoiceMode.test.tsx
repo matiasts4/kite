@@ -386,9 +386,9 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
     window.addEventListener('kite:select-thread', onSelect);
 
     const { rerender } = render(<ChatItemRow item={toolItems[0]} />);
-    fireEvent.click(screen.getByRole('button', { name: /Abrir hilo/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Open thread/i }));
     rerender(<ChatItemRow item={toolItems[1]} />);
-    fireEvent.click(screen.getByRole('button', { name: /Abrir agente/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Open agent/i }));
 
     window.removeEventListener('kite:select-thread', onSelect);
     expect(selected).toEqual([

@@ -55,6 +55,7 @@ describe('VoiceWaveRibbon', () => {
     expect(canvas.getAttribute('data-speaker')).toBe('agent');
     expect(canvas.style.height).toBe('68px');
     expect(ctx.stroke).toHaveBeenCalledTimes(3);
+    expect(ctx.shadowBlur).toBe(0);
 
     rerender(
       <VoiceWaveRibbon
@@ -93,5 +94,16 @@ describe('VoiceWaveRibbon', () => {
       render(<VoiceWaveRibbon active level={0.5} speaking />);
     }).not.toThrow();
     expect(screen.getByTestId('voice-wave-ribbon')).toBeTruthy();
+  });
+
+  it('T18: draws a single calm frame with zero continuous RAF when muted', () => {
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(99);
+    const ctx = createMock2dContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+
+    render(<VoiceWaveRibbon active level={0.1} speaking={false} muted />);
+
+    expect(ctx.stroke).toHaveBeenCalledTimes(3);
+    expect(rafSpy).not.toHaveBeenCalled();
   });
 });

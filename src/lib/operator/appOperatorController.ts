@@ -20,6 +20,7 @@ import { interpretAndEnrichPrompt } from './planner/promptInterpreter';
 import { runLedger } from './runLedger';
 import { planTurnHeuristic, detectEngineFromText } from './planner/heuristic';
 import { suppressProactiveAnnouncement } from './proactiveWatcher';
+import { createDispatchRequestId } from './executor/actions/dispatchId';
 import { pulseZedOrb } from '../../motion/contract';
 
 function inNativeApp(): boolean {
@@ -283,7 +284,7 @@ class AppOperatorController {
     let receipt: { status?: string; error?: string; replayed?: boolean } = {};
     try {
       receipt = await invokeCommand('dispatch_send', {
-        id: options?.requestId,
+        id: options?.requestId || createDispatchRequestId('send'),
         address: `session:${sessionId}`,
         body: prompt,
         caller: options?.caller ?? 'human',
@@ -567,6 +568,7 @@ class AppOperatorController {
           error?: string | null;
           status?: string;
         } | null>('dispatch_kill', {
+          id: createDispatchRequestId('kill'),
           address: `session:${id}`,
         });
         if (

@@ -26,10 +26,12 @@ import {
   executePeekFilesAction,
   executePeekRunsAction,
   executePeekSearchAction,
+  executePeekWorkStatusAction,
   executeProposeTaskAction,
   executeReadFindingAction,
   executeRecallConversationsAction,
   executeRefineProposalAction,
+  executeSearchThreadsAction,
   executeStaySilentAction,
   registerProposalStepExecutor,
 } from './actions/peekWorkspace';
@@ -88,6 +90,8 @@ const PARALLELIZABLE_ACTION_TYPES = new Set<OperatorAction['type']>([
   'peek_changes',
   'peek_runs',
   'peek_agents',
+  'peek_work_status',
+  'search_threads',
   'peek_files',
   'peek_search',
   'read_finding',
@@ -218,6 +222,14 @@ async function executeActionItem(
 
       case 'peek_agents':
         receipt = await executePeekAgentsAction(action, idx, context);
+        break;
+
+      case 'peek_work_status':
+        receipt = await executePeekWorkStatusAction(action, idx, context);
+        break;
+
+      case 'search_threads':
+        receipt = await executeSearchThreadsAction(action, idx, context);
         break;
 
       case 'peek_files':

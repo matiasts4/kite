@@ -9,13 +9,22 @@ import {
   sanitizeArgosFigure,
 } from './persona';
 import { invokeCommand } from '../../ipc';
+import { operatorSetAudioDuckingEnabled } from '../../ipc/operator';
 import { reclaimOversizedLocalStorageCaches } from '../../storage/localStorageQuota';
+
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
+  );
+}
 
 export const DEFAULT_REALTIME_ENDPOINTS: Record<RealtimeProviderId, string> = {
   xai: 'wss://api.x.ai/v1/realtime',
   gemini_live:
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
   openai: 'wss://api.openai.com/v1/realtime?model=gpt-realtime',
+  elevenlabs: 'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
 };
 
 export const DEFAULT_VOICE_IDLE_TIMEOUT_SEC = 180;
@@ -23,7 +32,12 @@ export const VALID_VOICE_IDLE_TIMEOUT_SECS = [0, 60, 180, 300] as const;
 export const DEFAULT_VOICE_VOLUME = 100;
 
 export function sanitizeRealtimeProvider(value?: unknown): RealtimeProviderId {
-  if (value === 'xai' || value === 'gemini_live' || value === 'openai') {
+  if (
+    value === 'xai' ||
+    value === 'gemini_live' ||
+    value === 'openai' ||
+    value === 'elevenlabs'
+  ) {
     return value;
   }
   if (typeof value === 'string') {
@@ -34,11 +48,40 @@ export function sanitizeRealtimeProvider(value?: unknown): RealtimeProviderId {
     if (normalized === 'openai' || normalized === 'openai_realtime' || normalized === 'openai-realtime') {
       return 'openai';
     }
+    if (
+      normalized === 'elevenlabs' ||
+      normalized === 'eleven_labs' ||
+      normalized === 'elevenlabs_realtime' ||
+      normalized === 'elevenlabs-realtime' ||
+      normalized === 'eleven'
+    ) {
+      return 'elevenlabs';
+    }
     if (normalized === 'xai' || normalized === 'grok') {
       return 'xai';
     }
   }
   return 'xai';
+}
+
+export function sanitizeElevenlabsModel(value?: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return 'eleven_flash_v2_5';
+}
+
+export function sanitizeElevenlabsRealtimeModel(value?: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return 'eleven_realtime_v1_mini';
 }
 
 export function sanitizeVoiceIdleTimeoutSec(value?: unknown): number {
@@ -91,12 +134,14 @@ export const DEFAULT_OPERATOR_CONFIG: OperatorProviderConfig = {
   openaiRealtimeApiKey: '',
   voiceIdleTimeoutSec: DEFAULT_VOICE_IDLE_TIMEOUT_SEC,
   voiceVolume: DEFAULT_VOICE_VOLUME,
+  audioDuckingEnabled: true,
   ttsEnabled: true,
   ttsLanguage: 'es-ES',
   ttsRate: 1.05,
   ttsEngine: 'browser',
   elevenlabsApiKey: '',
-  elevenlabsModel: 'eleven_v4_turbo',
+  elevenlabsModel: 'eleven_flash_v2_5',
+  elevenlabsRealtimeModel: 'eleven_realtime_v1_mini',
   elevenlabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
   elevenlabsStability: 0.5,
   elevenlabsSimilarity: 0.8,
@@ -243,9 +288,22 @@ export function loadOperatorConfig(): OperatorProviderConfig {
       antigravityModel = 'gemini-4-hydrogen-low';
     }
 
+    const storedElevenKey =
+      typeof parsed.elevenlabsApiKey === 'string'
+        ? parsed.elevenlabsApiKey
+        : DEFAULT_OPERATOR_CONFIG.elevenlabsApiKey;
+    const resolvedTtsEngine =
+      storedElevenKey &&
+      storedElevenKey.trim().length > 0 &&
+      parsed.ttsEngineExplicit !== true &&
+      (parsed.ttsEngine ?? DEFAULT_OPERATOR_CONFIG.ttsEngine) === 'browser'
+        ? 'elevenlabs'
+        : parsed.ttsEngine ?? DEFAULT_OPERATOR_CONFIG.ttsEngine;
+
     return {
       ...DEFAULT_OPERATOR_CONFIG,
       ...parsed,
+      ttsEngine: resolvedTtsEngine,
       updatedAtMs:
         typeof parsed.updatedAtMs === 'number' && Number.isFinite(parsed.updatedAtMs)
           ? parsed.updatedAtMs
@@ -277,6 +335,9 @@ export function loadOperatorConfig(): OperatorProviderConfig {
           : DEFAULT_OPERATOR_CONFIG.openaiRealtimeApiKey,
       voiceIdleTimeoutSec: sanitizeVoiceIdleTimeoutSec(parsed.voiceIdleTimeoutSec),
       voiceVolume: sanitizeVoiceVolume(parsed.voiceVolume),
+      audioDuckingEnabled: parsed.audioDuckingEnabled !== false,
+      elevenlabsModel: sanitizeElevenlabsModel(parsed.elevenlabsModel),
+      elevenlabsRealtimeModel: sanitizeElevenlabsRealtimeModel(parsed.elevenlabsRealtimeModel),
       persona: {
         ...DEFAULT_ARGOS_PERSONA,
         ...(parsed.persona ?? {}),
@@ -326,9 +387,27 @@ export function applyOperatorConfigPatch(
   base: OperatorProviderConfig,
   patch: OperatorConfigPatch
 ): OperatorProviderConfig {
+  const userChangedTtsEngine =
+    patch.ttsEngine !== undefined && patch.ttsEngine !== base.ttsEngine;
+  const explicitTtsEngine =
+    userChangedTtsEngine
+      ? true
+      : patch.ttsEngineExplicit ?? base.ttsEngineExplicit;
+  let resolvedTtsEngine = patch.ttsEngine ?? base.ttsEngine;
+  const nextElevenKey = (patch.elevenlabsApiKey ?? base.elevenlabsApiKey ?? '').trim();
+  if (
+    nextElevenKey.length > 0 &&
+    !userChangedTtsEngine &&
+    explicitTtsEngine !== true &&
+    resolvedTtsEngine === 'browser'
+  ) {
+    resolvedTtsEngine = 'elevenlabs';
+  }
   return {
     ...base,
     ...patch,
+    ttsEngine: resolvedTtsEngine,
+    ...(explicitTtsEngine !== undefined ? { ttsEngineExplicit: explicitTtsEngine } : {}),
     opencodeBaseUrl: normalizeOpenCodeBaseUrl(
       patch.opencodeBaseUrl ?? base.opencodeBaseUrl
     ),
@@ -339,6 +418,12 @@ export function applyOperatorConfigPatch(
       patch.voiceIdleTimeoutSec ?? base.voiceIdleTimeoutSec
     ),
     voiceVolume: sanitizeVoiceVolume(patch.voiceVolume ?? base.voiceVolume),
+    elevenlabsModel: sanitizeElevenlabsModel(
+      patch.elevenlabsModel ?? base.elevenlabsModel
+    ),
+    elevenlabsRealtimeModel: sanitizeElevenlabsRealtimeModel(
+      patch.elevenlabsRealtimeModel ?? base.elevenlabsRealtimeModel
+    ),
     persona: {
       ...base.persona,
       ...(patch.persona ?? {}),
@@ -380,7 +465,8 @@ function persistOperatorConfigSnapshot(
 }
 
 function dispatchOperatorConfigEvents(merged: OperatorProviderConfig): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  if (typeof CustomEvent !== 'function') return;
   window.dispatchEvent(new CustomEvent('kite:operator-config-updated', { detail: merged }));
   window.dispatchEvent(new CustomEvent('kite:operator-config-changed', { detail: merged }));
 }
@@ -472,11 +558,14 @@ export function saveOperatorConfig(
       realtimeEndpoint: merged.realtimeEndpoint,
       voiceIdleTimeoutSec: merged.voiceIdleTimeoutSec,
       voiceVolume: merged.voiceVolume,
+      audioDuckingEnabled: merged.audioDuckingEnabled !== false,
       ttsEnabled: merged.ttsEnabled,
       ttsLanguage: merged.ttsLanguage,
       ttsRate: merged.ttsRate,
       ttsEngine: merged.ttsEngine,
+      ttsEngineExplicit: merged.ttsEngineExplicit,
       elevenlabsModel: merged.elevenlabsModel,
+      elevenlabsRealtimeModel: merged.elevenlabsRealtimeModel,
       elevenlabsVoiceId: merged.elevenlabsVoiceId,
       elevenlabsStability: merged.elevenlabsStability,
       elevenlabsSimilarity: merged.elevenlabsSimilarity,
@@ -490,6 +579,10 @@ export function saveOperatorConfig(
     ).catch((err) => {
       console.warn('[OperatorConfig] Failed to save operator_settings_json to SQLite vault:', err);
     });
+
+    if (effectivePatch.audioDuckingEnabled !== undefined && isTauriRuntime()) {
+      void operatorSetAudioDuckingEnabled(merged.audioDuckingEnabled !== false);
+    }
   }
 
   dispatchOperatorConfigEvents(merged);
@@ -661,7 +754,12 @@ export async function syncNativeCredentialsWithVault(): Promise<OperatorProvider
               // Ignore non-critical mirror error
             }
           }
-          if (provider === 'elevenlabs' && !hadStoredConfig && !hydratedPatch.ttsEngine) {
+          if (
+            provider === 'elevenlabs' &&
+            !hydratedPatch.ttsEngineExplicit &&
+            !cfg.ttsEngineExplicit &&
+            (hydratedPatch.ttsEngine ?? cfg.ttsEngine) !== 'elevenlabs'
+          ) {
             hydratedPatch.ttsEngine = 'elevenlabs';
           }
         }
@@ -703,6 +801,12 @@ export async function syncNativeCredentialsWithVault(): Promise<OperatorProvider
           voiceVolume: sanitizeVoiceVolume(
             effectivePatch.voiceVolume ?? latest.voiceVolume
           ),
+          elevenlabsModel: sanitizeElevenlabsModel(
+            effectivePatch.elevenlabsModel ?? latest.elevenlabsModel
+          ),
+          elevenlabsRealtimeModel: sanitizeElevenlabsRealtimeModel(
+            effectivePatch.elevenlabsRealtimeModel ?? latest.elevenlabsRealtimeModel
+          ),
           persona: {
             ...latest.persona,
             ...(effectivePatch.persona ?? {}),
@@ -717,13 +821,20 @@ export async function syncNativeCredentialsWithVault(): Promise<OperatorProvider
         const prevRaw = safeGetLocalStorageItem(CONFIG_STORAGE_KEY);
         persistOperatorConfigSnapshot(merged, prevRaw);
         dispatchOperatorConfigEvents(merged);
+        if (isTauriRuntime()) {
+          void operatorSetAudioDuckingEnabled(merged.audioDuckingEnabled !== false);
+        }
         return merged;
       }
     }
   } catch {
     // ignore migration errors
   }
-  return loadOperatorConfig();
+  const finalCfg = loadOperatorConfig();
+  if (isTauriRuntime()) {
+    void operatorSetAudioDuckingEnabled(finalCfg.audioDuckingEnabled !== false);
+  }
+  return finalCfg;
 }
 
 if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)) {

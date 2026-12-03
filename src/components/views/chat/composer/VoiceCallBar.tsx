@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { VoiceSpeedPopover } from './VoiceSpeedPopover';
 
 export interface VoiceCallBarProps {
   activeSpeaker?: 'you' | 'agent';
   speakerLevel?: number;
+  getSpeakerLevel?: () => number;
+  subscribeAudioLevels?: (cb: () => void) => () => void;
   startedAt?: number;
   linkPhase?: 'connecting' | 'reconnecting';
   isThinking?: boolean;
@@ -45,6 +47,8 @@ const EQUALIZER_WEIGHTS = [0.62, 1.0, 0.72] as const;
 export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
   activeSpeaker = 'agent',
   speakerLevel = 0,
+  getSpeakerLevel,
+  subscribeAudioLevels,
   startedAt,
   linkPhase,
   isThinking = false,
@@ -70,9 +74,48 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
     }
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 500);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [startedAt, linkPhase]);
+
+  const speakerBadgeRef = useRef<HTMLSpanElement>(null);
+  const orbDotRef = useRef<HTMLSpanElement>(null);
+  const eqContainerRef = useRef<HTMLSpanElement>(null);
+  const eqBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const getSpeakerLevelRef = useRef(getSpeakerLevel);
+  getSpeakerLevelRef.current = getSpeakerLevel;
+
+  useEffect(() => {
+    if (!subscribeAudioLevels || !getSpeakerLevelRef.current) return;
+    let lastUpdatedAt = 0;
+
+    const applySpeakerLevel = (force = false) => {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!force && now - lastUpdatedAt < 50) return;
+      lastUpdatedAt = now;
+      const raw = getSpeakerLevelRef.current ? getSpeakerLevelRef.current() : speakerLevel;
+      const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+      const isLive = clamped > 0.04 || isListening || isThinking;
+      if (speakerBadgeRef.current) {
+        if (isLive) speakerBadgeRef.current.setAttribute('data-live', 'true');
+        else speakerBadgeRef.current.removeAttribute('data-live');
+      }
+      orbDotRef.current?.classList.toggle('kite-voice-callbar__orb-dot--live', isLive);
+      eqContainerRef.current?.classList.toggle('kite-voice-eq--active', clamped > 0.04);
+      const base = isThinking ? 0.42 : 0.28;
+      EQUALIZER_WEIGHTS.forEach((weight, idx) => {
+        const barEl = eqBarRefs.current[idx];
+        if (!barEl) return;
+        const scale = Math.min(1, Math.max(0.24, base + clamped * weight * 0.72));
+        barEl.style.setProperty('--eq-scale', scale.toFixed(3));
+      });
+    };
+
+    applySpeakerLevel(true);
+    return subscribeAudioLevels(() => {
+      applySpeakerLevel(false);
+    });
+  }, [subscribeAudioLevels, isListening, isThinking, speakerLevel, activeSpeaker]);
 
   const clampedLevel = Number.isFinite(speakerLevel)
     ? Math.max(0, Math.min(1, speakerLevel))
@@ -89,11 +132,14 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
     >
       <div className="kite-voice-callbar__left">
         <span
+          ref={speakerBadgeRef}
           data-testid="live-turn-speaker"
           data-speaker={activeSpeaker}
+          data-live={clampedLevel > 0.04 || isListening || isThinking ? 'true' : undefined}
           className="kite-voice-callbar__speaker"
         >
           <span
+            ref={orbDotRef}
             className={`kite-voice-callbar__orb-dot${
               clampedLevel > 0.04 || isListening || isThinking
                 ? ' kite-voice-callbar__orb-dot--live'
@@ -109,6 +155,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             </svg>
           ) : (
             <span
+              ref={eqContainerRef}
               className={`kite-voice-eq${clampedLevel > 0.04 ? ' kite-voice-eq--active' : ''}`}
               aria-hidden="true"
             >
@@ -118,6 +165,9 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
                 return (
                   <span
                     key={idx}
+                    ref={(el) => {
+                      eqBarRefs.current[idx] = el;
+                    }}
                     className="kite-voice-eq-bar"
                     style={{ '--eq-scale': scale.toFixed(3) } as React.CSSProperties}
                   />

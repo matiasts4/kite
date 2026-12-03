@@ -139,7 +139,7 @@ export function parseOperatorIntent(rawText: string): LegacyOperatorIntent {
   }
 
   const mentionsNonTerminalSubject =
-    /\b(?:chat|chats|hilo|hilos|thread|threads|odd|odds|subagente|subagentes|plan|conversaci[oó]n|memoria)\b/i.test(
+    /\b(?:chat|chats|hilo|hilos|thread|threads|triads?|odd|odds|agente|agentes|subagente|subagentes|plan|conversaci[oó]n|memoria)\b/i.test(
       lower
     ) && !/\b(?:terminal|terminales|consola|panel|pane)\b/i.test(lower);
 

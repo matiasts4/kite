@@ -376,7 +376,17 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
         return;
       }
 
-      if (now - lastRenderTime < 16) {
+      const rawInputLevel = getLevelRef.current
+        ? getLevelRef.current()
+        : levelPropRef.current ?? 0;
+      const isCalmListening =
+        stateRef.current === 'listening' &&
+        rawInputLevel <= 0.04 &&
+        currentHoverRef.current <= 0.02 &&
+        Math.abs(currentTiltRef.current.x) <= 0.02;
+      const minFrameMs = isCalmListening ? 40 : 16;
+
+      if (now - lastRenderTime < minFrameMs) {
         rafId = window.requestAnimationFrame(tick);
         return;
       }

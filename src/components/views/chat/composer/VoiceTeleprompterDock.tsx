@@ -23,6 +23,9 @@ export interface VoiceTeleprompterDockProps {
   micMuted?: boolean;
   speakerLevel?: number;
   micLevel?: number;
+  getMicLevel?: () => number;
+  getSpeakerLevel?: () => number;
+  subscribeAudioLevels?: (cb: () => void) => () => void;
   voicePalette?: VoiceGlowPalette;
   startedAt?: number;
   linkPhase?: 'connecting' | 'reconnecting';
@@ -53,8 +56,8 @@ export const MIC_STARTUP_SETTLE_MS = 400;
 
 function computeTeleprompterScrollHeight(contentHeight: number): number {
   const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
-  const maxHeight = Math.min(viewportHeight * 0.45, 340);
-  return Math.round(Math.max(168, Math.min(maxHeight, contentHeight + 20)));
+  const maxHeight = Math.min(viewportHeight * 0.34, 240);
+  return Math.round(Math.max(96, Math.min(maxHeight, contentHeight + 30)));
 }
 
 function cancelAnimations(animations: Array<Animation | undefined | null>) {
@@ -89,6 +92,17 @@ function areNumberMapsEqual(a: Record<number, number>, b: Record<number, number>
   return keys.length === Object.keys(a).length && keys.every((k) => a[Number(k)] === b[Number(k)]);
 }
 
+function hasLinePlaybackTiming(line: LiveTeleprompterLine): boolean {
+  return (
+    (Array.isArray(line.audioSegments) && line.audioSegments.length > 0) ||
+    (Array.isArray(line.audioSpans) && line.audioSpans.length > 0) ||
+    (typeof line.utteranceStart === 'number' && Number.isFinite(line.utteranceStart)) ||
+    (typeof line.boundaryChars === 'number' &&
+      Number.isFinite(line.boundaryChars) &&
+      line.boundaryChars > 0)
+  );
+}
+
 function resolveCurrentAudioTime(
   getAudioTime: (() => number) | undefined,
   agentLines: LiveTeleprompterLine[],
@@ -96,7 +110,9 @@ function resolveCurrentAudioTime(
 ): number {
   for (let i = agentLines.length - 1; i >= 0; i -= 1) {
     const line = agentLines[i];
-    const hasAudioSpans = Array.isArray(line.audioSpans) && line.audioSpans.length > 0;
+    const hasAudioSpans =
+      (Array.isArray(line.audioSegments) && line.audioSegments.length > 0) ||
+      (Array.isArray(line.audioSpans) && line.audioSpans.length > 0);
     const uStart = line.utteranceStart;
     if (!hasAudioSpans && typeof uStart === 'number' && Number.isFinite(uStart)) {
       if (uStart > 1_000_000_000_000) return Date.now();
@@ -139,6 +155,9 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
   micMuted = false,
   speakerLevel = 0,
   micLevel = 0,
+  getMicLevel,
+  getSpeakerLevel,
+  subscribeAudioLevels,
   voicePalette,
   startedAt,
   linkPhase,
@@ -162,6 +181,9 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
   const [leavingUserLine, setLeavingUserLine] = useState<LiveTeleprompterLine | null>(null);
   const [spokenBySeq, setSpokenBySeq] = useState<Record<number, number>>({});
   const [sustainedMicSpeech, setSustainedMicSpeech] = useState(false);
+  const sustainedMicSpeechRef = useRef(false);
+  const getMicLevelRef = useRef(getMicLevel);
+  getMicLevelRef.current = getMicLevel;
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
@@ -220,7 +242,8 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     if (!canTrackMic) {
       clearWindowTimer(micEnterTimerRef);
       clearWindowTimer(micExitTimerRef);
-      if (sustainedMicSpeech) {
+      if (sustainedMicSpeechRef.current) {
+        sustainedMicSpeechRef.current = false;
         setSustainedMicSpeech(false);
       }
       return;
@@ -229,40 +252,58 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     if (hasActiveUserSpeech) {
       clearWindowTimer(micEnterTimerRef);
       clearWindowTimer(micExitTimerRef);
-      if (!sustainedMicSpeech) {
+      if (!sustainedMicSpeechRef.current) {
+        sustainedMicSpeechRef.current = true;
         setSustainedMicSpeech(true);
       }
       return;
     }
 
-    const level = micLevel ?? 0;
-    if (!sustainedMicSpeech) {
-      clearWindowTimer(micExitTimerRef);
-      if (level >= MIC_SPEECH_ENTER_THRESHOLD) {
-        if (micEnterTimerRef.current === null) {
-          const elapsedSinceOpen = Math.max(0, Date.now() - dockOpenedAtRef.current);
-          const settleRemaining = Math.max(0, MIC_STARTUP_SETTLE_MS - elapsedSinceOpen);
-          const delayMs = Math.max(MIC_SPEECH_ENTER_DELAY_MS, settleRemaining);
-          micEnterTimerRef.current = window.setTimeout(() => {
-            micEnterTimerRef.current = null;
-            setSustainedMicSpeech(true);
-          }, delayMs);
+    const evaluateMicLevel = (rawLevel: number) => {
+      const level = Number.isFinite(rawLevel) ? rawLevel : 0;
+      if (!sustainedMicSpeechRef.current) {
+        clearWindowTimer(micExitTimerRef);
+        if (level >= MIC_SPEECH_ENTER_THRESHOLD) {
+          if (micEnterTimerRef.current === null) {
+            const elapsedSinceOpen = Math.max(0, Date.now() - dockOpenedAtRef.current);
+            const settleRemaining = Math.max(0, MIC_STARTUP_SETTLE_MS - elapsedSinceOpen);
+            const delayMs = Math.max(MIC_SPEECH_ENTER_DELAY_MS, settleRemaining);
+            micEnterTimerRef.current = window.setTimeout(() => {
+              micEnterTimerRef.current = null;
+              sustainedMicSpeechRef.current = true;
+              setSustainedMicSpeech(true);
+            }, delayMs);
+          }
+        } else {
+          clearWindowTimer(micEnterTimerRef);
         }
-      } else {
-        clearWindowTimer(micEnterTimerRef);
+        return;
       }
-      return;
-    }
 
-    clearWindowTimer(micEnterTimerRef);
-    if (level >= MIC_SPEECH_EXIT_THRESHOLD) {
+      clearWindowTimer(micEnterTimerRef);
+      if (level >= MIC_SPEECH_EXIT_THRESHOLD) {
+        clearWindowTimer(micExitTimerRef);
+      } else if (micExitTimerRef.current === null) {
+        micExitTimerRef.current = window.setTimeout(() => {
+          micExitTimerRef.current = null;
+          sustainedMicSpeechRef.current = false;
+          setSustainedMicSpeech(false);
+        }, MIC_SPEECH_HOLD_MS);
+      }
+    };
+
+    evaluateMicLevel(getMicLevelRef.current ? getMicLevelRef.current() : (micLevel ?? 0));
+    const unsubAudio = subscribeAudioLevels
+      ? subscribeAudioLevels(() => {
+          evaluateMicLevel(getMicLevelRef.current ? getMicLevelRef.current() : (micLevel ?? 0));
+        })
+      : undefined;
+
+    return () => {
+      unsubAudio?.();
+      clearWindowTimer(micEnterTimerRef);
       clearWindowTimer(micExitTimerRef);
-    } else if (micExitTimerRef.current === null) {
-      micExitTimerRef.current = window.setTimeout(() => {
-        micExitTimerRef.current = null;
-        setSustainedMicSpeech(false);
-      }, MIC_SPEECH_HOLD_MS);
-    }
+    };
   }, [
     open,
     micMuted,
@@ -274,7 +315,7 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     showThinkingTurn,
     hasActiveUserSpeech,
     micLevel,
-    sustainedMicSpeech,
+    subscribeAudioLevels,
   ]);
 
   // Mount & WAAPI enter / exit lifecycle
@@ -447,6 +488,11 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
 
     for (const line of agentLines) {
       activeSeqs.add(line.seq);
+      if (line.spokenChars === undefined && !hasLinePlaybackTiming(line)) {
+        monotonicSpokenRef.current.set(line.seq, 0);
+        nextMap[line.seq] = 0;
+        continue;
+      }
       const prev = monotonicSpokenRef.current.get(line.seq) ?? 0;
       const computed = computeSpokenCharCount(currentTime, line, prev);
       monotonicSpokenRef.current.set(line.seq, computed);
@@ -466,27 +512,29 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     return { nextMap, hasActiveLine };
   }, [agentLines, getAudioTime]);
 
-  const scrollTowardLiveCursor = useCallback(() => {
-    if (collapsed || userScrolledRef.current) return;
+  const scrollTowardLiveCursor = useCallback((): boolean => {
+    if (collapsed || userScrolledRef.current) return false;
     const scrollEl = scrollRef.current;
-    if (!scrollEl) return;
+    if (!scrollEl) return false;
     const cursorEl = scrollEl.querySelector<HTMLElement>('[data-live-cursor="true"]');
-    if (!cursorEl) return;
+    if (!cursorEl) return false;
 
     const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-    if (maxScroll <= 0) return;
+    if (maxScroll <= 0) return false;
 
     const scrollRect = scrollEl.getBoundingClientRect();
     const cursorRect = cursorEl.getBoundingClientRect();
     const targetOffset = scrollEl.clientHeight * SCROLL_TARGET_RATIO;
     const delta = cursorRect.top - scrollRect.top - targetOffset;
 
-    if (Math.abs(delta) <= 0.5) return;
+    if (Math.abs(delta) <= 0.5) return false;
     const nextTop = Math.max(0, Math.min(maxScroll, scrollEl.scrollTop + delta * SCROLL_SPRING_DAMPING));
     if (Math.abs(nextTop - scrollEl.scrollTop) > 0.05) {
       programmaticTargetTopRef.current = nextTop;
       scrollEl.scrollTop = nextTop;
+      return true;
     }
+    return false;
   }, [collapsed]);
 
   useEffect(() => {
@@ -504,13 +552,17 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
       if (cancelled) return;
       const { nextMap, hasActiveLine } = computeSpokenMap();
       setSpokenBySeq((prev) => (areNumberMapsEqual(prev, nextMap) ? prev : nextMap));
-      scrollTowardLiveCursor();
-      if (hasActiveLine || (!collapsed && !userScrolledRef.current)) {
+      const didMove = scrollTowardLiveCursor();
+      if (hasActiveLine || didMove) {
         rafId = window.requestAnimationFrame(tick);
       }
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const initialStillScrolling =
+      !collapsed && !userScrolledRef.current && scrollTowardLiveCursor();
+    if (initial.hasActiveLine || initialStillScrolling) {
+      rafId = window.requestAnimationFrame(tick);
+    }
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
@@ -613,6 +665,8 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
         <VoiceCallBar
           activeSpeaker={activeSpeaker}
           speakerLevel={speakerLevel}
+          getSpeakerLevel={getSpeakerLevel}
+          subscribeAudioLevels={subscribeAudioLevels}
           startedAt={startedAt}
           linkPhase={linkPhase}
           isThinking={showThinking || showTranscribing || isThinking}
@@ -663,15 +717,17 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                     className="kite-voice-teleprompter__agent-turn"
                   >
                     {agentLines.map((line, lineIdx) => {
-                      const fallbackSpoken = computeSpokenCharCount(
-                        resolveCurrentAudioTime(getAudioTime, agentLines, wallOriginRef.current),
-                        line,
-                        monotonicSpokenRef.current.get(line.seq) ?? 0,
-                      );
                       const spokenCharCount =
                         line.spokenChars !== undefined
                           ? Math.max(0, Math.min(line.text.length, Math.floor(line.spokenChars)))
-                          : (spokenBySeq[line.seq] ?? fallbackSpoken);
+                          : !hasLinePlaybackTiming(line)
+                            ? 0
+                            : (spokenBySeq[line.seq] ??
+                              computeSpokenCharCount(
+                                resolveCurrentAudioTime(getAudioTime, agentLines, wallOriginRef.current),
+                                line,
+                                monotonicSpokenRef.current.get(line.seq) ?? 0,
+                              ));
 
                       const paragraphs = splitTeleprompterParagraphs(line.text, lineIdx === 0);
 
@@ -687,7 +743,9 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                                 return tok.text;
                               }
                               const globalStart = para.start + tok.start;
-                              const isSpoken = globalStart < spokenCharCount;
+                              const globalEnd = globalStart + tok.text.length;
+                              const isSpoken =
+                                spokenCharCount >= line.text.length || globalEnd <= spokenCharCount;
                               const isCursor = !isSpoken && !cursorAssigned;
                               if (isCursor) {
                                 cursorAssigned = true;
@@ -760,6 +818,8 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                     <VoiceWaveRibbon
                       active={!collapsed && !leaving}
                       level={waveLevel}
+                      getLevel={waveSpeaker === 'agent' ? getSpeakerLevel : getMicLevel}
+                      subscribeAudioLevels={subscribeAudioLevels}
                       speaking={waveSpeaking}
                       speaker={waveSpeaker}
                       muted={micMuted}
@@ -776,6 +836,8 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                   active={!collapsed && !leaving}
                   compact
                   level={waveLevel}
+                  getLevel={waveSpeaker === 'agent' ? getSpeakerLevel : getMicLevel}
+                  subscribeAudioLevels={subscribeAudioLevels}
                   speaking={waveSpeaking}
                   speaker={waveSpeaker}
                   muted={micMuted}

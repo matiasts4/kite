@@ -1,7 +1,7 @@
 // Kite Code — Voice Session Coordinator (Thread Voice Mode & Orb Handshake)
 // Single authoritative source of truth for live continuous voice sessions across Thread and Code modes.
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import type { ActionReceipt } from '../contract';
 import type { ProviderMessage } from '../providers/types';
 import { loadOperatorConfig } from '../operatorConfig';
@@ -14,15 +14,16 @@ import {
   appendAudioSpan,
   computeSpokenCharCount,
   type AudioSpan,
+  type VoiceAudioSegment,
   type LiveTeleprompterLine,
 } from './audioSpanSync';
 
-export type { AudioSpan, LiveTeleprompterLine };
+export type { AudioSpan, VoiceAudioSegment, LiveTeleprompterLine };
 
 export type VoiceSessionPhase = 'inactive' | 'starting' | 'active' | 'stopping';
 export type VoiceSurface = 'orb' | 'thread';
 export type VoiceTransportKind = 'cascaded' | 'realtime';
-export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai';
+export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai' | 'elevenlabs';
 
 export interface VoiceErrorState {
   message: string;
@@ -122,6 +123,9 @@ export interface DraftTaskProposal {
   taskBrief: string;
   role?: string;
   provider?: string;
+  model?: string;
+  effort?: string;
+  tier?: 'orchestrator' | 'worker';
   mode?: 'explore' | 'odd' | 'execute';
   oddMode?: boolean;
   workspaceMode?: 'inherit' | 'share' | 'branch';
@@ -222,6 +226,7 @@ class VoiceSessionStore {
 
   private nextTeleprompterSeq = 1;
   private rawUserTeleprompterBySeq = new Map<number, string>();
+  private pendingEarlyAudioSpans: AudioSpan[] = [];
 
   private turnsByThread: Record<string, VoiceTurnRecord[]> = {};
   private voiceTurnsLruOrder: string[] = [];
@@ -231,6 +236,7 @@ class VoiceSessionStore {
   private onSessionEndedListeners = new Set<(info: { threadId: string | null; turns: VoiceTurnRecord[] }) => void>();
 
   private listeners = new Set<() => void>();
+  private audioLevelListeners = new Set<() => void>();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -247,6 +253,24 @@ class VoiceSessionStore {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  subscribeAudioLevels = (listener: () => void): (() => void) => {
+    this.audioLevelListeners.add(listener);
+    return () => this.audioLevelListeners.delete(listener);
+  };
+
+  getAudioLevels = (): { mic: number; speaker: number } => ({
+    mic: this.state.liveAudioLevel,
+    speaker: this.state.speakerAudioLevel ?? 0,
+  });
+
+  private notifyAudioLevels() {
+    this.audioLevelListeners.forEach((listener) => {
+      try {
+        listener();
+      } catch {}
+    });
+  }
 
   private notify() {
     if (typeof window !== 'undefined') {
@@ -281,6 +305,7 @@ class VoiceSessionStore {
 
     this.nextTeleprompterSeq = 1;
     this.rawUserTeleprompterBySeq.clear();
+    this.pendingEarlyAudioSpans = [];
     this.state = {
       ...this.state,
       phase: 'starting',
@@ -306,6 +331,7 @@ class VoiceSessionStore {
       phase: 'active',
     };
     this.notify();
+    this.notifyAudioLevels();
   }
 
   stopSession() {
@@ -324,6 +350,7 @@ class VoiceSessionStore {
 
     this.nextTeleprompterSeq = 1;
     this.rawUserTeleprompterBySeq.clear();
+    this.pendingEarlyAudioSpans = [];
     this.state = {
       ...this.state,
       phase: 'inactive',
@@ -346,6 +373,7 @@ class VoiceSessionStore {
       interimTranscript: '',
     };
     this.notify();
+    this.notifyAudioLevels();
 
     for (const cb of this.onSessionEndedListeners) {
       try {
@@ -414,10 +442,15 @@ class VoiceSessionStore {
   }
 
   setLiveAudioLevel(level: number) {
-    const clamped = Math.max(0, Math.min(1, level));
-    if (Math.abs(this.state.liveAudioLevel - clamped) < 0.02) return;
+    const safe = Number.isFinite(level) ? level : 0;
+    const clamped = Math.max(0, Math.min(1, safe));
+    const prev = this.state.liveAudioLevel;
+    if (clamped === prev) return;
+    if (clamped !== 0 && clamped !== 1 && prev !== 0 && Math.abs(prev - clamped) < 0.02) {
+      return;
+    }
     this.state = { ...this.state, liveAudioLevel: clamped };
-    this.notify();
+    this.notifyAudioLevels();
   }
 
   setActiveTransport(transport: VoiceTransportKind, provider?: RealtimeProviderId) {
@@ -439,9 +472,13 @@ class VoiceSessionStore {
   setSpeakerAudioLevel(level: number) {
     const safe = Number.isFinite(level) ? level : 0;
     const clamped = Math.max(0, Math.min(1, safe));
-    if ((this.state.speakerAudioLevel ?? 0) === clamped) return;
+    const prev = this.state.speakerAudioLevel ?? 0;
+    if (clamped === prev) return;
+    if (clamped !== 0 && clamped !== 1 && prev !== 0 && Math.abs(prev - clamped) < 0.02) {
+      return;
+    }
     this.state = { ...this.state, speakerAudioLevel: clamped };
-    this.notify();
+    this.notifyAudioLevels();
   }
 
   upsertLiveTeleprompterUser(
@@ -449,6 +486,7 @@ class VoiceSessionStore {
     interim: boolean,
     seqOrOpts?: number | { seq?: number; append?: boolean }
   ): string {
+    this.pendingEarlyAudioSpans = [];
     const seq = typeof seqOrOpts === 'number' ? seqOrOpts : seqOrOpts?.seq;
     const append = typeof seqOrOpts === 'object' && Boolean(seqOrOpts?.append);
     const rawIncoming = typeof text === 'string' ? text : '';
@@ -532,10 +570,13 @@ class VoiceSessionStore {
       seq?: number;
       utteranceStart?: number;
       utteranceEnd?: number;
-      talkerDuration?: number;
+      talkerDuration?: number | null;
       audioSpans?: AudioSpan[];
+      audioSegments?: VoiceAudioSegment[];
       spokenChars?: number;
+      boundaryChars?: number;
       replace?: boolean;
+      resetTiming?: boolean;
     }
   ) {
     const rawText = typeof deltaOrText === 'string' ? deltaOrText : '';
@@ -546,7 +587,9 @@ class VoiceSessionStore {
       options?.utteranceEnd !== undefined ||
       options?.talkerDuration !== undefined ||
       options?.spokenChars !== undefined ||
-      (Array.isArray(options?.audioSpans) && options.audioSpans.length > 0);
+      options?.boundaryChars !== undefined ||
+      (Array.isArray(options?.audioSpans) && options.audioSpans.length > 0) ||
+      (Array.isArray(options?.audioSegments) && options.audioSegments.length > 0);
 
     let targetIdx = -1;
     if (typeof options?.seq === 'number' && Number.isFinite(options.seq)) {
@@ -557,10 +600,31 @@ class VoiceSessionStore {
     } else if (currentLines.length > 0) {
       const lastIdx = currentLines.length - 1;
       const lastLine = currentLines[lastIdx];
-      if (lastLine.kind === 'voice' && (lastLine.spokenChars === undefined || options?.replace)) {
+      if (
+        lastLine.kind === 'voice' &&
+        (lastLine.spokenChars === undefined || options?.replace || options?.resetTiming)
+      ) {
         targetIdx = lastIdx;
       }
     }
+
+    const drainedEarlySpans =
+      options?.audioSpans === undefined &&
+      options?.spokenChars === undefined &&
+      this.pendingEarlyAudioSpans.length > 0
+        ? this.pendingEarlyAudioSpans.splice(0, this.pendingEarlyAudioSpans.length)
+        : [];
+    const resolvedSpans = options?.audioSpans
+      ? [...options.audioSpans]
+      : drainedEarlySpans.length > 0
+        ? drainedEarlySpans
+        : undefined;
+    const earlyStart =
+      resolvedSpans && resolvedSpans.length > 0 ? resolvedSpans[0].startAt : undefined;
+    const earlyEnd =
+      resolvedSpans && resolvedSpans.length > 0
+        ? resolvedSpans[resolvedSpans.length - 1].endAt
+        : undefined;
 
     if (targetIdx >= 0) {
       const existing = currentLines[targetIdx];
@@ -569,14 +633,50 @@ class VoiceSessionStore {
         ...existing,
         text: nextText,
         timeMs: nowMs,
-        ...(options?.utteranceStart !== undefined ? { utteranceStart: options.utteranceStart } : {}),
-        ...(options?.utteranceEnd !== undefined ? { utteranceEnd: options.utteranceEnd } : {}),
-        ...(options?.talkerDuration !== undefined ? { talkerDuration: options.talkerDuration } : {}),
-        ...(options?.audioSpans !== undefined ? { audioSpans: [...options.audioSpans] } : {}),
+        ...(options?.utteranceStart !== undefined
+          ? { utteranceStart: options.utteranceStart }
+          : earlyStart !== undefined && existing.utteranceStart === undefined
+            ? { utteranceStart: earlyStart }
+            : {}),
+        ...(options?.utteranceEnd !== undefined
+          ? { utteranceEnd: options.utteranceEnd }
+          : earlyEnd !== undefined && existing.utteranceEnd === undefined
+            ? { utteranceEnd: earlyEnd }
+            : {}),
+        ...(typeof options?.talkerDuration === 'number'
+          ? { talkerDuration: options.talkerDuration }
+          : {}),
+        ...(resolvedSpans !== undefined ? { audioSpans: resolvedSpans } : {}),
+        ...(Array.isArray(options?.audioSegments)
+          ? { audioSegments: [...options.audioSegments] }
+          : {}),
+        ...(typeof options?.boundaryChars === 'number'
+          ? {
+              boundaryChars: Math.max(
+                0,
+                Math.min(nextText.length, Math.floor(options.boundaryChars))
+              ),
+            }
+          : {}),
       };
+      if (options?.talkerDuration === null) {
+        delete nextLine.talkerDuration;
+      }
+      if (
+        options?.resetTiming &&
+        options?.audioSpans === undefined &&
+        drainedEarlySpans.length === 0
+      ) {
+        delete nextLine.audioSpans;
+        if (options?.audioSegments === undefined) delete nextLine.audioSegments;
+        delete nextLine.boundaryChars;
+        if (options?.utteranceStart === undefined) delete nextLine.utteranceStart;
+        if (options?.utteranceEnd === undefined) delete nextLine.utteranceEnd;
+        if (options?.talkerDuration === undefined) delete nextLine.talkerDuration;
+      }
       if (options?.spokenChars !== undefined) {
         nextLine.spokenChars = Math.max(0, Math.min(nextText.length, Math.floor(options.spokenChars)));
-      } else if (options?.replace && options?.utteranceStart !== undefined) {
+      } else if (options?.resetTiming) {
         delete nextLine.spokenChars;
       }
       const nextLines = [...currentLines];
@@ -603,10 +703,31 @@ class VoiceSessionStore {
       kind: 'voice',
       text: rawText,
       timeMs: nowMs,
-      ...(options?.utteranceStart !== undefined ? { utteranceStart: options.utteranceStart } : {}),
-      ...(options?.utteranceEnd !== undefined ? { utteranceEnd: options.utteranceEnd } : {}),
-      ...(options?.talkerDuration !== undefined ? { talkerDuration: options.talkerDuration } : {}),
-      ...(options?.audioSpans !== undefined ? { audioSpans: [...options.audioSpans] } : {}),
+      ...(options?.utteranceStart !== undefined
+        ? { utteranceStart: options.utteranceStart }
+        : earlyStart !== undefined
+          ? { utteranceStart: earlyStart }
+          : {}),
+      ...(options?.utteranceEnd !== undefined
+        ? { utteranceEnd: options.utteranceEnd }
+        : earlyEnd !== undefined
+          ? { utteranceEnd: earlyEnd }
+          : {}),
+      ...(typeof options?.talkerDuration === 'number'
+        ? { talkerDuration: options.talkerDuration }
+        : {}),
+      ...(resolvedSpans !== undefined ? { audioSpans: resolvedSpans } : {}),
+      ...(Array.isArray(options?.audioSegments) && options.audioSegments.length > 0
+        ? { audioSegments: [...options.audioSegments] }
+        : {}),
+      ...(typeof options?.boundaryChars === 'number'
+        ? {
+            boundaryChars: Math.max(
+              0,
+              Math.min(rawText.length, Math.floor(options.boundaryChars))
+            ),
+          }
+        : {}),
       ...(options?.spokenChars !== undefined
         ? { spokenChars: Math.max(0, Math.min(rawText.length, Math.floor(options.spokenChars))) }
         : {}),
@@ -618,6 +739,76 @@ class VoiceSessionStore {
 
   recordLiveVoiceAudioSpan(startAt: number, endAt: number, playbackSpeed: number = 1) {
     if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
+      return;
+    }
+    const currentLines = this.state.liveTeleprompterLines ?? [];
+
+    let lastUserIdx = -1;
+    for (let i = currentLines.length - 1; i >= 0; i -= 1) {
+      if (currentLines[i].kind === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+
+    let hasVoiceLineAfterUser = false;
+    let targetIdx = -1;
+    for (let i = currentLines.length - 1; i > lastUserIdx; i -= 1) {
+      const line = currentLines[i];
+      if (line.kind === 'voice') {
+        hasVoiceLineAfterUser = true;
+        if (line.spokenChars === undefined) {
+          targetIdx = i;
+          break;
+        }
+      }
+    }
+    if (targetIdx === -1) {
+      if (!hasVoiceLineAfterUser) {
+        this.pendingEarlyAudioSpans = appendAudioSpan(
+          this.pendingEarlyAudioSpans,
+          startAt,
+          endAt,
+          playbackSpeed
+        );
+      }
+      return;
+    }
+
+    const target = currentLines[targetIdx];
+    const nextSpans = appendAudioSpan(target.audioSpans, startAt, endAt, playbackSpeed);
+    const utteranceStart =
+      typeof target.utteranceStart === 'number' && Number.isFinite(target.utteranceStart)
+        ? Math.min(target.utteranceStart, startAt)
+        : nextSpans[0]?.startAt ?? startAt;
+    const utteranceEnd =
+      typeof target.utteranceEnd === 'number' && Number.isFinite(target.utteranceEnd)
+        ? Math.max(target.utteranceEnd, endAt)
+        : nextSpans[nextSpans.length - 1]?.endAt ?? endAt;
+
+    const nextLines = [...currentLines];
+    nextLines[targetIdx] = {
+      ...target,
+      audioSpans: nextSpans,
+      utteranceStart,
+      utteranceEnd,
+    };
+    this.state = { ...this.state, liveTeleprompterLines: nextLines };
+    this.notify();
+  }
+
+  setCascadedAudioSpan(
+    startAt: number,
+    endAt: number,
+    durationSec: number,
+    opts?: { append?: boolean; replaceLast?: boolean; charStart?: number; charEnd?: number }
+  ) {
+    if (
+      !Number.isFinite(startAt) ||
+      !Number.isFinite(endAt) ||
+      !Number.isFinite(durationSec) ||
+      durationSec <= 0
+    ) {
       return;
     }
     const currentLines = this.state.liveTeleprompterLines ?? [];
@@ -642,28 +833,92 @@ class VoiceSessionStore {
     if (targetIdx === -1) return;
 
     const target = currentLines[targetIdx];
-    const nextSpans = appendAudioSpan(target.audioSpans, startAt, endAt, playbackSpeed);
-    const utteranceStart =
-      typeof target.utteranceStart === 'number' && Number.isFinite(target.utteranceStart)
-        ? Math.min(target.utteranceStart, startAt)
-        : nextSpans[0]?.startAt ?? startAt;
-    const utteranceEnd =
-      typeof target.utteranceEnd === 'number' && Number.isFinite(target.utteranceEnd)
-        ? Math.max(target.utteranceEnd, endAt)
-        : nextSpans[nextSpans.length - 1]?.endAt ?? endAt;
+    const normalizedEnd = endAt > startAt ? endAt : startAt + durationSec;
+    const span: AudioSpan = { startAt, endAt: normalizedEnd, talkerDur: durationSec };
+    let nextSpans: AudioSpan[];
+    if (opts?.replaceLast && target.audioSpans && target.audioSpans.length > 0) {
+      nextSpans = [...target.audioSpans.slice(0, -1), span];
+    } else if (opts?.append && target.audioSpans && target.audioSpans.length > 0) {
+      nextSpans = [...target.audioSpans, span];
+    } else {
+      nextSpans = [span];
+    }
+    const totalDur = nextSpans.reduce((sum, s) => sum + Math.max(0, s.talkerDur), 0);
+
+    let nextSegments = target.audioSegments;
+    if (
+      typeof opts?.charStart === 'number' &&
+      typeof opts?.charEnd === 'number' &&
+      Number.isFinite(opts.charStart) &&
+      Number.isFinite(opts.charEnd) &&
+      opts.charEnd > opts.charStart
+    ) {
+      const seg: VoiceAudioSegment = {
+        charStart: Math.max(0, Math.floor(opts.charStart)),
+        charEnd: Math.max(0, Math.floor(opts.charEnd)),
+        startAt,
+        endAt: normalizedEnd,
+      };
+      if (opts.replaceLast && target.audioSegments && target.audioSegments.length > 0) {
+        nextSegments = [...target.audioSegments.slice(0, -1), seg];
+      } else if (opts.append && target.audioSegments && target.audioSegments.length > 0) {
+        nextSegments = [...target.audioSegments, seg];
+      } else {
+        nextSegments = [seg];
+      }
+    }
 
     const nextLines = [...currentLines];
     nextLines[targetIdx] = {
       ...target,
       audioSpans: nextSpans,
-      utteranceStart,
-      utteranceEnd,
+      ...(nextSegments ? { audioSegments: nextSegments } : {}),
+      utteranceStart: nextSpans[0].startAt,
+      utteranceEnd: nextSpans[nextSpans.length - 1].endAt,
+      talkerDuration: totalDur,
+    };
+    this.state = { ...this.state, liveTeleprompterLines: nextLines };
+    this.notify();
+  }
+
+  advanceLiveVoiceBoundaryChars(charCount: number) {
+    if (!Number.isFinite(charCount) || charCount <= 0) return;
+    const currentLines = this.state.liveTeleprompterLines ?? [];
+    if (currentLines.length === 0) return;
+
+    let lastUserIdx = -1;
+    for (let i = currentLines.length - 1; i >= 0; i -= 1) {
+      if (currentLines[i].kind === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+
+    let targetIdx = -1;
+    for (let i = currentLines.length - 1; i > lastUserIdx; i -= 1) {
+      const line = currentLines[i];
+      if (line.kind === 'voice' && line.spokenChars === undefined) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx === -1) return;
+
+    const target = currentLines[targetIdx];
+    const clamped = Math.max(0, Math.min(target.text.length, Math.floor(charCount)));
+    if ((target.boundaryChars ?? 0) >= clamped) return;
+
+    const nextLines = [...currentLines];
+    nextLines[targetIdx] = {
+      ...target,
+      boundaryChars: clamped,
     };
     this.state = { ...this.state, liveTeleprompterLines: nextLines };
     this.notify();
   }
 
   freezeLiveVoiceSpokenChars(currentAudioTime: number) {
+    this.pendingEarlyAudioSpans = [];
     const currentLines = this.state.liveTeleprompterLines ?? [];
     if (currentLines.length === 0) return;
 
@@ -706,13 +961,10 @@ class VoiceSessionStore {
 
     let changed = false;
     const nextLines = currentLines.map((line, idx) => {
-      if (idx <= lastUserIdx || line.kind !== 'voice') {
+      if (idx <= lastUserIdx || line.kind !== 'voice' || line.spokenChars !== undefined) {
         return line;
       }
       const fullLen = line.text.length;
-      if (line.spokenChars === fullLen) {
-        return line;
-      }
       changed = true;
       return {
         ...line,
@@ -1127,12 +1379,20 @@ export function useVoiceSession(): VoiceSessionState & {
       seq?: number;
       utteranceStart?: number;
       utteranceEnd?: number;
-      talkerDuration?: number;
+      talkerDuration?: number | null;
       audioSpans?: AudioSpan[];
+      boundaryChars?: number;
       replace?: boolean;
     }
   ) => void;
   recordLiveVoiceAudioSpan: (startAt: number, endAt: number, playbackSpeed?: number) => void;
+  setCascadedAudioSpan: (
+    startAt: number,
+    endAt: number,
+    durationSec: number,
+    opts?: { append?: boolean; replaceLast?: boolean }
+  ) => void;
+  advanceLiveVoiceBoundaryChars: (charCount: number) => void;
   freezeLiveVoiceSpokenChars: (currentAudioTime: number) => void;
   setProgressUpdatesEnabled: (enabled: boolean) => void;
   setVoiceError: (error: VoiceSessionState['voiceError']) => void;
@@ -1178,6 +1438,10 @@ export function useVoiceSession(): VoiceSessionState & {
       voiceSessionStore.appendLiveTeleprompterVoice(deltaOrText, options),
     recordLiveVoiceAudioSpan: (startAt, endAt, playbackSpeed) =>
       voiceSessionStore.recordLiveVoiceAudioSpan(startAt, endAt, playbackSpeed),
+    setCascadedAudioSpan: (startAt, endAt, durationSec, opts) =>
+      voiceSessionStore.setCascadedAudioSpan(startAt, endAt, durationSec, opts),
+    advanceLiveVoiceBoundaryChars: (charCount) =>
+      voiceSessionStore.advanceLiveVoiceBoundaryChars(charCount),
     freezeLiveVoiceSpokenChars: (currentAudioTime) =>
       voiceSessionStore.freezeLiveVoiceSpokenChars(currentAudioTime),
     setProgressUpdatesEnabled: (enabled) => voiceSessionStore.setProgressUpdatesEnabled(enabled),
@@ -1197,4 +1461,50 @@ export function useVoiceSession(): VoiceSessionState & {
     setHandsFreeReplyWindow: (durationMs) => voiceSessionStore.setHandsFreeReplyWindow(durationMs),
     isInHandsFreeReplyWindow: () => voiceSessionStore.isInHandsFreeReplyWindow(),
   };
+}
+
+export function shallowEqualVoiceSlice<T extends Record<string, unknown>>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Selector-scoped subscription to `voiceSessionStore` that prevents high-frequency or
+ * unrelated slice churn from re-rendering parent containers like `<App />`.
+ */
+export function useVoiceSessionSelector<T>(
+  selector: (state: VoiceSessionState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is
+): T {
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const isEqualRef = useRef(isEqual);
+  isEqualRef.current = isEqual;
+  const cacheRef = useRef<{ initialized: boolean; value: T }>({
+    initialized: false,
+    value: undefined as T,
+  });
+
+  const getSelectedSnapshot = useCallback(() => {
+    const nextValue = selectorRef.current(voiceSessionStore.getSnapshot());
+    if (cacheRef.current.initialized && isEqualRef.current(cacheRef.current.value, nextValue)) {
+      return cacheRef.current.value;
+    }
+    cacheRef.current = { initialized: true, value: nextValue };
+    return nextValue;
+  }, []);
+
+  return useSyncExternalStore(
+    voiceSessionStore.subscribe,
+    getSelectedSnapshot,
+    getSelectedSnapshot
+  );
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   DEFAULT_REALTIME_ENDPOINTS,
+  ELEVENLABS_REALTIME_MODELS,
   OperatorConfig,
   RealtimeProviderId,
   loadOperatorConfig,
@@ -9,6 +10,7 @@ import {
   saveOperatorConfig,
 } from '../../../../lib/operator/operatorConfig';
 import { invokeCommand, isTauriEnvironment } from '../../../../lib/ipc';
+import { SegmentedIndicator } from '../../../ui/SegmentedIndicator';
 import { SelectMenu, type SelectMenuRow } from '../../../ui/SelectMenu';
 import { Badge } from '../../../ui/Badge';
 import { Card } from '../../../ui/Card';
@@ -109,6 +111,11 @@ const REALTIME_PROVIDER_ROWS: SelectMenuRow[] = [
     title: 'OpenAI Realtime (24 kHz)',
     detail: 'WebSocket full-duplex 24 kHz compatible con gpt-realtime',
   },
+  {
+    id: 'elevenlabs',
+    title: 'ElevenLabs Realtime (24 kHz)',
+    detail: 'Canal Speech-to-Speech nativo con voices ElevenLabs y semantic VAD',
+  },
 ];
 
 const IDLE_TIMEOUT_ROWS: SelectMenuRow[] = [
@@ -139,6 +146,10 @@ const KNOWN_DEFAULT_ENDPOINTS = new Set<string>([
   DEFAULT_REALTIME_ENDPOINTS.gemini_live,
   DEFAULT_REALTIME_ENDPOINTS.openai,
   'wss://api.openai.com/v1/realtime',
+  DEFAULT_REALTIME_ENDPOINTS.elevenlabs,
+  'wss://api.elevenlabs.io/v1/convai/realtime',
+  'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
+  'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_max',
 ]);
 
 function isDefaultOrEmptyRealtimeEndpoint(endpoint?: string): boolean {
@@ -174,6 +185,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
   const [showSttKey, setShowSttKey] = useState(false);
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showOpenaiKey, setShowOpenaiKey] = useState(false);
+  const [showElevenRealtimeKey, setShowElevenRealtimeKey] = useState(false);
   const [savedSttKey, setSavedSttKey] = useState(false);
   const [savedModel, setSavedModel] = useState(false);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
@@ -292,7 +304,16 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
     const nextProvider = sanitizeRealtimeProvider(id);
     updateField('realtimeProvider', nextProvider);
     if (isDefaultOrEmptyRealtimeEndpoint(effectiveConfig.realtimeEndpoint)) {
-      updateField('realtimeEndpoint', DEFAULT_REALTIME_ENDPOINTS[nextProvider]);
+      if (nextProvider === 'elevenlabs') {
+        const model =
+          effectiveConfig.elevenlabsRealtimeModel?.trim() || 'eleven_realtime_v1_mini';
+        updateField(
+          'realtimeEndpoint',
+          `wss://api.elevenlabs.io/v1/convai/realtime?model=${model}`
+        );
+      } else {
+        updateField('realtimeEndpoint', DEFAULT_REALTIME_ENDPOINTS[nextProvider]);
+      }
     }
     void updateUnifiedAudioSettings({ realtimeProvider: nextProvider });
   };
@@ -615,6 +636,72 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                     </div>
                   </div>
                 )}
+                {activeRealtimeProvider === 'elevenlabs' && (
+                  <>
+                    <div
+                      className="subagent-settings__field-group"
+                      data-testid="elevenlabs-realtime-model-select"
+                    >
+                      <span className="subagent-settings__label">Modelo ElevenLabs Realtime</span>
+                      <SelectMenu
+                        label="Modelo ElevenLabs Realtime"
+                        value={effectiveConfig.elevenlabsRealtimeModel || 'eleven_realtime_v1_mini'}
+                        triggerLabel={
+                          ELEVENLABS_REALTIME_MODELS.find(
+                            (m) =>
+                              m.id ===
+                              (effectiveConfig.elevenlabsRealtimeModel ||
+                                'eleven_realtime_v1_mini')
+                          )?.label ||
+                          effectiveConfig.elevenlabsRealtimeModel ||
+                          'Eleven Realtime v1 Mini — Latencia mínima (~300–500 ms, recomendado)'
+                        }
+                        rows={ELEVENLABS_REALTIME_MODELS.map((m) => ({
+                          id: m.id,
+                          title: m.label,
+                        }))}
+                        variant="field"
+                        onSelect={(id) => {
+                          updateField('elevenlabsRealtimeModel', id);
+                          if (isDefaultOrEmptyRealtimeEndpoint(effectiveConfig.realtimeEndpoint)) {
+                            updateField(
+                              'realtimeEndpoint',
+                              `wss://api.elevenlabs.io/v1/convai/realtime?model=${id}`
+                            );
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="subagent-settings__field-group">
+                      <span className="subagent-settings__label">ElevenLabs API Key</span>
+                      {effectiveConfig.elevenlabsApiKey?.trim() ? (
+                        <p className="customizations-status customizations-status--ok">
+                          Protegida en Bóveda Local SQLite
+                        </p>
+                      ) : null}
+                      <div className="settings-credential">
+                        <input
+                          type={showElevenRealtimeKey ? 'text' : 'password'}
+                          className="ui-field"
+                          data-testid="elevenlabs-realtime-api-key-input"
+                          value={effectiveConfig.elevenlabsApiKey || ''}
+                          onChange={(e) => updateField('elevenlabsApiKey', e.target.value)}
+                          placeholder="xi_... (API Key de ElevenLabs)"
+                          autoComplete="off"
+                          spellCheck={false}
+                          aria-label="ElevenLabs Realtime API Key"
+                        />
+                        <button
+                          type="button"
+                          className="settings-control ui-button"
+                          onClick={() => setShowElevenRealtimeKey((v) => !v)}
+                        >
+                          {showElevenRealtimeKey ? 'Ocultar' : 'Ver'}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -622,9 +709,44 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
+            <h3 className="settings-row__title">Atenuar otras apps al escuchar o hablar</h3>
+            <p>
+              Reduce temporalmente el volumen de otras aplicaciones en Windows mientras Argos escucha tu micrófono o habla por altavoces.
+            </p>
+          </div>
+          <div className="settings-row__control" data-testid="audio-ducking-toggle">
+            <fieldset aria-label="Atenuar otras apps al escuchar o hablar" className="ui-segmented">
+              <button
+                type="button"
+                aria-pressed={effectiveConfig.audioDuckingEnabled !== false}
+                className="ui-segmented__item"
+                onClick={() => updateField('audioDuckingEnabled', true)}
+              >
+                {effectiveConfig.audioDuckingEnabled !== false && (
+                  <SegmentedIndicator group="settings-argos-audio-ducking" />
+                )}
+                <span>Activado</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveConfig.audioDuckingEnabled === false}
+                className="ui-segmented__item"
+                onClick={() => updateField('audioDuckingEnabled', false)}
+              >
+                {effectiveConfig.audioDuckingEnabled === false && (
+                  <SegmentedIndicator group="settings-argos-audio-ducking" />
+                )}
+                <span>Desactivado</span>
+              </button>
+            </fieldset>
+          </div>
+        </div>
+
+        <div className="ui-card__row settings-row">
+          <div className="settings-row__copy">
             <h3 className="settings-row__title">Auto-pausa por inactividad</h3>
             <p>
-              Protege tu cuota de audio continuo pausando automáticamente el stream S2S o micrófono abierto tras silencio total sin subagentes activos.
+              Protege tu cuota de audio continuo pausando automáticamente el stream Realtime S2S tras silencio total sin subagentes activos (en modo Cascaded no consume cuota en silencio).
             </p>
           </div>
           <div

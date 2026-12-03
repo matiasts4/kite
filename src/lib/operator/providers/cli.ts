@@ -12,15 +12,17 @@ export interface CliProviderOptions {
 
 export class CliPlannerProvider implements PlannerProvider {
   public readonly id: string;
+  public readonly model?: string;
   private engine: string;
-  private model?: string;
   private timeoutSecs: number;
 
   constructor(options: CliProviderOptions) {
     this.engine = options.engine;
     this.id = `cli-${options.engine}`;
-    this.model = options.model;
-    this.timeoutSecs = options.defaultTimeoutSecs ?? 30;
+    const trimmedModel = options.model?.trim();
+    this.model = trimmedModel || undefined;
+    // Allow sufficient headroom for headless CLI cold startup while prewarm amortizes Turn 1.
+    this.timeoutSecs = options.defaultTimeoutSecs ?? 60;
   }
 
   public async plan(
@@ -29,6 +31,14 @@ export class CliPlannerProvider implements PlannerProvider {
   ): Promise<PlannerProviderResult> {
     const startTime = Date.now();
     const prompt = messages.map((m) => `${m.role.toUpperCase()}:\n${m.content}`).join('\n\n');
+    const hasStaticSystemPrefix = messages.length > 1 && messages[0]?.role === 'system';
+    const staticPrefix = hasStaticSystemPrefix ? `SYSTEM:\n${messages[0].content}` : undefined;
+    const deltaPrompt = hasStaticSystemPrefix
+      ? messages
+          .slice(1)
+          .map((m) => `${m.role.toUpperCase()}:\n${m.content}`)
+          .join('\n\n')
+      : undefined;
 
     const res = await invokeCommand<{
       success?: boolean;
@@ -40,6 +50,8 @@ export class CliPlannerProvider implements PlannerProvider {
     }>('query_operator_agent', {
       engine: this.engine,
       prompt,
+      ...(staticPrefix ? { staticPrefix } : {}),
+      ...(deltaPrompt ? { deltaPrompt } : {}),
       model: this.model,
       timeoutSecs: options?.timeoutSecs ?? this.timeoutSecs,
     });
@@ -47,9 +59,13 @@ export class CliPlannerProvider implements PlannerProvider {
     const latencyMs = res?.latencyMs ?? (Date.now() - startTime);
 
     if (!res || res.success === false) {
-      throw new Error(
-        res?.error || `CLI ${this.engine} falló sin devolver salida válida.`
-      );
+      const errorMessage =
+        res?.error || `CLI ${this.engine} falló sin devolver salida válida.`;
+      const err = new Error(errorMessage) as Error & { errorCategory?: string };
+      if (/tiempo de espera agotado|timed out|timeout/i.test(errorMessage)) {
+        err.errorCategory = 'timeout';
+      }
+      throw err;
     }
 
     return {

@@ -8,7 +8,7 @@ export const VOICE_CALL_RECEIPTS_STORAGE_KEY = 'kite_voice_call_receipts_v1';
 const MAX_STORED_RECEIPTS = 50;
 const DEFAULT_SUMMARY_TIMEOUT_MS = 6000;
 
-export type RealtimeVoiceProvider = 'xai' | 'gemini_live' | 'openai';
+export type RealtimeVoiceProvider = 'xai' | 'gemini_live' | 'openai' | 'elevenlabs';
 
 export interface VoiceCallTurnSnapshot {
   turnId: string;
@@ -48,8 +48,20 @@ export interface GenerateCallSummaryOptions {
 let receiptHookRegistered = false;
 
 function normalizeRealtimeProvider(raw: unknown): RealtimeVoiceProvider | undefined {
-  if (raw === 'xai' || raw === 'gemini_live' || raw === 'openai') {
+  if (raw === 'xai' || raw === 'gemini_live' || raw === 'openai' || raw === 'elevenlabs') {
     return raw;
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (
+      normalized === 'elevenlabs' ||
+      normalized === 'eleven_labs' ||
+      normalized === 'elevenlabs_realtime' ||
+      normalized === 'elevenlabs-realtime' ||
+      normalized === 'eleven'
+    ) {
+      return 'elevenlabs';
+    }
   }
   return undefined;
 }
@@ -162,6 +174,7 @@ function formatTransportLabelEs(
     if (realtimeProvider === 'gemini_live') return 'Realtime · Gemini Live';
     if (realtimeProvider === 'xai') return 'Realtime · xAI';
     if (realtimeProvider === 'openai') return 'Realtime · OpenAI';
+    if (realtimeProvider === 'elevenlabs') return 'Realtime · ElevenLabs';
     return 'Realtime';
   }
   return 'Cascaded';

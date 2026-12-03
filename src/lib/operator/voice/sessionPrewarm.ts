@@ -5,6 +5,7 @@
 import { invokeCommand, isTauriEnvironment } from '../../ipc';
 import { fetchLiveChatCatalog, type ChatIndexEntry } from '../chatIndex';
 import { loadOperatorConfig, loadZedMemoryNotes } from '../operatorConfig';
+import { resolveVerifiedModel } from '../providers/resolvePlanner';
 import { voiceSessionStore } from './voiceSessionStore';
 
 const CHAT_CATALOG_TTL_MS = 30_000;
@@ -16,6 +17,8 @@ interface CachedCatalogEntry {
 
 const catalogCache = new Map<string, CachedCatalogEntry>();
 let prewarmHookRegistered = false;
+let prewarmUnsubscribe: (() => void) | null = null;
+let prewarmInvalidateHandler: (() => void) | null = null;
 let lastPrewarmedAt = 0;
 
 function catalogKey(workspaceId?: string | null): string {
@@ -80,9 +83,11 @@ export async function prewarmVoiceSession(options?: {
     // ignore local storage issues in non-browser tests
   }
 
-  await getCachedLiveChatCatalog(options?.workspaceId || undefined).catch(() => ({
-    entries: [],
-  }));
+  const tasks: Promise<unknown>[] = [
+    getCachedLiveChatCatalog(options?.workspaceId || undefined).catch(() => ({
+      entries: [],
+    })),
+  ];
 
   if (isTauriEnvironment()) {
     let operatorProvider: string | undefined;
@@ -95,8 +100,8 @@ export async function prewarmVoiceSession(options?: {
       // ignore config read issues
     }
     const endpoints = resolvePrewarmEndpoints();
-    await Promise.allSettled([
-      ...endpoints.map((url) =>
+    for (const url of endpoints) {
+      tasks.push(
         invokeCommand('proxy_operator_http', {
           url,
           method: 'HEAD',
@@ -104,41 +109,59 @@ export async function prewarmVoiceSession(options?: {
           body: null,
           timeoutSecs: 5,
         }).catch(() => undefined)
-      ),
-      ...(operatorProvider === 'antigravity'
-        ? [
-            invokeCommand('prewarm_operator_agent', {
-              engine: 'antigravity',
-              model: operatorModel || 'gemini-4-hydrogen-low',
-            }).catch(() => undefined),
-          ]
-        : []),
-    ]);
+      );
+    }
+    if (operatorProvider === 'antigravity') {
+      tasks.push(
+        invokeCommand('prewarm_operator_agent', {
+          engine: 'antigravity',
+          model: resolveVerifiedModel('antigravity', operatorModel, 'fast'),
+        }).catch(() => undefined)
+      );
+    }
   }
+
+  await Promise.allSettled(tasks);
 }
 
-export function ensureVoiceSessionPrewarmHook(): void {
-  if (prewarmHookRegistered) return;
+function triggerPrewarmDebounced(): void {
+  const now = Date.now();
+  if (now - lastPrewarmedAt < 2000) return;
+  lastPrewarmedAt = now;
+  void prewarmVoiceSession().catch(() => {});
+}
+
+export function ensureVoiceSessionPrewarmHook(options?: {
+  triggerIfActive?: boolean;
+}): void {
+  const phase = voiceSessionStore.getSnapshot().phase;
+  if (prewarmHookRegistered) {
+    if (options?.triggerIfActive && (phase === 'starting' || phase === 'active')) {
+      triggerPrewarmDebounced();
+    }
+    return;
+  }
   prewarmHookRegistered = true;
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    const invalidateHandler = () => invalidateChatCatalogCache();
-    window.addEventListener('kite:chat-updated', invalidateHandler);
-    window.addEventListener('kite:thread-updated', invalidateHandler);
+    prewarmInvalidateHandler = () => invalidateChatCatalogCache();
+    window.addEventListener('kite:chat-updated', prewarmInvalidateHandler);
+    window.addEventListener('kite:thread-updated', prewarmInvalidateHandler);
   }
 
-  let prevPhase = voiceSessionStore.getSnapshot().phase;
-  voiceSessionStore.subscribe(() => {
+  let prevPhase = phase;
+  if (options?.triggerIfActive && (prevPhase === 'starting' || prevPhase === 'active')) {
+    triggerPrewarmDebounced();
+  }
+
+  prewarmUnsubscribe = voiceSessionStore.subscribe(() => {
     const snap = voiceSessionStore.getSnapshot();
     const becameActive =
       (prevPhase === 'inactive' || prevPhase === 'stopping') &&
       (snap.phase === 'starting' || snap.phase === 'active');
     prevPhase = snap.phase;
     if (becameActive) {
-      const now = Date.now();
-      if (now - lastPrewarmedAt < 2000) return;
-      lastPrewarmedAt = now;
-      void prewarmVoiceSession().catch(() => {});
+      triggerPrewarmDebounced();
     }
   });
 }
@@ -146,4 +169,16 @@ export function ensureVoiceSessionPrewarmHook(): void {
 export function resetSessionPrewarmForTests(): void {
   catalogCache.clear();
   lastPrewarmedAt = 0;
+  prewarmUnsubscribe?.();
+  prewarmUnsubscribe = null;
+  if (
+    prewarmInvalidateHandler &&
+    typeof window !== 'undefined' &&
+    typeof window.removeEventListener === 'function'
+  ) {
+    window.removeEventListener('kite:chat-updated', prewarmInvalidateHandler);
+    window.removeEventListener('kite:thread-updated', prewarmInvalidateHandler);
+  }
+  prewarmInvalidateHandler = null;
+  prewarmHookRegistered = false;
 }

@@ -115,6 +115,102 @@ describe('audioSpanSync (S2)', () => {
       expect(computeSpokenCharCount(2, expandedLine, first)).toBe(first);
     });
 
+    it('weights sentence and clause punctuation pauses while preserving decimal parity', () => {
+      const sentenceLine: LiveTeleprompterLine = {
+        seq: 3,
+        kind: 'voice',
+        text: 'Hola! Seguimos revisando todo el sistema ahora mismo.',
+        timeMs: 1000,
+        audioSpans: [{ startAt: 0, endAt: 4, talkerDur: 4 }],
+        talkerDuration: 4,
+      };
+      // At 20% of utterance duration, heavy punctuation weight after "Hola!" keeps progress
+      // before jumping deep into the second sentence (vs raw linear Math.round(0.2 * 53) = 11).
+      const at20 = computeSpokenCharCount(0.8, sentenceLine, 0);
+      expect(at20).toBeLessThanOrEqual(8);
+
+      // Punctuation-free text keeps exact linear char mapping
+      const plainLine: LiveTeleprompterLine = {
+        seq: 4,
+        kind: 'voice',
+        text: 'Hola mundo esto es texto plano',
+        timeMs: 1000,
+        audioSpans: [{ startAt: 0, endAt: 4, talkerDur: 4 }],
+        talkerDuration: 4,
+      };
+      expect(computeSpokenCharCount(2, plainLine, 0)).toBe(Math.round(0.5 * plainLine.text.length));
+
+      // Decimals like 1.25x do not add false sentence pause weight (dot followed by digit)
+      const decimalLine: LiveTeleprompterLine = {
+        seq: 5,
+        kind: 'voice',
+        text: 'Velocidad 1.25x activa ya',
+        timeMs: 1000,
+        audioSpans: [{ startAt: 0, endAt: 4, talkerDur: 4 }],
+        talkerDuration: 4,
+      };
+      expect(computeSpokenCharCount(2, decimalLine, 0)).toBe(
+        Math.round(0.5 * decimalLine.text.length),
+      );
+    });
+
+    it('uses boundaryChars as a monotonic advance floor without freezing later audio progress', () => {
+      const line: LiveTeleprompterLine = {
+        seq: 6,
+        kind: 'voice',
+        text: 'Uno dos tres cuatro cinco seis',
+        timeMs: 1000,
+        audioSpans: [{ startAt: 0, endAt: 4, talkerDur: 4 }],
+        talkerDuration: 4,
+        boundaryChars: 12,
+      };
+      // Early time advances at least to boundaryChars = 12
+      expect(computeSpokenCharCount(0.5, line, 0)).toBe(12);
+      // Later audio progress still advances past boundaryChars to completion
+      expect(computeSpokenCharCount(4.0, line, 12)).toBe(line.text.length);
+    });
+
+    it('tracks per-sentence audioSegments accurately with unequal sentence speaking rates and gap holds', () => {
+      const s0 = 'Primera frase larga con varias palabras rapidas para probar sincronia.';
+      const s1 = 'Cierre lento.';
+      const fullText = `${s0} ${s1}`;
+      const seg0End = s0.length;
+      const seg1Start = seg0End + 1;
+      const seg1End = fullText.length;
+
+      const line: LiveTeleprompterLine = {
+        seq: 7,
+        kind: 'voice',
+        text: fullText,
+        timeMs: 1000,
+        audioSegments: [
+          { charStart: 0, charEnd: seg0End, startAt: 0, endAt: 2 },
+          { charStart: seg1Start, charEnd: seg1End, startAt: 3, endAt: 7 },
+        ],
+      };
+
+      // Midpoint of fast first sentence stays strictly inside sentence 0
+      const atMid0 = computeSpokenCharCount(1.0, line, 0);
+      expect(atMid0).toBeGreaterThan(20);
+      expect(atMid0).toBeLessThan(seg0End);
+
+      // End of sentence 0 / inter-sentence gap (t = 2.5s) holds at seg0End without jumping into sentence 1
+      expect(computeSpokenCharCount(2.5, line, atMid0)).toBe(seg0End);
+
+      // Midpoint of slow second sentence advances cleanly through sentence 1
+      const atMid1 = computeSpokenCharCount(5.0, line, seg0End);
+      expect(atMid1).toBeGreaterThan(seg1Start);
+      expect(atMid1).toBeLessThan(seg1End);
+
+      // Completion reaches full text
+      expect(computeSpokenCharCount(7.0, line, atMid1)).toBe(fullText.length);
+
+      // Barge-in frozen spokenChars overrides audioSegments
+      expect(
+        computeSpokenCharCount(7.0, { ...line, spokenChars: seg0End }, atMid1),
+      ).toBe(seg0End);
+    });
+
     it('respects frozen spokenChars after barge-in', () => {
       const frozenLine: LiveTeleprompterLine = {
         seq: 2,

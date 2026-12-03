@@ -2,19 +2,29 @@
 // Aggregates strictly workspace-scoped terminals, threads, subagents, and autonomous agents
 // with event-driven cache invalidation and hard token budgeting.
 
-import { invokeCommand, isTauriEnvironment, listChatSummaries } from '../../ipc';
+import { invokeCommand, isTauriEnvironment, listChatSummaries, listLiveChatRuns } from '../../ipc';
 import { getActiveAgentTerminals } from '../../terminalRegistry';
 import { cleanAgentTitle } from '../../agentNames';
 import type { AgentProfile } from '../../../types';
+import type { LiveChatRun } from '../../../components/views/chat/types';
+import {
+  extractPendingQuestionFromSummary,
+  fetchAgentChatsByProfile,
+  sortThreadsRunningFirst,
+  unwrapChatSummaries,
+} from './liveWorkRadar';
 
 type ChatThreadSummary = Awaited<ReturnType<typeof listChatSummaries>>[number];
 import type {
+  ConfiguredTierModel,
   TurnContext,
   WorkspaceAutonomousAgentSnapshot,
   WorkspaceSubagentSnapshot,
   WorkspaceThreadSnapshot,
 } from '../contract';
+import type { SubagentSettings } from '../../ipc/chat';
 import { voiceSessionStore } from '../voice/voiceSessionStore';
+import { ctxClient } from './ctxClient';
 import { getCachedWorkspaceEpisodicMemory } from './episodicMemory';
 import { getSessionWorkingContext } from './workingContext';
 
@@ -23,6 +33,9 @@ export interface WorkspaceSnapshot {
   workspaceName?: string;
   workspacePath?: string;
   gitBranch?: string;
+  configuredOrchestrator?: ConfiguredTierModel | null;
+  configuredWorker?: ConfiguredTierModel | null;
+  projectPulse?: string;
   activeTerminals: NonNullable<TurnContext['activeTerminals']>;
   activeThreads: WorkspaceThreadSnapshot[];
   activeSubagents: WorkspaceSubagentSnapshot[];
@@ -56,6 +69,7 @@ function ensureInvalidationListeners(): void {
     'kite:threads-changed',
     'kite:terminal-agent-update',
     'kite:agents-changed',
+    'kite:subagent-settings-changed',
   ];
   for (const ev of events) {
     window.addEventListener(ev, invalidateSnapshotCache);
@@ -197,36 +211,107 @@ export async function fetchWorkspaceSnapshot(
     workspaceId: t.workspaceId ?? undefined,
   }));
 
-  // 2. Fetch threads, subagents, and autonomous agents in parallel (graceful degradation outside Tauri)
-  const [chatsRes, profilesRes, agentChatsRes] = await Promise.all([
+  // 2. Fetch live runs, threads, agent profiles, subagent tiers, and compact project pulse in parallel
+  const [liveRunsRes, chatsRes, profilesRes, subagentSettingsRes, projectPulseRes] = await Promise.all([
+    isTauriEnvironment() && typeof listLiveChatRuns === 'function'
+      ? listLiveChatRuns().catch(() => [] as LiveChatRun[])
+      : Promise.resolve([] as LiveChatRun[]),
     listChatSummaries().catch(() => [] as ChatThreadSummary[]),
     isTauriEnvironment()
       ? invokeCommand<AgentProfile[]>('list_agent_profiles').catch(() => [] as AgentProfile[])
       : Promise.resolve([] as AgentProfile[]),
-    isTauriEnvironment()
-      ? invokeCommand<ChatThreadSummary[]>('list_agent_chat_summaries').catch(() => [] as ChatThreadSummary[])
-      : Promise.resolve([] as ChatThreadSummary[]),
+    isTauriEnvironment() && typeof invokeCommand === 'function'
+      ? invokeCommand<{ settings?: SubagentSettings }>('get_subagent_settings', {
+          workspaceId: resolved.workspaceId ?? null,
+        }).catch((err) => {
+          console.warn('[workspaceSnapshot] Failed to load subagent settings:', err);
+          return null;
+        })
+      : Promise.resolve(null),
+    ctxClient.getProjectPulse(resolved.workspaceId, 200),
   ]);
 
+  const rawSettings = subagentSettingsRes?.settings;
+  const firstEnabledWorker = rawSettings?.stack?.find((entry) => entry.enabled);
+  const configuredOrchestrator: ConfiguredTierModel | null | undefined = rawSettings
+    ? rawSettings.defaultOrchestrator
+      ? {
+          provider: rawSettings.defaultOrchestrator.provider,
+          model: rawSettings.defaultOrchestrator.model,
+          effort: rawSettings.defaultOrchestrator.effort ?? null,
+        }
+      : null
+    : undefined;
+  const configuredWorker: ConfiguredTierModel | null | undefined = rawSettings
+    ? rawSettings.defaultDelegation
+      ? {
+          provider: rawSettings.defaultDelegation.provider,
+          model: rawSettings.defaultDelegation.model,
+          effort: rawSettings.defaultDelegation.effort ?? null,
+        }
+      : firstEnabledWorker
+        ? {
+            provider: firstEnabledWorker.provider,
+            model: firstEnabledWorker.model,
+            effort: firstEnabledWorker.effort ?? null,
+          }
+        : null
+    : undefined;
+  const projectPulse = projectPulseRes?.summary?.trim() || undefined;
+
+  const liveRuns = Array.isArray(liveRunsRes) ? liveRunsRes : [];
+  const liveRunByThread = new Map<string, LiveChatRun>();
+  const liveRunByProfile = new Map<string, LiveChatRun>();
+  for (const run of liveRuns) {
+    if (!run) continue;
+    if (run.threadId) liveRunByThread.set(run.threadId, run);
+    if (run.profileId) {
+      const prev = liveRunByProfile.get(run.profileId);
+      if (!prev || (run.startedAtUnixMs || 0) >= (prev.startedAtUnixMs || 0)) {
+        liveRunByProfile.set(run.profileId, run);
+      }
+    }
+  }
+
   const scopedChats = filterThreadsForWorkspace(
-    Array.isArray(chatsRes) ? chatsRes : [],
+    unwrapChatSummaries(chatsRes),
     resolved.workspaceId
-  ).sort((a, b) => (b.updatedAtUnixMs || 0) - (a.updatedAtUnixMs || 0));
-
-  const subagentChats = scopedChats.filter(
-    (c) => Boolean(c.parentThreadId) || Boolean(c.subagentRole) || Boolean(c.startedByAgent)
-  );
-  const topLevelChats = scopedChats.filter(
-    (c) => !c.parentThreadId && !c.subagentRole
   );
 
-  const activeThreads: WorkspaceThreadSnapshot[] = topLevelChats.slice(0, MAX_THREADS).map((c) => ({
-    id: c.id,
-    title: summarizeThreadTitle(c.title),
-    provider: c.provider || 'antigravity',
-    status: c.status || 'idle',
-    updatedAtUnixMs: c.updatedAtUnixMs || 0,
-  }));
+  // Merge live runs BEFORE running-first sorting and slicing so running threads never drop off
+  const subagentChats = sortThreadsRunningFirst(
+    scopedChats.filter(
+      (c) => Boolean(c.parentThreadId) || Boolean(c.subagentRole) || Boolean(c.startedByAgent)
+    ),
+    liveRunByThread
+  );
+  const topLevelChats = sortThreadsRunningFirst(
+    scopedChats.filter((c) => !c.parentThreadId && !c.subagentRole && !c.startedByAgent),
+    liveRunByThread
+  );
+
+  const activeThreads: WorkspaceThreadSnapshot[] = topLevelChats.slice(0, MAX_THREADS).map((c) => {
+    const liveRun = liveRunByThread.get(c.id);
+    const pendingQuestion = extractPendingQuestionFromSummary(c);
+    const needsYou = Boolean(liveRun?.needsYou || c.pendingApproval || c.pendingUserInput);
+    const status = needsYou
+      ? 'needs_you'
+      : liveRun
+        ? 'running'
+        : c.status || 'idle';
+    const liveLine = liveRun?.line ? String(liveRun.line).replace(/\s+/g, ' ').trim().slice(0, 120) : undefined;
+    return {
+      id: c.id,
+      title: summarizeThreadTitle(c.title),
+      provider: liveRun?.provider || c.provider || 'antigravity',
+      status,
+      ...(needsYou ? { needsYou: true } : {}),
+      ...(pendingQuestion ? { pendingQuestion } : {}),
+      ...(liveLine ? { liveLine } : {}),
+      workspaceId: c.workspaceId ?? null,
+      updatedAtUnixMs: Math.max(liveRun?.startedAtUnixMs || 0, c.updatedAtUnixMs || 0),
+    };
+  });
 
   const voiceSnap = voiceSessionStore.getSnapshot();
   const workingCtx = voiceSnap.boundThreadId
@@ -239,41 +324,78 @@ export async function fetchWorkspaceSnapshot(
   const activeSubagents: WorkspaceSubagentSnapshot[] = subagentChats
     .slice(0, MAX_SUBAGENTS)
     .map((c) => {
+      const liveRun = liveRunByThread.get(c.id);
       const wcFinding = workingCtx?.findings.find((f) => f.subagentId === c.id);
       const ledgerMatch = episodicMem?.delegations.find((d) => d.resourceId === c.id);
       const findingsSummary = wcFinding?.findingsSummary || ledgerMatch?.outcomeSummary;
+      const latestActivity = liveRun?.line
+        ? String(liveRun.line).replace(/\s+/g, ' ').trim().slice(0, 120)
+        : undefined;
       return {
         id: c.id,
         role: c.subagentRole || summarizeThreadTitle(c.title),
-        provider: c.provider || 'antigravity',
-        status: c.status || 'idle',
+        provider: liveRun?.provider || c.provider || 'antigravity',
+        status: liveRun?.needsYou ? 'waiting' : liveRun ? 'running' : c.status || 'idle',
         parentThreadId: c.parentThreadId ?? undefined,
         title: summarizeThreadTitle(c.title),
+        ...(latestActivity ? { latestActivity } : {}),
         ...(findingsSummary ? { findingsSummary } : {}),
-        updatedAtUnixMs: c.updatedAtUnixMs || 0,
+        updatedAtUnixMs: Math.max(liveRun?.startedAtUnixMs || 0, c.updatedAtUnixMs || 0),
       };
     });
 
-  const scopedAgentChats = filterThreadsForWorkspace(
-    Array.isArray(agentChatsRes) ? agentChatsRes : [],
-    resolved.workspaceId
-  ).sort((a, b) => (b.updatedAtUnixMs || 0) - (a.updatedAtUnixMs || 0));
-
+  // Prioritize active/live profiles before per-profile `list_agent_chat_summaries({ agentId })` fetch
   const profiles = Array.isArray(profilesRes) ? profilesRes : [];
-  const autonomousAgents: WorkspaceAutonomousAgentSnapshot[] = profiles
-    .slice(0, MAX_AGENTS)
+  const prioritizedProfiles = [...profiles]
+    .sort((a, b) => {
+      const aRun = liveRunByProfile.get(a.id);
+      const bRun = liveRunByProfile.get(b.id);
+      const aPrio = aRun?.needsYou ? 2 : aRun ? 1 : 0;
+      const bPrio = bRun?.needsYou ? 2 : bRun ? 1 : 0;
+      return bPrio - aPrio;
+    })
+    .slice(0, MAX_AGENTS);
+
+  const agentChatsByProfile = await fetchAgentChatsByProfile(prioritizedProfiles);
+
+  const autonomousAgents: WorkspaceAutonomousAgentSnapshot[] = prioritizedProfiles
     .map((profile) => {
-      const latestChat = scopedAgentChats.find(
-        (c) => (c as any).agentId === profile.id || c.title?.toLowerCase().includes(profile.name.toLowerCase())
+      const liveRun = liveRunByProfile.get(profile.id);
+      const scopedProfileChats = sortThreadsRunningFirst(
+        filterThreadsForWorkspace(agentChatsByProfile.get(profile.id) || [], resolved.workspaceId),
+        liveRunByThread
       );
+      const latestChat = scopedProfileChats[0];
+      const pendingQuestion = extractPendingQuestionFromSummary(latestChat);
+      const needsYou = Boolean(
+        liveRun?.needsYou || latestChat?.pendingApproval || latestChat?.pendingUserInput
+      );
+      const status = needsYou
+        ? 'needs_you'
+        : liveRun
+          ? 'running'
+          : latestChat?.status || 'idle';
+      const liveLine = liveRun?.line
+        ? String(liveRun.line).replace(/\s+/g, ' ').trim().slice(0, 120)
+        : undefined;
       return {
         id: profile.id,
         name: profile.name,
-        engine: profile.engine || 'claude',
-        status: latestChat?.status || 'idle',
-        activeThreadId: latestChat?.id,
-        updatedAtUnixMs: latestChat?.updatedAtUnixMs,
+        engine: liveRun?.provider || latestChat?.provider || profile.engine || 'claude',
+        status,
+        ...(needsYou ? { needsYou: true } : {}),
+        ...(pendingQuestion ? { needsYouQuestion: pendingQuestion } : {}),
+        ...(liveLine ? { liveLine } : {}),
+        activeThreadId: liveRun?.threadId || latestChat?.id,
+        updatedAtUnixMs: Math.max(liveRun?.startedAtUnixMs || 0, latestChat?.updatedAtUnixMs || 0) || undefined,
       };
+    })
+    .sort((a, b) => {
+      const rank = (ag: WorkspaceAutonomousAgentSnapshot) =>
+        ag.needsYou || ag.status === 'needs_you' ? 0 : ag.status === 'running' ? 1 : ag.status === 'waiting' ? 2 : 3;
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return (b.updatedAtUnixMs || 0) - (a.updatedAtUnixMs || 0);
     });
 
   const workspaceName =
@@ -285,6 +407,9 @@ export async function fetchWorkspaceSnapshot(
     workspaceName,
     workspacePath: resolved.workspacePath,
     gitBranch: resolved.gitBranch,
+    ...(configuredOrchestrator !== undefined ? { configuredOrchestrator } : {}),
+    ...(configuredWorker !== undefined ? { configuredWorker } : {}),
+    ...(projectPulse ? { projectPulse } : {}),
     activeTerminals,
     activeThreads,
     activeSubagents,
@@ -318,6 +443,13 @@ export async function buildEnrichedTurnContext(
     workspaceName: snapshot.workspaceName,
     workspacePath: snapshot.workspacePath,
     gitBranch: snapshot.gitBranch,
+    ...(snapshot.configuredOrchestrator !== undefined
+      ? { configuredOrchestrator: snapshot.configuredOrchestrator }
+      : {}),
+    ...(snapshot.configuredWorker !== undefined
+      ? { configuredWorker: snapshot.configuredWorker }
+      : {}),
+    ...(snapshot.projectPulse ? { projectPulse: snapshot.projectPulse } : {}),
     boundThreadId: isVoiceSessionActive ? (voiceSnapshot.boundThreadId ?? undefined) : undefined,
     voiceSessionActive: isVoiceSessionActive,
     activeTerminals: snapshot.activeTerminals,
@@ -345,26 +477,52 @@ export function formatWorkspaceRosterForPrompt(context?: TurnContext): string {
   }
 
   if (context?.activeThreads && context.activeThreads.length > 0) {
-    const lines = context.activeThreads.slice(0, MAX_THREADS).map(
-      (th) => `- Hilo "${th.title}" [Motor=${th.provider}, Estado=${th.status}]`
-    );
+    const lines = context.activeThreads.slice(0, MAX_THREADS).map((th) => {
+      const badge = th.needsYou
+        ? 'ESPERA CONFIRMACIÓN'
+        : th.status === 'running'
+          ? 'EN EJECUCIÓN'
+          : th.status;
+      const extra = th.pendingQuestion
+        ? ` | Pendiente: "${th.pendingQuestion.slice(0, 90)}"`
+        : th.liveLine
+          ? ` | Vivo: "${th.liveLine.slice(0, 90)}"`
+          : th.lastReplyPreview
+            ? ` | Último: "${th.lastReplyPreview.slice(0, 90)}"`
+            : '';
+      return `- Hilo "${th.title}" [ID=${th.id}, Motor=${th.provider}, Estado=${badge}]${extra}`;
+    });
     sections.push(`Hilos recientes en este proyecto (${lines.length}):\n${lines.join('\n')}`);
   }
 
   if (context?.activeSubagents && context.activeSubagents.length > 0) {
     const lines = context.activeSubagents.slice(0, MAX_SUBAGENTS).map((sub) => {
-      const finding = sub.findingsSummary
+      const detail = sub.findingsSummary
         ? ` | Hallazgo: "${sub.findingsSummary.slice(0, 140)}"`
-        : '';
-      return `- Subagente "${sub.role}" [Motor=${sub.provider}, Estado=${sub.status}]${finding}`;
+        : sub.latestActivity
+          ? ` | Vivo: "${sub.latestActivity.slice(0, 90)}"`
+          : '';
+      return `- Subagente "${sub.role}" [Motor=${sub.provider}, Estado=${sub.status}]${detail}`;
     });
     sections.push(`Subagentes en este proyecto (${lines.length}):\n${lines.join('\n')}`);
   }
 
   if (context?.autonomousAgents && context.autonomousAgents.length > 0) {
-    const lines = context.autonomousAgents.slice(0, MAX_AGENTS).map(
-      (ag) => `- Agente autónomo "${ag.name}" [Motor=${ag.engine}, Estado=${ag.status}]`
-    );
+    const lines = context.autonomousAgents.slice(0, MAX_AGENTS).map((ag) => {
+      const badge = ag.needsYou
+        ? 'ESPERA CONFIRMACIÓN'
+        : ag.status === 'running'
+          ? 'EN EJECUCIÓN'
+          : ag.status;
+      const extra = ag.needsYouQuestion
+        ? ` | Pregunta: "${ag.needsYouQuestion.slice(0, 90)}"`
+        : ag.liveLine
+          ? ` | Vivo: "${ag.liveLine.slice(0, 90)}"`
+          : ag.lastReplyPreview
+            ? ` | Respondió: "${ag.lastReplyPreview.slice(0, 90)}"`
+            : '';
+      return `- Agente autónomo "${ag.name}" [Motor=${ag.engine}, Estado=${badge}]${extra}`;
+    });
     sections.push(`Agentes autónomos disponibles en este proyecto (${lines.length}):\n${lines.join('\n')}`);
   }
 

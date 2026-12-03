@@ -351,4 +351,39 @@ describe('Pcm24kPlayer & Active Audio Clock Registry (T5 / S5, S2)', () => {
     expect(player.getSpeakerLevel()).toBe(0);
     expect(player.enqueuePcm24k(int16SamplesToBuffer([100, 200]), 24000)).toBeNull();
   });
+
+  it('T17: compensates Web Audio output latency via getOutputTimestamp or baseLatency+outputLatency and scopes getter unregister by owner', () => {
+    let latencyCtxTime = 3.0;
+    let outputContextTime = 2.86;
+    const OrigCtx = (window as any).AudioContext;
+
+    (window as any).AudioContext = vi.fn().mockImplementation(() => {
+      const inner = new OrigCtx();
+      Object.defineProperty(inner, 'currentTime', { get: () => latencyCtxTime });
+      inner.baseLatency = 0.02;
+      inner.outputLatency = 0.1;
+      inner.getOutputTimestamp = vi.fn(() => ({
+        contextTime: outputContextTime,
+        performanceTime: 1000,
+      }));
+      return inner;
+    });
+
+    const pWithTimestamp = createPcm24kPlayer();
+    expect(pWithTimestamp.getTiming().currentTime).toBeCloseTo(2.86, 5);
+    pWithTimestamp.close();
+
+    // Fallback to currentTime - (baseLatency + outputLatency) when getOutputTimestamp returns 0
+    outputContextTime = 0;
+    const pWithLatencies = createPcm24kPlayer();
+    expect(pWithLatencies.getTiming().currentTime).toBeCloseTo(2.88, 5);
+    pWithLatencies.close();
+
+    // Owner-scoped unregister prevents ttsNarrator cleanup from wiping pcm24k clock
+    registerActiveVoiceAudioTimingGetter(() => 9.5, 'pcm24k');
+    registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
+    expect(getActiveVoiceAudioTime()).toBeCloseTo(9.5, 5);
+    registerActiveVoiceAudioTimingGetter(null, 'pcm24k');
+    expect(getActiveVoiceAudioTime()).toBe(0);
+  });
 });

@@ -46,6 +46,7 @@ export interface ProxyOperatorHttpRequest {
   body?: string;
   bodyBase64?: string;
   timeoutSecs?: number;
+  credentialProvider?: string;
 }
 
 export interface ProxyOperatorHttpResponse {
@@ -62,20 +63,55 @@ export async function proxyOperatorHttp(
   return invokeCommand<ProxyOperatorHttpResponse>('proxy_operator_http', req as unknown as Record<string, unknown>);
 }
 
-export async function operatorDuckAudio(ratio: number = 0.20): Promise<boolean> {
+export interface ProxyOperatorHttpBytesRequest {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  bodyBase64?: string;
+  timeoutSecs?: number;
+  credentialProvider?: string;
+}
+
+export interface ProxyOperatorHttpBytesResponse {
+  success: boolean;
+  status?: number;
+  contentType?: string;
+  bodyBase64?: string;
+  byteLength?: number;
+  body?: string;
+  error?: string;
+  latencyMs: number;
+}
+
+export async function proxyOperatorHttpBytes(
+  req: ProxyOperatorHttpBytesRequest
+): Promise<ProxyOperatorHttpBytesResponse> {
+  return invokeCommand<ProxyOperatorHttpBytesResponse>(
+    'proxy_operator_http_bytes',
+    req as unknown as Record<string, unknown>
+  );
+}
+
+export async function operatorDuckAudio(
+  ratio: number = 0.20,
+  hold?: string
+): Promise<boolean> {
   if (!isTauriEnvironment()) return false;
   try {
-    return await invokeFlatCommand<boolean>('operator_duck_audio', { ratio });
+    const args: Record<string, unknown> = hold ? { ratio, hold } : { ratio };
+    return await invokeFlatCommand<boolean>('operator_duck_audio', args);
   } catch (err) {
     console.warn('[IPC] operator_duck_audio failed:', err);
     return false;
   }
 }
 
-export async function operatorRestoreAudio(): Promise<boolean> {
+export async function operatorRestoreAudio(hold?: string): Promise<boolean> {
   if (!isTauriEnvironment()) return false;
   try {
-    return await invokeCommand<boolean>('operator_restore_audio', {});
+    const args: Record<string, unknown> = hold ? { hold } : {};
+    return await invokeFlatCommand<boolean>('operator_restore_audio', args);
   } catch (err) {
     console.warn('[IPC] operator_restore_audio failed:', err);
     return false;
@@ -99,5 +135,39 @@ export async function operatorOnRecordingStateChange(recording: boolean): Promis
   } catch (err) {
     console.warn('[IPC] operator_on_recording_state_change failed:', err);
     return false;
+  }
+}
+
+export interface AudioDuckingStateSnapshot {
+  activeHolds: string[];
+  effectiveRatio: number | null;
+  isDucked: boolean;
+  dryRun: boolean;
+  enabled: boolean;
+  transitionCount: number;
+}
+
+export async function operatorGetDuckingState(): Promise<AudioDuckingStateSnapshot | null> {
+  if (!isTauriEnvironment()) return null;
+  try {
+    return await invokeFlatCommand<AudioDuckingStateSnapshot>('operator_get_ducking_state');
+  } catch (err) {
+    console.warn('[IPC] operator_get_ducking_state failed:', err);
+    return null;
+  }
+}
+
+export async function operatorSetAudioDuckingEnabled(
+  enabled: boolean
+): Promise<AudioDuckingStateSnapshot | null> {
+  if (!isTauriEnvironment()) return null;
+  try {
+    return await invokeFlatCommand<AudioDuckingStateSnapshot>(
+      'operator_set_audio_ducking_enabled',
+      { enabled }
+    );
+  } catch (err) {
+    console.warn('[IPC] operator_set_audio_ducking_enabled failed:', err);
+    return null;
   }
 }

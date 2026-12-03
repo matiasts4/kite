@@ -16,6 +16,11 @@ function hasTauriRuntime(): boolean {
   }
 }
 
+function invokeCtxFlat<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  const flatFn = (ipc as { invokeFlatCommand?: typeof ipc.invokeFlatCommand }).invokeFlatCommand;
+  return typeof flatFn === 'function' ? flatFn<T>(cmd, args) : ipc.invokeCommand<T>(cmd, args);
+}
+
 export interface VoiceContextPackInput {
   workspaceId?: string;
   workspaceName?: string;
@@ -55,6 +60,8 @@ export interface KvPlanResult {
 export interface CtxShareEntry {
   key: string;
   value: string;
+  scope?: CtxShareScope;
+  scopeId?: string;
   updatedAt: number;
   ttlMs?: number;
 }
@@ -71,6 +78,40 @@ export interface CtxReadCompactResult {
   mode: string;
   content: string;
   source: 'tauri' | 'fallback';
+}
+
+export type CtxShareScope = 'session' | 'project' | 'global';
+
+export interface CtxSharePutOptions {
+  ttlMs?: number;
+  scope?: CtxShareScope;
+  scopeId?: string;
+  agent?: string;
+}
+
+export interface CtxShareGetOptions {
+  nowMs?: number;
+  scope?: CtxShareScope;
+  scopeId?: string;
+  full?: boolean;
+}
+
+export interface CtxProjectPulse {
+  summary: string;
+  oddSpecs: Array<{ slug: string; done: number; total: number }>;
+  recentCommits: string[];
+  dirtyDirs: Array<{ dir: string; count: number }>;
+  totalDirty?: number;
+  sharedKeys: string[];
+  tokenCount: number;
+}
+
+function buildLocalShareKey(key: string, scope?: CtxShareScope, scopeId?: string): string {
+  const cleanScopeId = scopeId?.trim();
+  if (scope && scope !== 'session' && cleanScopeId) {
+    return `${scope}:${cleanScopeId}:${key}`;
+  }
+  return key;
 }
 
 const DEFAULT_VOICE_MAX_TOKENS = 240;
@@ -164,7 +205,7 @@ export class CtxClient {
     const syncFallback = this.packVoiceContextSync(input);
     if (hasTauriRuntime()) {
       try {
-        const res = await ipc.invokeCommand<{
+        const res = await invokeCtxFlat<{
           text?: string;
           packedText?: string;
           packed_text?: string;
@@ -173,8 +214,7 @@ export class CtxClient {
           estimated_tokens?: number;
         }>('ctx_pack_voice_context', {
           text: syncFallback.packedText,
-          max_tokens: input.maxTokens ?? DEFAULT_VOICE_MAX_TOKENS,
-          ...input,
+          maxTokens: input.maxTokens ?? DEFAULT_VOICE_MAX_TOKENS,
         });
         const text = (res?.text ?? res?.packedText ?? res?.packed_text ?? '').trim();
         if (text) {
@@ -213,7 +253,7 @@ export class CtxClient {
   public async kvPlan(input: KvPlanInput): Promise<KvPlanResult> {
     if (hasTauriRuntime()) {
       try {
-        const res = await ipc.invokeCommand<{
+        const res = await invokeCtxFlat<{
           stablePrefix?: string;
           stable_prefix?: string;
           dynamicTail?: string;
@@ -226,10 +266,8 @@ export class CtxClient {
           volatileFindings?: unknown[];
         }>('ctx_kv_plan', {
           provider: 'argos',
-          static_prefix: input.staticPrefix,
-          turn_texts: input.dynamicTail ? [input.dynamicTail] : [],
           staticPrefix: input.staticPrefix,
-          dynamicTail: input.dynamicTail,
+          turnTexts: input.dynamicTail ? [input.dynamicTail] : [],
         });
         const stablePrefix = res?.stablePrefix ?? res?.stable_prefix;
         if (typeof stablePrefix === 'string' && stablePrefix.length > 0) {
@@ -258,58 +296,121 @@ export class CtxClient {
     return this.kvPlanSync(input);
   }
 
-  public async sharePut(key: string, value: string, ttlMs?: number): Promise<boolean> {
+  public async sharePut(
+    key: string,
+    value: string,
+    ttlMsOrOpts?: number | CtxSharePutOptions
+  ): Promise<boolean> {
     const cleanKey = (key || '').trim();
     if (!cleanKey) return false;
-    this.shareStore.set(cleanKey, {
+    const opts: CtxSharePutOptions =
+      typeof ttlMsOrOpts === 'number' ? { ttlMs: ttlMsOrOpts } : ttlMsOrOpts ?? {};
+    const localKey = buildLocalShareKey(cleanKey, opts.scope, opts.scopeId);
+
+    this.shareStore.set(localKey, {
       key: cleanKey,
       value,
+      ...(opts.scope ? { scope: opts.scope } : {}),
+      ...(opts.scopeId ? { scopeId: opts.scopeId } : {}),
       updatedAt: Date.now(),
-      ...(typeof ttlMs === 'number' ? { ttlMs } : {}),
+      ...(typeof opts.ttlMs === 'number' ? { ttlMs: opts.ttlMs } : {}),
     });
 
     if (hasTauriRuntime()) {
       try {
-        await ipc.invokeCommand('ctx_share_put', {
+        await invokeCtxFlat('ctx_share_put', {
           key: cleanKey,
           content: value,
-          value,
-          ...(typeof ttlMs === 'number' ? { ttlMs } : {}),
+          ...(opts.scope ? { scope: opts.scope } : {}),
+          ...(opts.scopeId ? { scopeId: opts.scopeId } : {}),
+          ...(opts.agent ? { agent: opts.agent } : {}),
         });
-      } catch {
-        // In-memory store remains populated
+      } catch (err) {
+        console.warn('[kite-ctx] ctx_share_put fallback to in-memory store:', err);
       }
     }
     return true;
   }
 
-  public async shareGet(key: string, nowMs: number = Date.now()): Promise<string | null> {
+  public async shareGet(
+    key: string,
+    nowMsOrOpts: number | CtxShareGetOptions = Date.now()
+  ): Promise<string | null> {
     const cleanKey = (key || '').trim();
     if (!cleanKey) return null;
+    const opts: CtxShareGetOptions =
+      typeof nowMsOrOpts === 'number' ? { nowMs: nowMsOrOpts } : nowMsOrOpts ?? {};
+    const nowMs = opts.nowMs ?? Date.now();
+    const localKey = buildLocalShareKey(cleanKey, opts.scope, opts.scopeId);
 
     if (hasTauriRuntime()) {
       try {
-        const res = await ipc.invokeCommand<{ value?: string | null; content?: string | null; found?: boolean } | string | null>('ctx_share_get', {
+        const res = await invokeCtxFlat<{ value?: string | null; content?: string | null; found?: boolean } | string | null>('ctx_share_get', {
           key: cleanKey,
-          full: true,
+          ...(opts.scope ? { scope: opts.scope } : {}),
+          ...(opts.scopeId ? { scopeId: opts.scopeId } : {}),
+          full: opts.full ?? true,
         });
         if (typeof res === 'string') return res;
         if (res && typeof res === 'object') {
           const text = res.content ?? res.value;
           if (typeof text === 'string') return text;
         }
-      } catch {
-        // Fallback to in-memory share store
+      } catch (err) {
+        console.warn('[kite-ctx] ctx_share_get fallback to in-memory store:', err);
       }
     }
 
-    const entry = this.shareStore.get(cleanKey);
+    let resolvedKey = localKey;
+    let entry = this.shareStore.get(resolvedKey);
+    if (opts.scope === 'session' || opts.scope === 'global') {
+      if (entry && entry.scope && entry.scope !== opts.scope) {
+        entry = undefined;
+      }
+    } else if (!entry && !opts.scope && !opts.scopeId) {
+      let newest: CtxShareEntry | undefined;
+      for (const [k, candidate] of this.shareStore.entries()) {
+        if (candidate.key === cleanKey && (!newest || candidate.updatedAt >= newest.updatedAt)) {
+          newest = candidate;
+          resolvedKey = k;
+        }
+      }
+      entry = newest;
+    }
     if (!entry) return null;
     if (typeof entry.ttlMs === 'number' && entry.ttlMs > 0 && nowMs - entry.updatedAt > entry.ttlMs) {
-      this.shareStore.delete(cleanKey);
+      this.shareStore.delete(resolvedKey);
       return null;
     }
     return entry.value;
+  }
+
+  public async getProjectPulse(
+    workspaceId?: string,
+    maxTokens: number = 200
+  ): Promise<CtxProjectPulse | null> {
+    if (!hasTauriRuntime()) return null;
+    try {
+      const res = await invokeCtxFlat<Partial<CtxProjectPulse> | null>('ctx_project_pulse', {
+        ...(workspaceId?.trim() ? { workspaceId: workspaceId.trim() } : {}),
+        maxTokens,
+      });
+      if (!res || typeof res !== 'object' || typeof res.summary !== 'string') {
+        return null;
+      }
+      return {
+        summary: res.summary,
+        oddSpecs: Array.isArray(res.oddSpecs) ? res.oddSpecs : [],
+        recentCommits: Array.isArray(res.recentCommits) ? res.recentCommits : [],
+        dirtyDirs: Array.isArray(res.dirtyDirs) ? res.dirtyDirs : [],
+        ...(typeof res.totalDirty === 'number' ? { totalDirty: res.totalDirty } : {}),
+        sharedKeys: Array.isArray(res.sharedKeys) ? res.sharedKeys : [],
+        tokenCount: typeof res.tokenCount === 'number' ? res.tokenCount : 0,
+      };
+    } catch (err) {
+      console.warn('[kite-ctx] ctx_project_pulse unavailable:', err);
+      return null;
+    }
   }
 
   public async ccrRetrieve(
@@ -321,7 +422,7 @@ export class CtxClient {
 
     if (hasTauriRuntime()) {
       try {
-        const res = await ipc.invokeCommand<{ content?: string | null; text?: string | null } | string | null>(
+        const res = await invokeCtxFlat<{ content?: string | null; text?: string | null } | string | null>(
           'ctx_ccr_retrieve',
           {
             hash: cleanHash,
@@ -358,7 +459,7 @@ export class CtxClient {
 
     if (hasTauriRuntime() && cleanPath) {
       try {
-        const res = await ipc.invokeCommand<{ content?: string; text?: string } | string>('ctx_read_compact', {
+        const res = await invokeCtxFlat<{ content?: string; text?: string } | string>('ctx_read_compact', {
           path: cleanPath,
           mode,
           ...(typeof opts.startLine === 'number' ? { startLine: opts.startLine } : {}),

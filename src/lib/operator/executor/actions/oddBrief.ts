@@ -5,11 +5,25 @@ import type { SubagentDelegationMode } from '../../contract';
 
 const ODD_MENTION_RE = /\bodd\b|odd\/tasks\//i;
 const READ_ONLY_MENTION_RE = /\bsolo\s+lectura\b|\bread[- ]only\b|\bsin\s+editar\s+archivos\b/i;
+const QUALITATIVE_VOICE_BRIEF_RE =
+  /##\s*Detalle\s+t[eé]cnic|sin\s+(?:mencionar|nombrar)\s+nombres\s+de\s+archivos/i;
+const EXPLORE_QUALITATIVE_FORMAT =
+  'Empieza SIEMPRE con un resumen ejecutivo cualitativo en español de 2 a 3 oraciones pensado para leer en voz alta (qué ocurre, por qué y qué opciones o decisiones conviene analizar con el usuario), sin mencionar nombres de archivos, rutas, extensiones ni números de línea. Si necesitas dejar referencias de archivos o símbolos para seguimiento posterior, colócalas al final bajo `## Detalle técnico`.';
 
 export interface OddBriefOptions {
   oddMode?: boolean;
   mode?: SubagentDelegationMode;
   targetKind?: 'thread' | 'subagent' | 'agent';
+  tier?: 'orchestrator' | 'worker';
+  handoffKey?: string;
+}
+
+function appendHandoffPointer(text: string, handoffKey?: string): string {
+  const cleanKey = handoffKey?.trim();
+  if (!cleanKey || text.includes(cleanKey)) {
+    return text;
+  }
+  return `${text}\n\nContexto compartido kite-ctx: \`kite ctx share get ${cleanKey} --scope project\``;
 }
 
 /**
@@ -19,6 +33,7 @@ export interface OddBriefOptions {
 export function resolveDelegationMode(opts?: OddBriefOptions): SubagentDelegationMode {
   if (opts?.mode) return opts.mode;
   if (opts?.oddMode === true) return 'odd';
+  if (opts?.tier === 'worker') return 'execute';
   if (opts?.targetKind === 'subagent') return 'explore';
   return 'execute';
 }
@@ -41,25 +56,30 @@ export function formatDelegatedTask(rawTask: string, opts?: OddBriefOptions): st
 
   if (shouldUseExplore) {
     if (READ_ONLY_MENTION_RE.test(clean)) {
-      return clean;
+      if (QUALITATIVE_VOICE_BRIEF_RE.test(clean)) {
+        return appendHandoffPointer(clean, opts?.handoffKey);
+      }
+      return appendHandoffPointer(`${clean}\n\n${EXPLORE_QUALITATIVE_FORMAT}`, opts?.handoffKey);
     }
-    return (
+    return appendHandoffPointer(
       `${clean}\n\n` +
-      'Modo exploración (solo lectura): inspecciona el código y los hechos relevantes sin editar archivos ni crear documentos ODD. Devuelve un resumen claro, concreto y accionable de los hallazgos para conversar con el usuario.'
+        `Modo exploración (solo lectura): inspecciona el código y los hechos relevantes sin editar archivos ni crear documentos ODD. ${EXPLORE_QUALITATIVE_FORMAT}`,
+      opts?.handoffKey
     );
   }
 
   if (!shouldUseOdd) {
-    return clean;
+    return appendHandoffPointer(clean, opts?.handoffKey);
   }
 
   if (ODD_MENTION_RE.test(clean)) {
-    return clean;
+    return appendHandoffPointer(clean, opts?.handoffKey);
   }
 
-  return (
+  return appendHandoffPointer(
     `${clean}\n\n` +
-    'Trabaja con enfoque ODD: explora primero el código relevante, crea o actualiza la especificación en `odd/tasks/<slug>.md` con specs verificables y tareas antes de editar código, y valida los cambios con pruebas.'
+      'Trabaja con enfoque ODD: explora primero el código relevante, crea o actualiza la especificación en `odd/tasks/<slug>.md` con specs verificables y tareas antes de editar código, y valida los cambios con pruebas.',
+    opts?.handoffKey
   );
 }
 

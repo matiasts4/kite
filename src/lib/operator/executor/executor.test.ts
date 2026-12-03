@@ -6,6 +6,7 @@ import * as proactiveWatcher from '../proactiveWatcher';
 import { appOperatorController } from '../appOperatorController';
 import { emitTrace } from '../trace/trace';
 import { invokeCommand } from '../../ipc';
+import { ctxClient } from '../context/ctxClient';
 import type { OperatorPlan } from '../contract';
 
 vi.mock('../../ipc', () => ({
@@ -634,11 +635,15 @@ describe('T3 / S3 — launch_thread', () => {
       | Record<string, unknown>
       | undefined;
     expect(createArgs).not.toHaveProperty('provider');
-    expect(invokeCommand).toHaveBeenCalledWith('dispatch_send', {
-      address: 'thread:thread-new',
-      body: expect.stringMatching(/revisar el login/i),
-      caller: 'agent',
-    });
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'dispatch_send',
+      expect.objectContaining({
+        id: expect.stringMatching(/^send-/),
+        address: 'thread:thread-new',
+        body: expect.stringMatching(/revisar el login/i),
+        caller: 'agent',
+      })
+    );
     expect(invokeCommand).not.toHaveBeenCalledWith('start_chat_turn', expect.anything());
     expect(watch.spawns).toHaveLength(0);
     expect(watch.navigates).toHaveLength(0);
@@ -658,11 +663,15 @@ describe('T3 / S3 — launch_thread', () => {
 
     expect(res.overallSuccess).toBe(true);
     expect(invokeCommand).not.toHaveBeenCalledWith('create_general_chat', expect.anything());
-    expect(invokeCommand).toHaveBeenCalledWith('dispatch_send', {
-      address: 'thread:auth-1',
-      body: 'revisa el login',
-      caller: 'agent',
-    });
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'dispatch_send',
+      expect.objectContaining({
+        id: expect.stringMatching(/^send-/),
+        address: 'thread:auth-1',
+        body: 'revisa el login',
+        caller: 'agent',
+      })
+    );
     expect(invokeCommand).not.toHaveBeenCalledWith('start_chat_turn', expect.anything());
     expect(watch.spawns).toHaveLength(0);
     expect(watch.navigates).toHaveLength(0);
@@ -896,6 +905,55 @@ describe('T17 / S9-S10 — Spoken summary separation & real Thread/Subagent/Agen
       })
     );
     expect(res.reply).toMatch(/subagente ODD Planner/i);
+  });
+
+  it('S8: consecutive spawn_subagent calls send distinct dispatch_run request ids so both stay independent', async () => {
+    const { voiceSessionStore } = await import('../voice/voiceSessionStore');
+    voiceSessionStore.startSession('voice-parent-parallel', 'thread');
+
+    let spawnCount = 0;
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'dispatch_run') {
+        spawnCount += 1;
+        return { status: 'submitted', address: `thread:sub-par-${spawnCount}` };
+      }
+      return {};
+    });
+
+    const res = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'spawn_subagent',
+            provider: 'antigravity',
+            role: 'ODD Planner',
+            oddMode: true,
+            task: 'Mejorar visualización del modo voz',
+          },
+          {
+            type: 'spawn_subagent',
+            provider: 'antigravity',
+            role: 'Explorer',
+            mode: 'explore',
+            task: 'Revisar indicador lateral izquierdo de notificaciones',
+          },
+        ],
+      },
+      { workspaceId: 'ws-1', mode: 'thread', boundThreadId: 'voice-parent-parallel', voiceSessionActive: true }
+    );
+    voiceSessionStore.stopSession();
+
+    expect(res.overallSuccess).toBe(true);
+    const runCalls = vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'dispatch_run');
+    expect(runCalls).toHaveLength(2);
+    const payload1 = runCalls[0][1] as Record<string, unknown>;
+    const payload2 = runCalls[1][1] as Record<string, unknown>;
+    expect(payload1.id).toEqual(expect.stringMatching(/^run-/));
+    expect(payload2.id).toEqual(expect.stringMatching(/^run-/));
+    expect(payload1.id).not.toBe(payload2.id);
+    expect((res.receipts[0].data as any).threadId).toBe('sub-par-1');
+    expect((res.receipts[1].data as any).threadId).toBe('sub-par-2');
   });
 
   it('S10: spawn_subagent reports honest failure on dispatch_run rejection without opening a terminal', async () => {
@@ -1136,5 +1194,225 @@ describe('T9/S4.2 — Parallel DAG action wave execution', () => {
     expect(wave1End).toBeGreaterThanOrEqual(0);
     expect(wave3A).toBeGreaterThan(wave1End);
     expect(wave3B).toBeGreaterThan(wave1End);
+  });
+
+  it('S1/S2: launch_thread applies configuredOrchestrator, spawn_subagent worker uses configuredWorker with oddMode=false, and confirm_proposal forwards tier/model/effort', async () => {
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'create_general_chat') return { id: 'thr-orch-1' };
+      if (cmd === 'dispatch_send') return { status: 'submitted' };
+      if (cmd === 'dispatch_run') return { status: 'submitted', address: 'thread:sub-worker-1' };
+      return {};
+    });
+
+    const ctx = {
+      workspaceId: 'ws-tiered',
+      mode: 'thread',
+      configuredOrchestrator: { provider: 'antigravity', model: 'orch-model-cfg', effort: 'high' },
+      configuredWorker: { provider: 'grok', model: 'worker-model-cfg', effort: 'low' },
+    } as any;
+
+    const launchRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'launch_thread',
+            tier: 'orchestrator',
+            title: 'Rediseño grande',
+            body: 'Implementar feature completa siguiendo ODD',
+            oddMode: true,
+          } as any,
+        ],
+      },
+      ctx
+    );
+    expect(launchRes.overallSuccess).toBe(true);
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'create_general_chat',
+      expect.objectContaining({
+        workspaceId: 'ws-tiered',
+        provider: 'antigravity',
+        model: 'orch-model-cfg',
+        effort: 'high',
+      })
+    );
+
+    // Small surgical worker subagent should pass configured worker model/effort without ODD framing
+    const workerRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'spawn_subagent',
+            tier: 'worker',
+            role: 'UI Tweaker',
+            task: 'Cambiar el texto del botón cancelar en Settings',
+            oddMode: false,
+          } as any,
+        ],
+      },
+      ctx
+    );
+    expect(workerRes.overallSuccess).toBe(true);
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'dispatch_run',
+      expect.objectContaining({
+        provider: 'grok',
+        model: 'worker-model-cfg',
+        effort: 'low',
+      })
+    );
+    expect(workerRes.receipts[0].data).toEqual(
+      expect.objectContaining({
+        oddMode: false,
+        model: 'worker-model-cfg',
+      })
+    );
+
+    // confirm_proposal must preserve tier/model/effort on thread and worker proposals
+    await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'propose_task',
+            targetKind: 'thread',
+            tier: 'orchestrator',
+            title: 'Nueva arquitectura',
+            taskBrief: 'Diseñar flujo modular completo',
+            oddMode: true,
+          } as any,
+        ],
+      },
+      ctx
+    );
+    const confirmRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [{ type: 'confirm_proposal' }],
+      },
+      ctx
+    );
+    expect(confirmRes.overallSuccess).toBe(true);
+    expect((confirmRes.receipts[0].data as any).delegatedReceipt.data).toEqual(
+      expect.objectContaining({
+        model: 'orch-model-cfg',
+        effort: 'high',
+      })
+    );
+  });
+
+  it('S5: awaits project-scoped ctxClient.sharePut before dispatch_send and dispatch_run, and tolerates sharePut failures', async () => {
+    const events: string[] = [];
+    const sharePutSpy = vi.spyOn(ctxClient, 'sharePut').mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      events.push('sharePut:end');
+      return true;
+    });
+
+    try {
+      vi.mocked(invokeCommand).mockImplementation(async (cmd: string) => {
+        if (cmd === 'create_general_chat') return { id: 'thr-race-1' };
+        if (cmd === 'dispatch_send') {
+          events.push('dispatch_send');
+          return { status: 'submitted' };
+        }
+        if (cmd === 'dispatch_run') {
+          events.push('dispatch_run');
+          return { status: 'submitted', address: 'thread:sub-race-1' };
+        }
+        return {};
+      });
+
+      const longText = 'Contexto extenso para handoff entre agentes '.repeat(6).trim();
+      expect(longText.length).toBeGreaterThan(180);
+
+      const ctx = {
+        workspaceId: 'ws-race',
+        mode: 'thread',
+      } as any;
+
+      const launchRes = await executePlan(
+        {
+          strategy: 'llm',
+          actions: [
+            {
+              type: 'launch_thread',
+              tier: 'orchestrator',
+              title: 'Handoff ordenado thread',
+              body: longText,
+              oddMode: true,
+            } as any,
+          ],
+        },
+        ctx
+      );
+      expect(launchRes.overallSuccess).toBe(true);
+      expect(events.indexOf('sharePut:end')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('dispatch_send')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('sharePut:end')).toBeLessThan(events.indexOf('dispatch_send'));
+
+      events.length = 0;
+      const spawnRes = await executePlan(
+        {
+          strategy: 'llm',
+          actions: [
+            {
+              type: 'spawn_subagent',
+              tier: 'worker',
+              role: 'Worker',
+              task: longText,
+              oddMode: false,
+            } as any,
+          ],
+        },
+        ctx
+      );
+      expect(spawnRes.overallSuccess).toBe(true);
+      expect(events.indexOf('sharePut:end')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('dispatch_run')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('sharePut:end')).toBeLessThan(events.indexOf('dispatch_run'));
+
+      sharePutSpy.mockRejectedValue(new Error('disk full'));
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const launchFailSafe = await executePlan(
+          {
+            strategy: 'llm',
+            actions: [
+              {
+                type: 'launch_thread',
+                tier: 'orchestrator',
+                title: 'Resiliente a sharePut',
+                body: longText,
+                oddMode: true,
+              } as any,
+            ],
+          },
+          ctx
+        );
+        const spawnFailSafe = await executePlan(
+          {
+            strategy: 'llm',
+            actions: [
+              {
+                type: 'spawn_subagent',
+                tier: 'worker',
+                role: 'Worker',
+                task: longText,
+                oddMode: false,
+              } as any,
+            ],
+          },
+          ctx
+        );
+        expect(launchFailSafe.overallSuccess).toBe(true);
+        expect(spawnFailSafe.overallSuccess).toBe(true);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    } finally {
+      sharePutSpy.mockRestore();
+    }
   });
 });

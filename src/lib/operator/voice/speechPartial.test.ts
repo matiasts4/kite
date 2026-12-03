@@ -36,6 +36,31 @@ describe('joinSpeechPartial', () => {
     expect(joinSpeechPartial('hola, cómo', 'como estás?')).toBe('hola, cómo como estás?');
     expect(joinSpeechPartial('hola, cómo', 'cómo estás?')).toBe('hola, cómo estás?');
   });
+
+  it('deduplicates repeated utterances when an earlier chunk has standalone punctuation tokens (S2)', () => {
+    const first =
+      'Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto a , el funcionamiento de ti. En general, quiero ver si me escuchas correctamente.';
+    const revised =
+      'Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto a, el funcionamiento de ti. En general, quiero ver si me escuchas correctamente.';
+    expect(joinSpeechPartial(first, revised)).toBe(revised);
+
+    const extended = `${revised} Avísame por favor.`;
+    expect(joinSpeechPartial(first, extended)).toBe(extended);
+  });
+
+  it('deduplicates long revised full-utterance finals with minor mid-sentence wording edits', () => {
+    const first =
+      'Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto a el funcionamiento general del sistema hoy.';
+    const revised =
+      'Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto al funcionamiento general del sistema hoy.';
+    expect(joinSpeechPartial(first, revised)).toBe(revised);
+  });
+
+  it('never truncates finalized trailing words when a lagging strict sub-prefix arrives', () => {
+    const full = 'uno dos tres cuatro cinco seis siete ocho';
+    const lagging = 'uno dos tres cuatro cinco seis siete';
+    expect(joinSpeechPartial(full, lagging)).toBe(full);
+  });
 });
 
 describe('LiveTranscriptStabilizer', () => {
@@ -81,5 +106,13 @@ describe('LiveTranscriptStabilizer', () => {
 
     stabilizer.reset();
     expect(stabilizer.getDisplayed()).toBe('');
+  });
+
+  it('ignores standalone punctuation tokens like em-dash during locked prefix alignment', () => {
+    const stabilizer = new LiveTranscriptStabilizer({ mutableTailWords: 2 });
+    stabilizer.pushPartial('En cuanto — al módulo de audio');
+    stabilizer.pushPartial('En cuanto — al módulo de audio nuevo');
+    const aligned = stabilizer.pushPartial('En cuanto al módulo de audio nuevo listo');
+    expect(aligned).toBe('En cuanto — al módulo de audio nuevo listo');
   });
 });

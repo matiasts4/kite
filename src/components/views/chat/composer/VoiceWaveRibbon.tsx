@@ -4,6 +4,8 @@ import { DEFAULT_VOICE_GLOW_PALETTE, type VoiceGlowPalette } from './composerVoi
 export interface VoiceWaveRibbonProps {
   active?: boolean;
   level: number;
+  getLevel?: () => number;
+  subscribeAudioLevels?: (cb: () => void) => () => void;
   speaking: boolean;
   speaker?: 'you' | 'agent' | 'idle';
   muted?: boolean;
@@ -104,6 +106,8 @@ function isReducedMotionPreferred(): boolean {
 export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
   active = true,
   level,
+  getLevel,
+  subscribeAudioLevels,
   speaking,
   speaker = 'idle',
   muted = false,
@@ -114,6 +118,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef({
     level: clamp01(level),
+    getLevel,
     speaking,
     speaker,
     muted,
@@ -126,6 +131,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
   });
 
   stateRef.current.level = clamp01(level);
+  stateRef.current.getLevel = getLevel;
   stateRef.current.speaking = speaking;
   stateRef.current.speaker = speaker;
   stateRef.current.muted = muted;
@@ -147,15 +153,17 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
     let rafId = 0;
     let disposed = false;
     let lastTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let lastRenderAt = 0;
 
     const drawFrame = (dtSec: number) => {
       if (disposed || !ctx) return;
       const s = stateRef.current;
+      const liveLevel = clamp01(s.getLevel ? s.getLevel() : s.level);
       const isDark = typeof document === 'undefined' || document.documentElement.getAttribute('data-theme') !== 'light';
       const heightCss = s.compact ? 22 : 68;
       const measuredW = canvas.clientWidth || canvas.parentElement?.clientWidth || 0;
       const widthCss = Math.max(240, Math.round(measuredW || (s.compact ? 460 : 520)));
-      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.25) : 1;
       const targetW = Math.round(widthCss * dpr);
       const targetH = Math.round(heightCss * dpr);
 
@@ -169,13 +177,13 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
         : s.muted
           ? 0.07
           : s.speaking
-            ? Math.min(0.96, 0.44 + s.level * 0.52)
-            : 0.22 + s.level * 0.28;
+            ? Math.min(0.96, 0.44 + liveLevel * 0.52)
+            : 0.22 + liveLevel * 0.28;
       const targetGlow = !s.active || s.muted ? 0.14 : s.speaking ? 0.92 : 0.44;
       const lerpFactor = Math.min(1, dtSec * 8.5);
       s.smoothAmp += (targetAmp - s.smoothAmp) * lerpFactor;
       s.smoothGlow += (targetGlow - s.smoothGlow) * lerpFactor;
-      s.phase += dtSec * (s.muted ? 0.55 : s.speaking ? 2.55 + s.level * 1.45 : 1.15);
+      s.phase += dtSec * (s.muted ? 0.55 : s.speaking ? 2.55 + liveLevel * 1.45 : 1.15);
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -191,7 +199,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
         glint: mixTuples(s.palette.glint, userWarmTint, speakerMix * 0.8),
       };
 
-      const steps = s.compact ? 72 : 96;
+      const steps = s.compact ? 48 : 64;
       ctx.globalCompositeOperation = isDark ? 'screen' : 'source-over';
 
       for (const layer of HARMONIC_LAYERS) {
@@ -244,44 +252,71 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
         ctx.lineWidth = s.compact ? layer.lineWidthCompact : layer.lineWidthHero;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.shadowColor = toRgba(nextTone, (isDark ? 0.56 : 0.24) * s.smoothGlow, isDark);
-        ctx.shadowBlur = layer.tone === 'glint' ? (s.compact ? 6 : 14) : s.compact ? 4 : 9;
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
         ctx.stroke();
       }
       ctx.restore();
     };
 
+    const shouldRunLoop = (): boolean => {
+      const s = stateRef.current;
+      return (
+        s.active &&
+        !s.muted &&
+        !isReducedMotionPreferred() &&
+        (typeof document === 'undefined' || document.visibilityState !== 'hidden')
+      );
+    };
+
     const tick = (now: number) => {
-      if (disposed) return;
+      if (disposed || !shouldRunLoop()) {
+        rafId = 0;
+        return;
+      }
+      const s = stateRef.current;
+      const curLevel = clamp01(s.getLevel ? s.getLevel() : s.level);
+      const minIntervalMs = s.speaking || curLevel > 0.05 ? 33 : 66;
+      if (lastRenderAt > 0 && now - lastRenderAt < minIntervalMs) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
       const dtSec = Math.min(0.05, Math.max(0.008, (now - lastTime) / 1000));
       lastTime = now;
-      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-        drawFrame(dtSec);
-      }
-      if (stateRef.current.active && !isReducedMotionPreferred()) {
+      lastRenderAt = now;
+      drawFrame(dtSec);
+      if (shouldRunLoop()) {
         rafId = window.requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
       }
     };
 
-    drawFrame(0.016);
-    if (stateRef.current.active && !isReducedMotionPreferred()) {
+    const ensureLoop = () => {
+      if (disposed || rafId || !shouldRunLoop()) return;
+      lastTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
       rafId = window.requestAnimationFrame(tick);
-    }
+    };
+
+    drawFrame(0.016);
+    ensureLoop();
+
+    const unsubAudio = subscribeAudioLevels ? subscribeAudioLevels(() => ensureLoop()) : undefined;
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && stateRef.current.active && !isReducedMotionPreferred() && !rafId) {
-        lastTime = performance.now();
-        rafId = window.requestAnimationFrame(tick);
+      if (document.visibilityState === 'visible') {
+        ensureLoop();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       disposed = true;
+      unsubAudio?.();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [active, compact]);
+  }, [active, compact, muted, subscribeAudioLevels]);
 
   const heightPx = compact ? 22 : 68;
   return (

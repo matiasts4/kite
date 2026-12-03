@@ -113,6 +113,22 @@ describe('ArgosLatencySection — Voice Mode SLI/SLO HUD (S1)', () => {
     expect(screen.getByTestId('voice-active-transport-pill')).toHaveTextContent(
       'Realtime · OpenAI'
     );
+
+    rerender(
+      <ArgosLatencySection
+        testMessage={null}
+        summaries={[]}
+        onClearMetrics={vi.fn()}
+        config={{
+          ...DEFAULT_OPERATOR_CONFIG,
+          voiceTransportMode: 'realtime',
+          realtimeProvider: 'elevenlabs',
+        }}
+      />
+    );
+    expect(screen.getByTestId('voice-active-transport-pill')).toHaveTextContent(
+      'Realtime · ElevenLabs'
+    );
   });
 
   it('T6/S6: displays total and latest estimated audio stream seconds from listVoiceCallReceipts()', async () => {

@@ -32,9 +32,9 @@ export interface OpenAiCompatOptions {
 
 export class OpenAiCompatPlannerProvider implements PlannerProvider {
   public readonly id: string;
+  public readonly model: string;
   private baseUrl: string;
   private apiKey: string;
-  private model: string;
   private temperature: number;
   private maxTokens: number;
   private credentialProvider?: 'opencode';

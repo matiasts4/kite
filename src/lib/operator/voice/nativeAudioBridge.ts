@@ -173,6 +173,35 @@ export async function getNativeAudioStatus(): Promise<NativeCaptureStatusSnapsho
   }
 }
 
+export interface VirtualMicInjectResult {
+  ok: boolean;
+  injectedSamples: number;
+  error?: string;
+}
+
+export async function injectNativeVirtualWav(
+  wavBase64: string,
+  options?: { chunkMs?: number; realtimePacing?: boolean }
+): Promise<VirtualMicInjectResult> {
+  if (!isNativeRustAudioSupported()) {
+    return {
+      ok: false,
+      injectedSamples: 0,
+      error: 'Virtual mic injection unavailable outside Tauri runtime',
+    };
+  }
+  try {
+    const res = await invokeFlatCommand<VirtualMicInjectResult>('voice_audio_inject_wav', {
+      wavBase64,
+      chunkMs: options?.chunkMs ?? 40,
+      realtimePacing: options?.realtimePacing ?? false,
+    });
+    return res ?? { ok: false, injectedSamples: 0 };
+  } catch (err: any) {
+    return { ok: false, injectedSamples: 0, error: err?.message || String(err) };
+  }
+}
+
 export function decodeWavBase64ToBlob(wavBase64: string): Blob | null {
   const clean = (wavBase64 || '').trim();
   if (!clean) return null;

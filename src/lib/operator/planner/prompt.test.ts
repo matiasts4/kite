@@ -257,4 +257,74 @@ describe('buildOperatorSystemPrompt local notes', () => {
     expect(turn2.dynamicTail).toContain('Nova');
     expect(turn2.dynamicTail).toContain('Refactor auth');
   });
+
+  it('guides 3-tier orchestration without hardcoded model IDs and injects configured tiers & projectPulse without duplicating roster', () => {
+    const turnA = buildOperatorPromptParts(
+      {
+        workspaceId: 'ws-kite',
+        workspaceName: 'kite',
+        mode: 'thread',
+        configuredOrchestrator: { provider: 'antigravity', model: 'orch-configured-x', effort: 'high' },
+        configuredWorker: { provider: 'antigravity', model: 'worker-configured-y', effort: 'low' },
+        projectPulse: 'ODD: sample (2/3) | Commits: abc123 feat | Dirty(2): src/lib:2',
+        activeThreads: [
+          { id: 'th-1', title: 'Hilo Arquitectura', provider: 'antigravity', status: 'running', updatedAtUnixMs: 500 },
+        ],
+        activeSubagents: [
+          { id: 'sb-1', role: 'UniqueWorkerRole', provider: 'antigravity', status: 'running', updatedAtUnixMs: 400 },
+        ],
+      } as any,
+      undefined,
+      { nativeToolsEnabled: true }
+    );
+    const turnB = buildOperatorPromptParts(
+      {
+        workspaceId: 'ws-kite',
+        workspaceName: 'kite',
+        mode: 'thread',
+        configuredOrchestrator: { provider: 'grok', model: 'other-orch', effort: null },
+        projectPulse: 'ODD: other (1/1)',
+      } as any,
+      undefined,
+      { nativeToolsEnabled: true }
+    );
+
+    expect(turnA.staticPrefix).toBe(turnB.staticPrefix);
+    expect(turnA.staticPrefix).toContain('tier');
+    expect(turnA.staticPrefix).not.toMatch(/gemini-4-neon|gemini-4-hydrogen|gemini-3\.8-flash/i);
+    expect(turnA.dynamicTail).toContain('orch-configured-x');
+    expect(turnA.dynamicTail).toContain('worker-configured-y');
+    expect(turnA.dynamicTail).toContain('Pulso del proyecto: ODD: sample (2/3)');
+    // Active subagent role appears once cleanly (not duplicated in Resumen compacto kite-ctx + rosterSection)
+    expect(turnA.dynamicTail.split('UniqueWorkerRole').length - 1).toBe(1);
+    // CLI planner prompt (nativeToolsEnabled: false) aligns MOTOR Y CANAL POR DEFECTO & JSON schema with 3-tier rules
+    const cliPrompt = buildOperatorPromptParts(
+      { workspaceId: 'ws-kite', workspaceName: 'kite', mode: 'thread' },
+      undefined,
+      { nativeToolsEnabled: false }
+    );
+    expect(cliPrompt.staticPrefix).toContain('"tier": "worker" | "orchestrator"');
+    expect(cliPrompt.staticPrefix).toContain('"tier": "orchestrator", "oddMode": true');
+    expect(cliPrompt.staticPrefix).not.toMatch(/gemini-4-neon|gemini-4-hydrogen|gemini-3\.8-flash/i);
+  });
+
+  it('enforces qualitative voice responses without reciting filenames unless explicitly requested', () => {
+    const nativePrompt = buildOperatorPromptParts(
+      { workspaceId: 'ws-kite', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      undefined,
+      { nativeToolsEnabled: true }
+    );
+    const cliPrompt = buildOperatorPromptParts(
+      { workspaceId: 'ws-kite', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      undefined,
+      { nativeToolsEnabled: false }
+    );
+
+    for (const p of [nativePrompt.staticPrefix, cliPrompt.staticPrefix]) {
+      expect(p).toMatch(/cualitativa/i);
+      expect(p).toMatch(/opciones concretas/i);
+      expect(p).toMatch(/nombres de archivos/i);
+      expect(p).toMatch(/pregunte expl[ií]citamente qu[eé] archivo es/i);
+    }
+  });
 });

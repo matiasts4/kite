@@ -17,7 +17,7 @@ const AUTH_OR_SUBSCRIPTION_PATTERN =
   /\b(?:401|403)\b|permission_error|subscription\s+is\s+required|unauthorized|forbidden|invalid[\s_-]?api[\s_-]?key|authentication[\s_-]?failed|access[\s_-]?denied/i;
 
 const NO_RESPONSE_PATTERN =
-  /timed?\s*out|timeout|sin respuesta|no response|empty response|did not respond|no respondi[oó]|econnrefused|econnreset|enotfound|failed to fetch|fetch failed|socket hang up|gateway timeout|bad gateway|networkerror|network error|\b(?:500|502|503|504)\b|did not return valid output|sin devolver salida/i;
+  /timed?\s*out|timeout|tiempo de espera agotado|sin respuesta|no response|empty response|did not respond|no respondi[oó]|econnrefused|econnreset|enotfound|failed to fetch|fetch failed|socket hang up|gateway timeout|bad gateway|networkerror|network error|\b(?:500|502|503|504)\b|did not return valid output|sin devolver salida/i;
 
 const CANCELLED_PATTERN = /\babort(?:ed|error)?\b|operation was aborted|cancel(?:led|ed|aci[oó]n)?/i;
 

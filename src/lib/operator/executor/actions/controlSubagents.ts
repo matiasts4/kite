@@ -10,6 +10,7 @@ import type {
   CoordinateSwarmAction,
   TurnContext,
 } from '../../contract';
+import { createDispatchRequestId } from './dispatchId';
 import { executeReadFindingAction } from './peekWorkspace';
 
 function hasTauriRuntime(): boolean {
@@ -282,7 +283,8 @@ export async function executeControlSubagentAction(
     await ipc.stopSubagentRun(parentThreadId, resolved.subagentId);
   } catch {
     await ipc.invokeCommand('dispatch_kill', {
-      target: resolved.childThreadId ? `thread:${resolved.childThreadId}` : resolved.subagentId,
+      id: createDispatchRequestId('kill'),
+      address: resolved.childThreadId ? `thread:${resolved.childThreadId}` : resolved.subagentId,
     });
   }
 
@@ -404,6 +406,7 @@ export async function executeCoordinateSwarmAction(
       const role = (member.role || member.name || 'Worker').trim();
       const brief = (member.brief || action.message || `Trabajar como ${member.name} en el Swarm`).trim();
       const res = await ipc.invokeCommand<{ threadId?: string; address?: string }>('dispatch_run', {
+        id: createDispatchRequestId('run'),
         via: 'thread',
         role,
         ...(member.provider ? { provider: member.provider } : {}),

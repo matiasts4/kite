@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { springs, tweens } from '../../../motion/standard/tokens';
-import { ttsNarrator, getAvailableVoices } from '../../../lib/operator/ttsNarrator';
+import { ttsNarrator, getAvailableVoices, getLastTtsPlaybackProbe } from '../../../lib/operator/ttsNarrator';
 import { toast } from '../../../lib/toast';
 import {
   OperatorConfig,
@@ -363,6 +363,13 @@ export const ArgosTab: React.FC = () => {
             toast.error('Prueba de voz fallida', 'Verifica la clave de ElevenLabs o el dispositivo de audio.');
           },
         });
+        const probe = getLastTtsPlaybackProbe();
+        if (config.ttsEngine === 'elevenlabs' && probe?.engine === 'browser') {
+          toast.error(
+            'ElevenLabs no respondió (usando voz local)',
+            probe.fallbackReason || 'Verifica tu API key, cuota o modelo de ElevenLabs.'
+          );
+        }
       } else {
         setTestingVoice(false);
       }

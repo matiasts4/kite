@@ -146,26 +146,26 @@ describe('VoiceTeleprompterDock (S2)', () => {
     const scrollEl = screen.getByTestId('live-docked-scroll');
     const collapseBtn = screen.getByTestId('voice-teleprompter-collapse');
 
-    // Initial min height 168px
-    expect(scrollEl.style.height).toBe('168px');
+    // Initial min height 96px (compact T4 studio dock floor, accounting for 24px scroll padding)
+    expect(scrollEl.style.height).toBe('96px');
 
-    // Trigger ResizeObserver with contentHeight = 250 -> clamped to min(800*0.45=360, 340) = 340 vs 270
+    // Trigger ResizeObserver with contentHeight = 150 -> 150 + 30 = 180px
     act(() => {
       for (const cb of resizeCallbacks) {
         cb(
           [
             {
               target: scrollEl,
-              contentRect: { height: 250 } as DOMRectReadOnly,
+              contentRect: { height: 150 } as DOMRectReadOnly,
             } as unknown as ResizeObserverEntry,
           ],
           {} as ResizeObserver,
         );
       }
     });
-    expect(scrollEl.style.height).toBe('270px');
+    expect(scrollEl.style.height).toBe('180px');
 
-    // Trigger huge contentHeight -> capped at 340px
+    // Trigger huge contentHeight -> capped at 240px
     act(() => {
       for (const cb of resizeCallbacks) {
         cb(
@@ -179,7 +179,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
         );
       }
     });
-    expect(scrollEl.style.height).toBe('340px');
+    expect(scrollEl.style.height).toBe('240px');
 
     fireEvent.click(collapseBtn);
     expect(dock).toHaveAttribute('data-collapsed', 'true');
@@ -301,9 +301,9 @@ describe('VoiceTeleprompterDock (S2)', () => {
     const spokenWords = Array.from(
       agentTurn.querySelectorAll('.kite-voice-teleprompter__word--spoken'),
     ).map((el) => el.textContent);
-    expect(spokenWords).toEqual(['Hola', 'mundo.', 'Seguimos']);
+    expect(spokenWords).toEqual(['Hola', 'mundo.']);
     cursorWord = agentTurn.querySelector('[data-live-cursor="true"]');
-    expect(cursorWord).toHaveTextContent('trabajando');
+    expect(cursorWord).toHaveTextContent('Seguimos');
 
     // Barge-in freezes spokenChars at 5 ("Hola ")
     audioTime = 4.0;
@@ -694,5 +694,101 @@ describe('VoiceTeleprompterDock (S2)', () => {
       vi.advanceTimersByTime(800);
     });
     expect(readIdleText()).toBe('Escuchando. Habla cuando quieras.');
+  });
+
+  it('T18: stops scheduling requestAnimationFrame once spoken line finishes and scroll is settled', () => {
+    let audioTime = 0;
+    const line: LiveTeleprompterLine = {
+      seq: 30,
+      kind: 'voice',
+      text: 'Listo, terminado.',
+      timeMs: 1000,
+      audioSpans: [{ startAt: 0, endAt: 2, talkerDur: 2 }],
+      talkerDuration: 2,
+    };
+
+    render(
+      <VoiceTeleprompterDock
+        open={true}
+        lines={[line]}
+        playbackSpeed={1}
+        onChangePlaybackSpeed={vi.fn()}
+        getAudioTime={() => audioTime}
+      />,
+    );
+
+    expect(rafQueue.length).toBeGreaterThan(0);
+
+    // Finish audio playback while dock is expanded and not user-scrolled
+    audioTime = 2.5;
+    act(() => {
+      flushRaf(32);
+    });
+
+    // No idle RAF callbacks should keep spinning once line is finished and scroll is settled
+    expect(rafQueue.length).toBe(0);
+  });
+
+  it('T17: keeps waiting-for-audio lines unspoken and advances multi-sentence audioSegments with getAudioTime', () => {
+    let audioTime = 0;
+    const s0 = 'Primera oración breve.';
+    const s1 = 'Segunda oración bastante más extensa.';
+    const fullText = `${s0} ${s1}`;
+
+    const waitingLine: LiveTeleprompterLine = {
+      seq: 201,
+      kind: 'voice',
+      text: fullText,
+      timeMs: 1000,
+    };
+
+    const { rerender } = render(
+      <VoiceTeleprompterDock
+        open={true}
+        lines={[waitingLine]}
+        playbackSpeed={1}
+        onChangePlaybackSpeed={vi.fn()}
+        getAudioTime={() => audioTime}
+      />,
+    );
+
+    const turn = screen.getByTestId('live-agent-turn');
+    expect(turn.querySelectorAll('.kite-voice-teleprompter__word--spoken')).toHaveLength(0);
+
+    // First sentence plays in [0, 1.5], second sentence plays in [1.5, 4.5]
+    const segmentedLine: LiveTeleprompterLine = {
+      ...waitingLine,
+      audioSegments: [
+        { charStart: 0, charEnd: s0.length, startAt: 0, endAt: 1.5 },
+        { charStart: s0.length + 1, charEnd: fullText.length, startAt: 1.5, endAt: 4.5 },
+      ],
+    };
+
+    audioTime = 1.5;
+    rerender(
+      <VoiceTeleprompterDock
+        open={true}
+        lines={[segmentedLine]}
+        playbackSpeed={1}
+        onChangePlaybackSpeed={vi.fn()}
+        getAudioTime={() => audioTime}
+      />,
+    );
+    act(() => {
+      flushRaf(16);
+    });
+
+    const spokenAtBoundary = Array.from(
+      screen.getByTestId('live-agent-turn').querySelectorAll('.kite-voice-teleprompter__word--spoken'),
+    ).map((el) => el.textContent);
+    expect(spokenAtBoundary).toEqual(['Primera', 'oración', 'breve.']);
+
+    audioTime = 4.5;
+    act(() => {
+      flushRaf(32);
+    });
+    expect(
+      screen.getByTestId('live-agent-turn').querySelectorAll('.kite-voice-teleprompter__word--unspoken'),
+    ).toHaveLength(0);
   });
 });

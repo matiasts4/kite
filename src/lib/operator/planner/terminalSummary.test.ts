@@ -25,6 +25,9 @@ describe('terminal summary via planner provider', () => {
       id: 'cloudflare',
       plan: async (messages) => {
         expect(messages[0].content).toMatch(/spoken/);
+        expect(messages[0].content).toMatch(/Argos/);
+        expect(messages[0].content).toMatch(/cualitativo/i);
+        expect(messages[0].content).toMatch(/nombres de archivos/i);
         expect(messages[1].content).toMatch(/hola.md/);
         return {
           rawText: '{"spoken":"Pidió la prueba chica de hola.md y el agente se quedó compilando."}',

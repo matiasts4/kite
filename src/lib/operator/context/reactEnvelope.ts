@@ -104,24 +104,41 @@ function appendStructuredDataSections(
     if (typeof data.content === 'string' && data.content.trim()) {
       lines.push(`Contenido:\n${data.content.trim()}`);
     }
-  } else if (type === 'peek_agents') {
+  } else if (type === 'peek_agents' || type === 'peek_work_status') {
+    const formatItem = (it: any): string => {
+      const name = String(it.name || it.role || it.title || it.id || 'item');
+      const status = it.needsYou ? 'needs_you' : String(it.status || 'idle');
+      const provider = it.provider || it.engine ? ` (${it.provider || it.engine})` : '';
+      const detail =
+        it.pendingQuestion || it.needsYouQuestion
+          ? ` | Pendiente: ${String(it.pendingQuestion || it.needsYouQuestion).slice(0, 110)}`
+          : it.liveLine || it.latestActivity
+            ? ` | En curso: ${String(it.liveLine || it.latestActivity).slice(0, 110)}`
+            : it.lastReplyPreview || it.findingsSummary
+              ? ` | Respondió: ${String(it.lastReplyPreview || it.findingsSummary).slice(0, 130)}`
+              : '';
+      return `- ${name} [${status}]${provider}${detail}`;
+    };
+
+    const agentsList = Array.isArray(data.agents)
+      ? data.agents
+      : Array.isArray(data.autonomousAgents)
+        ? data.autonomousAgents
+        : [];
+    if (agentsList.length > 0) {
+      lines.push(`Agentes:\n${agentsList.slice(0, 8).map(formatItem).join('\n')}`);
+    }
     const subagents = Array.isArray(data.subagents) ? data.subagents : [];
     if (subagents.length > 0) {
-      lines.push(
-        `Subagentes:\n${subagents
-          .slice(0, 8)
-          .map((s: any) => `- ${s.role || s.id} [${s.status || 'unknown'}]${s.provider ? ` (${s.provider})` : ''}`)
-          .join('\n')}`
-      );
+      lines.push(`Subagentes:\n${subagents.slice(0, 8).map(formatItem).join('\n')}`);
     }
-    const autonomous = Array.isArray(data.autonomousAgents) ? data.autonomousAgents : [];
-    if (autonomous.length > 0) {
-      lines.push(
-        `Agentes:\n${autonomous
-          .slice(0, 8)
-          .map((a: any) => `- ${a.name || a.id} [${a.status || 'idle'}]`)
-          .join('\n')}`
-      );
+    const threads = Array.isArray(data.threads) ? data.threads : [];
+    if (threads.length > 0) {
+      lines.push(`Hilos:\n${threads.slice(0, 8).map(formatItem).join('\n')}`);
+    }
+    const terminals = Array.isArray(data.terminals) ? data.terminals : [];
+    if (terminals.length > 0) {
+      lines.push(`Terminales:\n${terminals.slice(0, 6).map(formatItem).join('\n')}`);
     }
     const routines = Array.isArray(data.routines) ? data.routines : [];
     if (routines.length > 0) {
@@ -134,6 +151,27 @@ function appendStructuredDataSections(
     }
     if (typeof data.swarmTitle === 'string' && data.swarmTitle) {
       lines.push(`Swarm: ${data.swarmTitle}`);
+    }
+  } else if (type === 'search_threads') {
+    const matches = Array.isArray(data.matches) ? data.matches : [];
+    if (matches.length > 0) {
+      const formatted = matches
+        .slice(0, 8)
+        .map((m: any) => {
+          const status = m.needsYou ? 'needs_you' : String(m.status || 'idle');
+          const detail = m.pendingQuestion
+            ? ` | Pendiente: ${String(m.pendingQuestion).slice(0, 100)}`
+            : m.liveLine
+              ? ` | Vivo: ${String(m.liveLine).slice(0, 100)}`
+              : m.matchedSnippet
+                ? ` | Coincidencia: ${String(m.matchedSnippet).slice(0, 110)}`
+                : m.lastReplyPreview
+                  ? ` | Último: ${String(m.lastReplyPreview).slice(0, 110)}`
+                  : '';
+          return `- "${m.title || m.id}" [ID=${m.id}, ${m.kind || 'thread'}, ${m.provider || 'chat'}, ${status}]${detail}`;
+        })
+        .join('\n');
+      lines.push(`Hilos encontrados:\n${formatted}`);
     }
   } else if (type === 'peek_runs') {
     const runs = Array.isArray(data.runs) ? data.runs : [];

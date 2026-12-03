@@ -405,11 +405,17 @@ export function computeAdaptiveEndpointMs(
   return 1150;
 }
 
+export type BargeInMode = 'speaking' | 'thinking';
+
 export interface BargeInGateConfig {
   attackGuardMs?: number;
   minBargeInRms?: number;
   noiseMultiplier?: number;
   minSustainedMs?: number;
+}
+
+export interface BargeInArmOptions extends BargeInGateConfig {
+  mode?: BargeInMode;
 }
 
 /**
@@ -424,19 +430,41 @@ export class BargeInGate {
   private readonly minSustainedMs: number;
 
   private active = false;
+  private activeMode: BargeInMode = 'speaking';
+  private activeAttackGuardMs: number;
+  private activeMinBargeInRms: number;
+  private activeNoiseMultiplier: number;
+  private activeMinSustainedMs: number;
   private ttsStartedAt = 0;
   private sustainedMs = 0;
   private emptyTriggerStreak = 0;
 
   constructor(config: BargeInGateConfig = {}) {
-    this.attackGuardMs = config.attackGuardMs ?? 250;
-    this.minBargeInRms = config.minBargeInRms ?? 0.032;
-    this.noiseMultiplier = config.noiseMultiplier ?? 4.0;
-    this.minSustainedMs = config.minSustainedMs ?? 220;
+    this.attackGuardMs = config.attackGuardMs ?? 200;
+    this.minBargeInRms = config.minBargeInRms ?? 0.020;
+    this.noiseMultiplier = config.noiseMultiplier ?? 3.5;
+    this.minSustainedMs = config.minSustainedMs ?? 160;
+    this.activeAttackGuardMs = this.attackGuardMs;
+    this.activeMinBargeInRms = this.minBargeInRms;
+    this.activeNoiseMultiplier = this.noiseMultiplier;
+    this.activeMinSustainedMs = this.minSustainedMs;
   }
 
-  public arm(nowMs: number = Date.now()): void {
+  public arm(nowMs: number = Date.now(), options: BargeInArmOptions = {}): void {
+    const mode: BargeInMode = options.mode === 'thinking' ? 'thinking' : 'speaking';
     this.active = true;
+    this.activeMode = mode;
+    if (mode === 'thinking') {
+      this.activeAttackGuardMs = options.attackGuardMs ?? 0;
+      this.activeMinBargeInRms = options.minBargeInRms ?? 0.016;
+      this.activeNoiseMultiplier = options.noiseMultiplier ?? 2.8;
+      this.activeMinSustainedMs = options.minSustainedMs ?? 120;
+    } else {
+      this.activeAttackGuardMs = options.attackGuardMs ?? this.attackGuardMs;
+      this.activeMinBargeInRms = options.minBargeInRms ?? this.minBargeInRms;
+      this.activeNoiseMultiplier = options.noiseMultiplier ?? this.noiseMultiplier;
+      this.activeMinSustainedMs = options.minSustainedMs ?? this.minSustainedMs;
+    }
     this.ttsStartedAt = nowMs;
     this.sustainedMs = 0;
   }
@@ -450,6 +478,10 @@ export class BargeInGate {
     return this.active;
   }
 
+  public getActiveMode(): BargeInMode {
+    return this.activeMode;
+  }
+
   public recordEmptyBargeIn(): void {
     this.emptyTriggerStreak = Math.min(4, this.emptyTriggerStreak + 1);
   }
@@ -459,7 +491,7 @@ export class BargeInGate {
   }
 
   public getEffectiveMarginMultiplier(): number {
-    return Math.min(2.2, 1 + this.emptyTriggerStreak * 0.4);
+    return Math.min(1.8, 1 + this.emptyTriggerStreak * 0.4);
   }
 
   public evaluateFrame(
@@ -469,20 +501,21 @@ export class BargeInGate {
     nowMs: number = Date.now()
   ): boolean {
     if (!this.active) return false;
-    if (nowMs - this.ttsStartedAt < this.attackGuardMs) {
+    if (nowMs - this.ttsStartedAt < this.activeAttackGuardMs) {
       this.sustainedMs = 0;
       return false;
     }
 
-    const margin = this.getEffectiveMarginMultiplier();
+    const margin =
+      this.activeMode === 'thinking' ? 1 : this.getEffectiveMarginMultiplier();
     const threshold = Math.max(
-      this.minBargeInRms * margin,
-      noiseFloorRms * this.noiseMultiplier * margin
+      this.activeMinBargeInRms * margin,
+      noiseFloorRms * this.activeNoiseMultiplier * margin
     );
 
     if (rms >= threshold) {
       this.sustainedMs += frameDurationMs;
-      if (this.sustainedMs >= this.minSustainedMs) {
+      if (this.sustainedMs >= this.activeMinSustainedMs) {
         this.active = false;
         this.sustainedMs = 0;
         return true;

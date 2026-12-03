@@ -399,4 +399,37 @@ describe('voiceCallReceipts (T8 — Post-Call Persistence & History)', () => {
 
     expect(warnSpy).toHaveBeenCalledTimes(3);
   });
+
+  it('T2/S2: normalizes elevenlabs realtimeProvider and formats Realtime · ElevenLabs summary label', async () => {
+    const loadSpy = vi.spyOn(configStorage, 'loadOperatorConfig').mockReturnValue({
+      ...configStorage.DEFAULT_OPERATOR_CONFIG,
+      voiceTransportMode: 'realtime',
+      realtimeProvider: 'elevenlabs',
+    });
+
+    const t0 = 1_700_000_000_000;
+    const receipt = buildCallReceiptFromSession({
+      callId: 'call_el_rt_1',
+      threadId: 'thr-el-rt',
+      turns: [
+        {
+          turnId: 'turn-el-1',
+          userPrompt: 'Hola ElevenLabs',
+          source: 'voz',
+          reply: 'Todo listo en tiempo real.',
+          durationMs: 1200,
+          createdAt: t0,
+          completedAt: t0 + 1200,
+        },
+      ],
+    });
+
+    expect(receipt.transport).toBe('realtime');
+    expect(receipt.realtimeProvider).toBe('elevenlabs');
+
+    const finalized = await generateAsyncCallSummary(receipt, undefined);
+    expect(finalized.summaryPoints?.join(' ')).toContain('Realtime · ElevenLabs');
+
+    loadSpy.mockRestore();
+  });
 });

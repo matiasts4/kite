@@ -26,7 +26,13 @@ function normalizeCueVolume(volume = 1): number {
   return Math.min(1, Math.max(0, scaled));
 }
 
+function isSilentAudioTestMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean((window as unknown as { __KITE_TEST_SILENT_AUDIO__?: boolean }).__KITE_TEST_SILENT_AUDIO__);
+}
+
 function ensureAudioContext(): AudioContext | null {
+  if (isSilentAudioTestMode()) return null;
   const AudioCtx = getAudioContextConstructor();
   if (!AudioCtx) return null;
 

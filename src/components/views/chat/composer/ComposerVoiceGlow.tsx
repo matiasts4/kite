@@ -13,6 +13,9 @@ export interface ComposerVoiceGlowProps {
   muted: boolean;
   micLevel: number;
   speakerLevel: number;
+  getMicLevel?: () => number;
+  getSpeakerLevel?: () => number;
+  subscribeAudioLevels?: (cb: () => void) => () => void;
   palette?: VoiceGlowPalette;
   dark?: boolean;
   containerRef?: React.RefObject<HTMLElement | null>;
@@ -132,12 +135,22 @@ interface GlowTargets {
 }
 
 function computeGlowTargets(
-  p: { active: boolean; muted: boolean; micLevel: number; speakerLevel: number; isDark: boolean },
+  p: {
+    active: boolean;
+    muted: boolean;
+    micLevel: number;
+    speakerLevel: number;
+    getMicLevel?: () => number;
+    getSpeakerLevel?: () => number;
+    isDark: boolean;
+  },
   st: GlowAnimState,
   now: number,
 ): GlowTargets {
-  const effectiveMic = p.muted ? 0 : clamp01(p.micLevel);
-  const effectiveSpeaker = clamp01(p.speakerLevel);
+  const rawMic = p.getMicLevel ? p.getMicLevel() : p.micLevel;
+  const rawSpeaker = p.getSpeakerLevel ? p.getSpeakerLevel() : p.speakerLevel;
+  const effectiveMic = p.muted ? 0 : clamp01(rawMic);
+  const effectiveSpeaker = clamp01(rawSpeaker);
   const userActiveNow = effectiveMic > USER_SPEECH_THRESHOLD;
   const assistantActiveNow = effectiveSpeaker > ASSISTANT_SPEECH_THRESHOLD;
   if (userActiveNow) st.lastUserSpeechAt = now;
@@ -210,6 +223,9 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
   muted,
   micLevel,
   speakerLevel,
+  getMicLevel,
+  getSpeakerLevel,
+  subscribeAudioLevels,
   palette = DEFAULT_VOICE_GLOW_PALETTE,
   dark,
   containerRef,
@@ -227,8 +243,26 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
   const speakerFocusRef = useRef<GlowSpeakerFocus>('idle');
   const hasMountedWakeEffectRef = useRef(false);
 
-  const propsRef = useRef({ active, muted, micLevel, speakerLevel, palette, isDark });
-  propsRef.current = { active, muted, micLevel, speakerLevel, palette, isDark };
+  const propsRef = useRef({
+    active,
+    muted,
+    micLevel,
+    speakerLevel,
+    getMicLevel,
+    getSpeakerLevel,
+    palette,
+    isDark,
+  });
+  propsRef.current = {
+    active,
+    muted,
+    micLevel,
+    speakerLevel,
+    getMicLevel,
+    getSpeakerLevel,
+    palette,
+    isDark,
+  };
 
   const animRef = useRef<GlowAnimState>({
     startTimeMs: performance.now(),
@@ -274,16 +308,23 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
   useEffect(() => {
     if (!mounted || !canvasRef.current) return;
     const renderer = new VoiceGlowWebGLRenderer(canvasRef.current);
+    const handleResize = () => {
+      if (renderer.isReady()) {
+        renderer.resize(VOICE_GLOW_WIDTH, VOICE_GLOW_HEIGHT, window.devicePixelRatio || 1);
+      }
+    };
     if (renderer.isReady()) {
       renderer.resize(VOICE_GLOW_WIDTH, VOICE_GLOW_HEIGHT, window.devicePixelRatio || 1);
       rendererRef.current = renderer;
       setRendererKind('webgl');
+      window.addEventListener('resize', handleResize, { passive: true });
     } else {
       renderer.dispose();
       rendererRef.current = null;
       setRendererKind('fallback');
     }
     return () => {
+      window.removeEventListener('resize', handleResize);
       renderer.dispose();
       rendererRef.current = null;
     };
@@ -309,10 +350,20 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
 
     measure();
     const transcriptEl = findTranscriptElement(wrapperEl, containerRef);
+    let mutationTimer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedMutationMeasure = () => {
+      if (mutationTimer !== null) clearTimeout(mutationTimer);
+      mutationTimer = setTimeout(() => {
+        mutationTimer = null;
+        measure();
+      }, 180);
+    };
     const mutationObserver =
-      transcriptEl && typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null;
+      transcriptEl && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(debouncedMutationMeasure)
+        : null;
     if (mutationObserver && transcriptEl) {
-      mutationObserver.observe(transcriptEl, { childList: true, subtree: true, characterData: true });
+      mutationObserver.observe(transcriptEl, { childList: true, subtree: true });
     }
     const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     resizeObserver?.observe(wrapperEl);
@@ -322,6 +373,7 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
     window.addEventListener('scroll', measure, { passive: true });
     window.addEventListener('resize', measure, { passive: true });
     return () => {
+      if (mutationTimer !== null) clearTimeout(mutationTimer);
       mutationObserver?.disconnect();
       resizeObserver?.disconnect();
       transcriptEl?.removeEventListener('scroll', measure);
@@ -376,7 +428,6 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
       const pal = propsRef.current.palette ?? DEFAULT_VOICE_GLOW_PALETTE;
       const renderer = rendererRef.current;
       if (renderer && renderer.isReady()) {
-        renderer.resize(VOICE_GLOW_WIDTH, VOICE_GLOW_HEIGHT, window.devicePixelRatio || 1);
         renderer.render({
           time: (now - st.startTimeMs) * 0.001,
           level: st.level,
@@ -400,7 +451,9 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
         idleTimerId = null;
         if (disposed || isRunning) return;
         const p = propsRef.current;
-        if ((!p.muted && p.micLevel > USER_SPEECH_THRESHOLD) || p.speakerLevel > ASSISTANT_SPEECH_THRESHOLD) {
+        const mic = p.getMicLevel ? p.getMicLevel() : p.micLevel;
+        const speaker = p.getSpeakerLevel ? p.getSpeakerLevel() : p.speakerLevel;
+        if ((!p.muted && mic > USER_SPEECH_THRESHOLD) || speaker > ASSISTANT_SPEECH_THRESHOLD) {
           idlePollIndex = 0;
           startLoop();
           return;
@@ -505,6 +558,19 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
     }
     wakeRef.current?.();
   }, [mounted, active, muted, micLevel, speakerLevel, palette, isDark]);
+
+  useEffect(() => {
+    if (!mounted || !subscribeAudioLevels) return;
+    return subscribeAudioLevels(() => {
+      const p = propsRef.current;
+      if (!p.active) return;
+      const mic = p.getMicLevel ? p.getMicLevel() : p.micLevel;
+      const speaker = p.getSpeakerLevel ? p.getSpeakerLevel() : p.speakerLevel;
+      if ((!p.muted && mic > USER_SPEECH_THRESHOLD) || speaker > ASSISTANT_SPEECH_THRESHOLD) {
+        wakeRef.current?.();
+      }
+    });
+  }, [mounted, subscribeAudioLevels]);
 
   if (!mounted) return null;
 

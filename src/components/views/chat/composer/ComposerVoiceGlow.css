@@ -10,7 +10,7 @@
   z-index: 0;
   border-radius: var(--dialog-radius, 14px);
   overflow: visible;
-  clip-path: inset(-300px -120px -2px -120px);
+  clip-path: inset(-30px -16px -2px -16px);
   opacity: var(--glow-wrapper-alpha, 1);
   transition: opacity 280ms cubic-bezier(0.2, 0, 0, 1);
 }
@@ -22,23 +22,24 @@
 .kite-composer-voice-glow__canvas {
   position: absolute;
   left: 50%;
-  bottom: -26px;
+  bottom: -20px;
   width: 100%;
   max-width: 1080px;
-  height: 360px;
+  height: 112px;
   transform: translateX(-50%);
   -webkit-mask-image: linear-gradient(
     to bottom,
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 1) 74%,
+    transparent 0%,
+    rgba(0, 0, 0, 0.72) 48%,
     transparent 100%
   );
   mask-image: linear-gradient(
     to bottom,
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 1) 74%,
+    transparent 0%,
+    rgba(0, 0, 0, 0.72) 48%,
     transparent 100%
   );
+  opacity: 0.42;
   pointer-events: none;
   transition:
     bottom 420ms cubic-bezier(0.2, 0, 0, 1),
@@ -46,21 +47,21 @@
 }
 
 .kite-composer-voice-glow[data-pushed-down='true'] .kite-composer-voice-glow__canvas {
-  bottom: -112px;
+  bottom: -64px;
 }
 
 .kite-composer-voice-glow__canvas[data-renderer='fallback'] {
   background: radial-gradient(
-    ellipse 58% 72% at var(--glow-x, 50%) 82%,
-    var(--glow-color, color-mix(in srgb, var(--accent) 44%, transparent)),
-    transparent 72%
+    ellipse 54% 68% at var(--glow-x, 50%) 86%,
+    var(--glow-color, color-mix(in srgb, var(--accent) 28%, transparent)),
+    transparent 74%
   );
-  filter: blur(28px);
-  opacity: var(--glow-alpha, 0);
+  filter: blur(22px);
+  opacity: calc(var(--glow-alpha, 0) * 0.45);
 }
 
 .kite-composer-voice-glow[data-theme='light'] .kite-composer-voice-glow__canvas[data-renderer='fallback'] {
-  opacity: calc(var(--glow-alpha, 0) * 0.78);
+  opacity: calc(var(--glow-alpha, 0) * 0.35);
 }
 
 .kite-composer-voice-ring {
@@ -68,10 +69,10 @@
   inset: 0;
   border-radius: var(--card-radius, 12px);
   pointer-events: none;
-  opacity: var(--glow-ring-alpha, 0.85);
+  opacity: var(--glow-ring-alpha, 0.72);
   box-shadow:
-    0 0 0 1px var(--glow-ring-border, color-mix(in srgb, var(--accent) 34%, transparent)),
-    0 0 26px -6px var(--glow-ring-shadow, color-mix(in srgb, var(--accent) 28%, transparent));
+    0 0 0 1px var(--glow-ring-border, color-mix(in srgb, var(--accent) 24%, transparent)),
+    0 8px 22px -12px var(--glow-ring-shadow, color-mix(in srgb, var(--accent) 18%, transparent));
   transition:
     box-shadow 220ms cubic-bezier(0.2, 0, 0, 1),
     opacity 280ms cubic-bezier(0.2, 0, 0, 1);
@@ -79,8 +80,8 @@
 
 .kite-composer-voice-glow[data-theme='light'] .kite-composer-voice-ring {
   box-shadow:
-    0 0 0 1px var(--glow-ring-border, color-mix(in srgb, var(--accent) 26%, transparent)),
-    0 0 20px -6px var(--glow-ring-shadow, color-mix(in srgb, var(--accent) 20%, transparent));
+    0 0 0 1px var(--glow-ring-border, color-mix(in srgb, var(--accent) 20%, transparent)),
+    0 6px 18px -10px var(--glow-ring-shadow, color-mix(in srgb, var(--accent) 14%, transparent));
 }
 
 @media (prefers-reduced-motion: reduce) {

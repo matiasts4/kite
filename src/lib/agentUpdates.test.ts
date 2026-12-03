@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
+  AGENT_AVAILABILITY_CHANGED_EVENT,
   AGENT_UPDATES_AUTO_CHECK_COOLDOWN_MS,
   AGENT_UPDATES_INITIAL_DELAY_MS,
   fetchAgentUpdatesSummary,
+  getToolJobForEngine,
+  normalizeToolJobEngineId,
   resetAgentUpdatesForTest,
   triggerAgentToolJob,
   useAgentUpdates,
@@ -157,6 +160,48 @@ describe('agentUpdates singleton store', () => {
     });
 
     expect(h.result.current.activeJobs.antigravity?.status).toBe('running');
+    h.unmount();
+  });
+
+  it('normalizes engine aliases for job lookup and emits availability/account events on job success', async () => {
+    expect(normalizeToolJobEngineId('claude-code')).toBe('claude');
+    expect(normalizeToolJobEngineId('open-code')).toBe('opencode');
+    expect(normalizeToolJobEngineId('github-copilot')).toBe('copilot');
+    expect(normalizeToolJobEngineId('cursor-agent')).toBe('cursor');
+    expect(normalizeToolJobEngineId('agy')).toBe('antigravity');
+
+    const h = renderHook(() => useAgentUpdates());
+    const availabilitySpy = vi.fn();
+    const accountsSpy = vi.fn();
+    window.addEventListener(AGENT_AVAILABILITY_CHANGED_EVENT, availabilitySpy);
+    window.addEventListener('kite:accounts-changed', accountsSpy);
+
+    invokeCommandMock
+      .mockResolvedValueOnce({
+        jobId: 'job-claude-1',
+        engine: 'claude',
+        action: 'install',
+        status: 'succeeded',
+        percent: 100,
+        startedAtUnixMs: 1_000,
+        finishedAtUnixMs: 2_000,
+      })
+      .mockResolvedValueOnce(sampleSummary);
+
+    await act(async () => {
+      await triggerAgentToolJob('claude-code', 'install');
+    });
+
+    expect(invokeCommandMock).toHaveBeenCalledWith('start_agent_tool_job', {
+      engine: 'claude',
+      action: 'install',
+    });
+    expect(getToolJobForEngine(h.result.current.activeJobs, 'claude-code')?.status).toBe('succeeded');
+    expect(availabilitySpy).toHaveBeenCalledTimes(1);
+    expect(accountsSpy).toHaveBeenCalledTimes(1);
+
+    window.removeEventListener(AGENT_AVAILABILITY_CHANGED_EVENT, availabilitySpy);
+    window.removeEventListener('kite:accounts-changed', accountsSpy);
     h.unmount();
   });
 });

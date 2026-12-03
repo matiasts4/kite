@@ -156,7 +156,7 @@ export const PROVIDER_CONNECTION_METHODS: Record<string, ProviderConnectionMetho
     name: 'GitHub Copilot',
     vendor: 'GitHub',
     cliCommand: 'gh copilot auth',
-    cliInstallCommand: 'winget install --id GitHub.Copilot --exact',
+    cliInstallCommand: 'winget install --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements',
     cliDocUrl: 'https://docs.github.com/copilot',
     apiKeyProviderKey: 'copilot',
     apiKeyPlaceholder: 'ghp_...',

@@ -2,9 +2,15 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderQuotaStatus } from './types';
 import {
   collectExhaustedModelWindows,
+  disarmRecoveredQuotaAlerts,
   isWindowExhausted,
   isWindowLow,
+  normalizeUsageLimitMessage,
+  quotaAlertWindowKey,
+  readQuotaAlertedState,
   resolveModelQuotaWindow,
+  tryArmQuotaWindowAlert,
+  tryArmRuntimeUsageLimitAlert,
 } from './modelQuota';
 
 function makeAntigravityStatus(argonRemaining = 0, gemini5hRemaining = 0.73): ProviderQuotaStatus {
@@ -101,5 +107,68 @@ describe('modelQuota', () => {
     expect(exhausted).toHaveLength(1);
     expect(exhausted[0]?.providerId).toBe('antigravity');
     expect(exhausted[0]?.window.name).toContain('Gemini 4 Argon');
+  });
+
+  it('persists armed quota alerts, normalizes countdown messages, and keeps missing fallback windows armed', () => {
+    const map = new Map<string, string>();
+    const memoryStorage = {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (k: string) => map.get(k) ?? null,
+      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    } as Storage;
+
+    expect(tryArmQuotaWindowAlert('agy', 'Claude and GPT models (Five Hour)', 1_000, memoryStorage)).toBe(true);
+    expect(tryArmQuotaWindowAlert('antigravity', 'Claude and GPT models (Five Hour)', 2_000, memoryStorage)).toBe(false);
+
+    // Partial status omitting the CLI window (e.g. RPC fallback) keeps it armed
+    const rpcLike: ProviderQuotaStatus = {
+      ...makeAntigravityStatus(0.5, 0.9),
+      windows: [
+        {
+          name: 'Gemini Models (Five Hour)',
+          usagePercent: 10,
+          remainingFraction: 0.9,
+          resetsAt: '2026-11-29T00:26:21Z',
+          timeUntilResetMs: 1_000,
+          isExhausted: false,
+        },
+      ],
+    };
+    disarmRecoveredQuotaAlerts({ antigravity: rpcLike }, 3_000, memoryStorage);
+    expect(readQuotaAlertedState(3_000, memoryStorage).windows).toContain(
+      quotaAlertWindowKey('antigravity', 'Claude and GPT models (Five Hour)')
+    );
+
+    // Explicit recovery (>0%) disarms the window
+    const recovered = makeAntigravityStatus(0.5, 0.9);
+    disarmRecoveredQuotaAlerts({ antigravity: recovered }, 4_000, memoryStorage);
+    expect(readQuotaAlertedState(4_000, memoryStorage).windows).toEqual([]);
+
+    // Runtime countdown text normalizes out variable durations/timestamps
+    expect(
+      normalizeUsageLimitMessage('RESOURCE_EXHAUSTED: Resets in 1h30m5s at 2026-11-28T21:50:50Z.')
+    ).toBe(
+      normalizeUsageLimitMessage('RESOURCE_EXHAUSTED: Resets in 45m0s at 2026-11-28T21:51:02Z.')
+    );
+
+    expect(
+      tryArmRuntimeUsageLimitAlert('agy', 'Quota reached. Resets in 1h30m5s.', 10_000, 1_000, memoryStorage)
+    ).toBe(true);
+    expect(
+      tryArmRuntimeUsageLimitAlert('antigravity', 'Quota reached. Resets in 1h15m0s.', 10_000, 2_000, memoryStorage)
+    ).toBe(false);
+    // Past resetAtUnixMs auto-expires runtime dedup
+    expect(
+      tryArmRuntimeUsageLimitAlert('antigravity', 'Quota reached. Resets in 1h00m0s.', 20_000, 11_000, memoryStorage)
+    ).toBe(true);
   });
 });

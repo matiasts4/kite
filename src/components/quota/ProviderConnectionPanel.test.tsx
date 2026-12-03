@@ -35,14 +35,14 @@ describe('ProviderConnectionPanel', () => {
     );
 
     // Tab buttons
-    expect(screen.getByRole('tab', { name: /sesión cli \/ terminal/i })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /clave de api en bóveda/i })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /consola y enlaces/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /cli \/ terminal session/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /api key in vault/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /console & links/i })).toBeInTheDocument();
 
     // Default CLI tab shows the login command
     expect(screen.getByText('claude login')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /copiar comando/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /copiar e ir a terminal/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^copy command$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /copy & go to terminal/i })).toBeInTheDocument();
   });
 
   it('allows switching to API Key tab and saving a key into the vault', async () => {
@@ -56,7 +56,7 @@ describe('ProviderConnectionPanel', () => {
           providerId: 'codex',
           hasSession: false,
           sessionType: 'none',
-          statusLabel: 'No instalado',
+          statusLabel: 'Not installed',
           statusTone: 'idle',
         }}
         onCredentialChanged={handleChanged}
@@ -64,7 +64,7 @@ describe('ProviderConnectionPanel', () => {
     );
 
     // Switch to API Key tab
-    const apiKeyTab = screen.getByRole('tab', { name: /clave de api en bóveda/i });
+    const apiKeyTab = screen.getByRole('tab', { name: /api key in vault/i });
     await user.click(apiKeyTab);
 
     // Input is visible
@@ -73,16 +73,16 @@ describe('ProviderConnectionPanel', () => {
 
     // Type API key and save
     await user.type(input, 'sk-proj-test-1234567890');
-    const saveBtn = screen.getByRole('button', { name: /guardar clave en bóveda/i });
+    const saveBtn = screen.getByRole('button', { name: /save key to vault/i });
     expect(saveBtn).toBeEnabled();
 
     await user.click(saveBtn);
 
-    expect(await screen.findByText(/clave de api guardada y cifrada en tu bóveda/i)).toBeInTheDocument();
+    expect(await screen.findByText(/api key saved and encrypted in your vault/i)).toBeInTheDocument();
     expect(handleChanged).toHaveBeenCalled();
   });
 
-  it('copies command and navigates to terminal when clicking "Copiar e ir a Terminal"', async () => {
+  it('copies command and navigates to terminal when clicking "Copy & go to Terminal"', async () => {
     const user = userEvent.setup();
     const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
 
@@ -93,13 +93,13 @@ describe('ProviderConnectionPanel', () => {
           providerId: 'grok',
           hasSession: false,
           sessionType: 'none',
-          statusLabel: 'No instalado',
+          statusLabel: 'Not installed',
           statusTone: 'idle',
         }}
       />
     );
 
-    const termBtn = screen.getByRole('button', { name: /copiar e ir a terminal/i });
+    const termBtn = screen.getByRole('button', { name: /copy & go to terminal/i });
     await user.click(termBtn);
 
     expect(dispatchSpy).toHaveBeenCalledWith(
@@ -121,16 +121,16 @@ describe('ProviderConnectionPanel', () => {
           providerId: 'antigravity',
           hasSession: false,
           sessionType: 'none',
-          statusLabel: 'No instalado',
+          statusLabel: 'Not installed',
           statusTone: 'idle',
         }}
       />
     );
 
-    const portalTab = screen.getByRole('tab', { name: /consola y enlaces/i });
+    const portalTab = screen.getByRole('tab', { name: /console & links/i });
     await user.click(portalTab);
 
-    const portalBtn = screen.getByRole('button', { name: /abrir google ai studio/i });
+    const portalBtn = screen.getByRole('button', { name: /open google ai studio/i });
     expect(portalBtn).toBeInTheDocument();
 
     await user.click(portalBtn);
@@ -163,7 +163,7 @@ describe('ProviderConnectionPanel', () => {
           engine: 'antigravity',
           action: 'update',
           status: 'failed',
-          error: 'No se pudo ejecutar agy update',
+          error: 'Could not run agy update',
           startedAtUnixMs: Date.now(),
           finishedAtUnixMs: Date.now(),
         },
@@ -180,17 +180,71 @@ describe('ProviderConnectionPanel', () => {
           providerId: 'antigravity',
           hasSession: true,
           sessionType: 'cli_authenticated',
-          statusLabel: 'Conectada',
+          statusLabel: 'Connected',
           statusTone: 'ok',
         }}
       />
     );
 
-    expect(screen.getByText(/no se pudo ejecutar agy update/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /reintentar/i })).toBeInTheDocument();
+    expect(screen.getByText(/could not run agy update/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry update/i })).toBeInTheDocument();
     // Lifecycle card must not be nested inside the login-command header flex row
-    const loginHeading = screen.getByText(/comando de inicio de sesión/i);
+    const loginHeading = screen.getByText(/sign-in command/i);
     expect(loginHeading.parentElement?.querySelector('.qt-lifecycle')).toBeNull();
+    spy.mockRestore();
+  });
+
+  it('displays live lastLine while installing a not_installed CLI in CLI tab', async () => {
+    const agentUpdatesMod = await import('../../lib/agentUpdates');
+    const spy = vi.spyOn(agentUpdatesMod, 'useAgentUpdates').mockReturnValue({
+      summary: {
+        totalSupported: 1,
+        installedCount: 0,
+        outdatedCount: 0,
+        advisories: {
+          codex: {
+            engine: 'codex',
+            displayName: 'Codex',
+            state: 'not_installed',
+            currentVersion: null,
+            latestVersion: '0.172.0',
+            updateCommand: 'codex update',
+            installCommand: 'irm https://chatgpt.com/codex/install.ps1 | iex',
+            checkedAtUnixMs: Date.now(),
+          },
+        },
+        lastCheckedUnixMs: Date.now(),
+      },
+      activeJobs: {
+        codex: {
+          jobId: 'job-install-codex',
+          engine: 'codex',
+          action: 'install',
+          status: 'running',
+          lastLine: 'Extracting codex.exe...',
+          startedAtUnixMs: Date.now(),
+        },
+      },
+      isChecking: false,
+      refresh: vi.fn(),
+      triggerJob: vi.fn(),
+    });
+
+    render(
+      <ProviderConnectionPanel
+        providerId="codex"
+        detectedSession={{
+          providerId: 'codex',
+          hasSession: false,
+          sessionType: 'none',
+          statusLabel: 'Not installed',
+          statusTone: 'idle',
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/installing in background/i)).toBeInTheDocument();
+    expect(screen.getByText('Extracting codex.exe...')).toBeInTheDocument();
     spy.mockRestore();
   });
 });

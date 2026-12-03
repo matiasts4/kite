@@ -24,62 +24,147 @@ pub struct ExhaustedQuotaAlert {
     pub dedup_key: String,
 }
 
-#[cfg_attr(test, allow(dead_code))]
-fn seen_exhausted_windows() -> &'static Mutex<HashSet<(String, String, Option<String>)>> {
-    static CELL: OnceLock<Mutex<HashSet<(String, String, Option<String>)>>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(HashSet::new()))
+#[cfg(not(test))]
+const EXHAUSTED_ALERTS_STATE_KEY: &str = "quotaExhaustedArmedWindows";
+
+fn serialize_armed_windows(seen: &HashSet<(String, String)>) -> String {
+    let mut entries: Vec<(&str, &str)> = seen
+        .iter()
+        .map(|(p, w)| (p.as_str(), w.as_str()))
+        .collect();
+    entries.sort_unstable();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn deserialize_armed_windows(raw: &str) -> HashSet<(String, String)> {
+    serde_json::from_str::<Vec<(String, String)>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(p, w)| !p.trim().is_empty() && !w.trim().is_empty())
+        .collect()
+}
+
+fn seed_armed_windows_from_notifications(records: &[Value]) -> HashSet<(String, String)> {
+    let mut seeded = HashSet::new();
+    for rec in records {
+        let is_quota_kind = rec
+            .pointer("/kind/kind")
+            .and_then(|v| v.as_str())
+            == Some("modelQuotaExhausted");
+        if !is_quota_kind {
+            continue;
+        }
+        let provider_id = rec
+            .pointer("/target/id")
+            .and_then(|v| v.as_str())
+            .or_else(|| rec.pointer("/kind/requestKind").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let window_name = rec
+            .get("title")
+            .and_then(|v| v.as_str())
+            .and_then(|t| t.strip_prefix("Cuota agotada:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(prov), Some(win)) = (provider_id, window_name) {
+            seeded.insert((prov.to_string(), win.to_string()));
+        }
+    }
+    seeded
+}
+
+#[cfg(not(test))]
+fn load_initial_armed_windows() -> HashSet<(String, String)> {
+    if let Some(raw) = crate::persist::app_state_get(EXHAUSTED_ALERTS_STATE_KEY) {
+        return deserialize_armed_windows(&raw);
+    }
+    let records = { crate::persist::notifications().lock().unwrap().clone() };
+    let seeded = seed_armed_windows_from_notifications(&records);
+    if !seeded.is_empty() {
+        crate::persist::app_state_set(
+            EXHAUSTED_ALERTS_STATE_KEY,
+            &serialize_armed_windows(&seeded),
+        );
+    }
+    seeded
+}
+
+#[cfg(not(test))]
+fn seen_exhausted_windows() -> &'static Mutex<HashSet<(String, String)>> {
+    static CELL: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(load_initial_armed_windows()))
 }
 
 fn collect_new_exhausted_alerts_in(
-    seen: &mut HashSet<(String, String, Option<String>)>,
+    seen: &mut HashSet<(String, String)>,
     provider_id: &str,
     status: &ProviderQuotaStatus,
 ) -> Vec<ExhaustedQuotaAlert> {
-    if !status.is_available || !status.is_auth {
+    if !status.is_available || !status.is_auth || status.error.is_some() {
         return Vec::new();
     }
 
-    let exhausted_windows: Vec<(String, f64, Option<String>, Option<i64>)> =
-        if status.windows.is_empty() {
-            if status.primary_remaining_percent <= 0.0 {
-                vec![(
-                    status.display_name.clone(),
-                    0.0,
-                    status.primary_reset_at.clone(),
-                    status.time_until_reset_ms,
-                )]
-            } else {
-                Vec::new()
+    let is_local_rpc_fallback = provider_id == "antigravity"
+        && status.metadata.get("source").and_then(|v| v.as_str()) == Some("local_rpc");
+
+    if status.windows.is_empty() {
+        let win_name = status.display_name.clone();
+        let key = (provider_id.to_string(), win_name.clone());
+        if status.primary_remaining_percent <= 0.0 {
+            if seen.insert(key) {
+                let dedup_key = format!(
+                    "{}:{}:{}",
+                    provider_id,
+                    win_name,
+                    status.primary_reset_at.as_deref().unwrap_or("none")
+                );
+                return vec![ExhaustedQuotaAlert {
+                    provider_id: provider_id.to_string(),
+                    display_name: status.display_name.clone(),
+                    window_name: win_name,
+                    remaining_percent: 0.0,
+                    resets_at: status.primary_reset_at.clone(),
+                    time_until_reset_ms: status.time_until_reset_ms,
+                    dedup_key,
+                }];
             }
         } else {
-            status
-                .windows
-                .iter()
-                .filter(|w| w.is_exhausted || w.remaining_fraction <= 0.0 || w.usage_percent >= 100.0)
-                .map(|w| {
-                    (
-                        w.name.clone(),
-                        (w.remaining_fraction * 100.0).clamp(0.0, 100.0).round(),
-                        w.resets_at.clone(),
-                        w.time_until_reset_ms,
-                    )
-                })
-                .collect()
-        };
-
-    // Re-arm once a window recovers (> 0%) or advances to a new reset window.
-    seen.retain(|(prov, win, rst)| {
-        if prov != provider_id {
-            return true;
+            seen.remove(&key);
         }
-        exhausted_windows
-            .iter()
-            .any(|(ew, _, erst, _)| ew == win && erst == rst)
-    });
+        return Vec::new();
+    }
+
+    let mut exhausted_windows: Vec<(String, f64, Option<String>, Option<i64>)> = Vec::new();
+    for w in &status.windows {
+        let exhausted =
+            w.is_exhausted || w.remaining_fraction <= 0.0 || w.usage_percent >= 100.0;
+        if exhausted {
+            exhausted_windows.push((
+                w.name.clone(),
+                (w.remaining_fraction * 100.0).clamp(0.0, 100.0).round(),
+                w.resets_at.clone(),
+                w.time_until_reset_ms,
+            ));
+        } else {
+            // Disarm only when this exact window is explicitly observed recovered (> 0%).
+            seen.remove(&(provider_id.to_string(), w.name.clone()));
+        }
+    }
+
+    // If Antigravity temporarily fell back to local RPC while a CLI pool window is armed,
+    // keep the CLI armed entry intact and suppress noisy per-model fallback alerts.
+    if is_local_rpc_fallback {
+        let has_armed_non_rpc_window = seen.iter().any(|(prov, win)| {
+            prov == provider_id && !status.windows.iter().any(|w| &w.name == win)
+        });
+        if has_armed_non_rpc_window {
+            return Vec::new();
+        }
+    }
 
     let mut alerts = Vec::new();
     for (window_name, remaining_percent, resets_at, time_until_reset_ms) in exhausted_windows {
-        let key = (provider_id.to_string(), window_name.clone(), resets_at.clone());
+        let key = (provider_id.to_string(), window_name.clone());
         if seen.insert(key) {
             let dedup_key = format!(
                 "{}:{}:{}",
@@ -113,13 +198,24 @@ fn publish_synced_quota_effects(
     }
 
     let mut new_alerts = Vec::new();
+    let mut armed_snapshot_to_persist: Option<String> = None;
+    {
+        if let Ok(mut guard) = seen_exhausted_windows().lock() {
+            let before = guard.clone();
+            for (prov, status) in fresh_statuses {
+                new_alerts.extend(collect_new_exhausted_alerts_in(&mut guard, prov, status));
+            }
+            if *guard != before {
+                armed_snapshot_to_persist = Some(serialize_armed_windows(&guard));
+            }
+        }
+    }
     for (prov, status) in fresh_statuses {
         crate::account_switcher::record_active_quota_snapshot_for_provider(prov, status);
         crate::account_switcher::auto_switch::on_fresh_quota_status(prov, status);
-
-        if let Ok(mut guard) = seen_exhausted_windows().lock() {
-            new_alerts.extend(collect_new_exhausted_alerts_in(&mut guard, prov, status));
-        }
+    }
+    if let Some(serialized) = armed_snapshot_to_persist {
+        crate::persist::app_state_set(EXHAUSTED_ALERTS_STATE_KEY, &serialized);
     }
 
     let app = crate::get_app_handle();
@@ -644,7 +740,7 @@ mod tests {
 
     #[test]
     fn test_collect_new_exhausted_alerts_dedupes_same_reset_window_and_rearms() {
-        let mut seen: HashSet<(String, String, Option<String>)> = HashSet::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
         let mut status = default_provider_status("antigravity");
         status.is_available = true;
         status.is_auth = true;
@@ -679,13 +775,111 @@ mod tests {
         // Recovery clears the armed entry so a future drop to 0% alerts again.
         status.windows[1].is_exhausted = false;
         status.windows[1].remaining_fraction = 1.0;
+        status.windows[1].usage_percent = 0.0;
         assert!(collect_new_exhausted_alerts_in(&mut seen, "antigravity", &status).is_empty());
 
         status.windows[1].is_exhausted = true;
         status.windows[1].remaining_fraction = 0.0;
+        status.windows[1].usage_percent = 100.0;
         status.windows[1].resets_at = Some("2026-11-29T05:16:50Z".to_string());
         let rearmed = collect_new_exhausted_alerts_in(&mut seen, "antigravity", &status);
         assert_eq!(rearmed.len(), 1);
+    }
+
+    #[test]
+    fn test_collect_new_exhausted_alerts_ignores_reset_drift_and_rpc_fallback_without_recovery() {
+        let mut seen = HashSet::new();
+        let mut cli_status = default_provider_status("antigravity");
+        cli_status.is_available = true;
+        cli_status.is_auth = true;
+        cli_status.primary_remaining_percent = 90.0;
+        cli_status
+            .metadata
+            .insert("source".to_string(), serde_json::json!("agy CLI"));
+        cli_status.windows = vec![
+            crate::quota::types::QuotaWindow {
+                name: "Gemini Models (Five Hour)".to_string(),
+                usage_percent: 10.0,
+                remaining_fraction: 0.90,
+                resets_at: Some("2026-11-29T00:26:21Z".to_string()),
+                time_until_reset_ms: Some(15_000_000),
+                is_exhausted: false,
+            },
+            crate::quota::types::QuotaWindow {
+                name: "Claude and GPT models (Five Hour)".to_string(),
+                usage_percent: 100.0,
+                remaining_fraction: 0.0,
+                resets_at: Some("2026-11-28T21:50:50Z".to_string()),
+                time_until_reset_ms: Some(5_000_000),
+                is_exhausted: true,
+            },
+        ];
+
+        assert_eq!(
+            collect_new_exhausted_alerts_in(&mut seen, "antigravity", &cli_status).len(),
+            1
+        );
+
+        // Reset timestamp shifting while remaining at 0% must NOT re-alert
+        cli_status.windows[1].resets_at = Some("2026-11-28T21:51:02Z".to_string());
+        assert!(
+            collect_new_exhausted_alerts_in(&mut seen, "antigravity", &cli_status).is_empty(),
+            "reset timestamp drift at 0% must not re-alert"
+        );
+
+        // Temporary fallback to local_rpc with different per-model window names must NOT
+        // disarm the CLI pool window nor fire noisy fallback alerts
+        let mut rpc_status = default_provider_status("antigravity");
+        rpc_status.is_available = true;
+        rpc_status.is_auth = true;
+        rpc_status
+            .metadata
+            .insert("source".to_string(), serde_json::json!("local_rpc"));
+        rpc_status.windows = vec![crate::quota::types::QuotaWindow {
+            name: "Claude Opus 5.5".to_string(),
+            usage_percent: 100.0,
+            remaining_fraction: 0.0,
+            resets_at: Some("2026-11-28T21:50:50Z".to_string()),
+            time_until_reset_ms: Some(5_000_000),
+            is_exhausted: true,
+        }];
+        assert!(
+            collect_new_exhausted_alerts_in(&mut seen, "antigravity", &rpc_status).is_empty(),
+            "local_rpc fallback while CLI pool is armed must not emit noisy per-model alerts"
+        );
+
+        // Returning to CLI poll still at 0% must remain silent
+        assert!(
+            collect_new_exhausted_alerts_in(&mut seen, "antigravity", &cli_status).is_empty(),
+            "returning to CLI status after fallback must not re-alert"
+        );
+    }
+
+    #[test]
+    fn test_armed_windows_roundtrip_and_notification_seeding() {
+        let records = vec![
+            serde_json::json!({
+                "id": "quota_antigravity:Claude and GPT models (Five Hour):2026-11-28T21:50:50Z",
+                "target": { "source": "accountVault", "id": "antigravity" },
+                "kind": { "kind": "modelQuotaExhausted", "requestKind": "antigravity" },
+                "title": "Cuota agotada: Claude and GPT models (Five Hour)"
+            }),
+            serde_json::json!({
+                "id": "other-notif-1",
+                "kind": { "kind": "settled", "outcome": "completed" },
+                "title": "Finished"
+            }),
+        ];
+        let seeded = seed_armed_windows_from_notifications(&records);
+        assert_eq!(seeded.len(), 1);
+        assert!(seeded.contains(&(
+            "antigravity".to_string(),
+            "Claude and GPT models (Five Hour)".to_string()
+        )));
+
+        let raw = serialize_armed_windows(&seeded);
+        let restored = deserialize_armed_windows(&raw);
+        assert_eq!(restored, seeded);
     }
 
     #[test]

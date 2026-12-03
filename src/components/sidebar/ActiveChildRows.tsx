@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BrandLogo } from '../ui/BrandLogo';
 import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
+import { SubagentRoleIcon } from '../ui/SubagentRoleIcon';
 import {
   getActiveSubagentInspection,
   openSubagentInRightDock,
@@ -8,11 +9,15 @@ import {
   type OpenRightDockSubagentDetail,
 } from '../../lib/subagentNav';
 import {
+  humanizeActivityText,
+  plainPreviewLine,
+} from '../views/chat/subagentRunHelpers';
+import {
   childAttentionLabel,
   childDisplayLabel,
   classifyChildAttention,
-  type RosterChildCandidate,
 } from '../views/chat/threadInteraction';
+import type { SidebarChildSubagentItem } from './types';
 
 export const DEFAULT_VISIBLE_CHILD_ROWS = 3;
 
@@ -20,7 +25,7 @@ export interface ActiveChildRowsProps {
   parentId: string;
   parentTitle: string;
   workspaceId?: string | null;
-  childrenList: RosterChildCandidate[];
+  childrenList: SidebarChildSubagentItem[];
   selectedThreadId?: string | null;
   onSelectParent?: (parentId: string) => void;
 }
@@ -74,6 +79,12 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
         const attention = classifyChildAttention(child);
         const statusLabel = childAttentionLabel(attention);
         const label = childDisplayLabel(child);
+        const activityPreview = child.latestActivity
+          ? plainPreviewLine(humanizeActivityText(child.latestActivity))
+          : '';
+        const showActivity = Boolean(
+          activityPreview && activityPreview.toLowerCase() !== label.toLowerCase(),
+        );
         const childThreadId =
           child.childThreadId ?? (child.subagentId ? undefined : child.id);
         const isInspected = Boolean(
@@ -92,10 +103,16 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
             key={child.subagentId || child.id}
             type="button"
             className={`chat-thread-child-row chat-thread-child-row--${attention}${
+              showActivity ? ' chat-thread-child-row--with-activity' : ''
+            }${
               isInspected ? ' chat-thread-child-row--inspected' : ''
             }`}
             aria-label={`${label}, ${statusLabel}`}
-            title={`Inspect ${label} (${child.provider || 'antigravity'}) in Subagents dock`}
+            title={
+              showActivity
+                ? `Inspect ${label} (${child.provider || 'antigravity'}) · ${activityPreview}`
+                : `Inspect ${label} (${child.provider || 'antigravity'}) in Subagents dock`
+            }
             onClick={() => {
               if (selectedThreadId !== parentId) {
                 onSelectParent?.(parentId);
@@ -113,12 +130,23 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
               });
             }}
           >
+            <SubagentRoleIcon
+              typeName={child.typeName}
+              role={label}
+              status={attention === 'running' ? 'running' : 'waiting'}
+              size={12}
+            />
             <BrandLogo
               engine={child.provider || 'antigravity'}
-              size={12}
+              size={11}
               className="chat-thread-row__logo"
             />
-            <span className="chat-thread-child-row__title">{label}</span>
+            <span className="chat-thread-child-row__copy">
+              <span className="chat-thread-child-row__title">{label}</span>
+              {showActivity && (
+                <span className="chat-thread-child-row__activity">{activityPreview}</span>
+              )}
+            </span>
             {attention === 'running' ? (
               <AgentStatusIndicator status="running" size={11} />
             ) : (

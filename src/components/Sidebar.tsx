@@ -17,8 +17,9 @@ import {
 } from './sidebar/types';
 import { SidebarFooter, SidebarContextMenu } from './sidebar/SidebarFooter';
 import { WorkspaceRoster } from './sidebar/WorkspaceRoster';
-import { AgentRoster } from './sidebar/AgentRoster';
+import { SidebarAgentsBand } from './sidebar/SidebarAgentsBand';
 import { ThreadRoster } from './sidebar/ThreadRoster';
+import type { ThreadStatusFilter } from './sidebar/SidebarQuickNav';
 import {
   PlusIcon,
   FolderOpenIcon,
@@ -41,23 +42,6 @@ export type ThreadSidebarCallbacks = {
   archivedCount?: number;
   onOpenRoutines?: () => void;
 };
-
-const RoutinesClockIcon: React.FC<{ size?: number }> = ({ size = 12 }) => (
-  <svg
-    aria-hidden="true"
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <circle cx="12" cy="12" r="10" />
-    <polyline points="12 6 12 12 16 14" />
-  </svg>
-);
 
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'kite:sidebar-width';
 export const SIDEBAR_DEFAULT_WIDTH = 252;
@@ -105,6 +89,7 @@ const SidebarInner: React.FC<
   hidden = false,
   onRailPresenceChange,
   mode,
+  activeThreadSurface,
   workspaces,
   agents,
   threads = [],
@@ -150,15 +135,30 @@ const SidebarInner: React.FC<
   onArchiveThread,
   onDeleteThread,
   onMoveWorkspace,
-  onMoveAgent,
+  onMoveAgent: _onMoveAgent,
   onRegenerateTitle,
   titlePending = false,
   onRestoreThread,
   onOpenRoutines,
   routinesOpen = false,
+  onOpenCommandPalette,
+  onOpenTemplates: _onOpenTemplates,
+  onOpenRooms,
+  onOpenAgentsHub,
+  onOpenNeedsYou,
+  needsYouCount: _needsYouCount,
+  activeAgentNav = null,
+  groupRooms,
+  selectedGroupId = null,
+  onSelectGroupRoom,
+  onNewGroupRoom,
+  workspaceGitSummaries,
+  runningAgentsCount,
+  onRailActivitySummaryChange,
 }) => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [threadFilter, setThreadFilter] = useState<ThreadStatusFilter>('all');
   const [createdAgents, setCreatedAgents] = useState<AgentProfile[]>([]);
   const [probedAvailability, setProbedAvailability] = useState<SidebarProps['availability']>();
   const [railActivity, setRailActivity] = useState<NonNullable<SidebarProps['agentActivity']>>({});
@@ -271,10 +271,13 @@ const SidebarInner: React.FC<
   }, [onSelectAgent]);
 
   const availabilityProbedRef = useRef(false);
+  const effectiveMode: 'code' | 'chat' = mode === 'code' ? 'code' : 'chat';
+  const effectiveThreadSurface: 'thread' | 'agent' =
+    activeThreadSurface ?? (mode === 'agent' ? 'agent' : 'thread');
 
   // Probe agent engine availability once per session instead of re-probing on every mode switch
   useEffect(() => {
-    if (mode !== 'agent' || availabilityProbedRef.current) return;
+    if (effectiveMode !== 'chat' || availabilityProbedRef.current) return;
     let cancelled = false;
 
     const apply = (
@@ -337,11 +340,11 @@ const SidebarInner: React.FC<
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [effectiveMode]);
 
   // Poll agent rail activity only when Sidebar is visible and document is visible
   useEffect(() => {
-    if (mode !== 'agent' || hidden) return;
+    if (effectiveMode !== 'chat' || hidden) return;
     let cancelled = false;
     let timer: number | null = null;
 
@@ -358,7 +361,20 @@ const SidebarInner: React.FC<
           Array<{
             agentId?: string;
             runningCount?: number;
+            runningSources?: string[];
             needsYou?: boolean;
+            needsYouCount?: number;
+            activeItemCount?: number;
+            pendingSuggestionsCount?: number;
+            usageLimited?: boolean;
+            usageLimitReason?: string | null;
+            childRuns?: Array<{
+              id: string;
+              title: string;
+              status: string;
+              threadId?: string | null;
+              worktree?: string | null;
+            }>;
             atUnixMs?: number | null;
             line?: string | null;
           }>
@@ -371,7 +387,13 @@ const SidebarInner: React.FC<
           if (!row.agentId) continue;
           next[row.agentId] = {
             runningCount: row.runningCount ?? 0,
+            runningSources: row.runningSources,
             needsYou: row.needsYou ?? false,
+            needsYouCount: row.needsYouCount,
+            activeItemCount: row.activeItemCount,
+            usageLimited: row.usageLimited,
+            usageLimitReason: row.usageLimitReason ?? undefined,
+            childRuns: row.childRuns,
             atUnixMs: row.atUnixMs ?? undefined,
             line: row.line ?? undefined,
           };
@@ -428,7 +450,7 @@ const SidebarInner: React.FC<
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [mode, hidden]);
+  }, [effectiveMode, hidden]);
 
   // Global listener to close context menu
   useEffect(() => {
@@ -463,8 +485,55 @@ const SidebarInner: React.FC<
     };
   }, [contextMenu, addMenuOpen]);
 
-  const headingTitle = mode === 'agent' ? 'Agents' : mode === 'code' ? 'Workspaces' : 'Threads';
-  const addTitle = mode === 'agent' ? 'New agent' : mode === 'code' ? 'Add workspace' : 'New thread';
+  const headingTitle = effectiveMode === 'code' ? 'Workspaces' : 'Threads';
+  const addTitle = effectiveMode === 'code' ? 'Add workspace' : 'New thread';
+
+  useEffect(() => {
+    if (!onRailActivitySummaryChange) return;
+    let runningCount = 0;
+    let computedNeedsYou = 0;
+    const ids = new Set([...Object.keys(agentActivity), ...Object.keys(railActivity)]);
+    for (const id of ids) {
+      const a = agentActivity[id];
+      const r = railActivity[id];
+      runningCount += Math.max(a?.runningCount ?? 0, r?.runningCount ?? 0);
+      const count = Math.max(a?.needsYouCount ?? 0, r?.needsYouCount ?? 0);
+      if (count > 0) {
+        computedNeedsYou += count;
+      } else if (a?.needsYou || r?.needsYou) {
+        computedNeedsYou += 1;
+      }
+    }
+    onRailActivitySummaryChange({ runningCount, needsYouCount: computedNeedsYou });
+  }, [agentActivity, railActivity, onRailActivitySummaryChange]);
+
+  const resolvedRunningCount = React.useMemo(() => {
+    if (runningAgentsCount !== undefined) return runningAgentsCount;
+    let total = 0;
+    const ids = new Set([...Object.keys(agentActivity), ...Object.keys(railActivity)]);
+    for (const id of ids) {
+      const a = agentActivity[id];
+      const r = railActivity[id];
+      total += Math.max(a?.runningCount ?? 0, r?.runningCount ?? 0);
+    }
+    return total;
+  }, [runningAgentsCount, agentActivity, railActivity]);
+
+  const handleOpenRoutinesClick = () => {
+    if (onOpenRoutines) {
+      onOpenRoutines();
+    } else {
+      window.dispatchEvent(
+        new CustomEvent('kite:op-request', {
+          detail: {
+            reqId: 'sidebar-routines',
+            kind: 'navigate-view',
+            payload: { view: 'routines' },
+          },
+        })
+      );
+    }
+  };
 
   const openNewAgent = () => {
     window.dispatchEvent(new CustomEvent('studio-new-agent'));
@@ -472,11 +541,7 @@ const SidebarInner: React.FC<
   };
 
   const handleAddClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (mode === 'agent') {
-      openNewAgent();
-    } else if (mode === 'chat') {
-      onNewChat();
-    } else if (mode === 'code') {
+    if (effectiveMode === 'code') {
       // Toggle menu for Local Folder, SSH
       const rect = e.currentTarget.getBoundingClientRect();
       setContextMenu({
@@ -534,76 +599,31 @@ const SidebarInner: React.FC<
           >
           {/* Primary Rail Section */}
           <section aria-labelledby="rail-heading" className="sidebar__primary">
-            <div className="sidebar__section-heading">
-              <button className="sidebar__heading-button" onClick={onShowModeHome} type="button">
-                <span id="rail-heading">{headingTitle}</span>
-              </button>
-              {mode === 'agent' && (
-                <button
-                  type="button"
-                  className={`sidebar__routines-button${routinesOpen ? ' sidebar__routines-button--active' : ''}`}
-                  aria-pressed={routinesOpen}
-                  onClick={() => {
-                    if (onOpenRoutines) {
-                      onOpenRoutines();
-                    } else {
-                      window.dispatchEvent(
-                        new CustomEvent('kite:op-request', {
-                          detail: {
-                            reqId: 'sidebar-routines',
-                            kind: 'navigate-view',
-                            payload: { view: 'routines' },
-                          },
-                        })
-                      );
-                    }
-                  }}
-                  aria-label="Routines"
-                  title={routinesOpen ? 'Back to Agents' : 'Open Routines'}
-                >
-                  <RoutinesClockIcon size={12} />
-                  <span>Routines</span>
+            {effectiveMode === 'chat' ? (
+              <h2 id="rail-heading" className="sr-only">
+                {headingTitle}
+              </h2>
+            ) : (
+              <div className="sidebar__section-heading">
+                <button className="sidebar__heading-button" onClick={onShowModeHome} type="button">
+                  <span id="rail-heading">{headingTitle}</span>
                 </button>
-              )}
-              <button
-                ref={addBtnRef}
-                aria-label={addTitle}
-                className="sidebar__add"
-                onClick={handleAddClick}
-                title={addTitle}
-                type="button"
-              >
-                <PlusIcon size={13} strokeWidth={2.4} />
-              </button>
-            </div>
+                <button
+                  ref={addBtnRef}
+                  aria-label={addTitle}
+                  className="sidebar__add"
+                  onClick={handleAddClick}
+                  title={addTitle}
+                  type="button"
+                >
+                  <PlusIcon size={13} strokeWidth={2.4} />
+                </button>
+              </div>
+            )}
 
             <div className="sidebar__list">
-              {/* ======================= AGENT MODE ======================= */}
-              {mode === 'agent' && (
-                <AgentRoster
-                  agents={agents}
-                  createdAgents={createdAgents}
-                  selectedAgentId={selectedAgentId}
-                  onSelectAgent={onSelectAgent}
-                  onNewAgent={openNewAgent}
-                  onNewAgentChat={onNewAgentChat}
-                  onTogglePinAgent={onTogglePinAgent}
-                  onMoveAgent={onMoveAgent}
-                  onDeleteAgent={onDeleteAgent}
-                  onOpenAgentSettings={onOpenAgentSettings}
-                  onInstallAgent={onInstallAgent}
-                  availability={availability}
-                  probedAvailability={probedAvailability}
-                  agentActivity={agentActivity}
-                  railActivity={railActivity}
-                  onOpenMenu={setContextMenu}
-                  contextMenuTargetId={contextMenu?.targetId}
-                  onUpdateAvailability={setProbedAvailability}
-                />
-              )}
-
               {/* ======================= CODE MODE ======================= */}
-              {mode === 'code' && (
+              {effectiveMode === 'code' && (
                 <WorkspaceRoster
                   workspaces={workspaces}
                   selectedWorkspaceId={selectedWorkspaceId}
@@ -618,19 +638,29 @@ const SidebarInner: React.FC<
                   onCloseWorkspaceTab={onCloseWorkspaceTab}
                   onRenameWorkspaceTab={onRenameWorkspaceTab}
                   workspaceSessions={workspaceSessions}
+                  gitSummaries={workspaceGitSummaries}
+                  onAddWorkspace={onAddWorkspace}
+                  onConnectSsh={onConnectSsh}
                 />
               )}
 
-              {/* ======================= CHAT MODE ======================= */}
-              {mode === 'chat' && (
+              {/* ======================= UNIFIED THREAD + AGENTS MODE ======================= */}
+              {effectiveMode === 'chat' && (
                 <ThreadRoster
                   threads={threads}
                   workspaces={workspaces}
-                  selectedThreadId={selectedThreadId}
+                  selectedThreadId={
+                    effectiveThreadSurface === 'thread' && !routinesOpen ? selectedThreadId : null
+                  }
                   onSelectThread={onSelectThread}
                   onNewChat={onNewChat}
                   onNewChatInWorkspace={onNewChatInWorkspace}
                   onAddWorkspace={onAddWorkspace}
+                  onCopyWorkspacePath={onCopyWorkspacePath}
+                  onTogglePinWorkspace={onTogglePinWorkspace}
+                  onRenameWorkspace={onRenameWorkspace}
+                  onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
+                  onMoveWorkspace={onMoveWorkspace}
                   onTogglePinThread={onTogglePinThread}
                   onRenameThread={onRenameThread}
                   onArchiveThread={onArchiveThread}
@@ -642,12 +672,53 @@ const SidebarInner: React.FC<
                   archivedCount={archivedCount}
                   onOpenMenu={setContextMenu}
                   contextMenuTargetId={contextMenu?.targetId}
+                  statusFilter={threadFilter}
+                  onStatusFilterChange={setThreadFilter}
+                  onOpenRoutines={handleOpenRoutinesClick}
+                  routinesOpen={routinesOpen}
+                  renderAgentsBand={({ searchQuery }) => (
+                    <SidebarAgentsBand
+                      agents={agents}
+                      createdAgents={createdAgents}
+                      selectedAgentId={selectedAgentId}
+                      isAgentSurfaceActive={
+                        effectiveThreadSurface === 'agent' &&
+                        !routinesOpen &&
+                        activeAgentNav !== 'templates' &&
+                        activeAgentNav !== 'rooms' &&
+                        activeAgentNav !== 'hub'
+                      }
+                      onSelectAgent={onSelectAgent}
+                      onNewAgent={openNewAgent}
+                      onNewAgentChat={onNewAgentChat}
+                      onTogglePinAgent={onTogglePinAgent}
+                      onDeleteAgent={onDeleteAgent}
+                      onOpenAgentSettings={onOpenAgentSettings}
+                      onInstallAgent={onInstallAgent}
+                      availability={availability}
+                      probedAvailability={probedAvailability}
+                      onUpdateAvailability={setProbedAvailability}
+                      agentActivity={agentActivity}
+                      railActivity={railActivity}
+                      onOpenMenu={setContextMenu}
+                      contextMenuTargetId={contextMenu?.targetId}
+                      searchQuery={searchQuery}
+                      activeAgentNav={activeAgentNav}
+                      onOpenNeedsYou={onOpenNeedsYou}
+                      onOpenRooms={onOpenRooms}
+                      onOpenAgentsHub={onOpenAgentsHub}
+                      groupRooms={groupRooms}
+                      selectedGroupId={selectedGroupId}
+                      onSelectGroupRoom={onSelectGroupRoom}
+                      onNewGroupRoom={onNewGroupRoom}
+                    />
+                  )}
                 />
               )}
             </div>
           </section>
 
-          {/* Authentic Sidebar Footer */}
+          {/* Compact Sidebar Utility Footer */}
           <SidebarFooter
             accountName={accountName}
             accountTier={accountTier}
@@ -656,6 +727,8 @@ const SidebarInner: React.FC<
             appearance={appearance}
             onToggleAppearance={onToggleAppearance}
             onOpenSettings={onOpenSettings}
+            onOpenCommandPalette={onOpenCommandPalette}
+            runningAgentsCount={resolvedRunningCount}
           />
 
           {/* Context Menu / Add Popup Menu Overlay */}

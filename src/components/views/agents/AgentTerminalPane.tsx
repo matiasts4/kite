@@ -2,12 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { TerminalView } from '../TerminalView';
 import { SquareTerminalIcon } from '../../code/codeIcons';
 import { invokeCommand } from '../../../lib/ipc';
+import {
+  AGENT_AVAILABILITY_CHANGED_EVENT,
+  getToolJobForEngine,
+  useAgentUpdates,
+} from '../../../lib/agentUpdates';
 import { markTerminalExited } from '../../../lib/terminalRegistry';
 import { suppressProactiveAnnouncement } from '../../../lib/operator/proactiveWatcher';
 import {
   BrandLogo,
   getEngineDisplayName,
+  getEngineInstallCommand,
   getEngineInstallHint,
+  getEngineInstallSupport,
+  normalizeEngineKey,
 } from './engineMetadata';
 import { AgentAutoPilot } from './AgentAutoPilot';
 import { AgentPaneResumeModal } from '../../modals/AgentPaneResumeModal';
@@ -69,6 +77,10 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [installed, setInstalled] = useState<boolean>(true);
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [startingInstall, setStartingInstall] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const { activeJobs, triggerJob } = useAgentUpdates();
   const engineName = getEngineDisplayName(engine);
 
   useEffect(() => {
@@ -77,23 +89,62 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
     setPhase(remembered ? 'loading' : 'suspended');
     setInlineError(null);
     setStopping(false);
+    setStartingInstall(false);
+    setInstallError(null);
+    setCopiedCommand(false);
   }, [key]);
 
   useEffect(() => {
     let cancelled = false;
+    const canonicalEngine = normalizeEngineKey(engine);
+    const applyAvailability = (payload?: {
+      teammates?: Array<{ engine?: string; installed?: boolean }>;
+    } | null) => {
+      const row = payload?.teammates?.find(
+        (item) =>
+          item.engine === engine ||
+          (item.engine ? normalizeEngineKey(item.engine) === canonicalEngine : false),
+      );
+      if (row) {
+        setInstalled(row.installed !== false);
+      }
+    };
+
     invokeCommand<{ teammates?: Array<{ engine?: string; installed?: boolean }> }>('get_agent_availability', {
       supportedSchemaVersion: 1,
     })
       .then((res) => {
-        if (cancelled) return;
-        const row = res.teammates?.find((item) => item.engine === engine);
-        setInstalled(row ? row.installed !== false : true);
+        if (!cancelled) applyAvailability(res);
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn('[AgentTerminalPane] get_agent_availability notice:', err);
         if (!cancelled) setInstalled(true);
       });
+
+    const handleAvailabilityChanged = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ teammates?: Array<{ engine?: string; installed?: boolean }> } | undefined>
+      ).detail;
+      if (detail?.teammates) {
+        if (!cancelled) applyAvailability(detail);
+        return;
+      }
+      invokeCommand<{ teammates?: Array<{ engine?: string; installed?: boolean }> }>('probe_agent_availability', {
+        supportedSchemaVersion: 1,
+        force: true,
+      })
+        .then((res) => {
+          if (!cancelled) applyAvailability(res);
+        })
+        .catch((err) => {
+          console.warn('[AgentTerminalPane] probe_agent_availability notice:', err);
+        });
+    };
+
+    window.addEventListener(AGENT_AVAILABILITY_CHANGED_EVENT, handleAvailabilityChanged);
     return () => {
       cancelled = true;
+      window.removeEventListener(AGENT_AVAILABILITY_CHANGED_EVENT, handleAvailabilityChanged);
     };
   }, [engine]);
 
@@ -147,7 +198,62 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
     </div>
   );
 
+  const handleCopyCommand = async (cmd: string) => {
+    try {
+      await navigator.clipboard?.writeText(cmd);
+      setCopiedCommand(true);
+      window.setTimeout(() => setCopiedCommand(false), 2000);
+    } catch {
+      setInstallError(`Copy command manually: ${cmd}`);
+    }
+  };
+
+  const handleInstallEngine = async () => {
+    setInstallError(null);
+    setStartingInstall(true);
+    try {
+      const started = await triggerJob(engine, 'install');
+      if (started?.status === 'failed') {
+        setInstallError(started.error || `Could not install ${engineName}.`);
+      } else if (started?.status === 'succeeded') {
+        const probed = await invokeCommand<{
+          teammates?: Array<{ engine?: string; installed?: boolean }>;
+        }>('probe_agent_availability', {
+          supportedSchemaVersion: 1,
+          force: true,
+        });
+        const canonicalEngine = normalizeEngineKey(engine);
+        const row = probed?.teammates?.find(
+          (item) =>
+            item.engine === engine ||
+            (item.engine ? normalizeEngineKey(item.engine) === canonicalEngine : false),
+        );
+        if (row) {
+          setInstalled(row.installed === true);
+        }
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : `Could not launch installer for ${engineName}.`;
+      setInstallError(message);
+    } finally {
+      setStartingInstall(false);
+    }
+  };
+
   if (!installed) {
+    const installSupport = getEngineInstallSupport(engine);
+    const installCmd = getEngineInstallCommand(engine);
+    const job = getToolJobForEngine(activeJobs, engine);
+    const isInstalling = startingInstall || job?.status === 'running';
+    const errorMessage =
+      installError ||
+      (!isInstalling && job?.status === 'failed'
+        ? job.error || `Could not install ${engineName}.`
+        : null);
+
     return (
       <div className="agent-terminal" data-state="idle">
         {notice}
@@ -155,15 +261,37 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
           <AlertIcon />
           <strong>{engineName} isn’t available on this system</strong>
           <span>{getEngineInstallHint(engine)}</span>
-          <button
-            type="button"
-            className="install-agent-button"
-            onClick={() => {
-              void invokeCommand('start_agent_install', { engine, supportedSchemaVersion: 1 }).catch(() => {});
-            }}
-          >
-            Install
-          </button>
+          <div className="agent-terminal__actions">
+            {installSupport === 'auto' && (
+              <button
+                type="button"
+                className="primary-button install-agent-button"
+                disabled={isInstalling}
+                onClick={() => void handleInstallEngine()}
+              >
+                {isInstalling
+                  ? 'Installing…'
+                  : errorMessage
+                    ? 'Retry installation'
+                    : 'Install'}
+              </button>
+            )}
+            {installCmd && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void handleCopyCommand(installCmd)}
+              >
+                {copiedCommand ? 'Copied' : 'Copy command'}
+              </button>
+            )}
+          </div>
+          {isInstalling && job?.lastLine ? <small>{job.lastLine}</small> : null}
+          {errorMessage ? (
+            <small className="agent-terminal__install-error" role="alert">
+              {errorMessage}
+            </small>
+          ) : null}
         </div>
       </div>
     );

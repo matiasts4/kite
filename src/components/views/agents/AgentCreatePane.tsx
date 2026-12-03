@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
+import {
+  installAgentTemplateWithParts,
+  listAgentTemplateCatalog,
+  type AgentTemplateCatalogItem,
+} from '../../../lib/ipc/agentTemplates';
 import type { AgentProfile } from '../../../types';
 import type { AvatarChoice } from '../../AgentAvatar';
 import { AgentAvatarCustomizer } from './AgentAvatarCustomizer';
@@ -21,34 +26,53 @@ import {
   CloseIcon,
 } from './agentIcons';
 import {
-  RECOMMENDED_SPECIALIST_TEMPLATES,
-  SPECIALIST_AGENT_PRESETS,
-  type SpecialistAgentPreset,
-} from './agentPresets';
-import {
   AgentDraftStagePanel,
   type DraftStage,
   type AgentDraftResult,
 } from './AgentDraftStagePanel';
+import {
+  AgentTemplatesGallery,
+  type CustomizeTemplatePayload,
+  type InstallTemplateSubmission,
+} from './AgentTemplatesGallery';
+import { FALLBACK_AGENT_TEMPLATES, mergeTemplateCatalog } from './agentTemplatesCatalog';
+import './agent-templates.css';
 
 const DRAFT_SCHEMA_VERSION = 1;
 
+function resolveTemplateDraftName(
+  agents: AgentProfile[],
+  payload: CustomizeTemplatePayload,
+): string {
+  const baseName = payload.customName || payload.template.name;
+  const exists = agents.some((a) => a.name.toLowerCase() === baseName.toLowerCase());
+  return exists ? `${baseName} (${payload.template.roleBadge})` : baseName;
+}
+
 export interface AgentCreatePaneProps {
   agents?: AgentProfile[];
+  initialMode?: 'gallery' | 'custom';
+  initialTemplateDraft?: CustomizeTemplatePayload | null;
   onCreated: (agent: AgentProfile) => void;
   onCancel: () => void;
 }
 
 export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   agents = [],
+  initialMode = 'gallery',
+  initialTemplateDraft = null,
   onCreated,
   onCancel,
 }) => {
-  const [name, setName] = useState('');
-  const [purpose, setPurpose] = useState('');
-  const [engine, setEngine] = useState('antigravity');
+  const [name, setName] = useState(() =>
+    initialTemplateDraft ? resolveTemplateDraftName(agents, initialTemplateDraft) : '',
+  );
+  const [purpose, setPurpose] = useState(() => initialTemplateDraft?.template.brief ?? '');
+  const [engine, setEngine] = useState(() => initialTemplateDraft?.engine ?? 'antigravity');
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
-  const [defaultMode, setDefaultMode] = useState<string | null>(null);
+  const [defaultMode, setDefaultMode] = useState<string | null>(
+    () => initialTemplateDraft?.template.defaultMode ?? null,
+  );
   const [effort, setEffort] = useState<string | null>(null);
   const [liveModels, setLiveModels] = useState<ModelOption[]>([]);
   const [modelsNote, setModelsNote] = useState<string | null>(null);
@@ -57,8 +81,13 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stage, setStage] = useState<DraftStage | null>(null);
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [installingTemplateId, setInstallingTemplateId] = useState<string | null>(null);
+  const [createMode, setCreateMode] = useState<'gallery' | 'custom'>(() =>
+    initialTemplateDraft ? 'custom' : initialMode,
+  );
+  const [catalogTemplates, setCatalogTemplates] = useState<AgentTemplateCatalogItem[]>(
+    FALLBACK_AGENT_TEMPLATES
+  );
+  const [galleryInstalling, setGalleryInstalling] = useState(false);
 
   const faceSeed = useRef<string>(
     typeof globalThis.crypto?.randomUUID === 'function'
@@ -68,9 +97,51 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const nameInputRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<DraftStage | null>(null);
   stageRef.current = stage;
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const prevDraftRef = useRef<CustomizeTemplatePayload | null | undefined>(initialTemplateDraft);
+  const prevModeRef = useRef<'gallery' | 'custom'>(initialMode);
 
   useEffect(() => {
-    nameInputRef.current?.focus({ preventScroll: true });
+    if (
+      prevDraftRef.current === initialTemplateDraft &&
+      prevModeRef.current === initialMode
+    ) {
+      return;
+    }
+    prevDraftRef.current = initialTemplateDraft;
+    prevModeRef.current = initialMode;
+    if (initialTemplateDraft) {
+      setName(resolveTemplateDraftName(agentsRef.current, initialTemplateDraft));
+      setPurpose(initialTemplateDraft.template.brief);
+      setEngine(initialTemplateDraft.engine);
+      setDefaultMode(initialTemplateDraft.template.defaultMode ?? null);
+      setError(null);
+      setCreateMode('custom');
+    } else {
+      setCreateMode(initialMode);
+    }
+  }, [initialTemplateDraft, initialMode]);
+
+  useEffect(() => {
+    if (createMode === 'custom') {
+      nameInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [createMode]);
+
+  useEffect(() => {
+    let active = true;
+    listAgentTemplateCatalog()
+      .then((res) => {
+        if (!active) return;
+        setCatalogTemplates(mergeTemplateCatalog(res?.categories, res?.templates));
+      })
+      .catch((err) => {
+        console.warn('[AgentCreatePane] Falling back to bundled template catalog:', err);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -164,37 +235,37 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
     agents.some((a) => a.name.toLowerCase() === trimmedName.toLowerCase());
   const canSubmit = trimmedName.length > 0 && !duplicateName && !creating;
 
-  const handleApplyPreset = (preset: SpecialistAgentPreset) => {
-    setSelectedPresetId(preset.id);
-    const exists = agents.some((a) => a.name.toLowerCase() === preset.name.toLowerCase());
-    setName(exists ? `${preset.name} (${preset.roleBadge})` : preset.name);
-    setPurpose(preset.brief);
-    setEngine(preset.engine);
-    setError(null);
-  };
-
-  const handleInstallRecommendedTemplate = async (templateId: string) => {
-    if (creating || installingTemplateId) return;
-    setInstallingTemplateId(templateId);
+  const handleInstallGalleryTemplate = async (submission: InstallTemplateSubmission) => {
+    if (creating || galleryInstalling) return;
+    setGalleryInstalling(true);
     setError(null);
     try {
-      const res = await invokeCommand<{
-        installed: boolean;
-        created: boolean;
-        templateId: string;
-        agentId: string;
-        agent?: AgentProfile;
-      }>('install_curated_agent_template', {
-        templateId,
+      const res = await installAgentTemplateWithParts({
+        templateId: submission.template.id,
+        customName: submission.customName,
+        engine: submission.engine,
+        enabledSkillIds: submission.enabledSkillIds,
+        enabledRoutineIds: submission.enabledRoutineIds,
+        confirmedByBuilder: true,
       });
       if (res?.agent) {
         onCreated(res.agent);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not install recommended specialist.');
+      console.warn('[AgentCreatePane] Gallery template install failed:', err);
+      setError(err instanceof Error ? err.message : 'Could not install agent template.');
     } finally {
-      setInstallingTemplateId(null);
+      setGalleryInstalling(false);
     }
+  };
+
+  const handleCustomizeTemplateInEditor = (payload: CustomizeTemplatePayload) => {
+    setName(resolveTemplateDraftName(agents, payload));
+    setPurpose(payload.template.brief);
+    setEngine(payload.engine);
+    setDefaultMode(payload.template.defaultMode ?? null);
+    setError(null);
+    setCreateMode('custom');
   };
 
   const handleCreate = async () => {
@@ -400,8 +471,53 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       </header>
 
       {stage === null ? (
-        <form
-          className="agent-editor__form"
+        <>
+          <div className="agent-editor__mode-bar">
+            <div className="agent-editor__mode-tabs" role="tablist" aria-label="Agent creation mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={createMode === 'gallery'}
+                className={`agent-editor__mode-tab${createMode === 'gallery' ? ' agent-editor__mode-tab--active' : ''}`}
+                disabled={creating || galleryInstalling}
+                onClick={() => {
+                  setError(null);
+                  setCreateMode('gallery');
+                }}
+              >
+                Templates Gallery
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={createMode === 'custom'}
+                className={`agent-editor__mode-tab${createMode === 'custom' ? ' agent-editor__mode-tab--active' : ''}`}
+                disabled={creating || galleryInstalling}
+                onClick={() => {
+                  setError(null);
+                  setCreateMode('custom');
+                }}
+              >
+                Custom / AI Draft
+              </button>
+            </div>
+          </div>
+
+          {createMode === 'gallery' ? (
+            <AgentTemplatesGallery
+              templates={catalogTemplates}
+              installing={galleryInstalling}
+              error={error}
+              onInstallTemplate={(submission) => void handleInstallGalleryTemplate(submission)}
+              onCustomizeInEditor={handleCustomizeTemplateInEditor}
+              onSelectBlankAgent={() => {
+                setError(null);
+                setCreateMode('custom');
+              }}
+            />
+          ) : (
+            <form
+              className="agent-editor__form"
           onKeyDown={(e) => {
             if (
               e.key === 'Enter' &&
@@ -441,74 +557,6 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 </span>
                 <AudioLinesIcon size={13} className="ai-create-row__wave" />
               </button>
-
-              {/* Recommended Specialists (Antigravity 1-Click Install) */}
-              <fieldset className="form-field">
-                <legend>Install Recommended Specialist (Antigravity)</legend>
-                <div className="agent-preset-grid">
-                  {RECOMMENDED_SPECIALIST_TEMPLATES.map((tpl) => {
-                    const isInstalling = installingTemplateId === tpl.id;
-                    return (
-                      <div key={tpl.id} className="agent-preset-card">
-                        <div className="agent-preset-card__top">
-                          <BrandLogo engine={tpl.engine} size={13} />
-                          <strong className="agent-preset-card__title">{tpl.name}</strong>
-                          <span className="agent-preset-card__badge">{tpl.roleBadge}</span>
-                        </div>
-                        <small className="agent-preset-card__summary">{tpl.summary}</small>
-                        <div className="agent-preset-card__actions">
-                          <button
-                            type="button"
-                            className="primary-button action-button--row"
-                            disabled={creating || installingTemplateId !== null}
-                            onClick={() => void handleInstallRecommendedTemplate(tpl.id)}
-                          >
-                            {isInstalling ? 'Installing…' : `Install ${tpl.name}`}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <p className="form-field__hint">
-                  Idempotently provisions the Antigravity specialist with full charter, linked skills, Places, and Knowledge Pack.
-                </p>
-              </fieldset>
-
-              {/* Preset Specialist Templates */}
-              <fieldset className="form-field">
-                <legend>Specialist Templates (1-Click Preset)</legend>
-                <div className="agent-preset-grid">
-                  {SPECIALIST_AGENT_PRESETS.map((preset) => {
-                    const isSelected = selectedPresetId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        disabled={creating}
-                        onClick={() => handleApplyPreset(preset)}
-                        className={`agent-preset-card${isSelected ? ' agent-preset-card--selected' : ''}`}
-                      >
-                        <div className="agent-preset-card__top">
-                          <BrandLogo engine={preset.engine} size={13} />
-                          <strong className="agent-preset-card__title">
-                            {preset.name}
-                          </strong>
-                          <span className="agent-preset-card__badge">
-                            {preset.roleBadge}
-                          </span>
-                        </div>
-                        <small className="agent-preset-card__summary">
-                          {preset.summary}
-                        </small>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="form-field__hint">
-                  Pick a preset to pre-fill a specialized teammate, or customize any field below.
-                </p>
-              </fieldset>
 
               <div className="form-field">
                 <label htmlFor="agent-name">Name</label>
@@ -697,6 +745,8 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
             </button>
           </footer>
         </form>
+          )}
+        </>
       ) : (
         <AgentDraftStagePanel
           stage={stage}

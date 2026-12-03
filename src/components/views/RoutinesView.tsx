@@ -8,6 +8,7 @@ import type {
   RoutinePermissionMode,
   RoutineOutputAction,
   RoutineRunRecord,
+  RoutineMode,
 } from './routines/types';
 import { RoutineRunHistoryDrawer } from './routines/RoutineRunHistoryDrawer';
 import {
@@ -286,6 +287,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
 
       const runResult = await invokeRoutineWithConflictRetry<{
         started: boolean;
+        skipped?: boolean;
         replayed: boolean;
         threadId: string | null;
         runId: string | null;
@@ -304,9 +306,11 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       }
 
       setStatusMessage({
-        type: 'success',
+        type: runResult.skipped ? 'info' : 'success',
         text: runResult.replayed
           ? `Routine request replayed. Thread: ${runResult.threadId || 'active'}`
+          : runResult.skipped
+          ? `Routine "${routine.name}" skipped by precheck (0 tokens used).`
           : `Routine "${routine.name}" started successfully.`,
       });
       setTimeout(() => setStatusMessage(null), 5000);
@@ -361,12 +365,21 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     maxRetries?: number;
     outputActions?: RoutineOutputAction[];
     notifyTeammateId?: string | null;
+    precheckCommand?: string | null;
+    oneShot?: boolean;
+    deadlineUnixMs?: number | null;
+    routineMode?: RoutineMode;
   }): Promise<boolean> => {
     if (readOnly) return false;
     setBusy(true);
 
     try {
       const agentId = draft.agentId || agents[0]?.id || 'c3333333-3333-4333-8333-333333333333';
+      const effectiveMode = draft.routineMode ?? 'standard';
+      const effectivePermission =
+        effectiveMode === 'look_around'
+          ? 'readOnly'
+          : (draft.permissionMode ?? editingRoutine?.permissionMode ?? 'readOnly');
 
       if (editingRoutine) {
         const updatedSnapshot = await invokeRoutineWithConflictRetry<RoutineCollection>(agentId, (rev) =>
@@ -380,10 +393,14 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               cadence: draft.cadence,
               triggerType: draft.triggerType,
               workspaceId: editingRoutine.workspaceId ?? workspaceId ?? null,
-              permissionMode: draft.permissionMode ?? editingRoutine.permissionMode ?? 'readOnly',
+              permissionMode: effectivePermission,
               maxRetries: draft.maxRetries ?? 0,
               outputActions: draft.outputActions ?? [],
               notifyTeammateId: draft.notifyTeammateId ?? null,
+              precheckCommand: draft.precheckCommand ?? null,
+              oneShot: Boolean(draft.oneShot),
+              deadlineUnixMs: draft.deadlineUnixMs ?? null,
+              routineMode: effectiveMode,
             },
           })
         );
@@ -403,10 +420,14 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               cadence: draft.cadence,
               triggerType: draft.triggerType,
               workspaceId: workspaceId ?? null,
-              permissionMode: draft.permissionMode ?? 'readOnly',
+              permissionMode: effectivePermission,
               maxRetries: draft.maxRetries ?? 0,
               outputActions: draft.outputActions ?? [],
               notifyTeammateId: draft.notifyTeammateId ?? null,
+              precheckCommand: draft.precheckCommand ?? null,
+              oneShot: Boolean(draft.oneShot),
+              deadlineUnixMs: draft.deadlineUnixMs ?? null,
+              routineMode: effectiveMode,
             },
           })
         );
@@ -597,8 +618,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               type="button"
               onClick={onBack}
               className="secondary-button routine-titlebar__back"
-              aria-label="Back to Agents"
-              title="Back to Agents"
+              aria-label="Back to Threads"
+              title="Back to Threads"
             >
               <ArrowLeft size={13} />
               <span>Back</span>

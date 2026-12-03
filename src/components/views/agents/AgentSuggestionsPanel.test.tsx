@@ -1,0 +1,184 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
+
+const mockInvokeCommand = vi.fn();
+
+vi.mock('../../../lib/ipc/core', () => ({
+  invokeCommand: (...args: unknown[]) => mockInvokeCommand(...args),
+}));
+
+describe('AgentSuggestionsPanel (S3)', () => {
+  beforeEach(() => {
+    mockInvokeCommand.mockReset();
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [
+            {
+              id: 'sug-1',
+              agentId: 'agent-1',
+              title: 'Add unit tests for precheck skips',
+              why: 'Precheck exit non-zero path had no regression assertion.',
+              ask: 'Add Rust unit tests verifying skipped run creation.',
+              link: 'src-tauri/src/routines.rs',
+              workspaceId: 'ws-1',
+              sourceRoutineId: 'r-1',
+              status: 'pending',
+              createdAtUnixMs: Date.now() - 120_000,
+              decidedAtUnixMs: null,
+            },
+          ],
+          dismissedTitles: ['Old dismissed suggestion'],
+          pendingCount: 1,
+        };
+      }
+      if (cmd === 'accept_agent_suggestion') {
+        return {
+          accepted: true,
+          suggestion: {
+            id: 'sug-1',
+            agentId: 'agent-1',
+            title: 'Add unit tests for precheck skips',
+            why: 'Precheck exit non-zero path had no regression assertion.',
+            ask: 'Add Rust unit tests verifying skipped run creation.',
+            status: 'accepted',
+            createdAtUnixMs: Date.now() - 120_000,
+            decidedAtUnixMs: Date.now(),
+          },
+          pendingCount: 0,
+        };
+      }
+      if (cmd === 'dismiss_agent_suggestion') {
+        return {
+          dismissed: true,
+          suggestion: {
+            id: 'sug-1',
+            agentId: 'agent-1',
+            title: 'Add unit tests for precheck skips',
+            why: 'Precheck exit non-zero path had no regression assertion.',
+            ask: 'Add Rust unit tests verifying skipped run creation.',
+            status: 'dismissed',
+            createdAtUnixMs: Date.now() - 120_000,
+            decidedAtUnixMs: Date.now(),
+          },
+          dismissedTitles: ['Old dismissed suggestion', 'Add unit tests for precheck skips'],
+          pendingCount: 0,
+        };
+      }
+      if (cmd === 'clear_dismissed_suggestions') {
+        return {
+          cleared: true,
+          clearedCount: 1,
+          dismissedTitles: [],
+          pendingCount: 1,
+        };
+      }
+      return null;
+    });
+  });
+
+  it('renders pending suggestions with Why and Link and starts chat on accept', async () => {
+    const onStartInChat = vi.fn();
+    render(<AgentSuggestionsPanel agentId="agent-1" onStartInChat={onStartInChat} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Add unit tests for precheck skips')).toBeInTheDocument();
+      expect(
+        screen.getByText('Precheck exit non-zero path had no regression assertion.'),
+      ).toBeInTheDocument();
+      expect(screen.getByText('src-tauri/src/routines.rs')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start in chat' }));
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('accept_agent_suggestion', {
+        agentId: 'agent-1',
+        suggestionId: 'sug-1',
+      });
+      expect(onStartInChat).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('No pending suggestions')).toBeInTheDocument();
+    });
+  });
+
+  it('dismisses suggestion and clears dismissed memory', async () => {
+    render(<AgentSuggestionsPanel agentId="agent-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Add unit tests for precheck skips')).toBeInTheDocument();
+    });
+
+    const clearBtn = screen.getByRole('button', { name: /Clear dismissed memory/i });
+    expect(clearBtn).toHaveTextContent('Clear dismissed memory (1)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('dismiss_agent_suggestion', {
+        agentId: 'agent-1',
+        suggestionId: 'sug-1',
+      });
+      expect(screen.getByText('No pending suggestions')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Clear dismissed memory/i })).toHaveTextContent(
+        'Clear dismissed memory (2)',
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear dismissed memory/i }));
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('clear_dismissed_suggestions', {
+        agentId: 'agent-1',
+      });
+      expect(screen.getByRole('button', { name: /Clear dismissed memory/i })).toBeDisabled();
+    });
+  });
+
+  it('refreshes live on suggestion/turn/focus events and renders Routines CTA when empty', async () => {
+    let calls = 0;
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_suggestions') {
+        calls += 1;
+        return {
+          agentId: 'agent-1',
+          suggestions: [],
+          dismissedTitles: [],
+          pendingCount: 0,
+        };
+      }
+      return null;
+    });
+
+    const onOpenRoutines = vi.fn();
+    render(<AgentSuggestionsPanel agentId="agent-1" onOpenRoutines={onOpenRoutines} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No pending suggestions')).toBeInTheDocument();
+    });
+    expect(calls).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Look-Around Routine' }));
+    expect(onOpenRoutines).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(
+      new CustomEvent('kite:agent-suggestions-changed', { detail: { agentId: 'agent-1' } }),
+    );
+    await waitFor(() => {
+      expect(calls).toBe(2);
+    });
+
+    window.dispatchEvent(
+      new CustomEvent('kite:agent-turn-settled', { detail: { agentId: 'agent-1' } }),
+    );
+    await waitFor(() => {
+      expect(calls).toBe(3);
+    });
+
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(calls).toBe(4);
+    });
+  });
+});

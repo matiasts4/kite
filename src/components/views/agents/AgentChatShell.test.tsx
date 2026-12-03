@@ -953,4 +953,66 @@ describe('AgentChatSurface teammate inbox deep-links', () => {
       screen.getByRole('button', { name: 'Show earlier messages (48 of 100 shown)' })
     ).toBeInTheDocument();
   });
+
+  it('renders the agent living AgentAvatar hero in draft state and tracks composer curious mood', () => {
+    const draftProps = {
+      agentId: 'agent-orion',
+      agentName: 'Orion',
+      agentAvatar: JSON.stringify({
+        form: 'capsule',
+        swatch: 5,
+        eyes: 'visor',
+        aura: 'orbit',
+        accessory: 'crown',
+      }),
+      engineLabel: 'Claude',
+      workspaceId: 'ws-1',
+      workspaceName: 'Workspace',
+      workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+      activeThread: null,
+      tabs: [],
+      selectedId: null,
+      isDraft: true,
+      running: false,
+      prompt: '',
+      attachments: [],
+      totalTokens: 0,
+      dynamicModels: [],
+      onNew: vi.fn(),
+      onSelect: vi.fn(),
+      onRename: vi.fn(),
+      onArchive: vi.fn(),
+      onChangePrompt: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onPickAttachments: vi.fn(),
+      onStageFiles: vi.fn(),
+      onStagePaths: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onUpdateConfig: vi.fn(),
+    };
+
+    const { container, rerender } = render(
+      createElement(MotionProvider, null, createElement(AgentChatSurface, draftProps))
+    );
+
+    const heroSvg = container.querySelector('.agent-chat-hero svg.agent-avatar');
+    expect(heroSvg).toBeInTheDocument();
+    expect(heroSvg).toHaveAttribute('data-variant', 'hero');
+    expect(heroSvg).toHaveAttribute('data-mood', 'idle');
+    expect(heroSvg?.querySelector('[data-ap-eyes="visor"]')).toBeInTheDocument();
+    expect(heroSvg?.querySelector('[data-ap-accessory="crown"]')).toBeInTheDocument();
+
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, { ...draftProps, prompt: 'Drafting a plan' })
+      )
+    );
+    expect(container.querySelector('.agent-chat-hero svg.agent-avatar')).toHaveAttribute(
+      'data-mood',
+      'curious'
+    );
+  });
 });

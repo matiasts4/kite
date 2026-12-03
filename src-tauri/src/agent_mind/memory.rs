@@ -1,6 +1,7 @@
 use crate::agent_mind::skills::{
     check_skill_eligibility, is_skill_enabled, parse_skill_frontmatter,
     read_linked_skill_content_in_roots, read_skill_source, read_skills, read_skills_meta,
+    resolve_skill_file,
 };
 use crate::agent_mind::types::{
     AgentMindError, TextRecord, MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET, USER_CHAR_BUDGET,
@@ -50,6 +51,7 @@ fn read_shared_user_record(root: &Path, agent_id: &str) -> TextRecord {
 
 pub fn load_agent_mind_at(root: &Path, agent_id: &str) -> Result<Value, AgentMindError> {
     ensure_agent_id(agent_id)?;
+    let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
     let dir = root.join(agent_id);
     let memory = read_text_record(&dir.join("memory.txt"), "memoryUnreadable");
     let user = read_shared_user_record(root, agent_id);
@@ -307,6 +309,9 @@ pub(crate) fn write_agent_memory_at_with_budget(
             ));
         }
     }
+    if target == "memory" {
+        let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
+    }
     let path = memory_path(root, agent_id, target)?;
     let revision_path = if target == "user" && !path.exists() {
         let legacy = root.join(agent_id).join("user.txt");
@@ -326,6 +331,16 @@ pub(crate) fn write_agent_memory_at_with_budget(
             "Kite could not store this agent data.",
         )
     })?;
+    if target == "memory" {
+        let md_path = crate::agent_mind::home::memory_markdown_path(root, agent_id);
+        prepare_file(root, &md_path)?;
+        fs::write(&md_path, text).map_err(|_| {
+            AgentMindError::new(
+                "agent_data_failed",
+                "Kite could not store MEMORY.md.",
+            )
+        })?;
+    }
     let _ = sync_agent_instructions(root, agent_id);
     load_agent_mind_at(root, agent_id)
 }
@@ -381,7 +396,8 @@ pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
         }
     }
 
-    doc.push_str("Kite Code automatically synchronizes this context from memory, builder context, skills, and teammates.\n\n");
+    doc.push_str("Kite Code automatically synchronizes this context from memory, builder context, skills, and teammates.\n");
+    doc.push_str("Operating Context Rule: Learned and linked skills listed below are focus accelerators, never a closed ceiling. Always inspect and use the active workspace's own conventions, scripts, global or workspace skills, MCP servers, and available tools whenever the task calls for them.\n\n");
 
     if !source.memory.trim().is_empty() {
         doc.push_str("## Long-Term Memory (memory.txt)\n\n");
@@ -549,6 +565,32 @@ pub fn compile_snapshot_instructions_with_context_at(
     workspace_roots: &[PathBuf],
     home: &Path,
 ) -> String {
+    compile_snapshot_instructions_with_turn_context_at(
+        root,
+        agent_id,
+        role,
+        memory,
+        user,
+        skill_ids,
+        linked_skill_refs,
+        workspace_roots,
+        home,
+        None,
+    )
+}
+
+pub fn compile_snapshot_instructions_with_turn_context_at(
+    root: &Path,
+    agent_id: &str,
+    role: &str,
+    memory: &str,
+    user: &str,
+    skill_ids: &[String],
+    linked_skill_refs: &[String],
+    workspace_roots: &[PathBuf],
+    home: &Path,
+    completed_turns: Option<usize>,
+) -> String {
     let dir = root.join(agent_id);
     let agent_opt = {
         let items = crate::persist::agents().lock().unwrap();
@@ -564,45 +606,46 @@ pub fn compile_snapshot_instructions_with_context_at(
         if !seen_local.insert(id.as_str()) || !is_skill_enabled(&skills_meta, id) {
             continue;
         }
-        let skill_file = dir.join("skills").join(format!("{id}.md"));
-        if let Ok(Some(src)) = read_skill_source(&skill_file) {
-            let (fm, body) = parse_skill_frontmatter(&src);
-            let (eligible, _) = check_skill_eligibility(&fm);
-            if !eligible {
+        if let Some(skill_file) = resolve_skill_file(root, agent_id, id) {
+            if let Ok(Some(src)) = read_skill_source(&skill_file) {
+                let (fm, body) = parse_skill_frontmatter(&src);
+                let (eligible, _) = check_skill_eligibility(&fm);
+                if !eligible {
+                    continue;
+                }
+                let name = fm
+                    .name
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| id.to_string());
+                let description = fm.description.unwrap_or_default();
+                if fm.manual_only {
+                    manual_skills.push(ManualSkillCatalogEntry {
+                        ref_or_id: id.to_string(),
+                        name,
+                        description,
+                        path: skill_file.to_string_lossy().to_string(),
+                        context_mode: fm.context_mode,
+                    });
+                } else {
+                    let body_opt = (!body.is_empty()).then_some(body);
+                    skill_records.push(SkillRecord {
+                        id: id.to_string(),
+                        name,
+                        description,
+                        body: body_opt,
+                        context_mode: fm.context_mode,
+                    });
+                }
                 continue;
             }
-            let name = fm
-                .name
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| id.to_string());
-            let description = fm.description.unwrap_or_default();
-            if fm.manual_only {
-                manual_skills.push(ManualSkillCatalogEntry {
-                    ref_or_id: id.to_string(),
-                    name,
-                    description,
-                    path: skill_file.to_string_lossy().to_string(),
-                    context_mode: fm.context_mode,
-                });
-            } else {
-                let body_opt = (!body.is_empty()).then_some(body);
-                skill_records.push(SkillRecord {
-                    id: id.to_string(),
-                    name,
-                    description,
-                    body: body_opt,
-                    context_mode: fm.context_mode,
-                });
-            }
-        } else {
-            skill_records.push(SkillRecord {
-                id: id.to_string(),
-                name: id.to_string(),
-                description: String::new(),
-                body: None,
-                context_mode: "inline".to_string(),
-            });
         }
+        skill_records.push(SkillRecord {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            body: None,
+            context_mode: "inline".to_string(),
+        });
     }
 
     let mut seen_refs = HashSet::new();
@@ -708,18 +751,7 @@ pub fn compile_snapshot_instructions_with_context_at(
         if !teammates.is_empty() {
             doc.push_str("## Teammates\n\nYou can collaborate with other agents via Kite agent messaging:\n\n");
             for t in teammates {
-                let r = if !t.brief.is_empty() {
-                    &t.brief
-                } else {
-                    &t.purpose
-                };
-                let first_sentence = r
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(120)
-                    .collect::<String>();
+                let first_sentence = summarize_teammate_role(&t.brief, &t.purpose);
                 doc.push_str(&format!("- **{}** (`{}`): {}\n", t.name, t.id, first_sentence));
             }
             doc.push_str("\n");
@@ -741,7 +773,75 @@ pub fn compile_snapshot_instructions_with_context_at(
     if !knowledge_manifest.is_empty() {
         doc.push_str(&knowledge_manifest);
     }
+
+    let soul_record = read_text_record(&dir.join("SOUL.md"), "soulUnreadable");
+    let soul_trimmed = soul_record.text.trim();
+    if !soul_trimmed.is_empty() {
+        doc.push_str("## Soul & Persona (SOUL.md)\n\n");
+        doc.push_str(soul_trimmed);
+        doc.push_str("\n\n");
+    }
+
+    let topics = crate::agent_mind::home::list_agent_memory_topics_at(root, agent_id)
+        .unwrap_or_default();
+    if !topics.is_empty() {
+        doc.push_str("## Topic Memory Index (memory/*.md)\n\n");
+        doc.push_str("Focused topic files stored in this agent home:\n\n");
+        for topic in topics.iter().take(40) {
+            let preview_snippet = if topic.preview.is_empty() {
+                String::new()
+            } else {
+                let short: String = topic.preview.chars().take(100).collect();
+                format!(" — {short}")
+            };
+            doc.push_str(&format!(
+                "- **{}** (`memory/{}.md`, {} bytes){}\n",
+                topic.title, topic.slug, topic.byte_size, preview_snippet
+            ));
+        }
+        if topics.len() > 40 {
+            doc.push_str(&format!("- ...and {} more topic files.\n", topics.len() - 40));
+        }
+        doc.push('\n');
+    }
+
+    if let Ok(delta) = crate::agent_mind::home::compute_agent_mind_turn_delta_at(root, agent_id, false) {
+        if delta.changed && !delta.notices.is_empty() {
+            doc.push_str("## Turn Memory Sync Notices\n\n");
+            doc.push_str("Home files changed since the previous turn snapshot:\n\n");
+            for notice in &delta.notices {
+                doc.push_str(&format!("- {notice}\n"));
+            }
+            doc.push('\n');
+        }
+    }
+
+    let turns = completed_turns
+        .unwrap_or_else(|| crate::agent_mind::home::count_completed_turns_for_agent(agent_id));
+    if turns == 0 {
+        doc.push_str(crate::agent_mind::home::FIRST_RUN_RULES);
+    }
+
     doc
+}
+
+fn summarize_teammate_role(brief: &str, purpose: &str) -> String {
+    let raw = if !brief.trim().is_empty() {
+        brief
+    } else {
+        purpose
+    };
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .or_else(|| {
+            raw.lines()
+                .map(|l| l.trim().trim_start_matches('#').trim())
+                .find(|l| !l.is_empty())
+        })
+        .unwrap_or("");
+    line.chars().take(120).collect()
 }
 
 fn resolve_authorized_places(place_display_names: &[String]) -> Vec<String> {
@@ -776,6 +876,7 @@ fn resolve_authorized_places(place_display_names: &[String]) -> Vec<String> {
 
 /// Builds the complete compiled agent instruction document reading current state on disk.
 pub fn build_compiled_agent_instructions(root: &Path, agent_id: &str) -> String {
+    let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
     let dir = root.join(agent_id);
     let mem = read_text_record(&dir.join("memory.txt"), "memoryUnreadable").text;
     let usr = read_shared_user_record(root, agent_id).text;
@@ -812,10 +913,13 @@ pub fn compile_agent_instructions(agent_id: &str) -> String {
 pub fn sync_agent_instructions(root: &Path, agent_id: &str) -> io::Result<()> {
     let dir = root.join(agent_id);
     let _ = fs::create_dir_all(&dir);
+    let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
+    let _ = crate::agent_mind::home::sync_agent_home_metadata_at(root, agent_id);
     let doc = build_compiled_agent_instructions(root, agent_id);
+    let claude_doc = format!("@AGENTS.md\n\n{doc}");
 
     let _ = fs::write(dir.join("AGENTS.md"), &doc);
-    let _ = fs::write(dir.join("CLAUDE.md"), &doc);
+    let _ = fs::write(dir.join("CLAUDE.md"), &claude_doc);
     let _ = fs::write(dir.join("README.md"), &doc);
     Ok(())
 }
@@ -1066,6 +1170,10 @@ pub fn apply_post_turn_reflection_at(
     if mode == "auto" {
         let _ = fs::create_dir_all(&dir);
         let _ = fs::write(&mem_file, &combined);
+        let _ = fs::write(
+            crate::agent_mind::home::memory_markdown_path(root, agent_id),
+            &combined,
+        );
         let _ = sync_agent_instructions(root, agent_id);
         return None;
     }

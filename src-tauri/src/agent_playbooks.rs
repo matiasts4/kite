@@ -482,11 +482,11 @@ pub fn default_stage_runner(
         .ok_or_else(|| format!("Stage '{}' failed to start chat turn.", stage.title))?
         .to_string();
 
-    let timeout_secs = crate::agents::load_agent_autonomy_config(&stage.agent_profile_id)
-        .max_duration_secs
-        .unwrap_or(900)
-        .clamp(30, 7200);
-    let settled = await_turn_settlement(&thread_id, &chat_run_id, Duration::from_secs(timeout_secs));
+    let timeout = crate::chat::runtime::spawn::autonomous_outer_wait_timeout(
+        crate::agents::load_agent_autonomy_config(&stage.agent_profile_id).max_duration_secs,
+        900,
+    );
+    let settled = await_turn_settlement(&thread_id, &chat_run_id, timeout);
     if provisioned_worktree {
         crate::chat::subagents::try_remove_clean_worktree(&thread_id);
     }

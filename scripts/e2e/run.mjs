@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchIsolatedDesktop } from './launch-desktop.mjs';
 import { captureArtifactScreenshot } from './assertions.mjs';
+import { cleanArtifacts, formatBytes } from '../clean-artifacts.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -216,6 +217,17 @@ async function main() {
   const results = [];
   for (const specPath of specPaths) {
     results.push(await runSingleSpec(specPath, runArtifactsRoot, sabotageMode));
+  }
+
+  try {
+    const cleaned = cleanArtifacts({ repoRoot: REPO_ROOT, includeTemp: true, quiet: true });
+    if (cleaned.reclaimedBytes > 0) {
+      console.log(
+        `[clean-artifacts] Pruned ${formatBytes(cleaned.reclaimedBytes)} (${cleaned.removedEntries} stale entries).`,
+      );
+    }
+  } catch {
+    // Non-fatal post-E2E artifact hygiene
   }
 
   const passed = results.filter((r) => r.ok).length;

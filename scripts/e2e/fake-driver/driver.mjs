@@ -13,6 +13,28 @@ const DRIVER_VERSIONS = {
 };
 
 const FAKE_MODELS_OUTPUT = [
+  'gemini-4-neon-low\tGemini 4 Neon (Low)',
+  'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+  'gemini-4-neon-high\tGemini 4 Neon (High)',
+  'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+  'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
+  'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
+  'gemini-4-carbon-high\tGemini 4 Carbon (High)',
+  'gemini-4-carbon-xhigh\tGemini 4 Carbon (XHigh)',
+  'gemini-4-argon-low\tGemini 4 Argon (Low)',
+  'gemini-4-argon-medium\tGemini 4 Argon (Medium)',
+  'gemini-4-argon-high\tGemini 4 Argon (High)',
+  'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
+  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+  'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+  'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
+  'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
+  'claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)',
+  'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+  'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+  'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
+  'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
+  'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
   'gemini-2.5-flash\tGemini 2.5 Flash',
   'gemini-2.5-pro\tGemini 2.5 Pro',
   'claude-sonnet-4-6\tClaude Sonnet 4.6',
@@ -45,6 +67,7 @@ function extractPromptFromArgs(driver, args) {
     '--mode',
     '--model',
     '--effort',
+    '--settings',
     '--resume',
     '--conversation',
     '-m',
@@ -314,6 +337,57 @@ async function runSteps(steps, context) {
   return exitCode;
 }
 
+async function runAgyStreamJson(driver, scenario, args) {
+  const convId = `fake-agy-${Date.now()}`;
+  emitJsonLine({ event: 'init', conversation_id: convId });
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let frame;
+    try {
+      frame = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (frame.event === 'user') {
+      const prompt = String(frame.message?.content ?? '');
+      const settingsIdx = args.indexOf('--settings');
+      const settingsArg = settingsIdx >= 0 ? args[settingsIdx + 1] : null;
+      appendCallLog({
+        ts: Date.now(),
+        driver,
+        kind: 'stream-json-turn',
+        args,
+        prompt,
+        settings: settingsArg,
+      });
+      const context = {
+        driver,
+        prompt,
+        isChild: Boolean(process.env.KITE_ADDRESS && process.env.KITE_ADDRESS.startsWith('thread:')),
+      };
+      const rule = matchRule(scenario, context);
+      const steps = rule?.steps || [
+        { delayMs: 80, textDelta: 'ORCH_STREAM_OK ' },
+        { delayMs: 120, textDelta: settingsArg || 'no-settings' },
+      ];
+      await runSteps(steps, context);
+      if (!steps.some((s) => s.result)) {
+        emitJsonLine({
+          event: 'result',
+          result: {
+            status: 'SUCCESS',
+            usage: { input_tokens: 10, output_tokens: 12 },
+            duration_seconds: 0.1,
+          },
+        });
+      }
+    }
+  }
+  return 0;
+}
+
 async function runAcpStdio(driver, scenario) {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
@@ -389,6 +463,13 @@ async function main() {
   }
 
   const scenario = loadScenario();
+  if (
+    (driver === 'agy' || driver === 'antigravity') &&
+    args.includes('--input-format') &&
+    args.includes('stream-json')
+  ) {
+    return runAgyStreamJson(driver, scenario, args);
+  }
   if ((args[0] === 'agent' && args[1] === 'stdio') || args.includes('--acp')) {
     return runAcpStdio(driver, scenario);
   }

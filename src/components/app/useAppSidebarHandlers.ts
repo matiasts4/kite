@@ -17,8 +17,10 @@ import {
   restoreArchivedChat,
   deleteChatThread,
 } from '../../lib/ipc';
+import { setSidebarAgentHidden } from '../../lib/sidebarAgentPrefs';
 import type { Workspace, AgentProfile } from '../../types';
 import type { WorkMode } from '../Sidebar';
+import { requestThreadSplit } from '../../lib/threadSplitNav';
 
 export interface UseAppSidebarHandlersOptions {
   setWorkspaces: React.Dispatch<React.SetStateAction<Workspace[]>>;
@@ -104,6 +106,9 @@ export function useAppSidebarHandlers({
   }, [loadBootstrap]);
 
   const handleTogglePinAgent = useCallback(async (id: string, pinned: boolean) => {
+    if (pinned) {
+      setSidebarAgentHidden(id, false);
+    }
     try {
       const updated = await setAgentPinned(id, pinned);
       setAgents(updated);
@@ -199,6 +204,7 @@ export function useAppSidebarHandlers({
   const handleArchiveThread = useCallback(async (id: string) => {
     try {
       await archiveChatThread(id);
+      requestThreadSplit({ action: 'remove-thread', threadId: id });
       await loadThreads();
       if (selectedThreadId === id) {
         setSelectedThreadId(null);
@@ -221,6 +227,7 @@ export function useAppSidebarHandlers({
   const handleDeleteThread = useCallback(async (id: string) => {
     try {
       await deleteChatThread(id);
+      requestThreadSplit({ action: 'remove-thread', threadId: id });
       await loadThreads();
       if (selectedThreadId === id) {
         setSelectedThreadId(null);

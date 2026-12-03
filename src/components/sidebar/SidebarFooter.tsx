@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
+import { Search } from 'lucide-react';
 import { usePresence } from '../../motion/usePresence';
 import { MOTION_EXIT_MS } from '../../motion/contract';
 import { surfaceMotion } from '../../motion/standard/surfaces';
@@ -8,6 +9,7 @@ import { SunIcon, MoonIcon, SettingsIcon } from './sidebarIcons';
 import type { ContextMenuState } from './types';
 import { UpdateDetailCard, UpdateCircularButton } from './UpdatePill';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
+import './sidebar-pro.css';
 
 export interface SidebarFooterProps {
   accountName?: string;
@@ -20,6 +22,8 @@ export interface SidebarFooterProps {
   appearance: 'dark' | 'light';
   onToggleAppearance: () => void;
   onOpenSettings: () => void;
+  onOpenCommandPalette?: () => void;
+  runningAgentsCount?: number;
 }
 
 export const SidebarFooter: React.FC<SidebarFooterProps> = ({
@@ -27,6 +31,8 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   appearance,
   onToggleAppearance,
   onOpenSettings,
+  onOpenCommandPalette,
+  runningAgentsCount = 0,
 }) => {
   const { state } = useAppUpdater();
   const [showUpdateDetails, setShowUpdateDetails] = useState(false);
@@ -54,8 +60,15 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           title={accountName ? `${accountName} · Account settings` : 'Account settings'}
           type="button"
         >
-          <span aria-hidden="true" className="account-row__avatar">
-            {accountName ? accountName.trim().charAt(0).toUpperCase() : 'K'}
+          <span className="account-row__avatar-wrap">
+            <span aria-hidden="true" className="account-row__avatar">
+              {accountName ? accountName.trim().charAt(0).toUpperCase() : 'K'}
+            </span>
+            <span
+              aria-hidden="true"
+              className="account-row__online-dot"
+              data-testid="sidebar-online-dot"
+            />
           </span>
           <span className="account-row__copy">
             <span className="account-row__name">
@@ -63,6 +76,29 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
             </span>
           </span>
         </button>
+
+        {runningAgentsCount > 0 && (
+          <span
+            className="sidebar-footer__running-pill"
+            data-testid="sidebar-footer-running"
+            title={`${runningAgentsCount} running`}
+          >
+            <span aria-hidden="true" className="sidebar-footer__running-dot" />
+            <span>{runningAgentsCount}</span>
+          </span>
+        )}
+
+        {onOpenCommandPalette && (
+          <button
+            aria-label="Command palette"
+            className="chrome-button"
+            onClick={onOpenCommandPalette}
+            title="Command palette (Ctrl+K)"
+            type="button"
+          >
+            <Search size={13} aria-hidden="true" />
+          </button>
+        )}
 
         {/* Circular update button */}
         <UpdateCircularButton
@@ -120,7 +156,7 @@ export const SidebarContextMenu: React.FC<SidebarContextMenuProps> = ({ contextM
   const menuElement = (
     <motion.div
       {...surfaceMotion('menu', { exitMs: MOTION_EXIT_MS })}
-      className="ui-menu scroll-quiet"
+      className="ui-menu sidebar-context-menu scroll-quiet"
       role="menu"
       style={
         {

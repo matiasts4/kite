@@ -19,6 +19,7 @@ import { QueuedRunsControl, type QueuedRunRow } from '../chat/QueuedRunsControl'
 import { ChatComposer } from '../chat/ChatComposer';
 import { ConsultativeDraftCard } from '../chat/ConsultativeDraftCard';
 import { AgentReflectionCard } from '../chat/AgentReflectionCard';
+import { AgentOfferCard, parseAgentOfferBlocks } from './AgentOfferCard';
 import type { ApprovalDecision } from '../chat/ChatApprovalCard';
 import { buildComposerChangedFilesProps } from '../chat/pane/threadTurnHelpers';
 import { SessionLifecycleBar } from '../chat/SessionLifecycleBar';
@@ -32,7 +33,7 @@ import type { DriverDeclaration, SessionProjection } from '../../../lib/session/
 import { ArchivedChatsModal } from '../modals/ArchivedChatsModal';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import { useThreadFailureBanner } from '../chat/ThreadErrorBanner';
-import { ThemeHeroFigure } from '../../theme/ThemeHeroFigure';
+import { AgentAvatar } from '../../AgentAvatar';
 import {
   invokeCommand,
   listWorkspaceBranches,
@@ -53,6 +54,8 @@ import type {
   ExtendedChatThread,
   ChatAttachment,
   ModelOption,
+  OrchestratorCatalogConfig,
+  OrchestratorSelection,
   ChatProvider,
   ChatMode,
 } from '../chat/types';
@@ -110,6 +113,7 @@ interface TeammateMessage {
 export interface AgentChatSurfaceProps {
   agentId: string;
   agentName: string;
+  agentAvatar?: string | null;
   engineLabel: string;
   workspaceId?: string | null;
   workspaces?: any[];
@@ -121,6 +125,7 @@ export interface AgentChatSurfaceProps {
   draftMode?: ChatMode;
   draftModel?: string | null;
   draftEffort?: string | null;
+  draftOrchestrator?: OrchestratorSelection | null;
   draftAgent?: string | null;
   activeThread: ExtendedChatThread | null;
   tabs: AgentChatTab[];
@@ -131,6 +136,7 @@ export interface AgentChatSurfaceProps {
   attachments: ChatAttachment[];
   totalTokens: number;
   dynamicModels: ModelOption[];
+  orchestratorConfig?: OrchestratorCatalogConfig | null;
   dynamicAgents?: any[];
   ensureDynamicAgents?: (provider: ChatProvider) => void;
   /** Declaration supplied by the session layer for the active thread. */
@@ -163,6 +169,7 @@ export interface AgentChatSurfaceProps {
     mode?: ChatMode;
     model?: string | null;
     effort?: string | null;
+    orchestrator?: OrchestratorSelection | null;
     plan?: boolean;
     agent?: string | null;
     connectionId?: string | null;
@@ -272,6 +279,9 @@ interface AgentChatTranscriptContentProps {
   onDismissReflection: (note: string | null) => void;
   enterFor: (id: string) => boolean;
   onEditUserMessage: (text: string) => void;
+  dismissedOfferKeys: Set<string>;
+  onDismissOffer: (offerKey: string) => void;
+  onOfferCustomize: () => void;
 }
 
 const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptContent({
@@ -294,6 +304,9 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
   onDismissReflection,
   enterFor,
   onEditUserMessage,
+  dismissedOfferKeys,
+  onDismissOffer,
+  onOfferCustomize,
 }: AgentChatTranscriptContentProps) {
   return (
     <div className="chat-transcript__column">
@@ -353,15 +366,38 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
                 enterFor={enterFor}
               />
             ) : (
-              <ChatItemRow
-                item={row.item}
-                threadId={threadId}
-                workspaceId={effectiveWsId}
-                subagentRuns={subagentRuns}
-                swarmState={swarmState}
-                enter={enterFor(row.item.id)}
-                onEditUserMessage={onEditUserMessage}
-              />
+              <>
+                <ChatItemRow
+                  item={row.item}
+                  threadId={threadId}
+                  workspaceId={effectiveWsId}
+                  subagentRuns={subagentRuns}
+                  swarmState={swarmState}
+                  enter={enterFor(row.item.id)}
+                  onEditUserMessage={onEditUserMessage}
+                />
+                {row.item.kind === 'assistant' && !row.item.streaming && row.item.text
+                  ? parseAgentOfferBlocks(row.item.text).map((block, offerIdx) => {
+                      const offerKey = `${row.item.id}:${offerIdx}:${block.offer.templateId ?? block.offer.name}`;
+                      if (dismissedOfferKeys.has(offerKey)) return null;
+                      return (
+                        <AgentOfferCard
+                          key={offerKey}
+                          offer={block.offer}
+                          workspacePath={effectiveWsId}
+                          onCreated={(createdAgent) => {
+                            window.dispatchEvent(
+                              new CustomEvent('studio-agent-created', { detail: createdAgent })
+                            );
+                            window.dispatchEvent(new CustomEvent('kite:agents-changed'));
+                          }}
+                          onCustomize={() => onOfferCustomize()}
+                          onDismiss={() => onDismissOffer(offerKey)}
+                        />
+                      );
+                    })
+                  : null}
+              </>
             )}
           </React.Fragment>
         );
@@ -400,6 +436,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
 export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   agentId,
   agentName,
+  agentAvatar = null,
   engineLabel,
   workspaceId,
   workspaces,
@@ -410,6 +447,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   draftMode,
   draftModel,
   draftEffort,
+  draftOrchestrator = null,
   draftAgent,
   activeThread,
   tabs,
@@ -420,6 +458,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   attachments,
   totalTokens,
   dynamicModels,
+  orchestratorConfig = null,
   dynamicAgents = [],
   ensureDynamicAgents,
   driverDeclaration,
@@ -537,8 +576,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         selectedModel: effectiveModel,
         dynamicModels,
         dynamicAgents,
+        orchestratorConfig: effectiveProvider === 'antigravity' ? orchestratorConfig : null,
       }),
-    [driverDeclaration, effectiveProvider, effectiveModel, dynamicModels, dynamicAgents]
+    [driverDeclaration, effectiveProvider, effectiveModel, dynamicModels, dynamicAgents, orchestratorConfig]
   );
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -548,6 +588,17 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const [editingTitle, setEditingTitle] = useState<string>('');
   const [archivedModalOpen, setArchivedModalOpen] = useState(false);
   const [dismissedReflectionNote, setDismissedReflectionNote] = useState<string | null>(null);
+  const [dismissedOfferKeys, setDismissedOfferKeys] = useState<Set<string>>(() => new Set());
+  const handleDismissOffer = useCallback((offerKey: string) => {
+    setDismissedOfferKeys((prev) => {
+      const next = new Set(prev);
+      next.add(offerKey);
+      return next;
+    });
+  }, []);
+  const handleOfferCustomize = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('studio-new-agent'));
+  }, []);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_AGENT_ROWS);
 
   const [queuedRuns, setQueuedRuns] = useState<QueuedRunRow[]>(activeThread?.queuedRuns ?? []);
@@ -1382,6 +1433,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     onDismissReflection={(note) => setDismissedReflectionNote(note)}
                     enterFor={enterFor}
                     onEditUserMessage={handleEditUserMessage}
+                    dismissedOfferKeys={dismissedOfferKeys}
+                    onDismissOffer={handleDismissOffer}
+                    onOfferCustomize={handleOfferCustomize}
                   />
                 </AgentTranscriptMotion>
               )}
@@ -1396,10 +1450,17 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               transition={reducedMotion ? tweens.instant : tweens.fade}
               className="chat-draft-hero agent-chat-hero scroll-quiet"
             >
-              <ThemeHeroFigure
-                mood={prompt.trim().length > 0 ? 'curious' : 'idle'}
-                triggerKey={effectiveThreadId ?? agentId}
+              <AgentAvatar
+                id={agentId}
+                name={agentName}
+                avatar={agentAvatar}
                 variant="hero"
+                size={96}
+                interactive
+                mood={prompt.trim().length > 0 ? 'curious' : 'idle'}
+                state={running ? 'running' : 'idle'}
+                triggerKey={effectiveThreadId ?? agentId}
+                label={`${agentName} companion`}
               />
               <h1>What should we build?</h1>
               <p>Pick a thread above or start typing below to hand real work to {agentName}.</p>
@@ -1437,6 +1498,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               threadProvider={effectiveProvider}
               threadModel={effectiveModel}
               threadEffort={activeThread ? activeThread.effort || null : draftEffort ?? null}
+              threadOrchestrator={
+                activeThread ? activeThread.orchestrator ?? null : draftOrchestrator ?? null
+              }
               threadPlan={activeThread ? Boolean((activeThread as any).plan) : false}
               threadAgent={effectiveAgent}
               threadBranch={gitBranch}

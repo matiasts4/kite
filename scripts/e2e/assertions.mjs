@@ -49,7 +49,7 @@ export async function waitForBootCoverCleared(page, timeoutMs = 15_000) {
       return Boolean(document.querySelector('fieldset[aria-label="Work mode"]'));
     },
     null,
-    { timeout: timeoutMs }
+    { timeout: timeoutMs, polling: 150 }
   );
 }
 

@@ -9,7 +9,7 @@ vi.mock('../../hooks/useAppUpdater', () => ({
   checkSilently: vi.fn(),
 }));
 
-describe('Update Components - Cursor-inspired Update Experience', () => {
+describe('Update Components - Desktop Update Experience', () => {
   const mockUpdateAndRestart = vi.fn();
   const mockRestart = vi.fn();
 
@@ -82,10 +82,11 @@ describe('Update Components - Cursor-inspired Update Experience', () => {
 
     // Detail Card
     expect(screen.getByTestId('update-detail-card')).toBeInTheDocument();
+    expect(screen.getByText('New version')).toBeInTheDocument();
     expect(screen.getByText('v0.1.2')).toBeInTheDocument();
     expect(screen.getByText('Fixes terminal render and memory usage.')).toBeInTheDocument();
 
-    const actionBtn = screen.getByRole('button', { name: /Actualizar y reiniciar/i });
+    const actionBtn = screen.getByRole('button', { name: /Update and restart/i });
     expect(actionBtn).toBeInTheDocument();
 
     await user.click(actionBtn);
@@ -115,7 +116,7 @@ describe('Update Components - Cursor-inspired Update Experience', () => {
 
     // Both button and card show percentage
     expect(screen.getByText('64')).toBeInTheDocument();
-    expect(screen.getByText(/64% descargado/i)).toBeInTheDocument();
+    expect(screen.getByText(/64% downloaded/i)).toBeInTheDocument();
   });
 
   it('renders ready state with green restart button and triggers restart on click', async () => {
@@ -149,7 +150,7 @@ describe('Update Components - Cursor-inspired Update Experience', () => {
     expect(mockRestart).toHaveBeenCalledTimes(1);
 
     // Clicking restart button inside card also calls restart
-    const restartBtn = screen.getByRole('button', { name: /Reiniciar para aplicar/i });
+    const restartBtn = screen.getByRole('button', { name: /Restart to update/i });
     await user.click(restartBtn);
     expect(mockRestart).toHaveBeenCalledTimes(2);
   });
@@ -173,7 +174,7 @@ describe('Update Components - Cursor-inspired Update Experience', () => {
 
     render(<UpdateDetailCard isOpen={true} onClose={onClose} />);
 
-    const closeBtn = screen.getByLabelText('Cerrar panel de actualización');
+    const closeBtn = screen.getByLabelText('Close update panel');
     await user.click(closeBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -202,7 +203,7 @@ describe('Update Components - Cursor-inspired Update Experience', () => {
     vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
       state: {
         status: 'error',
-        error: { code: 'net_err', message: 'No se pudo conectar con el servidor de descargas', detail: '10061' },
+        error: { code: 'net_err', message: 'Could not connect to download server', detail: '10061' },
       },
       currentVersion: '0.1.0',
       isAvailable: false,
@@ -226,10 +227,10 @@ describe('Update Components - Cursor-inspired Update Experience', () => {
     expect(circularBtn).toBeInTheDocument();
     expect(circularBtn).toHaveClass('update-circular-btn--error');
 
-    expect(screen.getByText('Aviso de actualización')).toBeInTheDocument();
-    expect(screen.getByText(/No se pudo conectar con el servidor de descargas/i)).toBeInTheDocument();
+    expect(screen.getByText('Update notice')).toBeInTheDocument();
+    expect(screen.getByText(/Could not connect to download server/i)).toBeInTheDocument();
 
-    const retryBtn = screen.getByRole('button', { name: /Reintentar actualización/i });
+    const retryBtn = screen.getByRole('button', { name: /Retry update/i });
     expect(retryBtn).toBeInTheDocument();
 
     await user.click(retryBtn);

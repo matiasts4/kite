@@ -6,13 +6,24 @@
 
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane,
 html[data-surface-glass='true'] body.kite-app .pane.agent-editor,
-html[data-surface-glass='true'] body.kite-app .pane.empty-roster-surface {
+html[data-surface-glass='true'] body.kite-app .pane.empty-roster-surface,
+html[data-surface-glass='true'] body.kite-app .pane.agents-hub {
   background: var(--glass-island-bg) !important;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border: 0;
   border-radius: 0;
   box-shadow: none;
+}
+
+.agent-pane__loading-fallback {
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  height: 100%;
+  background: transparent;
 }
 
 .agent-pane {
@@ -36,17 +47,30 @@ html[data-surface-glass='true'] body.kite-app .pane.empty-roster-surface {
   display: none;
 }
 
+.agent-pane__header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.agent-pane__header-actions .running-pill {
+  margin-left: 0;
+}
+
+.agent-pane__header .agent-header-btn,
 .agent-pane__header .agent-edit-toggle {
   width: auto;
-  height: var(--vl-control-sm, 26px);
-  min-height: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm);
+  min-height: var(--vl-control-sm);
   padding: 0 10px;
-  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.1));
-  border-radius: var(--control-radius, 8px);
-  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius);
+  background: var(--chip-fill);
   color: var(--text-secondary);
-  font-size: var(--text-caption, 11px);
-  font-weight: var(--weight-medium, 500);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
   line-height: 1;
   white-space: nowrap;
   display: inline-flex;
@@ -54,21 +78,48 @@ html[data-surface-glass='true'] body.kite-app .pane.empty-roster-surface {
   gap: 5px;
   flex: 0 0 auto;
   cursor: pointer;
-  transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease-out),
-    color var(--duration-ink, 120ms) var(--ease-ink, ease-out),
-    border-color var(--duration-ink, 120ms) var(--ease-ink, ease-out);
+  transition: background-color var(--duration-ink) var(--ease-ink),
+    color var(--duration-ink) var(--ease-ink),
+    border-color var(--duration-ink) var(--ease-ink);
 }
 
+.agent-pane__header .agent-header-btn:hover,
 .agent-pane__header .agent-edit-toggle:hover {
-  background: var(--hover-fill, rgba(255, 255, 255, 0.1));
+  background: var(--hover-fill);
   color: var(--text-primary);
-  border-color: var(--control-stroke-hover, rgba(255, 255, 255, 0.22));
+  border-color: var(--control-stroke-hover);
 }
 
+.agent-pane__header .agent-header-btn--active,
 .agent-pane__header .agent-edit-toggle--active {
-  background: var(--selected-fill, rgba(255, 255, 255, 0.14));
+  background: var(--selected-fill);
   color: var(--text-primary);
-  border-color: var(--panel-stroke, rgba(255, 255, 255, 0.18));
+  border-color: var(--vl-stroke-strong);
+}
+
+.agent-header-btn__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  flex: 0 0 auto;
+}
+
+.agent-empty-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent-empty-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-md);
+  min-height: var(--vl-control-md);
+  border-radius: var(--control-radius);
 }
 
 /* 2. Nested Container Transparency (Glass & Non-Glass Cleanliness) ------- */
@@ -330,6 +381,19 @@ html[data-surface-glass='true'] body.kite-app .agent-inbox__message {
   padding: 0 12px;
   align-items: center;
   border-bottom: 1px solid var(--separator);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.agent-face-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.agent-face-tabs .ui-tabs__list {
+  flex-wrap: nowrap;
+  gap: 2px;
+  min-width: max-content;
 }
 
 /* 7. Draft Symmetry, Hero Centering, Composer Alignment & Scroll Layer --- */

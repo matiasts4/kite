@@ -1,0 +1,379 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { AgentProfile } from '../../../types';
+import { AgentsEnvironmentHub } from './AgentsEnvironmentHub';
+import {
+  AGENT_AVAILABILITY_CHANGED_EVENT,
+  AGENT_TOOL_JOB_EVENT,
+  resetAgentUpdatesForTest,
+  type ToolJobProgress,
+} from '../../../lib/agentUpdates';
+import {
+  SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY,
+  SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY,
+  readHiddenSidebarAgentIds,
+  readSidebarAgentVisibilityMode,
+} from '../../../lib/sidebarAgentPrefs';
+import * as ipc from '../../../lib/ipc';
+import * as templateIpc from '../../../lib/ipc/agentTemplates';
+import * as settingsNav from '../../../lib/settingsNav';
+
+vi.mock('../../../lib/ipc', () => ({
+  invokeCommand: vi.fn(),
+  isTauriEnvironment: () => true,
+  subscribeEvent: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock('../../../lib/ipc/agentTemplates', () => ({
+  listAgentTemplateCatalog: vi.fn(),
+  installAgentTemplateWithParts: vi.fn(),
+}));
+
+vi.mock('../../../lib/settingsNav', () => ({
+  openSettingsTab: vi.fn(),
+}));
+
+function makeAgent(overrides: Partial<AgentProfile> & Pick<AgentProfile, 'id' | 'name'>): AgentProfile {
+  return {
+    engine: 'antigravity',
+    purpose: 'Handle repository tasks cleanly',
+    avatar: null,
+    createdAtUnixMs: 1000,
+    pinned: false,
+    order: 0,
+    ...overrides,
+  };
+}
+
+describe('AgentsEnvironmentHub', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetAgentUpdatesForTest();
+    window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
+    window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_agent_availability' || cmd === 'probe_agent_availability') {
+        return {
+          hasProbed: true,
+          phase: 'ready',
+          teammates: [
+            { engine: 'antigravity', installed: true },
+            { engine: 'claude-code', installed: false },
+          ],
+        };
+      }
+      return null;
+    });
+    vi.mocked(templateIpc.listAgentTemplateCatalog).mockResolvedValue({
+      schemaVersion: 1,
+      categories: [],
+      skills: [],
+      templates: [],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAgentUpdatesForTest();
+    window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
+    window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
+  });
+
+  it('filters agents, toggles pin/hide sidebar visibility, and navigates to chat/configure', async () => {
+    const onOpenAgentChat = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+    const onTogglePinAgent = vi.fn();
+
+    render(
+      <AgentsEnvironmentHub
+        agents={[
+          makeAgent({ id: 'a-1', name: 'Orion', pinned: true }),
+          makeAgent({ id: 'a-2', name: 'Ship Guard', pinned: false, engine: 'claude-code' }),
+        ]}
+        onOpenAgentChat={onOpenAgentChat}
+        onOpenAgentSettings={onOpenAgentSettings}
+        onTogglePinAgent={onTogglePinAgent}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('hub-agent-card-a-1')).toBeInTheDocument();
+    expect(screen.getByTestId('hub-agent-card-a-2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Ship Guard to sidebar' }));
+    expect(onTogglePinAgent).toHaveBeenCalledWith('a-2', true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Orion from sidebar' }));
+    expect(readHiddenSidebarAgentIds()).toEqual(['a-1']);
+    expect(onTogglePinAgent).toHaveBeenCalledWith('a-1', false);
+
+    const rosterFilters = screen.getByRole('group', { name: 'Roster filter' });
+    fireEvent.click(within(rosterFilters).getByRole('button', { name: /Hidden/i }));
+    expect(screen.getByTestId('hub-agent-card-a-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('hub-agent-card-a-2')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chat with Orion' }));
+    expect(onOpenAgentChat).toHaveBeenCalledWith('a-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Orion' }));
+    expect(onOpenAgentSettings).toHaveBeenCalledWith('a-1');
+  });
+
+  it('renders embedded Templates gallery and installs a selected template directly', async () => {
+    const onAgentCreated = vi.fn();
+    const onOpenAgentChat = vi.fn();
+    const installedAgent = makeAgent({ id: 'a-new', name: 'Ship Guard' });
+    vi.mocked(templateIpc.installAgentTemplateWithParts).mockResolvedValue({
+      installed: true,
+      created: true,
+      templateId: 'ship-guard',
+      agentId: 'a-new',
+      agent: installedAgent,
+      installedSkillIds: [],
+      seededRoutineIds: [],
+      soulWritten: true,
+    });
+
+    render(
+      <AgentsEnvironmentHub
+        agents={[]}
+        initialTab="templates"
+        onOpenAgentChat={onOpenAgentChat}
+        onOpenAgentSettings={vi.fn()}
+        onAgentCreated={onAgentCreated}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+
+    const search = await screen.findByRole('searchbox', { name: /Search agent templates/i });
+    expect(search).toBeInTheDocument();
+
+    const installBtn = screen.getByRole('button', { name: /Create from template/i });
+    fireEvent.click(installBtn);
+
+    await waitFor(() => {
+      expect(templateIpc.installAgentTemplateWithParts).toHaveBeenCalled();
+    });
+    expect(onAgentCreated).toHaveBeenCalledWith(installedAgent);
+    expect(onOpenAgentChat).toHaveBeenCalledWith('a-new');
+  });
+
+  it('configures sidebar display policy and opens Settings -> Subagents from Environment tab', async () => {
+    render(
+      <AgentsEnvironmentHub
+        agents={[makeAgent({ id: 'a-1', name: 'Orion', pinned: true })]}
+        initialTab="environment"
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+
+    const policyGroup = screen.getByRole('group', { name: /Sidebar agent display policy/i });
+    const pinnedOnlyOption = Array.from(policyGroup.querySelectorAll('button')).find((b) =>
+      /Pinned Only/i.test(b.textContent ?? ''),
+    )!;
+    fireEvent.click(pinnedOnlyOption);
+    expect(readSidebarAgentVisibilityMode()).toBe('pinned-only');
+
+    const subagentShortcut = screen.getByRole('button', { name: /Subagent Stack & Models/i });
+    fireEvent.click(subagentShortcut);
+    expect(settingsNav.openSettingsTab).toHaveBeenCalledWith('subagents');
+  });
+
+  it('forwards Customize in Editor payload and Blank Agent trigger from Templates tab', async () => {
+    const onCustomizeTemplate = vi.fn();
+    const onCreateCustomAgent = vi.fn();
+
+    render(
+      <AgentsEnvironmentHub
+        agents={[]}
+        initialTab="templates"
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCustomizeTemplate={onCustomizeTemplate}
+        onCreateCustomAgent={onCreateCustomAgent}
+      />,
+    );
+
+    const customNameInput = await screen.findByLabelText(/Agent Name \(optional\)/i);
+    fireEvent.change(customNameInput, { target: { value: 'My Custom Architect' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Customize in Editor/i }));
+    expect(onCustomizeTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customName: 'My Custom Architect',
+        template: expect.objectContaining({ id: expect.any(String) }),
+        engine: expect.any(String),
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Blank Agent/i }));
+    expect(onCreateCustomAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports controlled tab and onTabChange so explicit re-open lands on requested tab', () => {
+    const onTabChange = vi.fn();
+    const agents = [makeAgent({ id: 'a-1', name: 'Orion', pinned: true })];
+
+    const { rerender } = render(
+      <AgentsEnvironmentHub
+        agents={agents}
+        tab="agents"
+        onTabChange={onTabChange}
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('tabpanel', { name: 'My Agents' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Environment/i }));
+    expect(onTabChange).toHaveBeenCalledWith('environment');
+
+    rerender(
+      <AgentsEnvironmentHub
+        agents={agents}
+        tab="environment"
+        onTabChange={onTabChange}
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('tabpanel', { name: 'Environment' })).toBeInTheDocument();
+
+    rerender(
+      <AgentsEnvironmentHub
+        agents={agents}
+        tab="agents"
+        onTabChange={onTabChange}
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('tabpanel', { name: 'My Agents' })).toBeInTheDocument();
+  });
+
+  it('runs real CLI install job without optimistic lying, surfaces failure/retry/copy, and refreshes on availability event', async () => {
+    let codexInstalled = false;
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'get_agent_availability' || cmd === 'probe_agent_availability') {
+        return {
+          hasProbed: true,
+          phase: 'ready',
+          teammates: [
+            { engine: 'antigravity', installed: true },
+            { engine: 'codex', installed: codexInstalled },
+            { engine: 'deep-seek', installed: false },
+            { engine: 'goose', installed: false },
+            { engine: 'hermes', installed: false },
+            { engine: 'muse', installed: false },
+          ],
+        };
+      }
+      if (cmd === 'start_agent_tool_job') {
+        return {
+          jobId: 'job-codex-1',
+          engine: args?.engine ?? 'codex',
+          action: args?.action ?? 'install',
+          status: 'running',
+          lastLine: 'Downloading Codex CLI...',
+          startedAtUnixMs: 1000,
+        } satisfies ToolJobProgress;
+      }
+      return null;
+    });
+
+    render(
+      <AgentsEnvironmentHub
+        agents={[]}
+        initialTab="environment"
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+
+    const findCard = (name: string) =>
+      screen.getByText(name).closest('.agents-hub__engine-item') as HTMLElement;
+
+    await waitFor(() => {
+      expect(within(findCard('Codex')).getByText('Not installed')).toBeInTheDocument();
+    });
+
+    // Honest installability tiers: unavailable and manual engines never expose a fake Install button
+    expect(within(findCard('DeepSeek Harness')).getByText('Unavailable')).toBeInTheDocument();
+    expect(within(findCard('DeepSeek Harness')).queryByRole('button', { name: /Install/i })).toBeNull();
+    expect(within(findCard('Muse Code')).getByText('Unavailable')).toBeInTheDocument();
+    expect(within(findCard('Muse Code')).queryByRole('button', { name: /Install/i })).toBeNull();
+    expect(within(findCard('Goose')).getByText('Manual setup')).toBeInTheDocument();
+    expect(within(findCard('Goose')).queryByRole('button', { name: /Install/i })).toBeNull();
+    expect(within(findCard('Hermes')).getByText('Manual setup')).toBeInTheDocument();
+    expect(within(findCard('Hermes')).getByRole('button', { name: /Copy cmd/i })).toBeInTheDocument();
+
+    // Click Install on Codex -> invokes start_agent_tool_job and stays Installing… (never fake Installed)
+    fireEvent.click(within(findCard('Codex')).getByRole('button', { name: /^Install$/i }));
+    await waitFor(() => {
+      expect(ipc.invokeCommand).toHaveBeenCalledWith('start_agent_tool_job', {
+        engine: 'codex',
+        action: 'install',
+      });
+    });
+    expect(
+      within(findCard('Codex')).getByText('Installing…', {
+        selector: '.agents-hub__engine-status--active',
+      }),
+    ).toBeInTheDocument();
+    expect(within(findCard('Codex')).getByRole('button', { name: /Installing…/i })).toBeDisabled();
+    expect(within(findCard('Codex')).getByText('Downloading Codex CLI...')).toBeInTheDocument();
+    expect(within(findCard('Codex')).queryByText('Installed')).toBeNull();
+
+    // Simulate failed job event -> shows Install failed, Retry, and Copy cmd
+    const agentUpdatesMod = await import('../../../lib/agentUpdates');
+    vi.mocked(ipc.invokeCommand).mockResolvedValueOnce({
+      jobId: 'job-codex-2',
+      engine: 'codex',
+      action: 'install',
+      status: 'failed',
+      error: 'Installer exited with code 1',
+      startedAtUnixMs: 2000,
+      finishedAtUnixMs: 2500,
+    } satisfies ToolJobProgress);
+
+    await act(async () => {
+      await agentUpdatesMod.triggerAgentToolJob('codex', 'install');
+    });
+
+    await waitFor(() => {
+      expect(within(findCard('Codex')).getByText('Install failed')).toBeInTheDocument();
+    });
+    expect(within(findCard('Codex')).getByRole('alert')).toHaveTextContent('Installer exited with code 1');
+    expect(within(findCard('Codex')).getByRole('button', { name: /Retry/i })).toBeInTheDocument();
+    expect(within(findCard('Codex')).getByRole('button', { name: /Copy cmd/i })).toBeInTheDocument();
+
+    // Simulate backend availability event after a real install succeeds -> Codex transitions to Installed
+    codexInstalled = true;
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(AGENT_AVAILABILITY_CHANGED_EVENT, {
+          detail: {
+            hasProbed: true,
+            phase: 'ready',
+            teammates: [
+              { engine: 'antigravity', installed: true },
+              { engine: 'codex', installed: true },
+            ],
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(within(findCard('Codex')).getByText('Installed')).toBeInTheDocument();
+    });
+    void AGENT_TOOL_JOB_EVENT;
+  });
+});

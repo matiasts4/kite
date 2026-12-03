@@ -67,24 +67,47 @@ describe('TitleBar - Behavioral Tests', () => {
     vi.clearAllMocks();
   });
 
-  it('renders brand lockup and mode switcher options', () => {
-    render(<TitleBar activeMode="agent" />);
+  it('renders brand lockup and 2-mode switcher options (Code | Thread)', () => {
+    render(<TitleBar activeMode="chat" />);
 
     expect(screen.getByText('Kite')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /agent/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^agent$/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /code/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /thread/i })).toBeInTheDocument();
   });
 
-  it('calls onModeChange when a different mode option is selected', async () => {
+  it('normalizes legacy agent activeMode to Thread and supports click and arrow key switching', async () => {
     const user = userEvent.setup();
     const onModeChange = vi.fn();
 
-    render(<TitleBar activeMode="agent" onModeChange={onModeChange} />);
+    const { rerender, container } = render(
+      <TitleBar activeMode="agent" onModeChange={onModeChange} />
+    );
+
+    const stadium = container.querySelector('.mode-toggle--stadium');
+    expect(stadium).toHaveAttribute('data-mode', 'chat');
+    expect(stadium?.querySelector('.mode-toggle__track-glow')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /thread/i })).toHaveAttribute('aria-pressed', 'true');
 
     const codeBtn = screen.getByRole('button', { name: /code/i });
     await user.click(codeBtn);
+    expect(onModeChange).toHaveBeenCalledWith('code');
 
+    rerender(<TitleBar activeMode="code" onModeChange={onModeChange} />);
+    expect(stadium).toHaveAttribute('data-mode', 'code');
+    expect(stadium).toHaveAttribute('data-direction', 'backward');
+    expect(container.querySelector('.mode-toggle__stadium-aura')).toBeInTheDocument();
+    expect(container.querySelector('.mode-toggle__stadium-edge')).toBeInTheDocument();
+    expect(container.querySelector('.mode-toggle__stadium-sheen')).toBeInTheDocument();
+
+    codeBtn.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(onModeChange).toHaveBeenCalledWith('chat');
+
+    rerender(<TitleBar activeMode="chat" onModeChange={onModeChange} />);
+    expect(stadium).toHaveAttribute('data-direction', 'forward');
+
+    await user.keyboard('{ArrowLeft}');
     expect(onModeChange).toHaveBeenCalledWith('code');
   });
 
@@ -165,6 +188,38 @@ describe('TitleBar - Behavioral Tests', () => {
     const stadium = container.querySelector('.mode-toggle--stadium');
     expect(stadium).toBeInTheDocument();
     expect(stadium).toHaveAttribute('data-mode', 'code');
-    expect(container.querySelectorAll('.mode-toggle--stadium .mode-toggle__item')).toHaveLength(3);
+    expect(container.querySelectorAll('.mode-toggle--stadium .mode-toggle__item')).toHaveLength(2);
+    expect(container.querySelectorAll('.mode-toggle__item .mode-toggle__icon svg')).toHaveLength(2);
+    expect(container.querySelector('.mode-toggle__item .mode-toggle__icon svg[data-icon="code"]')).toBeInTheDocument();
+    expect(container.querySelector('.mode-toggle__item .mode-toggle__icon svg[data-icon="thread"]')).toBeInTheDocument();
+    expect(container.querySelectorAll('.mode-toggle__item .mode-toggle__icon svg[data-icon="thread"] rect')).toHaveLength(4);
+    expect(container.querySelector('.mode-toggle__track-glow')).toBeInTheDocument();
+    expect(container.querySelector('.mode-toggle__stadium-aura')).toBeInTheDocument();
+    expect(container.querySelector('.mode-toggle__stadium-edge')).toBeInTheDocument();
+  });
+
+  it('renders clean Lucide icons across titlebar chrome controls and English Voice & Operations Assistant label', () => {
+    const { container } = render(
+      <TitleBar
+        activeMode="agent"
+        platform="windows"
+        onToggleSidebar={vi.fn()}
+        onToggleBrowser={vi.fn()}
+      />
+    );
+
+    const operatorBtn = screen.getByTestId('operator-toggle');
+    expect(operatorBtn).toHaveAttribute('aria-label', 'Voice & Operations Assistant');
+    expect(operatorBtn).toHaveAttribute('title', expect.stringContaining('Voice & Operations Assistant'));
+
+    const railIcon = container.querySelector('[data-rail-toggle] svg.lucide');
+    const bellIcon = container.querySelector('.notification-bell svg.lucide');
+    const dockIcon = container.querySelector('[data-testid="side-panel-toggle"] svg.lucide');
+    const winIcons = container.querySelectorAll('.window-controls svg.lucide');
+
+    expect(railIcon).toBeInTheDocument();
+    expect(bellIcon).toBeInTheDocument();
+    expect(dockIcon).toBeInTheDocument();
+    expect(winIcons).toHaveLength(3);
   });
 });

@@ -1,119 +1,7 @@
 import React from 'react';
+import { AlertCircle, ArrowUp, Check, Loader2, RefreshCw, X } from 'lucide-react';
 import { useAppUpdater, checkSilently } from '../../hooks/useAppUpdater';
-
-// ============================================================================
-// Clean SVG Icons
-// ============================================================================
-
-const UpdateArrowIcon: React.FC<{ size?: number; className?: string }> = ({ size = 13, className = '' }) => (
-  <svg
-    aria-hidden="true"
-    className={className}
-    height={size}
-    width={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M12 19V5" />
-    <path d="m5 12 7-7 7 7" />
-  </svg>
-);
-
-const RestartIcon: React.FC<{ size?: number; className?: string }> = ({ size = 13, className = '' }) => (
-  <svg
-    aria-hidden="true"
-    className={className}
-    height={size}
-    width={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
-    <path d="M21 3v5h-5" />
-    <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
-    <path d="M3 21v-5h5" />
-  </svg>
-);
-
-const CheckIcon: React.FC<{ size?: number; className?: string }> = ({ size = 13, className = '' }) => (
-  <svg
-    aria-hidden="true"
-    className={className}
-    height={size}
-    width={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.4"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M20 6 9 17l-5-5" />
-  </svg>
-);
-
-const CloseIcon: React.FC<{ size?: number; className?: string }> = ({ size = 12, className = '' }) => (
-  <svg
-    aria-hidden="true"
-    className={className}
-    height={size}
-    width={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M18 6 6 18" />
-    <path d="m6 6 12 12" />
-  </svg>
-);
-
-const SpinnerIcon: React.FC<{ size?: number; className?: string }> = ({ size = 12, className = '' }) => (
-  <svg
-    aria-hidden="true"
-    className={className}
-    height={size}
-    width={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.4"
-    strokeLinecap="round"
-    style={{ animation: 'update-spin 1s linear infinite' }}
-  >
-    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" />
-    <path d="M12 3a9 9 0 0 1 9 9" />
-  </svg>
-);
-
-const AlertIcon: React.FC<{ size?: number; className?: string }> = ({ size = 12, className = '' }) => (
-  <svg
-    aria-hidden="true"
-    className={className}
-    height={size}
-    width={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <circle cx="12" cy="12" r="10" />
-    <line x1="12" y1="8" x2="12" y2="12" />
-    <line x1="12" y1="16" x2="12.01" y2="16" />
-  </svg>
-);
+import { Icon } from '../ui/Icon';
 
 // ============================================================================
 // Circular update button
@@ -126,7 +14,6 @@ export interface UpdateCircularButtonProps {
 
 /**
  * Circular update button rendered in the bottom row alongside Theme and Settings.
- * Circular update button in the bottom row, next to Theme and Settings.
  * - 26px x 26px circle
  * - Breathing pulse dot indicator
  * - Animated circular progress ring when downloading
@@ -167,12 +54,12 @@ export const UpdateCircularButton: React.FC<UpdateCircularButtonProps> = ({
   };
 
   const title = isError
-    ? `Error al actualizar: ${state.error.message || 'Error'} · Clic para reintentar`
+    ? `Update error: ${state.error.message || 'Error'} · Click to retry`
     : isReady
-    ? `Actualización ${version ? `v${version} ` : ''}lista · Clic para reiniciar Kite`
+    ? `Update ${version ? `v${version} ` : ''}ready · Click to restart Kite`
     : isDownloading
-    ? `Descargando actualización${state.percent !== null ? `: ${state.percent}%` : '…'}`
-    : `Actualización v${version} disponible · Clic para ver detalles o actualizar`;
+    ? `Downloading update${state.percent !== null ? `: ${state.percent}%` : '…'}`
+    : `Update v${version} available · Click for details or to update`;
 
   // SVG Progress Ring calculations for downloading
   const radius = 9;
@@ -244,10 +131,10 @@ export const UpdateCircularButton: React.FC<UpdateCircularButtonProps> = ({
       {/* Button Icon */}
       {isError ? (
         <span style={{ color: '#ef4444', display: 'inline-flex' }}>
-          <AlertIcon size={12} />
+          <Icon icon={AlertCircle} size={12} strokeWidth={2.2} />
         </span>
       ) : isReady ? (
-        <CheckIcon size={12} />
+        <Icon icon={Check} size={12} strokeWidth={2.4} />
       ) : isDownloading ? (
         <span
           style={{
@@ -260,7 +147,7 @@ export const UpdateCircularButton: React.FC<UpdateCircularButtonProps> = ({
           {state.percent !== null ? `${state.percent}` : '…'}
         </span>
       ) : (
-        <UpdateArrowIcon size={12} />
+        <Icon icon={ArrowUp} size={12} strokeWidth={2.2} />
       )}
     </button>
   );
@@ -325,7 +212,13 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
               flex: 'none',
             }}
           >
-            {isError ? <AlertIcon size={10} /> : isReady ? <CheckIcon size={10} /> : <UpdateArrowIcon size={10} />}
+            {isError ? (
+              <Icon icon={AlertCircle} size={10} strokeWidth={2.2} />
+            ) : isReady ? (
+              <Icon icon={Check} size={10} strokeWidth={2.4} />
+            ) : (
+              <Icon icon={ArrowUp} size={10} strokeWidth={2.2} />
+            )}
           </span>
           <span
             style={{
@@ -338,12 +231,12 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
             }}
           >
             {isError
-              ? 'Aviso de actualización'
+              ? 'Update notice'
               : isReady
-              ? 'Actualización lista'
+              ? 'Update ready'
               : isDownloading
-              ? 'Descargando'
-              : 'Nueva versión'}
+              ? 'Downloading'
+              : 'New version'}
           </span>
           {version ? (
             <span
@@ -365,8 +258,8 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
         <button
           type="button"
           onClick={onClose}
-          aria-label="Cerrar panel de actualización"
-          title="Minimizar (el botón circular permanecerá visible)"
+          aria-label="Close update panel"
+          title="Minimize (circular button remains visible)"
           style={{
             background: 'transparent',
             border: 'none',
@@ -383,7 +276,7 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
           onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary, #fff)')}
           onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-secondary, #888)')}
         >
-          <CloseIcon size={11} />
+          <Icon icon={X} size={11} strokeWidth={2.2} />
         </button>
       </div>
 
@@ -396,14 +289,14 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
         }}
       >
         {isError
-          ? `${state.error.message || 'No se pudo completar la instalación.'} Puedes reintentar.`
+          ? `${state.error.message || 'Could not complete installation.'} You can retry.`
           : isReady
-          ? 'La actualización ha sido verificada. Reinicia Kite para aplicar los cambios.'
+          ? 'Update verified. Restart Kite to apply changes.'
           : isDownloading
           ? state.percent !== null
-            ? `${state.percent}% descargado. Aplicando en segundo plano…`
-            : 'Descargando e instalando componentes…'
-          : 'Hay una nueva versión disponible con mejoras y optimizaciones.'}
+            ? `${state.percent}% downloaded. Applying in background…`
+            : 'Downloading and installing components…'
+          : 'A new version is available with improvements and optimizations.'}
       </div>
 
       {/* Progress Bar */}
@@ -489,23 +382,23 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
       >
         {isError ? (
           <>
-            <UpdateArrowIcon size={12} />
-            <span>Reintentar actualización</span>
+            <Icon icon={ArrowUp} size={12} strokeWidth={2.2} />
+            <span>Retry update</span>
           </>
         ) : isReady ? (
           <>
-            <RestartIcon size={12} />
-            <span>Reiniciar para aplicar</span>
+            <Icon icon={RefreshCw} size={12} strokeWidth={2.2} />
+            <span>Restart to update</span>
           </>
         ) : isDownloading ? (
           <>
-            <SpinnerIcon size={12} />
-            <span>Descargando…</span>
+            <Icon icon={Loader2} size={12} strokeWidth={2.4} className="animate-spin" />
+            <span>Downloading…</span>
           </>
         ) : (
           <>
-            <UpdateArrowIcon size={12} />
-            <span>Actualizar y reiniciar</span>
+            <Icon icon={ArrowUp} size={12} strokeWidth={2.2} />
+            <span>Update and restart</span>
           </>
         )}
       </button>

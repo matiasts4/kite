@@ -324,3 +324,40 @@ export const SUPPORTED_ENGINES = [
   { id: 'open-code', name: 'OpenCode', provider: 'Community' },
   { id: 'gemini', name: 'Gemini', provider: 'Google' },
 ];
+
+export interface AgentHomeSnapshot {
+  schemaVersion: number;
+  agentId: string;
+  soul: string;
+  revision: string | null;
+  updatedAtUnixMs: number | null;
+  readIssue?: { code: string; skillId: string | null; rawRevision: string | null } | null;
+}
+
+export interface MemoryTopicSummary {
+  slug: string;
+  title: string;
+  preview: string;
+  byteSize: number;
+  revision: string;
+  updatedAtUnixMs: number | null;
+}
+
+export interface MemoryTopicDocument extends MemoryTopicSummary {
+  schemaVersion: number;
+  agentId: string;
+  content: string;
+}
+
+export interface AgentMindDelta {
+  changed: boolean;
+  changedFiles: string[];
+  diffSummary: string;
+  notices: string[];
+  fileDeltas?: Array<{
+    file: string;
+    status: string;
+    addedLines: string[];
+    removedLines: string[];
+  }>;
+}

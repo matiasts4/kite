@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import { isTauriEnvironment } from '../../lib/ipc';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import type { WorkMode } from '../Sidebar';
+import type { AgentViewMode } from '../views/AgentsView';
+import type { AgentsHubTab } from '../views/agents/AgentsEnvironmentHub';
 import type { Workspace, AgentProfile } from '../../types';
 import type { WorkspaceSessionTab } from '../sidebar/types';
 
@@ -37,6 +39,8 @@ const StageLoadingFallback: React.FC = () => (
 export interface AppMainStageProps {
   workMode: WorkMode;
   setWorkMode: (mode: WorkMode) => void;
+  threadSurface?: 'thread' | 'agent';
+  transitionDirection?: 'to-thread' | 'to-code' | null;
   loading: boolean;
   error: string | null;
   workspaces: Workspace[];
@@ -52,8 +56,12 @@ export interface AppMainStageProps {
   setSelectedThreadId?: (id: string | null) => void;
   agentEditorOpen: boolean;
   setAgentEditorOpen: (open: boolean) => void;
-  agentViewMode: 'chats' | 'settings' | 'memory' | 'skills' | 'starters' | 'playbooks' | 'audit';
-  setAgentViewMode: (mode: 'chats' | 'settings' | 'memory' | 'skills' | 'starters' | 'playbooks' | 'audit') => void;
+  agentViewMode: AgentViewMode;
+  setAgentViewMode: (mode: AgentViewMode) => void;
+  agentHubTab?: AgentsHubTab;
+  setAgentHubTab?: (tab: AgentsHubTab) => void;
+  onTogglePinAgent?: (id: string, pinned: boolean) => void | Promise<void>;
+  onDeleteAgent?: (id: string) => void | Promise<void>;
   routinesOpen: boolean;
   setRoutinesOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -70,6 +78,8 @@ export interface AppMainStageProps {
 const AppMainStageInner: React.FC<AppMainStageProps> = ({
   workMode,
   setWorkMode,
+  threadSurface,
+  transitionDirection = null,
   loading,
   error,
   workspaces,
@@ -87,6 +97,10 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   setAgentEditorOpen,
   agentViewMode,
   setAgentViewMode,
+  agentHubTab = 'agents',
+  setAgentHubTab,
+  onTogglePinAgent,
+  onDeleteAgent,
   routinesOpen,
   setRoutinesOpen,
   setSettingsOpen,
@@ -99,16 +113,23 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   setRequestedCodeTabId,
   newSessionRequest,
 }) => {
-  const [hasOpenedAgent, setHasOpenedAgent] = useState<boolean>(() => workMode === 'agent');
-  const [hasOpenedCode, setHasOpenedCode] = useState<boolean>(() => workMode === 'code');
+  const effectiveThreadSurface: 'thread' | 'agent' =
+    threadSurface ?? (workMode === 'agent' ? 'agent' : 'thread');
+  const isAgentSurfaceSelected =
+    workMode === 'agent' || (workMode === 'chat' && effectiveThreadSurface === 'agent');
+  const isChatSurfaceSelected = workMode === 'chat' && effectiveThreadSurface === 'thread';
+  const isCodeSurfaceSelected = workMode === 'code';
+
+  const [hasOpenedAgent, setHasOpenedAgent] = useState<boolean>(() => isAgentSurfaceSelected);
+  const [hasOpenedCode, setHasOpenedCode] = useState<boolean>(() => isCodeSurfaceSelected);
 
   useEffect(() => {
-    if (workMode === 'agent') {
+    if (isAgentSurfaceSelected) {
       setHasOpenedAgent(true);
-    } else if (workMode === 'code') {
+    } else if (isCodeSurfaceSelected) {
       setHasOpenedCode(true);
     }
-  }, [workMode]);
+  }, [isAgentSurfaceSelected, isCodeSurfaceSelected]);
 
   useEffect(() => {
     if (!isTauriEnvironment() || (loading && workspaces.length === 0 && agents.length === 0)) {
@@ -230,7 +251,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       window.dispatchEvent(new Event('resize'));
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [workMode, routinesOpen]);
+  }, [workMode, effectiveThreadSurface, routinesOpen]);
 
   const renderFallbackView = () => {
     if (!isTauriEnvironment()) {
@@ -286,7 +307,13 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       );
     }
 
-    switch (workMode) {
+    const fallbackKey = isAgentSurfaceSelected
+      ? 'agent'
+      : isCodeSurfaceSelected
+        ? 'code'
+        : 'chat';
+
+    switch (fallbackKey) {
       case 'agent':
         return (
           <Suspense fallback={<StageLoadingFallback />}>
@@ -322,8 +349,12 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                   return remaining;
                 });
               }}
+              onTogglePinAgent={onTogglePinAgent}
+              onDeleteAgent={onDeleteAgent}
               viewMode={agentViewMode}
               onViewModeChange={setAgentViewMode}
+              hubTab={agentHubTab}
+              onHubTabChange={setAgentHubTab}
               onOpenRoutines={() => {
                 setRoutinesOpen(true);
                 setSettingsOpen(false);
@@ -396,8 +427,12 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                   return remaining;
                 });
               }}
+              onTogglePinAgent={onTogglePinAgent}
+              onDeleteAgent={onDeleteAgent}
               viewMode={agentViewMode}
               onViewModeChange={setAgentViewMode}
+              hubTab={agentHubTab}
+              onHubTabChange={setAgentHubTab}
               onOpenRoutines={() => {
                 setRoutinesOpen(true);
                 setSettingsOpen(false);
@@ -408,15 +443,22 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     }
   };
 
+  const isAgentLayerVisible = isAgentSurfaceSelected && !routinesOpen;
+  const isCodeLayerVisible = isCodeSurfaceSelected && !routinesOpen;
+  const isChatLayerVisible = isChatSurfaceSelected && !routinesOpen;
+
   return (
-    <main className="main-pane main-pane--stacked">
+    <main
+      className="main-pane main-pane--stacked"
+      data-transition-dir={transitionDirection ?? undefined}
+    >
       {isTauriEnvironment() &&
       !(loading && workspaces.length === 0 && agents.length === 0) &&
       !(error && workspaces.length === 0 && agents.length === 0) ? (
         <>
           <div
-            className={`mode-layer${workMode === 'agent' && !routinesOpen ? ' mode-layer--visible' : ''}`}
-            aria-hidden={!(workMode === 'agent' && !routinesOpen)}
+            className={`mode-layer${isAgentLayerVisible ? ' mode-layer--visible' : ''}`}
+            aria-hidden={!isAgentLayerVisible}
           >
             {hasOpenedAgent && (
               <ErrorBoundary name="AgentsView">
@@ -433,8 +475,12 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                     onAgentCreated={handleAgentCreated}
                     onAgentUpdated={handleAgentUpdated}
                     onAgentDeleted={handleAgentDeleted}
+                    onTogglePinAgent={onTogglePinAgent}
+                    onDeleteAgent={onDeleteAgent}
                     viewMode={agentViewMode}
                     onViewModeChange={setAgentViewMode}
+                    hubTab={agentHubTab}
+                    onHubTabChange={setAgentHubTab}
                     onOpenRoutines={handleOpenRoutines}
                   />
                 </Suspense>
@@ -442,8 +488,8 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
             )}
           </div>
           <div
-            className={`mode-layer${workMode === 'code' && !routinesOpen ? ' mode-layer--visible' : ''}`}
-            aria-hidden={!(workMode === 'code' && !routinesOpen)}
+            className={`mode-layer${isCodeLayerVisible ? ' mode-layer--visible' : ''}`}
+            aria-hidden={!isCodeLayerVisible}
           >
             {hasOpenedCode && (
               <ErrorBoundary name="CodeWorkspace">
@@ -466,8 +512,8 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
             )}
           </div>
           <div
-            className={`mode-layer${workMode === 'chat' && !routinesOpen ? ' mode-layer--visible' : ''}`}
-            aria-hidden={!(workMode === 'chat' && !routinesOpen)}
+            className={`mode-layer${isChatLayerVisible ? ' mode-layer--visible' : ''}`}
+            aria-hidden={!isChatLayerVisible}
           >
             {hasOpenedChat && (
               <ErrorBoundary name="ChatView">

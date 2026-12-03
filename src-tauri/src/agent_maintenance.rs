@@ -167,8 +167,8 @@ const SUPPORTED_ENGINES: &[EngineConfig] = &[
     EngineConfig {
         engine_id: "copilot",
         display_name: "GitHub Copilot",
-        update_cmd: "winget upgrade --id GitHub.Copilot",
-        install_cmd: "winget install --id GitHub.Copilot --exact",
+        update_cmd: "winget upgrade --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements",
+        install_cmd: "winget install --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements",
     },
     EngineConfig {
         engine_id: "cursor",
@@ -183,6 +183,104 @@ const SUPPORTED_ENGINES: &[EngineConfig] = &[
         install_cmd: "irm https://app.factory.ai/cli/windows | iex",
     },
 ];
+
+const EXTRA_INSTALLABLE_ENGINES: &[EngineConfig] = &[
+    EngineConfig {
+        engine_id: "amp",
+        display_name: "Amp",
+        update_cmd: "irm https://ampcode.com/install.ps1 | iex",
+        install_cmd: "irm https://ampcode.com/install.ps1 | iex",
+    },
+    EngineConfig {
+        engine_id: "aider",
+        display_name: "Aider",
+        update_cmd: "irm https://aider.chat/install.ps1 | iex",
+        install_cmd: "irm https://aider.chat/install.ps1 | iex",
+    },
+    EngineConfig {
+        engine_id: "cline",
+        display_name: "Cline",
+        update_cmd: "npm install -g cline",
+        install_cmd: "npm install -g cline",
+    },
+    EngineConfig {
+        engine_id: "qwen-code",
+        display_name: "Qwen Code",
+        update_cmd: "npm install -g @qwen-code/qwen-code",
+        install_cmd: "npm install -g @qwen-code/qwen-code",
+    },
+    EngineConfig {
+        engine_id: "aug",
+        display_name: "Augment",
+        update_cmd: "npm install -g @augmentcode/auggie",
+        install_cmd: "npm install -g @augmentcode/auggie",
+    },
+    EngineConfig {
+        engine_id: "omp",
+        display_name: "Oh My Pi",
+        update_cmd: "npm install -g @oh-my-pi/pi-coding-agent",
+        install_cmd: "npm install -g @oh-my-pi/pi-coding-agent",
+    },
+    EngineConfig {
+        engine_id: "kilo",
+        display_name: "Kilo Code",
+        update_cmd: "npm install -g @kilocode/cli",
+        install_cmd: "npm install -g @kilocode/cli",
+    },
+    EngineConfig {
+        engine_id: "codebuddy",
+        display_name: "CodeBuddy",
+        update_cmd: "npm install -g @tencent-ai/codebuddy-code",
+        install_cmd: "npm install -g @tencent-ai/codebuddy-code",
+    },
+    EngineConfig {
+        engine_id: "pi",
+        display_name: "Pi",
+        update_cmd: "npm install -g @mariozechner/pi-coding-agent",
+        install_cmd: "npm install -g @mariozechner/pi-coding-agent",
+    },
+    EngineConfig {
+        engine_id: "gentle-shell",
+        display_name: "Gentle Shell",
+        update_cmd: "npm install -g gentle-pi",
+        install_cmd: "npm install -g gentle-pi",
+    },
+];
+
+pub fn normalize_maintenance_engine_id(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "claude-code" | "claude" => "claude".to_string(),
+        "open-code" | "opencode" => "opencode".to_string(),
+        "github-copilot" | "copilot" => "copilot".to_string(),
+        "cursor-agent" | "cursor" => "cursor".to_string(),
+        "agy" | "antigravity" => "antigravity".to_string(),
+        "kimi-code" | "kimi" => "kimi".to_string(),
+        "qwen" | "qwen-code" => "qwen-code".to_string(),
+        "auggie" | "augment" | "aug" => "aug".to_string(),
+        "oh-my-pi" | "omp" => "omp".to_string(),
+        "kilocode" | "kilo-code" | "kilo" => "kilo".to_string(),
+        "code-buddy" | "codebuddy" => "codebuddy".to_string(),
+        "pi-cli" | "pi-coding-agent" | "pi" => "pi".to_string(),
+        "gentle" | "gentleshell" | "gentle-pi" | "gentle-shell" => "gentle-shell".to_string(),
+        "deepseek" | "deep-seek" => "deep-seek".to_string(),
+        "qodercli" | "qoder" => "qoder".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub(crate) fn resolve_tool_command(engine: &str, action: &str) -> Option<(String, String)> {
+    let canonical = normalize_maintenance_engine_id(engine);
+    let cfg = SUPPORTED_ENGINES
+        .iter()
+        .chain(EXTRA_INSTALLABLE_ENGINES.iter())
+        .find(|e| e.engine_id == canonical)?;
+    let cmd = match action {
+        "update" => cfg.update_cmd,
+        "install" => cfg.install_cmd,
+        _ => return None,
+    };
+    Some((canonical, cmd.to_string()))
+}
 
 /// Probes the local installed version of an engine by executing `--version` with a short timeout.
 pub fn read_installed_version(engine: &str) -> Option<(String, String)> {
@@ -535,6 +633,9 @@ fn compute_agent_updates_summary_with(
 }
 
 fn compute_agent_updates_summary_uncached(force_refresh: bool) -> AgentUpdatesSummary {
+    if force_refresh {
+        terminal::refresh_process_path_from_registry();
+    }
     compute_agent_updates_summary_with(
         SUPPORTED_ENGINES,
         MAX_CONCURRENT_ENGINE_PROBES,
@@ -659,6 +760,9 @@ pub(crate) fn prepare_tool_command_with(
             || command_to_run.contains("irm ")
             || command_to_run.trim_end().ends_with(".ps1")
         {
+            let wrapped_command = format!(
+                "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; {command_to_run}"
+            );
             return PreparedToolCommand {
                 program: resolve_windows_system_binary(
                     r"WindowsPowerShell\v1.0\powershell.exe",
@@ -669,7 +773,7 @@ pub(crate) fn prepare_tool_command_with(
                     "-ExecutionPolicy".to_string(),
                     "Bypass".to_string(),
                     "-Command".to_string(),
-                    command_to_run.to_string(),
+                    wrapped_command,
                 ],
                 extra_path_dir: None,
             };
@@ -768,6 +872,63 @@ pub(crate) fn prepare_tool_command_with(
     }
 }
 
+pub(crate) fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\r' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn validate_post_install_detection(
+    engine: &str,
+    detected: bool,
+    fallback_output: Option<&str>,
+) -> Option<String> {
+    if detected {
+        return None;
+    }
+    let base = format!(
+        "Installer for '{engine}' finished, but no executable was detected on PATH or standard folders."
+    );
+    if let Some(line) = fallback_output.map(str::trim).filter(|s| !s.is_empty()) {
+        let clipped: String = line.chars().take(140).collect();
+        Some(format!("{base} ({clipped})"))
+    } else {
+        Some(base)
+    }
+}
+
 pub(crate) fn validate_post_update_advisory(
     engine: &str,
     action: &str,
@@ -801,25 +962,48 @@ pub fn execute_tool_job_background(
     engine: String,
     action: String,
 ) {
-    let cfg = SUPPORTED_ENGINES.iter().find(|e| e.engine_id == engine);
-    let command_to_run = match (cfg, action.as_str()) {
-        (Some(c), "update") => c.update_cmd.to_string(),
-        (Some(c), "install") => c.install_cmd.to_string(),
-        _ => {
+    let Some((canonical_engine, command_to_run)) = resolve_tool_command(&engine, &action) else {
+        let mut jobs = get_active_jobs().lock().unwrap();
+        if let Some(job) = jobs.get_mut(&job_id) {
+            job.status = "failed".to_string();
+            job.error = Some(format!(
+                "Automatic {action} is not supported for '{engine}'. Install it manually or check provider documentation."
+            ));
+            job.finished_at_unix_ms = Some(now_unix_ms());
+            let _ = app.emit("agent:tool-job-changed", &*job);
+        }
+        return;
+    };
+
+    std::thread::spawn(move || {
+        terminal::refresh_process_path_from_registry();
+
+        let preflight_err = if command_to_run.starts_with("npm ")
+            && terminal::known_program_path("npm").is_none()
+            && terminal::where_program("npm").is_none()
+        {
+            Some("Node.js / npm was not found on PATH. Install Node.js first, then retry.".to_string())
+        } else if command_to_run.starts_with("winget ")
+            && terminal::where_program("winget").is_none()
+        {
+            Some("Windows Package Manager (winget) was not found on PATH.".to_string())
+        } else {
+            None
+        };
+
+        if let Some(err_msg) = preflight_err {
             let mut jobs = get_active_jobs().lock().unwrap();
             if let Some(job) = jobs.get_mut(&job_id) {
                 job.status = "failed".to_string();
-                job.error = Some("Motor o acción no soportada".to_string());
+                job.error = Some(err_msg);
                 job.finished_at_unix_ms = Some(now_unix_ms());
                 let _ = app.emit("agent:tool-job-changed", &*job);
             }
             return;
         }
-    };
 
-    std::thread::spawn(move || {
         let prepared = prepare_tool_command_with(
-            &engine,
+            &canonical_engine,
             &command_to_run,
             cfg!(windows),
             &terminal::resolve_engine_program,
@@ -827,7 +1011,7 @@ pub fn execute_tool_job_background(
             &terminal::where_program,
         );
         log_trace(&format!(
-            "[agent_maintenance] Starting {action} for {engine}: {:?} {:?}",
+            "[agent_maintenance] Starting {action} for {canonical_engine}: {:?} {:?}",
             prepared.program, prepared.args
         ));
 
@@ -839,6 +1023,12 @@ pub fn execute_tool_job_background(
                 cmd.env("PATH", compacted);
             }
         }
+        cmd.env("CODEX_NON_INTERACTIVE", "1")
+            .env("CI", "1")
+            .env("NONINTERACTIVE", "1")
+            .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+            .env("NPM_CONFIG_FUND", "false")
+            .env("NPM_CONFIG_AUDIT", "false");
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         cmd.stdin(std::process::Stdio::null());
@@ -860,7 +1050,8 @@ pub fn execute_tool_job_background(
                     let last_stdout_clone = Arc::clone(&last_stdout);
                     std::thread::spawn(move || {
                         for line in reader.lines().flatten() {
-                            let trimmed = line.trim();
+                            let cleaned = strip_ansi_codes(&line);
+                            let trimmed = cleaned.trim();
                             if !trimmed.is_empty() {
                                 if let Ok(mut guard) = last_stdout_clone.lock() {
                                     *guard = Some(trimmed.to_string());
@@ -878,8 +1069,12 @@ pub fn execute_tool_job_background(
                 let mut stderr_accum = String::new();
                 if let Some(reader) = stderr_reader {
                     for line in reader.lines().flatten() {
-                        stderr_accum.push_str(&line);
-                        stderr_accum.push('\n');
+                        let cleaned = strip_ansi_codes(&line);
+                        let trimmed = cleaned.trim();
+                        if !trimmed.is_empty() {
+                            stderr_accum.push_str(trimmed);
+                            stderr_accum.push('\n');
+                        }
                     }
                 }
 
@@ -902,14 +1097,23 @@ pub fn execute_tool_job_background(
                 };
 
                 if success {
-                    // Recompute summary before finalizing job status so an update that exited 0
-                    // without advancing the version never reports false success.
-                    invalidate_remote_cache(&engine);
+                    terminal::refresh_process_path_from_registry();
+                    invalidate_remote_cache(&canonical_engine);
                     crate::account_switcher::invalidate_detected_cli_accounts_cache();
                     let summary = compute_agent_updates_summary(true);
-                    let post_check_err =
-                        validate_post_update_advisory(&engine, &action, &summary, fallback_output);
+                    let post_check_err = if action == "install" {
+                        let detected = terminal::engine_installed(&canonical_engine);
+                        validate_post_install_detection(&canonical_engine, detected, fallback_output)
+                    } else {
+                        validate_post_update_advisory(
+                            &canonical_engine,
+                            &action,
+                            &summary,
+                            fallback_output,
+                        )
+                    };
 
+                    let post_check_failed = post_check_err.is_some();
                     let finished_now = now_unix_ms();
                     {
                         let mut jobs = get_active_jobs().lock().unwrap();
@@ -925,7 +1129,13 @@ pub fn execute_tool_job_background(
                             let _ = app.emit("agent:tool-job-changed", &*job);
                         }
                     }
-                    let _ = app.emit("agent:updates-summary-changed", &summary);
+                    if !post_check_failed {
+                        let _ = app.emit("agent:updates-summary-changed", &summary);
+                        let _ = app.emit(
+                            "agent:availability-changed",
+                            &crate::agents::availability_snapshot(),
+                        );
+                    }
                 } else {
                     let finished_now = now_unix_ms();
                     let mut jobs = get_active_jobs().lock().unwrap();
@@ -990,19 +1200,35 @@ pub fn start_agent_tool_job_direct(
     request: Option<serde_json::Value>,
 ) -> Result<ToolJobProgress, String> {
     let payload = extract_payload(&request);
-    let engine = payload
+    let raw_engine = payload
         .and_then(|b| b.get("engine"))
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
     let action = payload
         .and_then(|b| b.get("action"))
         .and_then(|v| v.as_str())
         .unwrap_or("update")
         .to_string();
 
-    if engine.is_empty() {
+    if raw_engine.trim().is_empty() {
         return Err("Engine ID es requerido".to_string());
+    }
+
+    let engine = normalize_maintenance_engine_id(raw_engine);
+    if resolve_tool_command(&engine, &action).is_none() {
+        return Err(format!(
+            "Automatic {action} is not supported for '{engine}'. Install it manually or check provider documentation."
+        ));
+    }
+
+    {
+        let jobs = get_active_jobs().lock().unwrap();
+        if let Some(existing) = jobs
+            .values()
+            .find(|job| job.engine == engine && job.status == "running")
+        {
+            return Ok(existing.clone());
+        }
     }
 
     let job_id = Uuid::new_v4().to_string();
@@ -1272,5 +1498,80 @@ mod tests {
         let err = validate_post_update_advisory("antigravity", "update", &summary, None);
         assert!(err.is_some());
         assert!(err.unwrap().contains("1.5.17"));
+    }
+
+    #[test]
+    fn normalize_and_resolve_tool_commands_cover_aliases_and_reject_unsupported() {
+        assert_eq!(normalize_maintenance_engine_id("claude-code"), "claude");
+        assert_eq!(normalize_maintenance_engine_id("open-code"), "opencode");
+        assert_eq!(normalize_maintenance_engine_id("github-copilot"), "copilot");
+        assert_eq!(normalize_maintenance_engine_id("cursor-agent"), "cursor");
+        assert_eq!(normalize_maintenance_engine_id("agy"), "antigravity");
+        assert_eq!(normalize_maintenance_engine_id("kimi-code"), "kimi");
+        assert_eq!(normalize_maintenance_engine_id("qwen"), "qwen-code");
+        assert_eq!(normalize_maintenance_engine_id("auggie"), "aug");
+
+        let (codex_id, codex_cmd) = resolve_tool_command("codex", "install").unwrap();
+        assert_eq!(codex_id, "codex");
+        assert_eq!(codex_cmd, "irm https://chatgpt.com/codex/install.ps1 | iex");
+
+        let (claude_id, claude_cmd) = resolve_tool_command("claude-code", "install").unwrap();
+        assert_eq!(claude_id, "claude");
+        assert_eq!(claude_cmd, "irm https://claude.ai/install.ps1 | iex");
+
+        let (copilot_id, copilot_cmd) = resolve_tool_command("github-copilot", "install").unwrap();
+        assert_eq!(copilot_id, "copilot");
+        assert!(copilot_cmd.contains("--accept-source-agreements"));
+        assert!(copilot_cmd.contains("--accept-package-agreements"));
+
+        let (cline_id, cline_cmd) = resolve_tool_command("cline", "install").unwrap();
+        assert_eq!(cline_id, "cline");
+        assert_eq!(cline_cmd, "npm install -g cline");
+
+        for unsupported in ["deep-seek", "muse", "goose", "qoder", "kiro", "devin", "mimo-code", "opencode2", "hermes"] {
+            assert!(
+                resolve_tool_command(unsupported, "install").is_none(),
+                "{unsupported} must not advertise automatic install"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_powershell_wrapper_sets_error_action_stop_and_tls12() {
+        let prepared = prepare_tool_command_with(
+            "codex",
+            "irm https://chatgpt.com/codex/install.ps1 | iex",
+            true,
+            &|_| None,
+            &|_| None,
+            &|_| None,
+        );
+        assert!(prepared
+            .program
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("powershell.exe")));
+        let cmd_arg = prepared.args.last().unwrap();
+        assert!(cmd_arg.contains("$ErrorActionPreference = 'Stop'"));
+        assert!(cmd_arg.contains("$ProgressPreference = 'SilentlyContinue'"));
+        assert!(cmd_arg.contains("SecurityProtocol"));
+        assert!(cmd_arg.ends_with("irm https://chatgpt.com/codex/install.ps1 | iex"));
+    }
+
+    #[test]
+    fn strip_ansi_codes_removes_csi_osc_and_cr() {
+        let dirty = "\u{1b}[32mDownloading\u{1b}[0m \u{1b}]0;Codex\u{7}\r\nDone!";
+        assert_eq!(strip_ansi_codes(dirty), "Downloading \nDone!");
+    }
+
+    #[test]
+    fn post_install_detection_rejects_exit_zero_when_not_detected() {
+        let err = validate_post_install_detection("codex", false, Some("Access denied"));
+        assert!(err.is_some());
+        let msg = err.unwrap();
+        assert!(msg.contains("codex"));
+        assert!(msg.contains("Access denied"));
+
+        assert!(validate_post_install_detection("codex", true, None).is_none());
     }
 }

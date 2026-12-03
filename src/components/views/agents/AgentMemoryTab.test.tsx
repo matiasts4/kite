@@ -4,14 +4,35 @@ import { AgentMemoryTab, normalizeMemoryKey } from './AgentMemoryTab';
 import type { AgentMindSnapshot } from './types';
 
 const mockInvoke = vi.fn();
+const mockLoadAgentMind = vi.fn();
+const mockWriteAgentMemory = vi.fn();
+const mockLoadAgentSoul = vi.fn();
+const mockWriteAgentSoul = vi.fn();
+const mockListAgentMemoryTopics = vi.fn();
+const mockReadAgentMemoryTopic = vi.fn();
+const mockWriteAgentMemoryTopic = vi.fn();
+const mockDeleteAgentMemoryTopic = vi.fn();
+const mockForgetAgentMemoryFact = vi.fn();
+const mockComputeAgentMindTurnDelta = vi.fn();
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
 }));
 
 vi.mock('../../../lib/ipc', () => ({
-  loadAgentMind: vi.fn(),
-  writeAgentMemory: vi.fn(),
+  loadAgentMind: (...args: unknown[]) => mockLoadAgentMind(...args),
+  writeAgentMemory: (...args: unknown[]) => mockWriteAgentMemory(...args),
+}));
+
+vi.mock('../../../lib/ipc/agentHome', () => ({
+  loadAgentSoul: (...args: unknown[]) => mockLoadAgentSoul(...args),
+  writeAgentSoul: (...args: unknown[]) => mockWriteAgentSoul(...args),
+  listAgentMemoryTopics: (...args: unknown[]) => mockListAgentMemoryTopics(...args),
+  readAgentMemoryTopic: (...args: unknown[]) => mockReadAgentMemoryTopic(...args),
+  writeAgentMemoryTopic: (...args: unknown[]) => mockWriteAgentMemoryTopic(...args),
+  deleteAgentMemoryTopic: (...args: unknown[]) => mockDeleteAgentMemoryTopic(...args),
+  forgetAgentMemoryFact: (...args: unknown[]) => mockForgetAgentMemoryFact(...args),
+  computeAgentMindTurnDelta: (...args: unknown[]) => mockComputeAgentMindTurnDelta(...args),
 }));
 
 describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
@@ -40,6 +61,16 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
 
   beforeEach(() => {
     mockInvoke.mockReset();
+    mockLoadAgentMind.mockReset();
+    mockWriteAgentMemory.mockReset();
+    mockLoadAgentSoul.mockReset();
+    mockWriteAgentSoul.mockReset();
+    mockListAgentMemoryTopics.mockReset();
+    mockReadAgentMemoryTopic.mockReset();
+    mockWriteAgentMemoryTopic.mockReset();
+    mockDeleteAgentMemoryTopic.mockReset();
+    mockForgetAgentMemoryFact.mockReset();
+    mockComputeAgentMindTurnDelta.mockReset();
   });
 
   it('filters memory notes, flags stale/pinned badges, and warns on near-duplicates', async () => {
@@ -277,6 +308,176 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Core ODDs v2')).toBeInTheDocument();
+    });
+  });
+
+  it('supports editing SOUL.md and checking turn delta', async () => {
+    mockLoadAgentSoul.mockResolvedValue({
+      schemaVersion: 1,
+      agentId: sampleMind.agentId,
+      soul: '# Persona\nEvidence-first architect.',
+      revision: 'soul-rev-1',
+      updatedAtUnixMs: Date.now(),
+      readIssue: null,
+    });
+    mockWriteAgentSoul.mockResolvedValue({
+      schemaVersion: 1,
+      agentId: sampleMind.agentId,
+      soul: '# Persona\nEvidence-first architect.\nConcise answers.',
+      revision: 'soul-rev-2',
+      updatedAtUnixMs: Date.now(),
+      readIssue: null,
+    });
+    mockComputeAgentMindTurnDelta.mockResolvedValue({
+      changed: true,
+      changedFiles: ['SOUL.md'],
+      diffSummary: '~ SOUL.md (+1/-0)',
+      notices: ['SOUL.md changed (+1/-0 lines): + "Concise answers."'],
+    });
+
+    render(<AgentMemoryTab agentName="Architect" mind={sampleMind} />);
+    fireEvent.click(screen.getByRole('tab', { name: /Soul/i }));
+
+    await waitFor(() => {
+      expect(mockLoadAgentSoul).toHaveBeenCalledWith(sampleMind.agentId);
+    });
+
+    const soulInput = screen.getByLabelText('Agent soul markdown') as HTMLTextAreaElement;
+    expect(soulInput.value).toBe('# Persona\nEvidence-first architect.');
+
+    fireEvent.change(soulInput, {
+      target: { value: '# Persona\nEvidence-first architect.\nConcise answers.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Soul' }));
+
+    await waitFor(() => {
+      expect(mockWriteAgentSoul).toHaveBeenCalledWith(
+        sampleMind.agentId,
+        '# Persona\nEvidence-first architect.\nConcise answers.',
+        'soul-rev-1',
+        true
+      );
+      expect(screen.getByText(/Saved SOUL\.md/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check Turn Delta' }));
+    await waitFor(() => {
+      expect(mockComputeAgentMindTurnDelta).toHaveBeenCalledWith(sampleMind.agentId, false);
+      expect(screen.getByText(/Detected edits in 1 file/i)).toBeInTheDocument();
+    });
+  });
+
+  it('supports creating, reading, updating, and deleting memory topics', async () => {
+    const topicSummary = {
+      slug: 'release-rules',
+      title: 'Release Rules',
+      preview: 'Run verify:gate before commit.',
+      byteSize: 48,
+      revision: 'topic-rev-1',
+      updatedAtUnixMs: Date.now(),
+    };
+    mockListAgentMemoryTopics
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        agentId: sampleMind.agentId,
+        topics: [],
+        maxTopics: 100,
+        maxTopicBytes: 20480,
+      })
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        agentId: sampleMind.agentId,
+        topics: [topicSummary],
+        maxTopics: 100,
+        maxTopicBytes: 20480,
+      });
+    mockWriteAgentMemoryTopic.mockResolvedValue({
+      schemaVersion: 1,
+      agentId: sampleMind.agentId,
+      ...topicSummary,
+      content: '# Release Rules\nRun verify:gate before commit.',
+    });
+    mockReadAgentMemoryTopic.mockResolvedValue({
+      schemaVersion: 1,
+      agentId: sampleMind.agentId,
+      ...topicSummary,
+      content: '# Release Rules\nRun verify:gate before commit.',
+    });
+    mockDeleteAgentMemoryTopic.mockResolvedValue({
+      deleted: true,
+      agentId: sampleMind.agentId,
+      slug: 'release-rules',
+      topics: [],
+    });
+
+    render(<AgentMemoryTab agentName="Architect" mind={sampleMind} />);
+    fireEvent.click(screen.getByRole('tab', { name: /Topics/i }));
+
+    await waitFor(() => {
+      expect(mockListAgentMemoryTopics).toHaveBeenCalledWith(sampleMind.agentId);
+    });
+
+    fireEvent.change(screen.getByLabelText('Topic slug'), {
+      target: { value: 'release-rules' },
+    });
+    fireEvent.change(screen.getByLabelText('Topic markdown content'), {
+      target: { value: '# Release Rules\nRun verify:gate before commit.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Topic' }));
+
+    await waitFor(() => {
+      expect(mockWriteAgentMemoryTopic).toHaveBeenCalledWith(
+        sampleMind.agentId,
+        'release-rules',
+        '# Release Rules\nRun verify:gate before commit.',
+        null,
+        true
+      );
+      expect(screen.getByText('Release Rules')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Release Rules'));
+    await waitFor(() => {
+      expect(mockReadAgentMemoryTopic).toHaveBeenCalledWith(sampleMind.agentId, 'release-rules');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Topic' }));
+    await waitFor(() => {
+      expect(mockDeleteAgentMemoryTopic).toHaveBeenCalledWith(
+        sampleMind.agentId,
+        'release-rules',
+        'topic-rev-1',
+        true
+      );
+      expect(screen.getByText('Deleted memory/release-rules.md')).toBeInTheDocument();
+    });
+  });
+
+  it('forgets a fact across MEMORY.md and topics and reloads mind', async () => {
+    mockForgetAgentMemoryFact.mockResolvedValue({
+      agentId: sampleMind.agentId,
+      query: 'Vitest',
+      removedCount: 1,
+      affectedFiles: ['MEMORY.md'],
+      removedLines: ['Use Vitest for frontend unit verification.'],
+    });
+    mockLoadAgentMind.mockResolvedValue({
+      ...sampleMind,
+      memory: 'Keep Tauri commands snake_case across the backend.',
+      memoryRevision: 'rev-2',
+    });
+
+    render(<AgentMemoryTab agentName="Architect" mind={sampleMind} />);
+
+    fireEvent.change(screen.getByLabelText('Forget fact query'), {
+      target: { value: 'Vitest' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Forget Fact' }));
+
+    await waitFor(() => {
+      expect(mockForgetAgentMemoryFact).toHaveBeenCalledWith(sampleMind.agentId, 'Vitest', true);
+      expect(mockLoadAgentMind).toHaveBeenCalledWith(sampleMind.agentId);
+      expect(screen.getByText(/Removed 1 matching line\(s\) from MEMORY\.md/i)).toBeInTheDocument();
     });
   });
 });

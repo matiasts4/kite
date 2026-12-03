@@ -149,6 +149,36 @@ export const RoutineCard: React.FC<RoutineCardProps> = ({
           )}
         </span>
 
+        {/* Mode & Gate badges */}
+        {routine.routineMode === 'look_around' && (
+          <span className="routine-cadence-badge" title="Read-only Look-Around sweep">
+            Look-Around
+          </span>
+        )}
+        {routine.routineMode === 'watch_pr' && (
+          <span className="routine-cadence-badge" title="Pull request watch mode">
+            Watch PR
+          </span>
+        )}
+        {routine.precheckCommand && (
+          <span className="routine-row__badge" title={`Precheck: ${routine.precheckCommand}`}>
+            Precheck
+          </span>
+        )}
+        {routine.oneShot && (
+          <span className="routine-row__badge" title="Auto-disables after one non-skipped run">
+            One-shot
+          </span>
+        )}
+        {routine.deadlineUnixMs && (
+          <span
+            className="routine-row__badge"
+            title={`Deadline: ${new Date(routine.deadlineUnixMs).toLocaleString()}`}
+          >
+            {routine.deadlineUnixMs <= Date.now() ? 'Expired' : 'Deadline'}
+          </span>
+        )}
+
         {/* Agent Author badge */}
         {isAgentAuthor && (
           <span

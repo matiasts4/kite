@@ -202,7 +202,7 @@ describe('WorkspaceRoster - Behavioral Tests', () => {
     );
 
     // Main session row is rendered
-    expect(screen.getByText('Ventana 1')).toBeInTheDocument();
+    expect(screen.getByText('Window 1')).toBeInTheDocument();
     expect(screen.getByText('3')).toBeInTheDocument();
 
     // Auto-expanded sub-tree shows each individual terminal pane
@@ -239,6 +239,156 @@ describe('WorkspaceRoster - Behavioral Tests', () => {
     expect(screen.queryByText('Vega')).not.toBeInTheDocument();
 
     dispatchSpy.mockRestore();
+  });
+
+  it('renders structured empty onboarding card with Add Local Folder and Connect SSH actions', async () => {
+    const user = userEvent.setup();
+    const onAddWorkspace = vi.fn();
+    const onConnectSsh = vi.fn();
+
+    render(
+      <WorkspaceRoster
+        workspaces={[]}
+        selectedWorkspaceId={null}
+        onSelectWorkspace={vi.fn()}
+        onAddWorkspace={onAddWorkspace}
+        onConnectSsh={onConnectSsh}
+      />
+    );
+
+    expect(screen.getByText('No folders added')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Add Local Folder/i }));
+    expect(onAddWorkspace).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: /Connect SSH/i }));
+    expect(onConnectSsh).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders compact git branch and dirty count pills when gitSummaries are provided', () => {
+    render(
+      <WorkspaceRoster
+        workspaces={sampleWorkspaces}
+        selectedWorkspaceId="ws-pinned"
+        onSelectWorkspace={vi.fn()}
+        gitSummaries={{
+          'ws-pinned': { branch: 'feat/pro-nav', changedCount: 4 },
+          'ws-unpinned': { branch: 'main', changedCount: 0 },
+        }}
+      />
+    );
+
+    expect(screen.getByText('feat/pro-nav')).toBeInTheDocument();
+    expect(screen.getByText('+4')).toBeInTheDocument();
+    expect(screen.getByText('main')).toBeInTheDocument();
+    expect(screen.queryByText('+0')).not.toBeInTheDocument();
+  });
+
+  it('shows inline workspace filter when 4 or more workspaces exist and filters by name', async () => {
+    const user = userEvent.setup();
+    const fourWorkspaces: Workspace[] = [
+      ...sampleWorkspaces,
+      {
+        id: 'ws-api',
+        displayName: 'API Service',
+        createdAtUnixMs: Date.now() - 300000,
+        lastOpenedAtUnixMs: Date.now() - 10000,
+        pinned: false,
+        available: true,
+      },
+      {
+        id: 'ws-web',
+        displayName: 'Web Portal',
+        createdAtUnixMs: Date.now() - 400000,
+        lastOpenedAtUnixMs: Date.now() - 20000,
+        pinned: false,
+        available: true,
+      },
+    ];
+
+    render(
+      <WorkspaceRoster
+        workspaces={fourWorkspaces}
+        selectedWorkspaceId="ws-pinned"
+        onSelectWorkspace={vi.fn()}
+      />
+    );
+
+    const filterInput = screen.getByLabelText('Filter workspaces');
+    await user.type(filterInput, 'Portal');
+
+    expect(screen.getByText('Web Portal')).toBeInTheDocument();
+    expect(screen.queryByText('Main App')).not.toBeInTheDocument();
+    expect(screen.queryByText('API Service')).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('Clear workspace filter'));
+    expect(screen.getByText('Main App')).toBeInTheDocument();
+    expect(screen.getByText('API Service')).toBeInTheDocument();
+  });
+
+  it('aligns folder icon inside workspace-row__headline above git branch and renders bottom dock actions', async () => {
+    const user = userEvent.setup();
+    const onAddWorkspace = vi.fn();
+    const onConnectSsh = vi.fn();
+
+    render(
+      <WorkspaceRoster
+        workspaces={sampleWorkspaces}
+        selectedWorkspaceId="ws-pinned"
+        onSelectWorkspace={vi.fn()}
+        gitSummaries={{
+          'ws-pinned': { branch: 'feat/geist-ui', changedCount: 2 },
+        }}
+        onAddWorkspace={onAddWorkspace}
+        onConnectSsh={onConnectSsh}
+      />
+    );
+
+    const pinnedBtn = screen.getByRole('button', { name: 'Main App' });
+    const headline = pinnedBtn.querySelector('.workspace-row__headline');
+    expect(headline).not.toBeNull();
+    expect(headline?.querySelector('.workspace-row__icon')).not.toBeNull();
+    expect(headline?.textContent).toContain('Main App');
+    expect(pinnedBtn.querySelector('.workspace-row__git')?.parentElement).toBe(
+      pinnedBtn.querySelector('.workspace-row__copy')
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Add folder' }));
+    expect(onAddWorkspace).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Connect SSH' }));
+    expect(onConnectSsh).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens workspace context menu in Code mode and supports rename and remove from list', async () => {
+    const user = userEvent.setup();
+    const onRenameWorkspace = vi.fn();
+    const onRemoveWorkspaceFromList = vi.fn();
+
+    render(
+      <WorkspaceRoster
+        workspaces={sampleWorkspaces}
+        selectedWorkspaceId="ws-pinned"
+        onSelectWorkspace={vi.fn()}
+        onRenameWorkspace={onRenameWorkspace}
+        onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
+      />
+    );
+
+    const mainBtn = screen.getByRole('button', { name: 'Main App' });
+    await user.pointer({ keys: '[MouseRight]', target: mainBtn });
+
+    expect(screen.getByRole('menuitem', { name: 'New Session…' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Unpin Workspace' })).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: 'Rename…' }));
+
+    const input = screen.getByLabelText('Workspace name') as HTMLInputElement;
+    await user.clear(input);
+    await user.type(input, 'Updated Main{Enter}');
+    expect(onRenameWorkspace).toHaveBeenCalledWith('ws-pinned', 'Updated Main');
+
+    await user.pointer({ keys: '[MouseRight]', target: screen.getByRole('button', { name: 'Main App' }) });
+    await user.click(screen.getByRole('menuitem', { name: /Remove from List/i }));
+    expect(onRemoveWorkspaceFromList).toHaveBeenCalledWith('ws-pinned');
   });
 });
 

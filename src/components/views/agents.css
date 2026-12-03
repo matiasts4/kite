@@ -564,3 +564,21 @@
 .agent-terminal__inline-error {
   color: var(--status-failed, #f85149);
 }
+
+.agent-terminal__actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.agent-terminal__actions .primary-button {
+  margin-top: 0;
+}
+
+.agent-terminal__install-error {
+  color: var(--danger-ink);
+  overflow-wrap: anywhere;
+}

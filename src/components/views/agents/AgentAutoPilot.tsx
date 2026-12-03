@@ -1,12 +1,20 @@
-import React, { useState, useRef, useEffect, useReducer, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useReducer, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { invokeCommand, isTauriEnvironment } from '../../../lib/ipc';
 import { BrandLogo, getEngineDisplayName } from './engineMetadata';
+import './agent-auto.css';
 
 const SETTLE_IDLE_MS = 1500;
 const WAIT_RECHECK_MS = 2500;
 const MAX_WATCH_MS = 30000;
 const MAX_TRANSCRIPT_CHARS = 16000;
+const POPOVER_DEFAULT_WIDTH = 320;
+const POPOVER_DEFAULT_HEIGHT = 360;
+const POPOVER_MAX_HEIGHT = 520;
+const POPOVER_MIN_HEIGHT = 120;
+const POPOVER_MARGIN = 12;
+const POPOVER_GAP = 8;
 
 export type AutoPilotMode = 'complete' | 'dream' | 'harden' | 'review' | 'task';
 export type AutoPilotPhase = 'off' | 'watching' | 'thinking' | 'waiting' | 'done' | 'stuck';
@@ -313,6 +321,89 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
       textareaRef.current?.focus({ preventScroll: true });
     }
   }, [customTaskOpen]);
+
+  const updatePopoverPosition = useCallback(() => {
+    const triggerEl = triggerRef.current;
+    const popoverEl = popoverRef.current;
+    if (!triggerEl || !popoverEl) return;
+
+    const scaledHost = document.querySelector('.app-frame--scaled') as HTMLElement | null;
+    let originX = 0;
+    let originY = 0;
+    let scale = 1;
+
+    if (scaledHost) {
+      const hostStyle = window.getComputedStyle(scaledHost);
+      const rawZoom = Number.parseFloat(hostStyle.getPropertyValue('zoom'));
+      const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+      const rawUiScale = Number.parseFloat(hostStyle.getPropertyValue('--ui-scale'));
+      const hasTransform = Boolean(hostStyle.transform) && hostStyle.transform !== 'none';
+      const uiScale = hasTransform && Number.isFinite(rawUiScale) && rawUiScale > 0 ? rawUiScale : 1;
+      scale = zoom * uiScale;
+
+      if (hasTransform) {
+        const hostRect = scaledHost.getBoundingClientRect();
+        originX = hostRect.left;
+        originY = hostRect.top;
+      }
+    }
+
+    const rect = triggerEl.getBoundingClientRect();
+    const viewportWidth = window.innerWidth / scale;
+    const viewportHeight = window.innerHeight / scale;
+
+    const triggerRight = (rect.right - originX) / scale;
+    const triggerTop = (rect.top - originY) / scale;
+    const triggerBottom = (rect.bottom - originY) / scale;
+
+    const availableWidth = Math.max(200, viewportWidth - POPOVER_MARGIN * 2);
+    const popoverWidth = Math.min(popoverEl.offsetWidth || POPOVER_DEFAULT_WIDTH, availableWidth);
+    const menuEl = popoverEl.firstElementChild as HTMLElement | null;
+    const verticalChrome = 28;
+    const measuredHeight =
+      menuEl && menuEl.scrollHeight > 0
+        ? menuEl.scrollHeight + verticalChrome
+        : popoverEl.scrollHeight || popoverEl.offsetHeight;
+    const desiredHeight = Math.min(POPOVER_MAX_HEIGHT, measuredHeight || POPOVER_DEFAULT_HEIGHT);
+
+    const spaceBelow = Math.max(0, viewportHeight - triggerBottom - POPOVER_GAP - POPOVER_MARGIN);
+    const spaceAbove = Math.max(0, triggerTop - POPOVER_GAP - POPOVER_MARGIN);
+    const openAbove = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
+
+    const maxHeight = Math.min(
+      POPOVER_MAX_HEIGHT,
+      Math.max(POPOVER_MIN_HEIGHT, openAbove ? spaceAbove : spaceBelow)
+    );
+    const effectiveHeight = Math.min(desiredHeight, maxHeight);
+
+    const top = openAbove
+      ? Math.max(POPOVER_MARGIN, triggerTop - effectiveHeight - POPOVER_GAP)
+      : Math.max(
+          POPOVER_MARGIN,
+          Math.min(triggerBottom + POPOVER_GAP, viewportHeight - effectiveHeight - POPOVER_MARGIN)
+        );
+
+    const maxLeft = Math.max(POPOVER_MARGIN, viewportWidth - popoverWidth - POPOVER_MARGIN);
+    const left = Math.max(POPOVER_MARGIN, Math.min(triggerRight - popoverWidth, maxLeft));
+
+    popoverEl.style.top = `${Math.round(top)}px`;
+    popoverEl.style.left = `${Math.round(left)}px`;
+    popoverEl.style.maxHeight = `${Math.round(maxHeight)}px`;
+    popoverEl.dataset.placement = openAbove ? 'top' : 'bottom';
+  }, []);
+
+  // Keep portaled popover anchored and clamped to viewport while open
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    updatePopoverPosition();
+    const handleReposition = () => updatePopoverPosition();
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [menuOpen, customTaskOpen, phase, updatePopoverPosition]);
 
   // Click outside to close popover
   useEffect(() => {
@@ -840,6 +931,11 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
     );
   }
 
+  const portalTarget =
+    typeof document !== 'undefined'
+      ? (document.querySelector('.app-frame--scaled') ?? document.body)
+      : null;
+
   return (
     <div className="agent-auto" data-state={phase} data-surface={surface}>
       {triggerElement}
@@ -865,185 +961,188 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         </span>
       ) : null}
 
-      {menuOpen ? (
-        <div className="agent-auto__popover" ref={popoverRef} role="dialog" aria-label="Auto">
-          <div id="agent-auto-menu">
-            <header className="agent-auto__header">
-              <ZapIcon size={11} fill="currentColor" className="agent-auto__bolt" />
-              <strong>Auto</strong>
-              <span className="agent-auto__engine">
-                <BrandLogo engine={profile.engine} size={14} />
-                {engineName}
-              </span>
-            </header>
-
-            {isTerminalDoneOrStuck ? (
-              <div className="agent-auto__verdict">
-                <p className="agent-auto__mode-line">
-                  <Glyph size={10} />
-                  {currentModeDef.label}
-                </p>
-                <p className="agent-auto__reason" data-state={phase}>
-                  {phase === 'done' ? <CheckCircleIcon size={11} /> : <AlertTriangleIcon size={11} />}
-                  <span>{detail}</span>
-                </p>
-                <footer className="agent-auto__footer">
-                  <span />
-                  <button
-                    type="button"
-                    className="primary-button"
-                    onClick={() => {
-                      dispatch({ type: 'transition', phase: 'off', detail: 'Auto is off.' });
-                      setCustomTaskOpen(false);
-                    }}
-                  >
-                    {phase === 'done' ? 'Run Auto again' : 'Back to Auto'}
-                  </button>
-                </footer>
-              </div>
-            ) : customTaskOpen ? (
-              <form className="agent-auto__form" onSubmit={handleCustomTaskSubmit}>
-                <div className="agent-auto__form-nav">
-                  <button
-                    type="button"
-                    className="agent-auto__back"
-                    onClick={() => setCustomTaskOpen(false)}
-                    aria-label="Back to Auto modes"
-                  >
-                    <ChevronLeftIcon size={10} strokeWidth={2.5} />
-                    Modes
-                  </button>
-                  <span className="agent-auto__mode-chip">
-                    <TextCursorInputIcon size={10} />
-                    Custom task
+      {menuOpen && portalTarget
+        ? createPortal(
+            <div className="ui-popover agent-auto__popover" ref={popoverRef} role="dialog" aria-label="Auto">
+              <div id="agent-auto-menu">
+                <header className="agent-auto__header">
+                  <ZapIcon size={11} fill="currentColor" className="agent-auto__bolt" />
+                  <strong>Auto</strong>
+                  <span className="agent-auto__engine">
+                    <BrandLogo engine={profile.engine} size={14} />
+                    {engineName}
                   </span>
-                </div>
-                <textarea
-                  className="agent-auto__task"
-                  rows={2}
-                  maxLength={4000}
-                  placeholder="Describe what finished looks like…"
-                  ref={textareaRef}
-                  value={task}
-                  onChange={(e) => dispatch({ type: 'editTask', task: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && task.trim()) {
-                      e.preventDefault();
-                      handleCustomTaskSubmit(e);
-                    }
-                  }}
-                  aria-label="Task for Auto"
-                />
-                <p className="agent-auto__note">
-                  Auto prompts {engineName} turn by turn — verifying, unblocking, and answering questions — until this is done.
-                </p>
-                <footer className="agent-auto__footer">
-                  <span className="agent-auto__credits">Max {maxTurns} turns · {maxWallClockMins}m</span>
-                  <button type="submit" className="primary-button" disabled={!task.trim()}>
-                    Engage Auto
-                  </button>
-                </footer>
-              </form>
-            ) : (
-              <div className="agent-auto__menu">
-                <p className="agent-auto__lede">
-                  Pick how Auto should drive {engineName} ({surface === 'thread' ? 'Thread' : 'Terminal'}).
-                </p>
-                <div className="agent-auto__modes" role="menu" aria-label="Auto modes">
-                  {MODES.map((item) => {
-                    const ItemGlyph = item.glyph;
-                    return (
+                </header>
+
+                {isTerminalDoneOrStuck ? (
+                  <div className="agent-auto__verdict">
+                    <p className="agent-auto__mode-line">
+                      <Glyph size={10} />
+                      {currentModeDef.label}
+                    </p>
+                    <p className="agent-auto__reason" data-state={phase}>
+                      {phase === 'done' ? <CheckCircleIcon size={11} /> : <AlertTriangleIcon size={11} />}
+                      <span>{detail}</span>
+                    </p>
+                    <footer className="agent-auto__footer">
+                      <span />
                       <button
-                        key={item.id}
                         type="button"
-                        className="agent-auto__mode"
-                        role="menuitem"
-                        aria-label={`Auto mode: ${item.label}`}
+                        className="primary-button"
                         onClick={() => {
-                          if (item.id === 'task') {
-                            setCustomTaskOpen(true);
-                          } else {
-                            handleEngageMode(item.id);
-                          }
+                          dispatch({ type: 'transition', phase: 'off', detail: 'Auto is off.' });
+                          setCustomTaskOpen(false);
                         }}
                       >
-                        <ItemGlyph size={12} />
-                        <span>
-                          <strong>{item.label}</strong>
-                          <small>{item.detail}</small>
-                        </span>
+                        {phase === 'done' ? 'Run Auto again' : 'Back to Auto'}
                       </button>
-                    );
-                  })}
-                </div>
-
-                <details className="agent-auto__guardrails">
-                  <summary>Guardrails &amp; Verification Gates</summary>
-                  <div className="agent-auto__guardrails-body">
-                    <div className="agent-auto__limits">
-                      <label>
-                        <span>Max turns</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={60}
-                          value={maxTurns}
-                          aria-label="AutoPilot max turns"
-                          onChange={(e) => setMaxTurns(Math.max(1, Math.min(60, Number(e.target.value) || 12)))}
-                        />
-                      </label>
-                      <label>
-                        <span>Max mins</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={240}
-                          value={maxWallClockMins}
-                          aria-label="AutoPilot max wall-clock minutes"
-                          onChange={(e) => setMaxWallClockMins(Math.max(1, Math.min(240, Number(e.target.value) || 20)))}
-                        />
-                      </label>
+                    </footer>
+                  </div>
+                ) : customTaskOpen ? (
+                  <form className="agent-auto__form" onSubmit={handleCustomTaskSubmit}>
+                    <div className="agent-auto__form-nav">
+                      <button
+                        type="button"
+                        className="agent-auto__back"
+                        onClick={() => setCustomTaskOpen(false)}
+                        aria-label="Back to Auto modes"
+                      >
+                        <ChevronLeftIcon size={10} strokeWidth={2.5} />
+                        Modes
+                      </button>
+                      <span className="agent-auto__mode-chip">
+                        <TextCursorInputIcon size={10} />
+                        Custom task
+                      </span>
                     </div>
-                    <div className="agent-auto__gates">
-                      <span className="agent-auto__gates-label">Verification Gates before Done</span>
-                      {DEFAULT_GATE_PRESETS.map((gate) => (
-                        <label key={gate.id} className="agent-auto__gate-check">
+                    <textarea
+                      className="agent-auto__task"
+                      rows={2}
+                      maxLength={4000}
+                      placeholder="Describe what finished looks like…"
+                      ref={textareaRef}
+                      value={task}
+                      onChange={(e) => dispatch({ type: 'editTask', task: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && task.trim()) {
+                          e.preventDefault();
+                          handleCustomTaskSubmit(e);
+                        }
+                      }}
+                      aria-label="Task for Auto"
+                    />
+                    <p className="agent-auto__note">
+                      Auto prompts {engineName} turn by turn — verifying, unblocking, and answering questions — until this is done.
+                    </p>
+                    <footer className="agent-auto__footer">
+                      <span className="agent-auto__credits">Max {maxTurns} turns · {maxWallClockMins}m</span>
+                      <button type="submit" className="primary-button" disabled={!task.trim()}>
+                        Engage Auto
+                      </button>
+                    </footer>
+                  </form>
+                ) : (
+                  <div className="agent-auto__menu">
+                    <p className="agent-auto__lede">
+                      Pick how Auto should drive {engineName} ({surface === 'thread' ? 'Thread' : 'Terminal'}).
+                    </p>
+                    <div className="agent-auto__modes" role="menu" aria-label="Auto modes">
+                      {MODES.map((item) => {
+                        const ItemGlyph = item.glyph;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="agent-auto__mode"
+                            role="menuitem"
+                            aria-label={`Auto mode: ${item.label}`}
+                            onClick={() => {
+                              if (item.id === 'task') {
+                                setCustomTaskOpen(true);
+                              } else {
+                                handleEngageMode(item.id);
+                              }
+                            }}
+                          >
+                            <ItemGlyph size={12} />
+                            <span>
+                              <strong>{item.label}</strong>
+                              <small>{item.detail}</small>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <details className="agent-auto__guardrails" onToggle={updatePopoverPosition}>
+                      <summary>Guardrails &amp; Verification Gates</summary>
+                      <div className="agent-auto__guardrails-body">
+                        <div className="agent-auto__limits">
+                          <label>
+                            <span>Max turns</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={maxTurns}
+                              aria-label="AutoPilot max turns"
+                              onChange={(e) => setMaxTurns(Math.max(1, Math.min(60, Number(e.target.value) || 12)))}
+                            />
+                          </label>
+                          <label>
+                            <span>Max mins</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={240}
+                              value={maxWallClockMins}
+                              aria-label="AutoPilot max wall-clock minutes"
+                              onChange={(e) => setMaxWallClockMins(Math.max(1, Math.min(240, Number(e.target.value) || 20)))}
+                            />
+                          </label>
+                        </div>
+                        <div className="agent-auto__gates">
+                          <span className="agent-auto__gates-label">Verification Gates before Done</span>
+                          {DEFAULT_GATE_PRESETS.map((gate) => (
+                            <label key={gate.id} className="agent-auto__gate-check">
+                              <input
+                                type="checkbox"
+                                checked={selectedGates.includes(gate.command)}
+                                onChange={() => toggleGate(gate.command)}
+                              />
+                              <span>{gate.label}</span>
+                            </label>
+                          ))}
+                          <input
+                            type="text"
+                            className="agent-auto__custom-gate"
+                            placeholder="Custom check (e.g. npm test)"
+                            aria-label="Custom verification gate"
+                            value={customGate}
+                            onChange={(e) => setCustomGate(e.target.value)}
+                          />
+                        </div>
+                        <label className="agent-auto__gate-check">
                           <input
                             type="checkbox"
-                            checked={selectedGates.includes(gate.command)}
-                            onChange={() => toggleGate(gate.command)}
+                            checked={announceViaArgos}
+                            onChange={(e) => setAnnounceViaArgos(e.target.checked)}
                           />
-                          <span>{gate.label}</span>
+                          <span>Announce finish/stuck via Argos</span>
                         </label>
-                      ))}
-                      <input
-                        type="text"
-                        className="agent-auto__custom-gate"
-                        placeholder="Custom check (e.g. npm test)"
-                        aria-label="Custom verification gate"
-                        value={customGate}
-                        onChange={(e) => setCustomGate(e.target.value)}
-                      />
-                    </div>
-                    <label className="agent-auto__gate-check">
-                      <input
-                        type="checkbox"
-                        checked={announceViaArgos}
-                        onChange={(e) => setAnnounceViaArgos(e.target.checked)}
-                      />
-                      <span>Announce finish/stuck via Argos</span>
-                    </label>
-                  </div>
-                </details>
+                      </div>
+                    </details>
 
-                <p className="agent-auto__note">
-                  Evaluates turns with your connected provider (offline fallback available) and stops on loop detection.
-                </p>
+                    <p className="agent-auto__note">
+                      Evaluates turns with your connected provider (offline fallback available) and stops on loop detection.
+                    </p>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
-      ) : null}
+            </div>,
+            portalTarget
+          )
+        : null}
 
       <span className="sr-only" aria-live="polite">{detail}</span>
     </div>

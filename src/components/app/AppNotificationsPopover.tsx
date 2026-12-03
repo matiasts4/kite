@@ -4,17 +4,12 @@ import { AnimatePresence, motion } from 'motion/react';
 import { surfaceMotion } from '../../motion/standard/surfaces';
 import { NotificationsView } from '../views/NotificationsView';
 import { writeKitePref } from '../../lib/kitePrefs';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import type { WorkMode } from '../Sidebar';
+import type { AgentViewMode } from '../views/AgentsView';
 import type { NotificationsSnapshot } from '../../types';
 
-export type AgentViewSection =
-  | 'chats'
-  | 'settings'
-  | 'memory'
-  | 'skills'
-  | 'starters'
-  | 'playbooks'
-  | 'audit';
+export type AgentViewSection = AgentViewMode;
 
 export interface AppNotificationsPopoverProps {
   isOpen: boolean;
@@ -50,6 +45,7 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
   setRoutinesOpen,
 }) => {
   const popoverRef = useRef<HTMLDivElement>(null);
+  useBrowserOverlayOcclusion(isOpen, 'notifications');
   const [position, setPosition] = useState<{ top: number; right: number }>({
     top: 44,
     right: 16,

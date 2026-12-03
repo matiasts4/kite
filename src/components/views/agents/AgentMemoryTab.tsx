@@ -2,10 +2,14 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { Workspace } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
+import './agent-home.css';
 import {
+  AgentHomeSnapshot,
+  AgentMindDelta,
   AgentMindSnapshot,
   MemoryEntryMeta,
   MemoryTarget,
+  MemoryTopicSummary,
   KnowledgePackDef,
   KnowledgePackSnapshot,
   KnowledgePackSearchMatch,
@@ -14,6 +18,16 @@ import {
   clusterMemory,
 } from './types';
 import { loadAgentMind, writeAgentMemory } from '../../../lib/ipc';
+import {
+  computeAgentMindTurnDelta,
+  deleteAgentMemoryTopic,
+  forgetAgentMemoryFact,
+  listAgentMemoryTopics,
+  loadAgentSoul,
+  readAgentMemoryTopic,
+  writeAgentMemoryTopic,
+  writeAgentSoul,
+} from '../../../lib/ipc/agentHome';
 
 const STALE_MEMORY_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -280,7 +294,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   onMindUpdated: onMindUpdatedProp,
 }) => {
   const [internalTarget, setInternalTarget] = useState<MemoryTarget>('memory');
-  const [memoryRoomView, setMemoryRoomView] = useState<'notes' | 'packs'>('notes');
+  const [memoryRoomView, setMemoryRoomView] = useState<'notes' | 'soul' | 'topics' | 'packs'>('notes');
   const [newNoteText, setNewNoteText] = useState<string>('');
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState<boolean>(false);
   const [searchFilter, setSearchFilter] = useState<string>('');
@@ -292,6 +306,29 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [localSaving, setLocalSaving] = useState<boolean>(false);
   const [localMind, setLocalMind] = useState<AgentMindSnapshot | null>(mindProp);
+
+  // Agent Home state (SOUL.md, memory/*.md topics, Forget Fact, Turn Delta)
+  const [soulSnapshot, setSoulSnapshot] = useState<AgentHomeSnapshot | null>(null);
+  const [soulDraft, setSoulDraft] = useState<string>('');
+  const [soulBusy, setSoulBusy] = useState<boolean>(false);
+  const [soulError, setSoulError] = useState<string | null>(null);
+  const [soulStatus, setSoulStatus] = useState<string | null>(null);
+  const [turnDelta, setTurnDelta] = useState<AgentMindDelta | null>(null);
+
+  const [topics, setTopics] = useState<MemoryTopicSummary[]>([]);
+  const [maxTopicBytes, setMaxTopicBytes] = useState<number>(20480);
+  const [selectedTopicSlug, setSelectedTopicSlug] = useState<string | null>(null);
+  const [topicSlugInput, setTopicSlugInput] = useState<string>('');
+  const [topicContentDraft, setTopicContentDraft] = useState<string>('');
+  const [topicRevision, setTopicRevision] = useState<string | null>(null);
+  const [topicBusy, setTopicBusy] = useState<boolean>(false);
+  const [topicsError, setTopicsError] = useState<string | null>(null);
+  const [topicStatus, setTopicStatus] = useState<string | null>(null);
+
+  const [forgetQuery, setForgetQuery] = useState<string>('');
+  const [forgetBusy, setForgetBusy] = useState<boolean>(false);
+  const [forgetError, setForgetError] = useState<string | null>(null);
+  const [forgetStatus, setForgetStatus] = useState<string | null>(null);
 
   const defaultRootChoice = useMemo(() => {
     if (workspaceIdProp && workspacesProp.some((w) => w.id === workspaceIdProp)) {
@@ -346,8 +383,67 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setInlineError(null);
       setPackError(null);
       setPackSearchMatches([]);
+      setSoulSnapshot(null);
+      setSoulDraft('');
+      setSoulError(null);
+      setSoulStatus(null);
+      setTurnDelta(null);
+      setTopics([]);
+      setSelectedTopicSlug(null);
+      setTopicSlugInput('');
+      setTopicContentDraft('');
+      setTopicRevision(null);
+      setTopicsError(null);
+      setTopicStatus(null);
+      setForgetQuery('');
+      setForgetError(null);
+      setForgetStatus(null);
     }
   }, [effectiveAgentId, setMemoryTargetProp]);
+
+  const loadSoulData = useCallback(async () => {
+    if (!effectiveAgentId) return;
+    setSoulBusy(true);
+    setSoulError(null);
+    try {
+      const snap = await loadAgentSoul(effectiveAgentId);
+      setSoulSnapshot(snap);
+      setSoulDraft(snap.soul ?? '');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load SOUL.md';
+      console.warn('[AgentMemoryTab] loadAgentSoul failed:', err);
+      setSoulError(msg);
+    } finally {
+      setSoulBusy(false);
+    }
+  }, [effectiveAgentId]);
+
+  const loadTopicsData = useCallback(async () => {
+    if (!effectiveAgentId) return;
+    setTopicBusy(true);
+    setTopicsError(null);
+    try {
+      const res = await listAgentMemoryTopics(effectiveAgentId);
+      setTopics(res.topics ?? []);
+      if (typeof res.maxTopicBytes === 'number' && res.maxTopicBytes > 0) {
+        setMaxTopicBytes(res.maxTopicBytes);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to list memory topics';
+      console.warn('[AgentMemoryTab] listAgentMemoryTopics failed:', err);
+      setTopicsError(msg);
+    } finally {
+      setTopicBusy(false);
+    }
+  }, [effectiveAgentId]);
+
+  useEffect(() => {
+    if (memoryRoomView === 'soul' && effectiveAgentId) {
+      void loadSoulData();
+    } else if (memoryRoomView === 'topics' && effectiveAgentId) {
+      void loadTopicsData();
+    }
+  }, [memoryRoomView, effectiveAgentId, loadSoulData, loadTopicsData]);
 
   const loadKnowledgePacks = useCallback(async () => {
     if (!effectiveAgentId) return;
@@ -667,18 +763,180 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
     setPackBusy(true);
     setPackError(null);
     try {
-      const res = await invoke<{ matches: KnowledgePackSearchMatch[]; totalChars: number }>(
+      const snap = await invoke<{ matches: KnowledgePackSearchMatch[]; totalChars: number }>(
         'search_agent_knowledge_packs',
         {
           request: { agentId: effectiveAgentId, query: packSearchQuery.trim(), limit: 8 },
         }
       );
-      setPackSearchMatches(res?.matches ?? []);
-      setPackSearchChars(res?.totalChars ?? 0);
+      setPackSearchMatches(snap?.matches ?? []);
+      setPackSearchChars(snap?.totalChars ?? 0);
     } catch (err: unknown) {
       setPackError(err instanceof Error ? err.message : 'Failed to search Knowledge Packs');
     } finally {
       setPackBusy(false);
+    }
+  };
+
+  const handleSaveSoul = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveAgentId) return;
+    setSoulBusy(true);
+    setSoulError(null);
+    setSoulStatus(null);
+    try {
+      const saved = await writeAgentSoul(
+        effectiveAgentId,
+        soulDraft,
+        soulSnapshot?.revision ?? null,
+        true
+      );
+      setSoulSnapshot(saved);
+      setSoulDraft(saved.soul ?? '');
+      setSoulStatus('Saved SOUL.md and synchronized agent instructions.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save SOUL.md';
+      console.warn('[AgentMemoryTab] writeAgentSoul failed:', err);
+      setSoulError(msg);
+    } finally {
+      setSoulBusy(false);
+    }
+  };
+
+  const handleCheckTurnDelta = async () => {
+    if (!effectiveAgentId) return;
+    setSoulBusy(true);
+    setSoulError(null);
+    try {
+      const delta = await computeAgentMindTurnDelta(effectiveAgentId, false);
+      setTurnDelta(delta);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to compute turn delta';
+      console.warn('[AgentMemoryTab] computeAgentMindTurnDelta failed:', err);
+      setSoulError(msg);
+    } finally {
+      setSoulBusy(false);
+    }
+  };
+
+  const handleSelectTopic = async (slug: string) => {
+    if (!effectiveAgentId) return;
+    setTopicBusy(true);
+    setTopicsError(null);
+    setTopicStatus(null);
+    try {
+      const doc = await readAgentMemoryTopic(effectiveAgentId, slug);
+      setSelectedTopicSlug(doc.slug);
+      setTopicSlugInput(doc.slug);
+      setTopicContentDraft(doc.content);
+      setTopicRevision(doc.revision);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to read topic';
+      console.warn('[AgentMemoryTab] readAgentMemoryTopic failed:', err);
+      setTopicsError(msg);
+    } finally {
+      setTopicBusy(false);
+    }
+  };
+
+  const handleNewTopic = () => {
+    setSelectedTopicSlug(null);
+    setTopicSlugInput('');
+    setTopicContentDraft('');
+    setTopicRevision(null);
+    setTopicsError(null);
+    setTopicStatus(null);
+  };
+
+  const handleSaveTopic = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetSlug = (selectedTopicSlug ?? topicSlugInput).trim();
+    if (!effectiveAgentId || !targetSlug) return;
+    setTopicBusy(true);
+    setTopicsError(null);
+    setTopicStatus(null);
+    try {
+      const saved = await writeAgentMemoryTopic(
+        effectiveAgentId,
+        targetSlug,
+        topicContentDraft,
+        topicRevision,
+        true
+      );
+      setSelectedTopicSlug(saved.slug);
+      setTopicSlugInput(saved.slug);
+      setTopicContentDraft(saved.content);
+      setTopicRevision(saved.revision);
+      setTopicStatus(`Saved memory/${saved.slug}.md`);
+      await loadTopicsData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save memory topic';
+      console.warn('[AgentMemoryTab] writeAgentMemoryTopic failed:', err);
+      setTopicsError(msg);
+    } finally {
+      setTopicBusy(false);
+    }
+  };
+
+  const handleDeleteTopic = async () => {
+    if (!effectiveAgentId || !selectedTopicSlug) return;
+    setTopicBusy(true);
+    setTopicsError(null);
+    setTopicStatus(null);
+    try {
+      const res = await deleteAgentMemoryTopic(
+        effectiveAgentId,
+        selectedTopicSlug,
+        topicRevision,
+        true
+      );
+      setTopics(res.topics ?? []);
+      setSelectedTopicSlug(null);
+      setTopicSlugInput('');
+      setTopicContentDraft('');
+      setTopicRevision(null);
+      setTopicStatus(`Deleted memory/${res.slug}.md`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete memory topic';
+      console.warn('[AgentMemoryTab] deleteAgentMemoryTopic failed:', err);
+      setTopicsError(msg);
+    } finally {
+      setTopicBusy(false);
+    }
+  };
+
+  const handleForgetFact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const query = forgetQuery.trim();
+    if (!effectiveAgentId || !query) return;
+    setForgetBusy(true);
+    setForgetError(null);
+    setForgetStatus(null);
+    try {
+      const res = await forgetAgentMemoryFact(effectiveAgentId, query, true);
+      if (res.removedCount > 0) {
+        const filesLabel = res.affectedFiles.join(', ') || 'MEMORY.md';
+        setForgetStatus(`Removed ${res.removedCount} matching line(s) from ${filesLabel}.`);
+        setForgetQuery('');
+        try {
+          const updatedMind = await loadAgentMind(effectiveAgentId);
+          setLocalMind(updatedMind);
+          onMindUpdatedProp?.(updatedMind);
+        } catch (refreshErr: unknown) {
+          console.warn('[AgentMemoryTab] Failed to refresh mind after forget:', refreshErr);
+          setForgetError(
+            refreshErr instanceof Error ? refreshErr.message : 'Forgot fact, but failed to reload mind.'
+          );
+        }
+      } else {
+        setForgetStatus(`No matching memory lines found for "${query}".`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to forget fact';
+      console.warn('[AgentMemoryTab] forgetAgentMemoryFact failed:', err);
+      setForgetError(msg);
+    } finally {
+      setForgetBusy(false);
     }
   };
 
@@ -989,8 +1247,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'notes' && activeTarget === 'memory' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTarget('memory')}
             >
-              <span className="ui-tab__label" data-label="Notes">
-                Notes
+              <span className="ui-tab__label" data-label="Core Memory">
+                Core Memory
               </span>
               {notesCount > 0 ? (
                 <span className="ui-tab__count" data-count="">
@@ -1013,6 +1271,37 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               {aboutYouCount > 0 ? (
                 <span className="ui-tab__count" data-count="">
                   {aboutYouCount}
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              tabIndex={memoryRoomView === 'soul' ? 0 : -1}
+              aria-selected={memoryRoomView === 'soul'}
+              className={memoryRoomView === 'soul' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => setMemoryRoomView('soul')}
+            >
+              <span className="ui-tab__label" data-label="Soul">
+                Soul
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              tabIndex={memoryRoomView === 'topics' ? 0 : -1}
+              aria-selected={memoryRoomView === 'topics'}
+              className={memoryRoomView === 'topics' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => setMemoryRoomView('topics')}
+            >
+              <span className="ui-tab__label" data-label="Topics">
+                Topics
+              </span>
+              {topics.length > 0 ? (
+                <span className="ui-tab__count" data-count="">
+                  {topics.length}
                 </span>
               ) : null}
             </button>
@@ -1087,7 +1376,204 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         </div>
       </div>
 
-      {memoryRoomView === 'packs' ? (
+      {memoryRoomView === 'soul' ? (
+        <div className="agent-memory__room" id="agent-soul-room" role="tabpanel">
+          <div className="agent-mind-column agent-home__panel">
+            <p className="agent-mind-lede">
+              Define this agent&apos;s identity, tone, and operating charter in <code>SOUL.md</code>. Changes sync automatically into compiled instructions.
+            </p>
+
+            {soulError ? (
+              <p className="agent-feedback agent-feedback--error" role="alert">
+                {soulError}
+              </p>
+            ) : null}
+
+            {soulStatus ? (
+              <p className="agent-home__status" role="status">
+                {soulStatus}
+              </p>
+            ) : null}
+
+            <form className="ui-card agent-home__card" onSubmit={(e) => void handleSaveSoul(e)}>
+              <div className="agent-home__header">
+                <h2 className="agent-home__title">SOUL.md</h2>
+                <span className="agent-home__meta">
+                  {soulSnapshot?.revision ? `Rev ${soulSnapshot.revision.slice(0, 8)}` : 'New file'}
+                </span>
+              </div>
+              <label className="sr-only" htmlFor="agent-soul-editor">
+                Agent soul markdown
+              </label>
+              <textarea
+                id="agent-soul-editor"
+                className="agent-home__textarea"
+                aria-label="Agent soul markdown"
+                placeholder="# Persona\nDescribe voice, priorities, and decision principles..."
+                value={soulDraft}
+                disabled={soulBusy || readOnlyProp}
+                onChange={(e) => setSoulDraft(e.currentTarget.value)}
+              />
+              <div className="agent-home__actions">
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={soulBusy || readOnlyProp || !effectiveAgentId}
+                >
+                  {soulBusy ? 'Saving…' : 'Save Soul'}
+                </button>
+                <button
+                  type="button"
+                  className="chrome-button"
+                  disabled={soulBusy || !effectiveAgentId}
+                  onClick={() => void handleCheckTurnDelta()}
+                >
+                  Check Turn Delta
+                </button>
+              </div>
+            </form>
+
+            {turnDelta ? (
+              <div className="agent-home__delta-card" role="status">
+                <strong>
+                  {turnDelta.changed
+                    ? `Detected edits in ${turnDelta.changedFiles.length} file(s)`
+                    : 'No external home changes since last turn snapshot'}
+                </strong>
+                {turnDelta.diffSummary ? (
+                  <span className="agent-home__meta">{turnDelta.diffSummary}</span>
+                ) : null}
+                {turnDelta.notices.length > 0 ? (
+                  <ul className="agent-home__delta-list">
+                    {turnDelta.notices.map((notice) => (
+                      <li key={notice}>{notice}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : memoryRoomView === 'topics' ? (
+        <div className="agent-memory__room" id="agent-topics-room" role="tabpanel">
+          <div className="agent-mind-column agent-home__panel">
+            <p className="agent-mind-lede">
+              Store structured reference notes under <code>memory/&lt;topic&gt;.md</code> (up to 100 topics, 20 KB each).
+            </p>
+
+            {topicsError ? (
+              <p className="agent-feedback agent-feedback--error" role="alert">
+                {topicsError}
+              </p>
+            ) : null}
+
+            {topicStatus ? (
+              <p className="agent-home__status" role="status">
+                {topicStatus}
+              </p>
+            ) : null}
+
+            <div className="agent-home__topics-grid">
+              <div className="agent-home__topics-sidebar">
+                <div className="agent-home__header">
+                  <span className="ui-eyebrow">Topics ({topics.length}/100)</span>
+                  <button
+                    type="button"
+                    className="chrome-button agent-home__new-topic-btn"
+                    disabled={topicBusy || readOnlyProp}
+                    onClick={handleNewTopic}
+                  >
+                    + New Topic
+                  </button>
+                </div>
+                {topics.length > 0 ? (
+                  <div className="agent-home__topic-list">
+                    {topics.map((topic) => (
+                      <button
+                        key={topic.slug}
+                        type="button"
+                        className={`agent-home__topic-item${selectedTopicSlug === topic.slug ? ' agent-home__topic-item--active' : ''}`}
+                        onClick={() => void handleSelectTopic(topic.slug)}
+                      >
+                        <strong>{topic.title}</strong>
+                        <span className="agent-home__topic-slug">
+                          memory/{topic.slug}.md · {topic.byteSize} B
+                        </span>
+                        {topic.preview ? (
+                          <span className="agent-home__topic-preview">{topic.preview}</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="agent-home__meta">No topic files yet.</span>
+                )}
+              </div>
+
+              <form className="ui-card agent-home__card" onSubmit={(e) => void handleSaveTopic(e)}>
+                <div className="agent-home__field-group">
+                  <label className="ui-eyebrow" htmlFor="agent-topic-slug">
+                    Topic slug (lowercase letters, digits, - or _)
+                  </label>
+                  <input
+                    id="agent-topic-slug"
+                    type="text"
+                    className="ui-field"
+                    aria-label="Topic slug"
+                    placeholder="architecture-notes"
+                    value={topicSlugInput}
+                    disabled={topicBusy || readOnlyProp || Boolean(selectedTopicSlug)}
+                    onChange={(e) => setTopicSlugInput(e.currentTarget.value)}
+                  />
+                </div>
+                <div className="agent-home__field-group">
+                  <div className="agent-home__header">
+                    <label className="ui-eyebrow" htmlFor="agent-topic-content">
+                      Topic markdown
+                    </label>
+                    <span className="agent-home__meta">
+                      {getUtf8ByteLength(topicContentDraft)} / {maxTopicBytes} bytes
+                    </span>
+                  </div>
+                  <textarea
+                    id="agent-topic-content"
+                    className="agent-home__textarea"
+                    aria-label="Topic markdown content"
+                    placeholder="# Topic Title\nWrite focused notes..."
+                    value={topicContentDraft}
+                    disabled={topicBusy || readOnlyProp}
+                    onChange={(e) => setTopicContentDraft(e.currentTarget.value)}
+                  />
+                </div>
+                <div className="agent-home__actions">
+                  <button
+                    type="submit"
+                    className="primary-button"
+                    disabled={
+                      topicBusy ||
+                      readOnlyProp ||
+                      !effectiveAgentId ||
+                      !(selectedTopicSlug ?? topicSlugInput).trim()
+                    }
+                  >
+                    {topicBusy ? 'Saving…' : 'Save Topic'}
+                  </button>
+                  {selectedTopicSlug ? (
+                    <button
+                      type="button"
+                      className="danger-button"
+                      disabled={topicBusy || readOnlyProp}
+                      onClick={() => void handleDeleteTopic()}
+                    >
+                      Delete Topic
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : memoryRoomView === 'packs' ? (
         <div className="agent-memory__room" id="agent-knowledge-packs-room" role="tabpanel">
           <div className="agent-mind-column agent-knowledge">
             <p className="agent-mind-lede">
@@ -1319,6 +1805,40 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
 
       {/* Ledger Body */}
       <div className="agent-memory__room" id="agent-memory-room" role="tabpanel">
+        {activeTarget === 'memory' && effectiveAgentId && !readOnlyProp ? (
+          <div className="agent-mind-column">
+            <form className="agent-home__forget-bar" onSubmit={(e) => void handleForgetFact(e)}>
+              <div className="agent-home__forget-row">
+                <input
+                  type="text"
+                  className="ui-field"
+                  aria-label="Forget fact query"
+                  placeholder="Forget a fact across MEMORY.md and topics..."
+                  value={forgetQuery}
+                  disabled={forgetBusy}
+                  onChange={(e) => setForgetQuery(e.currentTarget.value)}
+                />
+                <button
+                  type="submit"
+                  className="chrome-button agent-home__forget-btn"
+                  disabled={forgetBusy || !forgetQuery.trim()}
+                >
+                  {forgetBusy ? 'Forgetting…' : 'Forget Fact'}
+                </button>
+              </div>
+              {forgetError ? (
+                <p className="agent-home__status agent-home__status--error" role="alert">
+                  {forgetError}
+                </p>
+              ) : null}
+              {forgetStatus ? (
+                <p className="agent-home__status" role="status">
+                  {forgetStatus}
+                </p>
+              ) : null}
+            </form>
+          </div>
+        ) : null}
         {memoryClusters.length > 0 ? (
           <div className="agent-mind-column">
             <p className={`agent-mind-lede${isWarningLede ? ' agent-mind-lede--warning' : ''}`}>

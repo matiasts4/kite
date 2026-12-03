@@ -9,7 +9,7 @@ import {
   captureArtifactScreenshot,
   waitForBootCoverCleared,
 } from '../assertions.mjs';
-import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
+import { prepareFakeDriverSandbox, readDriverCallLog } from '../fake-driver/setup.mjs';
 import {
   closeRightDockIfOpen,
   enterActiveThreadComposer,
@@ -44,6 +44,11 @@ const SCENARIO = {
         { delayMs: 250, textDelta: 'WS_STREAM_MID ' },
         { delayMs: 1800, textDelta: 'WS_STREAM_DONE' },
       ],
+    },
+    {
+      driver: 'agy',
+      promptIncludes: 'Orchestrator settings wire check',
+      steps: [{ delayMs: 120, textDelta: 'ORCH_WIRE_VERIFIED' }],
     },
   ],
 };
@@ -166,7 +171,7 @@ async function runViewportGeometryAudit(page, artifactsDir, tag, width, height) 
   await assertNoSiblingOverlap(
     page.locator('fieldset[aria-label="Work mode"] button'),
     `TitleBar Work mode buttons at ${tag}`,
-    { minCount: 3 },
+    { minCount: 2 },
   );
   await assertNoSiblingOverlap(
     page.locator('.titlebar__leading > *'),
@@ -188,17 +193,121 @@ async function runViewportGeometryAudit(page, artifactsDir, tag, width, height) 
     `Sidebar settled thread rows at ${tag}`,
     { minCount: 2 },
   );
+  const projectOptsBtn = page.locator('button[aria-label="Project options for Project Alpha"]');
+  if ((await projectOptsBtn.count()) > 0) {
+    await assertVisibleAndClickableRect(projectOptsBtn, `Project Alpha options button at ${tag}`);
+    await assertNoSiblingOverlap(
+      page.locator('[data-workspace-id="ws-alpha"] .workspace-item > *'),
+      `Project Alpha header row at ${tag}`,
+      { minCount: 2 },
+    );
+    await assertNoSiblingOverlap(
+      page.locator('[data-workspace-id="ws-alpha"] .workspace-item__actions > *'),
+      `Project Alpha action buttons at ${tag}`,
+      { minCount: 2 },
+    );
+  }
+}
+
+async function assertThreadSplitHeaderGeometry(page, tag) {
+  const issues = await page.evaluate(() => {
+    const headers = Array.from(document.querySelectorAll('.chat-surface--thread .chat-thread-header'));
+    const out = [];
+    const isVisible = (el) => {
+      if (!el) return false;
+      const cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0.5 && r.height > 0.5;
+    };
+    headers.forEach((header, index) => {
+      const place = header.querySelector('.chat-thread-header__place');
+      const trailing = header.querySelector('.chat-thread-header__trailing');
+      const titleWrap = header.querySelector('.chat-thread-header__title-wrap');
+      if (place && trailing && isVisible(place) && isVisible(trailing)) {
+        const pRect = place.getBoundingClientRect();
+        const tRect = trailing.getBoundingClientRect();
+        if (pRect.right > tRect.left + 1) {
+          out.push(`pane ${index}: place.right (${pRect.right.toFixed(1)}) > trailing.left (${tRect.left.toFixed(1)})`);
+        }
+      }
+      if (titleWrap) {
+        const titleRect = titleWrap.getBoundingClientRect();
+        if (titleRect.width < 36) {
+          out.push(`pane ${index}: title-wrap crushed to width=${titleRect.width.toFixed(1)}px`);
+        }
+      }
+      for (const group of [place, trailing]) {
+        if (!group) continue;
+        const children = Array.from(group.children).filter(isVisible);
+        for (let i = 0; i < children.length; i += 1) {
+          const r1 = children[i].getBoundingClientRect();
+          for (let j = i + 1; j < children.length; j += 1) {
+            const r2 = children[j].getBoundingClientRect();
+            const overlapX = Math.min(r1.right, r2.right) - Math.max(r1.left, r2.left);
+            const overlapY = Math.min(r1.bottom, r2.bottom) - Math.max(r1.top, r2.top);
+            if (overlapX > 1 && overlapY > 1) {
+              out.push(`pane ${index}: sibling overlap inside ${group.className} (${overlapX.toFixed(1)}x${overlapY.toFixed(1)}px)`);
+            }
+          }
+        }
+      }
+    });
+    return out;
+  });
+  if (issues.length > 0) {
+    throw new Error(`Split header geometry violations at ${tag}: ${issues.join('; ')}`);
+  }
+}
+
+async function assertComposerPermissionCompact(page, tag, expectedCompact) {
+  const issues = await page.evaluate((compactExpected) => {
+    const triggers = Array.from(document.querySelectorAll('[data-testid="composer-permission-trigger"]'));
+    const out = [];
+    if (triggers.length === 0) {
+      out.push('no [data-testid="composer-permission-trigger"] found');
+      return out;
+    }
+    triggers.forEach((trigger, index) => {
+      const tRect = trigger.getBoundingClientRect();
+      const label = trigger.querySelector('.kite-composer-permission-label');
+      const chevron = trigger.querySelector('.kite-composer-permission-chevron');
+      const labelDisplay = label ? window.getComputedStyle(label).display : 'missing';
+      const chevronDisplay = chevron ? window.getComputedStyle(chevron).display : 'missing';
+      if (compactExpected) {
+        if (labelDisplay !== 'none' || chevronDisplay !== 'none') {
+          out.push(
+            `composer ${index}: expected compact icon-only permission trigger, got label=${labelDisplay}, chevron=${chevronDisplay}`,
+          );
+        }
+        if (tRect.width > 36 || tRect.height < 24) {
+          out.push(
+            `composer ${index}: expected compact square trigger <=36px wide, got ${tRect.width.toFixed(1)}x${tRect.height.toFixed(1)}px`,
+          );
+        }
+      } else if (labelDisplay === 'none' || tRect.width < 40) {
+        out.push(
+          `composer ${index}: expected expanded permission trigger on wide container, got label=${labelDisplay}, width=${tRect.width.toFixed(1)}px`,
+        );
+      }
+    });
+    return out;
+  }, expectedCompact);
+  if (issues.length > 0) {
+    throw new Error(`Permission trigger layout violations at ${tag}: ${issues.join('; ')}`);
+  }
 }
 
 /**
  * @param {{
  *   page: import('playwright-core').Page,
+ *   sandbox: import('../sandbox.mjs').DesktopSandbox,
  *   artifactsDir: string,
  *   pageErrors: string[],
  * }} ctx
  */
 export async function run(ctx) {
-  const { page, artifactsDir, pageErrors } = ctx;
+  const { page, sandbox, artifactsDir, pageErrors } = ctx;
 
   await assertZeroForcedInteractions();
   await assertNativeTauriShell(page);
@@ -400,6 +509,382 @@ export async function run(ctx) {
     null,
     { timeout: 15_000 },
   );
+
+  // Verify Project options menu + inline rename in Thread sidebar.
+  const alphaOptsBtn = page.locator('button[aria-label="Project options for Project Alpha"]');
+  await assertVisibleAndClickableRect(alphaOptsBtn, 'Project Alpha options button');
+  await alphaOptsBtn.click();
+  const projectMenu = page.locator('.ui-menu[role="menu"]');
+  await projectMenu.waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(220);
+  const renameMenuItem = projectMenu.locator('[role="menuitem"]', { hasText: 'Rename…' });
+  const removeMenuItem = projectMenu.locator('[role="menuitem"]', { hasText: 'Remove from List…' });
+  await assertVisibleAndClickableRect(renameMenuItem, 'Project options Rename item');
+  await assertVisibleAndClickableRect(removeMenuItem, 'Project options Remove from List item');
+  await captureArtifactScreenshot(page, artifactsDir, '07-workspace-project-menu-1366x840');
+
+  await renameMenuItem.click();
+  const wsRenameInput = page.getByRole('textbox', { name: 'Project name', exact: true });
+  await wsRenameInput.waitFor({ state: 'visible', timeout: 5_000 });
+  await wsRenameInput.fill('Project Alpha Renamed');
+  await wsRenameInput.press('Enter');
+  await page.locator('button[aria-label="Project options for Project Alpha Renamed"]').waitFor({
+    state: 'visible',
+    timeout: 5_000,
+  });
+
+  await page.locator('button[aria-label="Project options for Project Alpha Renamed"]').click();
+  await projectMenu.waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(220);
+  await projectMenu.locator('[role="menuitem"]', { hasText: 'Rename…' }).click();
+  await wsRenameInput.waitFor({ state: 'visible', timeout: 5_000 });
+  await wsRenameInput.fill('Project Alpha');
+  await wsRenameInput.press('Enter');
+  await alphaOptsBtn.waitFor({ state: 'visible', timeout: 5_000 });
+
+  // Part 2b — Unified Model & Thinking Popover (Antigravity Orchestrator Planner/Executor) & removed Build/Plan chrome.
+  await assertVisibleAndClickableRect(sidebarNewThreadBtn, 'Sidebar New thread for Orchestrator check');
+  await sidebarNewThreadBtn.click();
+  await waitForThreadSurfaceSettled(page, { expectDraft: true });
+  await page.waitForTimeout(250);
+  if (!(await page.locator('section.chat-surface--thread .chat-draft-hero').isVisible().catch(() => false))) {
+    const newChatRow = page.locator('.chat-rail__band--settled .chat-thread-row__select', { hasText: 'New Chat' }).first();
+    if (await newChatRow.isVisible().catch(() => false)) {
+      await newChatRow.click();
+      await waitForThreadSurfaceSettled(page, { expectDraft: true });
+    }
+  }
+
+  if ((await page.locator('.chat-surface--thread button[role="combobox"][aria-label="Work mode and agent"]').count()) !== 0) {
+    throw new Error('Expected Work mode (Build/Plan) control to be removed from the composer footer.');
+  }
+
+  const modelCombo = page.locator('.chat-surface--thread button[role="combobox"][aria-label="Model"]').first();
+  await assertVisibleAndClickableRect(modelCombo, 'Orchestrator check Model picker');
+  await modelCombo.click();
+  const modelDialog = page.locator('div[role="dialog"][aria-label="Select model and provider"]');
+  await modelDialog.waitFor({ state: 'visible', timeout: 10_000 });
+  const agyBtn = modelDialog.locator('button[aria-label="Antigravity"]');
+  await assertVisibleAndClickableRect(agyBtn, 'Antigravity provider tab');
+  await agyBtn.click();
+
+  const geminiNeonOption = modelDialog.locator('[role="option"]', { hasText: 'Gemini 4 Neon' }).first();
+  await geminiNeonOption.waitFor({ state: 'visible', timeout: 10_000 });
+  if ((await geminiNeonOption.innerText()).includes('Fast')) {
+    throw new Error('Expected Gemini 4 Neon row not to carry a bogus "Fast" badge.');
+  }
+  await assertVisibleAndClickableRect(geminiNeonOption, 'Gemini 4 Neon model option');
+  await geminiNeonOption.click();
+  await modelDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.querySelector('.chat-surface--thread button[role="combobox"][aria-label="Model"]')?.textContent || '').includes('Gemini 4 Neon'),
+    null,
+    { timeout: 5_000 },
+  );
+
+  await modelCombo.click();
+  await modelDialog.waitFor({ state: 'visible', timeout: 10_000 });
+  const effortSection = modelDialog.locator('[data-testid="model-picker-effort-section"]');
+  await effortSection.waitFor({ state: 'visible', timeout: 10_000 });
+  const xhighRadio = effortSection.getByRole('radio', { name: 'Very High' });
+  await assertVisibleAndClickableRect(xhighRadio, 'Gemini 4 Neon Very High thinking tier');
+  await xhighRadio.click();
+  const hoverRow = modelDialog.locator('[role="option"]', { hasText: 'Gemini 4 Carbon' }).first();
+  if (await hoverRow.isVisible().catch(() => false)) {
+    await hoverRow.hover();
+  }
+  await page.waitForTimeout(120);
+  const effortDetailVisible = await effortSection.innerText();
+  if (!effortDetailVisible.includes('Intensive multi-step reasoning and verification')) {
+    throw new Error(`Expected Very High thinking detail inside popover, got: ${effortDetailVisible}`);
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '07a0-standard-model-thinking-picker-1366x840');
+
+  await page.keyboard.press('Escape');
+  await modelDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+  const standardComboText = await modelCombo.innerText();
+  if (!standardComboText.includes('Gemini 4 Neon') || !standardComboText.includes('Very High')) {
+    throw new Error(
+      `Expected minimized Model pill to show Gemini 4 Neon + Very High, got: ${standardComboText}`,
+    );
+  }
+  const stdTriggerOverflow = await modelCombo.evaluate((btn) =>
+    ['.kite-composer-model-label', '.kite-composer-model-effort-text'].map((sel) => {
+      const el = btn.querySelector(sel);
+      return el ? { sel, scrollW: el.scrollWidth, clientW: el.clientWidth } : null;
+    }),
+  );
+  for (const metric of stdTriggerOverflow) {
+    if (metric && metric.scrollW > metric.clientW + 1) {
+      throw new Error(`Standard minimized trigger truncated ${metric.sel}: ${JSON.stringify(metric)}`);
+    }
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '07a1-standard-model-composer-1366x840');
+
+  await modelCombo.click();
+  await modelDialog.waitFor({ state: 'visible', timeout: 10_000 });
+  const orchOption = modelDialog.locator('[role="option"]', { hasText: 'Orchestrator (Neon)' }).first();
+  await orchOption.waitFor({ state: 'visible', timeout: 10_000 });
+  await orchOption.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(60);
+  await assertVisibleAndClickableRect(orchOption, 'Orchestrator (Neon) model option');
+  await orchOption.click();
+
+  // Selecting an Orchestrator reveals Planner & Executor tabs directly inside the unified Model popover.
+  const plannerTab = modelDialog.locator('[data-testid="orchestrator-planner-tab"]');
+  const executorTab = modelDialog.locator('[data-testid="orchestrator-executor-tab"]');
+  await plannerTab.waitFor({ state: 'visible', timeout: 10_000 });
+  await executorTab.waitFor({ state: 'visible', timeout: 10_000 });
+  if ((await page.locator('.chat-surface--thread button[role="combobox"][aria-label="Reasoning effort"]').count()) !== 0) {
+    throw new Error('Expected no separate Reasoning effort pill in the composer footer.');
+  }
+  if ((await page.locator('[data-testid="orchestrator-planner-control"]').count()) !== 0) {
+    throw new Error('Expected no separate Planner pill in the composer footer.');
+  }
+
+  const plannerListbox = modelDialog.locator('[role="listbox"][aria-label="Planner models"]');
+  const opusChoice = plannerListbox.locator('[role="option"]', { hasText: 'Claude Opus 5.5' }).first();
+  await assertVisibleAndClickableRect(opusChoice, 'Planner Claude Opus 5.5 option');
+  await opusChoice.click();
+  await page.waitForTimeout(120);
+  const dlgBox = await modelDialog.boundingBox();
+  if (!dlgBox || dlgBox.y < 44) {
+    throw new Error(`Orchestrator unified popover overlapped TitleBar (y=${dlgBox?.y ?? 'null'}).`);
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '07a-orchestrator-unified-picker-1366x840');
+
+  const plannerTabText = await plannerTab.innerText();
+  if (!plannerTabText.includes('Opus 5.5') || !plannerTabText.includes('High')) {
+    throw new Error(`Expected Planner tab to reflect Opus 5.5 · High, got: ${plannerTabText}`);
+  }
+
+  await page.keyboard.press('Escape');
+  await modelDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+
+  const modelComboText = await modelCombo.innerText();
+  if (!modelComboText.includes('Orchestrator (Neon)') || !modelComboText.includes('Opus 5.5')) {
+    throw new Error(`Expected unified Model pill to reflect Orchestrator (Neon) + Opus 5.5 summary, got: ${modelComboText}`);
+  }
+  const orchTriggerOverflow = await modelCombo.evaluate((btn) =>
+    ['.kite-composer-model-label', '.kite-composer-model-effort-text'].map((sel) => {
+      const el = btn.querySelector(sel);
+      return el ? { sel, scrollW: el.scrollWidth, clientW: el.clientWidth } : null;
+    }),
+  );
+  for (const metric of orchTriggerOverflow) {
+    if (metric && metric.scrollW > metric.clientW + 1) {
+      throw new Error(`Orchestrator minimized trigger truncated ${metric.sel}: ${JSON.stringify(metric)}`);
+    }
+  }
+
+  await runViewportGeometryAudit(page, artifactsDir, '07b-orchestrator-composer', 1366, 840);
+  await assertComposerPermissionCompact(page, '07b-orchestrator-composer-1366x840', false);
+  await runViewportGeometryAudit(page, artifactsDir, '07c-orchestrator-composer', 960, 680);
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(160);
+
+  await submitThreadPrompt(page, 'Orchestrator settings wire check');
+  await page.waitForFunction(
+    () =>
+      Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+        (el.textContent || '').includes('ORCH_WIRE_VERIFIED'),
+      ),
+    null,
+    { timeout: 15_000 },
+  );
+
+  const driverCalls = await readDriverCallLog(sandbox);
+  const agyTurnCall = driverCalls.find(
+    (entry) =>
+      entry.driver === 'agy' &&
+      entry.kind === 'stream-json-turn' &&
+      String(entry.prompt || '').includes('Orchestrator settings wire check'),
+  );
+  if (!agyTurnCall) {
+    throw new Error(`Expected agy stream-json-turn in driver call log, got: ${JSON.stringify(driverCalls)}`);
+  }
+  if (Array.isArray(agyTurnCall.args) && agyTurnCall.args.includes('--effort')) {
+    throw new Error(`Expected no --effort flag on agy orchestrator turn: ${JSON.stringify(agyTurnCall.args)}`);
+  }
+  const settingsObj = JSON.parse(agyTurnCall.settings || '{}');
+  if (
+    settingsObj?.orchestrator?.planner !== 'Claude Opus 5.5 (High)' ||
+    settingsObj?.orchestrator?.executor !== 'Gemini 4 Hydrogen (XHigh)'
+  ) {
+    throw new Error(`Unexpected --settings payload on agy orchestrator turn: ${JSON.stringify(settingsObj)}`);
+  }
+
+  // Verify Thread Split View: Split Right -> inline picker -> sidebar focus-swap preservation -> RightDock clearance -> 960x680 responsive split -> Split Down 3-pane & close back to 1 pane.
+  await closeRightDockIfOpen(page);
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(120);
+
+  const splitRightBtn = page.locator('[data-testid="thread-split-right-btn"]').first();
+  await assertVisibleAndClickableRect(splitRightBtn, 'Thread header Split Right button');
+  await splitRightBtn.click();
+
+  const splitPicker = page.locator('[data-testid="thread-split-picker"]');
+  await splitPicker.waitFor({ state: 'visible', timeout: 10_000 });
+  const splitDivider = page.locator('[data-testid="thread-split-divider"]').first();
+  await splitDivider.waitFor({ state: 'visible', timeout: 10_000 });
+
+  const pickerRow = splitPicker
+    .locator('.thread-split-picker__row', { hasText: 'Workspace Thread 07' })
+    .first();
+  await assertVisibleAndClickableRect(pickerRow, 'Split picker Workspace Thread 07 row');
+  await pickerRow.click();
+
+  await page.waitForFunction(
+    () => {
+      const grid = document.querySelector('.thread-grid');
+      return (
+        grid?.getAttribute('data-thread-count') === '2' &&
+        grid?.getAttribute('data-pane-count') === '2' &&
+        document.querySelectorAll('section.chat-surface--thread').length === 2
+      );
+    },
+    null,
+    { timeout: 10_000 },
+  );
+
+  // Clicking another sidebar thread swaps ONLY the focused pane without collapsing the 2-pane split.
+  const sidebarThread06Btn = page
+    .locator('[aria-label="Project Alpha threads"] .chat-thread-row__select', {
+      hasText: 'Workspace Thread 06',
+    })
+    .first();
+  await assertVisibleAndClickableRect(sidebarThread06Btn, 'Sidebar Workspace Thread 06 row');
+  await sidebarThread06Btn.click();
+  await page.waitForTimeout(160);
+  const paneCountAfterSelect = await page.locator('.thread-grid').getAttribute('data-thread-count');
+  if (paneCountAfterSelect !== '2') {
+    throw new Error(
+      `Expected 2-pane thread split to stay open on sidebar click, got data-thread-count=${paneCountAfterSelect}`,
+    );
+  }
+
+  await assertNoHorizontalOverflow(page, 'thread-split-1366x840', [
+    '.titlebar',
+    '.thread-split-tree',
+    'section.chat-surface--thread',
+    '.kite-composer-shell',
+  ]);
+  await assertThreadSplitHeaderGeometry(page, 'thread-split-1366x840');
+  await assertComposerPermissionCompact(page, 'thread-split-1366x840', true);
+  await captureArtifactScreenshot(page, artifactsDir, '07d-thread-split-1366x840');
+
+  await openSubagentsRightDockTab(page);
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'thread-split-rightdock-1366x840', [
+    '.titlebar',
+    '.thread-split-tree',
+    'section.chat-surface--thread',
+    '.kite-composer-shell',
+  ]);
+  await assertThreadSplitHeaderGeometry(page, 'thread-split-rightdock-1366x840');
+  await assertComposerPermissionCompact(page, 'thread-split-rightdock-1366x840', true);
+  await captureArtifactScreenshot(page, artifactsDir, '07e-thread-split-rightdock-1366x840');
+  await closeRightDockIfOpen(page);
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'thread-split-960x680', [
+    '.titlebar',
+    '.thread-split-tree',
+    'section.chat-surface--thread',
+    '.kite-composer-shell',
+  ]);
+  await assertThreadSplitHeaderGeometry(page, 'thread-split-960x680');
+  await assertComposerPermissionCompact(page, 'thread-split-960x680', true);
+  await captureArtifactScreenshot(page, artifactsDir, '07f-thread-split-960x680');
+
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(160);
+
+  // Open Split Down menu from first pane -> 3 panes -> dismiss picker -> close split back to 1 pane.
+  const splitMenuBtn = page.locator('[data-testid="thread-split-menu-btn"]').first();
+  await assertVisibleAndClickableRect(splitMenuBtn, 'Thread header Split layout menu button');
+  await splitMenuBtn.click();
+  const splitDownMenuItem = page.locator('[role="menuitem"]', { hasText: 'Split Down' }).first();
+  await splitDownMenuItem.waitFor({ state: 'visible', timeout: 5_000 });
+  await assertVisibleAndClickableRect(splitDownMenuItem, 'Split Down menu item');
+  await splitDownMenuItem.click();
+
+  await page.waitForFunction(
+    () => document.querySelector('.thread-grid')?.getAttribute('data-pane-count') === '3',
+    null,
+    { timeout: 10_000 },
+  );
+  const pickerCloseBtn = page.locator('[data-testid="thread-split-picker-close"]').first();
+  await assertVisibleAndClickableRect(pickerCloseBtn, 'Split picker close button');
+  await pickerCloseBtn.click();
+  await page.waitForFunction(
+    () => document.querySelector('.thread-grid')?.getAttribute('data-pane-count') === '2',
+    null,
+    { timeout: 10_000 },
+  );
+
+  const paneCloseBtn = page.locator('[data-testid="thread-pane-close-btn"]').first();
+  await assertVisibleAndClickableRect(paneCloseBtn, 'Thread split Close Pane button');
+  await paneCloseBtn.click();
+  await page.waitForFunction(
+    () => {
+      const grid = document.querySelector('.thread-grid');
+      return (
+        grid?.getAttribute('data-pane-count') === '1' &&
+        grid?.getAttribute('data-thread-count') === '1'
+      );
+    },
+    null,
+    { timeout: 10_000 },
+  );
+
+  // Verify live seeded Code Workbench states (WorkspaceEmptyLauncher + 36px CodeWorkbenchTabBar + 32px CodePaneHeader) at 1366x840 & 960x680.
+  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
+  await assertVisibleAndClickableRect(codeModeBtn, 'TitleBar Code mode button');
+  await codeModeBtn.click();
+
+  const workspaceEmpty = page.locator('section.code-empty .workspace-empty');
+  await workspaceEmpty.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Code Workbench Empty Launcher (1366x840)', [
+    '.titlebar',
+    '.sidebar__footer',
+    'section.code-empty',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '08-code-workbench-launcher-1366x840');
+
+  const launchTermBtn = page.locator('section.code-empty button.workspace-empty__utility-card', {
+    hasText: /^Terminal/,
+  });
+  await assertVisibleAndClickableRect(launchTermBtn, 'WorkspaceEmptyLauncher Terminal card');
+  await launchTermBtn.click();
+
+  await page.locator('.code-workbench-tabbar').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('.code-pane-header').first().waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForTimeout(220);
+  await assertNoHorizontalOverflow(page, 'Code Workbench TabBar (1366x840)', [
+    '.titlebar',
+    '.code-workbench-tabbar',
+    'section.workspace-pane-canvas',
+    '.sidebar__footer',
+  ]);
+  await assertNoSiblingOverlap(
+    page.locator('.code-workbench-tabbar__actions button'),
+    'Code Workbench TabBar actions at 1366x840',
+    { minCount: 2 },
+  );
+  await captureArtifactScreenshot(page, artifactsDir, '09-code-workbench-tabbar-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(200);
+  await assertNoHorizontalOverflow(page, 'Code Workbench TabBar Compact (960x680)', [
+    '.titlebar',
+    '.code-workbench-tabbar',
+    'section.workspace-pane-canvas',
+    '.sidebar__footer',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '10-code-workbench-compact-960x680');
 
   if (pageErrors.length > 0) {
     throw new Error(`Unexpected uncaught page errors during UI-LAYOUT-01: ${pageErrors.join(' | ')}`);

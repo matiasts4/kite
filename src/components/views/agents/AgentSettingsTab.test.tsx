@@ -373,9 +373,15 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
       expect(setSettingsDirty).toHaveBeenCalledWith(true);
       expect(currentDraft.toolPolicies?.tasks).toBe('deny');
 
-      const addFailoverSelect = screen.getByRole('combobox', { name: /Add failover engine/i });
-      await user.selectOptions(addFailoverSelect, 'grok');
+      const addFailoverBtn = screen.getByRole('combobox', { name: /Add failover engine/i });
+      await user.click(addFailoverBtn);
+      const grokOption = await screen.findByRole('option', { name: /Grok/i });
+      await user.click(grokOption);
       expect(currentDraft.failoverEngines).toEqual(['codex', 'grok']);
+
+      expect(
+        screen.getByText(/Interactive agent chats are not stopped by this timer/i)
+      ).toBeInTheDocument();
     });
   });
 });

@@ -756,7 +756,7 @@ export const AgentDashboardView: React.FC<AgentDashboardViewProps> = ({
             <LayoutGridGlyph size={28} />
           </span>
           <h3 className="agent-dashboard__empty-title">No agents running</h3>
-          <p>Agents you start in Code, Agent or Thread show up here with what they’re working on.</p>
+          <p>Agents you start in Code or Thread show up here with what they’re working on.</p>
           <button type="button" className="primary-button" onClick={handleStartAgent}>
             <span>Start an agent</span>
           </button>

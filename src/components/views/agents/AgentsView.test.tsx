@@ -1,11 +1,19 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentsView } from '../AgentsView';
+import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
 import * as ipc from '../../../lib/ipc';
 
 vi.mock('../../../lib/ipc', () => ({
   invokeCommand: vi.fn(),
+  isTauriEnvironment: () => false,
+}));
+
+vi.mock('../../../lib/ipc/core', () => ({
+  invokeCommand: (cmd: string, args?: Record<string, unknown>) =>
+    ipc.invokeCommand(cmd, args),
+  isTauriEnvironment: () => false,
 }));
 
 vi.mock('../ChatView', () => ({
@@ -122,8 +130,24 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
     readIssues: [],
   };
 
+  const defaultInnerWidth = window.innerWidth;
+
+  beforeAll(async () => {
+    await Promise.all([
+      import('./AgentSettingsTab'),
+      import('./AgentCreatePane'),
+      import('./AgentsEnvironmentHub'),
+    ]);
+  }, 30000);
+
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: defaultInnerWidth,
+    });
     vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
       if (cmd === 'list_agent_profiles') return [mockAgent];
       if (cmd === 'list_starters') return [];
@@ -132,6 +156,15 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
       if (cmd === 'list_active_agent_runs') return [];
       if (cmd === 'update_agent_profile') return mockFullProfile;
       return null;
+    });
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: defaultInnerWidth,
     });
   });
 
@@ -171,7 +204,8 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
       () => {
         expect(screen.getByText('Workspace Alpha')).toBeInTheDocument();
       },
-      { timeout: 5000 }
+      // Allow headroom for cold Vite transform of lazy AgentSettingsTab under parallel Vitest workers.
+      { timeout: 12000 }
     );
 
     // Add another place
@@ -338,5 +372,337 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
     await waitFor(() => {
       expect(ipc.invokeCommand).toHaveBeenCalledWith('list_agent_starters', { supportedCatalogVersion: 1 });
     });
+  });
+
+  it('renders AgentControlPanel on desktop, persists inspector toggle, and handles kite:open-agent-inspector + Rooms (S1)', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1366,
+    });
+
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_profiles') return [mockAgent];
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [
+            {
+              id: 'item-1',
+              agentId: 'agent-1',
+              title: 'Approve canary rollout',
+              status: 'needs_you',
+              options: [],
+              version: 1,
+              createdAtUnixMs: 1000,
+              updatedAtUnixMs: 1000,
+            },
+          ],
+          summary: {
+            needsYouCount: 2,
+            snoozedCount: 0,
+            activeItemCount: 2,
+            workingCount: 0,
+            waitingCount: 0,
+            plannedCount: 0,
+            doneCount: 0,
+          },
+        };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [
+            {
+              id: 'sug-1',
+              agentId: 'agent-1',
+              title: 'Index changelog templates',
+              why: 'Speeds up release prep.',
+              ask: 'Add changelog template',
+              status: 'pending',
+              createdAtUnixMs: 1000,
+            },
+          ],
+          dismissedTitles: [],
+          pendingCount: 1,
+        };
+      }
+      if (cmd === 'list_agent_groups') return [];
+      return null;
+    });
+
+    render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('agent-control-panel')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('control-panel-needs-you-badge')).toHaveTextContent('2');
+      expect(screen.getByTestId('control-panel-suggestions-badge')).toHaveTextContent('1');
+      expect(screen.getByLabelText('2 items need you')).toBeInTheDocument();
+    });
+
+    const toggleBtn = screen.getByRole('button', { name: 'Toggle agent inspector' });
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(toggleBtn);
+    expect(screen.queryByTestId('agent-control-panel')).not.toBeInTheDocument();
+    expect(window.localStorage.getItem('kite:agent-inspector-open')).toBe('false');
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:open-agent-inspector', { detail: { tab: 'suggestions' } })
+      );
+    });
+
+    expect(await screen.findByTestId('agent-control-panel')).toBeInTheDocument();
+    expect(window.localStorage.getItem('kite:agent-inspector-open')).toBe('true');
+    expect(screen.getByRole('tab', { name: /Suggestions/i })).toHaveAttribute('aria-selected', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Open agent rooms' }));
+    expect(await screen.findByText('No agent group rooms yet')).toBeInTheDocument();
+  });
+
+  it('assigns a unique Lucide icon to every module tab inside .agent-face-tabs (S2)', () => {
+    const { container } = render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+        initialMode="settings"
+      />
+    );
+
+    const tabs = Array.from(container.querySelectorAll('.agent-face-tabs button.ui-tab'));
+    expect(tabs).toHaveLength(8);
+
+    const iconSignatures = tabs.map((tab) => {
+      const svg = tab.querySelector('svg');
+      return svg ? `${svg.getAttribute('class') ?? ''}::${svg.innerHTML}` : '';
+    });
+
+    expect(iconSignatures.every(Boolean)).toBe(true);
+    expect(new Set(iconSignatures).size).toBe(8);
+  });
+
+  it('auto-collapses AgentControlPanel below 1120px and renders Browse Templates + New Agent in empty state (S3)', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1366,
+    });
+
+    const { rerender, container } = render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('agent-control-panel')).toBeInTheDocument();
+
+    act(() => {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 960,
+      });
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-control-panel')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Toggle agent inspector' })).toHaveAttribute('aria-pressed', 'false');
+
+    rerender(
+      <AgentsView
+        agents={[]}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+      />
+    );
+
+    expect(container.querySelector('section.pane.empty-roster-surface.empty-surface')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Browse Templates' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Agent' })).toBeInTheDocument();
+  });
+
+  it('live-refreshes inspector badges and agent mind on agent items, suggestions, turn-settled, and focus events (S3/S4)', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1366,
+    });
+
+    let needsYou = 1;
+    let pendingSuggestions = 0;
+
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_profiles') return [mockAgent];
+      if (cmd === 'load_agent_profile') return mockFullProfile;
+      if (cmd === 'load_agent_mind') return mockMind;
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [],
+          summary: {
+            needsYouCount: needsYou,
+            snoozedCount: 0,
+            activeItemCount: needsYou,
+            workingCount: 0,
+            waitingCount: 0,
+            plannedCount: 0,
+            doneCount: 0,
+          },
+        };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [],
+          dismissedTitles: [],
+          pendingCount: pendingSuggestions,
+        };
+      }
+      return null;
+    });
+
+    render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('agent-control-panel')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('control-panel-needs-you-badge')).toHaveTextContent('1');
+    });
+
+    needsYou = 4;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-items-changed', {
+          detail: { agentId: 'agent-1', summary: { needsYouCount: 4 } },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('control-panel-needs-you-badge')).toHaveTextContent('4');
+    });
+
+    pendingSuggestions = 3;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-suggestions-changed', {
+          detail: { agentId: 'agent-1', pendingCount: 3 },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('control-panel-suggestions-badge')).toHaveTextContent('3');
+    });
+
+    needsYou = 2;
+    pendingSuggestions = 5;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-turn-settled', {
+          detail: { agentId: 'agent-1', threadId: 't-settled' },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('control-panel-needs-you-badge')).toHaveTextContent('2');
+      expect(screen.getByTestId('control-panel-suggestions-badge')).toHaveTextContent('5');
+    });
+  });
+
+  it('opens custom editor pre-populated from Hub Templates Customize in Editor and blank from Blank Agent', async () => {
+    const firstTemplate = FALLBACK_AGENT_TEMPLATES[0];
+
+    render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+        viewMode="hub"
+        hubTab="templates"
+      />,
+    );
+
+    const customizeBtn = await screen.findByRole('button', { name: /Customize in Editor/i });
+    fireEvent.click(customizeBtn);
+
+    const customTab = await screen.findByRole('tab', { name: /Custom \/ AI Draft/i });
+    expect(customTab).toHaveAttribute('aria-selected', 'true');
+    const nameInput = screen.getByLabelText(/^Name$/i) as HTMLInputElement;
+    expect(nameInput.value).toBe(firstTemplate.name);
+    const briefInput = screen.getByLabelText(/^Brief$/i) as HTMLTextAreaElement;
+    expect(briefInput.value).toBe(firstTemplate.brief);
+
+    fireEvent.click(screen.getByRole('button', { name: /Cancel agent creation/i }));
+
+    const blankBtn = await screen.findByRole('button', { name: /Blank Agent/i });
+    fireEvent.click(blankBtn);
+
+    const customTabAfterBlank = await screen.findByRole('tab', { name: /Custom \/ AI Draft/i });
+    expect(customTabAfterBlank).toHaveAttribute('aria-selected', 'true');
+    expect((screen.getByLabelText(/^Name$/i) as HTMLInputElement).value).toBe('');
+  });
+
+  it('syncs Hub tab switches through onHubTabChange and respects controlled hubTab re-open', async () => {
+    const onHubTabChange = vi.fn();
+
+    const { rerender } = render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+        viewMode="hub"
+        hubTab="agents"
+        onHubTabChange={onHubTabChange}
+      />,
+    );
+
+    expect(await screen.findByRole('tabpanel', { name: 'My Agents' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Environment/i }));
+    expect(onHubTabChange).toHaveBeenCalledWith('environment');
+
+    rerender(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+        viewMode="hub"
+        hubTab="environment"
+        onHubTabChange={onHubTabChange}
+      />,
+    );
+    expect(screen.getByRole('tabpanel', { name: 'Environment' })).toBeInTheDocument();
+
+    rerender(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+        viewMode="hub"
+        hubTab="agents"
+        onHubTabChange={onHubTabChange}
+      />,
+    );
+    expect(screen.getByRole('tabpanel', { name: 'My Agents' })).toBeInTheDocument();
   });
 });

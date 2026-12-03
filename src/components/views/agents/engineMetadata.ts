@@ -1,10 +1,13 @@
 import React from 'react';
 import { SquareTerminalIcon } from '../../code/codeIcons';
 
+export type EngineInstallSupport = 'auto' | 'manual' | 'unavailable';
+
 export interface EngineMeta {
   displayName: string;
   vendor: string | null;
   installHint?: string;
+  installSupport?: EngineInstallSupport;
   logoVariant:
     | { file: string }
     | { onDark: string; onLight: string }
@@ -17,6 +20,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Claude Code',
     vendor: 'Anthropic',
     installHint: 'irm https://claude.ai/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-claude' },
     supportsChat: true,
   },
@@ -24,6 +28,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Codex',
     vendor: 'OpenAI',
     installHint: 'irm https://chatgpt.com/codex/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-codex-onDark', onLight: 'agent-codex-onLight' },
     supportsChat: true,
   },
@@ -31,6 +36,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Cursor Agent',
     vendor: 'Cursor',
     installHint: 'irm https://cursor.com/install?win32=true | iex',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-cursor-onDark', onLight: 'agent-cursor-onLight' },
     supportsChat: true,
   },
@@ -38,27 +44,39 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Gemini CLI',
     vendor: 'Google',
     installHint: 'npm install -g @google/gemini-cli',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-gemini-onDark', onLight: 'agent-gemini-onLight' },
     supportsChat: true,
   },
   'github-copilot': {
     displayName: 'GitHub Copilot',
     vendor: 'GitHub',
-    installHint: 'winget install --id GitHub.Copilot --exact',
+    installHint: 'winget install --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-copilot-onDark', onLight: 'agent-copilot-onLight' },
-    supportsChat: false,
+    supportsChat: true,
   },
   droid: {
     displayName: 'Droid',
     vendor: 'Factory',
     installHint: 'irm https://app.factory.ai/cli/windows | iex',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-droid-onDark', onLight: 'agent-droid-onLight' },
-    supportsChat: false,
+    supportsChat: true,
   },
   'open-code': {
     displayName: 'OpenCode',
     vendor: 'OpenCode',
     installHint: 'npm install -g opencode-ai',
+    installSupport: 'auto',
+    logoVariant: { onDark: 'agent-opencode-onDark', onLight: 'agent-opencode-onLight' },
+    supportsChat: true,
+  },
+  opencode2: {
+    displayName: 'OpenCode ACP',
+    vendor: 'OpenCode',
+    installHint: 'Install opencode-ai and configure an opencode2 binary on PATH.',
+    installSupport: 'manual',
     logoVariant: { onDark: 'agent-opencode-onDark', onLight: 'agent-opencode-onLight' },
     supportsChat: true,
   },
@@ -66,6 +84,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'DeepSeek Harness',
     vendor: 'DeepSeek',
     installHint: 'DeepSeek has not shipped an official CLI yet.',
+    installSupport: 'unavailable',
     logoVariant: { file: 'agent-deepseek' },
     supportsChat: false,
   },
@@ -73,6 +92,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Grok Build',
     vendor: 'xAI',
     installHint: 'irm https://x.ai/cli/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-grok-onDark', onLight: 'agent-grok-onLight' },
     supportsChat: true,
   },
@@ -80,13 +100,111 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Kimi Code',
     vendor: 'Moonshot AI',
     installHint: 'irm https://code.kimi.com/kimi-code/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-kimi-onDark', onLight: 'agent-kimi-onLight' },
-    supportsChat: false,
+    supportsChat: true,
+  },
+  kiro: {
+    displayName: 'Kiro',
+    vendor: 'Amazon',
+    installHint: 'Install Kiro CLI from kiro.dev/docs/cli and ensure kiro-cli is on PATH.',
+    installSupport: 'manual',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  cline: {
+    displayName: 'Cline',
+    vendor: 'Cline',
+    installHint: 'npm install -g cline',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  goose: {
+    displayName: 'Goose',
+    vendor: 'Block',
+    installHint: 'Install Goose CLI from block.github.io/goose/docs/getting-started/installation.',
+    installSupport: 'manual',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  'qwen-code': {
+    displayName: 'Qwen Code',
+    vendor: 'Alibaba',
+    installHint: 'npm install -g @qwen-code/qwen-code',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  hermes: {
+    displayName: 'Hermes',
+    vendor: 'Nous Research',
+    installHint: 'pip install hermes-agent',
+    installSupport: 'manual',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  aug: {
+    displayName: 'Augment',
+    vendor: 'Augment Code',
+    installHint: 'npm install -g @augmentcode/auggie',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  devin: {
+    displayName: 'Devin',
+    vendor: 'Cognition',
+    installHint: 'Install Devin CLI from docs.devin.ai and ensure devin is on PATH.',
+    installSupport: 'manual',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  omp: {
+    displayName: 'Oh My Pi',
+    vendor: 'Oh My Pi',
+    installHint: 'npm install -g @oh-my-pi/pi-coding-agent',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  kilo: {
+    displayName: 'Kilo Code',
+    vendor: 'Kilo',
+    installHint: 'npm install -g @kilocode/cli',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  'mimo-code': {
+    displayName: 'MiMo Code',
+    vendor: 'Xiaomi',
+    installHint: 'Install MiMo Code CLI from Xiaomi docs and ensure mimo is on PATH.',
+    installSupport: 'manual',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  codebuddy: {
+    displayName: 'CodeBuddy',
+    vendor: 'Tencent',
+    installHint: 'npm install -g @tencent-ai/codebuddy-code',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
+  },
+  pi: {
+    displayName: 'Pi',
+    vendor: 'Pi',
+    installHint: 'npm install -g @mariozechner/pi-coding-agent',
+    installSupport: 'auto',
+    logoVariant: null,
+    supportsChat: true,
   },
   amp: {
     displayName: 'Amp',
     vendor: 'Sourcegraph',
     installHint: 'irm https://ampcode.com/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-amp' },
     supportsChat: false,
   },
@@ -94,6 +212,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Antigravity',
     vendor: 'Google',
     installHint: 'irm https://antigravity.google/cli/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-antigravity' },
     supportsChat: true,
   },
@@ -101,6 +220,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Gentle Shell',
     vendor: 'Gentle AI',
     installHint: 'npm install -g gentle-pi',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-gentle-shell' },
     supportsChat: false,
   },
@@ -108,6 +228,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Gentle Shell',
     vendor: 'Gentle AI',
     installHint: 'npm install -g gentle-pi',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-gentle-shell' },
     supportsChat: false,
   },
@@ -115,6 +236,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Gentle Shell',
     vendor: 'Gentle AI',
     installHint: 'npm install -g gentle-pi',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-gentle-shell' },
     supportsChat: false,
   },
@@ -122,6 +244,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Aider',
     vendor: 'Aider',
     installHint: 'irm https://aider.chat/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-aider-onDark', onLight: 'agent-aider-onLight' },
     supportsChat: false,
   },
@@ -129,6 +252,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Muse Code',
     vendor: 'Meta',
     installHint: 'No native Windows installer',
+    installSupport: 'unavailable',
     logoVariant: null,
     supportsChat: false,
   },
@@ -136,20 +260,23 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Terminal',
     vendor: null,
     installHint: undefined,
+    installSupport: 'unavailable',
     logoVariant: null,
     supportsChat: false,
   },
   qoder: {
     displayName: 'Qoder',
     vendor: 'Qoder',
-    installHint: 'irm https://qoder.sh/install.ps1 | iex',
+    installHint: 'Download Qoder CLI from qoder.com and ensure qodercli is on PATH.',
+    installSupport: 'manual',
     logoVariant: null,
     supportsChat: false,
   },
   qodercli: {
     displayName: 'Qoder CLI',
     vendor: 'Qoder',
-    installHint: 'irm https://qoder.sh/install.ps1 | iex',
+    installHint: 'Download Qoder CLI from qoder.com and ensure qodercli is on PATH.',
+    installSupport: 'manual',
     logoVariant: null,
     supportsChat: false,
   },
@@ -157,20 +284,23 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'Claude Code',
     vendor: 'Anthropic',
     installHint: 'irm https://claude.ai/install.ps1 | iex',
+    installSupport: 'auto',
     logoVariant: { file: 'agent-claude' },
     supportsChat: true,
   },
   copilot: {
     displayName: 'GitHub Copilot',
     vendor: 'GitHub',
-    installHint: 'winget install --id GitHub.Copilot --exact',
+    installHint: 'winget install --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-copilot-onDark', onLight: 'agent-copilot-onLight' },
-    supportsChat: false,
+    supportsChat: true,
   },
   opencode: {
     displayName: 'OpenCode',
     vendor: 'OpenCode',
     installHint: 'npm install -g opencode-ai',
+    installSupport: 'auto',
     logoVariant: { onDark: 'agent-opencode-onDark', onLight: 'agent-opencode-onLight' },
     supportsChat: true,
   },
@@ -178,6 +308,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     displayName: 'DeepSeek Harness',
     vendor: 'DeepSeek',
     installHint: 'DeepSeek has not shipped an official CLI yet.',
+    installSupport: 'unavailable',
     logoVariant: { file: 'agent-deepseek' },
     supportsChat: false,
   },
@@ -191,9 +322,22 @@ export const TEAMMATE_ENGINE_IDS = [
   'github-copilot',
   'droid',
   'open-code',
+  'opencode2',
   'deep-seek',
   'grok',
   'kimi',
+  'kiro',
+  'cline',
+  'goose',
+  'qwen-code',
+  'hermes',
+  'aug',
+  'devin',
+  'omp',
+  'kilo',
+  'mimo-code',
+  'codebuddy',
+  'pi',
   'amp',
   'antigravity',
   'gentle-shell',
@@ -209,6 +353,23 @@ export function normalizeEngineKey(engine?: string | null): string {
     claude: 'claude-code',
     copilot: 'github-copilot',
     opencode: 'open-code',
+    'open-code-2': 'opencode2',
+    'opencode-2': 'opencode2',
+    'opencode-acp': 'opencode2',
+    'cursor-agent': 'cursor',
+    'kimi-code': 'kimi',
+    'kiro-cli': 'kiro',
+    qwen: 'qwen-code',
+    'hermes-agent': 'hermes',
+    auggie: 'aug',
+    augment: 'aug',
+    'oh-my-pi': 'omp',
+    kilocode: 'kilo',
+    'kilo-code': 'kilo',
+    mimo: 'mimo-code',
+    mimocode: 'mimo-code',
+    'code-buddy': 'codebuddy',
+    'pi-cli': 'pi',
     deepseek: 'deep-seek',
     gentle: 'gentle-shell',
     gentleshell: 'gentle-shell',
@@ -241,6 +402,30 @@ export function getEngineInstallHint(engine?: string | null): string {
     meta?.installHint ||
     'Install the engine or choose another engine in Settings. Kite re-checks as soon as an installer finishes.'
   );
+}
+
+export function getEngineInstallSupport(engine?: string | null): EngineInstallSupport {
+  if (!engine) return 'manual';
+  const raw = engine.toLowerCase().trim();
+  const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[normalizeEngineKey(raw)];
+  return meta?.installSupport ?? 'manual';
+}
+
+export function getEngineInstallCommand(engine?: string | null): string | null {
+  if (!engine) return null;
+  const raw = engine.toLowerCase().trim();
+  const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[normalizeEngineKey(raw)];
+  if (!meta?.installHint) return null;
+  const support = meta.installSupport ?? 'manual';
+  if (support === 'unavailable') return null;
+  const hint = meta.installHint.trim();
+  if (
+    support === 'auto' ||
+    /^(irm\s+|npm\s+install|winget\s+install|pip\s+install)/i.test(hint)
+  ) {
+    return hint;
+  }
+  return null;
 }
 
 export function supportsAgentChat(engine?: string | null): boolean {

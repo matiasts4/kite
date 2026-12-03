@@ -11,7 +11,11 @@ import {
   PlusIcon,
 } from '../ChatIcons';
 import { ComposerSurface } from './ComposerSurface';
-import { getAnchoredPopoverCoords, PopoverCoords } from './anchoredPosition';
+import {
+  anchoredPopoverPositionStyle,
+  getAnchoredPopoverCoords,
+  PopoverCoords,
+} from './anchoredPosition';
 
 export interface ComposerContextStripProps {
   currentBranch?: string | null;
@@ -95,6 +99,9 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
   useLayoutEffect(() => {
     if (isEnvOpen || isBranchOpen) {
       updatePositions();
+    } else {
+      setEnvCoords(null);
+      setBranchCoords(null);
     }
   }, [isEnvOpen, isBranchOpen, updatePositions]);
 
@@ -188,11 +195,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
               role="dialog"
               aria-label="Workspace Environment"
               className="kite-floating-card kite-context-menu"
-              style={composerMenuStyle({
-                left: `${envCoords.left}px`,
-                top: `${envCoords.top}px`,
-                width: '180px',
-              })}
+              style={composerMenuStyle(anchoredPopoverPositionStyle(envCoords, 180))}
             >
               <button
                 type="button"
@@ -318,10 +321,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
               role="dialog"
               aria-label="Select Git Branch"
               className="kite-floating-card kite-context-menu"
-              style={composerMenuStyle({
-                left: `${branchCoords.left}px`,
-                top: `${branchCoords.top}px`,
-              })}
+              style={composerMenuStyle(anchoredPopoverPositionStyle(branchCoords))}
             >
               {/* Branch Search Input */}
               <div className="kite-context-menu-search">

@@ -148,6 +148,21 @@
   container-type: inline-size;
   container-name: chat-transcript;
 }
+.chat-transcript__column {
+  --md-table-inset: 48px;
+}
+.chat-thread-layout__body .chat-transcript__column {
+  --md-table-inset: 74px;
+}
+.chat-transcript__column.subagent-inspector__transcript-column {
+  --md-table-inset: 36px;
+}
+/* Exempt turns with Markdown tables from content-visibility: auto paint containment so
+   expanded tables in earlier turns are never clipped on the left/right edges or on resize. */
+.chat-transcript__column > :has(.md-table-anchor) {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
 .md-body img,
 .md-body video,
 .md-body canvas,
@@ -157,9 +172,15 @@
 }
 .md-body > svg,
 .md-body p > svg,
-.md-body figure > svg {
+.md-body figure > svg,
+.md-body .mermaid-svg-wrapper > svg {
   max-width: 100%;
   height: auto;
+}
+.md-body .mermaid-container {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 .md-table-anchor {
   width: 100%;
@@ -173,21 +194,42 @@
   flex: none;
   box-sizing: border-box;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
   width: 100%;
   min-width: 100%;
   max-width: 100%;
   border: 1px solid var(--block-stroke);
   border-radius: var(--control-radius, 8px);
 }
-@container chat-transcript (width > 760px) {
+.md-table-wrap::-webkit-scrollbar {
+  height: 6px;
+}
+.md-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--control-stroke, var(--block-stroke));
+  border-radius: var(--pill-radius, 9999px);
+}
+.md-table-wrap::-webkit-scrollbar-thumb:hover {
+  background: var(--control-stroke-hover, var(--text-faint));
+}
+@container chat-transcript (width > 720px) {
   .chat-transcript__column .md-table-wrap {
     width: max-content;
     min-width: 100%;
-    max-width: min(1120px, max(100%, calc(100cqw - 74px)));
+    max-width: min(1120px, max(100%, calc(100cqw - var(--md-table-inset, 74px))));
   }
   .chat-transcript__column .md-body :is(ul, ol, blockquote) .md-table-wrap {
     width: 100%;
     max-width: 100%;
+  }
+}
+@container chat-transcript (width <= 640px) {
+  .chat-transcript__column .md-body table {
+    font-size: 0.88em;
+  }
+  .chat-transcript__column .md-body th,
+  .chat-transcript__column .md-body td {
+    padding: 6px 9px;
   }
 }
 .md-body table {

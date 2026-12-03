@@ -26,7 +26,7 @@ float noise2(vec2 p){
 }
 float fbm(vec2 p){
   float sum=0.0,amp=0.5;mat2 rot=mat2(0.80,-0.60,0.60,0.80);
-  for(int i=0;i<4;i++){sum+=amp*noise2(p);p=rot*p*2.03+vec2(17.1,31.7);amp*=0.5;}
+  for(int i=0;i<3;i++){sum+=amp*noise2(p);p=rot*p*2.03+vec2(17.1,31.7);amp*=0.5;}
   return sum;
 }
 float lobe(vec2 p,vec2 c,vec2 r){vec2 d=(p-c)/max(r,vec2(0.01));return exp(-dot(d,d));}

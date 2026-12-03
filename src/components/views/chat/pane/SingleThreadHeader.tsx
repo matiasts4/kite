@@ -1,5 +1,14 @@
 import React, { useRef, useState, useEffect } from 'react';
 import {
+  ArrowLeftRight,
+  ChevronDown,
+  Columns2,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  Rows2,
+} from 'lucide-react';
+import {
   FolderIcon,
   GitBranchIcon,
   PlusIcon,
@@ -33,6 +42,12 @@ export interface SingleThreadHeaderProps {
   running: boolean;
   onNewThread: () => void | Promise<string | null | undefined | void>;
   isMulti: boolean;
+  canSplit?: boolean;
+  isMaximized?: boolean;
+  onSplit?: (axis: 'vertical' | 'horizontal') => void;
+  onSwapPane?: () => void;
+  onEqualizePanes?: () => void;
+  onToggleMaximize?: () => void;
   onClosePane: () => void;
 }
 
@@ -55,10 +70,18 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   running,
   onNewThread,
   isMulti,
+  canSplit = true,
+  isMaximized = false,
+  onSplit,
+  onSwapPane,
+  onEqualizePanes,
+  onToggleMaximize,
   onClosePane,
 }) => {
   const [wsDropdownOpen, setWsDropdownOpen] = useState(false);
+  const [splitMenuOpen, setSplitMenuOpen] = useState(false);
   const wsDropdownRef = useRef<HTMLDivElement>(null);
+  const splitMenuRef = useRef<HTMLDivElement>(null);
 
   const {
     isRepo,
@@ -93,6 +116,29 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
     return () => window.removeEventListener('mousedown', handleGlobalClick);
   }, [wsDropdownOpen]);
 
+  useEffect(() => {
+    if (!splitMenuOpen) return;
+    const handleGlobalClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (splitMenuRef.current && !splitMenuRef.current.contains(target)) {
+        setSplitMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSplitMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleGlobalClick);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handleGlobalClick);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [splitMenuOpen]);
+
+  const canDragTitle = isMulti && editingTitleId !== thread.id;
+
   return (
     <header className="chat-thread-header" role="toolbar" aria-label="Thread header">
       <div className="chat-thread-header__place">
@@ -105,6 +151,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               e.stopPropagation();
               setWsDropdownOpen((v) => !v);
               setBranchDropdownOpen(false);
+              setSplitMenuOpen(false);
             }}
             title={effectiveWorkspaceName ? `Active project: ${effectiveWorkspaceName} (Click to switch)` : 'Select project folder'}
           >
@@ -174,6 +221,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                 const next = !branchDropdownOpen;
                 setBranchDropdownOpen(next);
                 setWsDropdownOpen(false);
+                setSplitMenuOpen(false);
                 if (next) {
                   setBranchSearch('');
                   setIsCreatingBranch(false);
@@ -303,7 +351,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </div>
         )}
 
-        {/* Chat Title with inline rename */}
+        {/* Chat Title with inline rename (draggable in multi-pane mode to reorder) */}
         {editingTitleId === thread.id ? (
           <div
             className="chat-rail-rename chat-rail-rename--row"
@@ -340,9 +388,18 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </div>
         ) : (
           <div
-            className="chat-thread-header__title-wrap"
+            className={`chat-thread-header__title-wrap${
+              canDragTitle ? ' chat-thread-header__title-wrap--draggable' : ''
+            }`}
+            draggable={canDragTitle}
+            onDragStart={(e) => {
+              if (!canDragTitle) return;
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('application/x-kite-thread', thread.id);
+              e.dataTransfer.setData('text/plain', thread.id);
+            }}
             onClick={() => onStartRename(thread.id, thread.title)}
-            title="Click to rename chat"
+            title={canDragTitle ? 'Click to rename chat · Drag to reorder pane' : 'Click to rename chat'}
           >
             <span className="chat-thread-header__title-text">{thread.title || 'Chat Thread'}</span>
             <PencilIcon size={11} className="chat-thread-header__title-icon" />
@@ -380,6 +437,152 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           {running ? <AgentStatusIndicator status="running" size={12} /> : <i />}
         </span>
 
+        {/* Split Controls */}
+        {onSplit && (
+          <div className="chat-thread-header__split-group" ref={splitMenuRef}>
+            <button
+              type="button"
+              className="chrome-button chat-thread-header__split-btn"
+              aria-label="Split Right"
+              title={canSplit ? 'Split Right (Ctrl+\\)' : 'Maximum of 4 split panes reached'}
+              data-testid="thread-split-right-btn"
+              disabled={!canSplit}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSplitMenuOpen(false);
+                onSplit('vertical');
+              }}
+            >
+              <Columns2 size={13} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className={`chrome-button chat-thread-header__split-btn${
+                splitMenuOpen ? ' chat-thread-header__split-btn--active' : ''
+              }`}
+              aria-label="Split layout options"
+              title="Split layout options"
+              aria-expanded={splitMenuOpen}
+              aria-haspopup="menu"
+              data-testid="thread-split-menu-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setWsDropdownOpen(false);
+                setBranchDropdownOpen(false);
+                setSplitMenuOpen((prev) => !prev);
+              }}
+            >
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+
+            {splitMenuOpen && (
+              <div
+                className="chat-thread-header__menu chat-thread-header__menu--right"
+                role="menu"
+                aria-label="Split layout menu"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chat-thread-header__menu-item"
+                  disabled={!canSplit}
+                  onClick={() => {
+                    setSplitMenuOpen(false);
+                    onSplit('vertical');
+                  }}
+                >
+                  <Columns2 size={13} aria-hidden="true" />
+                  <span className="chat-thread-header__menu-item-text">Split Right</span>
+                  <span className="chat-thread-header__menu-shortcut">Ctrl+\</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chat-thread-header__menu-item"
+                  disabled={!canSplit}
+                  onClick={() => {
+                    setSplitMenuOpen(false);
+                    onSplit('horizontal');
+                  }}
+                >
+                  <Rows2 size={13} aria-hidden="true" />
+                  <span className="chat-thread-header__menu-item-text">Split Down</span>
+                  <span className="chat-thread-header__menu-shortcut">Ctrl+Shift+\</span>
+                </button>
+
+                {isMulti && (
+                  <>
+                    <div className="chat-thread-header__menu-divider" role="separator" />
+                    {onSwapPane && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="chat-thread-header__menu-item"
+                        onClick={() => {
+                          setSplitMenuOpen(false);
+                          onSwapPane();
+                        }}
+                      >
+                        <ArrowLeftRight size={13} aria-hidden="true" />
+                        <span className="chat-thread-header__menu-item-text">Swap Panes</span>
+                      </button>
+                    )}
+                    {onEqualizePanes && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="chat-thread-header__menu-item"
+                        onClick={() => {
+                          setSplitMenuOpen(false);
+                          onEqualizePanes();
+                        }}
+                      >
+                        <LayoutGrid size={13} aria-hidden="true" />
+                        <span className="chat-thread-header__menu-item-text">Equalize Panes</span>
+                      </button>
+                    )}
+                    {onToggleMaximize && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="chat-thread-header__menu-item"
+                        onClick={() => {
+                          setSplitMenuOpen(false);
+                          onToggleMaximize();
+                        }}
+                      >
+                        {isMaximized ? (
+                          <Minimize2 size={13} aria-hidden="true" />
+                        ) : (
+                          <Maximize2 size={13} aria-hidden="true" />
+                        )}
+                        <span className="chat-thread-header__menu-item-text">
+                          {isMaximized ? 'Restore Pane' : 'Maximize Pane'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="chat-thread-header__menu-item chat-thread-header__menu-item--danger"
+                      onClick={() => {
+                        setSplitMenuOpen(false);
+                        onClosePane();
+                      }}
+                    >
+                      <CloseIcon size={13} />
+                      <span className="chat-thread-header__menu-item-text">Close Pane</span>
+                      <span className="chat-thread-header__menu-shortcut">Ctrl+W</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* New Thread */}
         <button
           type="button"
@@ -391,6 +594,27 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           <PlusIcon size={13} />
         </button>
 
+        {/* Maximize / Restore pane in multi-pane view */}
+        {isMulti && onToggleMaximize && (
+          <button
+            type="button"
+            className="chrome-button"
+            aria-label={isMaximized ? 'Restore pane' : 'Maximize pane'}
+            title={isMaximized ? 'Restore pane' : 'Maximize pane'}
+            data-testid="thread-pane-maximize-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMaximize();
+            }}
+          >
+            {isMaximized ? (
+              <Minimize2 size={13} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={13} aria-hidden="true" />
+            )}
+          </button>
+        )}
+
         {/* Close pane if in multi-pane view */}
         {isMulti && (
           <button
@@ -398,7 +622,11 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
             className="chrome-button chat-thread-header__close"
             aria-label="Remove thread from view"
             title="Remove from view (Ctrl+W)"
-            onClick={onClosePane}
+            data-testid="thread-pane-close-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClosePane();
+            }}
           >
             <CloseIcon size={13} />
           </button>

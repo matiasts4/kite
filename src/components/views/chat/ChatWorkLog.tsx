@@ -126,8 +126,8 @@ export const ChatWorkEntry: React.FC<{
   const delegatedThreadId = item.delegatedThreadId || null;
   const delegatedLabel = delegatedThreadId
     ? item.delegatedMode === 'agents'
-      ? 'Abrir agente'
-      : 'Abrir hilo'
+      ? 'Open agent'
+      : 'Open thread'
     : null;
   const sidebarFile = opensInFilesSidebar(item);
   const hasText = !sidebarFile && bodyText.length > 0;

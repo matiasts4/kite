@@ -1,28 +1,32 @@
 import React from 'react';
 import { ModelPickerPopover } from './ModelPickerPopover';
-import { EffortSliderPopover } from './EffortSliderPopover';
-import { WorkModePickerPopover } from './WorkModePickerPopover';
 import { PermissionPickerPopover } from './PermissionPickerPopover';
 import { ConnectionPickerPopover } from './ConnectionPickerPopover';
 import { ComposerControlSeparator } from './ComposerControl';
 import { ControlReason } from './ControlReason';
-import { AUTOMATIC_MODEL_ID, type ChatMode, type ChatProvider } from '../types';
+import {
+  AUTOMATIC_MODEL_ID,
+  type ChatMode,
+  type ChatProvider,
+  type OrchestratorSelection,
+} from '../types';
 import type { DriverDeclaration } from '../../../../lib/session/types';
 import type { ConnectionCandidate } from '../connectionBinding';
 import { isControlDeclared, isProviderDeclared, undeclaredReason } from '../../../../lib/session/declaration';
-import { catalogEmptyMessage } from '../catalogEmptyState';
+import { catalogEmptyMessage, type CatalogEmptyKind } from '../catalogEmptyState';
 
 export interface ComposerConfigControlsProps {
   threadProvider: ChatProvider;
   threadModel: string | null;
   threadEffort?: string | null;
+  threadOrchestrator?: OrchestratorSelection | null;
   threadAgent?: string | null;
   threadPlan?: boolean;
   threadMode: ChatMode;
   threadConnectionId?: string | null;
   declaration: DriverDeclaration;
   running: boolean;
-  catalogState?: 'missing-binary' | 'signed-out' | 'loading' | 'empty' | null;
+  catalogState?: CatalogEmptyKind | null;
   connectionCandidates: ConnectionCandidate[];
   ensureDynamicModels?: (provider: ChatProvider) => void;
   onUpdateConfig: (patch: {
@@ -30,6 +34,7 @@ export interface ComposerConfigControlsProps {
     mode?: ChatMode;
     model?: string | null;
     effort?: string | null;
+    orchestrator?: OrchestratorSelection | null;
     plan?: boolean;
     agent?: string | null;
     connectionId?: string | null;
@@ -41,8 +46,7 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
   threadProvider,
   threadModel,
   threadEffort,
-  threadAgent,
-  threadPlan,
+  threadOrchestrator = null,
   threadMode,
   threadConnectionId,
   declaration,
@@ -64,11 +68,6 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
       : catalogState
         ? catalogEmptyMessage(catalogState, threadProvider)
         : undeclaredReason(declaration, 'model');
-  const currentModelOption = declaredModels.find((model) => model.id === threadModel);
-  const currentModelName =
-    !threadModel || threadModel === AUTOMATIC_MODEL_ID
-      ? 'Automatic'
-      : currentModelOption?.label || threadModel;
 
   const effortDeclared = isControlDeclared(declaration.effort);
   const effortReason = effortDeclared ? null : undeclaredReason(declaration, 'effort');
@@ -79,10 +78,14 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
 
   return (
     <div className="kite-composer-footer-left">
-      {/* Model & Provider Picker Popover */}
+      {/* Unified Model, Provider & Thinking (including Orchestrator Planner/Executor) */}
       <ModelPickerPopover
         provider={threadProvider}
         model={threadModel}
+        effort={threadEffort}
+        effortDeclared={effortDeclared}
+        effortReason={effortReason}
+        orchestrator={threadOrchestrator}
         declaration={declaration}
         modelReason={modelReason}
         catalogState={catalogState}
@@ -95,31 +98,11 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
           }
         }}
         onSelectProvider={(provider) => onUpdateConfig({ provider })}
+        onChangeEffort={(effortId) => onUpdateConfig({ effort: effortId })}
+        onChangeOrchestrator={(orchestrator) => onUpdateConfig({ orchestrator })}
       />
       {modelReason && <ControlReason reason={modelReason} />}
       {providerReason && <ControlReason reason={providerReason} />}
-
-      <ComposerControlSeparator />
-
-      {/* Effort Slider Popover (Discrete Effort Level Control) */}
-      <EffortSliderPopover
-        effort={threadEffort}
-        modelName={currentModelName}
-        declaration={declaration}
-        unlistedReason={effortReason}
-        onChangeEffort={(effortId) => onUpdateConfig({ effort: effortId })}
-      />
-
-      <ComposerControlSeparator />
-
-      {/* Work Mode & Dynamic Agents Popover */}
-      <WorkModePickerPopover
-        workModes={declaration.workMode || []}
-        currentAgent={threadAgent}
-        currentPlan={threadPlan}
-        currentMode={threadMode}
-        onSelectWorkMode={(patch) => onUpdateConfig(patch)}
-      />
 
       <ComposerControlSeparator />
 

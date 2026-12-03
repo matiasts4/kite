@@ -380,11 +380,15 @@ export interface ActiveSubagentSummaryLike {
   role?: string | null;
   typeName?: string | null;
   provider?: string | null;
+  model?: string | null;
   status?: string | null;
   childThreadId?: string | null;
   swarmId?: string | null;
   swarmMemberName?: string | null;
   prompt?: string | null;
+  latestActivity?: string | null;
+  stepCount?: number | null;
+  startedAtUnixMs?: number | null;
   updatedAtUnixMs?: number | null;
 }
 
@@ -392,7 +396,10 @@ export interface RosterChildCandidate {
   id: string;
   title?: string;
   provider?: string;
+  model?: string | null;
   status?: string;
+  createdAtUnixMs?: number;
+  startedAtUnixMs?: number | null;
   updatedAtUnixMs?: number;
   parentThreadId?: string | null;
   startedByAgent?: boolean;
@@ -402,6 +409,8 @@ export interface RosterChildCandidate {
   subagentRole?: string | null;
   typeName?: string | null;
   prompt?: string | null;
+  latestActivity?: string | null;
+  stepCount?: number | null;
   swarmId?: string | null;
   swarmMemberName?: string | null;
   pendingApproval?: unknown | null;
@@ -515,6 +524,9 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
     byParent.set(parentId, list);
   }
 
+  const isPositiveTimestamp = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0;
+
   for (const parent of threads) {
     if (parent.parentThreadId && (parent.startedByAgent || parent.sideChat)) continue;
     const embedded = [
@@ -530,8 +542,22 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
       if (ctid && seenChildThreadIds.has(ctid)) {
         const list = byParent.get(parent.id);
         const existing = list?.find((item) => item.id === ctid || item.childThreadId === ctid);
-        if (existing && !existing.subagentId && sid) {
-          existing.subagentId = sid;
+        if (existing) {
+          if (!existing.subagentId && sid) {
+            existing.subagentId = sid;
+          }
+          if (!existing.model && run.model) {
+            existing.model = run.model;
+          }
+          if (!existing.latestActivity && run.latestActivity) {
+            existing.latestActivity = run.latestActivity;
+          }
+          if ((existing.stepCount ?? 0) === 0 && typeof run.stepCount === 'number' && run.stepCount > 0) {
+            existing.stepCount = run.stepCount;
+          }
+          if (!isPositiveTimestamp(existing.startedAtUnixMs) && isPositiveTimestamp(run.startedAtUnixMs)) {
+            existing.startedAtUnixMs = run.startedAtUnixMs;
+          }
         }
         continue;
       }
@@ -550,15 +576,29 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
         subagentRole: run.role ?? null,
         typeName: run.typeName ?? null,
         provider: run.provider ?? parent.provider,
+        model: run.model ?? null,
         status: run.status ?? 'running',
         swarmId: run.swarmId ?? null,
         swarmMemberName: run.swarmMemberName ?? null,
         prompt: run.prompt ?? null,
+        latestActivity: run.latestActivity ?? null,
+        stepCount: run.stepCount ?? null,
+        startedAtUnixMs: isPositiveTimestamp(run.startedAtUnixMs) ? run.startedAtUnixMs : undefined,
         updatedAtUnixMs: run.updatedAtUnixMs ?? undefined,
       });
       byParent.set(parent.id, list);
     }
   }
+
+  const activeChildOrderTimestamp = (child: RosterChildCandidate): number => {
+    if (isPositiveTimestamp(child.startedAtUnixMs)) {
+      return child.startedAtUnixMs;
+    }
+    if (isPositiveTimestamp(child.createdAtUnixMs)) {
+      return child.createdAtUnixMs;
+    }
+    return 0;
+  };
 
   for (const list of byParent.values()) {
     list.sort((a, b) => {
@@ -566,7 +606,9 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
         childAttentionPriority(classifyChildAttention(a)) -
         childAttentionPriority(classifyChildAttention(b));
       if (pDiff !== 0) return pDiff;
-      return (b.updatedAtUnixMs ?? 0) - (a.updatedAtUnixMs ?? 0);
+      const timeDiff = activeChildOrderTimestamp(b) - activeChildOrderTimestamp(a);
+      if (timeDiff !== 0) return timeDiff;
+      return (a.subagentId || a.id).localeCompare(b.subagentId || b.id);
     });
   }
   return byParent;

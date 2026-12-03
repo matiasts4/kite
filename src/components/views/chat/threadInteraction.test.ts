@@ -779,4 +779,112 @@ describe('file restore on the thread row', () => {
     );
     expect(sorted.map((item) => item.id)).toEqual(['run-b', 'run-a', 'old']);
   });
+
+  it('keeps concurrent running active child subagents in stable order despite alternating updatedAtUnixMs ticks', () => {
+    const first = groupActiveChildrenByParent([
+      {
+        id: 'parent-stable',
+        provider: 'antigravity',
+        status: 'running',
+        activeSubagents: [
+          {
+            subagentId: 'sub-early',
+            role: 'Early Scout',
+            status: 'running',
+            startedAtUnixMs: 1_000,
+            updatedAtUnixMs: 9_000,
+          },
+          {
+            subagentId: 'sub-late',
+            role: 'Late Reviewer',
+            status: 'running',
+            startedAtUnixMs: 2_000,
+            updatedAtUnixMs: 2_500,
+          },
+        ],
+      },
+    ]).get('parent-stable') ?? [];
+    expect(first.map((c) => c.subagentId)).toEqual(['sub-late', 'sub-early']);
+
+    const second = groupActiveChildrenByParent([
+      {
+        id: 'parent-stable',
+        provider: 'antigravity',
+        status: 'running',
+        activeSubagents: [
+          {
+            subagentId: 'sub-early',
+            role: 'Early Scout',
+            status: 'running',
+            startedAtUnixMs: 1_000,
+            updatedAtUnixMs: 12_000,
+          },
+          {
+            subagentId: 'sub-late',
+            role: 'Late Reviewer',
+            status: 'running',
+            startedAtUnixMs: 2_000,
+            updatedAtUnixMs: 15_000,
+          },
+        ],
+      },
+    ]).get('parent-stable') ?? [];
+    expect(second.map((c) => c.subagentId)).toEqual(['sub-late', 'sub-early']);
+
+    // Child threads fall back to createdAtUnixMs even when a merged activeSubagent has startedAtUnixMs: 0,
+    // and missing/zero timestamps tie-break deterministically by ID rather than live updatedAtUnixMs.
+    const fallbackChildren = groupActiveChildrenByParent([
+      {
+        id: 'parent-fallback',
+        provider: 'antigravity',
+        status: 'running',
+        activeSubagents: [
+          {
+            subagentId: 'sub-child-early',
+            childThreadId: 'child-early',
+            role: 'Child Early',
+            status: 'running',
+            startedAtUnixMs: 0,
+            updatedAtUnixMs: 80_000,
+          },
+          {
+            subagentId: 'sub-zero-b',
+            role: 'Zero B',
+            status: 'running',
+            startedAtUnixMs: 0,
+            updatedAtUnixMs: 99_000,
+          },
+          {
+            subagentId: 'sub-zero-a',
+            role: 'Zero A',
+            status: 'running',
+            startedAtUnixMs: null,
+            updatedAtUnixMs: 10_000,
+          },
+        ],
+      },
+      {
+        id: 'child-early',
+        parentThreadId: 'parent-fallback',
+        startedByAgent: true,
+        status: 'running',
+        createdAtUnixMs: 1_500,
+        updatedAtUnixMs: 90_000,
+      },
+      {
+        id: 'child-late',
+        parentThreadId: 'parent-fallback',
+        startedByAgent: true,
+        status: 'running',
+        createdAtUnixMs: 2_500,
+        updatedAtUnixMs: 3_000,
+      },
+    ]).get('parent-fallback') ?? [];
+    expect(fallbackChildren.map((c) => c.subagentId || c.id)).toEqual([
+      'child-late',
+      'sub-child-early',
+      'sub-zero-a',
+      'sub-zero-b',
+    ]);
+  });
 });

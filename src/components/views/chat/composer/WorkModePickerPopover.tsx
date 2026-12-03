@@ -3,7 +3,11 @@ import { createPortal } from 'react-dom';
 import { composerMenuStyle } from './composerMenu';
 import { BotIcon, PencilRulerIcon, CheckIcon } from '../ChatIcons';
 import { ComposerControl, ComposerControlChevron, ComposerControlIcon } from './ComposerControl';
-import { getAnchoredPopoverCoords, PopoverCoords } from './anchoredPosition';
+import {
+  anchoredPopoverPositionStyle,
+  getAnchoredPopoverCoords,
+  PopoverCoords,
+} from './anchoredPosition';
 import type { DriverChoice } from '../../../../lib/session/types';
 import type { ChatMode } from '../types';
 
@@ -69,6 +73,8 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
   useLayoutEffect(() => {
     if (isOpen) {
       updatePosition();
+    } else {
+      setCoords(null);
     }
   }, [isOpen, updatePosition]);
 
@@ -132,11 +138,7 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
             role="dialog"
             aria-label="Select Work Mode or Agent"
             className="kite-floating-card kite-context-menu"
-            style={composerMenuStyle({
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-              width: `${PANEL_WIDTH}px`,
-            })}
+            style={composerMenuStyle(anchoredPopoverPositionStyle(coords, PANEL_WIDTH))}
           >
             <div
               style={{

@@ -6,6 +6,9 @@ const STORAGE_KEY_MODELS = 'kite_last_selected_models';
 const STORAGE_KEY_PROVIDER = 'kite_last_selected_provider';
 const STORAGE_KEY_AGENTS = 'kite_last_selected_agents';
 const STORAGE_KEY_EFFORT = 'kite_last_selected_effort';
+const STORAGE_KEY_ORCHESTRATOR = 'kite_last_selected_orchestrator';
+
+import type { OrchestratorSelection } from './types';
 
 const memoryStore = new Map<string, string>();
 
@@ -140,5 +143,30 @@ export function saveSelectedAgent(provider: string, agent: string | null): void 
     storageSet(STORAGE_KEY_AGENTS, JSON.stringify(map));
   } catch {
     // Ignore
+  }
+}
+
+export function getSavedOrchestratorSelection(): OrchestratorSelection | null {
+  try {
+    const raw = storageGet(STORAGE_KEY_ORCHESTRATOR);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as OrchestratorSelection;
+  } catch {
+    return null;
+  }
+}
+
+export function saveOrchestratorSelection(selection: OrchestratorSelection | null): void {
+  try {
+    if (!selection || (!selection.planner && !selection.executor)) {
+      memoryStore.delete(STORAGE_KEY_ORCHESTRATOR);
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(STORAGE_KEY_ORCHESTRATOR);
+      return;
+    }
+    storageSet(STORAGE_KEY_ORCHESTRATOR, JSON.stringify(selection));
+  } catch {
+    // Ignore storage quota/security errors
   }
 }

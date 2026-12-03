@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
+import { ChevronRight } from 'lucide-react';
 import type { ChatItem, SwarmState } from '../../../types';
-import { BotIcon, CheckIcon, ChevronRightIcon, CloseIcon } from './ChatIcons';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { BrandLogo } from '../../ui/BrandLogo';
+import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { plainPreviewLine } from './SubagentActivityCard';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { tweens } from '../../../motion/standard/tokens';
@@ -107,16 +109,25 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
     <>
       <div className="chat-subagent-card__header">
         <span aria-hidden="true" className="chat-subagent-card__icon">
-          {isFailed ? <CloseIcon size={13} /> : !isRunning ? <CheckIcon size={13} /> : <BotIcon size={14} />}
+          <SubagentRoleIcon
+            typeName="orchestrator"
+            variant="badge"
+            size={13}
+            status={isRunning ? 'running' : isFailed ? 'failed' : 'completed'}
+          />
         </span>
         <span className="chat-subagent-card__title">{title}</span>
         {members.length > 0 ? (
-          <span className="chat-subagent-card__pill">
-            {workingCount > 0 ? `${workingCount}/${members.length} working` : `${members.length} workers`}
+          <span className="chat-subagent-card__pill chat-subagent-card__pill--count">
+            <span className="chat-subagent-card__pill-text">
+              {workingCount > 0 ? `${workingCount}/${members.length} working` : `${members.length} workers`}
+            </span>
           </span>
         ) : null}
         {postSeq ? (
-          <span className="chat-subagent-card__pill chat-subagent-card__pill--seq">#{postSeq}</span>
+          <span className="chat-subagent-card__pill chat-subagent-card__pill--seq">
+            <span className="chat-subagent-card__pill-text">#{postSeq}</span>
+          </span>
         ) : null}
         <span className="chat-subagent-card__spacer" />
         <span className="chat-subagent-card__telemetry">
@@ -125,7 +136,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
             <>
               <span className="chat-subagent-card__inspect-label">Inspect Board</span>
               <span className="chat-subagent-card__chevron" aria-hidden="true">
-                <ChevronRightIcon size={12} />
+                <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
               </span>
             </>
           ) : null}
@@ -139,7 +150,9 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
               {shownMembers.map((member) => (
                 <span key={member.name} className="chat-swarm-member-chip">
                   <span className={`chat-swarm-dot chat-swarm-dot--${member.state || 'waiting'}`} aria-hidden="true" />
+                  <SubagentRoleIcon role={member.role} name={member.name} size={11} />
                   <span>@{member.name}</span>
+                  {member.provider ? <BrandLogo engine={member.provider} size={10} /> : null}
                 </span>
               ))}
               {extraMembers > 0 ? (

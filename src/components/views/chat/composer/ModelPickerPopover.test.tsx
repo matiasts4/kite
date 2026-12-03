@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { ModelPickerPopover } from './ModelPickerPopover';
+import { getAnchoredPopoverCoords } from './anchoredPosition';
 import { subscriptionQuotaManager } from '../../../../lib/quota/quotaManager';
+import * as settingsNav from '../../../../lib/settingsNav';
+import type { ChatProviderDescriptor } from '../../../../lib/ipc/chat';
+import { declarationFromCatalog, resetLiveChatProviderRegistry } from '../driverDeclaration';
 import type { DriverDeclaration } from '../../../../lib/session/types';
 
 describe('ModelPickerPopover — Multi-Provider Favorites', () => {
@@ -23,6 +27,8 @@ describe('ModelPickerPopover — Multi-Provider Favorites', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    resetLiveChatProviderRegistry();
+    vi.restoreAllMocks();
   });
 
   it('renders trigger with current model name', () => {
@@ -166,5 +172,240 @@ describe('ModelPickerPopover — Multi-Provider Favorites', () => {
     const hydroRow = options.find((el) => el.textContent?.includes('Gemini 4 Hydrogen'))!;
     expect(within(argonRow).getByText('0%')).toBeInTheDocument();
     expect(within(hydroRow).queryByText('0%')).toBeNull();
+  });
+});
+
+describe('ModelPickerPopover — Connected Providers Rail & Add Shortcut', () => {
+  const mixedLiveProviders: ChatProviderDescriptor[] = [
+    { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+    { id: 'claude', label: 'Claude Code', transportKind: 'claude-stream-json', status: 'ready' },
+    { id: 'codex', label: 'Codex', transportKind: 'codex-app-server', status: 'signed-out' },
+    { id: 'grok', label: 'Grok Build', transportKind: 'acp', status: 'missing-binary' },
+    {
+      id: 'kiro',
+      label: 'Kiro',
+      transportKind: 'acp',
+      status: 'too-old',
+      minVersion: '1.5.0',
+      detectedVersion: '1.0.0',
+    },
+  ];
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetLiveChatProviderRegistry();
+    vi.restoreAllMocks();
+  });
+
+  it('shows only ready providers plus the active thread provider in the rail', () => {
+    const decl = declarationFromCatalog({
+      provider: 'antigravity',
+      liveProviders: mixedLiveProviders,
+    });
+
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model={null}
+        declaration={decl}
+        liveProviders={mixedLiveProviders}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+
+    expect(screen.getByRole('button', { name: 'Antigravity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Claude Code' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Codex' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Grok Build' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Kiro' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Devin' })).toBeNull();
+  });
+
+  it('keeps an unready active provider visible with its status hint while hiding other unready providers', () => {
+    const decl = declarationFromCatalog({
+      provider: 'grok',
+      liveProviders: mixedLiveProviders,
+    });
+
+    render(
+      <ModelPickerPopover
+        provider="grok"
+        model={null}
+        declaration={decl}
+        liveProviders={mixedLiveProviders}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+
+    expect(screen.getByRole('button', { name: 'Grok Build' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Antigravity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Claude Code' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Codex' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Kiro' })).toBeNull();
+    expect(screen.getByText('Not installed')).toBeInTheDocument();
+    expect(screen.getByText('Open provider settings.')).toBeInTheDocument();
+  });
+
+  it('shows only the active provider when live provider status has not loaded yet', () => {
+    const decl: DriverDeclaration = {
+      driver: 'antigravity',
+      provider: 'antigravity',
+      sessionMode: 'persistent',
+      providers: [
+        { id: 'antigravity', label: 'Antigravity', detail: 'Google DeepMind', engine: 'antigravity' },
+        { id: 'grok', label: 'Grok Build', detail: 'xAI Corp.', engine: 'grok' },
+      ],
+      models: [{ id: 'automatic', label: 'Automatic', detail: 'The connected program chooses.' }],
+    };
+
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model={null}
+        declaration={decl}
+        liveProviders={[]}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+
+    expect(screen.getByRole('button', { name: 'Antigravity' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Grok Build' })).toBeNull();
+  });
+
+  it('renders a pinned + button that closes the popover and opens Accounts and Providers settings', () => {
+    const openSpy = vi.spyOn(settingsNav, 'openSettingsTab').mockImplementation(() => {});
+    const readyOnly: ChatProviderDescriptor[] = [
+      { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+    ];
+    const decl = declarationFromCatalog({
+      provider: 'antigravity',
+      liveProviders: readyOnly,
+    });
+
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model={null}
+        declaration={decl}
+        liveProviders={readyOnly}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+    expect(screen.getByRole('dialog', { name: 'Select model and provider' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+
+    expect(openSpy).toHaveBeenCalledWith('quotas');
+    expect(screen.queryByRole('dialog', { name: 'Select model and provider' })).toBeNull();
+  });
+
+  it('calls custom onAddProvider instead of openSettingsTab when supplied', () => {
+    const openSpy = vi.spyOn(settingsNav, 'openSettingsTab').mockImplementation(() => {});
+    const onAddProvider = vi.fn();
+    const readyOnly: ChatProviderDescriptor[] = [
+      { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+    ];
+    const decl = declarationFromCatalog({
+      provider: 'antigravity',
+      liveProviders: readyOnly,
+    });
+
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model={null}
+        declaration={decl}
+        liveProviders={readyOnly}
+        onAddProvider={onAddProvider}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+
+    expect(onAddProvider).toHaveBeenCalledTimes(1);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: 'Select model and provider' })).toBeNull();
+  });
+
+  it('lets standard models pick thinking level inside the unified popover and anchors upward with bottom px', () => {
+    const onChangeEffort = vi.fn();
+    const readyOnly: ChatProviderDescriptor[] = [
+      { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+    ];
+    const decl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'gemini-4-neon',
+      dynamicModels: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          supportsEffort: true,
+          effortLevels: ['low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'medium',
+        },
+      ],
+      liveProviders: readyOnly,
+    });
+
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-4-neon"
+        effort="medium"
+        declaration={decl}
+        liveProviders={readyOnly}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+        onChangeEffort={onChangeEffort}
+      />
+    );
+
+    const effortBadge = screen.getByTestId('model-effort-badge');
+    expect(effortBadge).toHaveTextContent('Medium');
+    expect(effortBadge.querySelector('svg.effort-glyph')).not.toBeNull();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+
+    const neonRow = screen.getByRole('option', { name: /Gemini 4 Neon/i });
+    expect(neonRow).not.toHaveTextContent('Fast');
+
+    const effortSection = screen.getByTestId('model-picker-effort-section');
+    expect(effortSection).toHaveTextContent('Balanced reasoning for everyday tasks');
+    fireEvent.click(within(effortSection).getByRole('radio', { name: 'Very High' }));
+    expect(onChangeEffort).toHaveBeenCalledWith('xhigh');
+
+    // Bottom anchoring check when trigger sits near bottom of viewport
+    const fakeBtn = document.createElement('button');
+    vi.spyOn(fakeBtn, 'getBoundingClientRect').mockReturnValue({
+      top: 740,
+      bottom: 768,
+      left: 120,
+      right: 260,
+      width: 140,
+      height: 28,
+      x: 120,
+      y: 740,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 840 });
+    const coords = getAnchoredPopoverCoords(fakeBtn, 270, 160, 8, 'top', 'center');
+    expect(coords.origin).toBe('bottom');
+    expect(coords.bottom).toBe(840 - 740 + 8);
+    expect(coords.maxHeight).toBe(740 - 8 - 48);
+    expect(coords.top).toBeUndefined();
   });
 });

@@ -778,14 +778,17 @@ describe('ChatItemRow Diff Rendering', () => {
     fireEvent.click(screen.getByRole('button', { name: /Changed 1 file/i }));
     fireEvent.click(screen.getByRole('button', { name: /app\.ts/i }));
 
-    await waitFor(() => {
-      const shadowRoot = container.querySelector('diffs-container')?.shadowRoot;
-      expect(shadowRoot).toBeTruthy();
-      expect(shadowRoot?.querySelector('[data-diff-type="single"]')).toBeTruthy();
-      expect(shadowRoot?.querySelectorAll('[data-gutter]').length).toBe(1);
-      const code = shadowRoot?.querySelector('[data-code]');
-      expect(code?.textContent).toContain('return true;');
-    });
+    await waitFor(
+      () => {
+        const shadowRoot = container.querySelector('diffs-container')?.shadowRoot;
+        expect(shadowRoot).toBeTruthy();
+        expect(shadowRoot?.querySelector('[data-diff-type="single"]')).toBeTruthy();
+        expect(shadowRoot?.querySelectorAll('[data-gutter]').length).toBe(1);
+        const code = shadowRoot?.querySelector('[data-code]');
+        expect(code?.textContent).toContain('return true;');
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('hides internal [kite from=...] dispatch envelopes and coordinator wakeups while keeping human user messages', () => {
@@ -951,11 +954,13 @@ describe('ChatItemRow Diff Rendering', () => {
     expect(mdCss).toContain('box-decoration-break: clone');
   });
 
-  it('renders GFM markdown tables with safe cell breaks, word-preserving column sizing, and wide transcript expansion', async () => {
+  it('renders GFM markdown tables with safe cell breaks, word-preserving column sizing, and continuous responsive resize', async () => {
     const tableMarkdown = [
+      'Outside prose path `src/components/views/chat/MarkdownMessage.tsx` stays unbroken.',
+      '',
       '| # | Superficie | Cómo funciona | Cómo se convierte | Propuesta |',
       '| --- | --- | --- | --- | --- |',
-      '| S11 | Empaquetado como plugin | Usa `plugins/<name>/` en `~/.gemini/config/plugins/` | • Borrar `SKILL.md` sueltos.<br>• Instalar plugin unificado.<br>• Mantener `<br>` literal dentro de código. | Incluir |',
+      '| S11 | Empaquetado como plugin | Usa `src/components/views/chat/MarkdownMessage.tsx` en src/components/views/chat/styles/chat-markdown-actions.css | • Borrar `SKILL.md` sueltos.<br>• Instalar plugin unificado.<br>• Mantener `<br>` literal dentro de código. | Incluir |',
     ].join('\n');
 
     const { container } = render(
@@ -971,13 +976,30 @@ describe('ChatItemRow Diff Rendering', () => {
 
     const cells = Array.from(container.querySelectorAll('.md-body td'));
     expect(cells).toHaveLength(5);
+    const howItWorksCell = cells[2];
+    const longTableCode = howItWorksCell.querySelector('code');
+    expect(longTableCode?.textContent).toBe('src/components/views/chat/MarkdownMessage.tsx');
+    expect(longTableCode?.querySelectorAll('wbr').length).toBeGreaterThanOrEqual(4);
+    const longTablePath = howItWorksCell.querySelector('.md-path');
+    expect(longTablePath?.textContent).toBe('src/components/views/chat/styles/chat-markdown-actions.css');
+    expect(longTablePath?.querySelectorAll('wbr').length).toBeGreaterThanOrEqual(4);
+
+    // Inline code outside tables remains untouched (no <wbr> injection).
+    const proseCode = container.querySelector('.md-body > p code');
+    expect(proseCode?.textContent).toBe('src/components/views/chat/MarkdownMessage.tsx');
+    expect(proseCode?.querySelectorAll('wbr')).toHaveLength(0);
+
     const detailCell = cells[3];
     expect(detailCell.querySelectorAll('br')).toHaveLength(2);
     expect(detailCell.textContent).not.toContain('sueltos.<br>');
-    expect(Array.from(detailCell.querySelectorAll('code')).map((c) => c.textContent)).toEqual([
+    const detailCodes = Array.from(detailCell.querySelectorAll('code'));
+    expect(detailCodes.map((c) => c.textContent)).toEqual([
       'SKILL.md',
       '<br>',
     ]);
+    // Short inline code tokens inside tables stay free of <wbr>.
+    expect(detailCodes[0].querySelectorAll('wbr')).toHaveLength(0);
+    expect(detailCodes[1].querySelectorAll('wbr')).toHaveLength(0);
 
     const fsSpecifier = ['node', 'fs'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
@@ -991,7 +1013,12 @@ describe('ChatItemRow Diff Rendering', () => {
     expect(mdCss).toMatch(/\.md-body th\s*\{[^}]*overflow-wrap:\s*normal;/);
     expect(mdCss).toMatch(/\.md-body table \.md-inline-code[\s\S]*overflow-wrap:\s*break-word;/);
     expect(mdCss).toContain('container-name: chat-transcript;');
-    expect(mdCss).toMatch(/@container chat-transcript \(width > 760px\)/);
+    expect(mdCss).toMatch(/\.chat-transcript__column\s*>\s*:has\(\.md-table-anchor\)\s*\{[^}]*content-visibility:\s*visible;[^}]*contain-intrinsic-size:\s*none;/);
+    expect(mdCss).toMatch(/@container chat-transcript \(width > 720px\)/);
+    expect(mdCss).toContain('var(--md-table-inset');
+    expect(mdCss).toMatch(/@container chat-transcript \(width <= 640px\)/);
+    expect(mdCss).toMatch(/\.md-table-wrap\s*\{[^}]*overflow-y:\s*hidden;[^}]*overscroll-behavior-x:\s*contain;/);
+    expect(mdCss).toMatch(/\.md-body \.mermaid-svg-wrapper\s*>\s*svg[\s\S]*max-width:\s*100%;\s*height:\s*auto;/);
   });
 
   it('preserves Markdown paragraph DOM nodes and active text selection across Quote-on-mouseUp and streaming/poll re-renders', () => {

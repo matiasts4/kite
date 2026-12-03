@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
-import type { ChatItem } from '../../../types';
-import { plainPreviewLine, SubagentActivityCard, SubagentGroupRow } from './SubagentActivityCard';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ChatItem, SubagentRun } from '../../../types';
+import { areSubagentRunCardsEqual, plainPreviewLine, SubagentActivityCard, SubagentGroupRow } from './SubagentActivityCard';
 import { SwarmActivityCard } from './SwarmActivityCard';
+import { ChatWorkEntry } from './ChatWorkLog';
+import { applySubagentEvent } from './hooks/useSubagentEvents';
+import type { ExtendedChatThread } from './types';
+import * as chatIpc from '../../../lib/ipc/chat';
+import {
+  OPEN_RIGHT_DOCK_DIFFS_EVENT,
+  type DiffPreviewRequest,
+} from '../../../lib/diffPreviewNav';
 import {
   OPEN_RIGHT_DOCK_SUBAGENT_EVENT,
   setActiveSubagentInspection,
@@ -581,5 +589,482 @@ describe('SubagentActivityCard and SwarmActivityCard', () => {
     expect(cards[0]!.className).not.toContain('chat-subagent-card--active');
     expect(cards[1]!.className).toContain('chat-subagent-card--active');
     setActiveSubagentInspection(null);
+  });
+
+  it('renders live mini-stream peek rail, BrandLogo, branch pill, and omits redundant checkmark on settle (S1, S2)', () => {
+    const runningItem: ChatItem = {
+      id: 'call_peek_1',
+      kind: 'tool',
+      text: '',
+      title: 'Auth Auditor',
+      detail: '',
+      status: 'running',
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: Date.now() - 4000,
+      attachments: [],
+      toolKind: 'subagent',
+      subagentMeta: {
+        subagentId: 'sub_peek_1',
+        action: 'spawn',
+        role: 'Auth Auditor',
+        provider: 'claude',
+        model: 'claude-sonnet-4-5',
+        workspaceMode: 'branch',
+        status: 'running',
+        childThreadId: 'child_peek_1',
+        latestActivity: 'Running cargo check',
+        stepCount: 4,
+      },
+    };
+
+    const runningRun: SubagentRun = {
+      subagentId: 'sub_peek_1',
+      parentThreadId: 'thread-parent',
+      parentToolCallId: 'call_peek_1',
+      role: 'Auth Auditor',
+      provider: 'claude',
+      model: 'claude-sonnet-4-5',
+      workspaceMode: 'branch',
+      branchName: 'kite/subagent-auth',
+      status: 'running',
+      childThreadId: 'child_peek_1',
+      latestActivity: 'Running cargo check',
+      stepCount: 4,
+      recentSteps: [
+        { id: 'st-1', kind: 'tool', toolKind: 'read', title: 'Read Cargo.toml', target: 'Cargo.toml' },
+        { id: 'st-2', kind: 'tool', toolKind: 'search', title: 'Search auth', target: 'src/auth.rs' },
+        { id: 'st-3', kind: 'tool', toolKind: 'edit', title: 'Edit token check', target: 'src/token.rs' },
+        { id: 'st-4', kind: 'command', toolKind: 'commandExecution', title: 'Running cargo check', target: 'cargo check', streaming: true },
+      ],
+      items: [],
+      startedAtUnixMs: Date.now() - 4000,
+      updatedAtUnixMs: Date.now(),
+    };
+
+    const { container, rerender } = render(
+      <SubagentActivityCard item={runningItem} run={runningRun} threadId="thread-parent" workspaceId="ws-1" />,
+    );
+
+    const roleIcon = container.querySelector('[data-testid="subagent-role-icon"]');
+    expect(roleIcon?.className).toContain('subagent-role-icon--badge');
+    expect(container.querySelector('.chat-subagent-card__pill--model .brand-logo')).not.toBeNull();
+    expect(screen.getByText('kite/subagent-auth')).toBeInTheDocument();
+
+    const miniSteps = container.querySelectorAll('.chat-subagent-card__mini-step');
+    expect(miniSteps).toHaveLength(3);
+    expect(container.textContent).not.toContain('Read Cargo.toml');
+    expect(miniSteps[0]?.textContent).toContain('Search auth');
+    expect(miniSteps[1]?.textContent).toContain('Edit token check');
+    expect(miniSteps[2]?.textContent).toContain('Running cargo check');
+    expect(miniSteps[2]?.querySelector('.live-tool-shine')).not.toBeNull();
+    expect(miniSteps[0]?.querySelector('.live-tool-shine')).toBeNull();
+
+    const settledItem: ChatItem = {
+      ...runningItem,
+      status: 'completed',
+      streaming: false,
+      durationSeconds: 6,
+      subagentMeta: {
+        ...runningItem.subagentMeta!,
+        status: 'completed',
+        latestActivity: 'Verified auth checks',
+      },
+    };
+    const settledRun: SubagentRun = {
+      ...runningRun,
+      status: 'completed',
+      latestActivity: 'Verified auth checks',
+      completedAtUnixMs: runningRun.startedAtUnixMs + 6000,
+    };
+
+    rerender(
+      <SubagentActivityCard item={settledItem} run={settledRun} threadId="thread-parent" workspaceId="ws-1" />,
+    );
+
+    expect(container.querySelector('.chat-subagent-card__mini-stream')).toBeNull();
+    expect(container.querySelector('.chat-subagent-card__preview')?.textContent).toContain('Verified auth checks');
+    expect(container.querySelector('[data-testid="agent-status-indicator"][data-status="completed"]')).toBeNull();
+  });
+
+  it('renders non-nested changed-files diff pill and inline Stop button with console.warn on failure (S2)', async () => {
+    const diffEvents: DiffPreviewRequest[] = [];
+    const subagentEvents: OpenRightDockSubagentDetail[] = [];
+    const onDiff = (ev: Event) => diffEvents.push((ev as CustomEvent<DiffPreviewRequest>).detail);
+    const onSub = (ev: Event) => subagentEvents.push((ev as CustomEvent<OpenRightDockSubagentDetail>).detail);
+    window.addEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, onDiff);
+    window.addEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, onSub);
+
+    const stopSpy = vi.spyOn(chatIpc, 'stopSubagentRun').mockResolvedValueOnce({ ok: true });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const item: ChatItem = {
+        id: 'call_ctrl_1',
+        kind: 'tool',
+        text: '',
+        title: 'Code Implementer',
+        detail: '',
+        status: 'running',
+        streaming: true,
+        exitCode: null,
+        createdAtUnixMs: Date.now() - 2000,
+        attachments: [],
+        toolKind: 'subagent',
+        subagentMeta: {
+          subagentId: 'sub_ctrl_1',
+          action: 'spawn',
+          role: 'Code Implementer',
+          provider: 'antigravity',
+          model: 'gemini-4-hydrogen',
+          workspaceMode: 'inherit',
+          status: 'running',
+          childThreadId: 'child_ctrl_1',
+          stepCount: 2,
+        },
+      };
+      const run: SubagentRun = {
+        subagentId: 'sub_ctrl_1',
+        parentThreadId: 'thread-parent',
+        parentToolCallId: 'call_ctrl_1',
+        role: 'Code Implementer',
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        workspaceMode: 'inherit',
+        status: 'running',
+        childThreadId: 'child_ctrl_1',
+        stepCount: 2,
+        changedFilesSummary: {
+          filesCount: 2,
+          addedLines: 24,
+          removedLines: 7,
+          paths: ['src/a.ts', 'src/b.ts'],
+        },
+        items: [],
+        startedAtUnixMs: Date.now() - 2000,
+        updatedAtUnixMs: Date.now(),
+      };
+
+      const { container } = render(
+        <SubagentActivityCard item={item} run={run} threadId="thread-parent" workspaceId="ws-1" />,
+      );
+
+      // Workspace pill omitted for 'inherit' without branchName
+      expect(screen.queryByText('inherit')).toBeNull();
+
+      // Primary button never nests quick-action buttons
+      const cardBtn = container.querySelector('button.chat-subagent-card');
+      expect(cardBtn).not.toBeNull();
+      expect(cardBtn?.querySelector('button')).toBeNull();
+
+      const diffBtn = screen.getByRole('button', { name: /Open changed files \(2 files\)/i });
+      expect(diffBtn.textContent).toContain('+24');
+      expect(diffBtn.textContent).toContain('-7');
+      fireEvent.click(diffBtn);
+      expect(diffEvents).toEqual([{ workspaceId: 'ws-1', focusPaths: ['src/a.ts', 'src/b.ts'] }]);
+      expect(subagentEvents).toHaveLength(0);
+
+      const stopBtn = screen.getByRole('button', { name: 'Stop Code Implementer' });
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(stopSpy).toHaveBeenCalledWith('thread-parent', 'sub_ctrl_1');
+      });
+      expect(subagentEvents).toHaveLength(0);
+
+      stopSpy.mockRejectedValueOnce(new Error('IPC busy'));
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(warnSpy).toHaveBeenCalled();
+      });
+    } finally {
+      stopSpy.mockRestore();
+      warnSpy.mockRestore();
+      window.removeEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, onDiff);
+      window.removeEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, onSub);
+    }
+  });
+
+  it('renders Parallel Fleet Container progress bar, collapsed icon-only strip, and 2-col grid class (S2)', () => {
+    const items: ChatItem[] = [
+      {
+        id: 'fleet_1',
+        kind: 'tool',
+        text: '',
+        title: 'Explorer',
+        detail: '',
+        status: 'completed',
+        streaming: false,
+        exitCode: 0,
+        createdAtUnixMs: 10,
+        attachments: [],
+        toolKind: 'subagent',
+        subagentMeta: { subagentId: 'f-1', action: 'spawn', role: 'Explorer', childThreadId: 'c-1', status: 'completed', stepCount: 2 },
+      },
+      {
+        id: 'fleet_2',
+        kind: 'tool',
+        text: '',
+        title: 'Reviewer',
+        detail: '',
+        status: 'failed',
+        streaming: false,
+        exitCode: 1,
+        createdAtUnixMs: 20,
+        attachments: [],
+        toolKind: 'subagent',
+        subagentMeta: { subagentId: 'f-2', action: 'spawn', role: 'Reviewer', childThreadId: 'c-2', status: 'failed', stepCount: 1 },
+      },
+      {
+        id: 'fleet_3',
+        kind: 'tool',
+        text: '',
+        title: 'Builder',
+        detail: '',
+        status: 'running',
+        streaming: true,
+        exitCode: null,
+        createdAtUnixMs: 30,
+        attachments: [],
+        toolKind: 'subagent',
+        subagentMeta: { subagentId: 'f-3', action: 'spawn', role: 'Builder', childThreadId: 'c-3', status: 'running', stepCount: 3 },
+      },
+    ];
+
+    const { container } = render(
+      <SubagentGroupRow items={items} threadId="thread-parent" workspaceId="ws-1" />,
+    );
+
+    const segments = container.querySelectorAll('.chat-subagent-fleet-bar__segment');
+    expect(segments).toHaveLength(3);
+    expect(segments[0]!.className).toContain('--completed');
+    expect(segments[1]!.className).toContain('--failed');
+    expect(segments[2]!.className).toContain('--running');
+    expect(container.querySelector('.chat-subagent-group__items--grid')).not.toBeNull();
+
+    // Collapse and verify icon-only role strip has no text labels
+    const toggle = screen.getByRole('button', { name: /1 subagent running/i });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const strip = container.querySelector('.chat-subagent-group__role-strip');
+    expect(strip).not.toBeNull();
+    expect(strip).toHaveAttribute('aria-hidden', 'true');
+    expect(strip?.textContent).toBe('');
+    expect(screen.queryByText('Explorer')).toBeNull();
+  });
+
+  it('upgrades SwarmActivityCard header icon and member chips with SubagentRoleIcon and BrandLogo (S1, S2)', () => {
+    const item: ChatItem = {
+      id: 'call_swarm_v2',
+      kind: 'tool',
+      text: '',
+      title: 'Swarm post',
+      detail: '',
+      status: 'running',
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: Date.now() - 1500,
+      attachments: [],
+      toolKind: 'swarm',
+      swarmMeta: { swarmId: 'swarm_v2', action: 'add', swarmTitle: 'Visual Overhaul Swarm' },
+    };
+
+    const { container } = render(
+      <SwarmActivityCard
+        item={item}
+        threadId="thread-parent"
+        workspaceId="ws-1"
+        swarmState={{
+          swarmId: 'swarm_v2',
+          title: 'Visual Overhaul Swarm',
+          coordinatorModel: 'claude-opus-4-6',
+          members: [
+            { name: 'scout', role: 'Codebase Explorer', provider: 'grok', model: 'grok-3-mini', state: 'working', channels: ['main'] },
+            { name: 'judge', role: 'Security Reviewer', provider: 'claude', model: 'claude-sonnet-4-5', state: 'waiting', channels: ['main'] },
+          ],
+          posts: [],
+          channels: [{ name: 'main' }],
+        }}
+      />,
+    );
+
+    const headerIcon = container.querySelector('.chat-subagent-card__header [data-testid="subagent-role-icon"]');
+    expect(headerIcon).toHaveAttribute('data-role-kind', 'orchestrator');
+    expect(headerIcon?.className).toContain('subagent-role-icon--badge');
+
+    const chips = container.querySelectorAll('.chat-swarm-member-chip');
+    expect(chips).toHaveLength(2);
+    expect(chips[0]?.querySelector('[data-testid="subagent-role-icon"]')).toHaveAttribute('data-role-kind', 'explore');
+    expect(chips[0]?.querySelector('.brand-logo')).not.toBeNull();
+    expect(chips[1]?.querySelector('[data-testid="subagent-role-icon"]')).toHaveAttribute('data-role-kind', 'review');
+    expect(chips[1]?.querySelector('.brand-logo')).not.toBeNull();
+  });
+
+  it('propagates telemetry in applySubagentEvent, updates equality check, and uses English delegated copy (S1, S2)', () => {
+    const baseThread = {
+      id: 'thread-parent',
+      schemaVersion: 1,
+      revision: '1',
+      profileId: null,
+      provider: 'claude',
+      title: 'Parent',
+      items: [],
+      mode: 'acceptEdits',
+      plan: false,
+      model: null,
+      status: 'running',
+      usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+      workspaceId: 'ws-1',
+      pinned: false,
+      subagentRuns: [],
+      createdAtUnixMs: 1000,
+      updatedAtUnixMs: 1000,
+    } as unknown as ExtendedChatThread;
+
+    const afterSteps = applySubagentEvent(baseThread, {
+      kind: 'subagentStepsUpdated',
+      threadId: 'thread-parent',
+      subagentId: 'sub_tel_1',
+      childThreadId: 'child_tel_1',
+      role: 'Explorer',
+      provider: 'claude',
+      model: 'claude-sonnet-4-5',
+      branchName: 'kite/subagent-tel',
+      recentSteps: [{ id: 's1', kind: 'tool', toolKind: 'read', title: 'Read file', target: 'src/app.ts' }],
+      changedFilesSummary: { filesCount: 1, addedLines: 9, removedLines: 2, paths: ['src/app.ts'] },
+      usage: { inputTokens: 120, outputTokens: 45, costUsd: 0.01 },
+      stepCount: 1,
+      status: 'running',
+      updatedAtUnixMs: 2000,
+    });
+
+    const afterRunUpdate = applySubagentEvent(afterSteps, {
+      kind: 'subagentRunUpdated',
+      threadId: 'thread-parent',
+      subagentId: 'sub_tel_1',
+      run: {
+        subagentId: 'sub_tel_1',
+        parentThreadId: 'thread-parent',
+        parentToolCallId: 'call_tel_1',
+        role: 'Explorer',
+        status: 'completed',
+        stepCount: 1,
+        items: [],
+        startedAtUnixMs: 1000,
+        updatedAtUnixMs: 3000,
+        completedAtUnixMs: 3000,
+      },
+    });
+
+    const finalRun = afterRunUpdate.subagentRuns?.[0];
+    expect(finalRun?.branchName).toBe('kite/subagent-tel');
+    expect(finalRun?.recentSteps).toHaveLength(1);
+    expect(finalRun?.changedFilesSummary?.filesCount).toBe(1);
+    expect(finalRun?.usage?.outputTokens).toBe(45);
+
+    expect(
+      areSubagentRunCardsEqual(afterSteps.subagentRuns?.[0], {
+        ...afterSteps.subagentRuns![0]!,
+        branchName: 'kite/other',
+      }),
+    ).toBe(false);
+
+    render(
+      <ChatWorkEntry
+        item={{
+          id: 'del-1',
+          kind: 'tool',
+          text: '',
+          title: 'Delegate',
+          detail: null,
+          status: 'completed',
+          streaming: false,
+          exitCode: 0,
+          createdAtUnixMs: 1000,
+          attachments: [],
+          delegatedThreadId: 't-del-1',
+          delegatedMode: 'chat',
+        }}
+      />,
+    );
+    expect(screen.getByText('Open thread')).toBeInTheDocument();
+  });
+
+  it('formats Claude/Gemini model pills compactly with full tooltip and wraps swarm pills cleanly', () => {
+    const { container } = render(
+      <SubagentActivityCard
+        threadId="thread-parent"
+        item={{
+          id: 'sub-compact-1',
+          kind: 'tool',
+          toolKind: 'subagent',
+          text: '',
+          title: 'Worker Alpha',
+          detail: 'Running checks',
+          status: 'running',
+          streaming: true,
+          exitCode: null,
+          createdAtUnixMs: 1000,
+          attachments: [],
+          subagentMeta: {
+            subagentId: 'sub_compact_1',
+            action: 'spawn',
+            role: 'Worker Alpha',
+            provider: 'claude',
+            model: 'claude-haiku-4-5',
+            workspaceMode: 'inherit',
+            status: 'running',
+            stepCount: 1,
+          },
+        }}
+      />,
+    );
+
+    const modelPill = container.querySelector('.chat-subagent-card__pill--model');
+    expect(modelPill).toHaveTextContent('Haiku 4.5');
+    expect(modelPill).toHaveAttribute('title', 'Haiku 4.5 (claude-haiku-4-5)');
+
+    const swarmWrap = render(
+      <SwarmActivityCard
+        threadId="thread-parent"
+        item={{
+          id: 'swarm-card-1',
+          kind: 'tool',
+          toolKind: 'swarm',
+          text: '',
+          title: 'E2E Release Swarm',
+          detail: 'Posted #4 on #main',
+          status: 'completed',
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 2000,
+          attachments: [],
+          swarmMeta: {
+            swarmId: 'swarm-1',
+            action: 'post_message',
+            swarmTitle: 'E2E Release Swarm',
+            seq: 4,
+            channel: 'main',
+            memberName: 'verifier',
+            postText: 'Checks ready',
+            mentions: ['@coordinator'],
+          },
+        }}
+        swarmState={{
+          swarmId: 'swarm-1',
+          title: 'E2E Release Swarm',
+          members: [
+            { name: 'scout', role: 'Scout', provider: 'claude', state: 'waiting', channels: ['main'] },
+            { name: 'verifier', role: 'Verifier', provider: 'claude', state: 'waiting', channels: ['main'] },
+          ],
+          posts: [],
+          channels: [{ name: 'main' }],
+        }}
+      />,
+    );
+
+    const countPill = swarmWrap.container.querySelector('.chat-subagent-card__pill--count .chat-subagent-card__pill-text');
+    const seqPill = swarmWrap.container.querySelector('.chat-subagent-card__pill--seq .chat-subagent-card__pill-text');
+    expect(countPill).toHaveTextContent('2 workers');
+    expect(seqPill).toHaveTextContent('#4');
   });
 });

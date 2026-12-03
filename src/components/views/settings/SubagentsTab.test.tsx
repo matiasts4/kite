@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const { mockInvoke } = vi.hoisted(() => ({
@@ -14,8 +14,15 @@ vi.mock('../../../lib/ipc/core', () => ({
 
 import { SubagentsTab, resetSubagentsTabCacheForTest } from './SubagentsTab';
 import { SettingsView } from '../SettingsView';
+import type { SubagentSettings } from '../../../lib/ipc/chat';
 
-const INITIAL_SNAPSHOT = {
+const INITIAL_SNAPSHOT: {
+  ok: boolean;
+  workspacePath: string;
+  settings: SubagentSettings;
+  providers: Array<Record<string, any>>;
+  roles: Array<Record<string, any>>;
+} = {
   ok: true,
   workspacePath: 'C:/repo/kite',
   settings: {
@@ -32,6 +39,8 @@ const INITIAL_SNAPSHOT = {
       model: 'grok-4.7-build-fast',
       effort: 'low',
     },
+    defaultOrchestrator: null,
+    browserDelegation: null,
     overridePolicy: 'ask',
   },
   providers: [
@@ -435,5 +444,95 @@ describe('SubagentsTab', () => {
     });
     await user.click(screen.getByRole('combobox', { name: 'Esfuerzo' }));
     expect(screen.queryByRole('option', { name: 'high' })).not.toBeInTheDocument();
+  });
+
+  it('saves defaultOrchestrator independently without modifying curated lightweight stack', async () => {
+    const user = userEvent.setup();
+    render(<SubagentsTab />);
+
+    expect(
+      await screen.findByText('Modelo predeterminado de orquestador (Threads grandes)')
+    ).toBeInTheDocument();
+
+    const settingsEvents: Event[] = [];
+    const listener = (ev: Event) => settingsEvents.push(ev);
+    window.addEventListener('kite:subagent-settings-changed', listener);
+    try {
+      await user.click(screen.getByRole('combobox', { name: 'Proveedor de orquestador' }));
+      await user.click(await screen.findByRole('option', { name: /Antigravity/i }));
+
+      await user.click(screen.getByRole('combobox', { name: 'Modelo de orquestador' }));
+      await user.click(await screen.findByRole('option', { name: /Orchestrator \(Neon\)/i }));
+
+      await waitFor(() => {
+        expect(state.settings.defaultOrchestrator).toEqual({
+          provider: 'antigravity',
+          model: 'gemini-pro-orchestrator-neon',
+          effort: null,
+        });
+      });
+      // Lightweight worker stack & defaultDelegation stay untouched
+      expect(state.settings.stack).toHaveLength(1);
+      expect(state.settings.stack[0].model).toBe('grok-4.7-build-fast');
+      expect(state.settings.defaultDelegation?.model).toBe('grok-4.7-build-fast');
+      expect(settingsEvents.length).toBeGreaterThan(0);
+
+      // Switching to Gemini 3 Flash enables Esfuerzo de orquestador and saves effort
+      await user.click(screen.getByRole('combobox', { name: 'Modelo de orquestador' }));
+      await user.click(await screen.findByRole('option', { name: /Gemini 3 Flash/i }));
+      await user.click(screen.getByRole('combobox', { name: 'Esfuerzo de orquestador' }));
+      await user.click(await screen.findByRole('option', { name: /^high/i }));
+      await waitFor(() => {
+        expect(state.settings.defaultOrchestrator).toEqual({
+          provider: 'antigravity',
+          model: 'gemini-3-flash',
+          effort: 'high',
+        });
+      });
+
+      // Selecting Automático clears defaultOrchestrator cleanly
+      await user.click(screen.getByRole('combobox', { name: 'Proveedor de orquestador' }));
+      await user.click(await screen.findByRole('option', { name: /^Automático/i }));
+      await waitFor(() => {
+        expect(state.settings.defaultOrchestrator).toBeNull();
+      });
+    } finally {
+      window.removeEventListener('kite:subagent-settings-changed', listener);
+    }
+  });
+
+  it('saves browserDelegation independently and resets cleanly back to inherit default', async () => {
+    const user = userEvent.setup();
+    render(<SubagentsTab />);
+
+    expect(await screen.findByText('Modelo para browser (--role browser)')).toBeInTheDocument();
+
+    const browserCombo = screen.getByRole('combobox', {
+      name: 'Modelo para browser (--role browser)',
+    });
+    expect(browserCombo).toHaveTextContent(/Heredar/i);
+
+    await user.click(browserCombo);
+    const browserList = await screen.findByRole('listbox');
+    await user.click(within(browserList).getByText('Grok Build · grok-4.7-build-fast'));
+
+    await waitFor(() => {
+      expect(state.settings.browserDelegation).toEqual({
+        provider: 'grok',
+        model: 'grok-4.7-build-fast',
+        effort: 'low',
+      });
+    });
+    expect(state.settings.defaultDelegation?.model).toBe('grok-4.7-build-fast');
+    expect(state.settings.defaultOrchestrator).toBeNull();
+
+    await user.click(
+      screen.getByRole('combobox', { name: 'Modelo para browser (--role browser)' })
+    );
+    await user.click(await screen.findByRole('option', { name: /Heredar subagente por defecto/i }));
+
+    await waitFor(() => {
+      expect(state.settings.browserDelegation).toBeNull();
+    });
   });
 });

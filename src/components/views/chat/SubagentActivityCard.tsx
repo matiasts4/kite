@@ -1,14 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
+import { ChevronRight, FileDiff, GitBranch, Square } from 'lucide-react';
 import type { ChatItem, SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { BrandLogo } from '../../ui/BrandLogo';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
-import { ChevronRightIcon } from './ChatIcons';
+import { ActivityGlyph } from './activityGlyph';
 import { LiveElapsedClock } from './LiveElapsedClock';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { tweens } from '../../../motion/standard/tokens';
+import { openDiffsInRightDock } from '../../../lib/diffPreviewNav';
+import { stopSubagentRun } from '../../../lib/ipc/chat';
+import { changedFilesForTurn } from './pane/threadTurnHelpers';
 import {
-  formatShortModelLabel,
+  formatCompactModelLabel,
   getActiveSubagentInspection,
   openSubagentInRightDock,
   SUBAGENT_INSPECTION_CHANGE_EVENT,
@@ -124,6 +129,10 @@ export function areSubagentRunCardsEqual(
 ): boolean {
   if (a === b) return true;
   if (!a || !b) return !a && !b;
+  const aStepsLen = a.recentSteps?.length ?? 0;
+  const bStepsLen = b.recentSteps?.length ?? 0;
+  const aLast = aStepsLen > 0 ? a.recentSteps![aStepsLen - 1] : null;
+  const bLast = bStepsLen > 0 ? b.recentSteps![bStepsLen - 1] : null;
   return (
     a.subagentId === b.subagentId &&
     a.status === b.status &&
@@ -137,8 +146,17 @@ export function areSubagentRunCardsEqual(
     (a.provider ?? null) === (b.provider ?? null) &&
     (a.role ?? null) === (b.role ?? null) &&
     (a.workspaceMode ?? null) === (b.workspaceMode ?? null) &&
+    (a.branchName ?? null) === (b.branchName ?? null) &&
     (a.typeName ?? null) === (b.typeName ?? null) &&
     (a.prompt ?? null) === (b.prompt ?? null) &&
+    aStepsLen === bStepsLen &&
+    (aLast?.id ?? null) === (bLast?.id ?? null) &&
+    (aLast?.title ?? null) === (bLast?.title ?? null) &&
+    (aLast?.target ?? null) === (bLast?.target ?? null) &&
+    Boolean(aLast?.streaming) === Boolean(bLast?.streaming) &&
+    (a.changedFilesSummary?.filesCount ?? 0) === (b.changedFilesSummary?.filesCount ?? 0) &&
+    (a.changedFilesSummary?.addedLines ?? 0) === (b.changedFilesSummary?.addedLines ?? 0) &&
+    (a.changedFilesSummary?.removedLines ?? 0) === (b.changedFilesSummary?.removedLines ?? 0) &&
     (a.items?.length ?? 0) === (b.items?.length ?? 0)
   );
 }
@@ -187,8 +205,12 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
   const subagentId = run?.subagentId || meta?.subagentId || item.id;
   const childThreadId = run?.childThreadId ?? meta?.childThreadId ?? null;
   const role = run?.role || meta?.role || item.title || 'Subagent';
-  const modelLabel = formatShortModelLabel(run?.model ?? meta?.model, run?.provider ?? meta?.provider);
+  const provider = run?.provider ?? meta?.provider ?? null;
+  const model = run?.model ?? meta?.model ?? null;
+  const modelLabel = formatCompactModelLabel(model, provider);
   const workspaceMode = run?.workspaceMode ?? meta?.workspaceMode ?? null;
+  const branchName = (run?.branchName ?? '').trim() || null;
+  const workspaceLabel = branchName || (workspaceMode && workspaceMode !== 'inherit' ? workspaceMode : null);
   const rawStatus = (run?.status || meta?.status || item.status || 'running').toLowerCase();
   const isBlocked = isItemBlocked(item, run);
   const isRunning = !isBlocked && isItemRunning(item, run);
@@ -201,6 +223,7 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
   );
   const isInspectable = Boolean(threadId) && isBacked;
   const isInspected = useIsSubagentInspected(isInspectable, threadId, subagentId, childThreadId);
+  const [stopping, setStopping] = useState(false);
 
   const startedAt = run?.startedAtUnixMs || item.createdAtUnixMs || 0;
   const meaningfulRunSteps = (run?.items ?? []).filter(
@@ -220,7 +243,78 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
       ''
     : safeActivity || safeDetail || promptExcerpt || '';
   const secondaryLine = plainPreviewLine(humanizeActivityText(secondaryRaw));
-  const showWorkspacePill = Boolean(workspaceMode && workspaceMode !== 'inherit');
+
+  const peekSteps = useMemo(() => {
+    if (!isRunning) return [];
+    if (run?.recentSteps && run.recentSteps.length > 0) {
+      return run.recentSteps
+        .slice(-3)
+        .map((step) => {
+          const title = plainPreviewLine(humanizeActivityText(step.title || 'Step'));
+          const rawTarget = isRawDispatchCommand(step.target) ? '' : step.target || '';
+          const target = plainPreviewLine(humanizeActivityText(rawTarget));
+          return {
+            id: step.id,
+            title,
+            target: target && target !== title && !title.includes(target) ? target : '',
+            activityItem: {
+              kind: step.kind,
+              title: step.title,
+              detail: step.target ?? null,
+              toolKind: step.toolKind ?? null,
+              status: step.status ?? null,
+              streaming: step.streaming,
+            },
+          };
+        })
+        .filter((s) => s.title.length > 0 || s.target.length > 0);
+    }
+    const itemSteps = (run?.items ?? []).filter(
+      (it) => it.kind === 'tool' || it.kind === 'command' || it.kind === 'reasoning',
+    );
+    return itemSteps
+      .slice(-3)
+      .map((it) => {
+        const title =
+          it.kind === 'reasoning'
+            ? plainPreviewLine(it.text) || 'Thinking'
+            : plainPreviewLine(humanizeActivityText(it.title || it.toolName || it.command || 'Step'));
+        const rawTarget =
+          it.filePath || it.command || (isRawDispatchCommand(it.detail) ? '' : it.detail) || '';
+        const target = plainPreviewLine(humanizeActivityText(rawTarget));
+        return {
+          id: it.id,
+          title,
+          target: target && target !== title && !title.includes(target) ? target : '',
+          activityItem: it,
+        };
+      })
+      .filter((s) => s.title.length > 0 || s.target.length > 0);
+  }, [isRunning, run?.recentSteps, run?.items]);
+
+  const changedFilesInfo = useMemo(() => {
+    const summary = run?.changedFilesSummary;
+    if (summary && summary.filesCount > 0) {
+      return {
+        filesCount: summary.filesCount,
+        addedLines: summary.addedLines ?? 0,
+        removedLines: summary.removedLines ?? 0,
+        focusPaths: summary.paths ?? [],
+      };
+    }
+    const runItems = run?.items ?? [];
+    if (runItems.length === 0) return null;
+    const turnFiles = changedFilesForTurn(runItems);
+    if (turnFiles.length === 0) return null;
+    return {
+      filesCount: turnFiles.length,
+      addedLines: turnFiles.reduce((acc, f) => acc + f.additions, 0),
+      removedLines: turnFiles.reduce((acc, f) => acc + f.deletions, 0),
+      focusPaths: turnFiles.map((f) => f.path),
+    };
+  }, [run?.changedFilesSummary, run?.items]);
+
+  const canStop = isRunning && Boolean(threadId);
 
   const statusClass = isBlocked
     ? 'chat-subagent-card--waiting'
@@ -241,6 +335,35 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
     });
   };
 
+  const handleOpenDiffs = (ev: React.MouseEvent<HTMLButtonElement>) => {
+    ev.stopPropagation();
+    if (!changedFilesInfo) return;
+    openDiffsInRightDock({
+      workspaceId,
+      focusPaths: changedFilesInfo.focusPaths,
+    });
+  };
+
+  const handleStop = async (ev: React.MouseEvent<HTMLButtonElement>) => {
+    ev.stopPropagation();
+    if (!threadId || !canStop || stopping) return;
+    setStopping(true);
+    try {
+      await stopSubagentRun(threadId, subagentId);
+    } catch (error) {
+      console.warn('[SubagentActivityCard] Failed to stop subagent run', {
+        threadId,
+        subagentId,
+        error,
+      });
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const hasMiniStream = isRunning && peekSteps.length > 0;
+  const hasBody = hasMiniStream || Boolean(secondaryLine && secondaryLine !== role);
+
   const content = (
     <>
       <div className="chat-subagent-card__header">
@@ -248,6 +371,7 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
           <SubagentRoleIcon
             typeName={run?.typeName ?? meta?.typeName}
             role={role}
+            variant="badge"
             status={
               isBlocked
                 ? 'waiting'
@@ -257,18 +381,28 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
                     ? 'failed'
                     : 'completed'
             }
-            size={14}
+            size={13}
           />
         </span>
-        <span className="chat-subagent-card__title">{role}</span>
+        <span className="chat-subagent-card__title" title={role}>
+          {role}
+        </span>
         {modelLabel ? (
-          <span className="chat-subagent-card__pill chat-subagent-card__pill--model">
-            {modelLabel}
+          <span
+            className="chat-subagent-card__pill chat-subagent-card__pill--model"
+            title={model && model !== modelLabel ? `${modelLabel} (${model})` : modelLabel}
+          >
+            {provider ? <BrandLogo engine={provider} size={11} /> : null}
+            <span className="chat-subagent-card__pill-text">{modelLabel}</span>
           </span>
         ) : null}
-        {showWorkspacePill && workspaceMode ? (
-          <span className={`chat-subagent-card__pill chat-subagent-card__pill--ws-${workspaceMode}`}>
-            {workspaceMode}
+        {workspaceLabel ? (
+          <span
+            className={`chat-subagent-card__pill chat-subagent-card__pill--ws-${workspaceMode || 'branch'}`}
+            title={workspaceLabel}
+          >
+            <GitBranch size={10} strokeWidth={1.75} aria-hidden="true" />
+            <span className="chat-subagent-card__pill-text">{workspaceLabel}</span>
           </span>
         ) : null}
         <span className="chat-subagent-card__spacer" />
@@ -299,7 +433,6 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
             </span>
           ) : (
             <span className="chat-subagent-card__state chat-subagent-card__state--done">
-              <AgentStatusIndicator status="completed" size={12} />
               <LiveElapsedClock
                 running={false}
                 startedAtUnixMs={startedAt}
@@ -323,17 +456,41 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
           ) : null}
           {isInspectable ? (
             <span className="chat-subagent-card__chevron" aria-hidden="true">
-              <ChevronRightIcon size={12} />
+              <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
             </span>
           ) : null}
         </span>
       </div>
 
-      {secondaryLine && secondaryLine !== role ? (
+      {hasBody ? (
         <div className="chat-subagent-card__body">
-          <p className={`chat-subagent-card__preview ${isRunning ? 'live-tool-shine' : ''}`}>
-            {secondaryLine}
-          </p>
+          {hasMiniStream ? (
+            <div className="chat-subagent-card__mini-stream">
+              {peekSteps.map((step, index) => {
+                const isLatest = index === peekSteps.length - 1;
+                return (
+                  <div
+                    key={step.id}
+                    className={`chat-subagent-card__mini-step ${isLatest ? 'chat-subagent-card__mini-step--latest' : ''}`}
+                  >
+                    <span className="chat-subagent-card__mini-glyph" aria-hidden="true">
+                      <ActivityGlyph item={step.activityItem} size={12} />
+                    </span>
+                    <span className={`chat-subagent-card__mini-text ${isLatest ? 'live-tool-shine' : ''}`}>
+                      <span className="chat-subagent-card__mini-title">{step.title}</span>
+                      {step.target ? (
+                        <span className="chat-subagent-card__mini-target">{step.target}</span>
+                      ) : null}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : secondaryLine && secondaryLine !== role ? (
+            <p className={`chat-subagent-card__preview ${isRunning ? 'live-tool-shine' : ''}`}>
+              {secondaryLine}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </>
@@ -344,6 +501,15 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
     statusClass,
     isInspected ? 'chat-subagent-card--active' : '',
     !isInspectable ? 'chat-subagent-card--static' : '',
+    changedFilesInfo ? 'chat-subagent-card--has-diffs' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const shellClass = [
+    'chat-subagent-card-shell',
+    changedFilesInfo ? 'chat-subagent-card-shell--has-diffs' : '',
+    canStop ? 'chat-subagent-card-shell--stoppable' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -355,21 +521,61 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
       animate={{ opacity: 1, y: 0 }}
       transition={tweens.reveal}
     >
-      {isInspectable ? (
-        <button
-          type="button"
-          className={cardClass}
-          data-subagent-id={subagentId}
-          onClick={handleOpen}
-          aria-label={`Inspect subagent ${role}`}
-        >
-          {content}
-        </button>
-      ) : (
-        <div className={cardClass} data-subagent-id={subagentId}>
-          {content}
-        </div>
-      )}
+      <div className={shellClass}>
+        {isInspectable ? (
+          <button
+            type="button"
+            className={cardClass}
+            data-subagent-id={subagentId}
+            onClick={handleOpen}
+            aria-label={`Inspect subagent ${role}`}
+          >
+            {content}
+          </button>
+        ) : (
+          <div className={cardClass} data-subagent-id={subagentId}>
+            {content}
+          </div>
+        )}
+
+        {changedFilesInfo || canStop ? (
+          <div className="chat-subagent-card__quick-actions">
+            {changedFilesInfo ? (
+              <button
+                type="button"
+                className="chat-subagent-card__diff-btn"
+                onClick={handleOpenDiffs}
+                aria-label={`Open changed files (${changedFilesInfo.filesCount} ${changedFilesInfo.filesCount === 1 ? 'file' : 'files'})`}
+                title={changedFilesInfo.focusPaths.join('\n') || 'Open diffs in Right Dock'}
+              >
+                <FileDiff size={11} strokeWidth={1.75} aria-hidden="true" />
+                {changedFilesInfo.addedLines > 0 || changedFilesInfo.removedLines > 0 ? (
+                  <span className="chat-subagent-card__diff-stats">
+                    <span className="chat-subagent-card__diff-add">+{changedFilesInfo.addedLines}</span>
+                    <span className="chat-subagent-card__diff-del">-{changedFilesInfo.removedLines}</span>
+                  </span>
+                ) : null}
+                <span className="chat-subagent-card__diff-files">
+                  {changedFilesInfo.filesCount} {changedFilesInfo.filesCount === 1 ? 'file' : 'files'}
+                </span>
+              </button>
+            ) : null}
+            {canStop ? (
+              <button
+                type="button"
+                className="chat-subagent-card__stop-btn"
+                aria-label={`Stop ${role}`}
+                title={`Stop ${role}`}
+                disabled={stopping}
+                onClick={handleStop}
+              >
+                <Square size={10} strokeWidth={2} fill="currentColor" aria-hidden="true" />
+                <span className="chat-subagent-card__stop-label">Stop</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </motion.div>
   );
 };
@@ -488,7 +694,7 @@ export const SubagentFailureDisclosure: React.FC<SubagentFailureDisclosureProps>
             aria-hidden="true"
             className={`chat-work-entry__chevron ${expanded ? 'chat-work-entry__chevron--open' : ''}`}
           >
-            <ChevronRightIcon size={12} />
+            <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
           </span>
         </button>
 
@@ -571,6 +777,14 @@ export const SubagentGroupRow: React.FC<SubagentGroupRowProps> = React.memo(
     ? `${runningCount} subagent${runningCount === 1 ? '' : 's'} running`
     : `Started ${visibleItems.length} subagents`;
 
+  const segmentStates = visibleItems.map((item, idx) => {
+    const r = resolvedRuns[idx];
+    if (isItemBlocked(item, r)) return 'waiting';
+    if (isItemRunning(item, r)) return 'running';
+    if (isItemFailed(item, r)) return 'failed';
+    return 'completed';
+  });
+
   return (
     <div
       className={`chat-subagent-group ${expanded ? 'chat-subagent-group--expanded' : ''}`}
@@ -586,6 +800,7 @@ export const SubagentGroupRow: React.FC<SubagentGroupRowProps> = React.memo(
           <SubagentRoleIcon
             typeName="orchestrator"
             role={title}
+            variant="badge"
             status={
               anyRunning
                 ? 'running'
@@ -595,12 +810,31 @@ export const SubagentGroupRow: React.FC<SubagentGroupRowProps> = React.memo(
                     ? 'failed'
                     : 'completed'
             }
-            size={14}
+            size={13}
           />
         </span>
         <span className={`chat-subagent-group__label ${anyRunning ? 'live-tool-shine' : ''}`}>
           {title}
         </span>
+        {!expanded ? (
+          <span aria-hidden="true" className="chat-subagent-group__role-strip">
+            {visibleItems.slice(0, 6).map((item, idx) => {
+              const r = resolvedRuns[idx];
+              const itemRole = r?.role || item.subagentMeta?.role || item.title || 'Subagent';
+              return (
+                <SubagentRoleIcon
+                  key={item.id}
+                  typeName={r?.typeName ?? item.subagentMeta?.typeName}
+                  role={itemRole}
+                  status={segmentStates[idx]}
+                  variant="badge"
+                  size={11}
+                  className="chat-subagent-group__role-badge"
+                />
+              );
+            })}
+          </span>
+        ) : null}
         {failedCount > 0 ? (
           <span className="chat-subagent-card__state chat-subagent-card__state--failed">
             {failedCount} did not finish
@@ -617,12 +851,23 @@ export const SubagentGroupRow: React.FC<SubagentGroupRowProps> = React.memo(
           aria-hidden="true"
           className={`chat-work-entry__chevron ${expanded ? 'chat-work-entry__chevron--open' : ''}`}
         >
-          <ChevronRightIcon size={12} />
+          <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
         </span>
       </button>
 
+      <div className="chat-subagent-fleet-bar" aria-hidden="true">
+        {visibleItems.map((item, idx) => (
+          <span
+            key={item.id}
+            className={`chat-subagent-fleet-bar__segment chat-subagent-fleet-bar__segment--${segmentStates[idx]}`}
+          />
+        ))}
+      </div>
+
       {expanded && (
-        <div className="chat-subagent-group__items">
+        <div
+          className={`chat-subagent-group__items ${visibleItems.length >= 2 ? 'chat-subagent-group__items--grid' : ''}`}
+        >
           {visibleItems.map((item, idx) => (
             <SubagentActivityCard
               key={item.id}

@@ -1,6 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
-import { ChatProvider, ModelOption, PROVIDER_CATALOG } from '../types';
+import {
+  ChatProvider,
+  ModelOption,
+  OrchestratorCatalogConfig,
+  PROVIDER_CATALOG,
+} from '../types';
 import type { CatalogEmptyKind } from '../catalogEmptyState';
 
 export type CatalogAvailability = CatalogEmptyKind | 'ready';
@@ -8,7 +13,8 @@ export type CatalogAvailability = CatalogEmptyKind | 'ready';
 type ProviderModelsResponse = {
   models: ModelOption[];
   cached?: boolean;
-  catalogState?: 'missing-binary' | 'signed-out' | 'ready';
+  catalogState?: CatalogEmptyKind | 'ready';
+  orchestratorConfig?: OrchestratorCatalogConfig | null;
 };
 
 function dynamicProviders(): ChatProvider[] {
@@ -20,6 +26,7 @@ function dynamicProviders(): ChatProvider[] {
 export function useChatModels(activeProvider?: ChatProvider) {
   const [dynamicModelsMap, setDynamicModelsMap] = useState<Record<string, ModelOption[]>>({});
   const [catalogStateMap, setCatalogStateMap] = useState<Record<string, CatalogAvailability>>({});
+  const [orchestratorConfig, setOrchestratorConfig] = useState<OrchestratorCatalogConfig | null>(null);
   const [isRefreshingModels, setIsRefreshingModels] = useState<boolean>(false);
   // A successful list is requested at most once per mounted session unless a
   // caller forces a refresh. An empty or failed fetch stays retryable so
@@ -45,10 +52,13 @@ export function useChatModels(activeProvider?: ChatProvider) {
       const nextState: CatalogAvailability =
         models.length > 0
           ? 'ready'
-          : remote === 'missing-binary' || remote === 'signed-out'
+          : remote === 'missing-binary' || remote === 'too-old' || remote === 'signed-out'
             ? remote
             : 'empty';
       setCatalogStateMap((prev) => ({ ...prev, [provider]: nextState }));
+      if (provider === 'antigravity' && res?.orchestratorConfig) {
+        setOrchestratorConfig(res.orchestratorConfig);
+      }
       // An empty response keeps the static catalog and any previously fetched list usable.
       if (models.length > 0) {
         requestedProvidersRef.current.add(provider);
@@ -107,6 +117,7 @@ export function useChatModels(activeProvider?: ChatProvider) {
   return {
     dynamicModelsMap,
     catalogStateMap,
+    orchestratorConfig,
     isRefreshingModels,
     fetchDynamicModels,
     ensureDynamicModels,

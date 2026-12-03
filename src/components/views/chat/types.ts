@@ -9,6 +9,12 @@ import type {
   SwarmChannel,
   SwarmState,
 } from '../../../types';
+import type {
+  ChatProviderDescriptor,
+  ChatProviderModelOption,
+  ChatProviderStatus,
+  ChatProviderTransportKind,
+} from '../../../lib/ipc/chat';
 import type { ProposedPlan } from './ChatPlanPanel';
 
 export type {
@@ -22,7 +28,40 @@ export type {
   SwarmState,
 };
 
-export type ChatProvider = 'claude' | 'codex' | 'cursor' | 'grok' | 'opencode' | 'antigravity' | 'gemini';
+export const CHAT_PROVIDER_IDS = [
+  'antigravity',
+  'grok',
+  'codex',
+  'claude',
+  'cursor',
+  'opencode',
+  'opencode2',
+  'gemini',
+  'copilot',
+  'kimi',
+  'droid',
+  'kiro',
+  'cline',
+  'goose',
+  'qwen-code',
+  'hermes',
+  'aug',
+  'devin',
+  'omp',
+  'kilo',
+  'mimo-code',
+  'codebuddy',
+  'pi',
+] as const;
+
+export type ChatProvider = (typeof CHAT_PROVIDER_IDS)[number];
+
+const CHAT_PROVIDER_SET: ReadonlySet<string> = new Set(CHAT_PROVIDER_IDS);
+
+export function isChatProvider(value: unknown): value is ChatProvider {
+  return typeof value === 'string' && CHAT_PROVIDER_SET.has(value);
+}
+
 export type ChatMode = 'acceptEdits' | 'fullAccess' | 'readOnly';
 
 export interface ApprovalRequest {
@@ -91,11 +130,24 @@ export interface ReflectionCandidate {
   summary: string;
 }
 
-export interface ExtendedChatThread extends ChatThread {
+import type { DriverOrchestratorConfig, OrchestratorRoleSelection, OrchestratorSelection } from '../../../lib/session/types';
+
+export type { DriverOrchestratorConfig, OrchestratorRoleSelection, OrchestratorSelection };
+
+export interface OrchestratorCatalogConfig {
+  planners: ModelOption[];
+  executors: ModelOption[];
+  current: OrchestratorSelection;
+  defaults: OrchestratorSelection;
+}
+
+export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
+  provider: ChatProvider;
   hasContent?: boolean;
   pendingApproval?: ApprovalRequest | null;
   reflectionCandidate?: ReflectionCandidate | null;
   effort?: string | null;
+  orchestrator?: OrchestratorSelection | null;
   agent?: string | null;
   workMode?: string | null;
   diff?: DiffData | null;
@@ -186,106 +238,366 @@ export interface LiveChatRun {
 /** Sentinel row for "let the connected program choose". Never a CLI model id. */
 export const AUTOMATIC_MODEL_ID = 'automatic';
 
-export const PROVIDER_CATALOG: Record<
-  ChatProvider,
-  {
-    label: string;
-    vendor: string;
-    engineId?: string;
-    defaultModel: string;
-    modes: ChatMode[];
-    models: ModelOption[];
-    isDynamic?: boolean;
-    supportsEffort?: boolean;
-  }
-> = {
+export interface ProviderCatalogEntry {
+  label: string;
+  vendor: string;
+  engineId?: string;
+  defaultModel: string;
+  modes: ChatMode[];
+  models: ModelOption[];
+  isDynamic?: boolean;
+  supportsEffort?: boolean;
+  transportKind?: ChatProviderTransportKind;
+  status?: ChatProviderStatus;
+  minVersion?: string | null;
+  detectedVersion?: string | null;
+  accountHomeVariable?: string | null;
+  supportsMultiplex?: boolean;
+}
+
+const DEFAULT_MODES: ChatMode[] = ['readOnly', 'acceptEdits', 'fullAccess'];
+
+export const PROVIDER_CATALOG: Record<ChatProvider, ProviderCatalogEntry> = {
   antigravity: {
     label: 'Antigravity',
     vendor: 'Google DeepMind',
     engineId: 'antigravity',
     defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
+    modes: [...DEFAULT_MODES],
     isDynamic: true,
     models: [],
-  },
-  claude: {
-    label: 'Claude Code',
-    vendor: 'Anthropic',
-    engineId: 'claude-code',
-    defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
-    isDynamic: true,
-    models: [],
-  },
-  codex: {
-    label: 'Codex',
-    vendor: 'OpenAI',
-    engineId: 'codex',
-    defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
-    isDynamic: true,
-    models: [],
+    transportKind: 'acp',
+    supportsMultiplex: true,
   },
   grok: {
     label: 'Grok Build',
     vendor: 'xAI',
     engineId: 'grok',
     defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
+    modes: [...DEFAULT_MODES],
     isDynamic: true,
     models: [],
+    transportKind: 'acp',
+    supportsMultiplex: true,
   },
-  opencode: {
-    label: 'OpenCode',
-    vendor: 'OpenCode',
-    engineId: 'open-code',
+  codex: {
+    label: 'Codex',
+    vendor: 'OpenAI',
+    engineId: 'codex',
     defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
+    modes: [...DEFAULT_MODES],
     isDynamic: true,
     models: [],
+    transportKind: 'codex-app-server',
+  },
+  claude: {
+    label: 'Claude Code',
+    vendor: 'Anthropic',
+    engineId: 'claude-code',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'claude-stream-json',
   },
   cursor: {
     label: 'Cursor Agent',
     vendor: 'Cursor',
     engineId: 'cursor',
     defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
+    modes: [...DEFAULT_MODES],
     isDynamic: true,
     models: [],
+    transportKind: 'acp',
+  },
+  opencode: {
+    label: 'OpenCode',
+    vendor: 'OpenCode',
+    engineId: 'open-code',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'opencode-http',
+    supportsMultiplex: true,
+  },
+  opencode2: {
+    label: 'OpenCode ACP',
+    vendor: 'OpenCode',
+    engineId: 'opencode2',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
   },
   gemini: {
     label: 'Gemini CLI',
     vendor: 'Google',
     engineId: 'gemini',
     defaultModel: '',
-    modes: ['readOnly', 'acceptEdits', 'fullAccess'],
+    modes: [...DEFAULT_MODES],
     isDynamic: true,
     models: [],
+    transportKind: 'gemini-cli',
   },
+  copilot: {
+    label: 'GitHub Copilot',
+    vendor: 'GitHub',
+    engineId: 'github-copilot',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  kimi: {
+    label: 'Kimi Code',
+    vendor: 'Moonshot AI',
+    engineId: 'kimi',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  droid: {
+    label: 'Droid',
+    vendor: 'Factory',
+    engineId: 'droid',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  kiro: {
+    label: 'Kiro',
+    vendor: 'Amazon',
+    engineId: 'kiro',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  cline: {
+    label: 'Cline',
+    vendor: 'Cline',
+    engineId: 'cline',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  goose: {
+    label: 'Goose',
+    vendor: 'Block',
+    engineId: 'goose',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  'qwen-code': {
+    label: 'Qwen Code',
+    vendor: 'Alibaba',
+    engineId: 'qwen-code',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  hermes: {
+    label: 'Hermes',
+    vendor: 'Nous Research',
+    engineId: 'hermes',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  aug: {
+    label: 'Augment',
+    vendor: 'Augment Code',
+    engineId: 'aug',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  devin: {
+    label: 'Devin',
+    vendor: 'Cognition',
+    engineId: 'devin',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  omp: {
+    label: 'Oh My Pi',
+    vendor: 'Oh My Pi',
+    engineId: 'omp',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  kilo: {
+    label: 'Kilo Code',
+    vendor: 'Kilo',
+    engineId: 'kilo',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  'mimo-code': {
+    label: 'MiMo Code',
+    vendor: 'Xiaomi',
+    engineId: 'mimo-code',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  codebuddy: {
+    label: 'CodeBuddy',
+    vendor: 'Tencent',
+    engineId: 'codebuddy',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'acp',
+  },
+  pi: {
+    label: 'Pi',
+    vendor: 'Pi',
+    engineId: 'pi',
+    defaultModel: '',
+    modes: [...DEFAULT_MODES],
+    isDynamic: true,
+    models: [],
+    transportKind: 'pi-rpc',
+  },
+};
+
+function mapDescriptorModels(models?: readonly ChatProviderModelOption[]): ModelOption[] {
+  if (!Array.isArray(models) || models.length === 0) return [];
+  return models
+    .filter((m) => Boolean(m && typeof m.id === 'string' && m.id.trim().length > 0))
+    .map((m) => ({
+      id: m.id,
+      name: m.name || m.label || m.id,
+      ...(typeof m.supportsEffort === 'boolean' ? { supportsEffort: m.supportsEffort } : {}),
+      ...(Array.isArray(m.effortLevels) ? { effortLevels: m.effortLevels } : {}),
+      ...(m.defaultEffort !== undefined ? { defaultEffort: m.defaultEffort } : {}),
+    }));
+}
+
+/**
+ * Merges live backend `list_chat_providers` descriptors onto the seeded 23-provider
+ * catalog without dropping providers whose CLI binary is missing, too old, or signed out.
+ */
+export function mergeProviderCatalog(
+  descriptors: readonly ChatProviderDescriptor[],
+  baseCatalog: Record<ChatProvider, ProviderCatalogEntry> = PROVIDER_CATALOG
+): Record<ChatProvider, ProviderCatalogEntry> & Record<string, ProviderCatalogEntry> {
+  const merged: Record<string, ProviderCatalogEntry> = {};
+  for (const key of Object.keys(baseCatalog) as ChatProvider[]) {
+    const entry = baseCatalog[key];
+    merged[key] = { ...entry, modes: [...entry.modes], models: [...entry.models] };
+  }
+
+  for (const desc of descriptors) {
+    const rawId = (desc.id || '').trim().toLowerCase();
+    if (!rawId) continue;
+    const key = isChatProvider(rawId) ? rawId : rawId;
+    const existing = merged[key];
+    const mappedModels = mapDescriptorModels(desc.models);
+    merged[key] = {
+      label: desc.label?.trim() || existing?.label || rawId,
+      vendor: desc.vendor?.trim() || existing?.vendor || '',
+      engineId: desc.engineId?.trim() || existing?.engineId || rawId,
+      defaultModel: existing?.defaultModel ?? '',
+      modes: existing?.modes ? [...existing.modes] : [...DEFAULT_MODES],
+      models: mappedModels.length > 0 ? mappedModels : existing?.models ?? [],
+      isDynamic: existing?.isDynamic ?? true,
+      supportsEffort: desc.supportsEffort ?? existing?.supportsEffort,
+      transportKind: desc.transportKind || existing?.transportKind,
+      status: desc.status,
+      minVersion: desc.minVersion ?? existing?.minVersion ?? null,
+      detectedVersion: desc.detectedVersion ?? existing?.detectedVersion ?? null,
+      accountHomeVariable: desc.accountHomeVariable ?? existing?.accountHomeVariable ?? null,
+      supportsMultiplex: desc.supportsMultiplex ?? existing?.supportsMultiplex,
+    };
+  }
+
+  return merged as Record<ChatProvider, ProviderCatalogEntry> & Record<string, ProviderCatalogEntry>;
+}
+
+const ENGINE_TO_PROVIDER_MAP: Record<string, ChatProvider> = {
+  claude: 'claude',
+  'claude-code': 'claude',
+  codex: 'codex',
+  grok: 'grok',
+  'open-code': 'opencode',
+  opencode: 'opencode',
+  opencode2: 'opencode2',
+  'open-code-2': 'opencode2',
+  'opencode-2': 'opencode2',
+  'opencode-acp': 'opencode2',
+  cursor: 'cursor',
+  'cursor-agent': 'cursor',
+  gemini: 'gemini',
+  'gemini-cli': 'gemini',
+  copilot: 'copilot',
+  'github-copilot': 'copilot',
+  kimi: 'kimi',
+  'kimi-code': 'kimi',
+  droid: 'droid',
+  kiro: 'kiro',
+  'kiro-cli': 'kiro',
+  cline: 'cline',
+  goose: 'goose',
+  'qwen-code': 'qwen-code',
+  qwen: 'qwen-code',
+  hermes: 'hermes',
+  'hermes-agent': 'hermes',
+  aug: 'aug',
+  auggie: 'aug',
+  augment: 'aug',
+  devin: 'devin',
+  omp: 'omp',
+  'oh-my-pi': 'omp',
+  kilo: 'kilo',
+  kilocode: 'kilo',
+  'kilo-code': 'kilo',
+  'mimo-code': 'mimo-code',
+  mimo: 'mimo-code',
+  mimocode: 'mimo-code',
+  codebuddy: 'codebuddy',
+  'code-buddy': 'codebuddy',
+  pi: 'pi',
+  'pi-cli': 'pi',
+  antigravity: 'antigravity',
+  agy: 'antigravity',
 };
 
 export function engineToChatProvider(engine?: string | null): ChatProvider {
   const raw = (engine || '').toLowerCase().trim();
-  switch (raw) {
-    case 'claude':
-    case 'claude-code':
-      return 'claude';
-    case 'codex':
-      return 'codex';
-    case 'grok':
-      return 'grok';
-    case 'open-code':
-    case 'opencode':
-      return 'opencode';
-    case 'cursor':
-      return 'cursor';
-    case 'gemini':
-      return 'gemini';
-    case 'antigravity':
-    case 'agy':
-    default:
-      return 'antigravity';
-  }
+  return ENGINE_TO_PROVIDER_MAP[raw] ?? 'antigravity';
 }
 
 export const MODE_LABELS: Record<ChatMode, { title: string; detail: string; execution: string }> = {

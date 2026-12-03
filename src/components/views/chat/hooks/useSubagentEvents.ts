@@ -1,5 +1,12 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import type { ChatItem, SubagentRun, SwarmState } from '../../../../types';
+import type {
+  ChatItem,
+  SubagentChangedFilesSummary,
+  SubagentRun,
+  SubagentRunUsage,
+  SubagentStepPreview,
+  SwarmState,
+} from '../../../../types';
 import type { ExtendedChatThread } from '../types';
 import { dedupeSubagentRuns } from '../subagentRunHelpers';
 
@@ -24,9 +31,13 @@ export type ChatSubagentEventPayload =
       role?: string | null;
       model?: string | null;
       provider?: string | null;
+      branchName?: string | null;
       items?: ChatItem[];
       stepCount?: number;
       latestActivity?: string | null;
+      recentSteps?: SubagentStepPreview[];
+      changedFilesSummary?: SubagentChangedFilesSummary | null;
+      usage?: SubagentRunUsage | null;
       status?: string;
       updatedAtUnixMs?: number;
     }
@@ -159,9 +170,17 @@ export function applySubagentEvent(
               (incomingSid && run.subagentId === incomingSid) ||
               (incomingCid && Boolean(run.childThreadId) && run.childThreadId === incomingCid);
             if (!sameIdentity) return run;
+            const nextRecentSteps =
+              incoming.recentSteps && incoming.recentSteps.length > 0
+                ? incoming.recentSteps
+                : run.recentSteps ?? incoming.recentSteps;
             return {
               ...run,
               ...incoming,
+              branchName: incoming.branchName ?? run.branchName,
+              recentSteps: nextRecentSteps,
+              changedFilesSummary: incoming.changedFilesSummary ?? run.changedFilesSummary,
+              usage: incoming.usage ?? run.usage,
               parentToolCallId:
                 run.parentToolCallId && !run.parentToolCallId.startsWith('dispatch-subagent-')
                   ? run.parentToolCallId
@@ -206,9 +225,13 @@ export function applySubagentEvent(
         role: payload.role ?? payload.subagentId,
         provider: payload.provider ?? null,
         model: payload.model ?? null,
+        branchName: payload.branchName ?? null,
         status: payload.status ?? 'running',
         stepCount: payload.stepCount ?? synthesizedItems.length,
         latestActivity: payload.latestActivity ?? null,
+        recentSteps: payload.recentSteps,
+        changedFilesSummary: payload.changedFilesSummary ?? null,
+        usage: payload.usage ?? null,
         startedAtUnixMs: payload.updatedAtUnixMs ?? Date.now(),
         updatedAtUnixMs: payload.updatedAtUnixMs ?? Date.now(),
         items: synthesizedItems,
@@ -225,14 +248,24 @@ export function applySubagentEvent(
         (targetCid && Boolean(run.childThreadId) && run.childThreadId === targetCid);
       if (!sameIdentity) return run;
       const mergedItems = payload.items ? mergeRunItems(run.items ?? [], payload.items) : run.items ?? [];
+      const nextRecentSteps =
+        payload.recentSteps && payload.recentSteps.length > 0
+          ? payload.recentSteps
+          : payload.recentSteps !== undefined && !run.recentSteps?.length
+            ? payload.recentSteps
+            : run.recentSteps;
       return {
         ...run,
         childThreadId: payload.childThreadId ?? run.childThreadId,
         model: payload.model ?? run.model,
         provider: payload.provider ?? run.provider,
+        branchName: payload.branchName ?? run.branchName,
         items: mergedItems,
         stepCount: Math.max(run.stepCount ?? 0, payload.stepCount ?? mergedItems.length),
         latestActivity: payload.latestActivity !== undefined ? payload.latestActivity : run.latestActivity,
+        recentSteps: nextRecentSteps,
+        changedFilesSummary: payload.changedFilesSummary ?? run.changedFilesSummary,
+        usage: payload.usage ?? run.usage,
         status: payload.status ?? run.status,
         updatedAtUnixMs: payload.updatedAtUnixMs ?? run.updatedAtUnixMs,
       };

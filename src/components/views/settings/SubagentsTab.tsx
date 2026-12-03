@@ -20,6 +20,10 @@ import {
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { BrandLogo, getEngineDisplayName } from '../agents/engineMetadata';
+import {
+  BROWSER_DELEGATION_INHERIT_SENTINEL,
+  BrowserDelegationRow,
+} from './BrowserDelegationRow';
 import { PlusIcon, RefreshCwIcon, TrashIcon } from './icons';
 
 const DEFAULT_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -112,6 +116,8 @@ export const SubagentsTab: React.FC = () => {
       cachedSnapshot?.settings ?? {
         stack: [],
         defaultDelegation: null,
+        defaultOrchestrator: null,
+        browserDelegation: null,
         overridePolicy: 'ask',
       }
   );
@@ -145,6 +151,14 @@ export const SubagentsTab: React.FC = () => {
   );
   const [customModel, setCustomModel] = useState('');
   const [selectedEffort, setSelectedEffort] = useState<string>(AUTO_SENTINEL);
+  const [orchestratorProvider, setOrchestratorProvider] = useState<string>(
+    () => cachedSnapshot?.settings.defaultOrchestrator?.provider ?? AUTO_SENTINEL
+  );
+  const [orchestratorModels, setOrchestratorModels] = useState<ChatProviderModelOption[]>(() => {
+    const initialProvider = cachedSnapshot?.settings.defaultOrchestrator?.provider;
+    return initialProvider ? (cachedModelsByProvider.get(initialProvider) ?? []) : [];
+  });
+  const [loadingOrchestratorModels, setLoadingOrchestratorModels] = useState(false);
 
   const [roleDraft, setRoleDraft] = useState<RoleDraft | null>(null);
 
@@ -166,6 +180,7 @@ export const SubagentsTab: React.FC = () => {
       setProviders(snap.providers);
       setRoles(snap.roles);
       setWorkspacePath(normalizedWorkspace);
+      setOrchestratorProvider(snap.settings.defaultOrchestrator?.provider ?? AUTO_SENTINEL);
       setSelectedProvider((prev) => {
         if (snap.providers.some((p) => p.provider === prev)) return prev;
         const firstReady = snap.providers.find((p) => p.state === 'ready');
@@ -207,6 +222,20 @@ export const SubagentsTab: React.FC = () => {
     };
   }, [applySnapshot]);
 
+  const loadCatalogModels = useCallback(
+    async (provider: string, forceRefresh = false): Promise<ChatProviderModelOption[]> => {
+      const cached = cachedModelsByProvider.get(provider);
+      if (cached && !forceRefresh) {
+        return cached;
+      }
+      const res = await listChatProviderModels(provider, forceRefresh);
+      const list = res.models ?? [];
+      cachedModelsByProvider.set(provider, list);
+      return list;
+    },
+    []
+  );
+
   const fetchModelsForProvider = useCallback(
     async (provider: string, forceRefresh = false) => {
       if (!provider) return;
@@ -220,9 +249,7 @@ export const SubagentsTab: React.FC = () => {
         setLoadingModels(true);
       }
       try {
-        const res = await listChatProviderModels(provider, forceRefresh);
-        const list = res.models ?? [];
-        cachedModelsByProvider.set(provider, list);
+        const list = await loadCatalogModels(provider, forceRefresh);
         setProviderModels(list);
         setSelectedModel((prev) => {
           if (prev !== CUSTOM_MODEL_SENTINEL && list.some((m) => m.id === prev)) {
@@ -239,13 +266,40 @@ export const SubagentsTab: React.FC = () => {
         setLoadingModels(false);
       }
     },
-    []
+    [loadCatalogModels]
   );
 
   useEffect(() => {
     if (!selectedProvider) return;
     void fetchModelsForProvider(selectedProvider, false);
   }, [selectedProvider, fetchModelsForProvider]);
+
+  useEffect(() => {
+    if (!orchestratorProvider || orchestratorProvider === AUTO_SENTINEL) {
+      setOrchestratorModels([]);
+      return;
+    }
+    let active = true;
+    const cached = cachedModelsByProvider.get(orchestratorProvider);
+    if (cached) {
+      setOrchestratorModels(cached);
+    } else {
+      setLoadingOrchestratorModels(true);
+    }
+    void loadCatalogModels(orchestratorProvider, false)
+      .then((list) => {
+        if (active) setOrchestratorModels(list);
+      })
+      .catch(() => {
+        if (active && !cached) setOrchestratorModels([]);
+      })
+      .finally(() => {
+        if (active) setLoadingOrchestratorModels(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [orchestratorProvider, loadCatalogModels]);
 
   const persistSettings = useCallback(
     async (next: SubagentSettings) => {
@@ -254,6 +308,11 @@ export const SubagentsTab: React.FC = () => {
       try {
         const snap = await saveSubagentSettings(next, { workspacePath });
         applySnapshot(snap);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('kite:subagent-settings-changed', { detail: snap.settings })
+          );
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No se pudo guardar la configuración de subagentes.');
       } finally {
@@ -331,10 +390,17 @@ export const SubagentsTab: React.FC = () => {
       settings.defaultDelegation &&
       settings.defaultDelegation.provider === target.provider &&
       settings.defaultDelegation.model.toLowerCase() === target.model.toLowerCase();
+    const disablingBrowser =
+      target &&
+      target.enabled &&
+      settings.browserDelegation &&
+      settings.browserDelegation.provider === target.provider &&
+      settings.browserDelegation.model.toLowerCase() === target.model.toLowerCase();
     void persistSettings({
       ...settings,
       stack: nextStack,
       defaultDelegation: disablingDefault ? null : settings.defaultDelegation,
+      browserDelegation: disablingBrowser ? null : settings.browserDelegation,
     });
   };
 
@@ -347,10 +413,16 @@ export const SubagentsTab: React.FC = () => {
       settings.defaultDelegation &&
       settings.defaultDelegation.provider === removed.provider &&
       settings.defaultDelegation.model.toLowerCase() === removed.model.toLowerCase();
+    const clearBrowser =
+      removed &&
+      settings.browserDelegation &&
+      settings.browserDelegation.provider === removed.provider &&
+      settings.browserDelegation.model.toLowerCase() === removed.model.toLowerCase();
     void persistSettings({
       ...settings,
       stack: nextStack,
       defaultDelegation: clearDefault ? null : settings.defaultDelegation,
+      browserDelegation: clearBrowser ? null : settings.browserDelegation,
     });
   };
 
@@ -394,6 +466,91 @@ export const SubagentsTab: React.FC = () => {
         provider,
         model,
         effort: match?.effort ?? null,
+      },
+    });
+  };
+
+  const handleBrowserDelegationSelect = (id: string) => {
+    if (saving) return;
+    if (id === BROWSER_DELEGATION_INHERIT_SENTINEL) {
+      void persistSettings({ ...settings, browserDelegation: null });
+      return;
+    }
+    const splitAt = id.indexOf('::');
+    if (splitAt <= 0) return;
+    const provider = id.slice(0, splitAt);
+    const model = id.slice(splitAt + 2);
+    const matchIdx = settings.stack.findIndex(
+      (e) => entryKey(e) === id.toLowerCase() || (e.provider === provider && e.model === model)
+    );
+    const match = matchIdx >= 0 ? settings.stack[matchIdx] : undefined;
+    const nextStack =
+      matchIdx >= 0
+        ? settings.stack.map((entry, idx) =>
+            idx === matchIdx ? { ...entry, enabled: true } : entry
+          )
+        : [
+            ...settings.stack,
+            {
+              provider,
+              model,
+              effort: null,
+              enabled: true,
+            },
+          ];
+    void persistSettings({
+      ...settings,
+      stack: nextStack,
+      browserDelegation: {
+        provider,
+        model,
+        effort: match?.effort ?? null,
+      },
+    });
+  };
+
+  const handleOrchestratorProviderSelect = (providerId: string) => {
+    if (saving) return;
+    if (providerId === AUTO_SENTINEL) {
+      setOrchestratorProvider(AUTO_SENTINEL);
+      if (settings.defaultOrchestrator) {
+        void persistSettings({ ...settings, defaultOrchestrator: null });
+      }
+      return;
+    }
+    setOrchestratorProvider(providerId);
+  };
+
+  const handleOrchestratorModelSelect = (modelId: string) => {
+    if (saving || !orchestratorProvider || orchestratorProvider === AUTO_SENTINEL) return;
+    const meta = orchestratorModels.find((m) => m.id === modelId);
+    const prevEffort =
+      settings.defaultOrchestrator?.provider === orchestratorProvider
+        ? settings.defaultOrchestrator.effort ?? null
+        : null;
+    const validEffort =
+      meta?.supportsEffort === false
+        ? null
+        : prevEffort && (!meta?.effortLevels?.length || meta.effortLevels.includes(prevEffort))
+          ? prevEffort
+          : null;
+    void persistSettings({
+      ...settings,
+      defaultOrchestrator: {
+        provider: orchestratorProvider,
+        model: modelId,
+        effort: validEffort,
+      },
+    });
+  };
+
+  const handleOrchestratorEffortSelect = (effortId: string) => {
+    if (saving || !settings.defaultOrchestrator) return;
+    void persistSettings({
+      ...settings,
+      defaultOrchestrator: {
+        ...settings.defaultOrchestrator,
+        effort: effortId === AUTO_SENTINEL ? null : effortId,
       },
     });
   };
@@ -460,23 +617,28 @@ export const SubagentsTab: React.FC = () => {
     [providers]
   );
 
-  const selectedModelMeta = useMemo(
-    () => providerModels.find((m) => m.id === selectedModel) ?? null,
-    [providerModels, selectedModel]
-  );
-
-  const effortOptions = useMemo(() => {
-    const explicitlyNoEffort = selectedModelMeta?.supportsEffort === false;
+  const buildEffortRows = useCallback((modelMeta: ChatProviderModelOption | null): SelectMenuRow[] => {
+    const explicitlyNoEffort = modelMeta?.supportsEffort === false;
     const levels = explicitlyNoEffort
       ? []
-      : selectedModelMeta?.effortLevels && selectedModelMeta.effortLevels.length > 0
-        ? selectedModelMeta.effortLevels
+      : modelMeta?.effortLevels && modelMeta.effortLevels.length > 0
+        ? modelMeta.effortLevels
         : DEFAULT_EFFORT_LEVELS;
     return [
       { id: AUTO_SENTINEL, title: 'Por defecto del proveedor', detail: 'Usar el esfuerzo predeterminado del modelo' },
       ...levels.map((level) => ({ id: level, title: level })),
     ];
-  }, [selectedModelMeta]);
+  }, []);
+
+  const selectedModelMeta = useMemo(
+    () => providerModels.find((m) => m.id === selectedModel) ?? null,
+    [providerModels, selectedModel]
+  );
+
+  const effortOptions = useMemo(
+    () => buildEffortRows(selectedModelMeta),
+    [buildEffortRows, selectedModelMeta]
+  );
 
   useEffect(() => {
     if (
@@ -545,6 +707,64 @@ export const SubagentsTab: React.FC = () => {
   const activeDefaultLabel = settings.defaultDelegation
     ? `${getEngineDisplayName(settings.defaultDelegation.provider)} · ${settings.defaultDelegation.model}`
     : 'Automático';
+
+  const orchestratorProviderRows: SelectMenuRow[] = useMemo(
+    () => [
+      {
+        id: AUTO_SENTINEL,
+        title: 'Automático',
+        detail: 'Usar el proveedor activo al crear threads grandes',
+      },
+      ...providers.map((p) => ({
+        id: p.provider,
+        title: getEngineDisplayName(p.provider),
+        detail: providerStatusLabel(p.state),
+        engine: p.provider,
+      })),
+    ],
+    [providers]
+  );
+
+  const activeOrchestratorModelValue =
+    settings.defaultOrchestrator?.provider === orchestratorProvider
+      ? settings.defaultOrchestrator.model
+      : '';
+
+  const orchestratorModelRows: SelectMenuRow[] = useMemo(() => {
+    const rows: SelectMenuRow[] = orchestratorModels.map((m) => ({
+      id: m.id,
+      title: m.label || m.name || m.id,
+      detail: m.name && m.name !== m.id ? m.id : undefined,
+      badge: m.defaultEffort ? `por defecto: ${m.defaultEffort}` : undefined,
+    }));
+    if (
+      activeOrchestratorModelValue &&
+      !rows.some((r) => r.id.toLowerCase() === activeOrchestratorModelValue.toLowerCase())
+    ) {
+      rows.unshift({
+        id: activeOrchestratorModelValue,
+        title: activeOrchestratorModelValue,
+      });
+    }
+    return rows;
+  }, [orchestratorModels, activeOrchestratorModelValue]);
+
+  const selectedOrchestratorModelMeta = useMemo(
+    () => orchestratorModels.find((m) => m.id === activeOrchestratorModelValue) ?? null,
+    [orchestratorModels, activeOrchestratorModelValue]
+  );
+
+  const orchestratorEffortRows = useMemo(
+    () => buildEffortRows(selectedOrchestratorModelMeta),
+    [buildEffortRows, selectedOrchestratorModelMeta]
+  );
+
+  const activeOrchestratorModelLabel = loadingOrchestratorModels
+    ? 'Cargando modelos...'
+    : selectedOrchestratorModelMeta?.label ||
+      selectedOrchestratorModelMeta?.name ||
+      activeOrchestratorModelValue ||
+      'Elegir modelo...';
 
   const activePolicyMeta =
     POLICY_OPTIONS.find((opt) => opt.id === settings.overridePolicy) ?? POLICY_OPTIONS[0];
@@ -639,6 +859,86 @@ export const SubagentsTab: React.FC = () => {
                 disabled={saving || loading}
                 onSelect={handleDefaultDelegationSelect}
               />
+            </div>
+          </div>
+
+          <BrowserDelegationRow
+            settings={settings}
+            providers={providers}
+            disabled={saving || loading}
+            onSelect={handleBrowserDelegationSelect}
+          />
+
+          <div className="ui-card__row settings-row settings-row--stacked">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">Modelo predeterminado de orquestador (Threads grandes)</h3>
+              <p>
+                Lo usa Argos al crear threads nuevos para tareas grandes sin alterar tu stack de subagentes ligeros.
+              </p>
+            </div>
+            <div className="subagent-settings__builder">
+              <div
+                className={
+                  orchestratorProvider === AUTO_SENTINEL
+                    ? 'subagent-settings__builder-field subagent-settings__builder-field--compact'
+                    : 'subagent-settings__builder-field'
+                }
+              >
+                <SelectMenu
+                  label="Proveedor de orquestador"
+                  variant="field"
+                  className="settings-select"
+                  value={orchestratorProvider}
+                  triggerEngine={
+                    orchestratorProvider === AUTO_SENTINEL ? undefined : orchestratorProvider
+                  }
+                  triggerLabel={
+                    orchestratorProvider === AUTO_SENTINEL
+                      ? 'Automático'
+                      : getEngineDisplayName(orchestratorProvider)
+                  }
+                  rows={orchestratorProviderRows}
+                  disabled={saving || loading}
+                  onSelect={handleOrchestratorProviderSelect}
+                />
+              </div>
+
+              {orchestratorProvider !== AUTO_SENTINEL && (
+                <div className="subagent-settings__builder-field subagent-settings__builder-field--wide">
+                  <SelectMenu
+                    label="Modelo de orquestador"
+                    variant="field"
+                    className="settings-select"
+                    searchable
+                    value={activeOrchestratorModelValue}
+                    triggerLabel={activeOrchestratorModelLabel}
+                    rows={orchestratorModelRows}
+                    disabled={saving || loading}
+                    onSelect={handleOrchestratorModelSelect}
+                  />
+                </div>
+              )}
+
+              {orchestratorProvider !== AUTO_SENTINEL &&
+                Boolean(activeOrchestratorModelValue) &&
+                orchestratorEffortRows.length > 1 && (
+                  <div className="subagent-settings__builder-field">
+                    <SelectMenu
+                      label="Esfuerzo de orquestador"
+                      variant="field"
+                      className="settings-select"
+                      value={settings.defaultOrchestrator?.effort || AUTO_SENTINEL}
+                      triggerLabel={
+                        settings.defaultOrchestrator?.effort
+                          ? `Esfuerzo: ${settings.defaultOrchestrator.effort}`
+                          : 'Esfuerzo: Por defecto'
+                      }
+                      rows={orchestratorEffortRows}
+                      disabled={saving || loading}
+                      onSelect={handleOrchestratorEffortSelect}
+                    />
+                  </div>
+                )}
             </div>
           </div>
         </div>

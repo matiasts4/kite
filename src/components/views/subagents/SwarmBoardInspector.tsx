@@ -1,10 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { MessageSquare, Network, Users, Waypoints } from 'lucide-react';
 import {
   swarmKillWorkerFromUi,
   swarmPostFromUi,
   swarmSwitchWorkerModel,
 } from '../../../lib/ipc/chat';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
+import { BrandLogo } from '../../ui/BrandLogo';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { SwarmActivityGraph } from './SwarmActivityGraph';
 import { SwarmBoardFeed } from './SwarmBoardFeed';
@@ -22,6 +24,7 @@ export interface SwarmBoardInspectorProps {
   threadId?: string | null;
   swarmState: SwarmState;
   parentModelLabel: string;
+  parentProvider?: string | null;
   subagentRuns?: SubagentRun[] | null;
   onInspectWorker: (member: SwarmMember) => void;
   onSwarmUpdated?: (nextSwarm: SwarmState) => void;
@@ -39,6 +42,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   threadId = null,
   swarmState,
   parentModelLabel,
+  parentProvider = null,
   subagentRuns = null,
   onInspectWorker,
   onSwarmUpdated,
@@ -197,32 +201,41 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
     [posts, members],
   );
 
+  const workingCount = useMemo(
+    () => members.filter((m) => (m.state ?? '').toLowerCase() === 'working').length,
+    [members],
+  );
+  const workerStatusLabel =
+    workingCount > 0
+      ? `${workingCount}/${members.length} working`
+      : `${members.length} ${members.length === 1 ? 'worker' : 'workers'}`;
+
   return (
     <div className="swarm-board" data-testid="swarm-board-inspector">
       <div className="swarm-board__overview">
         <div className="swarm-board__title-row">
           <div className="swarm-board__title-meta">
+            <Waypoints
+              size={14}
+              strokeWidth={1.7}
+              aria-hidden="true"
+              className="swarm-board__title-icon"
+            />
             <span className="swarm-board__title">{swarmState.title || 'Swarm Board'}</span>
             <span className="subagent-badge subagent-badge--hierarchy">
-              Coordinator: {parentModelLabel}
+              {parentProvider && <BrandLogo engine={parentProvider} size={11} />}
+              <span>Coordinator: {parentModelLabel}</span>
             </span>
           </div>
-          <span className="subagent-badge">
-            {members.length} {members.length === 1 ? 'worker' : 'workers'}
+          <span
+            className={`subagent-badge${workingCount > 0 ? ' subagent-badge--status' : ''}`}
+          >
+            {workingCount > 0 && (
+              <span className="swarm-state-dot swarm-state-dot--working" aria-hidden="true" />
+            )}
+            <span>{workerStatusLabel}</span>
           </span>
         </div>
-        {members.length > 0 && (
-          <div className="swarm-board__models-row">
-            {members.slice(0, 3).map((member) => (
-              <span key={member.name} className="subagent-badge">
-                @{member.name}: {formatInspectorModelName(member.model, member.provider)}
-              </span>
-            ))}
-            {members.length > 3 && (
-              <span className="subagent-badge">+{members.length - 3} more</span>
-            )}
-          </div>
-        )}
       </div>
 
       <div className="swarm-board__subtabs" role="tablist" aria-label="Swarm views">
@@ -233,7 +246,8 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`subagent-inspector__segment-btn${activeTab === 'feed' ? ' subagent-inspector__segment-btn--active' : ''}`}
           onClick={() => setActiveTab('feed')}
         >
-          Board Feed
+          <MessageSquare size={12} strokeWidth={1.7} aria-hidden="true" />
+          <span>Board Feed</span>
         </button>
         <button
           type="button"
@@ -242,7 +256,8 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`subagent-inspector__segment-btn${activeTab === 'roster' ? ' subagent-inspector__segment-btn--active' : ''}`}
           onClick={() => setActiveTab('roster')}
         >
-          Roster ({members.length})
+          <Users size={12} strokeWidth={1.7} aria-hidden="true" />
+          <span>Roster ({members.length})</span>
         </button>
         <button
           type="button"
@@ -251,7 +266,8 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`subagent-inspector__segment-btn${activeTab === 'graph' ? ' subagent-inspector__segment-btn--active' : ''}`}
           onClick={() => setActiveTab('graph')}
         >
-          Activity Graph
+          <Network size={12} strokeWidth={1.7} aria-hidden="true" />
+          <span>Activity Graph</span>
         </button>
       </div>
 
@@ -296,7 +312,10 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         <SwarmActivityGraph
           members={members}
           parentModelLabel={parentModelLabel}
+          parentProvider={parentProvider}
+          subagentRuns={subagentRuns}
           graphData={graphData}
+          onInspectWorker={onInspectWorker}
         />
       )}
 

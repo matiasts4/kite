@@ -76,3 +76,25 @@ export function formatShortModelLabel(
   }
   return m || p || null;
 }
+
+export function formatCompactModelLabel(
+  model?: string | null,
+  provider?: string | null
+): string | null {
+  const m = (model ?? '').trim();
+  const lower = m.toLowerCase();
+  const claudeMatch = lower.match(/claude-(opus|sonnet|haiku)-(\d+)[-.](\d+)/);
+  if (claudeMatch) {
+    const family = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1);
+    return `${family} ${claudeMatch[2]}.${claudeMatch[3]}`;
+  }
+  const geminiMatch = lower.match(/^gemini-(\d+(?:\.\d+)?)-([a-z-]+)$/);
+  if (geminiMatch) {
+    const tier = geminiMatch[2]
+      .split('-')
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ');
+    return `Gemini ${geminiMatch[1]} ${tier}`;
+  }
+  return formatShortModelLabel(model, provider);
+}

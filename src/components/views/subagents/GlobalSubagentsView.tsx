@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import { Waypoints } from 'lucide-react';
 import type { GlobalSubagentEntry } from '../../../lib/ipc/chat';
+import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { BrandLogo } from '../../ui/BrandLogo';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import { SubagentRunCard } from './SubagentRunCard';
 import { isRunActive, isRunBlocked } from './subagentInspectorHelpers';
@@ -24,6 +27,7 @@ interface ThreadSubagentGroup {
   threadId: string;
   threadTitle: string;
   workspaceId: string | null;
+  parentProvider: string | null;
   parentModelLabel: string | null;
   activeCount: number;
   entries: GlobalSubagentEntry[];
@@ -83,6 +87,15 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
     [activeCount, showWorkspaceToggle, workspaceFilter, workspaceScopedEntries],
   );
 
+  const scopedWaitingCount = useMemo(
+    () =>
+      workspaceScopedEntries.filter(
+        (entry) => entry.hasPendingApproval || isRunBlocked(entry.run.status),
+      ).length,
+    [workspaceScopedEntries],
+  );
+  const scopedRunningCount = Math.max(0, scopedLiveCount - scopedWaitingCount);
+
   const filteredEntries = useMemo(() => {
     if (statusFilter !== 'live') {
       return workspaceScopedEntries;
@@ -104,6 +117,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
           threadId: entry.threadId,
           threadTitle: entry.threadTitle || 'Untitled Thread',
           workspaceId: entry.workspaceId ?? null,
+          parentProvider: entry.parentProvider ?? null,
           parentModelLabel:
             entry.parentModel || entry.parentProvider
               ? formatInspectorModelName(entry.parentModel, entry.parentProvider)
@@ -123,6 +137,28 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
 
   return (
     <div className="subagent-global" data-testid="global-subagents-view">
+      <div className="subagent-global__summary" data-testid="global-subagents-summary">
+        <div className="subagent-global__summary-title">
+          <Waypoints size={13} aria-hidden="true" />
+          <span>
+            <strong>{scopedAllCount}</strong> total
+          </span>
+        </div>
+        <div className="subagent-global__summary-badges">
+          <span className={`subagent-badge${scopedLiveCount > 0 ? ' subagent-badge--live' : ''}`}>
+            {scopedRunningCount > 0 && (
+              <AgentStatusIndicator status="running" size={10} />
+            )}
+            <span>{scopedLiveCount} live</span>
+          </span>
+          {scopedWaitingCount > 0 && (
+            <span className="subagent-badge subagent-badge--waiting">
+              {scopedWaitingCount} waiting
+            </span>
+          )}
+        </div>
+      </div>
+
       <div className="subagent-global__toolbar">
         <div
           className="subagent-inspector__segmented"
@@ -261,6 +297,13 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                     onClick={() => onFocusThread(group.threadId)}
                     title={`Focus thread: ${group.threadTitle}`}
                   >
+                    {group.parentProvider && (
+                      <BrandLogo
+                        engine={group.parentProvider}
+                        size={12}
+                        className="subagent-global__thread-logo"
+                      />
+                    )}
                     <span className="subagent-global__thread-title">{group.threadTitle}</span>
                   </button>
                   <div className="subagent-global__group-meta">

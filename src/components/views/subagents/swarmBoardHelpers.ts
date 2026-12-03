@@ -25,6 +25,18 @@ export interface SwarmGraphData {
   batonHolder: string | null;
 }
 
+export interface SwarmTopologyEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  seqs: number[];
+  latestSeq: number;
+  count: number;
+  channel: string;
+  hasStall: boolean;
+  isBatonActive: boolean;
+}
+
 export const TOKEN_SPLIT_RE = /(@#?[A-Za-z0-9_.-]+|#\d+\b)/g;
 
 export const KEEP_PROVIDER_VALUE = '__keep__';
@@ -162,4 +174,109 @@ export function buildSwarmGraphData(
   }
 
   return { postCountByAuthor, edges, stallPosts, batonHolder };
+}
+
+/** Deterministic author palette index (0..4) for feed card accent tones. */
+export function authorToneIndex(author?: string | null): number {
+  const normalized = (author ?? '').trim().toLowerCase();
+  if (!normalized || normalized === 'coordinator') return 0;
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return 1 + ((hash >>> 0) % 4);
+}
+
+export function isStallPost(text?: string | null): boolean {
+  return /\[stall\]/i.test(text ?? '');
+}
+
+export function hasSeqReference(text?: string | null): boolean {
+  return /#\d+\b/.test(text ?? '');
+}
+
+export function isMemberInvolvedInStall(
+  memberName: string,
+  stallPosts: SwarmBoardPost[],
+): boolean {
+  const target = memberName.trim().toLowerCase();
+  if (!target || stallPosts.length === 0) return false;
+  return stallPosts.some((post) => {
+    if ((post.author ?? '').trim().toLowerCase() === target) return true;
+    const mentionHit = (post.mentions ?? []).some((m) => m.trim().toLowerCase() === target);
+    if (mentionHit) return true;
+    return post.text.toLowerCase().includes(`@${target}`);
+  });
+}
+
+export function truncateGraphLabel(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  if (maxChars <= 1) return trimmed.slice(0, maxChars);
+  return `${trimmed.slice(0, maxChars - 1)}…`;
+}
+
+/**
+ * Deduplicates directional `@mention` edges for SVG topology rendering and marks the
+ * active baton handoff edge.
+ */
+export function buildSwarmTopologyEdges(
+  edges: ParsedMentionEdge[],
+  knownNodeIds: Set<string>,
+  batonHolder: string | null,
+): SwarmTopologyEdge[] {
+  const byPair = new Map<string, SwarmTopologyEdge>();
+  for (const edge of edges) {
+    const fromId = edge.from.replace(/^@#?/, '').trim().toLowerCase();
+    const toId = edge.to.replace(/^@#?/, '').trim().toLowerCase();
+    if (!fromId || !toId || fromId === toId) continue;
+    if (!knownNodeIds.has(fromId) || !knownNodeIds.has(toId)) continue;
+    const key = `${fromId}->${toId}`;
+    const existing = byPair.get(key);
+    if (existing) {
+      if (!existing.seqs.includes(edge.seq)) {
+        existing.seqs.push(edge.seq);
+      }
+      existing.latestSeq = Math.max(existing.latestSeq, edge.seq);
+      existing.count += 1;
+      existing.channel = edge.channel || existing.channel;
+      existing.hasStall = existing.hasStall || edge.isStall;
+    } else {
+      byPair.set(key, {
+        id: key,
+        fromId,
+        toId,
+        seqs: [edge.seq],
+        latestSeq: edge.seq,
+        count: 1,
+        channel: edge.channel || 'main',
+        hasStall: edge.isStall,
+        isBatonActive: false,
+      });
+    }
+  }
+
+  const deduped = Array.from(byPair.values());
+  const batonId = batonHolder ? batonHolder.replace(/^@#?/, '').trim().toLowerCase() : '';
+  if (batonId && deduped.length > 0) {
+    let bestEdge: SwarmTopologyEdge | null = null;
+    for (const edge of deduped) {
+      if (edge.toId === batonId && (!bestEdge || edge.latestSeq >= bestEdge.latestSeq)) {
+        bestEdge = edge;
+      }
+    }
+    if (!bestEdge) {
+      for (const edge of deduped) {
+        if (edge.fromId === batonId && (!bestEdge || edge.latestSeq >= bestEdge.latestSeq)) {
+          bestEdge = edge;
+        }
+      }
+    }
+    if (bestEdge) {
+      bestEdge.isBatonActive = true;
+    }
+  }
+
+  return deduped;
 }

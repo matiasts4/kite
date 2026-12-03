@@ -1,7 +1,15 @@
 import React, { useMemo, useRef } from 'react';
+import { Waypoints } from 'lucide-react';
 import { useTranscriptLiveEdge } from '../../../motion/useTranscriptMotion';
 import type { SwarmBoardPost, SwarmMember } from '../../../types';
-import { formatPostTime, TOKEN_SPLIT_RE } from './swarmBoardHelpers';
+import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import {
+  authorToneIndex,
+  formatPostTime,
+  hasSeqReference,
+  isStallPost,
+  TOKEN_SPLIT_RE,
+} from './swarmBoardHelpers';
 
 interface SwarmBoardFeedProps {
   channels: string[];
@@ -111,34 +119,74 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
             <span>Posts matching this channel will stream here chronologically.</span>
           </div>
         ) : (
-          filteredPosts.map((post) => (
-            <article
-              key={post.seq}
-              data-testid={`swarm-post-${post.seq}`}
-              data-swarm-seq={post.seq}
-              ref={(el) => {
-                if (el) postRefs.current.set(post.seq, el);
-                else postRefs.current.delete(post.seq);
-              }}
-              className={`swarm-post-card${highlightedSeq === post.seq ? ' swarm-post-card--highlighted' : ''}`}
-            >
-              <div className="swarm-post-card__meta">
-                <div className="swarm-post-card__author-group">
-                  <span className="swarm-post-card__seq">#{post.seq}</span>
-                  <span className="swarm-post-card__author">@{post.author}</span>
-                  {post.channel && (
-                    <span className="subagent-badge">
-                      #{post.channel.replace(/^#/, '')}
-                    </span>
-                  )}
+          filteredPosts.map((post) => {
+            const authorKey = (post.author || 'coordinator').toLowerCase();
+            const isCoordinator = authorKey === 'coordinator';
+            const authorMember = memberByName.get(authorKey);
+            const toneClass = `swarm-author-tone--${authorToneIndex(authorKey)}`;
+            const stallFlagged = isStallPost(post.text);
+            const replyLinked = hasSeqReference(post.text);
+            const roleStatus =
+              authorMember?.state === 'working'
+                ? 'running'
+                : authorMember?.state === 'killed'
+                  ? 'killed'
+                  : authorMember?.state;
+
+            const cardClass = [
+              'swarm-post-card',
+              toneClass,
+              highlightedSeq === post.seq ? 'swarm-post-card--highlighted' : '',
+              stallFlagged
+                ? 'swarm-post-card--stall'
+                : replyLinked
+                  ? 'swarm-post-card--reply'
+                  : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+
+            return (
+              <article
+                key={post.seq}
+                data-testid={`swarm-post-${post.seq}`}
+                data-swarm-seq={post.seq}
+                ref={(el) => {
+                  if (el) postRefs.current.set(post.seq, el);
+                  else postRefs.current.delete(post.seq);
+                }}
+                className={cardClass}
+              >
+                <div className="swarm-post-card__meta">
+                  <div className="swarm-post-card__author-group">
+                    <span className="swarm-post-card__seq">#{post.seq}</span>
+                    {isCoordinator ? (
+                      <span className="swarm-post-card__author-icon" aria-hidden="true">
+                        <Waypoints size={12} strokeWidth={1.7} />
+                      </span>
+                    ) : (
+                      <SubagentRoleIcon
+                        role={authorMember?.role}
+                        name={post.author}
+                        status={roleStatus}
+                        size={12}
+                      />
+                    )}
+                    <span className="swarm-post-card__author">@{post.author}</span>
+                    {post.channel && (
+                      <span className="subagent-badge">
+                        #{post.channel.replace(/^#/, '')}
+                      </span>
+                    )}
+                  </div>
+                  <span className="swarm-post-card__time">
+                    {formatPostTime(post.createdAtUnixMs)}
+                  </span>
                 </div>
-                <span className="swarm-post-card__time">
-                  {formatPostTime(post.createdAtUnixMs)}
-                </span>
-              </div>
-              <div className="swarm-post-card__body">{renderPostBody(post)}</div>
-            </article>
-          ))
+                <div className="swarm-post-card__body">{renderPostBody(post)}</div>
+              </article>
+            );
+          })
         )}
       </div>
     </>

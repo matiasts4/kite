@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ChevronDown, Waypoints } from 'lucide-react';
 import type { SubagentRun } from '../../../types';
 import { isSuppressedNoiseRun } from '../chat/subagentRunHelpers';
 import { SubagentRunCard } from './SubagentRunCard';
@@ -75,6 +76,7 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
     <div className="subagent-overview" data-testid="subagent-runs-overview">
       <div className="subagent-overview__toolbar">
         <div className="subagent-overview__summary">
+          <Waypoints size={13} aria-hidden="true" />
           <strong>{visibleRuns.length} subagents</strong>
           {waitingCount > 0 && (
             <span className="subagent-badge subagent-badge--waiting">
@@ -141,6 +143,13 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
               <span className="subagent-overview__failed-hint">
                 {showFailedGroup ? 'Hide' : 'Show'}
               </span>
+              <ChevronDown
+                size={12}
+                aria-hidden="true"
+                className={`subagent-overview__failed-chevron${
+                  showFailedGroup ? ' subagent-overview__failed-chevron--open' : ''
+                }`}
+              />
             </button>
             {showFailedGroup && (
               <div className="subagent-overview__list">

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { SlidersHorizontal, Waypoints } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import {
   getThreadSubagentDetail,
@@ -6,8 +7,10 @@ import {
   stopSubagentRun,
   type GlobalSubagentEntry,
 } from '../../../lib/ipc/chat';
+import { openSettingsTab } from '../../../lib/settingsNav';
 import type { OpenRightDockSubagentDetail } from '../../../lib/subagentNav';
 import type { SwarmMember } from '../../../types';
+import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { applySubagentEvent } from '../chat/hooks/useSubagentEvents';
 import { GlobalSubagentsView } from './GlobalSubagentsView';
 import { SubagentInspectorHeader } from './SubagentInspectorHeader';
@@ -24,7 +27,6 @@ import {
 } from './subagentInspectorHelpers';
 import { useGlobalSubagents } from './useGlobalSubagents';
 import { useSubagentInspectorThread } from './useSubagentInspectorThread';
-import { ThemeHeroFigure } from '../../theme/ThemeHeroFigure';
 import '../chat.css';
 import './subagents.css';
 
@@ -314,6 +316,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     setAutoScrollPaused(false);
   };
 
+  const isThreadLoading = scope === 'thread' && loading && !thread;
   const isThreadEmpty =
     scope === 'thread' && !loading && (!thread || (!hasRuns && !hasSwarm));
   const threadScopeBadgeCount =
@@ -404,32 +407,49 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
           onFocusThread={(tid) => handleJumpToThread(tid)}
           onToggleHistory={() => setIncludeHistory((prev) => !prev)}
         />
+      ) : isThreadLoading ? (
+        <div className="subagent-inspector__empty" data-testid="subagent-inspector-loading">
+          <AgentStatusIndicator status="running" size={14} />
+          <strong>Loading subagents…</strong>
+          <span>Syncing thread orchestration telemetry.</span>
+        </div>
       ) : isThreadEmpty ? (
         <div className="subagent-inspector__empty" data-testid="subagent-inspector-empty">
-          <div style={{ margin: '0 auto 4px' }}>
-            <ThemeHeroFigure variant="card" />
+          <div className="subagent-inspector__empty-emblem" aria-hidden="true">
+            <Waypoints size={20} strokeWidth={1.65} />
           </div>
           <strong>No subagents active yet</strong>
           <span>
             Subagents and Swarms launched by the main agent will stream step by step here.
           </span>
-          {globalSnapshot.totalCount > 0 && (
+          <div className="subagent-inspector__empty-actions">
+            {globalSnapshot.totalCount > 0 && (
+              <button
+                type="button"
+                className="subagent-inspector__empty-cta"
+                onClick={() => handleSelectScope('all')}
+              >
+                {globalSnapshot.activeCount > 0
+                  ? `View ${globalSnapshot.activeCount} live across all threads`
+                  : `Browse ${globalSnapshot.totalCount} across all threads`}
+              </button>
+            )}
             <button
               type="button"
-              className="subagent-inspector__empty-cta"
-              onClick={() => handleSelectScope('all')}
+              className="subagent-inspector__empty-cta subagent-inspector__empty-cta--secondary"
+              onClick={() => openSettingsTab('subagents')}
             >
-              {globalSnapshot.activeCount > 0
-                ? `View ${globalSnapshot.activeCount} live across all threads`
-                : `Browse ${globalSnapshot.totalCount} across all threads`}
+              <SlidersHorizontal size={12} aria-hidden="true" />
+              <span>Configure subagents</span>
             </button>
-          )}
+          </div>
         </div>
       ) : mode === 'swarm' && swarmState ? (
         <SwarmBoardInspector
           threadId={thread?.id ?? null}
           swarmState={swarmState}
           parentModelLabel={parentModelLabel}
+          parentProvider={thread?.provider ?? null}
           subagentRuns={runs}
           onInspectWorker={handleInspectWorker}
           onSwarmUpdated={(nextSwarm) =>

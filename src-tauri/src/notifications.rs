@@ -953,13 +953,16 @@ pub fn upsert_model_quota_exhausted_notification(
         .unwrap_or_default();
     let body = format!("{display_name} llegó al 0% en «{window_name}»{reset_suffix}. Cambiá de modelo o revisá tus cuotas.");
 
+    let has_reset_cycle = resets_at.map(str::trim).is_some_and(|s| !s.is_empty());
+
     {
         let mut items = notifications().lock().unwrap();
-        let already_unread = items.iter().any(|item| {
+        let already_recorded = items.iter().any(|item| {
             item.get("id").and_then(|v| v.as_str()) == Some(record_id.as_str())
-                && !item.get("isRead").and_then(|v| v.as_bool()).unwrap_or(false)
+                && (has_reset_cycle
+                    || !item.get("isRead").and_then(|v| v.as_bool()).unwrap_or(false))
         });
-        if already_unread {
+        if already_recorded {
             return None;
         }
         items.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(record_id.as_str()));
@@ -1361,6 +1364,22 @@ mod tests {
             .filter(|r| r["id"] == expected_id)
             .count();
         assert_eq!(count, 1);
+
+        // Marking the record as read must NOT cause the same reset-cycle key to recreate an unread alert
+        let _ = notifications_mark_read_direct(Some(json!({
+            "request": { "recordId": &expected_id }
+        })));
+        let after_read = upsert_model_quota_exhausted_notification(
+            &key,
+            "antigravity",
+            "Antigravity",
+            "Gemini 4 Argon (Gemini 4 Argon Weekly Limit)",
+            Some("2026-11-22T05:16:50Z"),
+        );
+        assert!(
+            after_read.is_none(),
+            "already-recorded reset cycle must stay deduplicated even after being marked read"
+        );
     }
 
     fn center_test_lock() -> &'static Mutex<()> {

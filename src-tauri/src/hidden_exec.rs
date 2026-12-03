@@ -188,13 +188,25 @@ pub fn spawn_streaming_with_env(
     cwd: Option<&Path>,
     extra_env: &[(&str, &str)],
 ) -> std::io::Result<HiddenChild> {
+    spawn_streaming_with_env_and_strips(program, args, cwd, extra_env, &[])
+}
+
+/// Spawns `program` with `args`, child-scoped environment overrides, and
+/// explicit environment variable keys removed from the inherited block.
+pub fn spawn_streaming_with_env_and_strips(
+    program: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    extra_env: &[(&str, &str)],
+    strip_keys: &[&str],
+) -> std::io::Result<HiddenChild> {
     #[cfg(windows)]
     {
-        windows_impl::spawn_streaming_with_env(program, args, cwd, extra_env)
+        windows_impl::spawn_streaming_with_env(program, args, cwd, extra_env, strip_keys)
     }
     #[cfg(not(windows))]
     {
-        portable_impl::spawn_streaming_with_env(program, args, cwd, extra_env)
+        portable_impl::spawn_streaming_with_env(program, args, cwd, extra_env, strip_keys)
     }
 }
 
@@ -205,11 +217,22 @@ pub fn spawn_streaming_with_owned_env(
     cwd: Option<&Path>,
     extra_env: &[(String, String)],
 ) -> std::io::Result<HiddenChild> {
+    spawn_streaming_with_owned_env_and_strips(program, args, cwd, extra_env, &[])
+}
+
+/// Owned-pair wrapper around [`spawn_streaming_with_env_and_strips`].
+pub fn spawn_streaming_with_owned_env_and_strips(
+    program: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    extra_env: &[(String, String)],
+    strip_keys: &[&str],
+) -> std::io::Result<HiddenChild> {
     let borrowed: Vec<(&str, &str)> = extra_env
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    spawn_streaming_with_env(program, args, cwd, &borrowed)
+    spawn_streaming_with_env_and_strips(program, args, cwd, &borrowed, strip_keys)
 }
 
 #[cfg(windows)]
@@ -663,6 +686,14 @@ mod windows_impl {
         base: Vec<(String, String)>,
         extra_env: &[(&str, &str)],
     ) -> Vec<u16> {
+        build_windows_environment_block_with_strips(base, extra_env, &[])
+    }
+
+    pub(super) fn build_windows_environment_block_with_strips(
+        base: Vec<(String, String)>,
+        extra_env: &[(&str, &str)],
+        strip_keys: &[&str],
+    ) -> Vec<u16> {
         let mut merged: std::collections::BTreeMap<String, (String, String)> =
             std::collections::BTreeMap::new();
         for (key, value) in base {
@@ -672,6 +703,12 @@ mod windows_impl {
             }
             let clean_val: String = value.chars().filter(|&ch| ch != '\0').collect();
             merged.insert(clean_key.to_uppercase(), (clean_key, clean_val));
+        }
+        for &strip_key in strip_keys {
+            let clean_strip: String = strip_key.chars().filter(|&ch| ch != '\0').collect();
+            if !clean_strip.trim().is_empty() {
+                merged.remove(&clean_strip.trim().to_uppercase());
+            }
         }
         merged
             .entry("AGY_CLI_DISABLE_AUTO_UPDATE".to_string())
@@ -688,6 +725,12 @@ mod windows_impl {
             }
             let clean_val: String = value.chars().filter(|&ch| ch != '\0').collect();
             merged.insert(clean_key.to_uppercase(), (clean_key, clean_val));
+        }
+        for &strip_key in strip_keys {
+            let clean_strip: String = strip_key.chars().filter(|&ch| ch != '\0').collect();
+            if !clean_strip.trim().is_empty() {
+                merged.remove(&clean_strip.trim().to_uppercase());
+            }
         }
 
         let mut block = Vec::new();
@@ -709,6 +752,7 @@ mod windows_impl {
         args: &[&str],
         cwd: Option<&Path>,
         extra_env: &[(&str, &str)],
+        strip_keys: &[&str],
     ) -> io::Result<super::HiddenChild> {
         let base_env: Vec<(String, String)> = std::env::vars_os()
             .map(|(k, v)| {
@@ -718,7 +762,8 @@ mod windows_impl {
                 )
             })
             .collect();
-        let mut env_block = build_windows_environment_block(base_env, extra_env);
+        let mut env_block =
+            build_windows_environment_block_with_strips(base_env, extra_env, strip_keys);
         unsafe {
             let mut attributes = SecurityAttributes {
                 n_length: std::mem::size_of::<SecurityAttributes>() as u32,
@@ -868,6 +913,7 @@ mod portable_impl {
         args: &[&str],
         cwd: Option<&Path>,
         extra_env: &[(&str, &str)],
+        strip_keys: &[&str],
     ) -> io::Result<super::HiddenChild> {
         let mut cmd = Command::new(program);
         cmd.args(args);
@@ -878,6 +924,11 @@ mod portable_impl {
         for &(key, value) in extra_env {
             if !key.trim().is_empty() {
                 cmd.env(key, value);
+            }
+        }
+        for &strip_key in strip_keys {
+            if !strip_key.trim().is_empty() {
+                cmd.env_remove(strip_key.trim());
             }
         }
         cmd.stdin(Stdio::piped())

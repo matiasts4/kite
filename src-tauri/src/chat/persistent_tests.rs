@@ -15,6 +15,7 @@
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
             permission_mode: permission_mode.map(str::to_string),
+            orchestrator: None,
         }
     }
 
@@ -108,6 +109,68 @@
             normalized.windows(2).any(|pair| pair == ["--effort", "low"]),
             "minimal must normalize to low for agy CLI, got: {normalized:?}"
         );
+    }
+
+    #[test]
+    fn antigravity_args_passes_settings_only_for_orchestrator_models_and_respawns_on_role_change() {
+        let declared = declaration("antigravity").expect("antigravity declaration");
+        let sel_a = crate::chat::models::OrchestratorSelection {
+            planner: Some(crate::chat::models::OrchestratorRoleSelection {
+                model_id: "gemini-4-carbon".to_string(),
+                effort: "high".to_string(),
+            }),
+            executor: Some(crate::chat::models::OrchestratorRoleSelection {
+                model_id: "claude-sonnet-5-5".to_string(),
+                effort: "medium".to_string(),
+            }),
+        };
+
+        let orch_controls = PersistentControls {
+            model: Some("gemini-pro-orchestrator-neon".to_string()),
+            effort: Some("xhigh".to_string()),
+            permission_mode: Some("fullAccess".to_string()),
+            orchestrator: Some(sel_a.clone()),
+        };
+        let args = antigravity_args(&declared, &orch_controls, None);
+        assert!(!args.iter().any(|a| a == "--effort"), "orchestrator must omit --effort: {args:?}");
+        let settings_flag = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .map(|pair| pair[1].clone())
+            .expect("expected --settings on orchestrator antigravity_args");
+        let parsed: Value = serde_json::from_str(&settings_flag).unwrap();
+        assert_eq!(parsed["orchestrator"]["planner"], "Gemini 4 Carbon (High)");
+        assert_eq!(parsed["orchestrator"]["executor"], "Claude Sonnet 5.5 (Medium)");
+
+        let non_orch = PersistentControls {
+            model: Some("gemini-4-neon".to_string()),
+            effort: Some("high".to_string()),
+            permission_mode: Some("fullAccess".to_string()),
+            orchestrator: Some(sel_a),
+        };
+        let non_orch_args = antigravity_args(&declared, &non_orch, None);
+        assert!(
+            !non_orch_args.iter().any(|a| a == "--settings"),
+            "non-orchestrator model must never emit --settings: {non_orch_args:?}"
+        );
+
+        // Once spawned, changing planner/executor invalidates update_controls so SessionManager respawns with new --settings
+        let mut session = AntigravitySession::new(orch_controls);
+        session.mark_spawned_for_test();
+        let sel_b = crate::chat::models::OrchestratorSelection {
+            planner: Some(crate::chat::models::OrchestratorRoleSelection {
+                model_id: "gemini-4-argon".to_string(),
+                effort: "low".to_string(),
+            }),
+            executor: None,
+        };
+        let changed = PersistentControls {
+            model: Some("gemini-pro-orchestrator-neon".to_string()),
+            effort: None,
+            permission_mode: Some("fullAccess".to_string()),
+            orchestrator: Some(sel_b),
+        };
+        assert!(!session.update_controls(&changed));
     }
 
     #[test]
@@ -228,26 +291,48 @@
     }
 
     #[test]
-    fn the_implemented_wires_are_antigravity_and_opencode() {
-        assert!(has_persistent_wire("antigravity"));
-        assert!(has_persistent_wire("agy"));
-        assert!(has_persistent_wire("opencode"));
-        assert!(has_persistent_wire("grok"));
-        for driver in ["codex", "claude", "gemini", "cursor", "unknown"] {
-            assert!(!has_persistent_wire(driver), "{driver} has no implemented wire");
+    fn the_implemented_wires_cover_all_22_persistent_providers() {
+        for driver in [
+            "antigravity",
+            "agy",
+            "opencode",
+            "grok",
+            "codex",
+            "claude",
+            "pi",
+            "cursor",
+            "copilot",
+            "kimi",
+            "droid",
+            "opencode2",
+            "kiro",
+            "cline",
+            "goose",
+            "qwen-code",
+            "hermes",
+            "aug",
+            "devin",
+            "omp",
+            "kilo",
+            "mimo-code",
+            "codebuddy",
+        ] {
+            assert!(has_persistent_wire(driver), "{driver} should have an implemented wire");
+            assert!(unsupported_wire(driver).is_none(), "{driver} should not be refused");
         }
+        assert!(!has_persistent_wire("gemini"));
+        assert!(!has_persistent_wire("unknown"));
+        assert!(unsupported_wire("gemini").is_some());
     }
 
     #[test]
-    fn codex_records_the_documented_app_server_command_and_refuses_it() {
+    fn codex_records_the_documented_app_server_command_and_is_supported() {
         assert_eq!(CODEX_APP_SERVER_ARGS, ["app-server", "--listen", "stdio://"]);
-
-        let refusal = unsupported_wire("codex").expect("codex must be refused");
-        assert!(refusal.starts_with("Unsupported:"), "{refusal}");
-        assert!(refusal.contains("app-server"), "{refusal}");
-        assert!(refusal.contains("request frame"), "{refusal}");
+        assert!(unsupported_wire("codex").is_none());
         assert!(unsupported_wire("antigravity").is_none());
         assert!(unsupported_wire("opencode").is_none());
+        assert!(unsupported_wire("claude").is_none());
+        assert!(unsupported_wire("pi").is_none());
     }
 
     #[test]

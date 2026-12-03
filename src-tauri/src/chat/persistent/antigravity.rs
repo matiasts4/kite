@@ -85,6 +85,23 @@ pub fn antigravity_args(
         }
     }
 
+    if declared.accepts_model
+        && controls
+            .model
+            .as_deref()
+            .is_some_and(crate::chat::models::is_antigravity_orchestrator_model)
+    {
+        if let Some(ref selection) = controls.orchestrator {
+            let cached_models = crate::chat::models::cached_provider_models("antigravity", None);
+            if let Some(settings_json) =
+                crate::chat::models::build_agy_orchestrator_settings_json(selection, &cached_models)
+            {
+                args.push("--settings".to_string());
+                args.push(settings_json);
+            }
+        }
+    }
+
     args
 }
 

@@ -489,4 +489,29 @@ mod tests {
         assert!(!status.shortcut.is_empty());
         assert!(!status.fallback.is_empty());
     }
+
+    #[test]
+    fn debug_tauri_context_preserves_borderless_main_window_config() {
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let config = context.config();
+        let main_window = config
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == "main")
+            .expect("main window config must exist");
+
+        assert!(
+            !main_window.decorations,
+            "main window must keep decorations=false so OS titlebar does not stack above custom TitleBar"
+        );
+        assert_eq!(main_window.width, 1400.0);
+        assert_eq!(main_window.height, 900.0);
+        assert!(main_window.center);
+
+        if cfg!(debug_assertions) {
+            assert_eq!(config.product_name.as_deref(), Some("Kite Code (Dev)"));
+            assert_eq!(config.identifier, "dev.kite.code.dev");
+        }
+    }
 }

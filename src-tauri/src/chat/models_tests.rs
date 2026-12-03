@@ -647,10 +647,181 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)
 
     #[test]
     fn all_providers_default_to_and_accept_full_access_mode() {
-        for provider in ["antigravity", "claude", "codex", "cursor", "gemini", "grok", "opencode"] {
+        for provider in crate::chat::models::THREAD_PROVIDERS {
             assert_eq!(default_mode(provider), "fullAccess", "{provider} should default to fullAccess");
             assert!(mode_ok(provider, "fullAccess"), "{provider} should accept fullAccess");
             assert!(mode_ok(provider, "acceptEdits"), "{provider} should accept acceptEdits");
             assert!(mode_ok(provider, "readOnly"), "{provider} should accept readOnly");
         }
+    }
+
+    #[test]
+    fn chat_provider_descriptor_classifies_all_four_states_and_exposes_23_providers() {
+        use crate::chat::models::{build_chat_provider_descriptor_with, list_chat_providers_snapshot, THREAD_PROVIDERS};
+
+        assert_eq!(THREAD_PROVIDERS.len(), 23);
+        let snap = list_chat_providers_snapshot();
+        let list = snap["providers"].as_array().expect("providers array");
+        assert_eq!(list.len(), 23);
+
+        let missing = build_chat_provider_descriptor_with("copilot", false, None, None, None, vec![]);
+        assert_eq!(missing["status"], "missing-binary");
+        assert_eq!(missing["accountHomeVariable"], "COPILOT_HOME");
+        assert_eq!(missing["transportKind"], "acp");
+
+        let too_old = build_chat_provider_descriptor_with(
+            "grok",
+            true,
+            Some("1.0.50"),
+            Some(false),
+            Some(true),
+            vec![],
+        );
+        assert_eq!(too_old["status"], "too-old");
+        assert_eq!(too_old["minVersion"], "1.0.77");
+        assert_eq!(too_old["detectedVersion"], "1.0.50");
+
+        let signed_out = build_chat_provider_descriptor_with(
+            "codex",
+            true,
+            Some("0.167.0"),
+            Some(true),
+            Some(false),
+            vec![],
+        );
+        assert_eq!(signed_out["status"], "signed-out");
+        assert_eq!(signed_out["transportKind"], "codex-app-server");
+        assert_eq!(signed_out["accountHomeVariable"], "CODEX_HOME");
+
+        let ready = build_chat_provider_descriptor_with(
+            "pi",
+            true,
+            Some("1.5.0"),
+            Some(true),
+            Some(true),
+            vec![],
+        );
+        assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["transportKind"], "pi-rpc");
+        assert_eq!(ready["accountHomeVariable"], "PI_CODING_AGENT_DIR");
+    }
+
+    #[test]
+    fn antigravity_orchestrator_config_formats_parses_and_reads_settings_with_bom() {
+        let raw_catalog = "\
+gemini-4-neon-low\tGemini 4 Neon (Low)
+gemini-4-neon-medium\tGemini 4 Neon (Medium)
+gemini-4-neon-high\tGemini 4 Neon (High)
+gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)
+gemini-4-carbon-medium\tGemini 4 Carbon (Medium)
+gemini-4-carbon-high\tGemini 4 Carbon (High)
+gemini-4-argon-low\tGemini 4 Argon (Low)
+gemini-4-argon-high\tGemini 4 Argon (High)
+gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)
+gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)
+claude-opus-5-5-low\tClaude Opus 5.5 (Low)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+gemini-pro-orchestrator\tOrchestrator (Carbon)
+gemini-pro-orchestrator-argon\tOrchestrator (Argon)
+";
+        let models = parse_agy_models(raw_catalog);
+
+        // Role serialization formats "<Model Name> (<Tier>)" and clamps unsupported tiers
+        assert_eq!(
+            format_agy_orchestrator_role("gemini-4-neon", "xhigh", &models).as_deref(),
+            Some("Gemini 4 Neon (XHigh)")
+        );
+        assert_eq!(
+            format_agy_orchestrator_role("claude-sonnet-5-5", "xhigh", &models).as_deref(),
+            Some("Claude Sonnet 5.5 (High)")
+        );
+        assert_eq!(
+            parse_agy_orchestrator_role("Gemini 4 Neon (XHigh)", &models),
+            Some(OrchestratorRoleSelection {
+                model_id: "gemini-4-neon".to_string(),
+                effort: "xhigh".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_agy_orchestrator_role("claude-sonnet-5-5-medium", &models),
+            Some(OrchestratorRoleSelection {
+                model_id: "claude-sonnet-5-5".to_string(),
+                effort: "medium".to_string(),
+            })
+        );
+
+        let settings_dir = std::env::temp_dir().join(format!(
+            "kite-agy-orch-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let settings_path = settings_dir.join("settings.json");
+
+        // Missing file fails safely to empty selection
+        let missing = read_agy_orchestrator_settings_at(&settings_path, &models);
+        assert_eq!(missing, OrchestratorSelection::default());
+
+        // Malformed file fails safely to empty selection
+        std::fs::write(&settings_path, "{broken").unwrap();
+        assert_eq!(
+            read_agy_orchestrator_settings_at(&settings_path, &models),
+            OrchestratorSelection::default()
+        );
+
+        // BOM + valid orchestrator role settings (plus disallowed role filtered out)
+        let bom_json = "\u{FEFF}{\"orchestrator\":{\"planner\":\"Gemini 4 Carbon (High)\",\"executor\":\"Claude Sonnet 5.5 (Medium)\"}}";
+        std::fs::write(&settings_path, bom_json).unwrap();
+        let loaded = read_agy_orchestrator_settings_at(&settings_path, &models);
+        assert_eq!(
+            loaded,
+            OrchestratorSelection {
+                planner: Some(OrchestratorRoleSelection {
+                    model_id: "gemini-4-carbon".to_string(),
+                    effort: "high".to_string(),
+                }),
+                executor: Some(OrchestratorRoleSelection {
+                    model_id: "claude-sonnet-5-5".to_string(),
+                    effort: "medium".to_string(),
+                }),
+            }
+        );
+
+        let serialized = build_agy_orchestrator_settings_json(&loaded, &models).unwrap();
+        let reparsed: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed["orchestrator"]["planner"], "Gemini 4 Carbon (High)");
+        assert_eq!(reparsed["orchestrator"]["executor"], "Claude Sonnet 5.5 (Medium)");
+
+        let config = antigravity_orchestrator_config_with(&models, &loaded);
+        let planner_ids: Vec<&str> = config["planners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .collect();
+        let executor_ids: Vec<&str> = config["executors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            planner_ids,
+            vec!["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5"]
+        );
+        assert_eq!(
+            executor_ids,
+            vec!["gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"]
+        );
+        assert_eq!(config["current"]["planner"]["modelId"], "gemini-4-carbon");
+        assert_eq!(config["current"]["executor"]["modelId"], "claude-sonnet-5-5");
+        assert_eq!(config["defaults"]["planner"]["modelId"], "gemini-4-neon");
+        assert_eq!(config["defaults"]["executor"]["modelId"], "gemini-4-hydrogen");
+
+        let _ = std::fs::remove_dir_all(&settings_dir);
     }

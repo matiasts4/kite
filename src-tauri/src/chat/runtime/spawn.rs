@@ -361,6 +361,89 @@ fn infer_settled_run_outcome(thread_id: &str, run_id: &str) -> &'static str {
     "completed"
 }
 
+/// Compute the hard ceiling (in seconds) for an autonomous turn that may receive
+/// active-subagent grace extensions past its base `maxDurationSecs` cap.
+pub fn autonomous_hard_timeout_secs(base_secs: u64) -> u64 {
+    let clamped = base_secs.clamp(30, 7200);
+    clamped.saturating_mul(2).min(7200).max(clamped)
+}
+
+/// Compute the outer settlement-waiter timeout for routines & playbooks so the
+/// subagent-aware `watch_agent_turn_lifecycle` watchdog owns the `1x -> 2x`
+/// enforcement window while the outer waiter retains a bounded fallback ceiling.
+pub fn autonomous_outer_wait_timeout(configured_max_secs: Option<u64>, fallback_secs: u64) -> std::time::Duration {
+    match configured_max_secs.filter(|&s| s > 0) {
+        Some(base) => {
+            let hard = autonomous_hard_timeout_secs(base);
+            std::time::Duration::from_secs(hard.saturating_add(15))
+        }
+        None => std::time::Duration::from_secs(fallback_secs.clamp(30, 7200)),
+    }
+}
+
+/// Resolve the wall-clock duration cap for an agent turn.
+/// `maxDurationSecs` only guards autonomous background runs (routines & playbooks);
+/// interactive user-directed Agent chats (`is_autonomous_run == false`) are never
+/// terminated by a wall-clock timeout.
+pub fn resolve_turn_max_duration(
+    autonomy_max_secs: Option<u64>,
+    is_autonomous_run: bool,
+) -> Option<std::time::Duration> {
+    if !is_autonomous_run {
+        return None;
+    }
+    autonomy_max_secs
+        .filter(|&s| s > 0)
+        .map(std::time::Duration::from_secs)
+}
+
+/// Returns true when any non-terminal child subagent linked to `parent_thread_id`
+/// currently has an active, unfinished run in `live_turns()`.
+/// Never nests `persist::threads()` and `live_turns()` locks.
+fn has_live_child_subagents(parent_thread_id: &str) -> bool {
+    let child_ids: Vec<String> = {
+        let Ok(threads_guard) = crate::persist::threads().lock() else {
+            return false;
+        };
+        let Some(thread) = threads_guard
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(parent_thread_id))
+        else {
+            return false;
+        };
+        thread
+            .get("subagentRuns")
+            .and_then(Value::as_array)
+            .map(|runs| {
+                runs.iter()
+                    .filter(|run| {
+                        !matches!(
+                            run.get("status").and_then(Value::as_str),
+                            Some("completed" | "failed" | "killed")
+                        )
+                    })
+                    .filter_map(|run| run.get("childThreadId").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if child_ids.is_empty() {
+        return false;
+    }
+    let Ok(live) = live_turns().lock() else {
+        return false;
+    };
+    child_ids.iter().any(|child_id| {
+        live.by_thread
+            .get(child_id)
+            .and_then(|rid| live.runs.get(rid))
+            .is_some_and(|r| !r.finished && !r.closing)
+    })
+}
+
 pub fn watch_agent_turn_lifecycle(
     thread_id: &str,
     run_id: &str,
@@ -369,22 +452,61 @@ pub fn watch_agent_turn_lifecycle(
     skill_ids: &[String],
     max_duration: Option<std::time::Duration>,
 ) {
-    let deadline = max_duration.map(|d| std::time::Instant::now() + d);
+    let started_at = std::time::Instant::now();
+    let mut deadline = max_duration.map(|d| started_at + d);
+    let hard_deadline = max_duration.map(|d| {
+        let doubled = d.saturating_mul(2);
+        let capped = doubled.min(std::time::Duration::from_secs(7200)).max(d);
+        started_at + capped
+    });
+    let grace_slice = max_duration
+        .map(|d| {
+            (d / 4).clamp(
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_secs(60),
+            )
+        })
+        .unwrap_or_else(|| std::time::Duration::from_millis(500));
     let mut timed_out = false;
 
     {
         let mut guard = live_turns().lock().unwrap();
         loop {
-            let still_active = guard
-                .runs
-                .get(run_id)
-                .is_some_and(|r| !r.finished && !r.closing);
-            if !still_active {
+            let Some(run) = guard.runs.get(run_id) else {
+                break;
+            };
+            if run.finished {
                 break;
             }
+            let closing = run.closing;
             if let Some(dl) = deadline {
+                if closing {
+                    let (next_guard, _) = super::state::live_cv()
+                        .wait_timeout(guard, std::time::Duration::from_millis(50))
+                        .unwrap();
+                    guard = next_guard;
+                    continue;
+                }
                 let now = std::time::Instant::now();
                 if now >= dl {
+                    let hard_dl = hard_deadline.unwrap_or(dl);
+                    if now < hard_dl {
+                        drop(guard);
+                        let child_live = has_live_child_subagents(thread_id);
+                        guard = live_turns().lock().unwrap();
+                        let still_running = guard
+                            .runs
+                            .get(run_id)
+                            .is_some_and(|r| !r.finished && !r.closing);
+                        if !still_running {
+                            continue;
+                        }
+                        if child_live {
+                            let after_now = std::time::Instant::now();
+                            deadline = Some((after_now + grace_slice).min(hard_dl));
+                            continue;
+                        }
+                    }
                     timed_out = true;
                     break;
                 }
@@ -405,7 +527,7 @@ pub fn watch_agent_turn_lifecycle(
         emit_notice_item(
             thread_id,
             run_id,
-            &format!("Agent turn exceeded maxDurationSecs ({secs}s) and was stopped."),
+            &format!("Autonomous agent run exceeded maxDurationSecs ({secs}s) and was stopped."),
         );
         super::pipeline::cancel_host_approvals_for_thread(thread_id);
         let child = {
@@ -424,7 +546,7 @@ pub fn watch_agent_turn_lifecycle(
             run_id,
             false,
             false,
-            &format!("Agent turn exceeded maximum duration of {secs}s."),
+            &format!("Autonomous agent run exceeded maximum duration of {secs}s."),
         );
     }
 
@@ -473,6 +595,23 @@ pub fn launch_provider(
         model.as_deref(),
         raw_effort.as_deref(),
     );
+    let raw_orchestrator = crate::chat::models::extract_orchestrator_selection(thread);
+    let effective_orchestrator = if provider == "antigravity"
+        && model
+            .as_deref()
+            .is_some_and(crate::chat::models::is_antigravity_orchestrator_model)
+    {
+        let cached_models = crate::chat::models::cached_provider_models(
+            &provider,
+            binding.as_ref().and_then(|b| b.connection_id.as_deref()),
+        );
+        Some(crate::chat::models::resolve_effective_antigravity_orchestrator(
+            raw_orchestrator.as_ref(),
+            &cached_models,
+        ))
+    } else {
+        None
+    };
     let workspace_id = thread.get("workspaceId").and_then(|v| v.as_str()).map(|s| s.to_string());
     let custom_cwd = thread
         .get("worktreePath")
@@ -565,8 +704,15 @@ pub fn launch_provider(
             Some(&cwd),
             &disabled_plugin_ids,
         );
-        let compiled_instructions =
-            merge_instructions_with_plugin_context(base_instructions, plugin_ctx);
+        let turn0_snapshot = build_turn0_workspace_snapshot(
+            &cwd,
+            is_attached_workspace,
+            &disabled_plugin_ids,
+        );
+        let compiled_instructions = merge_instructions_with_plugin_context(
+            merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
+            turn0_snapshot,
+        );
 
         let autonomy_cfg = profile_id
             .as_deref()
@@ -585,10 +731,14 @@ pub fn launch_provider(
                     .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
                     .collect()
             };
-            let max_dur = autonomy_cfg
-                .max_duration_secs
-                .filter(|&s| s > 0)
-                .map(std::time::Duration::from_secs);
+            let is_autonomous_run = {
+                let live = live_turns().lock().unwrap();
+                live.runs
+                    .get(&run_id)
+                    .is_some_and(|run| run.routine_id.is_some())
+            };
+            let max_dur =
+                resolve_turn_max_duration(autonomy_cfg.max_duration_secs, is_autonomous_run);
             let watch_tid = thread_id.clone();
             let watch_rid = run_id.clone();
             let watch_aid = aid.to_string();
@@ -647,11 +797,16 @@ pub fn launch_provider(
                     agent: agent.as_deref(),
                 }
             };
-            build_spawn_with_instructions(
+            build_spawn_with_options(
                 cand_provider,
                 &mode,
                 &cand_values,
                 if is_primary { effort.as_deref() } else { None },
+                if is_primary {
+                    effective_orchestrator.as_ref()
+                } else {
+                    None
+                },
                 &effective_prompt,
                 compiled_instructions.as_deref(),
             )
@@ -726,6 +881,16 @@ pub fn launch_provider(
                         if switched_provider { None } else { model.as_deref() },
                     );
                 }
+                if !switched_provider {
+                    if let Some((home_var, home_path)) =
+                        crate::chat::provider_env::account_home_override_for_connection(
+                            &active_provider,
+                            plan.connection_id.as_deref(),
+                        )
+                    {
+                        upsert_env_var(&mut dispatch_env, &home_var, &home_path);
+                    }
+                }
                 let persistent_enabled = persistent_sessions_enabled();
                 let mut fallback_notice_emitted = false;
                 if send_route(&active_provider, persistent_enabled) == SendRoute::Persistent {
@@ -758,6 +923,11 @@ pub fn launch_provider(
                             model: if switched_provider { None } else { model.clone() },
                             effort: if switched_provider { None } else { effort.clone() },
                             permission_mode: Some(mode.clone()),
+                            orchestrator: if switched_provider {
+                                None
+                            } else {
+                                effective_orchestrator.clone()
+                            },
                         };
                         let cwd_for_prepare = cwd.clone();
                         let recipe_for_prepare = recipe.clone();
@@ -796,6 +966,20 @@ pub fn launch_provider(
                                         | super::state::TransportKind::OpenCodeServer
                                         | super::state::TransportKind::GrokAgent => {
                                             crate::chat::session::SessionWeight::Multiplexed
+                                        }
+                                        super::state::TransportKind::GenericAcp => {
+                                            if crate::chat::acp_engine::acp_spec(&selected.driver)
+                                                .is_some_and(|spec| spec.multiplex)
+                                            {
+                                                crate::chat::session::SessionWeight::Multiplexed
+                                            } else {
+                                                crate::chat::session::SessionWeight::HeavyProcess
+                                            }
+                                        }
+                                        super::state::TransportKind::CodexAppServer
+                                        | super::state::TransportKind::ClaudeStream
+                                        | super::state::TransportKind::PiRpc => {
+                                            crate::chat::session::SessionWeight::HeavyProcess
                                         }
                                     };
                                     persistent_permit = crate::chat::session::global_process_governor()
@@ -997,6 +1181,20 @@ pub fn list_available_providers() -> Vec<&'static str> {
     if resolve_bin("opencode", &opencode_fallbacks).is_some() {
         available.push("OpenCode");
     }
+    if resolve_bin("pi", &[]).is_some() {
+        available.push("Pi");
+    }
+    for spec in crate::chat::acp_engine::all_acp_specs() {
+        if matches!(
+            spec.id,
+            "antigravity" | "cursor" | "grok" | "opencode"
+        ) {
+            continue;
+        }
+        if resolve_bin(spec.command, &[]).is_some() {
+            available.push(spec.display_name);
+        }
+    }
     available
 }
 
@@ -1022,7 +1220,8 @@ impl SpawnEndpoint {
 }
 
 pub fn spawn_endpoint(provider: &str) -> Option<SpawnEndpoint> {
-    let endpoint = match provider {
+    let canon = crate::chat::models::canonical_thread_provider_id(provider).unwrap_or(provider);
+    let endpoint = match canon {
         "antigravity" | "agy" => SpawnEndpoint {
             endpoint_id: "agy -p",
             model_by_default: true,
@@ -1070,7 +1269,21 @@ pub fn spawn_endpoint(provider: &str) -> Option<SpawnEndpoint> {
             accepts_model: false,
             accepts_session: false,
         },
-        _ => return None,
+        "pi" => SpawnEndpoint {
+            endpoint_id: "pi --mode rpc",
+            model_by_default: true,
+            accepts_model: true,
+            accepts_session: true,
+        },
+        other => {
+            let spec = crate::chat::acp_engine::acp_spec(other)?;
+            SpawnEndpoint {
+                endpoint_id: spec.command,
+                model_by_default: true,
+                accepts_model: true,
+                accepts_session: true,
+            }
+        }
     };
     Some(endpoint)
 }
@@ -1184,6 +1397,26 @@ pub fn format_instruction_envelope(instructions: &str, prompt: &str) -> String {
         "--- Agent Instructions & Context ---\n{}\n--- End Agent Instructions ---\n\n{}",
         trimmed, prompt
     )
+}
+
+fn build_turn0_workspace_snapshot(
+    cwd: &Path,
+    is_attached_workspace: bool,
+    disabled_plugin_ids: &[String],
+) -> Option<String> {
+    if !is_attached_workspace
+        || crate::plugins::is_plugin_disabled(disabled_plugin_ids, "kite-ctx")
+        || std::env::var("KITE_CTX_DISABLED").ok().as_deref() == Some("1")
+    {
+        return None;
+    }
+    let snap = kite_ctx::build_workspace_snapshot(cwd, &kite_ctx::SnapshotOptions::default());
+    let text = snap.text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
 }
 
 fn merge_instructions_with_plugin_context(
@@ -1331,6 +1564,20 @@ pub fn spawn_args_with_instructions(
     prompt: &str,
     instructions: Option<&str>,
 ) -> Result<SpawnArgs, String> {
+    spawn_args_with_options(provider, mode, values, effort, None, prompt, instructions)
+}
+
+/// Builds the argument vector for one spawn endpoint, including per-session
+/// orchestrator configuration when supported by the provider CLI.
+pub fn spawn_args_with_options(
+    provider: &str,
+    mode: &str,
+    values: &SendValues<'_>,
+    effort: Option<&str>,
+    orchestrator: Option<&crate::chat::models::OrchestratorSelection>,
+    prompt: &str,
+    instructions: Option<&str>,
+) -> Result<SpawnArgs, String> {
     let resolved = resolve_send(provider, values)?;
     let read_only = mode == "readOnly";
     let sent = prepare_prompt_arg(provider, mode, prompt, instructions);
@@ -1363,6 +1610,23 @@ pub fn spawn_args_with_instructions(
             {
                 args.push("--effort".into());
                 args.push(effort);
+            }
+            if resolved
+                .model
+                .is_some_and(crate::chat::models::is_antigravity_orchestrator_model)
+            {
+                if let Some(selection) = orchestrator {
+                    let cached_models = crate::chat::models::cached_provider_models("antigravity", None);
+                    if let Some(settings_json) =
+                        crate::chat::models::build_agy_orchestrator_settings_json(
+                            selection,
+                            &cached_models,
+                        )
+                    {
+                        args.push("--settings".into());
+                        args.push(settings_json);
+                    }
+                }
             }
             args
         }
@@ -1473,7 +1737,16 @@ pub fn spawn_args_with_instructions(
             args
         }
         "gemini" => vec!["--prompt".into(), sent],
-        other => return Err(format!("{other} has no local chat command in this build.")),
+        other => {
+            let canon = crate::chat::models::canonical_thread_provider_id(other).unwrap_or(other);
+            if canon == "pi" {
+                vec!["--mode".into(), "rpc".into()]
+            } else if let Some(spec) = crate::chat::acp_engine::acp_spec(canon) {
+                spec.build_args(Some(mode))
+            } else {
+                return Err(format!("{other} has no local chat command in this build."));
+            }
+        }
     };
     Ok(SpawnArgs {
         endpoint: resolved.endpoint,
@@ -1483,7 +1756,8 @@ pub fn spawn_args_with_instructions(
 
 pub fn resolve_spawn_program(provider: &str) -> Result<PathBuf, String> {
     let home = crate::quota::utils::user_home_dir();
-    let program = match provider {
+    let canon = crate::chat::models::canonical_thread_provider_id(provider).unwrap_or(provider);
+    let program = match canon {
         "antigravity" | "agy" => {
             crate::chat::utils::resolve_agy_bin().ok_or_else(|| {
                 let avail = list_available_providers().join(", ");
@@ -1537,7 +1811,14 @@ pub fn resolve_spawn_program(provider: &str) -> Result<PathBuf, String> {
             let avail = list_available_providers().join(", ");
             format!("Gemini CLI is not installed. Available providers: {avail}")
         })?,
-        other => return Err(format!("{other} has no local chat command in this build.")),
+        "pi" => crate::chat::persistent::resolve_pi_program()?,
+        other => {
+            if let Some(spec) = crate::chat::acp_engine::acp_spec(other) {
+                crate::chat::acp_engine::resolve_acp_program(spec)?
+            } else {
+                return Err(format!("{other} has no local chat command in this build."));
+            }
+        }
     };
     Ok(program)
 }
@@ -1560,7 +1841,27 @@ pub fn build_spawn_with_instructions(
     prompt: &str,
     instructions: Option<&str>,
 ) -> Result<SpawnPlan, String> {
-    let spawn = spawn_args_with_instructions(provider, mode, values, effort, prompt, instructions)?;
+    build_spawn_with_options(provider, mode, values, effort, None, prompt, instructions)
+}
+
+pub fn build_spawn_with_options(
+    provider: &str,
+    mode: &str,
+    values: &SendValues<'_>,
+    effort: Option<&str>,
+    orchestrator: Option<&crate::chat::models::OrchestratorSelection>,
+    prompt: &str,
+    instructions: Option<&str>,
+) -> Result<SpawnPlan, String> {
+    let spawn = spawn_args_with_options(
+        provider,
+        mode,
+        values,
+        effort,
+        orchestrator,
+        prompt,
+        instructions,
+    )?;
     let program = resolve_spawn_program(provider)?;
     Ok(SpawnPlan {
         endpoint: spawn.endpoint,
@@ -1787,6 +2088,168 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_turn_max_duration_skips_interactive_chats_and_enforces_autonomous_runs() {
+        assert_eq!(resolve_turn_max_duration(Some(900), false), None);
+        assert_eq!(
+            resolve_turn_max_duration(Some(900), true),
+            Some(std::time::Duration::from_secs(900))
+        );
+        assert_eq!(resolve_turn_max_duration(Some(0), true), None);
+        assert_eq!(resolve_turn_max_duration(None, true), None);
+        assert_eq!(autonomous_hard_timeout_secs(900), 1800);
+        assert_eq!(autonomous_hard_timeout_secs(5000), 7200);
+        assert_eq!(
+            autonomous_outer_wait_timeout(Some(900), 1800),
+            std::time::Duration::from_secs(1815)
+        );
+        assert_eq!(
+            autonomous_outer_wait_timeout(None, 1800),
+            std::time::Duration::from_secs(1800)
+        );
+    }
+
+    #[test]
+    fn watch_agent_turn_lifecycle_defers_autonomous_timeout_while_child_subagent_is_running() {
+        let root = std::env::temp_dir().join(format!(
+            "kite_watchdog_subagent_grace_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let aid = uuid::Uuid::new_v4().to_string();
+        let skills_dir = root.join(&aid).join("skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        std::fs::write(
+            skills_dir.join("orchestrate.md"),
+            "---\nname: Orchestrate\ndescription: Delegate\n---\nWait cleanly.",
+        )
+        .unwrap();
+
+        let parent_tid = format!("t-watch-parent-{}", uuid::Uuid::new_v4());
+        let parent_rid = format!("r-watch-parent-{}", uuid::Uuid::new_v4());
+        let child_tid = format!("t-watch-child-{}", uuid::Uuid::new_v4());
+        let child_rid = format!("r-watch-child-{}", uuid::Uuid::new_v4());
+
+        {
+            let mut threads_guard = crate::persist::threads().lock().unwrap();
+            threads_guard.push(serde_json::json!({
+                "id": parent_tid,
+                "status": "running",
+                "items": [],
+                "subagentRuns": [{
+                    "subagentId": "sub-1",
+                    "childThreadId": child_tid,
+                    "status": "running",
+                }],
+            }));
+        }
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(parent_tid.clone(), parent_rid.clone());
+            live.by_thread.insert(child_tid.clone(), child_rid.clone());
+            live.runs.insert(
+                parent_rid.clone(),
+                super::super::state::TurnRun {
+                    revision: "rev-p".into(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: "a-p".into(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: crate::chat::utils::now_ms(),
+                    finished_at_ms: None,
+                    routine_id: Some("routine-1".into()),
+                    delivered_through: 0,
+                    file_baselines: std::collections::HashMap::new(),
+                },
+            );
+            live.runs.insert(
+                child_rid.clone(),
+                super::super::state::TurnRun {
+                    revision: "rev-c".into(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: "a-c".into(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: crate::chat::utils::now_ms(),
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: std::collections::HashMap::new(),
+                },
+            );
+        }
+
+        let watch_tid = parent_tid.clone();
+        let watch_rid = parent_rid.clone();
+        let watch_aid = aid.clone();
+        let watch_root = root.clone();
+        let handle = std::thread::spawn(move || {
+            watch_agent_turn_lifecycle(
+                &watch_tid,
+                &watch_rid,
+                &watch_aid,
+                &watch_root,
+                &["orchestrate".to_string()],
+                Some(std::time::Duration::from_millis(80)),
+            );
+        });
+
+        // Wait past the initial 80ms cap while the child subagent is still running.
+        std::thread::sleep(std::time::Duration::from_millis(105));
+        let still_running_past_initial_cap = live_turns()
+            .lock()
+            .unwrap()
+            .runs
+            .get(&parent_rid)
+            .is_some_and(|r| !r.finished);
+        assert!(
+            still_running_past_initial_cap,
+            "watchdog must defer autonomous timeout while a child subagent is live"
+        );
+
+        // Settle child and parent cleanly before the hard grace ceiling.
+        {
+            let mut live = live_turns().lock().unwrap();
+            if let Some(child_run) = live.runs.get_mut(&child_rid) {
+                child_run.finished = true;
+            }
+            if let Some(parent_run) = live.runs.get_mut(&parent_rid) {
+                parent_run.finished = true;
+                parent_run.events.push(serde_json::json!({
+                    "kind": "finished",
+                    "ok": true,
+                    "stoppedByBuilder": false,
+                }));
+            }
+            super::super::state::live_cv().notify_all();
+        }
+
+        handle.join().expect("watchdog thread should finish cleanly");
+
+        let (skills, _) = crate::agent_mind::skills::read_skills(&skills_dir);
+        assert_eq!(skills[0]["uses"], 1);
+        assert_eq!(skills[0]["lastOutcome"], "completed");
+
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&parent_rid);
+            live.runs.remove(&child_rid);
+            live.by_thread.remove(&parent_tid);
+            live.by_thread.remove(&child_tid);
+        }
+        crate::persist::threads().lock().unwrap().retain(|t| {
+            t.get("id").and_then(Value::as_str) != Some(parent_tid.as_str())
+        });
         let _ = std::fs::remove_dir_all(&root);
     }
 

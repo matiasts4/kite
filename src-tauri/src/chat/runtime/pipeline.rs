@@ -42,6 +42,13 @@ fn pending_acp_approval_wire() -> &'static Mutex<HashMap<(String, String), AcpWi
     PENDING_ACP_APPROVAL_WIRE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+static PENDING_CLAUDE_CONTROL_SUBTYPE: OnceLock<Mutex<HashMap<(String, String), String>>> =
+    OnceLock::new();
+
+fn pending_claude_control_subtype() -> &'static Mutex<HashMap<(String, String), String>> {
+    PENDING_CLAUDE_CONTROL_SUBTYPE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 static SESSION_AUTO_APPROVED_THREADS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 fn session_auto_approved_threads() -> &'static Mutex<HashSet<String>> {
@@ -52,6 +59,9 @@ pub(crate) fn clear_acp_approval_wire(thread_id: &str) {
     let tid = clean_thread_id(thread_id);
     if let Ok(mut wire) = pending_acp_approval_wire().lock() {
         wire.retain(|(stored_tid, _), _| stored_tid != tid && stored_tid != thread_id);
+    }
+    if let Ok(mut subtypes) = pending_claude_control_subtype().lock() {
+        subtypes.retain(|(stored_tid, _), _| stored_tid != tid && stored_tid != thread_id);
     }
 }
 
@@ -340,16 +350,205 @@ pub fn cancel_host_approvals_for_thread(thread_id: &str) {
     }
 }
 
+fn active_session_driver(thread_id: &str) -> Option<String> {
+    if let Some(driver) = crate::chat::runtime::session_manager()
+        .lock()
+        .ok()
+        .and_then(|mgr| mgr.status(thread_id).map(|rec| rec.driver))
+    {
+        return Some(driver);
+    }
+    threads().lock().ok().and_then(|items| {
+        items
+            .iter()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+            .and_then(|t| t.get("provider").and_then(|v| v.as_str()))
+            .map(str::to_string)
+    })
+}
+
+fn json_rpc_id_from_request(request_id: &str, wire_id_is_string: Option<bool>) -> Value {
+    match wire_id_is_string {
+        Some(true) => json!(request_id),
+        Some(false) => request_id
+            .parse::<i64>()
+            .map(|n| json!(n))
+            .unwrap_or_else(|_| json!(request_id)),
+        None => request_id
+            .parse::<i64>()
+            .map(|n| json!(n))
+            .unwrap_or_else(|_| json!(request_id)),
+    }
+}
+
+fn settle_prompt_ui_state(thread_id: &str, request_id: &str, decision: &str) {
+    {
+        let mut live = live_turns().lock().unwrap();
+        let run_id = live.by_thread.get(thread_id).cloned();
+        if let Some(ref rid) = run_id {
+            if let Some(run) = live.runs.get_mut(rid) {
+                push_event(
+                    run,
+                    json!({
+                        "kind": "approvalResolved",
+                        "requestId": request_id,
+                        "decision": decision
+                    }),
+                );
+                if decision != "denyAndStop" {
+                    push_event(run, json!({ "kind": "status", "status": "running" }));
+                }
+            }
+        }
+    }
+    live_cv().notify_all();
+
+    {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items
+            .iter_mut()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+        {
+            thread["pendingApproval"] = Value::Null;
+            if decision != "denyAndStop" {
+                thread["status"] = json!("running");
+            }
+            touch(thread);
+        }
+    }
+    {
+        let mut notifs = notifications().lock().unwrap();
+        if let Some(item) = notifs
+            .iter_mut()
+            .find(|n| n.get("id").and_then(|v| v.as_str()) == Some(request_id))
+        {
+            item["isWaitingForInput"] = json!(false);
+            item["resolution"] = json!("attended");
+            item["isRead"] = json!(true);
+        }
+    }
+    persist();
+    crate::notifications::emit_notifications_updated();
+}
+
+pub(crate) fn format_user_input_reply_line(
+    driver: Option<&str>,
+    request_id: &str,
+    wire_id_is_string: Option<bool>,
+    answers: &Value,
+) -> String {
+    match driver {
+        Some("codex") => {
+            let rpc_id = json_rpc_id_from_request(request_id, wire_id_is_string);
+            crate::chat::persistent::codex_user_input_reply(&rpc_id, answers.clone())
+                .map(|body| format!("{body}\n"))
+                .unwrap_or_else(|_| {
+                    format!(
+                        "{}\n",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": { "answers": answers }
+                        })
+                    )
+                })
+        }
+        Some("claude") => format!(
+            "{}\n",
+            crate::chat::persistent::claude_elicitation_response_line(
+                request_id,
+                "accept",
+                Some(answers.clone()),
+            )
+        ),
+        _ => {
+            let rpc_id = json_rpc_id_from_request(
+                request_id,
+                Some(wire_id_is_string.unwrap_or(true)),
+            );
+            format!(
+                "{}\n",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": { "answers": answers }
+                })
+            )
+        }
+    }
+}
+
+pub(crate) fn format_approval_reply_line(
+    driver: Option<&str>,
+    claude_subtype: Option<&str>,
+    request_id: &str,
+    decision: &str,
+    wire_id_is_string: Option<bool>,
+    wire_options: &[crate::acp::AcpApprovalOption],
+) -> String {
+    match driver {
+        Some("claude") => {
+            let deny = decision.eq_ignore_ascii_case("deny")
+                || decision.eq_ignore_ascii_case("denyOnce")
+                || decision.eq_ignore_ascii_case("denyAndStop")
+                || decision.eq_ignore_ascii_case("reject_once");
+            let formatted = if claude_subtype == Some("elicitation") {
+                crate::chat::persistent::claude_elicitation_response_line(
+                    request_id,
+                    if deny { "decline" } else { "accept" },
+                    None,
+                )
+            } else if deny {
+                crate::chat::persistent::claude_can_use_tool_deny_line(
+                    request_id,
+                    "Denied by user",
+                    decision.eq_ignore_ascii_case("denyAndStop"),
+                )
+            } else {
+                crate::chat::persistent::claude_can_use_tool_allow_line(request_id, None, None)
+            };
+            format!("{formatted}\n")
+        }
+        Some("codex") => {
+            let rpc_id = json_rpc_id_from_request(request_id, wire_id_is_string);
+            match crate::chat::persistent::codex_approval_reply(&rpc_id, decision) {
+                Ok(formatted) => format!("{formatted}\n"),
+                Err(_) => crate::acp::format_acp_approval_response_with_wire(
+                    request_id,
+                    decision,
+                    wire_id_is_string,
+                    wire_options,
+                ),
+            }
+        }
+        _ => crate::acp::format_acp_approval_response_with_wire(
+            request_id,
+            decision,
+            wire_id_is_string,
+            wire_options,
+        ),
+    }
+}
+
 pub fn write_user_input_to_run(thread_id: &str, request_id: &str, answers: &Value) {
-    let line = format!(
-        "{}\n",
-        json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": { "answers": answers }
-        })
+    let tid = clean_thread_id(thread_id);
+    let wire_id_is_string = pending_acp_approval_wire().lock().ok().and_then(|mut wire| {
+        wire.remove(&(tid.to_string(), request_id.to_string()))
+            .or_else(|| wire.remove(&(thread_id.to_string(), request_id.to_string())))
+            .map(|(is_str, _)| is_str)
+    });
+    if let Ok(mut subtypes) = pending_claude_control_subtype().lock() {
+        subtypes.remove(&(tid.to_string(), request_id.to_string()));
+        subtypes.remove(&(thread_id.to_string(), request_id.to_string()));
+    }
+    let driver = active_session_driver(thread_id);
+    let line = format_user_input_reply_line(
+        driver.as_deref(),
+        request_id,
+        wire_id_is_string,
+        answers,
     );
-    write_approval_to_run(thread_id, request_id, "allowOnce");
+    settle_prompt_ui_state(thread_id, request_id, "allowOnce");
     let _ = write_session_frame(thread_id, &line);
     set_thread_field(thread_id, "pendingUserInput", Value::Null);
 }
@@ -396,47 +595,7 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
         return;
     }
 
-    {
-        let mut live = live_turns().lock().unwrap();
-        let run_id = live.by_thread.get(thread_id).cloned();
-        if let Some(ref rid) = run_id {
-            if let Some(run) = live.runs.get_mut(rid) {
-                push_event(
-                    run,
-                    json!({
-                        "kind": "approvalResolved",
-                        "requestId": request_id,
-                        "decision": decision
-                    }),
-                );
-                if decision != "denyAndStop" {
-                    push_event(run, json!({ "kind": "status", "status": "running" }));
-                }
-            }
-        }
-    }
-    live_cv().notify_all();
-
-    {
-        let mut items = threads().lock().unwrap();
-        if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id)) {
-            thread["pendingApproval"] = Value::Null;
-            if decision != "denyAndStop" {
-                thread["status"] = json!("running");
-            }
-            touch(thread);
-        }
-    }
-    {
-        let mut notifs = notifications().lock().unwrap();
-        if let Some(item) = notifs.iter_mut().find(|n| n.get("id").and_then(|v| v.as_str()) == Some(request_id)) {
-            item["isWaitingForInput"] = json!(false);
-            item["resolution"] = json!("attended");
-            item["isRead"] = json!(true);
-        }
-    }
-    persist();
-    crate::notifications::emit_notifications_updated();
+    settle_prompt_ui_state(thread_id, request_id, decision);
 
     if is_session_auto_approve_decision(decision) {
         if let Ok(mut approved) = session_auto_approved_threads().lock() {
@@ -452,8 +611,19 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
         Some((is_str, opts)) => (Some(is_str), opts),
         None => (None, Vec::new()),
     };
+    let claude_subtype = pending_claude_control_subtype()
+        .lock()
+        .ok()
+        .and_then(|mut subtypes| {
+            subtypes
+                .remove(&(tid.to_string(), request_id.to_string()))
+                .or_else(|| subtypes.remove(&(thread_id.to_string(), request_id.to_string())))
+        });
 
-    let line = crate::acp::format_acp_approval_response_with_wire(
+    let driver = active_session_driver(thread_id);
+    let line = format_approval_reply_line(
+        driver.as_deref(),
+        claude_subtype.as_deref(),
         request_id,
         decision,
         wire_id_is_string,
@@ -692,12 +862,17 @@ pub fn apply_known_turn_pipeline(thread_id: &str, run_id: &str, assistant_id: &s
             .entry(run_id.to_string())
             .or_insert_with(|| (ToolCallTracker::default(), DeltaCoalescer::default()));
         let events = tools.ingest(frame);
-        if events.is_empty()
-            || (events.len() == 1
-                && matches!(
-                    events.first(),
-                    Some(ProviderTurnEvent::Notice { code, .. }) if code == "unknownFrame"
-                ))
+        if events.is_empty() {
+            if ToolCallTracker::is_recognized_benign_frame(frame) {
+                return true;
+            }
+            return false;
+        }
+        if events.len() == 1
+            && matches!(
+                events.first(),
+                Some(ProviderTurnEvent::Notice { code, .. }) if code == "unknownFrame"
+            )
         {
             return false;
         }
@@ -761,20 +936,37 @@ pub fn apply_known_turn_pipeline(thread_id: &str, run_id: &str, assistant_id: &s
                 risk,
                 parameters,
                 options,
-            } => project_approval_with_meta(
-                thread_id,
-                run_id,
-                &request_id,
-                rpc_id_is_string,
-                &tool_name,
-                &title,
-                detail.as_deref(),
-                command.as_deref(),
-                path.as_deref(),
-                risk.as_deref(),
-                &parameters,
-                &options,
-            ),
+            } => {
+                if frame.get("type").and_then(Value::as_str) == Some("control_request") {
+                    if let Some(subtype) = frame
+                        .pointer("/request/subtype")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Ok(mut subtypes) = pending_claude_control_subtype().lock() {
+                            subtypes.insert(
+                                (clean_thread_id(thread_id).to_string(), request_id.clone()),
+                                subtype.to_string(),
+                            );
+                        }
+                    }
+                }
+                project_approval_with_meta(
+                    thread_id,
+                    run_id,
+                    &request_id,
+                    rpc_id_is_string,
+                    &tool_name,
+                    &title,
+                    detail.as_deref(),
+                    command.as_deref(),
+                    path.as_deref(),
+                    risk.as_deref(),
+                    &parameters,
+                    &options,
+                )
+            }
             ProviderTurnEvent::UserInputRequested { request } => {
                 let value = serde_json::to_value(&request).unwrap_or(Value::Null);
                 set_thread_field(thread_id, "pendingUserInput", value);
@@ -892,6 +1084,40 @@ pub fn append_reasoning_delta(thread_id: &str, run_id: &str, text: &str) {
     }
 }
 
+fn unwrap_mcp_arguments(raw_input: Option<&Value>) -> Option<Value> {
+    let raw_owned;
+    let raw = match raw_input? {
+        Value::String(s) => {
+            raw_owned = serde_json::from_str::<Value>(s.trim()).ok()?;
+            &raw_owned
+        }
+        other => other,
+    };
+    let args = raw.get("Arguments").or_else(|| raw.get("arguments"));
+    match args {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s.trim())
+            .ok()
+            .or_else(|| Some(raw.clone())),
+        Some(other) if !other.is_null() => Some(other.clone()),
+        _ => Some(raw.clone()),
+    }
+}
+
+fn first_non_empty_str_field(val: Option<&Value>, keys: &[&str]) -> Option<String> {
+    let v = val?;
+    for key in keys {
+        if let Some(s) = v
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
 fn register_or_finish_in_flight_dispatch(
     thread_id: &str,
     snap: &ToolCallSnapshot,
@@ -903,7 +1129,32 @@ fn register_or_finish_in_flight_dispatch(
         .and_then(Value::as_str)
         .or(snap.tool_name.as_deref())
         .unwrap_or("");
-    let (_, clean_name) = crate::acp::strip_mcp_prefix(raw_name, item);
+    let raw_input = snap.raw_input.as_ref();
+    let (_, mut clean_name) =
+        crate::acp::strip_mcp_prefix(raw_name, raw_input.unwrap_or(item));
+    if clean_name.trim().is_empty()
+        || clean_name.eq_ignore_ascii_case("call_mcp_tool")
+        || clean_name.eq_ignore_ascii_case("mcp_tool")
+    {
+        let (_, from_item) = crate::acp::strip_mcp_prefix(raw_name, item);
+        if !from_item.trim().is_empty()
+            && !from_item.eq_ignore_ascii_case("call_mcp_tool")
+            && !from_item.eq_ignore_ascii_case("mcp_tool")
+        {
+            clean_name = from_item;
+        } else if let Some(from_title) =
+            crate::chat::normalize::normalize_acp_tool_name(&snap.title)
+                .or_else(|| crate::chat::normalize::normalize_acp_tool_name(raw_name))
+        {
+            let (_, stripped_title) =
+                crate::acp::strip_mcp_prefix(&from_title, raw_input.unwrap_or(item));
+            clean_name = if stripped_title.trim().is_empty() {
+                from_title
+            } else {
+                stripped_title
+            };
+        }
+    }
     let lower = clean_name.trim().to_ascii_lowercase();
     let command = snap
         .command
@@ -929,6 +1180,9 @@ fn register_or_finish_in_flight_dispatch(
             | "kite_tasks"
             | "kite_ctx"
             | "kite_diff"
+            | "kite_browser"
+            | "kite_agent_items"
+            | "kite_agent_suggest"
     ) || is_dispatch_shell;
     if !is_dispatch_tool {
         return;
@@ -937,47 +1191,55 @@ fn register_or_finish_in_flight_dispatch(
         super::state::finish_in_flight_dispatch_call(thread_id, &snap.id);
         return;
     }
-    let raw_input = snap.raw_input.as_ref();
+    let args_owned = unwrap_mcp_arguments(raw_input);
+    let args_val = args_owned.as_ref().or(raw_input);
+    let first_member = args_val
+        .and_then(|v| v.get("members"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+
     let role = snap
         .subagent_meta
         .as_ref()
         .map(|m| m.role.clone())
         .filter(|r| !r.trim().is_empty() && !r.eq_ignore_ascii_case("subagent"))
-        .or_else(|| {
-            raw_input
-                .and_then(|v| v.get("role").or_else(|| v.get("Role")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
+        .or_else(|| first_non_empty_str_field(args_val, &["role", "Role"]))
+        .or_else(|| first_non_empty_str_field(first_member, &["role", "Role"]))
+        .or_else(|| first_non_empty_str_field(raw_input, &["role", "Role"]));
     let prompt = snap
         .subagent_meta
         .as_ref()
         .and_then(|m| m.prompt.clone())
         .filter(|p| !p.trim().is_empty())
         .or_else(|| {
-            raw_input
-                .and_then(|v| {
-                    v.get("task")
-                        .or_else(|| v.get("prompt"))
-                        .or_else(|| v.get("Prompt"))
-                        .or_else(|| v.get("message"))
-                })
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
+            first_non_empty_str_field(
+                args_val,
+                &["task", "Task", "prompt", "Prompt", "message", "Message", "brief", "Brief"],
+            )
+        })
+        .or_else(|| first_non_empty_str_field(first_member, &["brief", "Brief", "message", "task"]))
+        .or_else(|| {
+            first_non_empty_str_field(
+                raw_input,
+                &["task", "Task", "prompt", "Prompt", "message", "Message", "brief", "Brief"],
+            )
         });
-    let tasks: Vec<String> = raw_input
-        .and_then(|v| v.get("tasks"))
+    let tasks: Vec<String> = args_val
+        .and_then(|v| v.get("tasks").or_else(|| v.get("Tasks")))
+        .or_else(|| raw_input.and_then(|v| v.get("tasks").or_else(|| v.get("Tasks"))))
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
+                .filter_map(|entry| {
+                    entry.as_str().map(str::to_string).or_else(|| {
+                        first_non_empty_str_field(
+                            Some(entry),
+                            &["task", "Task", "prompt", "Prompt", "brief", "Brief", "message"],
+                        )
+                    })
+                })
+                .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default();
@@ -985,38 +1247,21 @@ fn register_or_finish_in_flight_dispatch(
         .swarm_meta
         .as_ref()
         .map(|m| m.action.clone())
-        .or_else(|| {
-            raw_input
-                .and_then(|v| v.get("action"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
+        .or_else(|| first_non_empty_str_field(args_val, &["action", "Action"]))
+        .or_else(|| first_non_empty_str_field(raw_input, &["action", "Action"]));
     let swarm_member = snap
         .swarm_meta
         .as_ref()
         .and_then(|m| m.member_name.clone())
-        .or_else(|| {
-            raw_input
-                .and_then(|v| v.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
+        .or_else(|| first_non_empty_str_field(args_val, &["name", "Name"]))
+        .or_else(|| first_non_empty_str_field(first_member, &["name", "Name"]))
+        .or_else(|| first_non_empty_str_field(raw_input, &["name", "Name"]));
     let swarm_title = snap
         .swarm_meta
         .as_ref()
         .and_then(|m| m.swarm_title.clone())
-        .or_else(|| {
-            raw_input
-                .and_then(|v| v.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
+        .or_else(|| first_non_empty_str_field(args_val, &["title", "Title"]))
+        .or_else(|| first_non_empty_str_field(raw_input, &["title", "Title"]));
     super::state::register_in_flight_dispatch_call(super::state::InFlightDispatchCall {
         thread_id: thread_id.to_string(),
         tool_call_id: snap.id.clone(),

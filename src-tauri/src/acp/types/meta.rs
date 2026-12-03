@@ -67,6 +67,28 @@ fn extract_tasks_prompt_preview(params: &Value) -> Option<String> {
     }
 }
 
+fn count_distinct_started_threads(raw: Option<&str>) -> usize {
+    let Some(text) = raw else {
+        return 0;
+    };
+    let mut found = std::collections::HashSet::new();
+    for marker in ["thread:"] {
+        let mut idx = 0usize;
+        while let Some(pos) = text[idx..].find(marker) {
+            let start = idx + pos + marker.len();
+            let token: String = text[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if !token.is_empty() {
+                found.insert(token);
+            }
+            idx = start;
+        }
+    }
+    found.len()
+}
+
 pub fn extract_subagent_meta(
     raw_name: &str,
     tool_id: &str,
@@ -236,24 +258,30 @@ pub fn extract_subagent_meta(
             }
         });
 
-    let child_thread_id = parsed_out
-        .as_ref()
-        .and_then(|o| {
-            first_target_from_value(
-                o,
-                &[
-                    "childThreadId",
-                    "child_thread_id",
-                    "threadId",
-                    "thread_id",
-                    "target",
-                    "targets",
-                    "childThreadIds",
-                ],
-            )
-        })
-        .or(param_child_thread_id)
-        .or(extracted_thread_target);
+    let is_multi_subagent_batch = count_distinct_started_threads(output) >= 2;
+
+    let child_thread_id = if is_multi_subagent_batch {
+        None
+    } else {
+        parsed_out
+            .as_ref()
+            .and_then(|o| {
+                first_target_from_value(
+                    o,
+                    &[
+                        "childThreadId",
+                        "child_thread_id",
+                        "threadId",
+                        "thread_id",
+                        "target",
+                        "targets",
+                        "childThreadIds",
+                    ],
+                )
+            })
+            .or(param_child_thread_id)
+            .or(extracted_thread_target)
+    };
     let transcript_uri = parsed_out
         .as_ref()
         .and_then(|o| {

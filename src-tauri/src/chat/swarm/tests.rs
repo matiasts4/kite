@@ -826,6 +826,8 @@ fn swarm_add_injects_role_body_and_model_switch_enforces_stack_policy() {
             enabled: true,
         }],
         default_delegation: None,
+        default_orchestrator: None,
+        browser_delegation: None,
         override_policy: OverridePolicy::Ask,
     };
 

@@ -381,11 +381,34 @@ pub fn should_prefer_gui_endpoint_with_thread_mode(
     }
 }
 
+/// Returns `true` when `path` points inside a provider plugin/config installation directory
+/// (for example `~/.gemini/config/plugins/kite-dispatch`), which must never be treated as a
+/// repository workspace or child subagent working directory.
+pub fn is_plugin_config_directory(path: &Path) -> bool {
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.contains("/.gemini/config/plugins/")
+        || trimmed.ends_with("/.gemini/config/plugins")
+        || trimmed.contains("/.claude/plugins/")
+        || trimmed.ends_with("/.claude/plugins")
+        || trimmed.contains("/.codex/plugins/")
+        || trimmed.ends_with("/.codex/plugins")
+        || trimmed.contains("/.agents/plugins/")
+        || trimmed.ends_with("/.agents/plugins")
+        || trimmed.ends_with("/plugins/kite-dispatch")
+        || trimmed.ends_with("/plugins/kite-ctx")
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LoopbackCallOptions<'a> {
     pub from_override: Option<&'a str>,
     pub force_thread_mode: bool,
     pub force_multiplexed_daemon: bool,
+    pub workspace_id_override: Option<&'a str>,
+    pub workspace_path_override: Option<&'a str>,
 }
 
 pub(crate) fn build_loopback_request_payload(
@@ -416,15 +439,40 @@ pub(crate) fn build_loopback_request_payload(
     let multiplexed_daemon = explicit_from.is_none()
         && (options.force_multiplexed_daemon
             || std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1"));
+    let cwd_workspace = std::env::current_dir()
+        .ok()
+        .filter(|p| !is_plugin_config_directory(p))
+        .map(|p| p.display().to_string());
     let mut payload = json!({
         "token": token,
         "argv": args,
         "id": uuid::Uuid::new_v4().to_string(),
         "caller": caller,
         "from": from_value,
-        "workspace": std::env::current_dir().ok().map(|p| p.display().to_string()),
+        "workspace": cwd_workspace,
     });
     if let Some(obj) = payload.as_object_mut() {
+        let workspace_path = options
+            .workspace_path_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_plugin_config_directory(Path::new(s)));
+        if let Some(ws_path) = workspace_path {
+            obj.insert("workspacePath".to_string(), json!(ws_path));
+        }
+        let workspace_id = options
+            .workspace_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("KITE_WORKSPACE_ID")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(ws_id) = workspace_id {
+            obj.insert("workspaceId".to_string(), json!(ws_id));
+        }
         if thread_mode {
             obj.insert("threadMode".to_string(), json!(true));
         }
@@ -583,6 +631,11 @@ fn query_dispatch_with_options<'a>(
     options: LoopbackCallOptions<'_>,
     fallback: Option<&'a dyn Fn(&[String]) -> Option<Value>>,
 ) -> Option<Value> {
+    if cfg!(test) {
+        if let Some(f) = fallback {
+            return f(args);
+        }
+    }
     loopback_cli_response_with_options(args, options)
         .or_else(|| fallback.and_then(|f| f(args)))
 }
@@ -1089,6 +1142,7 @@ mod wire_tests {
                 from_override: None,
                 force_thread_mode: true,
                 force_multiplexed_daemon: true,
+                ..LoopbackCallOptions::default()
             },
         );
         assert_eq!(mux_payload["threadMode"], json!(true));
@@ -1101,6 +1155,7 @@ mod wire_tests {
                 from_override: Some("thread:t-explicit"),
                 force_thread_mode: false,
                 force_multiplexed_daemon: false,
+                ..LoopbackCallOptions::default()
             },
         );
         assert_eq!(explicit_thread_payload["from"], json!("thread:t-explicit"));
@@ -1114,9 +1169,68 @@ mod wire_tests {
                 from_override: Some("session:term-1"),
                 force_thread_mode: false,
                 force_multiplexed_daemon: false,
+                ..LoopbackCallOptions::default()
             },
         );
         assert_eq!(explicit_session_payload["from"], json!("session:term-1"));
         assert!(explicit_session_payload.get("multiplexedDaemon").is_none());
+    }
+
+    #[test]
+    fn plugin_config_directory_detection_and_loopback_workspace_forwarding() {
+        assert!(is_plugin_config_directory(Path::new(
+            r"C:\Users\PC\.gemini\config\plugins\kite-dispatch"
+        )));
+        assert!(is_plugin_config_directory(Path::new(
+            "/home/user/.gemini/config/plugins/kite-ctx/"
+        )));
+        assert!(is_plugin_config_directory(Path::new(
+            "/home/user/.claude/plugins/custom"
+        )));
+        assert!(is_plugin_config_directory(Path::new(
+            "/home/user/.codex/plugins/kite"
+        )));
+        assert!(is_plugin_config_directory(Path::new(
+            "/home/user/.agents/plugins/kite-dispatch"
+        )));
+        assert!(!is_plugin_config_directory(Path::new(
+            r"C:\Users\PC\Desktop\Proyectos\kite"
+        )));
+        assert!(!is_plugin_config_directory(Path::new(
+            r"C:\Users\PC\Desktop\Proyectos\kite\.agents\skills"
+        )));
+
+        let args = owned(&["kite", "dispatch", "run", "Inspect crate"]);
+        let payload = build_loopback_request_payload(
+            "tok-ws",
+            &args,
+            LoopbackCallOptions {
+                workspace_id_override: Some("ws-repo-1"),
+                workspace_path_override: Some(r"C:\Users\PC\Desktop\Proyectos\kite"),
+                ..LoopbackCallOptions::default()
+            },
+        );
+        assert_eq!(payload["workspaceId"], json!("ws-repo-1"));
+        assert_eq!(
+            payload["workspacePath"],
+            json!(r"C:\Users\PC\Desktop\Proyectos\kite")
+        );
+
+        let poisoned_override = build_loopback_request_payload(
+            "tok-ws-bad",
+            &args,
+            LoopbackCallOptions {
+                workspace_id_override: Some("ws-repo-1"),
+                workspace_path_override: Some(
+                    r"C:\Users\PC\.gemini\config\plugins\kite-dispatch",
+                ),
+                ..LoopbackCallOptions::default()
+            },
+        );
+        assert_eq!(poisoned_override["workspaceId"], json!("ws-repo-1"));
+        assert!(
+            poisoned_override.get("workspacePath").is_none(),
+            "plugin config directory override must be dropped: {poisoned_override:?}"
+        );
     }
 }

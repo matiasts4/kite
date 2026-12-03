@@ -173,6 +173,16 @@ pub fn list_all_subagent_runs_snapshot(workspace_id: Option<&str>, limit: usize)
     })
 }
 
+struct GlobalRunCandidate {
+    priority: u8,
+    stable_ts: i64,
+    started_at: i64,
+    prelim_in_session: bool,
+    thread_id: String,
+    subagent_id: String,
+    entry: Value,
+}
+
 /// Returns lightweight deduplicated subagent run summaries, defaulting to the current app session
 /// unless `include_history` is true or the parent thread has been resumed/activated in this session.
 pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOptions<'_>) -> Value {
@@ -180,7 +190,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
         .session_started_at_ms
         .unwrap_or_else(app_session_started_at_ms);
 
-    let raw_entries: Vec<(u8, i64, i64, bool, String, Value)> = {
+    let raw_entries: Vec<GlobalRunCandidate> = {
         let Ok(all_threads) = threads().lock() else {
             return json!({
                 "ok": true,
@@ -353,18 +363,39 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                     .get("updatedAtUnixMs")
                     .and_then(Value::as_i64)
                     .unwrap_or(started_at);
+                let completed_at = run
+                    .get("completedAtUnixMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                // Anchor active/waiting runs on launch time (`started_at`) so live streaming/step
+                // ticks (`updatedAtUnixMs`) never swap concurrent subagents or thread groups.
+                let stable_ts = if priority < 2 {
+                    started_at
+                } else if completed_at > 0 {
+                    completed_at
+                } else if started_at > 0 {
+                    started_at
+                } else {
+                    updated_at
+                };
+                let subagent_id = run
+                    .get("subagentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
 
                 // Deliberately ignore updatedAtUnixMs here because startup/lazy orphan healing stamps now_ms().
                 let prelim_in_session =
                     priority < 2 || started_at >= session_cutoff_ms || parent_resumed_in_session;
 
-                collected.push((
+                collected.push(GlobalRunCandidate {
                     priority,
-                    updated_at,
+                    stable_ts,
                     started_at,
                     prelim_in_session,
-                    thread_id.to_string(),
-                    json!({
+                    thread_id: thread_id.to_string(),
+                    subagent_id,
+                    entry: json!({
                         "run": run,
                         "threadId": thread_id,
                         "threadTitle": thread_title,
@@ -374,7 +405,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                         "swarmId": swarm_id,
                         "hasPendingApproval": has_pending_approval,
                     }),
-                ));
+                });
             }
         }
         collected
@@ -386,8 +417,8 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
     } else {
         let candidate_tids: HashSet<&str> = raw_entries
             .iter()
-            .filter(|(_, _, _, prelim, _, _)| !*prelim)
-            .map(|(_, _, _, _, tid, _)| tid.as_str())
+            .filter(|c| !c.prelim_in_session)
+            .map(|c| c.thread_id.as_str())
             .collect();
         if candidate_tids.is_empty() {
             HashSet::new()
@@ -405,30 +436,34 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
         }
     };
 
-    let mut entries: Vec<(u8, i64, i64, Value)> = Vec::new();
+    let mut entries: Vec<GlobalRunCandidate> = Vec::new();
     let mut active_count = 0usize;
     let mut waiting_count = 0usize;
     let mut history_count = 0usize;
 
-    for (priority, updated_at, started_at, prelim_in_session, thread_id, entry) in raw_entries {
-        let in_current_session = prelim_in_session || warm_thread_ids.contains(&thread_id);
+    for candidate in raw_entries {
+        let in_current_session =
+            candidate.prelim_in_session || warm_thread_ids.contains(&candidate.thread_id);
         if !opts.include_history && !in_current_session {
             history_count += 1;
             continue;
         }
-        if priority < 2 {
+        if candidate.priority < 2 {
             active_count += 1;
         }
-        if priority == 0 {
+        if candidate.priority == 0 {
             waiting_count += 1;
         }
-        entries.push((priority, updated_at, started_at, entry));
+        entries.push(candidate);
     }
 
     entries.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| b.2.cmp(&a.2))
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| b.stable_ts.cmp(&a.stable_ts))
+            .then_with(|| b.started_at.cmp(&a.started_at))
+            .then_with(|| a.thread_id.cmp(&b.thread_id))
+            .then_with(|| a.subagent_id.cmp(&b.subagent_id))
     });
 
     let total_count = entries.len();
@@ -436,7 +471,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
     let runs: Vec<Value> = entries
         .into_iter()
         .take(max_entries)
-        .map(|(_, _, _, entry)| entry)
+        .map(|candidate| candidate.entry)
         .collect();
 
     json!({
@@ -703,13 +738,137 @@ pub fn merge_same_subagent_id_runs(runs: &mut Vec<Value>) {
     *runs = merged;
 }
 
+pub(super) fn extract_batch_prompt_tasks(prompt: &str) -> Vec<&str> {
+    let trimmed = prompt.trim();
+    let Some(rest) = trimmed.strip_prefix('(') else {
+        return Vec::new();
+    };
+    let Some((count_str, after_paren)) = rest.split_once(") ") else {
+        return Vec::new();
+    };
+    let Ok(count) = count_str.trim().parse::<usize>() else {
+        return Vec::new();
+    };
+    if count < 2 {
+        return Vec::new();
+    }
+    let parts: Vec<&str> = after_paren
+        .split(" | ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        parts
+    } else {
+        Vec::new()
+    }
+}
+
+pub(super) fn is_batch_subagent_wrapper_item(item: &Value) -> bool {
+    if item.get("toolKind").and_then(Value::as_str) != Some("subagent") {
+        return false;
+    }
+    let has_cid = item
+        .pointer("/subagentMeta/childThreadId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_cid {
+        return false;
+    }
+    let prompt = item
+        .pointer("/subagentMeta/prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !extract_batch_prompt_tasks(prompt).is_empty() {
+        return true;
+    }
+    let detail = item.get("detail").and_then(Value::as_str).unwrap_or("");
+    if let Some(params) = detail
+        .trim_start()
+        .starts_with('{')
+        .then(|| serde_json::from_str::<Value>(detail.trim()).ok())
+        .flatten()
+    {
+        if crate::acp::lookup_value(&params, &["tasks", "Tasks"])
+            .and_then(|v| v.as_array().map(|a| a.len() >= 2))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if crate::acp::lookup_value(&params, &["n", "count"])
+            .and_then(|v| v.as_u64())
+            .is_some_and(|n| n >= 2)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn batch_wrapper_has_backed_children(
+    wrapper_prompt: &str,
+    wrapper_role: &str,
+    wrapper_text: Option<&str>,
+    runs: &[Value],
+) -> bool {
+    let tasks = extract_batch_prompt_tasks(wrapper_prompt);
+    let role_prefix = (!wrapper_role.trim().is_empty()
+        && !wrapper_role.trim().eq_ignore_ascii_case("subagent"))
+    .then(|| format!("{} #", wrapper_role.trim()).to_ascii_lowercase());
+    runs.iter().any(|r| {
+        let Some(cid) = r
+            .get("childThreadId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        if let Some(text) = wrapper_text {
+            if text.contains(cid) {
+                return true;
+            }
+        }
+        let b_prompt = r
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !tasks.is_empty() && !b_prompt.is_empty() && tasks.iter().any(|t| *t == b_prompt) {
+            return true;
+        }
+        if let Some(ref pref) = role_prefix {
+            let b_role = r
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if b_role.starts_with(pref) {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
     let (non_delegating_ids, _) = super::antigravity::downgrade_non_delegating_subagent_items(thread);
     super::antigravity::prune_non_delegating_or_orphaned_placeholder_runs(
         thread,
         &non_delegating_ids,
     );
+    let mut dropped_batch_wrapper_ids: HashSet<String> = HashSet::new();
     if let Some(runs) = thread.get_mut("subagentRuns").and_then(Value::as_array_mut) {
+        let backed_runs: Vec<Value> = runs
+            .iter()
+            .filter(|r| {
+                r.get("childThreadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            })
+            .cloned()
+            .collect();
         let backed_keys: Vec<(String, String, String, String, String, bool)> = runs
             .iter()
             .filter_map(|r| {
@@ -773,6 +932,22 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            let r_sid = r
+                .get("subagentId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !extract_batch_prompt_tasks(r_prompt).is_empty()
+                && batch_wrapper_has_backed_children(r_prompt, r_role, None, &backed_runs)
+            {
+                if !r_call.is_empty() {
+                    dropped_batch_wrapper_ids.insert(r_call);
+                }
+                if !r_sid.is_empty() {
+                    dropped_batch_wrapper_ids.insert(r_sid);
+                }
+                return false;
+            }
             let r_is_active = matches!(
                 r.get("status").and_then(Value::as_str),
                 None | Some("running" | "waiting" | "inProgress" | "pending")
@@ -814,6 +989,43 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
             }
         }
         merge_same_subagent_id_runs(runs);
+    }
+
+    let backed_runs_snapshot: Vec<Value> = thread
+        .get("subagentRuns")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
+        for it in items.iter_mut() {
+            let id = it.get("id").and_then(Value::as_str).unwrap_or("");
+            let is_dropped_wrapper = !id.is_empty() && dropped_batch_wrapper_ids.contains(id);
+            let is_item_wrapper = is_batch_subagent_wrapper_item(it) && {
+                let prompt = it
+                    .pointer("/subagentMeta/prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let role = it
+                    .pointer("/subagentMeta/role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let text = it.get("text").and_then(Value::as_str);
+                batch_wrapper_has_backed_children(prompt, role, text, &backed_runs_snapshot)
+            };
+            if is_dropped_wrapper || is_item_wrapper {
+                let (srv, clean) = super::record::resolve_item_clean_tool_name(it);
+                let tool_label = if clean.trim().is_empty() {
+                    "kite_subagent_run"
+                } else {
+                    clean.as_str()
+                };
+                super::record::downgrade_non_delegating_item_in_place(
+                    it,
+                    tool_label,
+                    srv.as_deref(),
+                );
+            }
+        }
     }
 
     let receipt_bindings: Vec<(String, String)> = thread

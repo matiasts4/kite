@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::chat::acp_engine::{
+    format_initialize_line, format_prompt_line, format_rpc_line, format_session_load_line,
+    format_session_new_line, format_set_config_option_line, json_rpc_id_u64,
+    rpc_error_text as acp_rpc_error_text, rpc_request_id as acp_rpc_request_id,
+    session_id_of as acp_session_id_of, AcpDialectId,
+};
 use crate::chat::drivers::{declaration, DriverProbe, SystemDriverProbe};
 use crate::chat::runtime::bounded_notice;
 use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
@@ -37,76 +43,33 @@ pub fn use_shared_grok_mux() -> bool {
 }
 
 pub(super) fn rpc_line(id: u64, method: &str, params: Value) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params,
-    })
-    .to_string()
+    format_rpc_line(id, method, params)
 }
 
 /// `initialize` for ACP stdio. Client `fs` and `terminal` overrides are omitted
 /// so the provider executes its native filesystem and shell tools directly.
 pub fn grok_initialize_line(id: u64) -> String {
-    rpc_line(
-        id,
-        "initialize",
-        json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {}
-        }),
-    )
+    format_initialize_line(id, AcpDialectId::Grok)
 }
 
 /// `session/new` as the installed session guide documents it. No `_meta`.
 pub fn grok_session_new_line(id: u64, cwd: &str) -> String {
-    rpc_line(
-        id,
-        "session/new",
-        json!({
-            "cwd": cwd,
-            "mcpServers": []
-        }),
-    )
+    format_session_new_line(id, cwd)
 }
 
 /// `session/load` as the installed session guide documents it.
 pub fn grok_session_load_line(id: u64, session_id: &str, cwd: &str) -> String {
-    rpc_line(
-        id,
-        "session/load",
-        json!({
-            "sessionId": session_id,
-            "cwd": cwd,
-            "mcpServers": []
-        }),
-    )
+    format_session_load_line(id, session_id, cwd)
 }
 
 /// `session/set_config_option` for `model` or `reasoning_effort`.
 pub fn grok_config_line(id: u64, session_id: &str, config_id: &str, value: &str) -> String {
-    rpc_line(
-        id,
-        "session/set_config_option",
-        json!({
-            "sessionId": session_id,
-            "configId": config_id,
-            "value": { "value": value }
-        }),
-    )
+    format_set_config_option_line(id, session_id, config_id, value, true)
 }
 
 /// `session/prompt` as the installed agent-mode example documents it.
 pub fn grok_prompt_line(id: u64, session_id: &str, prompt: &str) -> String {
-    rpc_line(
-        id,
-        "session/prompt",
-        json!({
-            "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": prompt }]
-        }),
-    )
+    format_prompt_line(id, session_id, prompt)
 }
 
 fn trimmed_control(value: &Option<String>) -> Option<&str> {
@@ -143,52 +106,19 @@ pub fn grok_turn_lines(
 }
 
 fn rpc_request_id(value: &Value) -> Option<String> {
-    let id = value.get("id")?;
-    if id.is_null() {
-        return None;
-    }
-    if let Some(number) = id.as_u64() {
-        return Some(number.to_string());
-    }
-    if let Some(number) = id.as_i64() {
-        return Some(number.to_string());
-    }
-    let text = id.as_str()?.trim();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text.to_string())
-    }
+    acp_rpc_request_id(value)
 }
 
-
 pub(super) fn json_id(value: &Value) -> Option<u64> {
-    value.get("id").and_then(|id| {
-        id.as_u64()
-            .or_else(|| id.as_str().and_then(|text| text.parse().ok()))
-    })
+    json_rpc_id_u64(value)
 }
 
 pub(super) fn session_id_of(value: &Value) -> Option<String> {
-    ["/result/sessionId", "/params/sessionId"]
-        .iter()
-        .filter_map(|pointer| value.pointer(pointer).and_then(Value::as_str))
-        .map(str::trim)
-        .find(|candidate| !candidate.is_empty())
-        .map(str::to_string)
+    acp_session_id_of(value)
 }
 
 pub(super) fn rpc_error_text(value: &Value) -> String {
-    value
-        .get("error")
-        .and_then(|error| {
-            error
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| error.as_str().map(str::to_string))
-        })
-        .unwrap_or_else(|| "no detail was reported".to_string())
+    acp_rpc_error_text(value)
 }
 
 /// One stdout line from `agent stdio`. A known message chunk becomes text.

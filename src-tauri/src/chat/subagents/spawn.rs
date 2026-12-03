@@ -98,6 +98,59 @@ pub(crate) fn remembered_provider_defaults(provider: &str) -> (Option<String>, O
     (best_model, best_effort)
 }
 
+fn normalize_workspace_cmp_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed)
+        .replace('\\', "/");
+    let no_trail = stripped.trim_end_matches('/');
+    if cfg!(windows) {
+        no_trail.to_ascii_lowercase()
+    } else {
+        no_trail.to_string()
+    }
+}
+
+fn resolve_workspace_id_for_dir(dir: &str) -> Option<String> {
+    let target = normalize_workspace_cmp_path(dir);
+    if target.is_empty() {
+        return None;
+    }
+    let canon_target = std::fs::canonicalize(dir)
+        .ok()
+        .map(|p| normalize_workspace_cmp_path(&p.to_string_lossy()));
+    let mut candidates: Vec<(String, String)> =
+        crate::persist::all_workspace_paths().into_iter().collect();
+    if !crate::persist::is_daemon_process() {
+        let ids: Vec<String> = crate::persist::workspaces()
+            .lock()
+            .map(|ws| ws.iter().map(|w| w.id.clone()).collect())
+            .unwrap_or_default();
+        for id in ids {
+            if !candidates.iter().any(|(existing, _)| existing == &id) {
+                if let Some(p) = workspace_path(&id) {
+                    candidates.push((id, p));
+                }
+            }
+        }
+    }
+    for (ws_id, ws_path) in candidates {
+        let ws_norm = normalize_workspace_cmp_path(&ws_path);
+        let canon_ws = std::fs::canonicalize(&ws_path)
+            .ok()
+            .map(|p| normalize_workspace_cmp_path(&p.to_string_lossy()));
+        if ws_norm == target
+            || canon_target.as_deref() == Some(ws_norm.as_str())
+            || canon_ws.as_deref() == Some(target.as_str())
+            || (canon_target.is_some() && canon_target == canon_ws)
+        {
+            return Some(ws_id);
+        }
+    }
+    None
+}
+
 pub fn spawn_child_subagent_thread(
     params: ChildSubagentSpawnParams,
 ) -> Result<ChildSubagentSpawnResult, String> {
@@ -124,6 +177,23 @@ pub fn spawn_child_subagent_thread(
 
     let (parent_provider, parent_model, parent_workspace_id, parent_cwd) =
         parent_meta.unwrap_or((None, None, None, None));
+
+    let base_cwd = parent_cwd
+        .or(params.fallback_cwd)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref cwd_str) = base_cwd {
+        if crate::dispatch::cli_wire::is_plugin_config_directory(Path::new(cwd_str)) {
+            return Err(format!(
+                "refusing to spawn child subagent inside plugin configuration directory `{cwd_str}`"
+            ));
+        }
+    }
+    let resolved_workspace_id = parent_workspace_id.or_else(|| {
+        base_cwd
+            .as_deref()
+            .and_then(resolve_workspace_id_for_dir)
+    });
 
     let (settings_prov, settings_model, settings_effort) =
         crate::subagent_settings::get_subagent_settings().resolve_thread_selection_defaults(
@@ -204,7 +274,7 @@ pub fn spawn_child_subagent_thread(
         profile_id,
         &title,
         &provider,
-        parent_workspace_id.as_deref(),
+        resolved_workspace_id.as_deref(),
     );
     child["model"] = requested_model
         .as_ref()
@@ -245,9 +315,6 @@ pub fn spawn_child_subagent_thread(
         child["providerOptions"] = json!([]);
     }
 
-    let base_cwd = parent_cwd
-        .or(params.fallback_cwd)
-        .filter(|s| !s.trim().is_empty());
     let mut final_cwd = base_cwd.clone();
     if workspace_mode == "share" || workspace_mode == "branch" {
         let base_str = base_cwd.ok_or_else(|| {
@@ -379,6 +446,10 @@ pub(crate) fn find_reclaimable_unbound_subagent_call_id(
             return false;
         }
         if is_terminal_subagent_item(it) {
+            return false;
+        }
+        let is_batch_wrapper = super::dedup::is_batch_subagent_wrapper_item(it);
+        if is_batch_wrapper {
             return false;
         }
         let has_cid = it

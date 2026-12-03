@@ -342,6 +342,33 @@ pub fn get_vault_credential(provider: &str) -> Option<String> {
     get_vault_credentials_batch(&[provider]).remove(provider)
 }
 
+#[cfg(test)]
+pub(crate) fn read_real_roaming_vault_read_only() -> HashMap<String, String> {
+    let mut merged = HashMap::new();
+    let app_data = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::chat::utils::user_roaming_appdata_dir);
+    let base_roaming = if app_data.ends_with("Kite Code") || app_data.ends_with("Kite Code Dev") {
+        app_data.parent().map(|p| p.to_path_buf()).unwrap_or(app_data)
+    } else {
+        app_data
+    };
+    for folder in ["Kite Code", "Kite Code Dev"] {
+        let path = base_roaming.join(folder).join("kite.sqlite");
+        if !path.exists() {
+            continue;
+        }
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if let Ok(conn) = rusqlite::Connection::open_with_flags(&path, flags) {
+            for (k, v) in read_vault_map_from_conn(&conn) {
+                merged.entry(k).or_insert(v);
+            }
+        }
+    }
+    merged
+}
+
 /// Stores a credential into the SQLite vault with user-bound encryption
 pub fn set_vault_credential(provider: &str, key: &str) -> Result<(), String> {
     let trimmed = key.trim();

@@ -424,7 +424,7 @@ impl GrokDaemon {
         let (resolved_program, args) =
             checked_daemon_launch(&spec.driver, permission_mode, program, probe)?;
         let cwd = spec.working_directory.as_deref().map(Path::new);
-        let daemon_env = super::antigravity_acp::shared_daemon_env(&spec.extra_env);
+        let daemon_env = crate::chat::acp_engine::shared_daemon_env(&spec.extra_env);
         let pipe = match launcher {
             Some(custom) => custom(&resolved_program, &args, cwd, &daemon_env)?,
             None => spawn_real_grok_daemon(&resolved_program, &args, cwd, &daemon_env)?,
@@ -2092,6 +2092,7 @@ mod tests {
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
             permission_mode: permission_mode.map(str::to_string),
+            orchestrator: None,
         }
     }
 

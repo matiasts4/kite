@@ -79,7 +79,10 @@ pub enum Command {
         provider: Option<String>,
         model: Option<String>,
         effort: Option<String>,
+        /// Workspace isolation mode (`inherit`, `share`, `branch`).
         workspace: Option<String>,
+        /// Optional explicit workspace directory override (`--cwd` / `--workspace-path`).
+        cwd: Option<String>,
         override_stack: bool,
         name: Option<String>,
         explicit_name: bool,
@@ -291,6 +294,9 @@ pub enum AgentToolCommand {
         staged: bool,
     },
     Browser {
+        payload_json: String,
+    },
+    Android {
         payload_json: String,
     },
 }

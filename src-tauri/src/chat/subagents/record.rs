@@ -433,6 +433,78 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
         return;
     }
 
+    if super::dedup::is_batch_subagent_wrapper_item(tool_item) && !item_id_raw.is_empty() {
+        let prompt = tool_item
+            .pointer("/subagentMeta/prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let role = tool_item
+            .pointer("/subagentMeta/role")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let text = tool_item.get("text").and_then(Value::as_str);
+        let mut item_upserts: Vec<Value> = Vec::new();
+        let mut removed_runs: Vec<(String, String)> = Vec::new();
+        let mut handled_as_superseded = false;
+        if let Ok(mut all_threads) = threads().lock() {
+            if let Some(thread) = all_threads
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+            {
+                let has_backed = thread
+                    .get("subagentRuns")
+                    .and_then(Value::as_array)
+                    .is_some_and(|runs| {
+                        super::dedup::batch_wrapper_has_backed_children(
+                            prompt, role, text, runs,
+                        )
+                    });
+                if has_backed {
+                    handled_as_superseded = true;
+                    if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
+                        if let Some(it) = items
+                            .iter_mut()
+                            .find(|i| i.get("id").and_then(Value::as_str) == Some(item_id_raw))
+                        {
+                            let tool_label = if clean_name.trim().is_empty() {
+                                "kite_subagent_run"
+                            } else {
+                                clean_name.as_str()
+                            };
+                            if downgrade_non_delegating_item_in_place(
+                                it,
+                                tool_label,
+                                resolved_server.as_deref(),
+                            ) {
+                                item_upserts.push(it.clone());
+                            }
+                        }
+                    }
+                    removed_runs = remove_unspawned_invoke_runs_in_thread(thread, item_id_raw);
+                    if !item_upserts.is_empty() || !removed_runs.is_empty() {
+                        touch(thread);
+                    }
+                }
+            }
+        }
+        if handled_as_superseded {
+            if !item_upserts.is_empty() {
+                if let Ok(mut live) = live_turns().lock() {
+                    if let Some(rid) = live.by_thread.get(thread_id).cloned() {
+                        if let Some(run) = live.runs.get_mut(&rid) {
+                            for it in &item_upserts {
+                                push_event(run, json!({ "kind": "upsert", "item": it }));
+                            }
+                        }
+                    }
+                }
+                live_cv().notify_all();
+            }
+            emit_subagent_runs_removed(thread_id, removed_runs);
+            return;
+        }
+    }
+
     let Some(meta_val) = tool_item.get("subagentMeta") else {
         return;
     };
@@ -787,12 +859,16 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                     provider: meta.provider.clone().or(parent_provider),
                     model: effective_model,
                     workspace_mode: meta.workspace_mode.clone(),
+                    branch_name: None,
                     prompt: meta.prompt.clone(),
                     status: meta.status.clone(),
                     transcript_uri: meta.transcript_uri.clone(),
                     child_thread_id: meta.child_thread_id.clone(),
                     latest_activity: meta.latest_activity.clone(),
                     step_count: meta.step_count,
+                    recent_steps: Vec::new(),
+                    changed_files_summary: None,
+                    usage: None,
                     items: Vec::new(),
                     started_at_unix_ms: now,
                     updated_at_unix_ms: now,

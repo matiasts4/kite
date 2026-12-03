@@ -3,6 +3,43 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubagentStepPreview {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_kind: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentChangedFilesSummary {
+    pub files_count: usize,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRunUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cost_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubagentRun {
     pub subagent_id: String,
     pub parent_thread_id: String,
@@ -19,6 +56,8 @@ pub struct SubagentRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,6 +68,12 @@ pub struct SubagentRun {
     pub latest_activity: Option<String>,
     #[serde(default)]
     pub step_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_steps: Vec<SubagentStepPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files_summary: Option<SubagentChangedFilesSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SubagentRunUsage>,
     #[serde(default)]
     pub items: Vec<Value>,
     pub started_at_unix_ms: i64,

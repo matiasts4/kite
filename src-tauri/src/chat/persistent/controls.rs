@@ -68,6 +68,8 @@ pub struct PersistentControls {
     pub effort: Option<String>,
     /// `readOnly`, `acceptEdits`, or `fullAccess`.
     pub permission_mode: Option<String>,
+    /// Per-session Planner / Executor roles for Antigravity orchestrator models.
+    pub orchestrator: Option<crate::chat::models::OrchestratorSelection>,
 }
 
 /// Env overrides this session applies. Empty on purpose: this build does not

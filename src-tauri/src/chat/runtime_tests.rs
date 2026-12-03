@@ -437,6 +437,76 @@
     }
 
     #[test]
+    fn antigravity_orchestrator_passes_settings_on_one_shot_and_routes_persistent_to_stream_json() {
+        let sel = crate::chat::models::OrchestratorSelection {
+            planner: Some(crate::chat::models::OrchestratorRoleSelection {
+                model_id: "gemini-4-argon".to_string(),
+                effort: "high".to_string(),
+            }),
+            executor: Some(crate::chat::models::OrchestratorRoleSelection {
+                model_id: "gemini-4-hydrogen".to_string(),
+                effort: "low".to_string(),
+            }),
+        };
+        let orch = spawn_args_with_options(
+            "antigravity",
+            "fullAccess",
+            &send(Some("gemini-pro-orchestrator-neon"), None, None, None, &[]),
+            Some("xhigh"),
+            Some(&sel),
+            "hello",
+            None,
+        )
+        .expect("antigravity orchestrator one-shot args");
+        assert!(!orch.args.iter().any(|arg| arg == "--effort"));
+        let settings_json = orch
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .map(|pair| pair[1].clone())
+            .expect("expected --settings on one-shot orchestrator spawn");
+        let parsed: serde_json::Value = serde_json::from_str(&settings_json).unwrap();
+        assert_eq!(parsed["orchestrator"]["planner"], "Gemini 4 Argon (High)");
+        assert_eq!(parsed["orchestrator"]["executor"], "Gemini 4 Hydrogen (Low)");
+
+        let non_orch = spawn_args_with_options(
+            "antigravity",
+            "fullAccess",
+            &send(Some("gemini-4-neon"), None, None, None, &[]),
+            Some("high"),
+            Some(&sel),
+            "hello",
+            None,
+        )
+        .expect("non-orchestrator args");
+        assert!(!non_orch.args.iter().any(|arg| arg == "--settings"));
+
+        // Verify persistent transport routing: orchestrators go to AntigravitySession (`stream-json`)
+        // (supports `--settings`, never ACP) while standard models stay on ACP mux!
+        assert!(crate::chat::persistent::antigravity::use_shared_acp_mux());
+        let selected_orch = crate::chat::runtime::state::select_persistent_transport(
+            "antigravity",
+            crate::chat::persistent::PersistentControls {
+                model: Some("gemini-pro-orchestrator-neon".to_string()),
+                effort: None,
+                permission_mode: Some("fullAccess".to_string()),
+                orchestrator: Some(sel),
+            },
+        )
+        .expect("select orchestrator persistent transport");
+        assert_eq!(format!("{:?}", selected_orch.kind), "Antigravity");
+        assert_eq!(
+            selected_orch
+                .transport
+                .controls()
+                .and_then(|c| c.orchestrator)
+                .and_then(|o| o.planner)
+                .map(|p| p.model_id),
+            Some("gemini-4-argon".to_string())
+        );
+    }
+
+    #[test]
     fn claiming_the_go_chat_endpoint_on_a_cli_spawn_fails() {
         let verified = vec![EndpointVerification {
             endpoint_id: OPENCODE_GO_CHAT.to_string(),
@@ -507,11 +577,24 @@
 
     #[test]
     fn the_persistent_route_requires_a_persistent_declaration_and_the_flag() {
-        for driver in ["antigravity", "agy", "opencode", "grok"] {
+        for driver in [
+            "antigravity",
+            "agy",
+            "opencode",
+            "grok",
+            "codex",
+            "claude",
+            "cursor",
+            "pi",
+            "copilot",
+            "kimi",
+            "hermes",
+            "kiro",
+        ] {
             assert_eq!(send_route(driver, true), SendRoute::Persistent, "{driver}");
             assert_eq!(send_route(driver, false), SendRoute::OneShot, "{driver}");
         }
-        for driver in ["codex", "gemini", "cursor", "claude", "not-a-driver"] {
+        for driver in ["gemini", "not-a-driver"] {
             assert_eq!(send_route(driver, true), SendRoute::OneShot, "{driver}");
             assert_eq!(send_route(driver, false), SendRoute::OneShot, "{driver}");
         }
@@ -728,24 +811,22 @@
 
     #[test]
     fn one_shot_notices_follow_the_driver_declaration() {
-        for driver in ["gemini", "cursor"] {
-            let notice = one_shot_notice(driver, true).expect("resumable notice");
-            assert!(notice.contains("provider-issued id"), "{driver}: {notice}");
-            assert!(
-                notice.chars().count() <= MAX_NOTICE_CHARS,
-                "{driver} notice must stay bounded"
-            );
-        }
-
-        let claude = one_shot_notice("claude", true).expect("unobserved notice");
-        assert!(claude.contains("could not be observed"), "{claude}");
+        let notice = one_shot_notice("gemini", true).expect("resumable notice");
+        assert!(notice.contains("provider-issued id"), "gemini: {notice}");
+        assert!(
+            notice.chars().count() <= MAX_NOTICE_CHARS,
+            "gemini notice must stay bounded"
+        );
 
         let disabled = one_shot_notice("antigravity", false).expect("disabled notice");
         assert!(disabled.contains("Persistent sessions are off"), "{disabled}");
         assert!(one_shot_notice("antigravity", true).is_none());
+        assert!(one_shot_notice("claude", true).is_none());
         assert!(one_shot_notice("codex", true).is_none());
+        assert!(one_shot_notice("cursor", true).is_none());
         assert!(one_shot_notice("opencode", true).is_none());
         assert!(one_shot_notice("grok", true).is_none());
+        assert!(one_shot_notice("pi", true).is_none());
         assert!(one_shot_notice("not-a-driver", true).is_none());
     }
 
@@ -769,15 +850,26 @@
         assert_eq!(grok.version.minimum.to_string(), "1.0.77");
 
         let codex = select_persistent_transport("codex", PersistentControls::default())
-            .expect_err("codex documents no turn frame");
-        assert!(codex.contains("Unsupported"), "{codex}");
-        assert!(codex.contains("app-server"), "{codex}");
+            .expect("codex transport");
+        assert_eq!(codex.kind, TransportKind::CodexAppServer);
 
-        for driver in ["claude", "gemini", "cursor"] {
-            let error = select_persistent_transport(driver, PersistentControls::default())
-                .expect_err("no lasting wire");
-            assert!(error.contains("Unsupported"), "{driver}: {error}");
+        let claude = select_persistent_transport("claude", PersistentControls::default())
+            .expect("claude transport");
+        assert_eq!(claude.kind, TransportKind::ClaudeStream);
+
+        let pi = select_persistent_transport("pi", PersistentControls::default())
+            .expect("pi transport");
+        assert_eq!(pi.kind, TransportKind::PiRpc);
+
+        for driver in ["cursor", "copilot", "kimi", "kiro", "hermes", "devin"] {
+            let selected = select_persistent_transport(driver, PersistentControls::default())
+                .unwrap_or_else(|e| panic!("{driver} acp transport: {e}"));
+            assert_eq!(selected.kind, TransportKind::GenericAcp, "{driver}");
         }
+
+        let gemini_err = select_persistent_transport("gemini", PersistentControls::default())
+            .expect_err("gemini remains resumable one-shot");
+        assert!(gemini_err.contains("Unsupported"), "gemini: {gemini_err}");
 
         let unknown = select_persistent_transport("not-a-driver", PersistentControls::default())
             .expect_err("unknown driver");
@@ -788,7 +880,7 @@
     fn an_unsupported_wire_keeps_the_prompt_and_attaches_nothing() {
         let mut manager = SessionManager::new();
 
-        let outcome = match select_persistent_transport("codex", PersistentControls::default()) {
+        let outcome = match select_persistent_transport("gemini", PersistentControls::default()) {
             Ok(selected) => managed_send_prepared(
                 &mut manager,
                 persistent_spec("thread-1"),
@@ -800,9 +892,9 @@
             Err(reason) => Err(ManagedSendError::Start(reason)),
         };
 
-        let error = outcome.expect_err("the codex wire is refused");
+        let error = outcome.expect_err("the gemini wire stays one-shot");
         assert!(error.before_turn());
-        assert!(error.reason().contains("app-server"), "{error:?}");
+        assert!(error.reason().contains("gemini"), "{error:?}");
         assert!(manager.status("thread-1").is_none());
         assert_eq!(manager.active_thread_count(), 0);
     }
@@ -1019,8 +1111,7 @@
     }
 
     fn ctx_db_env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        crate::context_monitor::ctx_db_env_lock()
     }
 
     #[test]
@@ -1229,6 +1320,206 @@
         let assembled_3 = assemble_thread_context(&thread_turn3, "Follow up 3");
         assert!(!assembled_3.contains("User turn 0 prompt"));
         assert!(assembled_3.contains("User turn 3 prompt"));
+    }
+
+    #[test]
+    fn assemble_thread_context_browser_thread_uses_browser_kv_window_and_earlier_trail() {
+        let _env_guard = ctx_db_env_lock().lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "kite_runtime_browser_kv_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("browser_kv_test.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let mut items: Vec<Value> = Vec::new();
+        for idx in 0..6 {
+            items.push(json!({
+                "id": format!("bu-{idx}"),
+                "kind": "user",
+                "text": format!("Browser step {idx}")
+            }));
+            items.push(json!({
+                "id": format!("bt-{idx}"),
+                "kind": "tool",
+                "toolName": "kite_browser",
+                "status": "completed",
+                "text": format!("[browser:snapshot] surface=tab-1 outcome=diff\nMAIN_{idx}_LIVE_NODE")
+            }));
+        }
+        // 12 past items (> 10 max_live_turns, within batch_size=4): window_start stays 0.
+        let thread_1 = json!({
+            "id": "thread-browser-kv-1",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "subagentRole": "browser",
+            "idleSecs": 20,
+            "items": items.clone()
+        });
+        let out_1 = assemble_thread_context(&thread_1, "Next click");
+        assert!(out_1.contains("MAIN_0_LIVE_NODE"));
+        assert!(!out_1.contains("[Earlier browser trail"));
+
+        // 13 past items: window stays frozen at 0 and KV prefix hit increments.
+        items.push(json!({ "id": "bu-6", "kind": "user", "text": "Browser step 6" }));
+        let thread_2 = json!({
+            "id": "thread-browser-kv-1",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "subagentRole": "browser",
+            "idleSecs": 25,
+            "items": items.clone()
+        });
+        let out_2 = assemble_thread_context(&thread_2, "Continue");
+        assert!(out_2.contains("MAIN_0_LIVE_NODE"));
+        let snap_2 = kite_ctx::ContextEngine::open(&db)
+            .unwrap()
+            .ledger()
+            .snapshot(Some("thread-browser-kv-1"))
+            .unwrap();
+        assert!(snap_2.kv_prefix_hits >= 1);
+
+        // 14 past items: overflow=4 reaches batch=4 -> drops 0..4 and emits Earlier browser trail.
+        items.push(json!({
+            "id": "bt-6",
+            "kind": "tool",
+            "toolName": "kite_browser",
+            "status": "completed",
+            "text": "[browser:snapshot] surface=tab-1 outcome=diff\nMAIN_6_LIVE_NODE"
+        }));
+        let thread_3 = json!({
+            "id": "thread-browser-kv-1",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "subagentRole": "browser",
+            "idleSecs": 30,
+            "items": items
+        });
+        let out_3 = assemble_thread_context(&thread_3, "Verify result");
+        assert!(!out_3.contains("MAIN_0_LIVE_NODE"));
+        assert!(out_3.contains("[Earlier browser trail (2 calls; <<ccr:"));
+        assert!(out_3.contains("MAIN_6_LIVE_NODE"));
+
+        if let Some(p) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, p);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assemble_thread_context_collapses_superseded_browser_snapshots_only_when_cache_cold() {
+        let _env_guard = ctx_db_env_lock().lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "kite_runtime_browser_cold_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("browser_cold_test.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let snap_body = (0..25)
+            .map(|i| format!("  button \"Item {i}\" [@e{i}]"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let items = vec![
+            json!({ "id": "u1", "kind": "user", "text": "Inspect dashboard" }),
+            json!({
+                "id": "t1",
+                "kind": "tool",
+                "toolName": "kite_browser",
+                "status": "completed",
+                "text": format!("[browser:snapshot] surface=tab-9 outcome=full\nOLD_SNAP_MARKER\n{snap_body}")
+            }),
+            json!({ "id": "a1", "kind": "assistant", "text": "Clicking item." }),
+            json!({ "id": "u2", "kind": "user", "text": "Now inspect deals" }),
+            json!({
+                "id": "t2",
+                "kind": "tool",
+                "toolName": "kite_browser",
+                "status": "completed",
+                "text": format!("[browser:snapshot] surface=tab-9 outcome=diff\nLATEST_SNAP_MARKER\n{snap_body}")
+            }),
+            json!({ "id": "a2", "kind": "assistant", "text": "Loaded deals." }),
+        ];
+
+        // Warm thread (< 300s Anthropic TTL): keeps older live snapshot intact for prefix stability.
+        let warm_thread = json!({
+            "id": "thread-browser-cold-1",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "subagentRole": "browser",
+            "idleSecs": 30,
+            "items": items.clone()
+        });
+        let warm_out = assemble_thread_context(&warm_thread, "Check next");
+        assert!(warm_out.contains("OLD_SNAP_MARKER"));
+        assert!(warm_out.contains("LATEST_SNAP_MARKER"));
+        assert!(!warm_out.contains("[Superseded browser snapshot"));
+
+        // Cold thread (>= 300s Anthropic TTL): collapses superseded older snapshot while keeping latest.
+        let cold_thread = json!({
+            "id": "thread-browser-cold-1",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "subagentRole": "browser",
+            "idleSecs": 400,
+            "items": items
+        });
+        let cold_out = assemble_thread_context(&cold_thread, "Check next");
+        assert!(!cold_out.contains("OLD_SNAP_MARKER"));
+        assert!(cold_out.contains("[Superseded browser snapshot for tab-9; <<ccr:"));
+        assert!(cold_out.contains("LATEST_SNAP_MARKER"));
+
+        let android_items = vec![
+            json!({ "id": "au1", "kind": "user", "text": "Inspect mobile settings" }),
+            json!({
+                "id": "at1",
+                "kind": "tool",
+                "toolName": "kite_android",
+                "status": "completed",
+                "text": format!("[android:snapshot] device=emulator-5554 outcome=full\nOLD_ANDROID_MARKER\n{snap_body}")
+            }),
+            json!({ "id": "aa1", "kind": "assistant", "text": "Tapping Connect." }),
+            json!({
+                "id": "at2",
+                "kind": "tool",
+                "toolName": "kite_android",
+                "status": "completed",
+                "text": format!("[android:snapshot] device=emulator-5554 outcome=diff\nLATEST_ANDROID_MARKER\n{snap_body}")
+            }),
+        ];
+        let android_cold_thread = json!({
+            "id": "thread-android-cold-1",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "subagentRole": "android",
+            "idleSecs": 400,
+            "items": android_items
+        });
+        let android_cold_out = assemble_thread_context(&android_cold_thread, "Verify pairing");
+        assert!(!android_cold_out.contains("OLD_ANDROID_MARKER"));
+        assert!(android_cold_out.contains("[Superseded browser snapshot for emulator-5554; <<ccr:"));
+        assert!(android_cold_out.contains("LATEST_ANDROID_MARKER"));
+
+        if let Some(p) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, p);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4381,4 +4672,215 @@
         );
         assert_eq!(thread["items"][0]["status"], json!("completed"));
         assert_eq!(thread["items"][0]["subagentMeta"]["status"], json!("completed"));
+    }
+
+    #[test]
+    fn user_input_and_claude_elicitation_replies_format_without_bogus_approval_frames() {
+        let codex_line = super::pipeline::format_user_input_reply_line(
+            Some("codex"),
+            "41",
+            Some(false),
+            &json!({ "env": "prod" }),
+        );
+        let codex_val: Value = serde_json::from_str(codex_line.trim()).unwrap();
+        assert_eq!(codex_val["id"], 41);
+        assert!(codex_val.pointer("/result/answers/env").is_some());
+
+        let pi_line = super::pipeline::format_user_input_reply_line(
+            Some("pi"),
+            "ui-7",
+            Some(true),
+            &json!({ "choice": "ok" }),
+        );
+        let pi_val: Value = serde_json::from_str(pi_line.trim()).unwrap();
+        assert_eq!(pi_val["id"], "ui-7");
+        assert_eq!(pi_val["result"]["answers"]["choice"], "ok");
+
+        let claude_elicit = super::pipeline::format_approval_reply_line(
+            Some("claude"),
+            Some("elicitation"),
+            "req_el_1",
+            "allowOnce",
+            Some(true),
+            &[],
+        );
+        let el_val: Value = serde_json::from_str(claude_elicit.trim()).unwrap();
+        assert_eq!(el_val["type"], "control_response");
+        assert_eq!(el_val["response"]["response"]["action"], "accept");
+
+        let claude_tool = super::pipeline::format_approval_reply_line(
+            Some("claude"),
+            Some("can_use_tool"),
+            "req_tool_1",
+            "denyOnce",
+            Some(true),
+            &[],
+        );
+        let tool_val: Value = serde_json::from_str(claude_tool.trim()).unwrap();
+        assert_eq!(tool_val["response"]["response"]["behavior"], "deny");
+    }
+
+    #[test]
+    fn antigravity_call_mcp_tool_two_frame_and_batch_tasks_correlate_per_thread() {
+        use crate::chat::normalize::{ProviderTurnEvent, ToolCallTracker};
+
+        struct TempThreadGuard(String);
+        impl Drop for TempThreadGuard {
+            fn drop(&mut self) {
+                crate::chat::remove_thread(&self.0);
+            }
+        }
+
+        crate::chat::runtime::clear_in_flight_dispatch_calls_for_test();
+        let tid_a = format!("agy-mcp-a-{}", uuid::Uuid::new_v4().simple());
+        let tid_b = format!("agy-mcp-b-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup_a = TempThreadGuard(tid_a.clone());
+        let _cleanup_b = TempThreadGuard(tid_b.clone());
+        threads().lock().unwrap().push(crate::chat::threads::blank_thread(
+            &tid_a,
+            None,
+            "Thread A",
+            "antigravity",
+            None,
+        ));
+        threads().lock().unwrap().push(crate::chat::threads::blank_thread(
+            &tid_b,
+            None,
+            "Thread B",
+            "antigravity",
+            None,
+        ));
+
+        // Thread A: sparse initial `tool_call` (title only, rawInput null), then `tool_call_update`
+        // carrying Antigravity's `call_mcp_tool` wrapper `{ServerName, ToolName, Arguments: {role, tasks}}`.
+        let mut tracker_a = ToolCallTracker::default();
+        let sparse_a = tracker_a.ingest(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-a",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_a_batch",
+                    "toolName": "call_mcp_tool",
+                    "title": "MCP Tool kite_subagent_run",
+                    "status": "in_progress"
+                }
+            }
+        }));
+        let Some(ProviderTurnEvent::ToolCallUpdated { tool: snap_a0 }) = sparse_a.first() else {
+            panic!("expected sparse ToolCallUpdated");
+        };
+        super::pipeline::upsert_tool_snapshot(&tid_a, "run-a", snap_a0);
+
+        let full_a = tracker_a.ingest(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-a",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call_a_batch",
+                    "toolName": "call_mcp_tool",
+                    "title": "MCP Tool kite_subagent_run",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "ServerName": "kite-dispatch_kite-dispatch",
+                        "ToolName": "kite_subagent_run",
+                        "Arguments": {
+                            "role": "Worker",
+                            "tasks": ["Execute T1 on auth", "Execute T2 on db"]
+                        }
+                    }
+                }
+            }
+        }));
+        let Some(ProviderTurnEvent::ToolCallUpdated { tool: snap_a1 }) = full_a.first() else {
+            panic!("expected full ToolCallUpdated for A");
+        };
+        super::pipeline::upsert_tool_snapshot(&tid_a, "run-a", snap_a1);
+
+        // Thread B concurrently calls `kite_subagent_run` with its own batch tasks.
+        let mut tracker_b = ToolCallTracker::default();
+        let full_b = tracker_b.ingest(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-b",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_b_batch",
+                    "toolName": "call_mcp_tool",
+                    "title": "MCP Tool kite_subagent_run",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "ServerName": "kite-dispatch_kite-dispatch",
+                        "ToolName": "kite_subagent_run",
+                        "Arguments": {
+                            "role": "Reviewer",
+                            "tasks": ["Execute T3 on ui", "Execute T4 on ipc"]
+                        }
+                    }
+                }
+            }
+        }));
+        let Some(ProviderTurnEvent::ToolCallUpdated { tool: snap_b }) = full_b.first() else {
+            panic!("expected ToolCallUpdated for B");
+        };
+        super::pipeline::upsert_tool_snapshot(&tid_b, "run-b", snap_b);
+
+        let mux_req = json!({
+            "from": "",
+            "threadMode": true,
+            "multiplexedDaemon": true
+        });
+        let argv_b: Vec<String> = vec![
+            "kite",
+            "dispatch",
+            "run",
+            "--via",
+            "thread",
+            "--role",
+            "Reviewer",
+            "--task",
+            "Execute T3 on ui",
+            "--task",
+            "Execute T4 on ipc",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            crate::dispatch_wire::server::resolve_multiplexed_caller_thread(&mux_req, &argv_b)
+                .as_deref(),
+            Some(tid_b.as_str())
+        );
+
+        let argv_a: Vec<String> = vec![
+            "kite",
+            "dispatch",
+            "run",
+            "--via",
+            "thread",
+            "--role",
+            "Worker",
+            "--task",
+            "Execute T1 on auth",
+            "--task",
+            "Execute T2 on db",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            crate::dispatch_wire::server::resolve_multiplexed_caller_thread(&mux_req, &argv_a)
+                .as_deref(),
+            Some(tid_a.as_str())
+        );
+
+        // Settling clears the in-flight entry cleanly.
+        let mut settled_b = snap_b.clone();
+        settled_b.status = "completed".into();
+        super::pipeline::upsert_tool_snapshot(&tid_b, "run-b", &settled_b);
+        crate::chat::runtime::clear_in_flight_dispatch_calls_for_test();
     }

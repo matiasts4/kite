@@ -982,6 +982,8 @@ fn subagent_settings_resolves_workspace_role_defaults_and_enforces_stack_overrid
             model: "gemini-3-flash".to_string(),
             effort: Some("medium".to_string()),
         }),
+        default_orchestrator: None,
+        browser_delegation: None,
         override_policy: OverridePolicy::Ask,
     };
 
@@ -1822,6 +1824,8 @@ fn profile_first_role_resolution_prefers_agent_profile_over_markdown_and_falls_b
     let settings = SubagentSettings {
         stack: Vec::new(),
         default_delegation: None,
+        default_orchestrator: None,
+        browser_delegation: None,
         override_policy: OverridePolicy::Allow,
     };
     let req = json!({
@@ -2004,6 +2008,8 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
     let settings = SubagentSettings {
         stack: Vec::new(),
         default_delegation: None,
+        default_orchestrator: None,
+        browser_delegation: None,
         override_policy: OverridePolicy::Allow,
     };
     let req = json!({ "from": "thread:main-1" });
@@ -2055,6 +2061,8 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
             model: "claude-sonnet-4-5".to_string(),
             effort: Some("high".to_string()),
         }),
+        default_orchestrator: None,
+        browser_delegation: None,
         override_policy: OverridePolicy::Strict,
     };
 
@@ -3040,7 +3048,399 @@ fn agent_audit_log_records_thread_memory_routine_teammate_dispatch_and_policy_de
         .retain(|a| a.id != restricted_id && a.id != allowed_id);
 }
 
+#[test]
+fn resolve_request_workspace_path_rejects_plugin_dir_and_prioritizes_thread_and_workspace_id() {
+    use crate::persist::{paths, threads, workspaces, Workspace};
 
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let ws_id = format!("ws-wire-prec-{unique}");
+    let parent_tid = format!("parent-wire-prec-{unique}");
+    let repo_dir = std::env::temp_dir().join(format!("kite-wire-repo-{unique}"));
+    let _ = std::fs::create_dir_all(&repo_dir);
+    let repo_str = repo_dir.to_string_lossy().to_string();
 
+    {
+        workspaces().lock().unwrap().push(Workspace {
+            id: ws_id.clone(),
+            display_name: "Wire Prec WS".to_string(),
+            created_at_unix_ms: 1_000,
+            last_opened_at_unix_ms: 1_000,
+            pinned: false,
+            available: true,
+        });
+        paths().lock().unwrap().insert(ws_id.clone(), repo_str.clone());
+        let mut parent = crate::chat::threads::blank_thread(
+            &parent_tid,
+            None,
+            "Parent",
+            "antigravity",
+            Some(&ws_id),
+        );
+        parent["workingDirectory"] = json!(repo_str);
+        threads().lock().unwrap().push(parent);
+    }
 
+    let plugin_cwd = r"C:\Users\PC\.gemini\config\plugins\kite-dispatch";
+
+    // Plugin directory in `workspace` is ignored even without `from`/`workspaceId`.
+    assert_eq!(
+        super::server::resolve_request_workspace_path(&json!({
+            "workspace": plugin_cwd,
+        })),
+        None
+    );
+
+    // `workspaceId` wins over poisoned `workspace`.
+    let by_ws_id = super::server::resolve_request_workspace_path(&json!({
+        "workspace": plugin_cwd,
+        "workspaceId": &ws_id,
+    }))
+    .expect("must resolve workspace from workspaceId");
+    assert_eq!(by_ws_id, repo_dir);
+
+    // `from` parent thread wins over poisoned `workspace`.
+    let by_parent = super::server::resolve_request_workspace_path(&json!({
+        "from": format!("thread:{parent_tid}"),
+        "workspace": plugin_cwd,
+    }))
+    .expect("must resolve workspace from parent thread");
+    assert_eq!(by_parent, repo_dir);
+
+    crate::chat::threads::remove_thread(&parent_tid);
+    paths().lock().unwrap().remove(&ws_id);
+    workspaces().lock().unwrap().retain(|w| w.id != ws_id);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[test]
+fn thread_launch_guard_blocks_thread_mode_subtask_and_child_subagent_fallback() {
+    use crate::persist::{threads, workspaces, paths, Workspace};
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let ws_id = format!("ws-guard-{unique}");
+    let parent_tid = format!("parent-guard-{unique}");
+    let child_tid = format!("child-guard-{unique}");
+    let repo_dir = std::env::temp_dir().join(format!("kite-guard-repo-{unique}"));
+    let _ = std::fs::create_dir_all(&repo_dir);
+
+    {
+        workspaces().lock().unwrap().push(Workspace {
+            id: ws_id.clone(),
+            display_name: "Guard Repo".to_string(),
+            created_at_unix_ms: 1_000,
+            last_opened_at_unix_ms: 1_000,
+            pinned: false,
+            available: true,
+        });
+        paths()
+            .lock()
+            .unwrap()
+            .insert(ws_id.clone(), repo_dir.to_string_lossy().to_string());
+        threads()
+            .lock()
+            .unwrap()
+            .push(crate::chat::threads::blank_thread(
+                &parent_tid,
+                None,
+                "Orchestrator",
+                "antigravity",
+                Some(&ws_id),
+            ));
+        let mut child = crate::chat::threads::blank_thread(
+            &child_tid,
+            None,
+            "Worker",
+            "antigravity",
+            Some(&ws_id),
+        );
+        child["parentThreadId"] = json!(parent_tid);
+        child["startedByAgent"] = json!(true);
+        child["sideChat"] = json!(true);
+        threads().lock().unwrap().push(child);
+    }
+
+    // 1. Thread Mode caller trying to launch background subtask without open=true/orchestrate=true is blocked.
+    let bg_block = execute_argv_envelope(&json!({
+        "id": "guard-bg-1",
+        "caller": "agent",
+        "threadMode": true,
+        "from": format!("thread:{parent_tid}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--title", "Execute T1",
+            "--odd-path", "odd/tasks/foo.md",
+            "--prompt", "Implement parser change"
+        ]
+    }));
+    assert_eq!(bg_block["exit"], 1);
+    assert!(bg_block["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("kite_subagent_run"));
+
+    // 2. Thread Mode caller trying to launch subtask even with --open / --orchestrate is blocked by signature guard.
+    let sig_block = execute_argv_envelope(&json!({
+        "id": "guard-sig-1",
+        "caller": "agent",
+        "threadMode": true,
+        "from": format!("thread:{parent_tid}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--title", "T2: Database Layer",
+            "--open",
+            "--orchestrate",
+            "--prompt", "Build migration"
+        ]
+    }));
+    assert_eq!(sig_block["exit"], 1);
+    assert!(sig_block["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("kite_subagent_run"));
+
+    // 3. Child subagent thread is ALWAYS blocked from launching top-level threads.
+    let child_block = execute_argv_envelope(&json!({
+        "id": "guard-child-1",
+        "caller": "agent",
+        "threadMode": true,
+        "from": format!("thread:{child_tid}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--title", "User requested chat",
+            "--open",
+            "--prompt", "Help user explore idea"
+        ]
+    }));
+    assert_eq!(child_block["exit"], 1);
+    assert!(child_block["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("child subagent"));
+
+    // 4. Legitimate user-requested top-level conversation from parent Thread Mode (`--open`, non-subtask) succeeds.
+    let ok_top_level = execute_argv_envelope(&json!({
+        "id": "guard-ok-1",
+        "caller": "agent",
+        "threadMode": true,
+        "from": format!("thread:{parent_tid}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--title", "Design Authentication Architecture",
+            "--open",
+            "--prompt", "Discuss OAuth session architecture with user."
+        ]
+    }));
+    assert_eq!(ok_top_level["exit"], 0, "expected ok launch: {ok_top_level:?}");
+    if let Some(created_tid) = ok_top_level["result"]["threadId"].as_str() {
+        crate::chat::threads::remove_thread(created_tid);
+    }
+
+    crate::chat::threads::remove_thread(&child_tid);
+    crate::chat::threads::remove_thread(&parent_tid);
+    paths().lock().unwrap().remove(&ws_id);
+    workspaces().lock().unwrap().retain(|w| w.id != ws_id);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[test]
+fn dispatch_run_without_id_spawns_distinct_parallel_threads_and_reads_freshly() {
+    use crate::persist::threads;
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let parent_id = format!("wire-par-parent-{unique}");
+    let parent_addr = format!("thread:{parent_id}");
+    let cleanup_id_1 = format!("cleanup-par-1-{unique}");
+    let cleanup_id_2 = format!("cleanup-par-2-{unique}");
+    let cleanup_parent = format!("cleanup-par-p-{unique}");
+
+    {
+        let mut parent = crate::chat::threads::blank_thread(
+            &parent_id,
+            None,
+            "Parallel Parent",
+            "antigravity",
+            None,
+        );
+        parent["status"] = json!("running");
+        threads().lock().unwrap().push(parent);
+    }
+    {
+        let mut svc = super::protocol::service().lock().unwrap();
+        svc.set_online(true);
+    }
+
+    let r1 = super::commands::dispatch_run(Some(json!({
+        "via": "thread",
+        "role": "ODD Planner",
+        "workspaceMode": "inherit",
+        "from": parent_addr,
+        "parent": parent_addr,
+        "caller": "agent",
+        "wait": false,
+        "task": "Parallel task one: voice mode redesign"
+    })));
+    let r2 = super::commands::dispatch_run(Some(json!({
+        "via": "thread",
+        "role": "Explorer",
+        "workspaceMode": "inherit",
+        "from": parent_addr,
+        "parent": parent_addr,
+        "caller": "agent",
+        "wait": false,
+        "task": "Parallel task two: notifications sidebar"
+    })));
+
+    assert_eq!(r1["status"], "submitted", "first dispatch_run failed: {r1:?}");
+    assert_eq!(r2["status"], "submitted", "second dispatch_run failed: {r2:?}");
+    let addr1 = r1["address"].as_str().unwrap_or("").to_string();
+    let addr2 = r2["address"].as_str().unwrap_or("").to_string();
+    assert!(addr1.starts_with("thread:"), "unexpected addr1: {addr1}");
+    assert!(addr2.starts_with("thread:"), "unexpected addr2: {addr2}");
+    assert_ne!(
+        addr1, addr2,
+        "second dispatch_run without id must spawn a distinct child thread instead of replaying the first receipt: r1={r1:?}, r2={r2:?}"
+    );
+    assert_ne!(
+        r1["id"], r2["id"],
+        "distinct dispatch_run invocations without id must generate distinct request ids"
+    );
+    assert_ne!(r2.get("replayed").and_then(Value::as_bool), Some(true));
+
+    let tid1 = addr1.strip_prefix("thread:").unwrap_or(&addr1).to_string();
+    let tid2 = addr2.strip_prefix("thread:").unwrap_or(&addr2).to_string();
+
+    let read_tid1 = format!("wire-par-read1-{unique}");
+    let read_tid2 = format!("wire-par-read2-{unique}");
+    let read_addr1 = format!("thread:{read_tid1}");
+    let read_addr2 = format!("thread:{read_tid2}");
+    {
+        let mut list = threads().lock().unwrap();
+        for (tid, reply) in [(&read_tid1, "Finding One Notifications"), (&read_tid2, "Finding Two Voice")] {
+            let mut t = crate::chat::threads::blank_thread(tid, None, "Read Target", "antigravity", None);
+            t["status"] = json!("idle");
+            t["items"] = json!([{ "id": format!("a-{tid}"), "kind": "assistant", "text": reply }]);
+            list.push(t);
+        }
+    }
+
+    let read1 = super::commands::dispatch_read(Some(json!({
+        "address": read_addr1,
+        "last": true,
+        "caller": "human"
+    })));
+    let read2 = super::commands::dispatch_read(Some(json!({
+        "address": read_addr2,
+        "last": true,
+        "caller": "human"
+    })));
+    assert_ne!(
+        read1["id"], read2["id"],
+        "distinct dispatch_read invocations without id must generate distinct request ids"
+    );
+    assert!(
+        read1["text"].as_str().unwrap_or("").contains("Finding One"),
+        "expected read1 text for read_addr1, got {read1:?}"
+    );
+    assert!(
+        read2["text"].as_str().unwrap_or("").contains("Finding Two"),
+        "second dispatch_read without id must read read_addr2 instead of replaying read1: {read2:?}"
+    );
+
+    if let Ok(mut svc) = super::protocol::service().lock() {
+        let _ = svc.kill(&cleanup_id_1, &addr1);
+        let _ = svc.kill(&cleanup_id_2, &addr2);
+        let _ = svc.kill(&format!("cleanup-r1-{unique}"), &read_addr1);
+        let _ = svc.kill(&format!("cleanup-r2-{unique}"), &read_addr2);
+        let _ = svc.kill(&cleanup_parent, &parent_addr);
+    }
+    for tid in [&tid1, &tid2, &read_tid1, &read_tid2, &parent_id] {
+        super::protocol::clear_thread_killed(tid);
+        crate::chat::threads::remove_thread(tid);
+    }
+}
+
+#[test]
+fn dispatch_run_with_explicit_same_id_remains_idempotent() {
+    use crate::persist::threads;
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let parent_id = format!("wire-idem-parent-{unique}");
+    let parent_addr = format!("thread:{parent_id}");
+    let explicit_id = format!("run-explicit-{unique}");
+    let cleanup_id = format!("cleanup-idem-{unique}");
+    let cleanup_parent = format!("cleanup-idem-p-{unique}");
+
+    {
+        let mut parent = crate::chat::threads::blank_thread(
+            &parent_id,
+            None,
+            "Idem Parent",
+            "antigravity",
+            None,
+        );
+        parent["status"] = json!("running");
+        threads().lock().unwrap().push(parent);
+    }
+    {
+        let mut svc = super::protocol::service().lock().unwrap();
+        svc.set_online(true);
+    }
+
+    let req = json!({
+        "id": explicit_id,
+        "via": "thread",
+        "role": "Explorer",
+        "workspaceMode": "inherit",
+        "from": parent_addr,
+        "parent": parent_addr,
+        "caller": "agent",
+        "wait": false,
+        "task": "Idempotent single dispatch task"
+    });
+    let r1 = super::commands::dispatch_run(Some(req.clone()));
+    let r2 = super::commands::dispatch_run(Some(req));
+
+    assert_eq!(r1["status"], "submitted", "first explicit-id dispatch_run failed: {r1:?}");
+    assert_eq!(r1["id"], explicit_id);
+    assert_eq!(r2["id"], explicit_id);
+    assert_eq!(r1["address"], r2["address"]);
+    assert_eq!(r1["text"], r2["text"]);
+    let spawned_children = threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| t.get("parentThreadId").and_then(Value::as_str) == Some(parent_id.as_str()))
+        .count();
+    assert_eq!(
+        spawned_children, 1,
+        "repeating explicit id must replay the cached receipt instead of spawning a second thread"
+    );
+
+    let addr1 = r1["address"].as_str().unwrap_or("").to_string();
+    let tid1 = addr1.strip_prefix("thread:").unwrap_or(&addr1).to_string();
+    if let Ok(mut svc) = super::protocol::service().lock() {
+        let _ = svc.kill(&cleanup_id, &addr1);
+        let _ = svc.kill(&cleanup_parent, &parent_addr);
+    }
+    super::protocol::clear_thread_killed(&tid1);
+    super::protocol::clear_thread_killed(&parent_id);
+    crate::chat::threads::remove_thread(&tid1);
+    crate::chat::threads::remove_thread(&parent_id);
+}
+
+#[test]
+fn resolve_request_id_generates_unique_ids_when_missing_or_blank_and_preserves_explicit() {
+    let r_a = super::commands::resolve_request_id(&json!({}), "run");
+    let r_b = super::commands::resolve_request_id(&json!({}), "run");
+    assert!(r_a.starts_with("run-"));
+    assert!(r_b.starts_with("run-"));
+    assert_ne!(r_a, r_b);
+
+    let blank = super::commands::resolve_request_id(&json!({ "id": "   " }), "send");
+    assert!(blank.starts_with("send-"));
+    assert_ne!(blank, "send");
+
+    let explicit = super::commands::resolve_request_id(&json!({ "id": "explicit-1" }), "run");
+    assert_eq!(explicit, "explicit-1");
+}
 

@@ -25,21 +25,20 @@ use super::helpers::*;
 /// S7, S13, S14.
 #[test]
 fn a_version_mismatch_or_an_unsupported_wire_keeps_the_one_shot_fallback() {
-    // S14: codex documents a lasting transport, so this build refuses its
-    // wire explicitly instead of inventing a request frame.
-    let refusal = select_persistent_transport("codex", PersistentControls::default())
-        .expect_err("codex has no served lasting wire in this build");
+    // Gemini stays resumable without a lasting wire, so persistent selection fails
+    // before turn write and one-shot keeps the user's prompt intact.
+    let refusal = select_persistent_transport("gemini", PersistentControls::default())
+        .expect_err("gemini has no served lasting wire in this build");
     assert!(refusal.contains("Unsupported:"), "{refusal}");
-    assert!(refusal.contains("app-server"), "{refusal}");
-    assert!(refusal.contains("request frame"), "{refusal}");
+    assert!(refusal.contains("gemini"), "{refusal}");
 
     let unsupported = ManagedSendError::Start(refusal);
     assert!(
         unsupported.before_turn(),
         "selection failed before any turn was written"
     );
-    let codex_fallback = spawn_args(
-        "codex",
+    let gemini_fallback = spawn_args(
+        "gemini",
         "acceptEdits",
         &SendValues::default(),
         None,
@@ -47,7 +46,7 @@ fn a_version_mismatch_or_an_unsupported_wire_keeps_the_one_shot_fallback() {
     )
     .unwrap();
     assert!(
-        codex_fallback
+        gemini_fallback
             .args
             .iter()
             .any(|arg| arg == "keep this prompt"),
@@ -108,9 +107,9 @@ fn a_version_mismatch_or_an_unsupported_wire_keeps_the_one_shot_fallback() {
 /// S4, S13.
 #[test]
 fn only_a_served_wire_can_keep_a_session() {
-    // The declaration resolves to one command; no opt-in and no wiring can
+    // Gemini stays resumable on one-shot; no opt-in and no wiring can
     // promote it, and the thread says why.
-    for driver in ["claude", "cursor", "gemini"] {
+    for driver in ["gemini"] {
         let declared = declaration(driver).unwrap_or_else(|| panic!("{driver} declaration"));
         assert_eq!(
             declared_session_mode(&declared, true),
@@ -138,15 +137,18 @@ fn only_a_served_wire_can_keep_a_session() {
         );
     }
 
-    // Codex declares a lasting channel, but this build refuses that wire.
-    // The route may not start, so the caller falls back with a diagnostic
-    // instead of reporting a persistent session.
-    let codex = declaration("codex").expect("codex declaration");
-    assert_eq!(codex.session_mode, Some(SessionMode::Persistent));
-    assert!(!has_persistent_wire("codex"));
-    assert!(select_persistent_transport("codex", PersistentControls::default()).is_err());
-    assert!(one_shot_notice("codex", true).is_none());
-    assert!(one_shot_notice("codex", false).is_some());
+    // Codex, Claude, and Cursor now serve persistent channels when gated on.
+    for driver in ["codex", "claude", "cursor"] {
+        let declared = declaration(driver).unwrap_or_else(|| panic!("{driver} declaration"));
+        assert_eq!(declared.session_mode, Some(SessionMode::Persistent), "{driver}");
+        assert!(has_persistent_wire(driver), "{driver}");
+        assert!(
+            select_persistent_transport(driver, PersistentControls::default()).is_ok(),
+            "{driver}"
+        );
+        assert!(one_shot_notice(driver, true).is_none(), "{driver}");
+        assert!(one_shot_notice(driver, false).is_some(), "{driver}");
+    }
 
     // A one-shot record is never resumable, even with a handle attached.
     let invented = SessionRecord {
@@ -558,9 +560,9 @@ fn every_driver_keeps_its_declared_session_mode() {
     // driver, declaration, a lasting wire this build can actually serve
     let expected: &[(&str, Option<SessionMode>, bool)] = &[
         ("antigravity", Some(SessionMode::Persistent), true),
-        ("claude", None, false),
-        ("codex", Some(SessionMode::Persistent), false),
-        ("cursor", Some(SessionMode::Resumable), false),
+        ("claude", Some(SessionMode::Persistent), true),
+        ("codex", Some(SessionMode::Persistent), true),
+        ("cursor", Some(SessionMode::Persistent), true),
         ("gemini", Some(SessionMode::Resumable), false),
         ("grok", Some(SessionMode::Persistent), true),
         ("opencode", Some(SessionMode::Persistent), true),
@@ -598,18 +600,19 @@ fn every_driver_keeps_its_declared_session_mode() {
         );
     }
 
-    // Only the observed lasting wires may keep a process. A declaration
-    // alone, a resume flag, or a parser is not enough.
+    // Only drivers with served wires may keep a process; resumable gemini stays one-shot.
     for driver in DRIVERS {
         assert_eq!(
             has_persistent_wire(driver),
-            matches!(driver, "antigravity" | "opencode" | "grok"),
+            matches!(
+                driver,
+                "antigravity" | "claude" | "codex" | "cursor" | "grok" | "opencode"
+            ),
             "{driver} served wire"
         );
     }
 
-    // Claude was not observable on this machine: unknown stays unknown.
     let claude = declaration("claude").expect("claude declaration");
-    assert_eq!(claude.session_mode, None);
-    assert!(claude.version.is_none());
+    assert_eq!(claude.session_mode, Some(SessionMode::Persistent));
+    assert!(claude.version.is_some());
 }

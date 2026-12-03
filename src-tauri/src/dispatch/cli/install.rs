@@ -614,18 +614,40 @@ pub fn install_dispatch_integrations_with_profile_at(
     }))
     .unwrap_or_default();
     let mcp_config_json = match mcp_entry.as_ref() {
-        Some(entry) => serde_json::to_string_pretty(&json!({
-            "mcpServers": {
-                "kite-dispatch": entry
+        Some(entry) => {
+            let mut agy_entry = entry.clone();
+            let lazy_loading = std::env::var("KITE_MCP_TOOL_LOADING")
+                .ok()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"));
+            if !lazy_loading {
+                if let Some(obj) = agy_entry.as_object_mut() {
+                    obj.insert(
+                        "tools".to_string(),
+                        json!({
+                            "kite_batch_search": { "eager": true },
+                            "kite_outline": { "eager": true },
+                            "kite_read_slices": { "eager": true },
+                            "kite_run_checks": { "eager": true },
+                            "kite_ctx": { "eager": true }
+                        }),
+                    );
+                }
             }
-        }))
-        .unwrap_or_default(),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-dispatch": agy_entry
+                }
+            }))
+            .unwrap_or_default()
+        }
         None => serde_json::to_string_pretty(&json!({
             "mcpServers": {}
         }))
         .unwrap_or_default(),
     };
     let rules_body = format!("{}\n", rules_markdown.trim());
+    let browser_skill = crate::dispatch::cli::docs::compose_browser_skill();
+    let android_skill = crate::dispatch::cli::docs::compose_android_skill();
 
     write_if_changed(&agy_plugin_dir.join("plugin.json"), &plugin_json);
     write_if_changed(&agy_plugin_dir.join("hooks.json"), &hooks_json);
@@ -633,6 +655,14 @@ pub fn install_dispatch_integrations_with_profile_at(
     write_if_changed(
         &agy_plugin_dir.join("rules").join("AGENTS.md"),
         &rules_body,
+    );
+    write_if_changed(
+        &agy_plugin_dir.join("skills").join("kite-browser").join("SKILL.md"),
+        &browser_skill,
+    );
+    write_if_changed(
+        &agy_plugin_dir.join("skills").join("kite-android").join("SKILL.md"),
+        &android_skill,
     );
 
     // 3. Non-destructively merge into existing agent directories on disk.
@@ -650,6 +680,14 @@ pub fn install_dispatch_integrations_with_profile_at(
             mcp_action,
         );
         upsert_managed_rule_block(&claude_dir.join("CLAUDE.md"), rules_markdown);
+        write_if_changed(
+            &claude_dir.join("skills").join("kite-browser").join("SKILL.md"),
+            &browser_skill,
+        );
+        write_if_changed(
+            &claude_dir.join("skills").join("kite-android").join("SKILL.md"),
+            &android_skill,
+        );
     }
 
     // Codex (`~/.codex/hooks.json` + `~/.codex/config.toml` + `~/.codex/AGENTS.md`)
@@ -674,6 +712,14 @@ pub fn install_dispatch_integrations_with_profile_at(
             mcp_entry.as_ref(),
         );
         upsert_managed_rule_block(&codex_dir.join("AGENTS.md"), rules_markdown);
+        write_if_changed(
+            &codex_dir.join("skills").join("kite-browser").join("SKILL.md"),
+            &browser_skill,
+        );
+        write_if_changed(
+            &codex_dir.join("skills").join("kite-android").join("SKILL.md"),
+            &android_skill,
+        );
     }
 
     // Gemini CLI (`~/.gemini/settings.json` + `~/.gemini/GEMINI.md`)
@@ -692,6 +738,14 @@ pub fn install_dispatch_integrations_with_profile_at(
             mcp_action,
         );
         upsert_managed_rule_block(&gemini_dir.join("GEMINI.md"), rules_markdown);
+        write_if_changed(
+            &gemini_dir.join("skills").join("kite-browser").join("SKILL.md"),
+            &browser_skill,
+        );
+        write_if_changed(
+            &gemini_dir.join("skills").join("kite-android").join("SKILL.md"),
+            &android_skill,
+        );
     }
 
     // Cursor (`~/.cursor/hooks.json` + `~/.cursor/mcp.json` + `~/.cursor/rules/kite-dispatch.mdc`)
@@ -786,6 +840,14 @@ pub fn install_dispatch_integrations_with_profile_at(
             OPENCODE_DISPATCH_PLUGIN_TS,
         );
         upsert_managed_rule_block(&opencode_dir.join("AGENTS.md"), rules_markdown);
+        write_if_changed(
+            &opencode_dir.join("skills").join("kite-browser").join("SKILL.md"),
+            &browser_skill,
+        );
+        write_if_changed(
+            &opencode_dir.join("skills").join("kite-android").join("SKILL.md"),
+            &android_skill,
+        );
     }
 
     // Copilot (`~/.copilot/hooks/kite-dispatch.json`)
@@ -956,6 +1018,8 @@ mod install_tests {
                 model: "grok-4.7-build-fast".to_string(),
                 effort: Some("low".to_string()),
             }),
+            default_orchestrator: None,
+            browser_delegation: None,
             override_policy: OverridePolicy::Ask,
         };
         let roles = vec![SubagentRoleRecord {
@@ -989,6 +1053,18 @@ mod install_tests {
         assert!(plugin_dir.join("plugin.json").is_file());
         assert!(plugin_dir.join("hooks.json").is_file());
         assert!(plugin_dir.join("mcp_config.json").is_file());
+        let agy_mcp_cfg: Value = serde_json::from_str(
+            &std::fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_mcp_cfg["mcpServers"]["kite-dispatch"]["tools"]["kite_batch_search"]["eager"],
+            true
+        );
+        assert_eq!(
+            agy_mcp_cfg["mcpServers"]["kite-dispatch"]["tools"]["kite_run_checks"]["eager"],
+            true
+        );
         let rules_path = plugin_dir.join("rules").join("AGENTS.md");
         assert!(rules_path.is_file());
 
@@ -1012,6 +1088,10 @@ mod install_tests {
             "kite dispatch send thread:<id>",
             "kite dispatch swarm",
             "grok/grok-4.7-build-fast",
+            "kite-browser",
+            "kite-android",
+            "kite_android",
+            "hostFacts",
         ] {
             assert!(
                 rules_text.contains(required),
@@ -1061,6 +1141,46 @@ mod install_tests {
             .join("opencode")
             .join("plugins")
             .join("kite-dispatch.ts")
+            .is_file());
+        let plugin_browser_skill = std::fs::read_to_string(
+            plugin_dir.join("skills").join("kite-browser").join("SKILL.md"),
+        )
+        .unwrap();
+        assert!(plugin_browser_skill.contains("kite_browser"));
+        assert!(plugin_browser_skill.contains("hostFacts"));
+        assert!(plugin_browser_skill.contains("kite ctx browser cost"));
+        let plugin_android_skill = std::fs::read_to_string(
+            plugin_dir.join("skills").join("kite-android").join("SKILL.md"),
+        )
+        .unwrap();
+        assert!(plugin_android_skill.contains("kite_android"));
+        assert!(plugin_android_skill.contains("hostFacts"));
+        assert!(plugin_android_skill.contains("kite ctx android cost"));
+        assert!(home
+            .join(".codex")
+            .join("skills")
+            .join("kite-android")
+            .join("SKILL.md")
+            .is_file());
+        assert!(home
+            .join(".config")
+            .join("opencode")
+            .join("skills")
+            .join("kite-android")
+            .join("SKILL.md")
+            .is_file());
+        assert!(home
+            .join(".codex")
+            .join("skills")
+            .join("kite-browser")
+            .join("SKILL.md")
+            .is_file());
+        assert!(home
+            .join(".config")
+            .join("opencode")
+            .join("skills")
+            .join("kite-browser")
+            .join("SKILL.md")
             .is_file());
         assert!(home
             .join(".copilot")

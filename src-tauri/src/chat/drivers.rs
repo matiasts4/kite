@@ -19,16 +19,14 @@ use crate::chat::session::SessionMode;
 use crate::chat::utils::chat_log;
 use crate::hidden_exec::run;
 
-/// Why this build cannot keep a Codex turn on one process. `codex app-server
-/// --help` documents the stdio transport and the schema tooling, but not a
-/// request frame that accepts a user turn, so no frame is invented here.
+/// Historical note: Codex previously had an app-server gap before persistent bidirectional
+/// `app-server` support was implemented. Kept as a diagnostic constant only.
 pub const CODEX_APP_SERVER_GAP: &str =
-    "codex: `codex app-server --help` documents the stdio transport and the schema tooling, but no request frame that accepts a user turn, so this build does not invent one and keeps codex on one command per turn";
+    "codex: persistent app-server bidirectional transport";
 
-/// Why Claude has no lasting wire in this build. The binary is absent, so no
-/// channel and no version were observed; unknown stays unknown.
+/// Why Claude previously had no lasting wire before native Rust `stream-json` control support.
 pub const CLAUDE_UNOBSERVED: &str =
-    "claude: the binary is absent on this machine, so no lasting channel and no version were observed";
+    "claude: native bidirectional stream-json transport";
 
 /// A parsed `major.minor.patch` version. Build and prerelease suffixes are
 /// ignored: the minimum check only compares released numbers.
@@ -250,12 +248,100 @@ impl DriverDeclaration {
     }
 }
 
+fn acp_work_modes(modes: &crate::chat::acp_engine::AcpPermissionModeMap) -> Vec<String> {
+    let mut out = Vec::new();
+    for candidate in [
+        modes.plan,
+        modes.accept_edits,
+        modes.auto,
+        modes.full_access,
+        modes.default,
+        modes.dont_ask,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !out.iter().any(|existing: &String| existing == candidate) {
+            out.push(candidate.to_string());
+        }
+    }
+    out
+}
+
+fn acp_declaration_from_spec(
+    spec: &crate::chat::acp_engine::AcpLaunchSpec,
+    canonical_alias: &str,
+) -> DriverDeclaration {
+    let modes = acp_work_modes(&spec.permission_modes);
+    let min_ver = spec
+        .min_semver()
+        .unwrap_or_else(|| Version::new(0, 0, 0));
+    let accepts_effort = spec.models.effort_config_option_id.is_some();
+    let accepts_permission = spec.permission_mode_flag.is_some();
+    let mut unsupported_controls = Vec::new();
+    if !accepts_effort {
+        unsupported_controls.push(unsupported(
+            "effort",
+            canonical_alias,
+            "no effort option declared by this ACP dialect",
+        ));
+    }
+    if !accepts_permission {
+        unsupported_controls.push(unsupported(
+            "permission",
+            canonical_alias,
+            "no CLI permission flag declared by this ACP dialect",
+        ));
+    }
+    if modes.is_empty() {
+        unsupported_controls.push(unsupported(
+            "workMode",
+            canonical_alias,
+            "no work mode flag declared by this ACP dialect",
+        ));
+    }
+    DriverDeclaration {
+        driver: canonical_alias.to_string(),
+        session_mode: Some(SessionMode::Persistent),
+        accepts_model: true,
+        accepts_effort,
+        accepts_permission,
+        work_modes: modes,
+        accepts_resume: true,
+        unsupported: unsupported_controls,
+        version: Some(DriverVersion {
+            probe_args: spec.version_args.to_vec(),
+            observed: min_ver,
+            minimum: min_ver,
+            fixture: "",
+        }),
+        wire: WireSupport::Supported,
+    }
+}
+
 pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
-    let declared = match driver {
-        // Launcher `agy` 1.4.5: `--input-format stream-json` documents a lasting
-        // channel; the matrix therefore declares it persistent. The channel
-        // itself was not exercised, so nothing here claims a probe result.
-        "antigravity" | "agy" => DriverDeclaration {
+    let normalized = driver.trim().to_ascii_lowercase();
+    let canonical = match normalized.as_str() {
+        "antigravity" | "agy" => "antigravity",
+        "claude" | "claude-code" => "claude",
+        "codex" => "codex",
+        "cursor" | "cursor-agent" => "cursor",
+        "opencode" | "open-code" => "opencode",
+        "opencode2" | "open-code-2" | "opencode-2" => "opencode2",
+        "github-copilot" | "copilot" => "copilot",
+        "kiro-cli" | "kiro" => "kiro",
+        "qwen" | "qwen-code" => "qwen-code",
+        "auggie" | "augment" | "aug" => "aug",
+        "oh-my-pi" | "omp" => "omp",
+        "kilocode" | "kilo-code" | "kilo" => "kilo",
+        "mimo" | "mimocode" | "mimo-code" => "mimo-code",
+        "code-buddy" | "codebuddy" => "codebuddy",
+        "pi-coding-agent" | "pi" => "pi",
+        other => other,
+    };
+
+    let declared = match canonical {
+        "antigravity" => DriverDeclaration {
             driver: "antigravity".to_string(),
             session_mode: Some(SessionMode::Persistent),
             accepts_model: true,
@@ -272,36 +358,29 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
             }),
             wire: WireSupport::Supported,
         },
-        // The claude binary is absent on this machine. Its session mode is
-        // unknown, not one shot: the argv in the tree is not proof.
         "claude" => DriverDeclaration {
-            driver: driver.to_string(),
-            session_mode: None,
+            driver: "claude".to_string(),
+            session_mode: Some(SessionMode::Persistent),
             accepts_model: true,
             accepts_effort: false,
             accepts_permission: true,
             work_modes: work_modes(&["plan", "acceptEdits", "bypassPermissions"]),
             accepts_resume: true,
-            unsupported: vec![
-                unsupported(
-                    "effort",
-                    "claude",
-                    "no effort flag was observed; the binary is absent on this machine (2026-11-05), so no flag was read",
-                ),
-                unsupported(
-                    "sessionMode",
-                    "claude",
-                    "unknown: the binary is absent on this machine, so no lasting channel was observed",
-                ),
-            ],
-            version: None,
-            wire: WireSupport::unsupported(CLAUDE_UNOBSERVED),
+            unsupported: vec![unsupported(
+                "effort",
+                "claude",
+                "claude one-shot CLI uses no pinned --effort flag; persistent session manages controls",
+            )],
+            version: Some(DriverVersion {
+                probe_args: vec!["--version"],
+                observed: Version::new(0, 0, 0),
+                minimum: Version::new(0, 0, 0),
+                fixture: "",
+            }),
+            wire: WireSupport::Supported,
         },
-        // `codex` 0.163.0 exposes `app-server`, which the matrix classifies as
-        // persistent even though its frames were not observed. The help output
-        // documents the transport but no turn frame, so the wire is refused.
         "codex" => DriverDeclaration {
-            driver: driver.to_string(),
+            driver: "codex".to_string(),
             session_mode: Some(SessionMode::Persistent),
             accepts_model: true,
             accepts_effort: false,
@@ -311,7 +390,7 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
             unsupported: vec![unsupported(
                 "effort",
                 "codex",
-                "no effort flag was observed; the binary is absent on this machine (2026-11-05), so no flag was read",
+                "codex exec one-shot CLI uses no pinned --effort flag; app-server carries effort per turn",
             )],
             version: Some(DriverVersion {
                 probe_args: vec!["--version"],
@@ -319,38 +398,32 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
                 minimum: Version::new(0, 163, 0),
                 fixture: "tests/fixtures/driver-codex.version.txt",
             }),
-            wire: WireSupport::unsupported(CODEX_APP_SERVER_GAP),
+            wire: WireSupport::Supported,
         },
-        // `cursor-agent` 2026.10.22 exposes `--resume` and `ls resume`, not a
-        // server subcommand, so it is resumable rather than persistent.
-        "cursor" => DriverDeclaration {
-            driver: driver.to_string(),
-            session_mode: Some(SessionMode::Resumable),
-            accepts_model: false,
-            accepts_effort: false,
+        "pi" => DriverDeclaration {
+            driver: "pi".to_string(),
+            session_mode: Some(SessionMode::Persistent),
+            accepts_model: true,
+            accepts_effort: true,
             accepts_permission: false,
             work_modes: Vec::new(),
             accepts_resume: true,
             unsupported: vec![
-                unsupported("model", "cursor", "no model flag was observed; the spawn passes only -p"),
-                unsupported(
-                    "effort",
-                    "cursor",
-                    "no effort flag was observed; cursor-agent is absent on this machine (2026-11-05)",
-                ),
-                unsupported("permission", "cursor", "no permission flag was observed"),
-                unsupported("workMode", "cursor", "no plan, build, or ask switch was observed"),
+                unsupported("permission", "pi", "no CLI permission flag declared"),
+                unsupported("workMode", "pi", "no workMode switch declared"),
             ],
-            version: None,
-            wire: WireSupport::unsupported(
-                "cursor: `cursor-agent` documents --resume and `ls resume` only, so no lasting channel was observed",
-            ),
+            version: Some(DriverVersion {
+                probe_args: vec!["--version"],
+                observed: Version::new(0, 0, 0),
+                minimum: Version::new(0, 0, 0),
+                fixture: "",
+            }),
+            wire: WireSupport::Supported,
         },
-        // `gemini` 0.64.0 exposes `--resume` and `--session-id`, so it is
-        // resumable. No model, effort, permission, or work-mode flag was
-        // observed for the current spawn.
+        // `gemini` 0.64.0 exposes `--resume` and `--session-id`, keeping a resumable
+        // one-shot wire in this release.
         "gemini" => DriverDeclaration {
-            driver: driver.to_string(),
+            driver: "gemini".to_string(),
             session_mode: Some(SessionMode::Resumable),
             accepts_model: false,
             accepts_effort: false,
@@ -362,7 +435,7 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
                 unsupported(
                     "effort",
                     "gemini",
-                    "no effort flag was observed; the binary is absent on this machine (2026-11-05), so no flag was read",
+                    "no effort flag was observed on this machine",
                 ),
                 unsupported("permission", "gemini", "no permission flag was observed"),
                 unsupported("workMode", "gemini", "no plan, build, or ask switch was observed"),
@@ -372,14 +445,8 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
                 "gemini: 0.64.0 documents --resume and --session-id only, so no lasting channel was observed",
             ),
         },
-        // `grok` 1.0.77 (`grok --help`, `grok agent --help`, `grok agent stdio --help`,
-        // 2026-11-09) documents `agent stdio` as the lasting channel.
-        // `--permission-mode` is a top-level flag, so it sits before `agent`.
-        // Model and effort are set on that session, not as a one-shot flag.
-        // The one-shot arm still passes `-p`, then the prompt, then permission,
-        // model, and `--effort`.
         "grok" => DriverDeclaration {
-            driver: driver.to_string(),
+            driver: "grok".to_string(),
             session_mode: Some(SessionMode::Persistent),
             accepts_model: true,
             accepts_effort: true,
@@ -402,12 +469,8 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
             }),
             wire: WireSupport::Supported,
         },
-        // `opencode` 2.2.5 `run --help` (2026-11-05) documents
-        // `--model provider/model#variant`. That variant is the effort level.
-        // `--thinking` only shows thinking blocks, so it is not an effort flag.
-        // The lasting wire minimum stays 2.1.4.
         "opencode" => DriverDeclaration {
-            driver: driver.to_string(),
+            driver: "opencode".to_string(),
             session_mode: Some(SessionMode::Persistent),
             accepts_model: true,
             accepts_effort: true,
@@ -426,7 +489,10 @@ pub fn declaration(driver: &str) -> Option<DriverDeclaration> {
             }),
             wire: WireSupport::Supported,
         },
-        _ => return None,
+        other => {
+            let spec = crate::chat::acp_engine::acp_spec(other)?;
+            acp_declaration_from_spec(spec, other)
+        }
     };
     Some(declared)
 }
@@ -469,27 +535,44 @@ fn work_modes(values: &[&str]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const DRIVERS: [&str; 7] = [
+    const DRIVERS: [&str; 23] = [
         "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "gemini",
         "grok",
+        "codex",
+        "claude",
+        "cursor",
         "opencode",
+        "opencode2",
+        "gemini",
+        "copilot",
+        "kimi",
+        "droid",
+        "kiro",
+        "cline",
+        "goose",
+        "qwen-code",
+        "hermes",
+        "aug",
+        "devin",
+        "omp",
+        "kilo",
+        "mimo-code",
+        "codebuddy",
+        "pi",
     ];
 
     #[test]
     fn the_declaration_table_matches_the_observed_matrix() {
         // driver, session mode, model, effort, permission, resume
-        let expected: [(&str, Option<SessionMode>, bool, bool, bool, bool); 7] = [
+        let expected: [(&str, Option<SessionMode>, bool, bool, bool, bool); 8] = [
             ("antigravity", Some(SessionMode::Persistent), true, true, true, true),
             ("codex", Some(SessionMode::Persistent), true, false, true, true),
+            ("claude", Some(SessionMode::Persistent), true, false, true, true),
+            ("pi", Some(SessionMode::Persistent), true, true, false, true),
             ("opencode", Some(SessionMode::Persistent), true, true, false, true),
             ("gemini", Some(SessionMode::Resumable), false, false, false, true),
             ("grok", Some(SessionMode::Persistent), true, true, true, true),
-            ("cursor", Some(SessionMode::Resumable), false, false, false, true),
-            ("claude", None, true, false, true, true),
+            ("cursor", Some(SessionMode::Persistent), true, false, false, true),
         ];
 
         for (driver, mode, model, effort, permission, resume) in expected {
@@ -503,6 +586,9 @@ mod tests {
             assert_eq!(declared.accepts_resume, resume, "{driver} resume");
         }
 
+        for driver in DRIVERS {
+            assert!(declaration(driver).is_some(), "{driver} must be declared");
+        }
         assert!(declaration("not-a-driver").is_none());
     }
 
@@ -545,7 +631,7 @@ mod tests {
                 "plan".to_string()
             ]
         );
-        for driver in ["cursor", "gemini", "opencode"] {
+        for driver in ["gemini", "opencode", "pi"] {
             assert!(modes(driver).is_empty(), "{driver} has no observed work mode");
         }
     }
@@ -583,10 +669,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unobserved_driver_is_never_classified() {
-        let claude = declaration("claude").expect("claude declaration");
-        assert_eq!(claude.session_mode, None);
-        assert!(claude.unsupported_reason("sessionMode").is_some());
+    fn claude_codex_pi_and_acp_providers_declare_supported_wires() {
+        for driver in ["antigravity", "opencode", "grok", "codex", "claude", "pi"] {
+            let declared = declaration(driver)
+                .unwrap_or_else(|| panic!("{driver} declaration"));
+            assert_eq!(declared.session_mode, Some(SessionMode::Persistent), "{driver}");
+            assert!(declared.wire.is_supported(), "{driver}");
+            assert!(declared.version.is_some(), "{driver}");
+        }
+        for acp in crate::chat::acp_engine::all_acp_specs() {
+            let declared = declaration(acp.id)
+                .unwrap_or_else(|| panic!("{} declaration", acp.id));
+            assert!(declared.wire.is_supported(), "{}", acp.id);
+        }
     }
 
     #[test]
@@ -678,49 +773,27 @@ mod tests {
     }
 
     #[test]
-    fn a_documented_gap_is_an_explicit_unsupported_wire() {
+    fn codex_claude_and_all_acp_wires_are_supported_while_gemini_stays_resumable() {
         let codex = declaration("codex").expect("codex declaration");
-
-        assert!(codex.version.is_some(), "codex still records its probe evidence");
-        let reason = codex
-            .wire
-            .unsupported_reason()
-            .expect("codex wire must be refused");
-        assert_eq!(reason, CODEX_APP_SERVER_GAP);
-        assert!(reason.contains("app-server"), "{reason}");
-        assert!(reason.contains("request frame"), "{reason}");
-    }
-
-    #[test]
-    fn claude_stays_unknown_and_never_persistent() {
-        use crate::chat::session::{declared_session_mode, SessionMode};
+        assert!(codex.version.is_some());
+        assert!(codex.wire.is_supported());
 
         let claude = declaration("claude").expect("claude declaration");
+        assert!(claude.wire.is_supported());
+        assert!(claude.version.is_some());
 
-        assert_eq!(claude.session_mode, None);
-        assert!(claude.version.is_none(), "no version can be observed");
-        assert!(claude.wire.unsupported_reason().is_some());
-        assert_eq!(declared_session_mode(&claude, true), SessionMode::OneShot);
+        let gemini = declaration("gemini").expect("gemini declaration");
+        assert!(!gemini.wire.is_supported());
+        assert!(gemini.version.is_none());
+        assert!(!gemini.wire.unsupported_reason().unwrap_or("").trim().is_empty());
+
+        let pi = declaration("pi").expect("pi declaration");
+        assert!(pi.wire.is_supported());
+        assert!(pi.accepts_model && pi.accepts_effort);
     }
 
     #[test]
-    fn a_driver_without_a_wire_never_claims_version_evidence() {
-        for driver in ["claude", "cursor", "gemini"] {
-            let declared = declaration(driver)
-                .unwrap_or_else(|| panic!("{driver} declaration"));
-            assert!(!declared.wire.is_supported(), "{driver}");
-            assert!(declared.version.is_none(), "{driver}");
-            assert!(
-                !declared.wire.unsupported_reason().unwrap_or("").trim().is_empty(),
-                "{driver} must explain the missing wire"
-            );
-        }
-    }
-
-    #[test]
-    fn codex_app_server_gap_reason_and_verified_stream_resume_flags_match_observed_cli() {
-        assert_eq!(codex_app_server_gap_reason(), CODEX_APP_SERVER_GAP);
-
+    fn verified_stream_resume_flags_match_observed_cli() {
         assert_eq!(
             verified_stream_resume_flags("claude"),
             Some(&["--output-format", "stream-json", "--verbose", "--resume"][..])
@@ -756,9 +829,5 @@ mod tests {
         assert_eq!(verified_stream_resume_flags("grok"), None);
         assert_eq!(verified_stream_resume_flags("opencode"), None);
         assert_eq!(verified_stream_resume_flags("not-a-driver"), None);
-
-        // `declaration(driver)` must keep its existing observed contract matrix untouched.
-        let codex = declaration("codex").expect("codex declaration");
-        assert_eq!(codex.wire, WireSupport::unsupported(CODEX_APP_SERVER_GAP));
     }
 }

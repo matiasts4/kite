@@ -81,6 +81,7 @@ pub fn execute<P: Port>(
             model,
             effort,
             workspace,
+            cwd: explicit_cwd,
             override_stack: _,
             name,
             explicit_name,
@@ -99,7 +100,20 @@ pub fn execute<P: Port>(
             program,
             words,
         } => {
-            let file_text = match (file, ctx.workspace) {
+            let explicit_workspace_path = explicit_cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            if let Some(ref p) = explicit_workspace_path {
+                if crate::dispatch::cli_wire::is_plugin_config_directory(p) {
+                    return Err(DispatchError::PathRejected);
+                }
+            }
+            let effective_workspace_ref: Option<&std::path::Path> = explicit_workspace_path
+                .as_deref()
+                .or(ctx.workspace);
+            let file_text = match (file, effective_workspace_ref) {
                 (Some(path), Some(workspace)) => {
                     Some(crate::dispatch::files::read_workspace_file(workspace, path)?)
                 }
@@ -117,7 +131,7 @@ pub fn execute<P: Port>(
                 return Err(DispatchError::BadArgs);
             }
             let parent = inherited_parent(parent.as_ref(), ctx.from);
-            let cwd = ctx.workspace.map(|p| p.display().to_string());
+            let cwd = effective_workspace_ref.map(|p| p.display().to_string());
             let hide_pane = !show_pane(*hidden, *pane, ctx.caller);
             if effective_via == Family::Thread {
                 let mut resolved_provider = provider.clone().or_else(|| engine.clone());
@@ -130,7 +144,7 @@ pub fn execute<P: Port>(
                         } else if resolved_role.is_none()
                             && crate::dispatch::role::resolve_role_target(
                                 ctx.config_dir,
-                                ctx.workspace,
+                                effective_workspace_ref,
                                 word,
                             )
                             .is_some()
@@ -151,7 +165,7 @@ pub fn execute<P: Port>(
                 let resolved_target = resolved_role.as_deref().and_then(|role_name| {
                     crate::dispatch::role::resolve_role_target(
                         ctx.config_dir,
-                        ctx.workspace,
+                        effective_workspace_ref,
                         role_name,
                     )
                 });
@@ -178,13 +192,28 @@ pub fn execute<P: Port>(
                 let mut effective_model = model.clone().or(role_model);
                 let mut effective_effort = effort.clone().or(role_effort);
                 if effective_model.is_none() {
-                    let (next_p, next_m, next_e) =
+                    let settings = crate::subagent_settings::get_subagent_settings();
+                    let is_browser_role = resolved_role
+                        .as_deref()
+                        .map(|r| {
+                            r.eq_ignore_ascii_case(crate::dispatch::role::BROWSER_ROLE_NAME)
+                                || r.eq_ignore_ascii_case(crate::dispatch::role::ANDROID_ROLE_NAME)
+                        })
+                        .unwrap_or(false);
+                    let (next_p, next_m, next_e) = if is_browser_role {
+                        settings.resolve_browser_selection_defaults(
+                            effective_provider.as_deref(),
+                            effective_model.as_deref(),
+                            effective_effort.as_deref(),
+                        )
+                    } else {
                         crate::subagent_settings::resolve_thread_selection_defaults(
-                            &crate::subagent_settings::get_subagent_settings(),
+                            &settings,
                             effective_provider,
                             effective_model,
                             effective_effort,
-                        );
+                        )
+                    };
                     effective_provider = next_p;
                     effective_model = next_m;
                     effective_effort = next_e;

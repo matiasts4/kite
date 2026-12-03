@@ -275,3 +275,20 @@ pub fn query_opencode_models_cli() -> Option<Vec<Value>> {
         Some(models)
     }
 }
+
+/// Discovers dynamic CLI models for ACP or RPC providers that expose a fast local list subcommand.
+pub fn fetch_acp_or_rpc_models_dynamic(canon: &str) -> Vec<Value> {
+    if canon == "opencode2" {
+        if let Some(program) = crate::chat::utils::resolve_bin("opencode2", &[]) {
+            if let Ok(out) = crate::hidden_exec::run(&program, &["models"], Duration::from_secs(10)) {
+                if out.success() {
+                    let parsed = parse_opencode_models(&out.stdout_lossy());
+                    if !parsed.is_empty() {
+                        return parsed;
+                    }
+                }
+            }
+        }
+    }
+    Vec::new()
+}

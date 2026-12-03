@@ -3441,3 +3441,711 @@ fn project_thread_for_ipc_backfills_missing_and_null_item_text() {
     let run_items = projected["subagentRuns"][0]["items"].as_array().unwrap();
     assert_eq!(run_items[0]["text"], json!(""));
 }
+
+#[test]
+fn spawn_child_subagent_thread_rejects_plugin_dir_and_resolves_workspace_id() {
+    let err = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Worker".to_string()),
+        agent_id: None,
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: Some(r"C:\Users\PC\.gemini\config\plugins\kite-dispatch".to_string()),
+        task: "Do work".to_string(),
+    })
+    .expect_err("plugin directory must fail closed");
+    assert!(
+        err.contains("plugin configuration directory"),
+        "unexpected error: {err}"
+    );
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let ws_id = format!("ws-sub-fallback-{unique}");
+    let ws_dir = std::env::temp_dir().join(format!("kite-sub-ws-{unique}"));
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let ws_dir_str = ws_dir.to_string_lossy().to_string();
+    {
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .push(crate::persist::Workspace {
+                id: ws_id.clone(),
+                display_name: "Sub Fallback WS".to_string(),
+                created_at_unix_ms: 1_000,
+                last_opened_at_unix_ms: 1_000,
+                pinned: false,
+                available: true,
+            });
+        crate::persist::paths()
+            .lock()
+            .unwrap()
+            .insert(ws_id.clone(), ws_dir_str.clone());
+    }
+
+    let spawned = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Worker".to_string()),
+        agent_id: None,
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: Some(ws_dir_str),
+        task: "Do work in repo".to_string(),
+    })
+    .expect("valid workspace dir should spawn");
+    let _cleanup = CleanupThread(spawned.child_thread_id.clone());
+
+    {
+        let all = threads().lock().unwrap();
+        let child = all
+            .iter()
+            .find(|t| t["id"] == spawned.child_thread_id)
+            .expect("child thread exists");
+        assert_eq!(child["workspaceId"], json!(ws_id));
+    }
+
+    crate::persist::paths().lock().unwrap().remove(&ws_id);
+    crate::persist::workspaces()
+        .lock()
+        .unwrap()
+        .retain(|w| w.id != ws_id);
+    let _ = std::fs::remove_dir_all(&ws_dir);
+}
+
+#[test]
+fn batch_tasks_kite_subagent_run_preserves_all_n_children_without_phantom_wrapper() {
+    use crate::acp::{parse_acp_stream_line, AcpStreamEvent};
+    use crate::chat::runtime::record_acp_tool_update;
+
+    let tid = format!("batch-sub-parent-{}", uuid::Uuid::new_v4().simple());
+    let run_id = format!("run-batch-{}", uuid::Uuid::new_v4().simple());
+    let _cleanup_p = CleanupThread(tid.clone());
+
+    let mut parent = blank_thread(&tid, None, "Orchestrator", "antigravity", None);
+    parent["model"] = json!("gemini-pro-orchestrator-neon");
+    parent["status"] = json!("running");
+    threads().lock().unwrap().push(parent);
+
+    // 1. Parent ACP streams batch `kite_subagent_run(tasks: [Task 1, Task 2, Task 3])`.
+    let acp_start = json!({
+        "event": "step_update",
+        "step_update": {
+            "step_index": 10,
+            "step_type": "tool",
+            "tool_call_id": "call_batch_3",
+            "tool_name": "call_mcp_tool",
+            "state": "RUNNING",
+            "tool_info": {
+                "ServerName": "kite-dispatch_kite-dispatch",
+                "ToolName": "kite_subagent_run",
+                "Arguments": {
+                    "role": "Worker",
+                    "tasks": ["Execute T1", "Execute T2", "Execute T3"]
+                }
+            }
+        }
+    })
+    .to_string();
+    let Some(AcpStreamEvent::ToolUpdate { tool: start_tool }) =
+        parse_acp_stream_line(&tid, &run_id, &acp_start)
+    else {
+        panic!("expected ToolUpdate for batch start");
+    };
+    record_acp_tool_update(&tid, &run_id, start_tool);
+
+    // 2. Dispatch spawns all 3 individual child subagents on lightweight model.
+    let mut spawned_cids = Vec::new();
+    let mut _cleanups = Vec::new();
+    for (idx, task) in ["Execute T1", "Execute T2", "Execute T3"]
+        .into_iter()
+        .enumerate()
+    {
+        let res = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+            parent_thread_id: Some(tid.clone()),
+            provider: Some("antigravity".to_string()),
+            model: Some("gemini-4-hydrogen".to_string()),
+            effort: None,
+            role: Some(format!("Worker #{}", idx + 1)),
+            agent_id: None,
+            mode: None,
+            workspace_mode: "inherit".to_string(),
+            fallback_cwd: None,
+            task: task.to_string(),
+        })
+        .expect("spawn batch child");
+        _cleanups.push(CleanupThread(res.child_thread_id.clone()));
+        spawned_cids.push(res.child_thread_id);
+    }
+
+    // 3. Parent ACP settles batch call with multi-subagent output referencing all 3 thread IDs.
+    let combined_out = format!(
+        "=== Subagent 1 (thread:{0}) ===\nDone T1\n\n[subagent_id: thread:{0}]\n\n=== Subagent 2 (thread:{1}) ===\nDone T2\n\n[subagent_id: thread:{1}]\n\n=== Subagent 3 (thread:{2}) ===\nDone T3\n\n[subagent_id: thread:{2}]",
+        spawned_cids[0], spawned_cids[1], spawned_cids[2]
+    );
+    let acp_done = json!({
+        "event": "step_update",
+        "step_update": {
+            "step_index": 10,
+            "step_type": "tool",
+            "tool_call_id": "call_batch_3",
+            "tool_name": "call_mcp_tool",
+            "state": "DONE",
+            "output": combined_out,
+            "tool_info": {
+                "ServerName": "kite-dispatch_kite-dispatch",
+                "ToolName": "kite_subagent_run",
+                "Arguments": {
+                    "role": "Worker",
+                    "tasks": ["Execute T1", "Execute T2", "Execute T3"]
+                }
+            }
+        }
+    })
+    .to_string();
+    let Some(AcpStreamEvent::ToolUpdate { tool: done_tool }) =
+        parse_acp_stream_line(&tid, &run_id, &acp_done)
+    else {
+        panic!("expected ToolUpdate for batch done");
+    };
+    record_acp_tool_update(&tid, &run_id, done_tool);
+
+    let all = threads().lock().unwrap();
+    let stored = all.iter().find(|t| t["id"] == tid).unwrap();
+    let runs = stored["subagentRuns"].as_array().unwrap();
+    assert_eq!(
+        runs.len(),
+        3,
+        "exactly the 3 child runs must remain (no phantom batch wrapper): {runs:?}"
+    );
+    for (idx, cid) in spawned_cids.iter().enumerate() {
+        let run = runs
+            .iter()
+            .find(|r| r["childThreadId"].as_str() == Some(cid.as_str()))
+            .expect("each spawned child run must survive");
+        assert_eq!(run["model"], json!("gemini-4-hydrogen"));
+        assert_eq!(run["role"], json!(format!("Worker #{}", idx + 1)));
+    }
+    let wrapper_item = stored["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["id"] == "call_batch_3")
+        .expect("batch wrapper tool item kept in timeline");
+    assert_eq!(wrapper_item["toolKind"], json!("mcpToolCall"));
+    assert!(
+        wrapper_item.get("subagentMeta").is_none(),
+        "batch wrapper card must drop subagentMeta once real children exist: {wrapper_item:?}"
+    );
+}
+
+#[test]
+fn list_all_subagent_runs_keeps_concurrent_running_runs_stable_across_updated_at_ticks() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let ws = format!("ws-stable-order-{suffix}");
+    let parent_a = format!("parent-stable-a-{suffix}");
+    let parent_b = format!("parent-stable-b-{suffix}");
+    let _cleanup_a = CleanupThread(parent_a.clone());
+    let _cleanup_b = CleanupThread(parent_b.clone());
+
+    let mut thread_a = blank_thread(&parent_a, None, "Thread A", "antigravity", Some(&ws));
+    thread_a["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-a-early",
+            "parentThreadId": parent_a,
+            "parentToolCallId": "call-a-early",
+            "role": "Early Worker",
+            "status": "running",
+            "stepCount": 1,
+            "items": [],
+            "startedAtUnixMs": 1_000,
+            "updatedAtUnixMs": 9_000
+        },
+        {
+            "subagentId": "sub-a-late",
+            "parentThreadId": parent_a,
+            "parentToolCallId": "call-a-late",
+            "role": "Late Worker",
+            "status": "running",
+            "stepCount": 1,
+            "items": [],
+            "startedAtUnixMs": 3_000,
+            "updatedAtUnixMs": 3_500
+        },
+        {
+            "subagentId": "sub-a-done-early",
+            "parentThreadId": parent_a,
+            "parentToolCallId": "call-a-done-early",
+            "role": "Done Early",
+            "status": "completed",
+            "stepCount": 2,
+            "items": [],
+            "startedAtUnixMs": 500,
+            "completedAtUnixMs": 1_500,
+            "updatedAtUnixMs": 99_000
+        },
+        {
+            "subagentId": "sub-a-done-late",
+            "parentThreadId": parent_a,
+            "parentToolCallId": "call-a-done-late",
+            "role": "Done Late",
+            "status": "completed",
+            "stepCount": 2,
+            "items": [],
+            "startedAtUnixMs": 600,
+            "completedAtUnixMs": 2_500,
+            "updatedAtUnixMs": 2_500
+        }
+    ]);
+
+    let mut thread_b = blank_thread(&parent_b, None, "Thread B", "antigravity", Some(&ws));
+    thread_b["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-b-mid",
+            "parentThreadId": parent_b,
+            "parentToolCallId": "call-b-mid",
+            "role": "Mid Worker",
+            "status": "running",
+            "stepCount": 1,
+            "items": [],
+            "startedAtUnixMs": 2_000,
+            "updatedAtUnixMs": 2_100
+        }
+    ]);
+
+    {
+        let mut guard = threads().lock().unwrap();
+        guard.push(thread_a);
+        guard.push(thread_b);
+    }
+
+    let order_ids = |snap: &Value| -> Vec<String> {
+        snap["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["run"]["subagentId"].as_str().map(str::to_string))
+            .collect()
+    };
+
+    let snap1 = list_all_subagent_runs_snapshot(Some(&ws), 50);
+    assert_eq!(
+        order_ids(&snap1),
+        vec![
+            "sub-a-late",
+            "sub-b-mid",
+            "sub-a-early",
+            "sub-a-done-late",
+            "sub-a-done-early"
+        ],
+        "initial order must anchor active runs on startedAtUnixMs and settled runs on completedAtUnixMs"
+    );
+
+    // Advance updatedAtUnixMs on sub-b-mid above every other running subagent -> order must NOT change.
+    {
+        let mut guard = threads().lock().unwrap();
+        let tb = guard.iter_mut().find(|t| t["id"] == parent_b).unwrap();
+        tb["subagentRuns"][0]["updatedAtUnixMs"] = json!(50_000);
+    }
+    let snap2 = list_all_subagent_runs_snapshot(Some(&ws), 50);
+    assert_eq!(
+        order_ids(&snap2),
+        vec![
+            "sub-a-late",
+            "sub-b-mid",
+            "sub-a-early",
+            "sub-a-done-late",
+            "sub-a-done-early"
+        ],
+        "live updatedAtUnixMs ticks must never swap running subagent order"
+    );
+
+    // summary_of activeSubagents must expose startedAtUnixMs for stable left-sidebar child ordering.
+    let summary_a = {
+        let guard = threads().lock().unwrap();
+        let ta = guard.iter().find(|t| t["id"] == parent_a).unwrap();
+        crate::chat::threads::summary_of(ta).expect("parent_a summary")
+    };
+    let active_summaries = summary_a["activeSubagents"]
+        .as_array()
+        .expect("activeSubagents array");
+    let early_summary = active_summaries
+        .iter()
+        .find(|item| item["subagentId"] == "sub-a-early")
+        .expect("sub-a-early summary");
+    assert_eq!(early_summary["startedAtUnixMs"], json!(1_000));
+    let late_summary = active_summaries
+        .iter()
+        .find(|item| item["subagentId"] == "sub-a-late")
+        .expect("sub-a-late summary");
+    assert_eq!(late_summary["startedAtUnixMs"], json!(3_000));
+
+    // Missing/zero startedAtUnixMs on running subagents tie-breaks deterministically by (threadId, subagentId),
+    // never falling back to mutable updatedAtUnixMs.
+    let ws_zero = format!("ws-zero-start-{suffix}");
+    let parent_zero = format!("parent-zero-{suffix}");
+    let _cleanup_zero = CleanupThread(parent_zero.clone());
+    let mut thread_zero = blank_thread(&parent_zero, None, "Zero Start", "antigravity", Some(&ws_zero));
+    thread_zero["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-z",
+            "parentThreadId": parent_zero,
+            "parentToolCallId": "call-z",
+            "role": "Worker Z",
+            "status": "running",
+            "stepCount": 1,
+            "items": [],
+            "startedAtUnixMs": 0,
+            "updatedAtUnixMs": 99_000
+        },
+        {
+            "subagentId": "sub-a",
+            "parentThreadId": parent_zero,
+            "parentToolCallId": "call-a",
+            "role": "Worker A",
+            "status": "running",
+            "stepCount": 1,
+            "items": [],
+            "updatedAtUnixMs": 1_000
+        }
+    ]);
+    threads().lock().unwrap().push(thread_zero);
+    let snap_zero = list_all_subagent_runs_snapshot(Some(&ws_zero), 50);
+    assert_eq!(
+        order_ids(&snap_zero),
+        vec!["sub-a", "sub-z"],
+        "missing/zero startedAtUnixMs must tie-break deterministically by subagentId"
+    );
+}
+
+#[test]
+fn summarize_recent_steps_clips_skips_empty_reasoning_and_caps_in_order() {
+    let long_cmd = format!("cargo test --manifest-path src-tauri/Cargo.toml {}", "x".repeat(80));
+    let items = vec![
+        json!({ "id": "u1", "kind": "user", "text": "Inspect telemetry" }),
+        json!({ "id": "r-empty", "kind": "reasoning", "text": "   \n\t  " }),
+        json!({ "id": "t1", "kind": "tool", "toolKind": "read", "title": "Read types.rs", "filePath": "src-tauri/src/chat/subagents/types.rs", "status": "completed", "streaming": false }),
+        json!({ "id": "r1", "kind": "reasoning", "text": "Checking diff summary edge cases\nSecond line ignored", "streaming": false }),
+        json!({ "id": "a1", "kind": "assistant", "text": "Intermediate note" }),
+        json!({ "id": "c1", "kind": "command", "toolKind": "commandExecution", "title": "Run tests", "command": long_cmd, "status": "running", "streaming": true }),
+        json!({ "id": "t2", "kind": "tool", "toolKind": "edit", "title": "Edit events.rs", "filePath": "src-tauri/src/chat/subagents/events.rs", "status": "completed", "streaming": false }),
+    ];
+
+    let previews = events::summarize_recent_steps(&items, 3);
+    assert_eq!(previews.len(), 3);
+    assert_eq!(previews[0]["id"], "r1");
+    assert_eq!(previews[0]["kind"], "reasoning");
+    assert_eq!(previews[0]["title"], "Checking diff summary edge cases");
+    assert!(previews[0].get("target").is_none());
+
+    assert_eq!(previews[1]["id"], "c1");
+    assert_eq!(previews[1]["kind"], "command");
+    assert_eq!(previews[1]["toolKind"], "commandExecution");
+    assert_eq!(previews[1]["streaming"], true);
+    let target = previews[1]["target"].as_str().expect("clipped target");
+    assert!(target.ends_with('…'));
+    assert!(target.chars().count() <= 81);
+
+    assert_eq!(previews[2]["id"], "t2");
+    assert_eq!(previews[2]["toolKind"], "edit");
+    assert_eq!(previews[2]["target"], "src-tauri/src/chat/subagents/events.rs");
+}
+
+#[test]
+fn summarize_changed_files_dedupes_paths_counts_diffs_and_caps_at_eight() {
+    let read_only = vec![
+        json!({ "id": "r1", "kind": "tool", "toolKind": "read", "filePath": "src/a.rs", "text": "fn main() {}" }),
+    ];
+    assert!(events::summarize_changed_files(&read_only).is_none());
+
+    let mut items = vec![
+        json!({
+            "id": "e1",
+            "kind": "tool",
+            "toolKind": "edit",
+            "filePath": "src/a.rs",
+            "addedLines": 4,
+            "removedLines": 1
+        }),
+        json!({
+            "id": "e2",
+            "kind": "tool",
+            "toolKind": "fileChange",
+            "filePath": if cfg!(windows) { "SRC\\A.RS" } else { "  src/a.rs  " },
+            "addedLines": 2,
+            "removedLines": 3
+        }),
+        json!({
+            "id": "e3",
+            "kind": "tool",
+            "toolKind": "commandExecution",
+            "filePath": "src/diff_only.rs",
+            "text": "diff --git a/src/diff_only.rs b/src/diff_only.rs\n--- a/src/diff_only.rs\n+++ b/src/diff_only.rs\n@@ -1,2 +1,3 @@\n context\n-old line\n+new line 1\n+new line 2\n"
+        }),
+    ];
+    for idx in 0..8 {
+        items.push(json!({
+            "id": format!("extra-{idx}"),
+            "kind": "tool",
+            "toolKind": "edit",
+            "filePath": format!("src/file_{idx}.rs"),
+            "addedLines": 1,
+            "removedLines": 0
+        }));
+    }
+
+    let summary = events::summarize_changed_files(&items).expect("changed files summary");
+    assert_eq!(summary["filesCount"], 10);
+    assert_eq!(summary["addedLines"], 16); // 4 + 2 + 2 + 8*1
+    assert_eq!(summary["removedLines"], 5); // 1 + 3 + 1 + 0
+    let paths = summary["paths"].as_array().expect("paths array");
+    assert_eq!(paths.len(), 8);
+    assert_eq!(paths[0], "src/a.rs");
+    assert_eq!(paths[1], "src/diff_only.rs");
+}
+
+#[test]
+fn sync_child_thread_to_parent_snapshots_telemetry_and_slimming_preserves_it() {
+    let parent_id = format!("tele-parent-{}", uuid::Uuid::new_v4().simple());
+    let child_id = format!("tele-child-{}", uuid::Uuid::new_v4().simple());
+    let child_branch_fallback_id = format!("tele-branch-{}", uuid::Uuid::new_v4().simple());
+    let _c1 = CleanupThread(parent_id.clone());
+    let _c2 = CleanupThread(child_id.clone());
+    let _c3 = CleanupThread(child_branch_fallback_id.clone());
+
+    let mut parent = blank_thread(&parent_id, None, "Parent", "antigravity", None);
+    parent["subagentRuns"] = json!([
+        {
+            "subagentId": "sub_tele_1",
+            "parentThreadId": parent_id,
+            "parentToolCallId": "call_tele_1",
+            "childThreadId": child_id,
+            "role": "Implementer",
+            "workspaceMode": "branch",
+            "status": "running",
+            "stepCount": 0,
+            "items": [],
+            "startedAtUnixMs": 100,
+            "updatedAtUnixMs": 100
+        },
+        {
+            "subagentId": "sub_tele_2",
+            "parentThreadId": parent_id,
+            "parentToolCallId": "call_tele_2",
+            "childThreadId": child_branch_fallback_id,
+            "role": "Verifier",
+            "workspaceMode": "branch",
+            "status": "running",
+            "stepCount": 0,
+            "items": [],
+            "startedAtUnixMs": 110,
+            "updatedAtUnixMs": 110
+        }
+    ]);
+
+    let mut child = blank_thread(&child_id, None, "Child", "claude", None);
+    child["startedByAgent"] = json!(true);
+    child["parentThreadId"] = json!(parent_id);
+    child["status"] = json!("idle");
+    child["gitBranch"] = json!("feat/subagent-custom");
+    child["usage"] = json!({ "inputTokens": 1200, "outputTokens": 340, "costUsd": 0.042 });
+    child["items"] = json!([
+        { "id": "u-1", "kind": "user", "text": "Implement feature" },
+        { "id": "t-1", "kind": "tool", "toolKind": "read", "title": "Read mod.rs", "filePath": "src/mod.rs", "status": "completed" },
+        { "id": "t-2", "kind": "tool", "toolKind": "edit", "title": "Edit lib.rs", "filePath": "src/lib.rs", "addedLines": 12, "removedLines": 3, "status": "completed" },
+        { "id": "a-1", "kind": "assistant", "text": "Implemented changes." }
+    ]);
+
+    let mut child_fallback = blank_thread(&child_branch_fallback_id, None, "Branch Fallback", "grok", None);
+    child_fallback["startedByAgent"] = json!(true);
+    child_fallback["parentThreadId"] = json!(parent_id);
+    child_fallback["status"] = json!("idle");
+    child_fallback["workspaceMode"] = json!("branch");
+    child_fallback["worktreePath"] = json!("C:\\repo\\.kite\\worktrees\\subagent-deadbeef");
+    child_fallback["usage"] = json!({ "inputTokens": 0, "outputTokens": 0, "costUsd": 0.0 });
+    child_fallback["items"] = json!([
+        { "id": "t-fb-1", "kind": "tool", "toolKind": "read", "title": "Inspect tests", "status": "completed" }
+    ]);
+
+    {
+        let mut guard = threads().lock().unwrap();
+        guard.push(parent);
+        guard.push(child);
+        guard.push(child_fallback);
+    }
+
+    sync_child_thread_to_parent(&child_id);
+    sync_child_thread_to_parent(&child_branch_fallback_id);
+
+    let (run1, run2) = {
+        let guard = threads().lock().unwrap();
+        let updated = guard
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(parent_id.as_str()))
+            .unwrap();
+        (
+            updated["subagentRuns"][0].clone(),
+            updated["subagentRuns"][1].clone(),
+        )
+    };
+
+    assert_eq!(run1["status"], "completed");
+    assert_eq!(run1["branchName"], "feat/subagent-custom");
+    assert_eq!(run1["usage"]["inputTokens"], 1200);
+    assert_eq!(run1["usage"]["outputTokens"], 340);
+    assert_eq!(run1["changedFilesSummary"]["filesCount"], 1);
+    assert_eq!(run1["changedFilesSummary"]["addedLines"], 12);
+    assert_eq!(run1["changedFilesSummary"]["removedLines"], 3);
+    assert_eq!(run1["recentSteps"].as_array().unwrap().len(), 2);
+    assert_eq!(run1["recentSteps"][1]["id"], "t-2");
+
+    // Roundtrip through SubagentRun struct
+    let parsed: SubagentRun = serde_json::from_value(run1.clone()).expect("SubagentRun deserialize");
+    assert_eq!(parsed.branch_name.as_deref(), Some("feat/subagent-custom"));
+    assert_eq!(parsed.recent_steps.len(), 2);
+    assert_eq!(parsed.changed_files_summary.as_ref().unwrap().files_count, 1);
+    assert_eq!(parsed.usage.as_ref().unwrap().input_tokens, 1200);
+
+    assert_eq!(run2["branchName"], "kite/subagent-deadbeef");
+    assert!(run2.get("usage").is_none(), "zero usage must not be persisted on run");
+    assert!(run2.get("changedFilesSummary").is_none());
+
+    // Slimming subagentRunUpdated strips items while keeping telemetry fields intact.
+    let mut run_with_items = run1.clone();
+    run_with_items["items"] = json!([{ "id": "t-1", "kind": "tool", "title": "Read mod.rs" }]);
+    let steps_payload =
+        events::build_subagent_steps_payload(&parent_id, "sub_tele_1", &run_with_items, Vec::new());
+    assert_eq!(steps_payload["kind"], "subagentStepsUpdated");
+    assert_eq!(steps_payload["branchName"], "feat/subagent-custom");
+    assert_eq!(steps_payload["changedFilesSummary"]["filesCount"], 1);
+    assert_eq!(steps_payload["usage"]["inputTokens"], 1200);
+    assert_eq!(steps_payload["recentSteps"].as_array().unwrap().len(), 2);
+
+    let mut update_payload = json!({
+        "kind": "subagentRunUpdated",
+        "threadId": parent_id,
+        "run": run_with_items
+    });
+    events::emit_slim_for_test(&mut update_payload);
+    assert_eq!(update_payload["run"]["items"].as_array().unwrap().len(), 0);
+    assert_eq!(update_payload["run"]["branchName"], "feat/subagent-custom");
+    assert_eq!(update_payload["run"]["changedFilesSummary"]["filesCount"], 1);
+    assert_eq!(update_payload["run"]["usage"]["outputTokens"], 340);
+    assert_eq!(update_payload["run"]["recentSteps"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn reconcile_background_tasks_ignores_still_running_heartbeat_and_marks_canceled_stopped() {
+    let root = std::env::temp_dir().join(format!(
+        "kite-bg-reconcile-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let logs = root.join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+
+    let transcript = [
+        json!({
+            "step_index": 1,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: parent-hb/task-10\n"
+        })
+        .to_string(),
+        json!({
+            "step_index": 2,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:12:39Z sender=parent-hb/task-10 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 300s: node render.mjs\n</SYSTEM_MESSAGE>"
+        })
+        .to_string(),
+        json!({
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: parent-hb/task-11\n"
+        })
+        .to_string(),
+        json!({
+            "step_index": 4,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:13:00Z sender=parent-hb/task-11 priority=MESSAGE_PRIORITY_LOW content=Task id \"parent-hb/task-11\" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>"
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    std::fs::write(logs.join("transcript_full.jsonl"), transcript).unwrap();
+
+    let tid = format!("thread-bg-reconcile-{}", uuid::Uuid::new_v4().simple());
+    let _cleanup = CleanupThread(tid.clone());
+    let mut thread = blank_thread(&tid, None, "BG Reconcile Test", "antigravity", None);
+    thread["status"] = json!("running");
+    thread["providerSessionId"] = json!("parent-hb");
+    thread["items"] = json!([
+        {
+            "id": "t_r_10",
+            "kind": "tool",
+            "toolKind": "commandExecution",
+            "toolName": "run_command",
+            "title": "Render video",
+            "status": "running",
+            "streaming": true,
+            "text": "Tool is running as a background task with task id: parent-hb/task-10\n"
+        },
+        {
+            "id": "t_r_11",
+            "kind": "tool",
+            "toolKind": "commandExecution",
+            "toolName": "run_command",
+            "title": "Run tests",
+            "status": "running",
+            "streaming": true,
+            "text": "Tool is running as a background task with task id: parent-hb/task-11\n"
+        },
+        {
+            "id": "t_r_12",
+            "kind": "tool",
+            "toolKind": "commandExecution",
+            "toolName": "run_command",
+            "title": "Raw heartbeat item",
+            "status": "running",
+            "streaming": true,
+            "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:12:39Z sender=parent-hb/task-12 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 300s: node render.mjs\n</SYSTEM_MESSAGE>"
+        }
+    ]);
+
+    let outcome = reconcile_antigravity_subagents_in_thread(&mut thread, Some(&logs), false);
+    assert!(outcome.changed, "canceled task-11 should update");
+
+    let items = thread["items"].as_array().unwrap();
+    let item10 = items.iter().find(|i| i["id"] == "t_r_10").unwrap();
+    assert_eq!(
+        item10["status"],
+        json!("running"),
+        "still-running heartbeat must leave task-10 running"
+    );
+    assert_eq!(item10["streaming"], json!(true));
+
+    let item11 = items.iter().find(|i| i["id"] == "t_r_11").unwrap();
+    assert_eq!(
+        item11["status"],
+        json!("stopped"),
+        "canceled task-11 must settle to stopped"
+    );
+    assert_eq!(item11["streaming"], json!(false));
+    assert_eq!(item11["text"], json!("Tool execution was canceled"));
+
+    let item12 = items.iter().find(|i| i["id"] == "t_r_12").unwrap();
+    assert_eq!(
+        item12["status"],
+        json!("running"),
+        "raw still-running <SYSTEM_MESSAGE> text must not mark item completed"
+    );
+    assert_eq!(item12["streaming"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -862,6 +862,7 @@ pub fn start_idle_reaper() {
                 let _ = super::antigravity_acp::reap_idle_agy_acp_daemons(idle_ttl);
                 let _ = super::opencode_pool::reap_idle_opencode_servers(idle_ttl);
                 let _ = super::grok_pool::reap_idle_grok_daemons(idle_ttl);
+                let _ = crate::chat::acp_engine::reap_idle_acp_daemons(idle_ttl);
                 let _ = crate::dispatch::mcp_hub::reap_idle_upstream_servers(
                     crate::dispatch::mcp_hub::DEFAULT_MCP_IDLE_TIMEOUT,
                 );

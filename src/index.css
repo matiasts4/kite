@@ -77,6 +77,43 @@
   pointer-events: auto;
 }
 
+.main-pane--stacked[data-transition-dir='to-thread'] > .mode-layer--visible {
+  animation: kiteModeSlideFromRight 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.main-pane--stacked[data-transition-dir='to-code'] > .mode-layer--visible {
+  animation: kiteModeSlideFromLeft 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes kiteModeSlideFromRight {
+  from {
+    opacity: 0.72;
+    transform: translateX(12px) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes kiteModeSlideFromLeft {
+  from {
+    opacity: 0.72;
+    transform: translateX(-12px) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-pane--stacked[data-transition-dir='to-thread'] > .mode-layer--visible,
+  .main-pane--stacked[data-transition-dir='to-code'] > .mode-layer--visible {
+    animation: none;
+  }
+}
+
 /* Hide background workspace panes and sidebar while RightDock is maximized fullscreen */
 .workspace-shell:has(> .app-browser-sidebar--fullscreen) > .main-pane,
 .workspace-shell:has(> .app-browser-sidebar--fullscreen) > .sidebar {
@@ -148,22 +185,28 @@
 
 .app-browser-sidebar__grip::after {
   content: "" !important;
-  width: 2px !important;
+  width: 1px !important;
   height: 100% !important;
-  transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out) !important;
+  transition:
+    background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out),
+    width var(--duration-ink, 0.12s) var(--ease-out, ease-out) !important;
   background: transparent !important;
   border-radius: 0 !important;
   display: block !important;
 }
 
-.app-browser-sidebar__grip:hover::after,
+.app-browser-sidebar__grip:hover::after {
+  background: color-mix(in srgb, var(--accent, var(--text-faint, #6e6e6e)) 55%, transparent) !important;
+}
+
 .app-browser-sidebar__grip:active::after,
 .app-browser-sidebar__grip[data-dragging="true"]::after,
 .app-browser-sidebar__grip:focus-visible::after {
+  width: 2px !important;
   background: var(--accent, var(--text-faint, #6e6e6e)) !important;
 }
 
-/* Left Sidebar right-edge resize grip centered over the 1px separator seam */
+/* Left Sidebar right-edge resize grip centered over the subtle seam */
 .sidebar__grip {
   position: absolute;
   top: 0;
@@ -187,17 +230,23 @@
 
 .sidebar__grip::after {
   content: "";
-  width: 2px;
+  width: 1px;
   height: 100%;
   background: transparent;
-  transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out);
+  transition:
+    background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out),
+    width var(--duration-ink, 0.12s) var(--ease-out, ease-out);
   display: block;
 }
 
-.sidebar__grip:hover::after,
+.sidebar__grip:hover::after {
+  background: color-mix(in srgb, var(--accent, var(--text-faint)) 55%, transparent);
+}
+
 .sidebar__grip:active::after,
 .sidebar__grip[data-dragging="true"]::after,
 .sidebar__grip:focus-visible::after {
+  width: 2px;
   background: var(--accent, var(--text-faint));
 }
 
@@ -219,7 +268,9 @@ html, body, #root {
   overflow: hidden;
   background-color: var(--background, #0a0a0a);
   color: var(--text-primary, #fafafa);
-  font-family: var(--font-sans, "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
+  font-family: var(--font-sans, "Geist Variable", "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 /* Custom scrollbars */
@@ -379,10 +430,12 @@ html, body, #root {
   min-width: 210px;
   max-width: 260px;
   width: max-content;
-  background: var(--glass-overlay-bg, var(--menu-plate, #202020));
-  border: 1px solid var(--glass-border, var(--panel-stroke, rgba(255, 255, 255, 0.1)));
-  border-radius: var(--radius-card, 10px);
+  background: var(--menu-plate, var(--composer, var(--pane, #202020)));
+  border: 1px solid var(--control-stroke, var(--glass-border, var(--panel-stroke, rgba(255, 255, 255, 0.12))));
+  border-radius: var(--card-radius, var(--radius-card, 12px));
   box-shadow: var(--glass-shadow, var(--shadow-overlay, 0 16px 36px rgba(0, 0, 0, 0.55)));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   padding: 4px;
 }
 
@@ -541,22 +594,31 @@ select option:hover {
   }
 }
 
-/* Sidebar spacing, recessed search, nested guide rails, and flush footer */
+/* Sidebar spacing, full-height rails, nested guide rails, and compact single footer */
 .sidebar__primary {
   padding: 0 6px 6px;
 }
 
+.sidebar__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
 .sidebar__section-heading {
-  height: 36px;
-  min-height: 36px;
-  padding: 8px 6px 6px 8px;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 2px 4px 2px 8px;
   gap: 6px;
 }
 
 .sidebar__footer {
   position: relative;
-  padding: 6px 8px;
-  border-top: 1px solid var(--separator);
+  padding: 5px 8px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
 }
 
 .account-row {
@@ -585,13 +647,14 @@ select option:hover {
 
 .workspace-row {
   min-height: var(--control-row, 28px);
-  padding: 4px 8px;
+  padding: 5px 8px;
+  align-items: flex-start;
 }
 
 .workspace-branch > .workspace-tabs {
   margin-left: 11px;
   padding-left: 7px;
-  border-left: 1px solid var(--separator);
+  border-left: 1px solid var(--shell-seam, var(--separator));
 }
 
 .workspace-branch > .workspace-tabs .workspace-tab-row__select {
@@ -600,9 +663,9 @@ select option:hover {
 
 .chat-rail .chat-thread-list--nested {
   position: relative;
-  margin-left: 11px;
+  margin-left: 13px;
   padding-left: 7px;
-  border-left: 1px solid var(--separator);
+  border-left: 1px solid var(--shell-seam, var(--separator));
 }
 
 .chat-rail .chat-thread-list--nested .chat-thread-row--nested .chat-thread-row__select {

@@ -39,6 +39,68 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(visualLanguageCss).toMatch(/html\[data-theme='light'\][^{]*\.mode-toggle--stadium/);
   });
 
+  it('derives primary button tokens and variants from tactile user-bubble surface tokens without legacy near-black hexes', () => {
+    const primitivesCss = fs.readFileSync(path.resolve('src/components/ui/primitives.css'), 'utf8');
+    const diffsCss = fs.readFileSync(path.resolve('src/components/views/diffs/diffs.css'), 'utf8');
+    const topbarPopoversCss = fs.readFileSync(
+      path.resolve('src/components/titlebar/topbar-popovers.css'),
+      'utf8'
+    );
+    const notificationsCss = fs.readFileSync(
+      path.resolve('src/components/views/notifications.css'),
+      'utf8'
+    );
+
+    expect(visualLanguageCss).toContain('--vl-primary-bg: var(--chat-user-bubble-bg)');
+    expect(visualLanguageCss).toContain('--vl-primary-ink: var(--text-primary)');
+    expect(visualLanguageCss).toContain('--vl-primary-shadow: var(--chat-user-bubble-shadow)');
+    expect(visualLanguageCss).not.toContain('#1a2029');
+    expect(visualLanguageCss).not.toContain('#1f252e');
+    expect(visualLanguageCss).not.toContain('#222a34');
+    expect(visualLanguageCss).not.toContain('#11161d');
+    expect(visualLanguageCss).not.toContain('#f0f6fc');
+    expect(visualLanguageCss).not.toContain('#f7fafc');
+    expect(visualLanguageCss).not.toMatch(/--vl-primary-[^:]+:\s*#0b0f14/);
+
+    const primaryRule =
+      visualLanguageCss.match(/body\.kite-app \.primary-button\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(primaryRule).toContain('var(--vl-primary-bg');
+
+    const kiteBtnPrimary = primitivesCss.match(/\.kite-btn--primary\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(kiteBtnPrimary).toContain('var(--vl-primary-bg');
+    expect(kiteBtnPrimary).not.toContain('rgb(26, 32, 41)');
+    expect(kiteBtnPrimary).not.toContain('rgb(11, 15, 20)');
+
+    const diffsCommitBtn = diffsCss.match(/\.diffs-commit-btn\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(diffsCommitBtn).toContain('var(--vl-primary-bg');
+    expect(diffsCommitBtn).not.toContain('#1a2029');
+    expect(diffsCommitBtn).not.toContain('#0b0f14');
+
+    const tpBtnPrimary = topbarPopoversCss.match(/\.tp-btn--primary\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(tpBtnPrimary).toContain('var(--vl-primary-bg');
+
+    const notifBtnPrimary =
+      notificationsCss.match(/\.notification-confirm-card__btn--primary\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(notifBtnPrimary).toContain('var(--vl-primary-bg');
+  });
+
+  it('keeps New tab menu and non-blurred in-container menus on solid --menu-plate rather than translucent --glass-overlay-bg', () => {
+    const indexCss = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+
+    const addMenuRule = indexCss.match(/\.ui-menu\.side-panel-add-menu\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(addMenuRule).toContain('var(--menu-plate');
+    expect(addMenuRule).not.toContain('var(--glass-overlay-bg');
+    expect(addMenuRule).toContain('backdrop-filter: none;');
+
+    const glassMenuRule =
+      visualLanguageCss.match(
+        /html\[data-surface-glass='true'\] body\.kite-app \.ui-menu\.side-panel-add-menu[\s\S]*?\{[^}]*\}/
+      )?.[0] ?? '';
+    expect(glassMenuRule).toContain('var(--menu-plate');
+    expect(glassMenuRule).not.toContain('var(--glass-overlay-bg');
+    expect(glassMenuRule).toContain('backdrop-filter: none !important;');
+  });
+
   it('separates glass border hierarchy, lifts elevated card fills, and calibrates modal cards', () => {
     expect(visualLanguageCss).not.toContain(
       'color-mix(in srgb, var(--accent, #5c8fff) 18%, var(--vl-stroke-strong))'

@@ -82,9 +82,9 @@ component at a time.
 | lg | 38 | 0 15 | 11.5 |
 
 - Radius 8.
-- Primary: near-black gradient, 1 px light border, inset highlight, short shadow.
+- Primary: tactile 3D surface matching the theme-adaptive user conversation bubble (`--vl-primary-bg` / `--chat-user-bubble-bg`), directional bevel border, inset highlight, and soft elevation shadow with `var(--text-primary)` ink.
   The accent is reserved for focus and semantic states, not for the fill.
-- Primary disabled: same near-black surface at the shared disabled opacity; it
+- Primary disabled: same tactile surface at the shared disabled opacity; it
   never falls back to the accent fill.
 - Secondary: raised surface, strong border, inset highlight.
 - Ghost: transparent, hover fill only.

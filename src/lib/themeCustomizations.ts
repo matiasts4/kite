@@ -19,17 +19,37 @@ export type BackdropPresetId =
 
 export type ConcreteBackdropPresetId = Exclude<BackdropPresetId, 'theme-default'>;
 
-export type HeroFigureId =
-  | 'theme-default'
-  | 'pixel-companion'
-  | 'isometric-construct'
-  | 'editorial-botanical'
-  | 'orbital-constellation'
-  | 'kite-crest'
-  | 'kinetic-ring'
-  | 'none';
+export type HeroCharacterId =
+  | 'argos-hound'
+  | 'argos-hound-profile'
+  | 'argos-eye-eclipse'
+  | 'argos-eye-prism'
+  | 'argos-hound-minimal'
+  | 'argos-sigil-abstract';
+
+export const DEFAULT_HERO_CHARACTER: HeroCharacterId = 'argos-hound';
+
+export type HeroFigureFamily = 'default' | 'companion' | 'none';
+
+export type HeroFigureId = 'theme-default' | 'argos-presence' | 'none';
 
 export type ConcreteHeroFigureId = Exclude<HeroFigureId, 'theme-default'>;
+
+export interface HeroCharacterDescriptor {
+  id: HeroCharacterId;
+  label: string;
+  shortLabel: string;
+  blurb: string;
+  family: 'argos';
+  badge?: string;
+}
+
+export interface HeroFigureColorPreset {
+  id: string;
+  label: string;
+  value: string | null;
+  swatch: string;
+}
 
 export interface KiteBackdropSettings {
   preset: BackdropPresetId;
@@ -40,7 +60,9 @@ export interface KiteBackdropSettings {
 }
 
 export interface KiteFigureSettings {
+  character?: HeroCharacterId;
   style: HeroFigureId;
+  color: string | null;
   showWatermark: boolean;
 }
 
@@ -131,6 +153,7 @@ export interface HeroFigureDescriptor {
   id: HeroFigureId;
   label: string;
   blurb: string;
+  family: HeroFigureFamily;
 }
 
 export interface FontOptionDescriptor {
@@ -188,7 +211,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'La paleta de carbón de la casa, optimizada para concentración profunda nocturna',
     badge: 'Estudio',
     defaultBackdrop: 'none',
-    defaultFigure: 'kite-crest',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'pierre-dark',
@@ -215,7 +238,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Cintas de aurora atmosférica sobre cristal esmerilado de medianoche',
     badge: 'Atmosférico',
     defaultBackdrop: 'aurora-mesh',
-    defaultFigure: 'orbital-constellation',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: true,
     syntaxTheme: 'tokyo-night',
@@ -259,7 +282,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Tinta carbón cálida con acentos terracota y arte botánico',
     badge: 'Editorial',
     defaultBackdrop: 'solar-horizon',
-    defaultFigure: 'editorial-botanical',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: true,
     syntaxTheme: 'pierre-dark',
@@ -286,7 +309,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Azules neón sobre índigo profundo con atmósfera de aurora boreal',
     badge: 'Escena',
     defaultBackdrop: 'aurora-mesh',
-    defaultFigure: 'pixel-companion',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'tokyo-night',
@@ -330,7 +353,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Acentos pastel sobre carbón cálido bajo un crepúsculo alpino',
     badge: 'Escena',
     defaultBackdrop: 'alpine-dusk',
-    defaultFigure: 'pixel-companion',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'catppuccin-mocha',
@@ -374,7 +397,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Azules gélidos del Ártico con siluetas de cumbres alpinas',
     badge: 'Ártico',
     defaultBackdrop: 'alpine-dusk',
-    defaultFigure: 'isometric-construct',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'nord',
@@ -418,7 +441,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Rosas intensos sobre púrpura nocturno con destellos de aurora',
     badge: 'Escena',
     defaultBackdrop: 'aurora-mesh',
-    defaultFigure: 'orbital-constellation',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'dracula',
@@ -462,7 +485,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'La paleta de la casa con luz diurna nítida',
     badge: 'Estudio',
     defaultBackdrop: 'none',
-    defaultFigure: 'kite-crest',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: false,
     defaultGrain: false,
     syntaxTheme: 'kite-light',
@@ -489,7 +512,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Marfil editorial limpio con tinta terracota y detalles botánicos',
     badge: 'Editorial',
     defaultBackdrop: 'none',
-    defaultFigure: 'editorial-botanical',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: true,
     syntaxTheme: 'solarized-light',
@@ -516,7 +539,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Acentos pastel sobre crema suave con horizonte solar cálido',
     badge: 'Escena',
     defaultBackdrop: 'solar-horizon',
-    defaultFigure: 'pixel-companion',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'catppuccin-latte',
@@ -543,7 +566,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Tonos equilibrados sobre pergamino cálido de archivo',
     badge: 'Papel',
     defaultBackdrop: 'none',
-    defaultFigure: 'orbital-constellation',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'solarized-light',
@@ -570,7 +593,7 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     blurb: 'Superficies nítidas de revisión con alta legibilidad diurna',
     badge: 'Nítido',
     defaultBackdrop: 'none',
-    defaultFigure: 'isometric-construct',
+    defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
     syntaxTheme: 'github-light',
@@ -667,48 +690,124 @@ export const BACKDROP_PRESETS: readonly BackdropPresetDescriptor[] = [
   },
 ] as const;
 
+export const HERO_CHARACTER_OPTIONS: readonly HeroCharacterDescriptor[] = [
+  {
+    id: 'argos-hound',
+    label: '1 · Argos Guardián',
+    shortLabel: 'Argos Guardián',
+    blurb: 'Sabueso nocturno en obsidiana y plata con ojos ópticos reactivos al cursor',
+    family: 'argos',
+  },
+  {
+    id: 'argos-hound-profile',
+    label: '2 · Argos Perfil',
+    shortLabel: 'Argos Perfil',
+    blurb: 'Perfil geométrico facetado en obsidiana, cobalto y oro con ojo luminoso',
+    family: 'argos',
+  },
+  {
+    id: 'argos-eye-eclipse',
+    label: '3 · Ojo Eclipse',
+    shortLabel: 'Ojo Eclipse',
+    blurb: 'Astrolabio óptico en obsidiana y oro con iris concéntrico y retícula viva',
+    family: 'argos',
+  },
+  {
+    id: 'argos-eye-prism',
+    label: '4 · Ojo Prisma',
+    shortLabel: 'Ojo Prisma',
+    blurb: 'Ojo arquitectónico facetado en titanio y oro con núcleo óptico y haz escáner',
+    family: 'argos',
+  },
+  {
+    id: 'argos-hound-minimal',
+    label: '5 · Sabueso Minimal',
+    shortLabel: 'Sabueso Minimal',
+    blurb: 'Prototipo vectorial minimalista alineado con el perfil geométrico de Argos',
+    family: 'argos',
+    badge: 'Prototipo',
+  },
+  {
+    id: 'argos-sigil-abstract',
+    label: '6 · Argos Abstracto',
+    shortLabel: 'Argos Abstracto',
+    blurb: 'Prototipo simbólico con rasgos sutiles reactivos a reposo, escucha y pensamiento',
+    family: 'argos',
+    badge: 'Prototipo',
+  },
+] as const;
+
+export const ARGOS_FIGURE_OPTIONS: readonly HeroCharacterDescriptor[] = HERO_CHARACTER_OPTIONS;
+
 export const HERO_FIGURE_OPTIONS: readonly HeroFigureDescriptor[] = [
   {
     id: 'theme-default',
     label: 'Predeterminado del tema',
-    blurb: 'Coincide con la figura del paquete de tema activo',
+    blurb: 'Activa Argos sincronizado con el tema activo',
+    family: 'default',
   },
   {
-    id: 'pixel-companion',
-    label: 'Compañero Pixel',
-    blurb: 'Mascota autónoma en pixel art con insignia de terminal',
-  },
-  {
-    id: 'isometric-construct',
-    label: 'Prisma Isométrico',
-    blurb: 'Ensamblaje arquitectónico 3D de precisión',
-  },
-  {
-    id: 'editorial-botanical',
-    label: 'Botánica Editorial',
-    blurb: 'Emblema botánico de línea fina y geometría solar cálida',
-  },
-  {
-    id: 'orbital-constellation',
-    label: 'Constelación Orbital',
-    blurb: 'Anillos de astrolabio y nodos de inteligencia conectados',
-  },
-  {
-    id: 'kite-crest',
-    label: 'Emblema Kite',
-    blurb: 'Insignia de cometa origami facetada con núcleo luminoso',
-  },
-  {
-    id: 'kinetic-ring',
-    label: 'Anillo Cinético',
-    blurb: 'Arcos concéntricos de precisión con pulso acústico liviano',
+    id: 'argos-presence',
+    label: 'Argos',
+    blurb: 'Emblema escultórico de Argos con óptica reactiva',
+    family: 'companion',
   },
   {
     id: 'none',
     label: 'Minimalista (Sin figura)',
-    blurb: 'Estados vacíos tipográficos y limpios sin ilustraciones',
+    blurb: 'Estados vacíos tipográficos y limpios sin presencia visual',
+    family: 'none',
   },
 ] as const;
+
+export const HERO_FIGURE_COLOR_PRESETS: readonly HeroFigureColorPreset[] = [
+  { id: 'theme', label: 'Color del tema', value: null, swatch: 'var(--accent)' },
+  { id: 'pearl', label: 'Blanco óptico', value: '#eef2ff', swatch: '#eef2ff' },
+  { id: 'sky', label: 'Cielo etéreo', value: '#38bdf8', swatch: '#38bdf8' },
+  { id: 'lavender', label: 'Lavanda astral', value: '#a78bfa', swatch: '#a78bfa' },
+  { id: 'mint', label: 'Menta óptica', value: '#34d399', swatch: '#34d399' },
+  { id: 'coral', label: 'Coral neón', value: '#fb7185', swatch: '#fb7185' },
+  { id: 'amber', label: 'Ámbar solar', value: '#fbbf24', swatch: '#fbbf24' },
+  { id: 'teal', label: 'Turquesa óptico', value: '#2dd4bf', swatch: '#2dd4bf' },
+] as const;
+
+export const LEGACY_HERO_FIGURE_MIGRATIONS: Record<string, HeroFigureId> = {
+  'argos-sentinel': 'argos-presence',
+  'ghost-classic': 'argos-presence',
+  'ghost-wizard': 'argos-presence',
+  'ghost-astro': 'argos-presence',
+  'ghost-royal': 'argos-presence',
+  'ghost-dev': 'argos-presence',
+  'ghost-chef': 'argos-presence',
+  'ghost-explorer': 'argos-presence',
+  'ghost-halo': 'argos-presence',
+  'kite-ghost': 'argos-presence',
+  'pixel-companion': 'argos-presence',
+  'kite-companion': 'argos-presence',
+  'kite-crest': 'argos-presence',
+  'kite-emblem': 'argos-presence',
+  'kite-bird': 'argos-presence',
+  'kite-mochi': 'argos-presence',
+  'kite-wizard': 'argos-presence',
+  'kite-owl': 'argos-presence',
+  'kite-astro': 'argos-presence',
+  'orbital-constellation': 'argos-presence',
+  'kinetic-dots': 'argos-presence',
+  'kite-royal': 'argos-presence',
+  'kite-pebble': 'argos-presence',
+  'prism-core': 'argos-presence',
+  'kite-dev': 'argos-presence',
+  'kite-neko': 'argos-presence',
+  'visor-bot': 'argos-presence',
+  'isometric-construct': 'argos-presence',
+  'kite-chef': 'argos-presence',
+  'editorial-botanical': 'argos-presence',
+  'kite-explorer': 'argos-presence',
+  'spark-spirit': 'argos-presence',
+  'kite-wisp': 'argos-presence',
+  'kinetic-ring': 'argos-presence',
+  'living-orb': 'argos-presence',
+};
 
 export const UI_FONT_OPTIONS: readonly FontOptionDescriptor[] = [
   { id: 'default', label: 'Predeterminada del sistema (Inter / SF)', value: null, sample: 'Aa' },
@@ -791,7 +890,9 @@ export const DEFAULT_THEME_CUSTOMIZATIONS: KiteThemeCustomizations = {
     grain: false,
   },
   figure: {
+    character: DEFAULT_HERO_CHARACTER,
     style: 'theme-default',
+    color: null,
     showWatermark: false,
   },
   surface: {
@@ -823,6 +924,77 @@ const LEGACY_BACKDROP_MIGRATIONS: Record<string, BackdropPresetId> = {
 const VALID_HERO_FIGURES = new Set<HeroFigureId>(
   HERO_FIGURE_OPTIONS.map((item) => item.id)
 );
+const VALID_HERO_CHARACTERS = new Set<HeroCharacterId>(
+  HERO_CHARACTER_OPTIONS.map((item) => item.id)
+);
+
+const LEGACY_HERO_CHARACTER_MIGRATIONS: Record<string, HeroCharacterId> = {
+  ghosty: 'argos-hound',
+  'sentinel-scanner': 'argos-hound',
+  'sentinel-v-visor': 'argos-hound',
+  'sentinel-dual-slit': 'argos-hound',
+  'sentinel-panoptes': 'argos-hound',
+  'sentinel-monolith': 'argos-hound',
+  'argos-sentinel': 'argos-hound',
+  'argos-sentinel-crested': 'argos-hound',
+  'argos-sculpt-owl': 'argos-hound',
+  'argos-optic': 'argos-eye-eclipse',
+  'argos-optic-3d': 'argos-eye-eclipse',
+  'argos-owl': 'argos-hound',
+  'argos-peacock': 'argos-hound',
+  'argos-hooded': 'argos-hound',
+  'argos-mantle': 'argos-hound',
+  'argos-crown': 'argos-hound',
+  'argos-spirit': 'argos-hound',
+};
+
+export function normalizeHeroCharacterId(
+  raw: unknown,
+  fallback: HeroCharacterId = DEFAULT_HERO_CHARACTER
+): HeroCharacterId {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const migrated = LEGACY_HERO_CHARACTER_MIGRATIONS[trimmed] ?? trimmed;
+  return VALID_HERO_CHARACTERS.has(migrated as HeroCharacterId)
+    ? (migrated as HeroCharacterId)
+    : fallback;
+}
+
+export function getHeroCharacterDescriptor(id: HeroCharacterId): HeroCharacterDescriptor {
+  return HERO_CHARACTER_OPTIONS.find((item) => item.id === id) ?? HERO_CHARACTER_OPTIONS[0];
+}
+
+export function getHeroFigureDisplayForCharacter(
+  option: HeroFigureDescriptor,
+  character: HeroCharacterId
+): { label: string; blurb: string } {
+  if (option.id === 'none') {
+    return { label: option.label, blurb: option.blurb };
+  }
+  const charMeta = getHeroCharacterDescriptor(character);
+  return {
+    label: charMeta.shortLabel,
+    blurb: charMeta.blurb,
+  };
+}
+
+export function normalizeHeroFigureId(
+  raw: unknown,
+  fallback: HeroFigureId = DEFAULT_THEME_CUSTOMIZATIONS.figure.style
+): HeroFigureId {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const migrated = LEGACY_HERO_FIGURE_MIGRATIONS[trimmed] ?? trimmed;
+  return VALID_HERO_FIGURES.has(migrated as HeroFigureId)
+    ? (migrated as HeroFigureId)
+    : fallback;
+}
+
+export function getHeroFigureFamily(id: HeroFigureId): HeroFigureFamily {
+  return HERO_FIGURE_OPTIONS.find((item) => item.id === id)?.family ?? 'companion';
+}
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || Number.isNaN(value)) return fallback;
@@ -991,9 +1163,14 @@ export function sanitizeThemeCustomizations(raw: unknown): KiteThemeCustomizatio
     typeof obj.figure === 'object' && obj.figure !== null
       ? (obj.figure as Record<string, unknown>)
       : {};
-  const figureStyle: HeroFigureId = VALID_HERO_FIGURES.has(rawFigure.style as HeroFigureId)
-    ? (rawFigure.style as HeroFigureId)
-    : DEFAULT_THEME_CUSTOMIZATIONS.figure.style;
+  const figureCharacter: HeroCharacterId = normalizeHeroCharacterId(
+    rawFigure.character,
+    DEFAULT_THEME_CUSTOMIZATIONS.figure.character ?? DEFAULT_HERO_CHARACTER
+  );
+  const figureStyle: HeroFigureId = normalizeHeroFigureId(
+    rawFigure.style,
+    DEFAULT_THEME_CUSTOMIZATIONS.figure.style
+  );
 
   const rawSurface =
     typeof obj.surface === 'object' && obj.surface !== null
@@ -1039,7 +1216,9 @@ export function sanitizeThemeCustomizations(raw: unknown): KiteThemeCustomizatio
           : DEFAULT_THEME_CUSTOMIZATIONS.backdrop.grain,
     },
     figure: {
+      character: figureCharacter,
       style: figureStyle,
+      color: sanitizeColorString(rawFigure.color),
       showWatermark:
         typeof rawFigure.showWatermark === 'boolean'
           ? rawFigure.showWatermark
@@ -1144,6 +1323,7 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
   const pack = getThemePackById(activePalette);
   const effectiveBackdrop = resolveEffectiveBackdropPreset(state, pack);
   const effectiveFigure = resolveEffectiveHeroFigure(state, pack);
+  const effectiveCharacter = normalizeHeroCharacterId(state.figure.character);
   const effectiveTranslucent =
     state.surface.translucent || effectiveBackdrop !== 'none';
 
@@ -1153,6 +1333,7 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
   root.setAttribute('data-appearance-mode', state.appearanceMode);
   root.setAttribute('data-backdrop', effectiveBackdrop);
   root.setAttribute('data-figure', effectiveFigure);
+  root.setAttribute('data-figure-character', effectiveCharacter);
   root.setAttribute('data-surface-glass', effectiveTranslucent ? 'true' : 'false');
   root.setAttribute(
     'data-daltonized-diffs',
@@ -1319,6 +1500,7 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
       el.setAttribute('data-palette', activePalette);
       el.setAttribute('data-backdrop', effectiveBackdrop);
       el.setAttribute('data-figure', effectiveFigure);
+      el.setAttribute('data-figure-character', effectiveCharacter);
       el.setAttribute('data-surface-glass', effectiveTranslucent ? 'true' : 'false');
     }
   }

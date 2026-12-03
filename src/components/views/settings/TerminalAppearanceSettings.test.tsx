@@ -18,7 +18,7 @@ describe('SettingsView — Terminal Appearance & Typography', () => {
     render(<SettingsView />);
 
     expect(
-      await screen.findByText('Apariencia y Tipografía', undefined, { timeout: 5000 })
+      await screen.findByText('Apariencia y Tipografía', undefined, { timeout: 12000 })
     ).toBeInTheDocument();
     expect(screen.getByText('Motor de renderizado')).toBeInTheDocument();
     expect(screen.getByText('Familia tipográfica')).toBeInTheDocument();

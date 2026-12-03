@@ -39,7 +39,7 @@ Release binaries only. Debug `kite-code.exe` and `mcp tasks` helpers are not par
 
 ## 4. Measured On 2026-11-04
 
-60 s, 15 s discarded, 16 logical processors. Both windows were already open. The reference shell had two live PowerShell sessions in this workspace; one extra idle shell (`benchc`) was added for the third pane and removed after the sample. The Kite side is the installed release `E:\Kite Code\kite-code.exe` and its descendant tree during this active session, not a clean three-idle-pane lab run.
+60 s, 15 s discarded, 16 logical processors. Both windows were already open. The reference shell had two live PowerShell sessions in this workspace; one extra idle shell (`benchc`) was added for the third pane and removed after the sample. The Kite side is the installed release `<install-dir>\kite-code.exe` and its descendant tree during this active session, not a clean three-idle-pane lab run.
 
 | Window | Bucket A WS | Bucket A private | Bucket A CPU | WebView2 procs | Bucket B WS | Bucket C WS |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |

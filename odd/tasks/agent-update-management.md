@@ -12,7 +12,7 @@ Kite Code orchestrates multiple AI coding engines (such as Antigravity `agy`, Cl
 
 ### 1.1 Guiding Principles
 1. **Zero Redundancy (Reuse Existing Surfaces)**:
-   - Kite already has a comprehensive configuration interface under **Settings > Cuentas y Proveedores** ([QuotasTab.tsx](file:///E:/kite/src/components/views/settings/QuotasTab.tsx) and [ProviderConnectionPanel.tsx](file:///E:/kite/src/components/quota/ProviderConnectionPanel.tsx)), which already detects sessions, lists supported providers, and manages credentials.
+   - Kite already has a comprehensive configuration interface under **Settings > Cuentas y Proveedores** (`src/components/views/settings/QuotasTab.tsx` and `src/components/quota/ProviderConnectionPanel.tsx`), which already detects sessions, lists supported providers, and manages credentials.
    - We do **not** build an isolated duplicate modal catalog. Instead, version status and update/install capabilities are embedded directly into the existing provider cards and connection panels.
 2. **Leverage Existing Detection Infrastructures**:
    - Kite already maintains binary path discovery (`engine_installed`, `resolve_engine_program` in `src-tauri/src/terminal.rs`) and CLI session detection (`listDetectedCliAccounts`, `detectAllProviderSessions`).
@@ -28,7 +28,7 @@ Kite Code orchestrates multiple AI coding engines (such as Antigravity `agy`, Cl
 Kite implements a unified, non-redundant lifecycle flow across two complementary touchpoints:
 
 ### 2.1 Top-Bar Quick Instrument (`AgentUpdatesBadge` & `AgentUpdatesPopover`)
-- **Location**: In the TitleBar trailing instrument slot ([TitleBar.tsx](file:///E:/kite/src/components/TitleBar.tsx#L290-L300)), right beside `SystemResourceBadge` and `SubscriptionQuotaBadge`.
+- **Location**: In the TitleBar trailing instrument slot (`src/components/TitleBar.tsx`), right beside `SystemResourceBadge` and `SubscriptionQuotaBadge`.
 - **Badge Behavior**:
   - **Quiescent State**: When all installed agents are up-to-date (or 0 updates are pending), the badge is collapsed/hidden, preserving a pristine top bar.
   - **Update Available**: When one or more installed engines have updates, an animated compact pill displays the update glyph (`⬆`) and count (e.g. `⬆ 2`).
@@ -43,9 +43,9 @@ Kite implements a unified, non-redundant lifecycle flow across two complementary
 ### 2.2 Augmenting the Existing Provider Configuration Surface (`ProviderConnectionPanel`)
 Instead of duplicating provider cards in a new modal, the existing **Cuentas y Proveedores** view is upgraded:
 
-1. **Provider List Overview ([QuotasTab.tsx](file:///E:/kite/src/components/views/settings/QuotasTab.tsx))**:
+1. **Provider List Overview (`src/components/views/settings/QuotasTab.tsx`)**:
    - In the provider navigation list, providers with an available update display an amber update indicator tag (`Actualizar`) alongside their quota badge.
-2. **Connection Panel CLI Tab ([ProviderConnectionPanel.tsx](file:///E:/kite/src/components/quota/ProviderConnectionPanel.tsx))**:
+2. **Connection Panel CLI Tab (`src/components/quota/ProviderConnectionPanel.tsx`)**:
    - Directly under the session status header, a new **Lifecycle & Version Card** is integrated:
      - **Estado: Desactualizado**:
        - Displays: `Versión instalada: v0.2.29` · `Última disponible: v0.2.32`.
@@ -159,7 +159,7 @@ export interface ToolJobProgress {
 
 ## 5. Visual Language & Token Compliance
 
-In strict compliance with [E:\kite\AGENTS.md](file:///E:/kite/AGENTS.md):
+In strict compliance with `AGENTS.md`:
 - **Corner Radii**:
   - Buttons, inputs, badge rows: `var(--control-radius)` (`8px` / `rounded-control`).
   - Popover surfaces and cards: `var(--card-radius)` (`12px` / `rounded-card`).
@@ -192,11 +192,11 @@ In strict compliance with [E:\kite\AGENTS.md](file:///E:/kite/AGENTS.md):
 - Add footer navigation via `openSettingsTab('quotas', providerId)`.
 
 ### Slice 4: Augment Existing Provider Surface (`ProviderConnectionPanel.tsx` & `QuotasTab.tsx`)
-- In [ProviderConnectionPanel.tsx](file:///E:/kite/src/components/quota/ProviderConnectionPanel.tsx), add the version & lifecycle block in the CLI tab:
+- In `src/components/quota/ProviderConnectionPanel.tsx`, add the version & lifecycle block in the CLI tab:
   - Version comparison (`v0.2.29 → v0.2.32`).
   - "Actualizar agente" button with inline progress.
   - "Instalar agente" button when `state === 'not_installed'`.
-- In [QuotasTab.tsx](file:///E:/kite/src/components/views/settings/QuotasTab.tsx), add the subtle update indicator badge in the provider list sidebar.
+- In `src/components/views/settings/QuotasTab.tsx`, add the subtle update indicator badge in the provider list sidebar.
 
 ### Slice 5: Quality Verification & Audit
 - Unit tests: `src/components/quota/ProviderConnectionPanel.test.tsx` and `src/components/updates/AgentUpdatesBadge.test.tsx`.

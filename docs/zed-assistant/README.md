@@ -21,17 +21,17 @@ Bienvenido a la documentación técnica del **Asistente Zed (Kite Operator)** de
 
 | Componente | Archivo Principal | Responsabilidad |
 |---|---|---|
-| **Coordinador del Pipeline** | [`src/lib/operator/index.ts`](file:///E:/kite/src/lib/operator/index.ts) | Orquesta el turno: traza, planificación, ejecución, verificación y voz. |
-| **Contrato y Esquemas** | [`src/lib/operator/contract.ts`](file:///E:/kite/src/lib/operator/contract.ts) | Tipos y esquemas Zod para `Turn`, `Plan`, `Action`, `Receipt` y `Context`. |
-| **Planificador Heurístico** | [`src/lib/operator/planner/heuristic.ts`](file:///E:/kite/src/lib/operator/planner/heuristic.ts) | Fast-path determinista (< 2ms) para órdenes directas de voz y texto. |
-| **Planificador LLM** | [`src/lib/operator/planner/llm.ts`](file:///E:/kite/src/lib/operator/planner/llm.ts) | Planificación mediante modelos de lenguaje para órdenes complejas. |
-| **Prompt del Sistema** | [`src/lib/operator/planner/prompt.ts`](file:///E:/kite/src/lib/operator/planner/prompt.ts) | Prompt único del operador con few-shot examples y contexto de proyecto. |
-| **Controlador de App** | [`src/lib/operator/appOperatorController.ts`](file:///E:/kite/src/lib/operator/appOperatorController.ts) | Controlador determinista de acciones sobre terminales y navegador. |
-| **Ejecutor y Verificador** | [`src/lib/operator/executor/index.ts`](file:///E:/kite/src/lib/operator/executor/index.ts) | Ejecución secuencial de acciones y verificación de postcondiciones. |
-| **Narrador TTS** | [`src/lib/operator/ttsNarrator.ts`](file:///E:/kite/src/lib/operator/ttsNarrator.ts) | Motor de síntesis de voz (ElevenLabs Streaming + fallback nativo). |
-| **Reconocimiento de Voz** | [`src/lib/operator/voice/zedVoice.ts`](file:///E:/kite/src/lib/operator/voice/zedVoice.ts) | Captura de micrófono, streaming y transcripción STT con VAD. |
-| **Trazas y Observabilidad** | [`src/lib/operator/trace/trace.ts`](file:///E:/kite/src/lib/operator/trace/trace.ts) | Bus de eventos y ring buffer en memoria de los últimos turnos. |
-| **Componente Flotante UI** | [`src/components/ZedStrip.tsx`](file:///E:/kite/src/components/ZedStrip.tsx) | Orbe animado, controles flotantes y atajos de teclado del asistente. |
+| **Coordinador del Pipeline** | [`src/lib/operator/index.ts`](../../src/lib/operator/index.ts) | Orquesta el turno: traza, planificación, ejecución, verificación y voz. |
+| **Contrato y Esquemas** | [`src/lib/operator/contract.ts`](../../src/lib/operator/contract.ts) | Tipos y esquemas Zod para `Turn`, `Plan`, `Action`, `Receipt` y `Context`. |
+| **Planificador Heurístico** | [`src/lib/operator/planner/heuristic.ts`](../../src/lib/operator/planner/heuristic.ts) | Fast-path determinista (< 2ms) para órdenes directas de voz y texto. |
+| **Planificador LLM** | [`src/lib/operator/planner/llm.ts`](../../src/lib/operator/planner/llm.ts) | Planificación mediante modelos de lenguaje para órdenes complejas. |
+| **Prompt del Sistema** | [`src/lib/operator/planner/prompt.ts`](../../src/lib/operator/planner/prompt.ts) | Prompt único del operador con few-shot examples y contexto de proyecto. |
+| **Controlador de App** | [`src/lib/operator/appOperatorController.ts`](../../src/lib/operator/appOperatorController.ts) | Controlador determinista de acciones sobre terminales y navegador. |
+| **Ejecutor y Verificador** | [`src/lib/operator/executor/index.ts`](../../src/lib/operator/executor/index.ts) | Ejecución secuencial de acciones y verificación de postcondiciones. |
+| **Narrador TTS** | [`src/lib/operator/ttsNarrator.ts`](../../src/lib/operator/ttsNarrator.ts) | Motor de síntesis de voz (ElevenLabs Streaming + fallback nativo). |
+| **Reconocimiento de Voz** | [`src/lib/operator/voice/zedVoice.ts`](../../src/lib/operator/voice/zedVoice.ts) | Captura de micrófono, streaming y transcripción STT con VAD. |
+| **Trazas y Observabilidad** | [`src/lib/operator/trace/trace.ts`](../../src/lib/operator/trace/trace.ts) | Bus de eventos y ring buffer en memoria de los últimos turnos. |
+| **Componente Flotante UI** | [`src/components/ZedStrip.tsx`](../../src/components/ZedStrip.tsx) | Orbe animado, controles flotantes y atajos de teclado del asistente. |
 
 ---
 

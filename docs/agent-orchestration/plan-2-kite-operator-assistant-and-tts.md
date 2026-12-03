@@ -5,9 +5,9 @@
 
 ---
 
-## 1. Visión y Correlación con `gentle-shell` y el Plan 1
+## 1. Visión y Correlación con el Plan 1
 
-En **[`Gentleman-Programming/gentle-shell`](https://github.com/Gentleman-Programming/gentle-shell)** vimos dos ideas muy potentes para la gestión de sesiones:
+Para la gestión multi-sesión en **Kite Code**, el operador se apoya en dos pilares arquitectónicos complementarios al Plan 1:
 1. **Cross-Session Activity Summary:** Cada sesión publica un estado ligero y reconocible (sujeto/título, motor, estado actual y resumen limpio de caracteres ANSI) que otras sesiones o el host pueden consultar al instante sin tener que leer megabytes de logs crudos.
 2. **Command Palette / Quick Action Surface (`Alt+K`):** Una superficie rápida desde donde disparar acciones sobre el entorno con una sola pulsación.
 
@@ -153,7 +153,7 @@ Cuando pides *"Léeme en voz alta el resumen de la terminal de Grok"* o *"¿Qué
 - **Archivo a crear:** `src/lib/operator/ttsNarrator.ts`
 - **Funciones exactas:**
   1. **`sanitizeTextForSpeech(rawText: string): string`**:
-     - Limpia cualquier bloque de código triple (` ```...``` ` $\rightarrow$ los reemplaza por *"[bloque de código omitido]"* si no pasó por resumen LLM), elimina símbolos markdown (`#`, `*`, `` ` ``, tablas `|---|`), rutas de archivos largas (`E:\kite\src\components\...` $\rightarrow$ deja solo el nombre base `TerminalView.tsx`) y URLs crudas.
+     - Limpia cualquier bloque de código triple (` ```...``` ` $\rightarrow$ los reemplaza por *"[bloque de código omitido]"* si no pasó por resumen LLM), elimina símbolos markdown (`#`, `*`, `` ` ``, tablas `|---|`), rutas de archivos largas (`<repo>\src\components\...` $\rightarrow$ deja solo el nombre base `TerminalView.tsx`) y URLs crudas.
   2. **`generateSpokenSummary(digest: SessionContextDigest): Promise<string>`**:
      - Toma `digest.assignedTask`, `digest.state` y `digest.cleanLatestOutput`.
      - Construye un resumen conversacional breve (máximo 3–4 oraciones en el idioma del usuario) enfocado en:
@@ -214,7 +214,7 @@ Cualquier agente que implemente el Plan 2 deberá escribir y pasar los siguiente
 
 ### 4.3. Tests del Narrador TTS y Cerebro del Operador (`src/lib/operator/operatorBrain.test.ts`)
 1. **`sanitizes markdown code blocks and long Windows paths before TTS speech`**:
-   - Comprueba que `sanitizeTextForSpeech` convierta rutas como `E:\kite\src\components\views\TerminalView.tsx` en `TerminalView.tsx` y omita bloques ` ```ts ... ``` ` para que la lectura en voz alta sea limpia.
+   - Comprueba que `sanitizeTextForSpeech` convierta rutas largas como `<repo>\src\components\views\TerminalView.tsx` en `TerminalView.tsx` y omita bloques ` ```ts ... ``` ` para que la lectura en voz alta sea limpia.
 2. **`parses compound natural language commands in Spanish`**:
    - Prueba la entrada: *"Abre 3 terminales, a la primera ponle Grok con la tarea refactorizar login y cierra las terminales terminadas"* y verifica que el dispatcher genere la secuencia correcta de acciones (`close_terminals` + `spawn_terminals`).
 

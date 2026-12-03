@@ -1,30 +1,30 @@
 # Plan de Implementación 1: Orquestación ODD (Planner $\rightarrow$ Executor) y Sistema de Skills en Kite Code
 
 > [!IMPORTANT]
-> **Propósito de este documento:** Este plan está redactado con nivel de especificación ejecutable (*Agent-Ready Spec*). Cualquier agente desarrollador puede tomar cada fase de este documento e implementarla directamente en `E:\kite` siguiendo las rutas de archivos, estructuras de datos y tests aquí definidos.
+> **Propósito de este documento:** Este plan está redactado con nivel de especificación ejecutable (*Agent-Ready Spec*). Cualquier agente desarrollador puede tomar cada fase de este documento e implementarla directamente en el repositorio de **Kite Code** siguiendo las rutas relativas de archivos, estructuras de datos y tests aquí definidos.
 
 ---
 
-## 1. Hallazgos Clave de `Gentleman-Programming/gentle-shell` (Por qué ODD supera a SDD)
+## 1. Principios de Diseño ODD en Kite Code (Por qué ODD supera a SDD)
 
-Al auditar el repositorio oficial de **[`Gentleman-Programming/gentle-shell`](https://github.com/Gentleman-Programming/gentle-shell)** (v4.1 / `gentle-pi`), identificamos por qué evolucionaron desde el SDD clásico de 10 fases hacia **ODD (Organic-Driven Development)** y qué debemos adoptar en **Kite Code**:
+Para mantener el trabajo con subagentes simple, trazable y verificable, **Kite Code** adopta **ODD (Organic-Driven Development)** frente a flujos pesados de múltiples documentos separados:
 
-### Lo que Sí sirve (y adoptaremos en Kite Code):
+### Principios adoptados en Kite Code:
 1. **"Keep Small Work Small" + Un Único Documento de Feature (`odd/tasks/<feature>.md`):**
-   - En lugar de obligar a crear 5 archivos separados (`proposal.md`, `spec.md`, `design.md`, `tasks.md`, `verify.md`), ODD utiliza **un único documento vivo por tarea grande** (en Kite: `.kite/tasks/<slug>.md`).
+   - En lugar de obligar a crear 5 archivos separados (`proposal.md`, `spec.md`, `design.md`, `tasks.md`, `verify.md`), ODD utiliza **un único documento vivo por tarea grande** (en Kite: `odd/tasks/<slug>.md` para specs públicas o `.kite/tasks/<slug>.md` para notas internas de ejecución).
    - Ese único documento contiene: **Objetivo**, **Especificación exacta (verbatim)**, **Archivos permitidos**, **Checklist de tareas con IDs (`T1`, `T2`)**, **Comando de tests** y **Evidencia de cierre**.
-2. **Descubrimiento Crítico de Benchmark (PR #1718 de `gentle-shell` — *"Pass Spec by Reference, Never Paraphrase"*):**
-   - En los benchmarks de `gentle-shell`, cuando el Agente Orquestador **resumía o parafraseaba** el plan al pasárselo al subagente, el subagente fallaba 13 de 26 pruebas ocultas porque perdía nombres exactos de variables, casos borde y restricciones.
-   - Cuando el Orquestador guarda el plan completo en el archivo de tarea (`.kite/tasks/<slug>.md`) y le inyecta al subagente la orden de leer ese archivo literal como su fuente de verdad, **el subagente aprueba en la primera ronda**.
+2. **Paso de Especificación por Referencia (*Pass Spec by Reference, Never Paraphrase*):**
+   - Cuando el Agente Orquestador **resume o parafrasea** un plan al delegarlo, el subagente suele perder nombres exactos de variables, casos borde y restricciones.
+   - Cuando el Orquestador guarda el plan completo en el archivo de tarea (`.kite/tasks/<slug>.md` u `odd/tasks/<slug>.md`) e instruye al subagente a leer ese archivo literal como fuente de verdad, **la implementación mantiene fidelidad completa desde la primera ronda**.
 3. **Enrutamiento por Perfiles de Modelo (*Profiles & Model Routing*):**
    - El **Agente Orquestador (Padre)** usa un modelo de alto razonamiento (ej. Antigravity con Gemini Pro High, Claude Opus, o3) y mantiene la responsabilidad de la sesión.
    - Los **Subagentes Ejecutores (Workers)** usan motores rápidos/económicos o especializados (`grok`, `codex`, `claude`, `agy`) con contexto limpio para implementar la tarea asignada.
 4. **Revisión Proporcional Basada en Evidencia (*Native Review / Bounded Check*):**
-   - No se revisan checkboxes vacíos: cuando tú pides revisar el trabajo del subagente, se evalúa el `git diff` real más la ejecución real de los tests (`cargo test`, `npm test`), acotando las correcciones para no caer en bucles infinitos.
+   - No se revisan checkboxes vacíos: al auditar el trabajo del subagente, se evalúa el `git diff` real más la ejecución real de los tests (`cargo test`, `npm test`), acotando las correcciones para no caer en bucles infinitos.
 
-### Lo que Descartamos de `gentle-shell`:
-- **Git Worktrees por subagente:** `gentle-shell` heredó vistas de worktrees para Pi, pero como definimos para Kite, todos los subagentes trabajarán sobre el **mismo workspace** para evitar duplicar `node_modules/` y `target/`.
-- **Complejidad de permisos POSIX / Fingerprints criptográficos de RDD:** Innecesario cuando el usuario controla cuándo delegar y cuándo pedir la revisión.
+### Decisiones descartadas deliberadamente en Kite Code:
+- **Git Worktrees obligatorios por subagente:** Por defecto, los subagentes trabajan sobre el **mismo workspace** (con superficies de edición disjuntas) para evitar duplicar `node_modules/` y `target/`, reservando worktrees aislados solo cuando sea estrictamente necesario.
+- **Sobrecarga de permisos POSIX / fingerprints externos innecesarios:** El usuario controla cuándo delegar y cuándo pedir revisión mediante los modos de permiso nativos de Kite.
 
 ---
 
@@ -54,11 +54,11 @@ sequenceDiagram
 
 ## 3. Especificación de Implementación por Tareas (Work Units)
 
-### Unidad 1: Creación de las Skills ODD Estructuradas en `E:\kite\skills\`
+### Unidad 1: Creación de las Skills ODD Estructuradas en `skills/`
 
 Se crearán tres skills nativas en el repositorio para estandarizar el comportamiento del Orquestador y de cualquier Subagente:
 
-#### Tarea 1.1: `E:\kite\skills\kite-odd-handoff\SKILL.md`
+#### Tarea 1.1: `skills/kite-odd-handoff/SKILL.md`
 - **Rol:** Usada por el **Agente Orquestador** cuando el usuario le pide preparar un plan o delegar una tarea a un subagente.
 - **Reglas obligatorias dentro de la Skill:**
   1. Crear el archivo `.kite/tasks/<task-slug>.md` (sin parafrasear ni omitir detalles técnicos) con la siguiente estructura exacta:
@@ -91,7 +91,7 @@ Se crearán tres skills nativas en el repositorio para estandarizar el comportam
      ```
   2. Generar el comando o bloque de delegación inyectando al subagente la ruta `.kite/tasks/<task-slug>.md`.
 
-#### Tarea 1.2: `E:\kite\skills\kite-subagent-executor\SKILL.md`
+#### Tarea 1.2: `skills/kite-subagent-executor/SKILL.md`
 - **Rol:** Instrucciones que recibe el **Subagente Ejecutor** (Grok, Codex, Claude, etc.) al ser levantado.
 - **Reglas obligatorias:**
   1. Leer primero `.kite/tasks/<task-slug>.md` completo antes de editar cualquier archivo.
@@ -100,7 +100,7 @@ Se crearán tres skills nativas en el repositorio para estandarizar el comportam
   4. Ejecutar el `Test Runner Command`. Si falla, corregir el código (máximo 3 intentos acotados).
   5. Marcar `[x]` en los ítems completados de `.kite/tasks/<task-slug>.md`, rellenar la sección `5. Subagent Execution Evidence` y terminar.
 
-#### Tarea 1.3: `E:\kite\skills\kite-odd-verify\SKILL.md`
+#### Tarea 1.3: `skills/kite-odd-verify/SKILL.md`
 - **Rol:** Usada por el **Agente Orquestador** únicamente cuando el usuario pide: *"Revisa qué tal quedó"*, *"Verifica el trabajo del subagente"* o `/verify`.
 - **Reglas obligatorias:**
   1. Leer `.kite/tasks/<task-slug>.md`.
@@ -115,10 +115,10 @@ Se crearán tres skills nativas en el repositorio para estandarizar el comportam
 
 ### Unidad 2: Soporte en Backend Rust para Levantar Motores con Prompt Inicial (`src-tauri`)
 
-Actualmente, [`build_agent_cli_args`](file:///E:/kite/src-tauri/src/terminal.rs#L435) en [`src-tauri/src/terminal.rs`](file:///E:/kite/src-tauri/src/terminal.rs) levanta los motores en modo `Fresh` o `Resume`, pero no les pasa un prompt inicial ni flags de auto-aprobación cuando se levanta un subagente en terminal.
+Actualmente, `build_agent_cli_args` en `src-tauri/src/terminal.rs` levanta los motores en modo `Fresh` o `Resume`, pero no les pasa un prompt inicial ni flags de auto-aprobación cuando se levanta un subagente en terminal.
 
-#### Tarea 2.1: Extender `SpawnOptions` y `build_agent_cli_args` en [`src-tauri/src/terminal.rs`](file:///E:/kite/src-tauri/src/terminal.rs)
-- **Archivo a modificar:** [`src-tauri/src/terminal.rs`](file:///E:/kite/src-tauri/src/terminal.rs)
+#### Tarea 2.1: Extender `SpawnOptions` y `build_agent_cli_args` en `src-tauri/src/terminal.rs`
+- **Archivo a modificar:** `src-tauri/src/terminal.rs`
 - **Cambios exactos:**
   1. En `struct SpawnOptions` (línea 123), agregar:
      ```rust
@@ -143,10 +143,10 @@ Actualmente, [`build_agent_cli_args`](file:///E:/kite/src-tauri/src/terminal.rs#
      - **`open-code` (`opencode`)**:
        - Si `auto_approve`: agregar `"--auto".to_string()`.
        - Si `initial_prompt`: agregar `"--prompt".to_string(), prompt.to_string()`.
-  3. Actualizar el comando Tauri `spawn_terminal` en [`src-tauri/src/terminal.rs`](file:///E:/kite/src-tauri/src/terminal.rs) para leer `initialPrompt`, `autoApprove` y `systemPrompt` desde el payload JSON del frontend.
+  3. Actualizar el comando Tauri `spawn_terminal` en `src-tauri/src/terminal.rs` para leer `initialPrompt`, `autoApprove` y `systemPrompt` desde el payload JSON del frontend.
 
 #### Tarea 2.2: Crear Módulo de Gestión de Tareas ODD y Subagentes (`src-tauri/src/odd_tasks.rs`)
-- **Archivo a crear:** `src-tauri/src/odd_tasks.rs` (y registrarlo en [`src-tauri/src/main.rs`](file:///E:/kite/src-tauri/src/main.rs)).
+- **Archivo a crear:** `src-tauri/src/odd_tasks.rs` (y registrarlo en `src-tauri/src/main.rs`).
 - **Comandos Tauri a exponer:**
   1. `#[tauri::command] pub fn create_odd_task_file(request: Value) -> Result<Value, String>`:
      - Recibe `{ workspacePath, slug, title, targetEngine, objective, allowedFiles, checklist, testCommand }`.
@@ -169,15 +169,15 @@ Actualmente, [`build_agent_cli_args`](file:///E:/kite/src-tauri/src/terminal.rs#
 - **Funciones a exportar:**
   1. `dispatchPlanToSubagentTerminal(options: { workspaceId: string; engine: string; planText: string; title?: string; autoApprove?: boolean }): Promise<{ sessionId: string; taskFilePath: string }>`:
      - Llama a `invokeCommand('create_odd_task_file', ...)` para guardar el plan en `.kite/tasks/<slug>.md` (cumpliendo la regla de *pasar la especificación por referencia*).
-     - Emite un evento global `window.dispatchEvent(new CustomEvent('kite:spawn-agent-terminal', { detail: { engine, workspaceId, initialPrompt: subagentPrompt, autoApprove: true, title } }))` que abre el panel en [`TerminalView.tsx`](file:///E:/kite/src/components/views/TerminalView.tsx) y arranca el subagente con la tarea ya inyectada.
+     - Emite un evento global `window.dispatchEvent(new CustomEvent('kite:spawn-agent-terminal', { detail: { engine, workspaceId, initialPrompt: subagentPrompt, autoApprove: true, title } }))` que abre el panel en `src/components/views/TerminalView.tsx` y arranca el subagente con la tarea ya inyectada.
   2. `requestOrchestratorVerification(threadId: string, taskRelativePath: string)`:
      - Envía automáticamente un turno al chat del Orquestador con el prompt:
        `"Revisa qué tal quedó el trabajo del subagente en ${taskRelativePath} usando la skill kite-odd-verify: inspecciona el git diff, corre los tests correspondientes y dame el veredicto."`
 
 #### Tarea 3.2: Botón "Delegar a Subagente" en Planes y Mensajes del Chat
 - **Archivos a modificar:**
-  - [`src/components/views/chat/ChatPlanPanel.tsx`](file:///E:/kite/src/components/views/chat/ChatPlanPanel.tsx)
-  - [`src/components/views/chat/ChatItemRow.tsx`](file:///E:/kite/src/components/views/chat/ChatItemRow.tsx)
+  - `src/components/views/chat/ChatPlanPanel.tsx`
+  - `src/components/views/chat/ChatItemRow.tsx`
 - **Cambios:**
   - Agregar un botón/selector compacto **"Delegar a Subagente ▾"** (con opciones: *Grok*, *Codex*, *Claude Code*, *Antigravity*, *OpenCode*).
   - Al seleccionar un motor (ej. *Grok*), llama a `dispatchPlanToSubagentTerminal(...)`, muestra una píldora en el chat indicando *"Delegado a Grok en `.kite/tasks/...` [Ver Terminal] [Revisar resultado]"*.

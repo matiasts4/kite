@@ -1,6 +1,6 @@
 # Orquestación de Agentes, ODD y Asistente Operador en Kite Code
 
-Este directorio contiene la arquitectura, análisis del estado del arte (incluyendo hallazgos de `gentle-shell` y ODD - Organic-Driven Development), y los dos planes de implementación ejecutables para **Kite Code**:
+Este directorio contiene la arquitectura, los principios de **ODD (Organic-Driven Development)** y los planes de implementación ejecutables para **Kite Code**:
 
 - **[Registro de fallos de Zed](./zed-fallos.md)** — protocolo para anotar malos turnos del operador y cerrarlos con utterances o evidencia.
 - **[Handoff agente → terminal hija](./agent-handoff.md)** — buzón `.kite/inbox`, CLI `scripts/kite-agent.mjs` y entrega del cuerpo completo del archivo de tarea. El protocolo que lo reemplaza está en `odd/tasks/agent-dispatch.md`.
@@ -33,11 +33,11 @@ Este directorio contiene la arquitectura, análisis del estado del arte (incluye
    - Suite de verificación en 4 niveles (Unit A, Integración B, Planner C con mocks, E2E D con arnés real y sabotaje).
    - Reportes: [Línea base (F0)](./plan-3-baseline.md) y [Reporte de verificación E2E (F8)](./plan-3-e2e-report.md).
 
-4. 🔮 **[Plan 4: Rediseño a Esfera Pura del Asistente Flotante y Conexión de Voz con Veloce](./plan-4-floating-orb-and-veloce-voice.md)**
+4. 🔮 **[Plan 4: Rediseño a Esfera Pura del Asistente Flotante y Conexión de Voz Local](./plan-4-floating-orb-and-local-voice.md)**
    - Eliminación del cuadro de texto manual y pestañas; transición a esfera pura de 72px interactiva.
    - Micro-controles revelados al hover y pastilla de estado reactiva en español.
    - Sleep mode y optimización WebGL para resolver consumo excesivo de CPU/GPU y lag.
-   - Integración con motor de voz local de alta velocidad (Veloce / faster-whisper, ruta configurable).
+   - Integración con motor de voz local de alta velocidad (`faster-whisper` / ASR local configurable).
    - Configuración del Asistente dentro de la pestaña de Voz en Ajustes.
 
 

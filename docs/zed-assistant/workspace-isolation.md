@@ -13,7 +13,7 @@ Cuando el usuario trabajaba en el Proyecto A (por ejemplo, con una terminal de P
 - El modelo inventaba respuestas sobre estados y tareas de proyectos ajenos a la ventana activa.
 
 ### Causa Raíz
-[`captureCurrentTurnContext`](file:///E:/kite/src/lib/operator/index.ts#L61-L105) invocaba `getActiveAgentTerminals()`, el cual devolvía **todas las terminales en memoria de todos los workspaces** sin filtrar por el `workspaceId` actual. Además, el prompt del sistema no informaba al modelo en qué proyecto estaba posicionado el usuario.
+[`captureCurrentTurnContext`](../../src/lib/operator/index.ts#L61-L105) invocaba `getActiveAgentTerminals()`, el cual devolvía **todas las terminales en memoria de todos los workspaces** sin filtrar por el `workspaceId` actual. Además, el prompt del sistema no informaba al modelo en qué proyecto estaba posicionado el usuario.
 
 ---
 
@@ -38,7 +38,7 @@ flowchart TD
 ## 3. Implementación Paso a Paso
 
 ### A. Captura Contextual en `captureCurrentTurnContext`
-En [`src/lib/operator/index.ts`](file:///E:/kite/src/lib/operator/index.ts#L61-L105):
+En [`src/lib/operator/index.ts`](../../src/lib/operator/index.ts#L61-L105):
 1. **Resolución del Workspace Activo:**  
    Si no se pasa `workspaceId` explícito, se consulta `localStorage.getItem('kite.selectedWorkspaceId')`.
 2. **Metadatos del Proyecto:**  
@@ -54,7 +54,7 @@ En [`src/lib/operator/index.ts`](file:///E:/kite/src/lib/operator/index.ts#L61-L
    Cada terminal en `activeTerminals` recibe `idx: i + 1` relativo al proyecto actual. De este modo, `"Terminal 1"` siempre coincide exactamente con la que el usuario ve en pantalla.
 
 ### B. Inyección de Contexto en el Prompt del Sistema
-En [`src/lib/operator/planner/prompt.ts`](file:///E:/kite/src/lib/operator/planner/prompt.ts#L45-L65):
+En [`src/lib/operator/planner/prompt.ts`](../../src/lib/operator/planner/prompt.ts#L45-L65):
 ```text
 10. AISLAMIENTO Y CONTEXTO DE PROYECTO (WORKSPACE SCOPING):
     - Estás operando EXCLUSIVAMENTE dentro del proyecto o workspace actual indicado en el CONTEXTO ACTUAL DEL SISTEMA.
@@ -70,9 +70,9 @@ Terminal 1: ID="term-abc", Motor=antigravity, Agente="Orion", ...
 ```
 
 ### C. Ejecutores Aislados por Workspace
-- **[`closeTerminals`](file:///E:/kite/src/lib/operator/executor/actions/closeTerminals.ts#L10-L20):**  
-  Pasa `context.workspaceId` a [`appOperatorController.closeTerminals`](file:///E:/kite/src/lib/operator/appOperatorController.ts#L268-L315), garantizando que índices numéricos como `1` o nombres de agente se resuelvan únicamente entre las terminales de ese workspace.
-- **[`injectPrompt`](file:///E:/kite/src/lib/operator/executor/actions/injectPrompt.ts#L10-L20):**  
+- **[`closeTerminals`](../../src/lib/operator/executor/actions/closeTerminals.ts#L10-L20):**  
+  Pasa `context.workspaceId` a [`appOperatorController.closeTerminals`](../../src/lib/operator/appOperatorController.ts#L268-L315), garantizando que índices numéricos como `1` o nombres de agente se resuelvan únicamente entre las terminales de ese workspace.
+- **[`injectPrompt`](../../src/lib/operator/executor/actions/injectPrompt.ts#L10-L20):**  
   Filtra las terminales activas antes de resolver `target: 'active'` o el índice solicitado.
-- **[`narrateSummary`](file:///E:/kite/src/lib/operator/executor/actions/narrate.ts#L10-L20):**  
-  Pasa `workspaceId` a [`sessionContextHub.getAllTerminalsSummary`](file:///E:/kite/src/lib/operator/sessionContextHub.ts#L95-L115), resumiendo únicamente las terminales del proyecto activo.
+- **[`narrateSummary`](../../src/lib/operator/executor/actions/narrate.ts#L10-L20):**  
+  Pasa `workspaceId` a [`sessionContextHub.getAllTerminalsSummary`](../../src/lib/operator/sessionContextHub.ts#L95-L115), resumiendo únicamente las terminales del proyecto activo.

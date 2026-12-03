@@ -197,7 +197,7 @@ The session artifact has been resolved and confirmed:
 
 ## Launch and capture
 
-The user starts the dev app with `npm run app` from `E:\kite`. A TypeScript-only retest does not need a Vite cache wipe. After a package change, an already-running Vite on port 1420 can still return 200 for `/` and 504 for a new dependency. Stop that process and delete `node_modules/.vite` before launching again.
+The user starts the dev app with `npm run app` from the repository root. A TypeScript-only retest does not need a Vite cache wipe. After a package change, an already-running Vite on port 1420 can still return 200 for `/` and 504 for a new dependency. Stop that process and delete `node_modules/.vite` before launching again.
 
 Capture stays off unless `KITE_TERMINAL_CAPTURE_DIR` is set on the Kite process. The launcher inherits the environment of the `npm run app` process. One JSONL file per session. Records include base64 bytes, dimensions, sequence, and ANSI marker counts. Delete the directory after the comparison. Do not enable capture for normal use.
 

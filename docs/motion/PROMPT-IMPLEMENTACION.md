@@ -58,7 +58,7 @@ Verificación obligatoria:
 
 Restricciones:
 - No commitear salvo que te lo pidan
-- No editar planes en `.cursor/plans/` salvo instrucción
+- No editar planes externos fuera de `odd/tasks/` salvo instrucción
 - Minimizar scope; no añadir dependencias de animación
 - Seguir convenciones del archivo que edites (imports, naming, tests existentes)
 

@@ -163,7 +163,7 @@ Pass: use one OpenCode session for several minutes, with normal output, and old 
 How to check:
 
 1. Stay on `feat/ui-composer`. This attempt is TypeScript only. No Rust rebuild and no Vite cache wipe.
-2. Close Kite. `npm run app` from `E:\kite`.
+2. Close Kite. `npm run app` from the repository root.
 3. Open a new OpenCode terminal. Confirm the first frame is still coherent (S-launch must not regress).
 4. Use that session for several minutes. Stuck headers, leftover tables, and merged words are an E2 failure.
 
@@ -182,7 +182,7 @@ Pass: a new OpenCode pane shows a solid mark, and `Jump to latest` is one word. 
 How to check:
 
 1. Stay on `feat/ui-composer`. TypeScript only. No Rust rebuild and no Vite cache wipe.
-2. Close Kite. `npm run app` from `E:\kite`.
+2. Close Kite. `npm run app` from the repository root.
 3. Open a new OpenCode terminal. Judge the mark and the footer before any manual resize.
 
 ### E4 — Encoding, only if characters still collide

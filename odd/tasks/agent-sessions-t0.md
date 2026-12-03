@@ -17,14 +17,14 @@ Sources:
 
 | CLI | Version | Path |
 | --- | --- | --- |
-| `agy` | 1.4.5 | `C:\Users\PC\AppData\Local\agy\bin\agy.exe` |
+| `agy` | 1.4.5 | `%LOCALAPPDATA%\agy\bin\agy.exe` |
 | `claude` | **not installed** | — |
-| `codex` | 0.163.0 | `C:\Users\PC\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe` |
-| `cursor-agent` | 2026.10.22 | `C:\Users\PC\AppData\Local\cursor-agent\cursor-agent.ps1` |
-| `gemini` | 0.64.0 | `C:\Users\PC\AppData\Roaming\npm\gemini.ps1` |
-| `grok` | 1.0.62 | `C:\Users\PC\.grok\bin\grok.exe` |
-| `opencode` | 2.1.4 | `C:\Users\PC\AppData\Roaming\npm\opencode.ps1` |
-| `agent` | 1.0.62 | `C:\Users\PC\.grok\bin\agent.exe` — **this is Grok's binary** |
+| `codex` | 0.163.0 | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` |
+| `cursor-agent` | 2026.10.22 | `%LOCALAPPDATA%\cursor-agent\cursor-agent.ps1` |
+| `gemini` | 0.64.0 | `%APPDATA%\npm\gemini.ps1` |
+| `grok` | 1.0.62 | `%USERPROFILE%\.grok\bin\grok.exe` |
+| `opencode` | 2.1.4 | `%APPDATA%\npm\opencode.ps1` |
+| `agent` | 1.0.62 | `%USERPROFILE%\.grok\bin\agent.exe` — **this is Grok's binary** |
 
 ## Matrix
 
@@ -68,7 +68,7 @@ Sources:
 - Unknowns: whether `app-server` is stable enough to bind a thread, and which frames it emits for tools and approvals.
 
 ### cursor (2026.10.22-27dcf5f)
-- **Launcher defect.** `runtime.rs:734` resolves `agent` before `cursor-agent`. On this machine `agent` is `C:\Users\PC\.grok\bin\agent.exe`, so a Cursor send currently starts Grok. This is a candidate-caused routing bug, not a provider limitation.
+- **Launcher defect.** `runtime.rs:734` resolves `agent` before `cursor-agent`. On this machine `agent` is `%USERPROFILE%\.grok\bin\agent.exe`, so a Cursor send currently starts Grok. This is a candidate-caused routing bug, not a provider limitation.
 - Lasting channel: `--resume` and `ls resume` only. No server subcommand observed, so `resumable`, not `persistent`.
 - Auth source: unknown. `~/.cursor` exists for MCP; the credential location was not observed.
 - MCP source: `~/.cursor/mcp.json` (`acp.rs:925-950`).

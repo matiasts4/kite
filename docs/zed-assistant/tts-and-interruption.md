@@ -1,6 +1,6 @@
 # Arquitectura de Síntesis de Voz (TTS) y Manejo de Interrupciones
 
-Este documento describe la arquitectura del motor de síntesis de voz ([`ttsNarrator.ts`](file:///E:/kite/src/lib/operator/ttsNarrator.ts)), el sistema de streaming neural con ElevenLabs, el mecanismo de cancelación con latencia cero y cómo se evita que la voz robótica nativa del navegador se dispare al interrumpir al asistente.
+Este documento describe la arquitectura del motor de síntesis de voz ([`ttsNarrator.ts`](../../src/lib/operator/ttsNarrator.ts)), el sistema de streaming neural con ElevenLabs, el mecanismo de cancelación con latencia cero y cómo se evita que la voz robótica nativa del navegador se dispare al interrumpir al asistente.
 
 ---
 
@@ -23,7 +23,7 @@ El Asistente Zed soporta dos motores de síntesis:
 Cuando el asistente estaba hablando con la voz de ElevenLabs y el usuario lo interrumpía (pulsando el botón de voz para hablar de nuevo o iniciando una orden por voz), el asistente cancelaba ElevenLabs, pero **inmediatamente la voz robótica local repetía la frase en segundo plano**.
 
 ### Diagnóstico de la Causa Raíz
-1. Al interrumpir, [`ZedStrip.tsx`](file:///E:/kite/src/components/ZedStrip.tsx) llamaba a `ttsNarrator.stop()`.
+1. Al interrumpir, [`ZedStrip.tsx`](../../src/components/ZedStrip.tsx) llamaba a `ttsNarrator.stop()`.
 2. `stop()` pausaba el elemento de audio activo y vaciaba su fuente (`audio.src = ''`).
 3. Al vaciar la fuente de un audio en reproducción, el navegador web emite un evento `audio.onerror` (o un rechazo en la promesa de `audio.play()`).
 4. El manejador de ElevenLabs rechazaba la promesa hacia el método `speak()`.
@@ -42,7 +42,7 @@ Cuando el asistente estaba hablando con la voz de ElevenLabs y el usuario lo int
 
 ## 3. Solución Implementada: Sistema de Épocas / Generaciones
 
-Para garantizar que una interrupción signifique **silencio absoluto**, se implementó un control de generación (`generation`) en [`TTSNarrator`](file:///E:/kite/src/lib/operator/ttsNarrator.ts#L213-L350):
+Para garantizar que una interrupción signifique **silencio absoluto**, se implementó un control de generación (`generation`) en [`TTSNarrator`](../../src/lib/operator/ttsNarrator.ts#L213-L350):
 
 ```typescript
 class TTSNarrator {
@@ -95,7 +95,7 @@ class TTSNarrator {
 
 ## 4. Detención Incondicional al Escuchar (Barge-In)
 
-En [`useOperatorVoice.ts`](file:///E:/kite/src/lib/operator/hooks/useOperatorVoice.ts#L95-L105):
+En [`useOperatorVoice.ts`](../../src/lib/operator/hooks/useOperatorVoice.ts#L95-L105):
 ```typescript
 const startListening = useCallback(async () => {
   // Silencia de forma inmediata cualquier audio o síntesis en progreso
@@ -103,7 +103,7 @@ const startListening = useCallback(async () => {
   ...
 ```
 
-En [`ZedStrip.tsx`](file:///E:/kite/src/components/ZedStrip.tsx#L200-L215):
+En [`ZedStrip.tsx`](../../src/components/ZedStrip.tsx#L200-L215):
 ```typescript
 const handleToggleVoice = useCallback(async () => {
   // Detención incondicional de TTS

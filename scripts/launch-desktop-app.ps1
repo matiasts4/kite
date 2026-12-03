@@ -373,9 +373,10 @@ if ($NativeDeck) {
     } else {
         $binTime = (Get-Item $binary).LastWriteTime
         $newerSrc = Get-ChildItem (Join-Path $SrcTauriDir "src") -Recurse -Filter "*.rs" | Where-Object { $_.LastWriteTime -gt $binTime }
-        $cargoToml = Join-Path $SrcTauriDir "Cargo.toml"
-        $cargoTomlNewer = if (Test-Path $cargoToml) { (Get-Item $cargoToml).LastWriteTime -gt $binTime } else { $false }
-        if ($newerSrc -or $cargoTomlNewer) {
+        $newerMeta = @("Cargo.toml", "build.rs", "tauri.conf.json") |
+            ForEach-Object { Join-Path $SrcTauriDir $_ } |
+            Where-Object { (Test-Path $_) -and ((Get-Item $_).LastWriteTime -gt $binTime) }
+        if ($newerSrc -or $newerMeta) {
             $needsBuild = $true
         }
     }
@@ -396,6 +397,15 @@ if ($NativeDeck) {
             exit 1
         }
         Set-Content -Path $devMarker -Value "dev-hmr" -Force
+
+        $cleanScript = Join-Path $ProjectRoot "scripts\clean-artifacts.mjs"
+        if (Test-Path -LiteralPath $cleanScript) {
+            try {
+                & node $cleanScript --quiet --temp-dir "$originalTemp"
+            } catch {
+                # Non-fatal post-build artifact pruning
+            }
+        }
     } else {
         Write-Host "Backend listo (Vite HMR activo, kite-core --daemon preservado)." -ForegroundColor Green
     }

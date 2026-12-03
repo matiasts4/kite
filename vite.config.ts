@@ -116,6 +116,8 @@ export default defineConfig(({ command, mode }) => ({
     // Motion adds transform/collect work to many suites; 5s is tight on a
     // loaded local machine, so allow slow UI interaction tests to finish.
     testTimeout: 15000,
+    minWorkers: 1,
+    maxWorkers: 2,
     exclude: ['**/node_modules/**', '**/dist/**', '**/scratch/**', '**/scripts/**'],
   },
 }));

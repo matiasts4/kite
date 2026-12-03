@@ -175,14 +175,16 @@
           "src/components/views/voice/**",
           "src/components/views/settings/argos/**",
           "src/components/views/settings/zed/**",
+          "src/components/views/settings/ArgosTab*",
+          "src/components/views/settings/ZedTab*",
           "src-tauri/src/voice_audio/**",
           "src-tauri/src/voice_realtime.rs",
           "src-tauri/src/dictation.rs",
           "src-tauri/src/audio_ducking.rs",
           "src-tauri/src/operator_runtime.rs"
         ],
-        "vitestPaths": ["src/lib/operator", "src/components/views/voice", "src/components/views/settings/argos", "src/components/views/chat/ThreadVoiceMode.test.tsx"],
-        "cargoFilters": ["voice_audio", "voice_realtime", "dictation"],
+        "vitestPaths": ["src/lib/operator", "src/components/views/voice", "src/components/views/settings/argos", "src/components/views/settings/ZedTab.test.tsx", "src/components/views/chat/ThreadVoiceMode.test.tsx"],
+        "cargoFilters": ["voice_audio", "voice_realtime", "dictation", "audio_ducking", "operator_runtime"],
         "e2eSpecs": ["voice-mode"],
         "visualReview": true
       },
@@ -238,7 +240,9 @@
         ],
         "excludePatterns": [
           "src/components/views/settings/argos/**",
-          "src/components/views/settings/zed/**"
+          "src/components/views/settings/zed/**",
+          "src/components/views/settings/ArgosTab*",
+          "src/components/views/settings/ZedTab*"
         ],
         "vitestPaths": ["src/components/views/settings", "src/components/theme"],
         "cargoFilters": [],

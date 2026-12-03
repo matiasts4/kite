@@ -18,6 +18,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ensureFeedServer, FEED_PORT } from './feed-server.mjs';
+import { cleanArtifacts, formatBytes } from './clean-artifacts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -445,6 +446,13 @@ if (dryRun) {
 }
 
 pruneOldArtifacts(bundleDir, 2);
+
+try {
+  const cleanSummary = cleanArtifacts({ repoRoot: root, includeTemp: true, quiet: true });
+  if (cleanSummary.reclaimedBytes > 0) {
+    console.log(`🧹 Podados artefactos obsoletos de build/temp: ${formatBytes(cleanSummary.reclaimedBytes)} (${cleanSummary.removedEntries} entradas)`);
+  }
+} catch { /* non-fatal post-release hygiene */ }
 
 if (github) {
   step('Commit + tag + push');

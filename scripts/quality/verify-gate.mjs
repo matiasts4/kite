@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { matchesAnyGlob, normalizeRelPath, resolveTargetFiles, walkFiles } from './git-diff-files.mjs';
+import { cleanArtifacts, formatBytes } from '../clean-artifacts.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -676,12 +677,22 @@ function runCli() {
   fs.writeFileSync(reportJsonPath, JSON.stringify(report, null, 2), 'utf8');
   fs.writeFileSync(handoffMdPath, buildVerifierHandoffMarkdown(report), 'utf8');
 
+  let cleanedSummary = null;
+  try {
+    cleanedSummary = cleanArtifacts({ repoRoot: REPO_ROOT, includeTemp: true, quiet: true });
+  } catch {
+    // Non-fatal post-gate artifact hygiene
+  }
+
   if (opts.json) {
     console.log(JSON.stringify({ ...report, reportJsonPath: normalizeRelPath(reportJsonPath, REPO_ROOT), handoffMdPath: normalizeRelPath(handoffMdPath, REPO_ROOT) }, null, 2));
   } else {
     console.log(`\n[verify:gate] VERDICT: ${verdict}${reason ? ` — ${reason}` : ''}`);
     console.log(`  Report JSON:      ${normalizeRelPath(reportJsonPath, REPO_ROOT)}`);
     console.log(`  Verifier Handoff: ${normalizeRelPath(handoffMdPath, REPO_ROOT)}`);
+    if (cleanedSummary && cleanedSummary.reclaimedBytes > 0) {
+      console.log(`  Artifact Hygiene: Pruned ${formatBytes(cleanedSummary.reclaimedBytes)} (${cleanedSummary.removedEntries} stale entries)`);
+    }
   }
 
   process.exit(exitCode);

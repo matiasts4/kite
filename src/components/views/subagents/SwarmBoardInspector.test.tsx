@@ -1,7 +1,20 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { SwarmBoardInspector } from './SwarmBoardInspector';
-import type { SwarmState } from '../../../types';
+import type { SubagentRun, SwarmState } from '../../../types';
+
+const listChatProviderModelsMock = vi.fn(async (..._args: unknown[]) => ({
+  models: [] as Array<{ id: string; label?: string }>,
+}));
+
+vi.mock('../../../lib/ipc/chat', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/ipc/chat')>();
+  return {
+    ...actual,
+    listChatProviderModels: (...args: Parameters<typeof actual.listChatProviderModels>) =>
+      listChatProviderModelsMock(...args),
+  };
+});
 
 const sampleSwarm: SwarmState = {
   swarmId: 'swarm-42',
@@ -81,6 +94,11 @@ const sampleSwarm: SwarmState = {
 };
 
 describe('SwarmBoardInspector', () => {
+  beforeEach(() => {
+    listChatProviderModelsMock.mockReset();
+    listChatProviderModelsMock.mockResolvedValue({ models: [] });
+  });
+
   it('renders Board Feed with channel filters, #seq pills, and clickable @mention pills', () => {
     const onInspectWorker = vi.fn();
     const scrollIntoViewMock = vi.fn();
@@ -267,5 +285,113 @@ describe('SwarmBoardInspector', () => {
     await waitFor(() => {
       expect(onSwitchModel).toHaveBeenCalledWith('reviewer', 'gemini-3-pro', 'antigravity');
     });
+  });
+
+  it('renders interactive SVG topology graph with Bezier edges, baton/stall markers, and clickable worker nodes', () => {
+    const onInspectWorker = vi.fn();
+
+    render(
+      <SwarmBoardInspector
+        swarmState={sampleSwarm}
+        parentModelLabel="Opus 4.6"
+        parentProvider="claude"
+        onInspectWorker={onInspectWorker}
+      />,
+    );
+
+    // Compact overview header shows worker ratio and Coordinator brand mark
+    expect(screen.getByText('1/4 working')).toBeInTheDocument();
+    expect(document.querySelector('.swarm-board__title-meta .brand-logo')).not.toBeNull();
+
+    // Feed shows author tones and reply/stall left accents
+    expect(screen.getByTestId('swarm-post-1').className).toContain('swarm-author-tone--0');
+    expect(screen.getByTestId('swarm-post-2').className).toContain('swarm-post-card--reply');
+    expect(screen.getByTestId('swarm-post-3').className).toContain('swarm-post-card--stall');
+
+    // Switch to Activity Graph and inspect interactive SVG topology
+    fireEvent.click(screen.getByRole('tab', { name: /Activity Graph/i }));
+    const svg = screen.getByTestId('swarm-topology-svg');
+    expect(svg).toBeInTheDocument();
+
+    // Cubic Bezier edges connecting Coordinator and Workers
+    const paths = svg.querySelectorAll('.swarm-graph__svg-edges path');
+    expect(paths.length).toBeGreaterThanOrEqual(3);
+    for (const path of Array.from(paths)) {
+      expect(path.getAttribute('d')).toMatch(/^M .+ C .+/);
+    }
+
+    // Coordinator and worker nodes appear inside SVG with stall/baton badges
+    expect(screen.getByTestId('swarm-topology-coordinator').textContent).toContain('Coordinator');
+    const parserNode = screen.getByTestId('swarm-topology-node-parser');
+    expect(parserNode).toHaveTextContent('@parser');
+    expect(parserNode).toHaveTextContent('baton');
+
+    const docsNode = screen.getByTestId('swarm-topology-node-docs');
+    expect(docsNode).toHaveTextContent('stall');
+
+    // Click and keyboard-activate worker nodes in topology SVG
+    fireEvent.click(parserNode);
+    expect(onInspectWorker).toHaveBeenCalledWith(expect.objectContaining({ name: 'parser' }));
+
+    const reviewerNode = screen.getByTestId('swarm-topology-node-reviewer');
+    fireEvent.keyDown(reviewerNode, { key: 'Enter' });
+    expect(onInspectWorker).toHaveBeenCalledWith(expect.objectContaining({ name: 'reviewer' }));
+  });
+
+  it('renders SubagentRoleIcon, BrandLogo, step counts, and lazy model catalog quick-pick chips in Roster', async () => {
+    const onInspectWorker = vi.fn();
+    listChatProviderModelsMock.mockResolvedValue({
+      models: [
+        { id: 'grok-4', label: 'Grok 4' },
+        { id: 'grok-3-mini', label: 'Grok 3 Mini' },
+      ],
+    });
+
+    const subagentRuns: SubagentRun[] = [
+      {
+        subagentId: 'sub-parser',
+        parentThreadId: 'thread-main',
+        parentToolCallId: 'call-parser',
+        role: 'API Parser',
+        provider: 'gemini',
+        model: 'gemini-2.5-flash',
+        workspaceMode: 'share',
+        status: 'running',
+        swarmMemberName: 'parser',
+        stepCount: 4,
+        items: [],
+        startedAtUnixMs: 1_700_000_000_000,
+        updatedAtUnixMs: 1_700_000_005_000,
+      },
+    ];
+
+    render(
+      <SwarmBoardInspector
+        swarmState={sampleSwarm}
+        parentModelLabel="Opus 4.6"
+        subagentRuns={subagentRuns}
+        onInspectWorker={onInspectWorker}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Roster \(4\)/i }));
+
+    // Role icons, BrandLogos, and step count telemetry are present
+    const roleIcons = document.querySelectorAll('.swarm-roster-card [data-testid="subagent-role-icon"]');
+    expect(roleIcons).toHaveLength(4);
+    const brandLogos = document.querySelectorAll('.swarm-roster-card .brand-logo, .swarm-roster-card .brand-logo-pair');
+    expect(brandLogos.length).toBeGreaterThanOrEqual(4);
+    expect(screen.getByText('4 steps')).toBeInTheDocument();
+
+    // Open model switcher on @reviewer -> lazily loads provider models and populates input on chip click
+    fireEvent.click(screen.getByRole('button', { name: /Switch model for @reviewer/i }));
+    await waitFor(() => {
+      expect(listChatProviderModelsMock).toHaveBeenCalledWith('grok');
+      expect(screen.getByRole('button', { name: 'Grok 4' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Grok 4' }));
+    const modelInput = screen.getByLabelText(/Target model for @reviewer/i) as HTMLInputElement;
+    expect(modelInput.value).toBe('grok-4');
   });
 });

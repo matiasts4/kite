@@ -10,8 +10,8 @@
 .swarm-board__overview {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
+  gap: 4px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--separator);
   flex: none;
 }
@@ -33,24 +33,22 @@
   flex-wrap: wrap;
 }
 
+.swarm-board__title-icon {
+  color: var(--accent);
+  flex: none;
+}
+
 .swarm-board__title {
   font-size: var(--text-body, 13px);
   font-weight: var(--weight-semibold, 600);
   color: var(--text-primary);
 }
 
-.swarm-board__models-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
 .swarm-board__subtabs {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 12px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--separator);
   flex: none;
   flex-wrap: wrap;
@@ -71,7 +69,7 @@
   height: var(--vl-control-sm, 26px);
   padding: 0 8px;
   border: 1px solid var(--block-stroke);
-  border-radius: var(--radius-chip, 6px);
+  border-radius: var(--vl-radius-sm, 6px);
   background: var(--block-fill);
   color: var(--text-secondary);
   font-size: var(--text-caption, 11px);
@@ -114,6 +112,39 @@
     box-shadow var(--duration-ink, 0.12s) var(--ease-out);
 }
 
+.swarm-author-tone--0 {
+  --swarm-author-accent: var(--accent);
+}
+
+.swarm-author-tone--1 {
+  --swarm-author-accent: var(--status-running);
+}
+
+.swarm-author-tone--2 {
+  --swarm-author-accent: var(--warning, var(--brand-amber));
+}
+
+.swarm-author-tone--3 {
+  --swarm-author-accent: var(--brand-electric-blue, var(--accent));
+}
+
+.swarm-author-tone--4 {
+  --swarm-author-accent: color-mix(in srgb, var(--accent) 55%, var(--status-running));
+}
+
+.swarm-post-card--reply {
+  border-left: 2px solid color-mix(in srgb, var(--swarm-author-accent, var(--accent)) 70%, transparent);
+}
+
+.swarm-post-card--stall {
+  border-left: 2px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 80%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--warning, var(--brand-amber)) 6%,
+    var(--glass-elevated-bg, var(--block-fill))
+  );
+}
+
 .swarm-post-card--highlighted {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
@@ -142,10 +173,22 @@
   color: var(--accent);
 }
 
+.swarm-post-card__author-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--swarm-author-accent, var(--accent));
+  flex: none;
+}
+
 .swarm-post-card__author {
   font-size: var(--text-row, 12px);
   font-weight: var(--weight-semibold, 600);
   color: var(--text-primary);
+}
+
+.swarm-post-card .swarm-post-card__author {
+  color: color-mix(in srgb, var(--swarm-author-accent, var(--text-primary)) 32%, var(--text-primary));
 }
 
 .swarm-post-card__time {
@@ -170,7 +213,7 @@
   padding: 1px 6px;
   margin: 0 1px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: var(--radius-chip, 6px);
+  border-radius: var(--vl-radius-sm, 6px);
   background: var(--accent-tint);
   color: var(--accent);
   font-family: var(--font-mono);
@@ -195,7 +238,7 @@
 .swarm-state-dot {
   width: 7px;
   height: 7px;
-  border-radius: var(--radius-pill, 9999px);
+  border-radius: var(--pill-radius, 9999px);
   flex: none;
 }
 
@@ -213,7 +256,7 @@
 }
 
 .swarm-state-dot--killed {
-  background: var(--danger-ink);
+  background: var(--text-tertiary, var(--text-faint));
 }
 
 .swarm-roster-card__actions {
@@ -222,9 +265,20 @@
   justify-content: space-between;
   gap: 8px;
   margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.swarm-roster-card__meta-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .swarm-roster-card__inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: var(--control-row, 28px);
   padding: 0 10px;
   border: 1px solid var(--control-stroke);
@@ -240,22 +294,242 @@
   background: var(--control-fill-hover);
 }
 
-.swarm-graph__nodes {
-  display: flex;
-  flex-wrap: wrap;
+/* --- Swarm Activity Graph (Interactive SVG Topology) --- */
+
+.swarm-graph-card--topology {
+  padding: 10px;
   gap: 8px;
 }
 
-.swarm-graph__node {
+.swarm-graph__card-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--block-stroke);
+}
+
+.swarm-graph__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.swarm-graph__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
   border-radius: var(--control-radius, 8px);
-  background: var(--chip-fill);
-  color: var(--text-primary);
-  font-size: var(--text-caption, 11px);
+  background: color-mix(in srgb, var(--background) 38%, transparent);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+}
+
+.swarm-graph-svg-arrow {
+  fill: color-mix(in srgb, var(--text-secondary) 75%, transparent);
+}
+
+.swarm-graph-svg-arrow--active {
+  fill: var(--accent);
+}
+
+.swarm-graph-svg-arrow--stall {
+  fill: var(--warning, var(--brand-amber));
+}
+
+.swarm-graph-svg-edge {
+  stroke: color-mix(in srgb, var(--text-secondary) 46%, transparent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  transition: stroke var(--duration-ink, 0.12s) var(--ease-out);
+}
+
+.swarm-graph-svg-edge--active {
+  stroke: var(--accent);
+  stroke-width: 1.85;
+  stroke-dasharray: 5 4;
+  animation: swarm-edge-flow 1.4s linear infinite;
+}
+
+.swarm-graph-svg-edge--stall {
+  stroke: var(--warning, var(--brand-amber));
+  stroke-width: 1.7;
+  stroke-dasharray: 4 3;
+}
+
+@keyframes swarm-edge-flow {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+
+.swarm-graph-svg-edge-label rect {
+  fill: var(--glass-nested-bg, var(--pane));
+  stroke: var(--glass-border, var(--block-stroke));
+  stroke-width: 1;
+}
+
+.swarm-graph-svg-edge-label text {
+  fill: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.swarm-graph-svg-edge-label--active rect {
+  fill: var(--glass-nested-bg, var(--pane));
+  stroke: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.swarm-graph-svg-edge-label--active text {
+  fill: var(--accent);
+}
+
+.swarm-graph-svg-edge-label--stall rect {
+  fill: var(--glass-nested-bg, var(--pane));
+  stroke: color-mix(in srgb, var(--warning, var(--brand-amber)) 65%, transparent);
+}
+
+.swarm-graph-svg-edge-label--stall text {
+  fill: var(--warning, var(--brand-amber));
+}
+
+.swarm-graph-svg-node__bg {
+  fill: var(--glass-subagent-card-bg, var(--block-fill));
+  stroke: var(--glass-border, var(--block-stroke));
+  stroke-width: 1;
+  transition: stroke var(--duration-ink, 0.12s) var(--ease-out),
+    fill var(--duration-ink, 0.12s) var(--ease-out);
+}
+
+.swarm-graph-svg-node--coordinator .swarm-graph-svg-node__bg {
+  stroke: color-mix(in srgb, var(--accent) 42%, var(--block-stroke));
+}
+
+.swarm-graph-svg-node--working .swarm-graph-svg-node__bg {
+  stroke: color-mix(in srgb, var(--status-running) 52%, var(--block-stroke));
+}
+
+.swarm-graph-svg-node--stopped .swarm-graph-svg-node__bg {
+  stroke-dasharray: 4 3;
+  opacity: 0.9;
+}
+
+.swarm-graph-svg-node--killed .swarm-graph-svg-node__bg {
+  stroke: color-mix(in srgb, var(--text-tertiary, var(--text-faint)) 45%, var(--block-stroke));
+  opacity: 0.72;
+}
+
+.swarm-graph-svg-node--stall .swarm-graph-svg-node__bg {
+  stroke: color-mix(in srgb, var(--warning, var(--brand-amber)) 65%, transparent);
+}
+
+.swarm-graph-svg-node--baton .swarm-graph-svg-node__bg {
+  fill: color-mix(in srgb, var(--accent) 12%, var(--glass-subagent-card-bg, var(--block-fill)));
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.swarm-graph-svg-node--interactive {
+  cursor: pointer;
+}
+
+.swarm-graph-svg-node--interactive:hover .swarm-graph-svg-node__bg,
+.swarm-graph-svg-node--interactive:focus-visible .swarm-graph-svg-node__bg {
+  fill: var(--glass-subagent-card-hover-bg, var(--hover-fill));
+  stroke: var(--accent);
+}
+
+.swarm-graph-svg-node--interactive:focus-visible {
+  outline: none;
+}
+
+.swarm-graph-svg-node__role-icon {
+  color: var(--text-secondary);
+}
+
+.swarm-graph-svg-node--coordinator .swarm-graph-svg-node__role-icon,
+.swarm-graph-svg-node--baton .swarm-graph-svg-node__role-icon {
+  color: var(--accent);
+}
+
+.swarm-graph-svg-node--working .swarm-graph-svg-node__role-icon {
+  color: var(--status-running);
+}
+
+.swarm-graph-svg-node__name {
+  fill: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.swarm-graph-svg-node__model {
+  fill: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.swarm-graph-svg-node__status {
+  fill: var(--text-tertiary, var(--text-faint));
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.swarm-graph-svg-node__count {
+  fill: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.swarm-graph-svg-empty {
+  fill: var(--text-faint);
+  font-family: var(--font-sans);
+  font-size: 11px;
+}
+
+.swarm-graph-svg-pill--baton rect {
+  fill: var(--accent-tint);
+  stroke: color-mix(in srgb, var(--accent) 40%, transparent);
+  stroke-width: 1;
+}
+
+.swarm-graph-svg-pill--baton text {
+  fill: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.swarm-graph-svg-pill--stall rect {
+  fill: color-mix(in srgb, var(--warning, var(--brand-amber)) 16%, transparent);
+  stroke: color-mix(in srgb, var(--warning, var(--brand-amber)) 50%, transparent);
+  stroke-width: 1;
+}
+
+.swarm-graph-svg-pill--stall text {
+  fill: var(--warning, var(--brand-amber));
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.swarm-graph-dot--working {
+  fill: var(--status-running);
+}
+
+.swarm-graph-dot--waiting {
+  fill: var(--accent);
+}
+
+.swarm-graph-dot--stopped {
+  fill: var(--text-faint);
+}
+
+.swarm-graph-dot--killed {
+  fill: var(--text-tertiary, var(--text-faint));
 }
 
 .swarm-graph__edges {
@@ -270,13 +544,35 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: var(--radius-chip, 6px);
+  border-radius: var(--vl-radius-sm, 6px);
   background: var(--chip-fill);
   font-size: var(--text-caption, 11px);
   color: var(--text-secondary);
 }
 
+.swarm-graph__edge--stall {
+  border-left: 2px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 75%, transparent);
+}
+
+.swarm-graph__edge-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+}
+
+.swarm-badge--stall {
+  color: var(--warning, var(--brand-amber));
+  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 42%, transparent);
+  background: color-mix(in srgb, var(--warning, var(--brand-amber)) 12%, transparent);
+}
+
 .swarm-graph__stall {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 8px 10px;
   border-radius: var(--control-radius, 8px);
   border: 1px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 40%, transparent);
@@ -294,6 +590,9 @@
 
 .subagent-stop-btn,
 .swarm-roster-card__kill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: var(--control-row, 28px);
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--danger-ink) 45%, var(--control-stroke));
@@ -311,6 +610,9 @@
 }
 
 .subagent-badge--interactive {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: var(--control-row, 28px);
   border: 1px solid var(--control-stroke);
   background: var(--control-fill);
@@ -331,10 +633,16 @@
 
 .swarm-roster-card__switch-panel {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.swarm-roster-card__switch-controls {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding-top: 4px;
 }
 
 .swarm-roster-card__select,
@@ -353,6 +661,38 @@
 
 .swarm-roster-card__input {
   flex: 1 1 120px;
+}
+
+.swarm-roster-card__model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.swarm-model-chip {
+  display: inline-flex;
+  align-items: center;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+}
+
+.swarm-model-chip:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+  border-color: var(--control-stroke-hover);
+}
+
+.swarm-model-chip--active {
+  background: var(--accent-tint);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
 }
 
 .swarm-board__composer {
@@ -462,9 +802,16 @@
   }
 }
 
+html[data-window-state='minimized'] .subagent-dot--running,
+html[data-window-state='minimized'] .swarm-state-dot--working,
+html[data-window-state='minimized'] .swarm-graph-svg-edge--active {
+  animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .subagent-dot--running,
-  .swarm-state-dot--working {
-    animation: none;
+  .swarm-state-dot--working,
+  .swarm-graph-svg-edge--active {
+    animation: none !important;
   }
 }

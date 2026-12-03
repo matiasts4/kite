@@ -1,7 +1,9 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ChevronDown } from 'lucide-react';
 import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { BrandLogo } from '../../ui/BrandLogo';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import {
@@ -17,27 +19,6 @@ export interface SubagentRunSwitcherProps {
   activeRun: SubagentRun;
   onSelectRun: (subagentId: string) => void;
 }
-
-const ChevronDownGlyph: React.FC<{ open: boolean }> = ({ open }) => (
-  <svg
-    width={11}
-    height={11}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    style={{
-      transform: open ? 'rotate(180deg)' : 'none',
-      transition: 'transform 140ms ease',
-      flex: 'none',
-    }}
-  >
-    <polyline points="6 9 12 15 18 9" />
-  </svg>
-);
 
 /**
  * Option A compact dropdown switcher for multi-subagent threads. Keeps the
@@ -188,6 +169,7 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
                     typeName={run.typeName}
                     role={run.role}
                     status={run.status}
+                    variant="badge"
                     size={13}
                   />
                 </span>
@@ -200,7 +182,10 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
                         size={11}
                         aria-label={statusText}
                       />
-                      <span className="subagent-badge">{shortModel}</span>
+                      <span className="subagent-badge subagent-badge--model">
+                        {run.provider && <BrandLogo engine={run.provider} size={11} />}
+                        <span>{shortModel}</span>
+                      </span>
                     </span>
                   </span>
                   {preview && preview.toLowerCase() !== title.toLowerCase() && (
@@ -235,13 +220,18 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
           typeName={activeRun.typeName}
           role={activeRun.role}
           status={activeRun.status}
-          size={15}
+          variant="badge"
+          size={13}
         />
         <span className="subagent-switcher__title">{activeTitle}</span>
         <span className="subagent-switcher__count">
           {activeIndex + 1}/{runs.length}
         </span>
-        <ChevronDownGlyph open={open} />
+        <ChevronDown
+          size={12}
+          aria-hidden="true"
+          className={`subagent-switcher__chevron${open ? ' subagent-switcher__chevron--open' : ''}`}
+        />
       </button>
       {typeof document !== 'undefined' && popover ? createPortal(popover, document.body) : popover}
     </>

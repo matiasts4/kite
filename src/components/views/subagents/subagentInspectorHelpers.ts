@@ -27,13 +27,25 @@ export function runStatusPriority(status?: string | null, hasPendingApproval?: b
   return 2;
 }
 
+function stableRunOrderTimestamp(run: SubagentRun): number {
+  const priority = runStatusPriority(run.status);
+  // Anchor active/waiting runs on launch time so live stream/step ticks (`updatedAtUnixMs`)
+  // never swap concurrent subagents back and forth.
+  if (priority < 2) {
+    return run.startedAtUnixMs || 0;
+  }
+  return run.completedAtUnixMs || run.startedAtUnixMs || run.updatedAtUnixMs || 0;
+}
+
 export function sortRunsForOverview(runs: SubagentRun[]): SubagentRun[] {
   return [...runs].sort((a, b) => {
     const pDiff = runStatusPriority(a.status) - runStatusPriority(b.status);
     if (pDiff !== 0) return pDiff;
-    const aTime = a.updatedAtUnixMs || a.startedAtUnixMs || 0;
-    const bTime = b.updatedAtUnixMs || b.startedAtUnixMs || 0;
-    return bTime - aTime;
+    const timeDiff = stableRunOrderTimestamp(b) - stableRunOrderTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    const startDiff = (b.startedAtUnixMs || 0) - (a.startedAtUnixMs || 0);
+    if (startDiff !== 0) return startDiff;
+    return (a.subagentId || '').localeCompare(b.subagentId || '');
   });
 }
 

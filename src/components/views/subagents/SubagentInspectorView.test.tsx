@@ -1217,4 +1217,345 @@ describe('SubagentInspectorView', () => {
       expect(scrollTop).toBe(860);
     });
   });
+
+  it('keeps concurrent running subagents in stable order across rapid updatedAtUnixMs ticks in This Thread overview', async () => {
+    const base = 1_700_000_000_000;
+    const thread = makeThread({
+      id: 'thread-stable-order',
+      swarmState: null,
+      subagentRuns: [
+        {
+          subagentId: 'sub-alpha',
+          parentThreadId: 'thread-stable-order',
+          parentToolCallId: 'call-alpha',
+          role: 'Alpha Explorer',
+          provider: 'antigravity',
+          model: 'gemini-4-hydrogen',
+          workspaceMode: 'inherit',
+          status: 'running',
+          prompt: 'Inspect alpha',
+          latestActivity: 'Reading alpha.ts',
+          stepCount: 1,
+          startedAtUnixMs: base + 1_000,
+          updatedAtUnixMs: base + 2_000,
+          items: [],
+        },
+        {
+          subagentId: 'sub-beta',
+          parentThreadId: 'thread-stable-order',
+          parentToolCallId: 'call-beta',
+          role: 'Beta Auditor',
+          provider: 'antigravity',
+          model: 'gemini-4-hydrogen',
+          workspaceMode: 'inherit',
+          status: 'running',
+          prompt: 'Inspect beta',
+          latestActivity: 'Reading beta.ts',
+          stepCount: 1,
+          startedAtUnixMs: base + 3_000,
+          updatedAtUnixMs: base + 3_500,
+          items: [],
+        },
+        {
+          subagentId: 'sub-done-old',
+          parentThreadId: 'thread-stable-order',
+          parentToolCallId: 'call-done-old',
+          role: 'Earlier Settled',
+          provider: 'antigravity',
+          model: 'gemini-4-hydrogen',
+          workspaceMode: 'inherit',
+          status: 'completed',
+          prompt: 'Finished earlier',
+          stepCount: 2,
+          startedAtUnixMs: base + 500,
+          completedAtUnixMs: base + 1_500,
+          updatedAtUnixMs: base + 99_000,
+          items: [],
+        },
+        {
+          subagentId: 'sub-done-new',
+          parentThreadId: 'thread-stable-order',
+          parentToolCallId: 'call-done-new',
+          role: 'Later Settled',
+          provider: 'antigravity',
+          model: 'gemini-4-hydrogen',
+          workspaceMode: 'inherit',
+          status: 'completed',
+          prompt: 'Finished later',
+          stepCount: 2,
+          startedAtUnixMs: base + 600,
+          completedAtUnixMs: base + 2_500,
+          updatedAtUnixMs: base + 2_500,
+          items: [],
+        },
+      ],
+    });
+    loadChatThreadMock.mockResolvedValueOnce(thread);
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-stable-order" />);
+
+    const cardIds = () =>
+      screen
+        .getAllByTestId('subagent-run-card')
+        .map((el) => el.getAttribute('data-subagent-id'));
+
+    await waitFor(() => {
+      expect(cardIds()).toEqual(['sub-beta', 'sub-alpha', 'sub-done-new', 'sub-done-old']);
+    });
+    await waitFor(() => expect(tauriListeners.get('chat-subagent-event')?.size).toBeGreaterThan(0));
+
+    // Alpha emits a newer step tick -> must NOT jump above Beta.
+    emitTauriEvent('chat-subagent-event', {
+      kind: 'subagentStepsUpdated',
+      threadId: 'thread-stable-order',
+      subagentId: 'sub-alpha',
+      status: 'running',
+      stepCount: 2,
+      latestActivity: 'Searching alpha references',
+      updatedAtUnixMs: base + 10_000,
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Searching alpha references')).toBeInTheDocument();
+    });
+    expect(cardIds()).toEqual(['sub-beta', 'sub-alpha', 'sub-done-new', 'sub-done-old']);
+
+    // Beta emits an even newer tick, then Alpha ticks again -> order remains anchored.
+    emitTauriEvent('chat-subagent-event', {
+      kind: 'subagentStepsUpdated',
+      threadId: 'thread-stable-order',
+      subagentId: 'sub-beta',
+      status: 'running',
+      stepCount: 2,
+      latestActivity: 'Checking beta invariants',
+      updatedAtUnixMs: base + 12_000,
+    });
+    emitTauriEvent('chat-subagent-event', {
+      kind: 'subagentStepsUpdated',
+      threadId: 'thread-stable-order',
+      subagentId: 'sub-alpha',
+      status: 'running',
+      stepCount: 3,
+      latestActivity: 'Summarizing alpha findings',
+      updatedAtUnixMs: base + 15_000,
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Summarizing alpha findings')).toBeInTheDocument();
+    });
+    expect(cardIds()).toEqual(['sub-beta', 'sub-alpha', 'sub-done-new', 'sub-done-old']);
+  });
+
+  it('renders Waypoints empty emblem and Configure subagents CTA opening settings subagents tab', async () => {
+    loadChatThreadMock.mockResolvedValueOnce(
+      makeThread({ subagentRuns: [], swarmState: null }),
+    );
+    const settingsEvents: CustomEvent[] = [];
+    const listener = (e: Event) => settingsEvents.push(e as CustomEvent);
+    window.addEventListener('kite:open-settings', listener);
+
+    try {
+      render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />);
+      const emptyState = await screen.findByTestId('subagent-inspector-empty');
+      expect(emptyState.querySelector('.subagent-inspector__empty-emblem')).not.toBeNull();
+      const configureBtn = screen.getByRole('button', { name: /Configure subagents/i });
+      fireEvent.click(configureBtn);
+      expect(settingsEvents).toHaveLength(1);
+      expect(settingsEvents[0].detail).toMatchObject({ tab: 'subagents' });
+    } finally {
+      window.removeEventListener('kite:open-settings', listener);
+    }
+  });
+
+  it('surfaces branch/diff/usage telemetry, actionable copy/open-diffs footer, global summary, and Option 1 CSS invariants', async () => {
+    const richThread = makeThread({
+      id: 'thread-rich-1',
+      swarmState: null,
+      subagentRuns: [
+        {
+          subagentId: 'sub-rich-1',
+          parentThreadId: 'thread-rich-1',
+          parentToolCallId: 'call-rich-1',
+          role: 'Code Implementer',
+          typeName: 'code',
+          provider: 'claude',
+          model: 'claude-sonnet-4-6',
+          workspaceMode: 'branch',
+          branchName: 'kite/subagent-rich1',
+          status: 'completed',
+          prompt: 'Implement telemetry footer.',
+          latestActivity: 'Updated SubagentStepStream.tsx',
+          stepCount: 4,
+          changedFilesSummary: {
+            filesCount: 2,
+            addedLines: 18,
+            removedLines: 5,
+            paths: ['src/components/views/subagents/SubagentStepStream.tsx'],
+          },
+          usage: {
+            inputTokens: 1200,
+            outputTokens: 340,
+            costUsd: 0.01,
+          },
+          startedAtUnixMs: Date.now() - 12_000,
+          updatedAtUnixMs: Date.now() - 2_000,
+          completedAtUnixMs: Date.now() - 2_000,
+          items: [
+            makeItem({
+              id: 'edit-1',
+              kind: 'tool',
+              title: 'Edit SubagentStepStream.tsx',
+              toolKind: 'fileChange',
+              filePath: 'src/components/views/subagents/SubagentStepStream.tsx',
+              addedLines: 18,
+              removedLines: 5,
+              status: 'completed',
+            }),
+            makeItem({
+              id: 'asst-1',
+              kind: 'assistant',
+              text: 'Telemetry footer implemented cleanly.',
+              status: 'completed',
+            }),
+          ],
+        },
+        {
+          subagentId: 'sub-rich-2',
+          parentThreadId: 'thread-rich-1',
+          parentToolCallId: 'call-rich-2',
+          role: 'Security Auditor',
+          typeName: 'review',
+          provider: 'gemini',
+          model: 'gemini-2.5-flash',
+          workspaceMode: 'inherit',
+          status: 'waiting',
+          prompt: 'Review diffs.',
+          stepCount: 1,
+          startedAtUnixMs: Date.now() - 8_000,
+          updatedAtUnixMs: Date.now() - 1_000,
+          items: [],
+        },
+      ],
+    });
+    loadChatThreadMock.mockResolvedValueOnce(richThread);
+    listAllSubagentRunsMock.mockResolvedValue({
+      totalCount: 2,
+      activeCount: 1,
+      waitingCount: 1,
+      runs: [
+        {
+          threadId: 'thread-rich-1',
+          threadTitle: 'Implement Orchestrator',
+          workspaceId: 'ws-1',
+          parentProvider: 'claude',
+          parentModel: 'claude-opus-4-6',
+          hasPendingApproval: false,
+          run: richThread.subagentRuns![0],
+        },
+        {
+          threadId: 'thread-rich-1',
+          threadTitle: 'Implement Orchestrator',
+          workspaceId: 'ws-1',
+          parentProvider: 'claude',
+          parentModel: 'claude-opus-4-6',
+          hasPendingApproval: true,
+          run: richThread.subagentRuns![1],
+        },
+      ],
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    const diffEvents: CustomEvent[] = [];
+    const onDiffEvent = (e: Event) => diffEvents.push(e as CustomEvent);
+    window.addEventListener('kite:open-right-dock-diffs', onDiffEvent);
+
+    try {
+      render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-rich-1" />);
+
+      const overview = await screen.findByTestId('subagent-runs-overview');
+      expect(overview.querySelectorAll('.subagent-role-icon--badge')).toHaveLength(2);
+      expect(overview).toHaveTextContent('kite/subagent-rich1');
+      const cardDiff = screen.getByTestId('subagent-run-card-diff');
+      expect(cardDiff).toHaveTextContent('+18');
+      expect(cardDiff).toHaveTextContent('-5');
+
+      // Drill into Code Implementer and verify header lineage chip + actionable footer
+      fireEvent.click(screen.getByRole('button', { name: /Inspect Code Implementer/i }));
+      const footer = await screen.findByTestId('subagent-readonly-footer');
+      expect(footer).toHaveTextContent('4 steps');
+      expect(screen.getByTestId('subagent-footer-diff')).toHaveTextContent('+18');
+      expect(screen.getByTestId('subagent-footer-diff')).toHaveTextContent('-5');
+      expect(screen.getByTestId('subagent-footer-tokens')).toHaveTextContent('1.5k tok');
+      expect(screen.getByText('kite/subagent-rich1')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Copy output/i }));
+      expect(writeTextMock).toHaveBeenCalledWith('Telemetry footer implemented cleanly.');
+
+      fireEvent.click(screen.getByRole('button', { name: /Open diffs/i }));
+      expect(diffEvents).toHaveLength(1);
+      expect(diffEvents[0].detail).toMatchObject({
+        workspaceId: 'ws-1',
+        focusPaths: ['src/components/views/subagents/SubagentStepStream.tsx'],
+      });
+
+      // Switch to All Threads and check live summary strip + group header logo
+      fireEvent.click(screen.getByRole('button', { name: /← Subagents \(2\)/i }));
+      fireEvent.click(screen.getByRole('tab', { name: /All Threads/i }));
+      const globalSummary = await screen.findByTestId('global-subagents-summary');
+      expect(globalSummary).toHaveTextContent('2 total');
+      expect(globalSummary).toHaveTextContent('1 live');
+      expect(globalSummary).toHaveTextContent('1 waiting');
+      const groupHeader = screen
+        .getByTestId('global-subagent-thread-group')
+        .querySelector('.subagent-global__group-header');
+      expect(groupHeader?.querySelector('.brand-logo')).not.toBeNull();
+
+      // Verify Option 1 non-red failure styling & glass card surface tokens in inspector.css
+      const inspectorCss = await readInspectorCss();
+      const failedDotBlock = inspectorCss.match(/\.subagent-dot--failed\s*\{[^}]*\}/)?.[0] ?? '';
+      const failedToggleBlock =
+        inspectorCss.match(/\.subagent-overview__failed-toggle\s*\{[^}]*\}/)?.[0] ?? '';
+      const failedCardIconsBlock =
+        inspectorCss.match(/\.subagent-run-card\s+\.subagent-role-icon--failed[\s\S]*?\{[^}]*\}/)?.[0] ?? '';
+      const runCardBlock = inspectorCss.match(/\.subagent-run-card\s*\{[^}]*\}/)?.[0] ?? '';
+      const runCardHoverBlock = inspectorCss.match(/\.subagent-run-card:hover\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(failedDotBlock).not.toContain('--danger-ink');
+      expect(failedToggleBlock).not.toContain('--danger-ink');
+      expect(failedCardIconsBlock).not.toContain('--danger-ink');
+      expect(runCardBlock).toContain('var(--glass-subagent-card-bg');
+      expect(runCardHoverBlock).toContain('var(--glass-subagent-card-hover-bg');
+      expect(inspectorCss).toMatch(/\.subagent-inspector__header\s+\.agent-status-indicator--failed/);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: originalClipboard,
+        configurable: true,
+      });
+      window.removeEventListener('kite:open-right-dock-diffs', onDiffEvent);
+    }
+  });
+
+  it('renders loading placeholder while loading thread and forwards parentProvider to SwarmBoardInspector', async () => {
+    loadChatThreadMock.mockReturnValueOnce(new Promise(() => {}));
+    const { rerender } = render(
+      <SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-loading-1" />,
+    );
+    expect(screen.getByTestId('subagent-inspector-loading')).toBeInTheDocument();
+
+    const swarmThread = makeThread({ id: 'thread-swarm-logo', provider: 'claude' });
+    loadChatThreadMock.mockResolvedValueOnce(swarmThread);
+    rerender(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-swarm-logo"
+        requestedTarget={{ threadId: 'thread-swarm-logo', mode: 'swarm' }}
+      />,
+    );
+
+    const coordinatorBadge = await screen.findByText(/Coordinator:/i);
+    expect(coordinatorBadge.closest('.subagent-badge--hierarchy')?.querySelector('.brand-logo')).not.toBeNull();
+  });
 });

@@ -1,4 +1,13 @@
 import React from 'react';
+import {
+  ArrowDown,
+  Check,
+  ChevronDown,
+  Copy,
+  CornerUpLeft,
+  FileDiff,
+  FileText,
+} from 'lucide-react';
 import { openDiffsInRightDock } from '../../../lib/diffPreviewNav';
 import {
   buildTranscriptScrollKeys,
@@ -45,6 +54,16 @@ interface SubagentStepStreamProps {
   onJumpToParent?: () => void;
 }
 
+function formatCompactTokens(total: number): string {
+  if (total >= 1_000_000) {
+    return `${(total / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (total >= 1_000) {
+    return `${(total / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(total);
+}
+
 export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
   workspaceId,
   parentThreadId,
@@ -66,6 +85,23 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
   actionError,
   onJumpToParent,
 }) => {
+  const [copiedOutput, setCopiedOutput] = React.useState(false);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    setCopiedOutput(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [activeRun.subagentId]);
+
   const normalizedStatus = (activeRun.status ?? '').toLowerCase();
   const isInterrupted =
     normalizedStatus === 'interrupted' ||
@@ -80,6 +116,48 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
   const liveWorkIdx = activeRunRunning ? liveActivityRowIndex(groupedRows) : -1;
   const enterFor = (id: string) => !reduceMotion && !seenStepIdsRef.current.has(id);
   const changedFiles = React.useMemo(() => changedFilesForTurn(visibleSteps), [visibleSteps]);
+  const totalAdded = React.useMemo(
+    () => changedFiles.reduce((sum, file) => sum + file.additions, 0),
+    [changedFiles],
+  );
+  const totalRemoved = React.useMemo(
+    () => changedFiles.reduce((sum, file) => sum + file.deletions, 0),
+    [changedFiles],
+  );
+  const stepCount = Math.max(activeRun.stepCount ?? 0, visibleSteps.length);
+  const inputTokens = activeRun.usage?.inputTokens ?? 0;
+  const outputTokens = activeRun.usage?.outputTokens ?? 0;
+  const totalTokens = inputTokens + outputTokens;
+  const latestAssistantText = React.useMemo(() => {
+    for (let i = visibleSteps.length - 1; i >= 0; i -= 1) {
+      const item = visibleSteps[i];
+      if (item?.kind === 'assistant' && item.text.trim()) {
+        return item.text;
+      }
+    }
+    return '';
+  }, [visibleSteps]);
+
+  const handleCopyOutput = () => {
+    if (!latestAssistantText) return;
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    if (!clip?.writeText) return;
+    void Promise.resolve(clip.writeText(latestAssistantText)).then(
+      () => {
+        setCopiedOutput(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedOutput(false);
+          copyTimerRef.current = null;
+        }, 1800);
+      },
+      (err) => {
+        console.warn('Failed to copy subagent output', err);
+      },
+    );
+  };
   const streamScrollKeys = React.useMemo(
     () =>
       buildTranscriptScrollKeys(
@@ -164,9 +242,18 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
                   aria-expanded={briefExpanded}
                   onClick={onToggleBrief}
                 >
-                  <span className="subagent-brief-card__label">Task Brief</span>
+                  <span className="subagent-brief-card__label">
+                    <FileText size={12} aria-hidden="true" />
+                    <span>Task Brief</span>
+                  </span>
                   <span className="subagent-brief-card__chevron">
-                    {briefExpanded ? 'Collapse' : 'Expand'}
+                    <ChevronDown
+                      size={12}
+                      aria-hidden="true"
+                      className={`subagent-brief-card__chevron-icon${
+                        briefExpanded ? ' subagent-brief-card__chevron-icon--open' : ''
+                      }`}
+                    />
                   </span>
                 </button>
                 <p
@@ -291,7 +378,8 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
             className="subagent-inspector__jump-latest"
             onClick={scrollToBottom}
           >
-            ↓ Jump to latest
+            <ArrowDown size={12} aria-hidden="true" />
+            <span>Jump to latest</span>
           </button>
         )}
       </div>
@@ -307,18 +395,73 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
         data-testid="subagent-readonly-footer"
         role="status"
       >
-        <span className="subagent-inspector__readonly-label">
-          Read-only subagent thread · Managed by the orchestrator
-        </span>
-        {onJumpToParent && (
+        <div className="subagent-inspector__readonly-info">
+          <span className="subagent-inspector__readonly-label">
+            Read-only subagent thread
+          </span>
+          <span className="subagent-inspector__readonly-telemetry">
+            <span className="subagent-inspector__telemetry-item">
+              {stepCount} {stepCount === 1 ? 'step' : 'steps'}
+            </span>
+            {changedFiles.length > 0 && (
+              <span
+                className="subagent-inspector__telemetry-item subagent-inspector__telemetry-diff"
+                data-testid="subagent-footer-diff"
+                title={`${changedFiles.length} changed ${changedFiles.length === 1 ? 'file' : 'files'}`}
+              >
+                <span className="subagent-diff-add">+{totalAdded}</span>
+                <span className="subagent-diff-del">-{totalRemoved}</span>
+              </span>
+            )}
+            {totalTokens > 0 && (
+              <span
+                className="subagent-inspector__telemetry-item"
+                data-testid="subagent-footer-tokens"
+                title={`${inputTokens.toLocaleString()} input · ${outputTokens.toLocaleString()} output tokens`}
+              >
+                {formatCompactTokens(totalTokens)} tok
+              </span>
+            )}
+          </span>
+        </div>
+        <div className="subagent-inspector__readonly-actions">
           <button
             type="button"
             className="subagent-inspector__readonly-action"
-            onClick={onJumpToParent}
+            aria-label={copiedOutput ? 'Copied output' : 'Copy output'}
+            disabled={!latestAssistantText}
+            onClick={handleCopyOutput}
+            title={latestAssistantText ? 'Copy latest assistant output' : 'No assistant output yet'}
           >
-            Focus main thread
+            {copiedOutput ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+            <span>{copiedOutput ? 'Copied' : 'Copy output'}</span>
           </button>
-        )}
+          {changedFiles.length > 0 && (
+            <button
+              type="button"
+              className="subagent-inspector__readonly-action"
+              onClick={() =>
+                openDiffsInRightDock({
+                  workspaceId: workspaceId ?? null,
+                  focusPaths: changedFiles.map((file) => file.path),
+                })
+              }
+            >
+              <FileDiff size={11} aria-hidden="true" />
+              <span>Open diffs</span>
+            </button>
+          )}
+          {onJumpToParent && (
+            <button
+              type="button"
+              className="subagent-inspector__readonly-action"
+              onClick={onJumpToParent}
+            >
+              <CornerUpLeft size={11} aria-hidden="true" />
+              <span>Focus main thread</span>
+            </button>
+          )}
+        </div>
       </div>
     </>
   );

@@ -1,12 +1,15 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { ChevronRight, GitBranch, Square } from 'lucide-react';
 import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { BrandLogo } from '../../ui/BrandLogo';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
-import { ChevronRightIcon } from '../chat/ChatIcons';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
+import { changedFilesForTurn } from '../chat/pane/threadTurnHelpers';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import {
   cleanRunPreviewText,
+  filterInspectorSteps,
   formatSubagentDisplayTitle,
   isRunActive,
   isRunBlocked,
@@ -36,8 +39,33 @@ export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
   const modelLabel = formatInspectorModelName(run.model, run.provider);
   const preview = cleanRunPreviewText(run);
   const roleLabel = formatSubagentDisplayTitle(run);
-  const showWorkspacePill = Boolean(run.workspaceMode && run.workspaceMode !== 'inherit');
+  const branchOrWorkspace =
+    run.branchName?.trim() ||
+    (run.workspaceMode && run.workspaceMode !== 'inherit' ? run.workspaceMode : '');
   const stepCount = run.stepCount ?? run.items?.length ?? 0;
+
+  const diffStats = useMemo(() => {
+    if (
+      run.changedFilesSummary &&
+      (run.changedFilesSummary.filesCount > 0 ||
+        run.changedFilesSummary.addedLines > 0 ||
+        run.changedFilesSummary.removedLines > 0)
+    ) {
+      return {
+        filesCount: run.changedFilesSummary.filesCount,
+        added: run.changedFilesSummary.addedLines,
+        removed: run.changedFilesSummary.removedLines,
+      };
+    }
+    if (!run.items || run.items.length === 0) return null;
+    const files = changedFilesForTurn(filterInspectorSteps(run.items, run.prompt));
+    if (files.length === 0) return null;
+    return {
+      filesCount: files.length,
+      added: files.reduce((sum, f) => sum + f.additions, 0),
+      removed: files.reduce((sum, f) => sum + f.deletions, 0),
+    };
+  }, [run.changedFilesSummary, run.items, run.prompt]);
 
   return (
     <div
@@ -58,7 +86,8 @@ export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
                 typeName={run.typeName}
                 role={roleLabel}
                 status={visualStatus}
-                size={14}
+                variant="badge"
+                size={13}
               />
               <span className="subagent-run-card__role">{roleLabel}</span>
               {run.typeName &&
@@ -66,9 +95,29 @@ export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
                 run.typeName.toLowerCase() !== roleLabel.toLowerCase() && (
                   <span className="subagent-inspector__type-label">{run.typeName}</span>
                 )}
-              <span className="subagent-badge">{modelLabel}</span>
-              {showWorkspacePill && run.workspaceMode && (
-                <span className="subagent-badge">{run.workspaceMode}</span>
+              <span className="subagent-badge subagent-badge--model">
+                {run.provider && <BrandLogo engine={run.provider} size={11} />}
+                <span>{modelLabel}</span>
+              </span>
+              {branchOrWorkspace && (
+                <span
+                  className={`subagent-badge${
+                    run.branchName || run.workspaceMode === 'branch' ? ' subagent-badge--branch' : ''
+                  }`}
+                >
+                  <GitBranch size={10} aria-hidden="true" />
+                  <span>{branchOrWorkspace}</span>
+                </span>
+              )}
+              {diffStats && (
+                <span
+                  className="subagent-badge subagent-badge--diff"
+                  data-testid="subagent-run-card-diff"
+                  title={`${diffStats.filesCount} changed ${diffStats.filesCount === 1 ? 'file' : 'files'}`}
+                >
+                  <span className="subagent-diff-add">+{diffStats.added}</span>
+                  <span className="subagent-diff-del">-{diffStats.removed}</span>
+                </span>
               )}
               {blocked && (
                 <span className="subagent-badge subagent-badge--waiting">Needs approval</span>
@@ -115,7 +164,7 @@ export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
                 </span>
               )}
               <span className="subagent-run-card__chevron" aria-hidden="true">
-                <ChevronRightIcon size={12} />
+                <ChevronRight size={12} />
               </span>
             </div>
           </div>
@@ -134,7 +183,8 @@ export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
               disabled={stopping}
               onClick={onStop}
             >
-              Stop
+              <Square size={10} aria-hidden="true" />
+              <span>Stop</span>
             </button>
           </div>
         )}

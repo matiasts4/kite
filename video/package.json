@@ -1,0 +1,34 @@
+{
+  "name": "kite-code-trailer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Programmatic Remotion launch trailer for Kite Code with real Tauri desktop CDP captures",
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "capture": "node scripts/capture-desktop.mjs",
+    "sync-assets": "node scripts/sync-assets.mjs",
+    "audio": "node scripts/generate-audio.mjs",
+    "typecheck": "tsc --noEmit",
+    "bundle": "remotion bundle src/index.ts --out-dir=out/bundle",
+    "stills": "node scripts/render-stills.mjs",
+    "render": "node scripts/render-video.mjs",
+    "render:vertical": "node scripts/render-video.mjs --vertical",
+    "still": "remotion still src/index.ts KiteTrailer"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.1.1",
+    "@fontsource/jetbrains-mono": "^5.1.1",
+    "@remotion/cli": "^4.0.0",
+    "@remotion/transitions": "^4.0.0",
+    "lucide-react": "^0.511.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.20",
+    "@types/react-dom": "^18.3.5",
+    "typescript": "^5.8.3"
+  }
+}

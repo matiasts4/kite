@@ -1,0 +1,26 @@
+export const KITE_THEME = {
+  // Nocturnal Moonlight Editorial palette inspired by Claro de Luna + Kite emblem
+  bgVoid: '#04060B',
+  bgDeep: '#070A12',
+  bgElevated: '#0C111D',
+  surfaceGlass: 'rgba(10, 15, 26, 0.72)',
+  surfaceGlassStrong: 'rgba(8, 12, 22, 0.88)',
+  borderHairline: 'rgba(214, 232, 255, 0.11)',
+  borderBright: 'rgba(214, 232, 255, 0.24)',
+  inkPrimary: '#F4F7FC',
+  inkSecondary: '#94A1B8',
+  inkMuted: '#566278',
+  moonSilver: '#DCE7F8',
+  moonBlue: '#8BB8FF',
+  accentCyan: '#38E8FF',
+  accentGold: '#D9BC7E',
+  accentEmerald: '#34D399',
+  accentRose: '#FB7185',
+  // Semantic Kite radius contract (AGENTS.md)
+  radiusControl: 8,
+  radiusCard: 12,
+  radiusDialog: 14,
+  radiusPill: 9999,
+  fontSans: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+  fontMono: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+} as const;

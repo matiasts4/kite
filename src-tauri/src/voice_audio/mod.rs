@@ -6,9 +6,9 @@ pub mod ring_buffer;
 pub mod stt_ws;
 
 use capture::{
-    ensure_capture_started, finish_capture_turn, get_capture_status, list_input_devices,
-    mark_speech_start, set_capture_muted, snapshot_capture_turn_wav, subscribe_capture_frames,
-    NativeAudioInputDevice, NativeCaptureStatus,
+    ensure_capture_started, finish_capture_turn, get_capture_status, inject_virtual_wav,
+    list_input_devices, mark_speech_start, set_capture_muted, snapshot_capture_turn_wav,
+    subscribe_capture_frames, NativeAudioInputDevice, NativeCaptureStatus,
 };
 use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
@@ -272,4 +272,33 @@ pub async fn voice_audio_status() -> NativeCaptureStatus {
     tauri::async_runtime::spawn_blocking(get_capture_status)
         .await
         .unwrap_or_else(|_| get_capture_status())
+}
+
+#[tauri::command]
+pub async fn voice_audio_inject_wav(
+    wav_base64: String,
+    chunk_ms: Option<u32>,
+    realtime_pacing: Option<bool>,
+) -> Value {
+    use base64::Engine;
+    let decoded = match base64::engine::general_purpose::STANDARD.decode(wav_base64.trim()) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return json!({
+                "ok": false,
+                "injectedSamples": 0,
+                "error": format!("Invalid wav_base64: {err}")
+            });
+        }
+    };
+    let safe_chunk_ms = chunk_ms.unwrap_or(40);
+    let safe_pacing = realtime_pacing.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        match inject_virtual_wav(&decoded, safe_chunk_ms, safe_pacing) {
+            Ok(samples) => json!({ "ok": true, "injectedSamples": samples }),
+            Err(err) => json!({ "ok": false, "injectedSamples": 0, "error": err }),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "injectedSamples": 0, "error": e.to_string() }))
 }

@@ -1,5 +1,9 @@
-use crate::audio_ducking::{probe_microphone_privacy_status, MicrophoneAccessDiagnostic};
-use crate::voice_audio::resampler::{encode_pcm16_wav, resample_f32_to_pcm16_mono};
+use crate::audio_ducking::{
+    env_flag_truthy, probe_microphone_privacy_status, MicrophoneAccessDiagnostic,
+};
+use crate::voice_audio::resampler::{
+    compute_pcm16_rms, encode_pcm16_wav, resample_f32_to_pcm16_mono,
+};
 use crate::voice_audio::ring_buffer::Pcm16RingBuffer;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::{Deserialize, Serialize};
@@ -145,7 +149,37 @@ fn capture_slot() -> &'static Mutex<Option<CaptureControl>> {
     ACTIVE_CAPTURE.get_or_init(|| Mutex::new(None))
 }
 
+pub fn env_flag_is_virtual_mic(
+    virtual_mic_env: Option<&str>,
+    audio_test_mode_env: Option<&str>,
+) -> bool {
+    if env_flag_truthy(virtual_mic_env) {
+        return true;
+    }
+    matches!(
+        audio_test_mode_env
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("virtual")
+    )
+}
+
+pub fn is_virtual_mic_enabled() -> bool {
+    let vmic = std::env::var("KITE_VIRTUAL_MIC").ok();
+    let mode = std::env::var("KITE_AUDIO_TEST_MODE").ok();
+    env_flag_is_virtual_mic(vmic.as_deref(), mode.as_deref())
+}
+
 pub fn list_input_devices() -> Vec<NativeAudioInputDevice> {
+    if is_virtual_mic_enabled() {
+        return vec![NativeAudioInputDevice {
+            id: "virtual:kite-test-mic".to_string(),
+            name: "Kite Virtual Test Microphone".to_string(),
+            is_default: true,
+            sample_rate: 16000,
+            channels: 1,
+        }];
+    }
     let host = cpal::default_host();
     let default_name = host
         .default_input_device()
@@ -222,6 +256,48 @@ fn select_cpal_input_device(preferred_id: Option<&str>) -> Result<cpal::Device, 
         .ok_or_else(|| "No default audio input device available.".to_string())
 }
 
+fn emit_voice_audio_level(
+    level: f32,
+    rms: f32,
+    duration_ms: u64,
+    sample_rate: u32,
+    last_level_bits: &AtomicU32,
+) {
+    last_level_bits.store(level.to_bits(), Ordering::Relaxed);
+    if let Some(handle) = crate::get_app_handle() {
+        let _ = handle.emit(
+            "voice:audio-level",
+            serde_json::json!({
+                "level": level,
+                "rms": rms,
+                "durationMs": duration_ms,
+                "sampleRate": sample_rate
+            }),
+        );
+    }
+}
+
+fn process_captured_pcm16(
+    pcm16: &[i16],
+    muted: &AtomicBool,
+    turn_buffer: &Mutex<SpeechTurnBuffer>,
+    frame_tx: &broadcast::Sender<Vec<i16>>,
+    last_level_bits: &AtomicU32,
+) -> bool {
+    if muted.load(Ordering::Relaxed) {
+        last_level_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        return false;
+    }
+    if pcm16.is_empty() {
+        return false;
+    }
+    if let Ok(mut tb) = turn_buffer.lock() {
+        tb.record_incoming(pcm16, false);
+    }
+    let _ = frame_tx.send(pcm16.to_vec());
+    true
+}
+
 fn build_device_stream(
     device: &cpal::Device,
     target_rate: u32,
@@ -249,19 +325,10 @@ fn build_device_stream(
         let last_level_bits = Arc::clone(&last_level_bits);
         let emit_acc = Arc::clone(&emit_acc);
         move |mono_f32: &[f32]| {
-            let is_muted = muted.load(Ordering::Relaxed);
-            if is_muted {
-                last_level_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
-                return;
-            }
             let pcm16 = resample_f32_to_pcm16_mono(mono_f32, src_rate, src_channels, target_rate);
-            if pcm16.is_empty() {
+            if !process_captured_pcm16(&pcm16, &muted, &turn_buffer, &frame_tx, &last_level_bits) {
                 return;
             }
-            if let Ok(mut tb) = turn_buffer.lock() {
-                tb.record_incoming(&pcm16, false);
-            }
-            let _ = frame_tx.send(pcm16.clone());
 
             let emit_payload = if let Ok(mut acc) = emit_acc.lock() {
                 for &s in &pcm16 {
@@ -273,7 +340,6 @@ fn build_device_stream(
                 if elapsed_ms >= 33 && acc.2 > 0 {
                     let rms = ((acc.1 / acc.2 as f64).sqrt() as f32).clamp(0.0, 1.0);
                     let level = (rms * 3.5).clamp(0.0, 1.0);
-                    last_level_bits.store(level.to_bits(), Ordering::Relaxed);
                     acc.0 = Instant::now();
                     acc.1 = 0.0;
                     acc.2 = 0;
@@ -286,17 +352,7 @@ fn build_device_stream(
             };
 
             if let Some((level, rms, duration_ms)) = emit_payload {
-                if let Some(handle) = crate::get_app_handle() {
-                    let _ = handle.emit(
-                        "voice:audio-level",
-                        serde_json::json!({
-                            "level": level,
-                            "rms": rms,
-                            "durationMs": duration_ms,
-                            "sampleRate": target_rate
-                        }),
-                    );
-                }
+                emit_voice_audio_level(level, rms, duration_ms, target_rate, &last_level_bits);
             }
         }
     };
@@ -371,6 +427,25 @@ pub fn start_capture(
     let muted = Arc::new(AtomicBool::new(false));
     let device_name = Arc::new(Mutex::new(None));
     let last_level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+
+    if is_virtual_mic_enabled() {
+        if let Ok(mut guard) = device_name.lock() {
+            *guard = Some("Kite Virtual Test Microphone".to_string());
+        }
+        let mut slot = capture_slot().lock().unwrap();
+        *slot = Some(CaptureControl {
+            stop_flag,
+            muted,
+            turn_buffer,
+            frame_tx,
+            device_name,
+            device_pref: device_id,
+            target_sample_rate: safe_rate,
+            last_level_bits,
+            join_handle: None,
+        });
+        return Ok(frame_rx);
+    }
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
 
@@ -631,6 +706,156 @@ pub fn get_capture_status() -> NativeCaptureStatus {
     }
 }
 
+/// Decodes a standard RIFF/WAVE PCM16 buffer into mono PCM16 samples at `target_rate`.
+pub fn decode_wav_to_pcm16_mono(wav_bytes: &[u8], target_rate: u32) -> Result<Vec<i16>, String> {
+    if wav_bytes.len() < 44 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+        return Err("Invalid WAV container header (expected RIFF/WAVE).".to_string());
+    }
+
+    let mut offset = 12usize;
+    let mut fmt_channels: Option<u16> = None;
+    let mut fmt_rate: Option<u32> = None;
+    let mut fmt_bits: Option<u16> = None;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while offset + 8 <= wav_bytes.len() {
+        let chunk_id = &wav_bytes[offset..offset + 4];
+        let chunk_len = u32::from_le_bytes([
+            wav_bytes[offset + 4],
+            wav_bytes[offset + 5],
+            wav_bytes[offset + 6],
+            wav_bytes[offset + 7],
+        ]) as usize;
+        let data_start = offset + 8;
+        let data_end = data_start.saturating_add(chunk_len).min(wav_bytes.len());
+        if chunk_id == b"fmt " && data_end - data_start >= 16 {
+            let audio_format = u16::from_le_bytes([wav_bytes[data_start], wav_bytes[data_start + 1]]);
+            if audio_format != 1 {
+                return Err(format!("Unsupported WAV format {audio_format}; expected PCM (1)."));
+            }
+            fmt_channels = Some(u16::from_le_bytes([
+                wav_bytes[data_start + 2],
+                wav_bytes[data_start + 3],
+            ]));
+            fmt_rate = Some(u32::from_le_bytes([
+                wav_bytes[data_start + 4],
+                wav_bytes[data_start + 5],
+                wav_bytes[data_start + 6],
+                wav_bytes[data_start + 7],
+            ]));
+            fmt_bits = Some(u16::from_le_bytes([
+                wav_bytes[data_start + 14],
+                wav_bytes[data_start + 15],
+            ]));
+        } else if chunk_id == b"data" {
+            data_slice = Some(&wav_bytes[data_start..data_end]);
+            break;
+        }
+        let pad = chunk_len % 2;
+        let next = data_start.saturating_add(chunk_len).saturating_add(pad);
+        if next <= offset {
+            break;
+        }
+        offset = next;
+    }
+
+    let channels = fmt_channels.ok_or_else(|| "WAV missing fmt chunk.".to_string())?.max(1);
+    let src_rate = fmt_rate.ok_or_else(|| "WAV missing sample rate.".to_string())?;
+    let bits = fmt_bits.unwrap_or(16);
+    if bits != 16 {
+        return Err(format!("Unsupported WAV bits per sample {bits}; expected 16."));
+    }
+    let raw_data = data_slice.ok_or_else(|| "WAV missing data chunk.".to_string())?;
+    let sample_count = raw_data.len() / 2;
+    if sample_count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut interleaved_f32 = Vec::with_capacity(sample_count);
+    for pair in raw_data.chunks_exact(2) {
+        let s = i16::from_le_bytes([pair[0], pair[1]]);
+        interleaved_f32.push(s as f32 / 32768.0);
+    }
+
+    Ok(resample_f32_to_pcm16_mono(
+        &interleaved_f32,
+        src_rate,
+        channels,
+        target_rate,
+    ))
+}
+
+fn inject_virtual_pcm16_into_slot(
+    pcm16: &[i16],
+    chunk_ms: u32,
+    realtime_pacing: bool,
+) -> Result<usize, String> {
+    if pcm16.is_empty() {
+        return Ok(0);
+    }
+
+    let (stop_flag, muted, turn_buffer, frame_tx, last_level_bits, target_rate) = {
+        let slot = capture_slot().lock().unwrap();
+        let ctrl = slot
+            .as_ref()
+            .ok_or_else(|| "No active capture session; call voice_audio_start_capture first.".to_string())?;
+        (
+            Arc::clone(&ctrl.stop_flag),
+            Arc::clone(&ctrl.muted),
+            Arc::clone(&ctrl.turn_buffer),
+            ctrl.frame_tx.clone(),
+            Arc::clone(&ctrl.last_level_bits),
+            ctrl.target_sample_rate,
+        )
+    };
+
+    let safe_chunk_ms = chunk_ms.clamp(10, 100);
+    let chunk_samples = ((target_rate as usize) * (safe_chunk_ms as usize) / 1000).max(160);
+    let sleep_ms = if realtime_pacing {
+        safe_chunk_ms as u64
+    } else {
+        20
+    };
+
+    let mut injected = 0usize;
+    for chunk in pcm16.chunks(chunk_samples) {
+        if stop_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if process_captured_pcm16(chunk, &muted, &turn_buffer, &frame_tx, &last_level_bits) {
+            let rms = compute_pcm16_rms(chunk);
+            let level = (rms * 3.5).clamp(0.0, 1.0);
+            emit_voice_audio_level(level, rms, safe_chunk_ms as u64, target_rate, &last_level_bits);
+            injected += chunk.len();
+        }
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+    }
+
+    Ok(injected)
+}
+
+/// Injects WAV audio into the active virtual microphone capture session without touching OS hardware.
+pub fn inject_virtual_wav(
+    wav_bytes: &[u8],
+    chunk_ms: u32,
+    realtime_pacing: bool,
+) -> Result<usize, String> {
+    if !is_virtual_mic_enabled() {
+        return Err(
+            "Virtual mic injection requires KITE_VIRTUAL_MIC=1 or KITE_AUDIO_TEST_MODE=virtual."
+                .to_string(),
+        );
+    }
+    let target_rate = {
+        let slot = capture_slot().lock().unwrap();
+        slot.as_ref()
+            .map(|c| c.target_sample_rate)
+            .ok_or_else(|| "No active capture session; call voice_audio_start_capture first.".to_string())?
+    };
+    let pcm16 = decode_wav_to_pcm16_mono(wav_bytes, target_rate)?;
+    inject_virtual_pcm16_into_slot(&pcm16, chunk_ms, realtime_pacing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,5 +943,71 @@ mod tests {
         let finished = tb.finish_turn(false, 0, false).expect("final turn");
         assert_eq!(finished.len(), 12000);
         assert!(!tb.speech_open);
+    }
+
+    #[test]
+    fn env_flag_is_virtual_mic_matches_supported_values_purely() {
+        assert!(!env_flag_is_virtual_mic(None, None));
+        assert!(env_flag_is_virtual_mic(Some("1"), None));
+        assert!(env_flag_is_virtual_mic(Some("TRUE"), None));
+        assert!(env_flag_is_virtual_mic(None, Some("virtual")));
+        assert!(env_flag_is_virtual_mic(None, Some("VIRTUAL")));
+        assert!(!env_flag_is_virtual_mic(None, Some("silent")));
+        assert!(!env_flag_is_virtual_mic(Some("0"), Some("hardware")));
+    }
+
+    #[test]
+    fn decode_wav_to_pcm16_mono_roundtrips_16k_and_resamples_stereo_48k() {
+        let mono_src: Vec<i16> = (0..1600)
+            .map(|i| (((i as f32 / 16000.0) * 440.0 * std::f32::consts::TAU).sin() * 12000.0) as i16)
+            .collect();
+        let wav = encode_pcm16_wav(&mono_src, 16000);
+        let decoded = decode_wav_to_pcm16_mono(&wav, 16000).expect("decoded 16k wav");
+        assert_eq!(decoded.len(), mono_src.len());
+        assert!((decoded[100] as i32 - mono_src[100] as i32).abs() <= 1);
+
+        // Stereo 48k WAV -> resampled mono 16k
+        let frames_48k = 4800usize;
+        let data_bytes = (frames_48k * 2 * 2) as u32;
+        let mut stereo_wav = Vec::with_capacity(44 + data_bytes as usize);
+        stereo_wav.extend_from_slice(b"RIFF");
+        stereo_wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        stereo_wav.extend_from_slice(b"WAVE");
+        stereo_wav.extend_from_slice(b"fmt ");
+        stereo_wav.extend_from_slice(&16u32.to_le_bytes());
+        stereo_wav.extend_from_slice(&1u16.to_le_bytes());
+        stereo_wav.extend_from_slice(&2u16.to_le_bytes());
+        stereo_wav.extend_from_slice(&48000u32.to_le_bytes());
+        stereo_wav.extend_from_slice(&(48000u32 * 4).to_le_bytes());
+        stereo_wav.extend_from_slice(&4u16.to_le_bytes());
+        stereo_wav.extend_from_slice(&16u16.to_le_bytes());
+        stereo_wav.extend_from_slice(b"data");
+        stereo_wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..frames_48k {
+            let s = (((i as f32 / 48000.0) * 330.0 * std::f32::consts::TAU).sin() * 10000.0) as i16;
+            stereo_wav.extend_from_slice(&s.to_le_bytes());
+            stereo_wav.extend_from_slice(&s.to_le_bytes());
+        }
+        let downsampled = decode_wav_to_pcm16_mono(&stereo_wav, 16000).expect("decoded 48k stereo");
+        assert!((downsampled.len() as i32 - 1600).abs() <= 2);
+        assert!(compute_pcm16_rms(&downsampled) > 0.15);
+    }
+
+    #[test]
+    fn process_captured_pcm16_respects_mute_and_feeds_turn_buffer_and_broadcast() {
+        let tb = Mutex::new(SpeechTurnBuffer::new(16000));
+        let (tx, mut rx) = broadcast::channel::<Vec<i16>>(8);
+        let muted = AtomicBool::new(false);
+        let level_bits = AtomicU32::new(0);
+
+        let samples = vec![4000i16; 640];
+        assert!(process_captured_pcm16(&samples, &muted, &tb, &tx, &level_bits));
+        let received = rx.try_recv().expect("broadcast chunk");
+        assert_eq!(received.len(), 640);
+        assert_eq!(tb.lock().unwrap().ring_buffer.len(), 640);
+
+        muted.store(true, Ordering::SeqCst);
+        assert!(!process_captured_pcm16(&samples, &muted, &tb, &tx, &level_bits));
+        assert!(rx.try_recv().is_err());
     }
 }

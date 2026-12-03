@@ -108,10 +108,85 @@ fn normalize_overlap_word(word: &str) -> String {
         .to_lowercase()
 }
 
+fn is_closing_punct_char(ch: char) -> bool {
+    matches!(ch, ',' | '.' | ';' | ':' | '!' | '?' | '…' | ')' | ']')
+}
+
+fn normalize_punctuation_spacing(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if !is_closing_punct_char(ch) {
+                out.push(' ');
+            }
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn extract_content_words(words: &[&str]) -> Vec<(String, usize)> {
+    words
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, word)| {
+            let norm = normalize_overlap_word(word);
+            if norm.is_empty() {
+                None
+            } else {
+                Some((norm, idx))
+            }
+        })
+        .collect()
+}
+
+fn content_slices_equal(a: &[(String, usize)], b: &[(String, usize)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|((lhs, _), (rhs, _))| lhs == rhs)
+}
+
+fn is_revised_full_utterance(
+    head_content: &[(String, usize)],
+    tail_content: &[(String, usize)],
+) -> bool {
+    if head_content.len() < 6 || tail_content.len() < (head_content.len() * 4) / 5 {
+        return false;
+    }
+    let opening_match = head_content[0].0 == tail_content[0].0
+        && head_content[1].0 == tail_content[1].0
+        && head_content[2].0 == tail_content[2].0;
+    if !opening_match {
+        return false;
+    }
+    let mut tail_counts = std::collections::HashMap::<&str, usize>::new();
+    for (word, _) in tail_content {
+        *tail_counts.entry(word.as_str()).or_insert(0) += 1;
+    }
+    let mut matched = 0usize;
+    for (word, _) in head_content {
+        if let Some(count) = tail_counts.get_mut(word.as_str()) {
+            if *count > 0 {
+                *count -= 1;
+                matched += 1;
+            }
+        }
+    }
+    matched * 5 >= head_content.len() * 4
+}
+
 /// Joins committed speech text with a new partial/final segment on word boundaries.
 pub fn join_speech_partial(stable: &str, interim: &str) -> String {
-    let head = stable.trim();
-    let tail = interim.trim();
+    let head_owned = normalize_punctuation_spacing(stable);
+    let tail_owned = normalize_punctuation_spacing(interim);
+    let head = head_owned.as_str();
+    let tail = tail_owned.as_str();
     if head.is_empty() {
         return tail.to_string();
     }
@@ -127,30 +202,52 @@ pub fn join_speech_partial(stable: &str, interim: &str) -> String {
 
     let head_words: Vec<&str> = head.split_whitespace().collect();
     let tail_words: Vec<&str> = tail.split_whitespace().collect();
-    let head_norm: Vec<String> = head_words.iter().map(|w| normalize_overlap_word(w)).collect();
-    let tail_norm: Vec<String> = tail_words.iter().map(|w| normalize_overlap_word(w)).collect();
+    let head_content = extract_content_words(&head_words);
+    let tail_content = extract_content_words(&tail_words);
 
-    if !head_norm.is_empty()
-        && tail_norm.len() >= head_norm.len()
-        && head_norm.iter().all(|w| !w.is_empty())
-        && head_norm.as_slice() == &tail_norm[..head_norm.len()]
+    if !head_content.is_empty()
+        && tail_content.len() >= head_content.len()
+        && content_slices_equal(&head_content, &tail_content[..head_content.len()])
     {
-        if tail_words.len() == head_words.len() {
+        if tail_content.len() == head_content.len() {
             return head.to_string();
         }
-        return format!("{head} {}", tail_words[head_words.len()..].join(" "));
+        let next_idx = tail_content[head_content.len() - 1].1 + 1;
+        let suffix = tail_words[next_idx..].join(" ");
+        return if suffix.trim().is_empty() {
+            head.to_string()
+        } else {
+            format!("{head} {}", suffix.trim())
+        };
     }
 
-    let max_words = head_words.len().min(tail_words.len());
+    let max_words = head_content.len().min(tail_content.len());
     for size in (1..=max_words).rev() {
-        let head_slice = &head_norm[head_words.len() - size..];
-        let tail_slice = &tail_norm[..size];
-        if head_slice == tail_slice && head_slice.iter().all(|w| !w.is_empty()) {
-            if tail_words.len() == size {
+        let head_slice = &head_content[head_content.len() - size..];
+        let tail_slice = &tail_content[..size];
+        if content_slices_equal(head_slice, tail_slice) {
+            if tail_content.len() == size {
                 return head.to_string();
             }
-            return format!("{head} {}", tail_words[size..].join(" "));
+            let next_idx = tail_content[size - 1].1 + 1;
+            let suffix = tail_words[next_idx..].join(" ");
+            return if suffix.trim().is_empty() {
+                head.to_string()
+            } else {
+                format!("{head} {}", suffix.trim())
+            };
         }
+    }
+
+    if head_content.len() > tail_content.len()
+        && !tail_content.is_empty()
+        && content_slices_equal(&head_content[..tail_content.len()], &tail_content)
+    {
+        return head.to_string();
+    }
+
+    if is_revised_full_utterance(&head_content, &tail_content) {
+        return tail.to_string();
     }
 
     let head_chars: Vec<char> = head.chars().collect();
@@ -291,6 +388,29 @@ pub async fn stream_pcm_to_stt_ws(
     .await
 }
 
+async fn drain_buffered_pcm<S>(
+    rx: &mut broadcast::Receiver<Vec<i16>>,
+    write: &mut S,
+) -> Result<(), String>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    loop {
+        match rx.try_recv() {
+            Ok(pcm) if !pcm.is_empty() => {
+                let bytes = pcm16_to_le_bytes(&pcm);
+                if write.send(Message::Binary(bytes)).await.is_err() {
+                    return Err("STT WebSocket send interrupted".to_string());
+                }
+            }
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+            Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed) => {
+                return Ok(());
+            }
+        }
+    }
+}
+
 pub async fn stream_pcm_to_stt_ws_with_preroll(
     api_key: &str,
     base_url: &str,
@@ -333,10 +453,20 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
     let flush_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(flush_sleep);
 
+    if *stop_rx.borrow_and_update() {
+        drain_buffered_pcm(&mut rx, &mut write).await?;
+        flushing = true;
+        let _ = write.send(Message::Text(r#"{"type":"audio.done"}"#.to_string())).await;
+        flush_sleep
+            .as_mut()
+            .reset(tokio::time::Instant::now() + Duration::from_millis(1100));
+    }
+
     loop {
         tokio::select! {
             _ = stop_rx.changed(), if !flushing => {
                 if *stop_rx.borrow() {
+                    drain_buffered_pcm(&mut rx, &mut write).await?;
                     flushing = true;
                     let _ = write.send(Message::Text(r#"{"type":"audio.done"}"#.to_string())).await;
                     flush_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1100));
@@ -706,5 +836,109 @@ mod tests {
         assert_eq!(binary_frames[0], vec![100u8, 0, 56, 255]); // 100i16, -200i16 LE
         assert_eq!(binary_frames[1], vec![44u8, 1, 112, 254]); // 300i16, -400i16 LE
         assert_eq!(final_transcript, "hola mundo cómo estás");
+    }
+
+    #[test]
+    fn join_speech_partial_deduplicates_standalone_punctuation_tokens() {
+        let first = "Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto a , el funcionamiento de ti. En general, quiero ver si me escuchas correctamente.";
+        let revised = "Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto a, el funcionamiento de ti. En general, quiero ver si me escuchas correctamente.";
+        assert_eq!(join_speech_partial(first, revised), revised);
+
+        let extended = format!("{revised} Avísame por favor.");
+        assert_eq!(join_speech_partial(first, &extended), extended);
+    }
+
+    #[test]
+    fn join_speech_partial_deduplicates_revised_full_utterance_with_minor_mid_edit() {
+        let first = "Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto a el funcionamiento general del sistema hoy.";
+        let revised = "Okay, Argos, te cuento un poco de cómo estamos avanzando en cuanto al funcionamiento general del sistema hoy.";
+        assert_eq!(join_speech_partial(first, revised), revised);
+    }
+
+    #[test]
+    fn join_speech_partial_never_truncates_strict_sub_prefix() {
+        let full = "uno dos tres cuatro cinco seis siete ocho";
+        let lagging = "uno dos tres cuatro cinco seis siete";
+        assert_eq!(join_speech_partial(full, lagging), full);
+    }
+
+    #[tokio::test]
+    async fn stream_pcm_to_stt_ws_flushes_when_stop_arrives_before_connect() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            // Simulate realistic TLS/WS handshake latency while caller already stopped
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut ws_tx, mut ws_rx) = ws_stream.split();
+            let mut rx_pcm_bytes: Vec<u8> = Vec::new();
+            let mut saw_done = false;
+
+            while let Some(Ok(msg)) = ws_rx.next().await {
+                match msg {
+                    Message::Binary(bytes) => {
+                        rx_pcm_bytes.extend_from_slice(&bytes);
+                    }
+                    Message::Text(txt) if txt.contains(r#""type":"audio.done""#) => {
+                        saw_done = true;
+                        ws_tx
+                            .send(Message::Text(
+                                r#"{"type":"transcript","text":"pará un segundo","is_final":true}"#
+                                    .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        ws_tx
+                            .send(Message::Text(r#"{"type":"done"}"#.to_string()))
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            (rx_pcm_bytes, saw_done)
+        });
+
+        let (frame_tx, frame_rx) = broadcast::channel::<Vec<i16>>(8);
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let base_url = format!("http://{addr}/v1");
+
+        // Pre-send buffered live frames and pre-observe stop=true (like after a clone/borrow)
+        frame_tx.send(vec![400i16, -400i16]).unwrap();
+        stop_tx.send(true).unwrap();
+        let _ = *stop_rx.borrow_and_update();
+
+        let client_task = tokio::spawn(async move {
+            stream_pcm_to_stt_ws_with_preroll(
+                "xai-test-key",
+                &base_url,
+                "es-ES",
+                16000,
+                Vec::new(),
+                frame_rx,
+                stop_rx,
+            )
+            .await
+        });
+
+        let final_transcript = tokio::time::timeout(Duration::from_secs(2), client_task)
+            .await
+            .expect("STT WS stream must flush immediately without timing out")
+            .unwrap()
+            .unwrap();
+        let (rx_pcm_bytes, saw_done) = tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(rx_pcm_bytes, vec![144u8, 1, 112, 254]); // [400i16, -400i16] LE
+        assert!(saw_done, "server should receive audio.done even when stopped pre-connect");
+        assert_eq!(final_transcript, "pará un segundo");
     }
 }

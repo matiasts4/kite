@@ -20,8 +20,8 @@ export type ZedStripOrbState =
   | 'error'
   | 'muted';
 
-/** Llama/Cloudflare can take longer than a short UI beat; 15s aborted the call before it returned. */
-export const OPERATOR_TURN_TIMEOUT_MS = 45_000;
+/** Headless CLI providers allow up to 60s on cold startup; keep a 15s outer margin so the UI does not orphan active turns. */
+export const OPERATOR_TURN_TIMEOUT_MS = 75_000;
 
 export const OPERATOR_TURN_TIMEOUT_MESSAGE = 'La orden no terminó a tiempo.';
 
@@ -29,6 +29,15 @@ export class OperatorTurnTimeoutError extends Error {
   constructor() {
     super(OPERATOR_TURN_TIMEOUT_MESSAGE);
     this.name = 'OperatorTurnTimeoutError';
+  }
+}
+
+export const OPERATOR_TURN_INTERRUPTED_MESSAGE = 'Turno interrumpido por el usuario.';
+
+export class OperatorTurnInterruptedError extends Error {
+  constructor() {
+    super(OPERATOR_TURN_INTERRUPTED_MESSAGE);
+    this.name = 'OperatorTurnInterruptedError';
   }
 }
 

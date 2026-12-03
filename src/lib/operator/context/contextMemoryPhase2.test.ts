@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
+  buildEnrichedTurnContext,
   filterTerminalsForWorkspace,
   filterThreadsForWorkspace,
   formatWorkspaceRosterForPrompt,
   resetWorkspaceSnapshotCacheForTests,
 } from './workspaceSnapshot';
+import * as ipc from '../../ipc';
+import { ctxClient } from './ctxClient';
 import {
   loadWorkspaceEpisodicMemory,
   recordDelegation,
@@ -215,5 +218,61 @@ describe('SETH Voice Mode — Phase 2 (Workspace Isolation, Unified Inspection, 
     });
     expect(roster).toContain('Terminales activas en este proyecto (8):');
     expect(roster).not.toContain('Agent9');
+  });
+
+  it('S4/S5: scopes project ctxClient shares cleanly and exposes bounded getProjectPulse API', async () => {
+    ctxClient.resetForTests();
+    await ctxClient.sharePut('brief:1', 'Alpha ctx', { scope: 'project', scopeId: 'ws-alpha' });
+    await ctxClient.sharePut('brief:1', 'Beta ctx', { scope: 'project', scopeId: 'ws-beta' });
+
+    const alphaVal = await ctxClient.shareGet('brief:1', { scope: 'project', scopeId: 'ws-alpha' });
+    const betaVal = await ctxClient.shareGet('brief:1', { scope: 'project', scopeId: 'ws-beta' });
+    expect(alphaVal).toBe('Alpha ctx');
+    expect(betaVal).toBe('Beta ctx');
+    expect(typeof ctxClient.getProjectPulse).toBe('function');
+
+    // Enriched TurnContext picks up configured orchestrator/worker tiers + projectPulse and invalidates on settings change
+    vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    let activeOrchModel = 'orch-v1';
+    vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_subagent_settings') {
+        return {
+          settings: {
+            stack: [{ provider: 'grok', model: 'worker-stack-1', effort: 'low', enabled: true }],
+            defaultDelegation: { provider: 'grok', model: 'worker-stack-1', effort: 'low' },
+            defaultOrchestrator: { provider: 'antigravity', model: activeOrchModel, effort: 'high' },
+            overridePolicy: 'ask',
+          },
+        } as any;
+      }
+      return [] as any;
+    });
+    const flatSpy = vi.spyOn(ipc, 'invokeFlatCommand').mockImplementation(async (cmd: string) => {
+      if (cmd === 'ctx_project_pulse') {
+        return {
+          summary: 'ODD: demo (1/2) | Commits: abc123 init',
+          oddSpecs: [{ slug: 'demo', done: 1, total: 2 }],
+          recentCommits: ['abc123 init'],
+          dirtyDirs: [],
+          sharedKeys: ['brief:1'],
+          tokenCount: 14,
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const ctx1 = await buildEnrichedTurnContext('thread', 'ws-alpha');
+    expect(ctx1.configuredOrchestrator?.model).toBe('orch-v1');
+    expect(ctx1.configuredWorker?.model).toBe('worker-stack-1');
+    expect(ctx1.projectPulse).toContain('ODD: demo (1/2)');
+
+    activeOrchModel = 'orch-v2';
+    window.dispatchEvent(new CustomEvent('kite:subagent-settings-changed'));
+    const ctx2 = await buildEnrichedTurnContext('thread', 'ws-alpha');
+    expect(ctx2.configuredOrchestrator?.model).toBe('orch-v2');
+    expect(flatSpy).toHaveBeenCalledWith(
+      'ctx_project_pulse',
+      expect.objectContaining({ workspaceId: 'ws-alpha', maxTokens: 200 })
+    );
   });
 });

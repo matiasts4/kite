@@ -259,10 +259,21 @@ export const CLOUDFLARE_MODEL_CATALOG: OpenCodeModelOption[] = [
 ];
 
 export const ELEVENLABS_TTS_MODELS = [
+  { id: 'eleven_flash_v2_5', label: 'Eleven Flash v2.5 — Mínima latencia (~75ms, recomendado)' },
   { id: 'eleven_v4_turbo', label: 'Eleven v4 Turbo — Ultrarrápido (~100ms, agentes de voz)' },
-  { id: 'eleven_flash_v2_5', label: 'Eleven Flash v2.5 — Mínima latencia (~75ms)' },
   { id: 'eleven_v4', label: 'Eleven v4 — Máxima fidelidad expresiva (narración)' },
   { id: 'eleven_multilingual_v2', label: 'Eleven Multilingual v2 — Estándar previo' },
+] as const;
+
+export const ELEVENLABS_REALTIME_MODELS = [
+  {
+    id: 'eleven_realtime_v1_mini',
+    label: 'Eleven Realtime v1 Mini — Latencia mínima (~300–500 ms, recomendado)',
+  },
+  {
+    id: 'eleven_realtime_v1_max',
+    label: 'Eleven Realtime v1 Max — Razonamiento previo para herramientas complejas',
+  },
 ] as const;
 
 export const ELEVENLABS_CURATED_VOICES = [

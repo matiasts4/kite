@@ -6,6 +6,9 @@ import {
   splitIntoSpeechSentences,
   truncateTextToHeardMs,
   SentenceStreamChunker,
+  detectAudibleSpeechBounds,
+  getLastTtsPlaybackProbe,
+  clearLastTtsPlaybackProbeForTest,
 } from './ttsNarrator';
 
 describe('TTSNarrator — ElevenLabs Streaming & Browser Speech', () => {
@@ -911,6 +914,727 @@ describe('TTSNarrator — ElevenLabs Streaming & Browser Speech', () => {
       expect(controller.signal.aborted).toBe(true);
       expect(elapsed).toBeLessThan(50);
       unregister();
+    });
+  });
+
+  describe('S3/T3 — ElevenLabs Auto-Preference, WS flush/is_final & Error Telemetry', () => {
+    it('prefers ElevenLabs automatically when elevenlabsApiKey is saved and browser was not explicitly forced', async () => {
+      const { saveOperatorConfig, loadOperatorConfig } = await import('./operatorConfig');
+      saveOperatorConfig({ elevenlabsApiKey: 'xi_auto_pref_key' });
+      expect(loadOperatorConfig().ttsEngine).toBe('elevenlabs');
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: vi.fn().mockResolvedValue(new Blob(['mp3-data'], { type: 'audio/mpeg' })),
+      } as any);
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      try {
+        (globalThis as any).MediaSource = undefined;
+        (globalThis as any).URL = {
+          createObjectURL: vi.fn(() => 'blob:http://localhost/auto-el'),
+          revokeObjectURL: vi.fn(),
+        };
+        (globalThis as any).Audio = class {
+          volume = 1;
+          onplay: (() => void) | null = null;
+          onended: (() => void) | null = null;
+          play() {
+            setTimeout(() => {
+              this.onplay?.();
+              this.onended?.();
+            }, 2);
+            return Promise.resolve();
+          }
+          pause() {}
+        };
+
+        await ttsNarrator.speak('Probando selección automática de ElevenLabs.');
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(String(fetchSpy.mock.calls[0][0])).toContain('api.elevenlabs.io');
+
+        // Explicit user opt-in back to browser must still be honored
+        saveOperatorConfig({ ttsEngine: 'browser' });
+        expect(loadOperatorConfig().ttsEngine).toBe('browser');
+        fetchSpy.mockClear();
+        await ttsNarrator.speak('Ahora usando voz nativa.');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect((globalThis as any).window.speechSynthesis.speak).toHaveBeenCalled();
+      } finally {
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+      }
+    });
+
+    it('sends flush:true on ElevenLabs WS stream-input and accepts snake_case is_final completion', async () => {
+      const sentPayloads: any[] = [];
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      try {
+        (globalThis as any).MediaSource = undefined;
+        (globalThis as any).URL = {
+          createObjectURL: vi.fn(() => 'blob:http://localhost/ws-flush'),
+          revokeObjectURL: vi.fn(),
+        };
+        (globalThis as any).Audio = class {
+          volume = 1;
+          onplay: (() => void) | null = null;
+          onended: (() => void) | null = null;
+          play() {
+            setTimeout(() => {
+              this.onplay?.();
+              this.onended?.();
+            }, 2);
+            return Promise.resolve();
+          }
+          pause() {}
+        };
+
+        class SnakeCaseWs {
+          readyState = 1;
+          onopen: (() => void) | null = null;
+          onmessage: ((ev: { data: string }) => void) | null = null;
+          onerror: ((ev: any) => void) | null = null;
+          onclose: (() => void) | null = null;
+          send(data: string) {
+            const parsed = JSON.parse(data);
+            sentPayloads.push(parsed);
+            if (typeof parsed.text === 'string' && parsed.text.trim().length > 0) {
+              setTimeout(() => {
+                this.onmessage?.({
+                  data: JSON.stringify({
+                    audio: btoa('fake-mp3-snake'),
+                    is_final: true,
+                  }),
+                });
+              }, 2);
+            }
+          }
+          close() {
+            this.readyState = 3;
+          }
+        }
+
+        await ttsNarrator.speak('Probando flush y snake_case is_final.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_flush_key',
+          wsFactory: () => new SnakeCaseWs() as any,
+        });
+
+        const textMsg = sentPayloads.find(
+          (p) => typeof p.text === 'string' && p.text.trim().length > 0
+        );
+        expect(textMsg).toBeDefined();
+        expect(textMsg.flush).toBe(true);
+        ttsNarrator.closePersistentTtsSocket();
+      } finally {
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+      }
+    });
+
+    it('emits structured tts.error trace telemetry when ElevenLabs fails before falling back', async () => {
+      const { subscribeTrace } = await import('./trace/trace');
+      const events: any[] = [];
+      const unsub = subscribeTrace((ev) => events.push(ev));
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: false,
+        status: 422,
+        statusText: 'Unprocessable Entity',
+        text: vi.fn().mockResolvedValue('{"detail":"quota_exceeded"}'),
+      } as any);
+
+      try {
+        await ttsNarrator.speak('Prueba de traza de error ElevenLabs.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_quota_key',
+          turnId: 'turn-tts-err-1',
+        });
+
+        const errEv = events.find((e) => e.ev === 'tts.error');
+        expect(errEv).toBeDefined();
+        expect(errEv.turnId).toBe('turn-tts-err-1');
+        expect(errEv.error).toContain('422');
+      } finally {
+        unsub();
+      }
+    });
+
+    it('S5/T5: acquires and releases agent_speaking audio ducking hold around TTS playback even when mic is inactive', async () => {
+      const duckMod = await import('./voice/audioDucking');
+      const acqSpy = vi.spyOn(duckMod, 'acquireAudioDuckingHold').mockResolvedValue(undefined);
+      const relSpy = vi.spyOn(duckMod, 'releaseAudioDuckingHold').mockResolvedValue(undefined);
+
+      try {
+        await ttsNarrator.speak('Aviso proactivo de Argos con micrófono muteado.', {
+          engine: 'browser',
+        });
+
+        expect(acqSpy).toHaveBeenCalledWith('agent_speaking', { suppressCue: true });
+        expect(relSpy).toHaveBeenCalledWith('agent_speaking', { suppressCue: true });
+      } finally {
+        acqSpy.mockRestore();
+        relSpy.mockRestore();
+      }
+    });
+
+    it('S5/T5: releases agent_speaking hold on streaming queue abort and recovers after external releaseAllAudioDuckingHolds', async () => {
+      const duckMod = await import('./voice/audioDucking');
+      duckMod._resetAudioContextForTesting();
+
+      const queue = ttsNarrator.createStreamingQueue({ engine: 'browser' });
+      queue.enqueue('Primera frase en cola que será abortada.');
+      expect(duckMod.isAudioDuckingHoldActive('agent_speaking')).toBe(true);
+
+      const cancelSpy = (globalThis as any).window.speechSynthesis.cancel;
+      cancelSpy.mockClear();
+      queue.abort();
+      expect(duckMod.isAudioDuckingHoldActive('agent_speaking')).toBe(false);
+      expect(cancelSpy).toHaveBeenCalled();
+
+      // External clear must never leave TTSNarrator desynced on the next utterance
+      await duckMod.acquireAudioDuckingHold('agent_speaking', { suppressCue: true });
+      await duckMod.releaseAllAudioDuckingHolds({ suppressCue: true });
+      expect(duckMod.isAudioDuckingHoldActive('agent_speaking')).toBe(false);
+
+      const acqSpy = vi.spyOn(duckMod, 'acquireAudioDuckingHold');
+      try {
+        await ttsNarrator.speak('Nueva frase tras limpieza externa.', { engine: 'browser' });
+        expect(acqSpy).toHaveBeenCalledWith('agent_speaking', { suppressCue: true });
+        expect(duckMod.isAudioDuckingHoldActive('agent_speaking')).toBe(false);
+      } finally {
+        acqSpy.mockRestore();
+      }
+    });
+
+    it('S3/T3: closes poisoned persistent ElevenLabs WS on payload.error so subsequent turns open a fresh socket', async () => {
+      let socketCount = 0;
+      const closedSockets: number[] = [];
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: vi.fn().mockResolvedValue(new Blob(['http-recovery'], { type: 'audio/mpeg' })),
+      } as any);
+
+      try {
+        (globalThis as any).MediaSource = undefined;
+        (globalThis as any).URL = {
+          createObjectURL: vi.fn(() => 'blob:http://localhost/ws-poison'),
+          revokeObjectURL: vi.fn(),
+        };
+        (globalThis as any).Audio = class {
+          volume = 1;
+          onplay: (() => void) | null = null;
+          onended: (() => void) | null = null;
+          play() {
+            setTimeout(() => {
+              this.onplay?.();
+              this.onended?.();
+            }, 2);
+            return Promise.resolve();
+          }
+          pause() {}
+        };
+
+        class ErrorOnceWs {
+          id: number;
+          readyState = 1;
+          onopen: (() => void) | null = null;
+          onmessage: ((ev: { data: string }) => void) | null = null;
+          onerror: ((ev: any) => void) | null = null;
+          onclose: (() => void) | null = null;
+          constructor() {
+            this.id = ++socketCount;
+          }
+          send(data: string) {
+            const parsed = JSON.parse(data);
+            if (typeof parsed.text === 'string' && parsed.text.trim().length > 0) {
+              setTimeout(() => {
+                if (this.id === 1) {
+                  this.onmessage?.({ data: JSON.stringify({ error: 'invalid_voice' }) });
+                } else {
+                  this.onmessage?.({
+                    data: JSON.stringify({ audio: btoa('ok-mp3'), is_final: true }),
+                  });
+                }
+              }, 2);
+            }
+          }
+          close() {
+            this.readyState = 3;
+            closedSockets.push(this.id);
+          }
+        }
+
+        await ttsNarrator.speak('Primer intento con error WS.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_poison_test',
+          wsFactory: () => new ErrorOnceWs() as any,
+        });
+        expect(closedSockets).toContain(1);
+
+        await ttsNarrator.speak('Segundo intento en socket limpio.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_poison_test',
+          wsFactory: () => new ErrorOnceWs() as any,
+        });
+        expect(socketCount).toBe(2);
+        ttsNarrator.closePersistentTtsSocket();
+      } finally {
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+      }
+    });
+
+    it('S3/T7: omits deprecated optimize_streaming_latency, bypasses legacy WS for eleven_v4_turbo, and clamps speed to [0.7, 1.2]', async () => {
+      const wsCtorSpy = vi.fn();
+      const originalWs = (globalThis as any).window.WebSocket;
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: vi.fn().mockResolvedValue(new Blob(['v4-mp3'], { type: 'audio/mpeg' })),
+      } as any);
+
+      try {
+        (globalThis as any).window.WebSocket = wsCtorSpy;
+        (globalThis as any).MediaSource = undefined;
+        (globalThis as any).URL = {
+          createObjectURL: vi.fn(() => 'blob:http://localhost/v4-audio'),
+          revokeObjectURL: vi.fn(),
+        };
+        (globalThis as any).Audio = class {
+          volume = 1;
+          onplay: (() => void) | null = null;
+          onended: (() => void) | null = null;
+          play() {
+            setTimeout(() => {
+              this.onplay?.();
+              this.onended?.();
+            }, 2);
+            return Promise.resolve();
+          }
+          pause() {}
+        };
+
+        await ttsNarrator.speak('Probando Eleven v4 Turbo directo por HTTP stream.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_v4_test',
+          elevenlabsModel: 'eleven_v4_turbo',
+          rate: 1.8,
+        });
+
+        // Must skip legacy stream-input WS for eleven_v4_turbo
+        expect(wsCtorSpy).not.toHaveBeenCalled();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchSpy.mock.calls[0];
+        expect(String(url)).not.toContain('optimize_streaming_latency');
+        const body = JSON.parse(String((init as any).body));
+        expect(body.model_id).toBe('eleven_v4_turbo');
+        expect(body.voice_settings.speed).toBe(1.2);
+
+        // And when using eleven_flash_v2_5 via WS, URL must also omit optimize_streaming_latency
+        let capturedWsUrl = '';
+        class CleanWs {
+          readyState = 1;
+          onmessage: ((ev: { data: string }) => void) | null = null;
+          constructor(u: string) {
+            capturedWsUrl = u;
+          }
+          send(data: string) {
+            const p = JSON.parse(data);
+            if (typeof p.text === 'string' && p.text.trim().length > 0) {
+              setTimeout(() => {
+                this.onmessage?.({ data: JSON.stringify({ audio: btoa('flash-mp3'), is_final: true }) });
+              }, 2);
+            }
+          }
+          close() {
+            this.readyState = 3;
+          }
+        }
+        await ttsNarrator.speak('Probando Flash v2.5 por WS limpio.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_flash_test',
+          elevenlabsModel: 'eleven_flash_v2_5',
+          rate: 0.4,
+          wsFactory: (u) => new CleanWs(u) as any,
+        });
+        expect(capturedWsUrl).toContain('model_id=eleven_flash_v2_5');
+        expect(capturedWsUrl).not.toContain('optimize_streaming_latency');
+        ttsNarrator.closePersistentTtsSocket();
+      } finally {
+        (globalThis as any).window.WebSocket = originalWs;
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+      }
+    });
+
+    it('T2: uses native proxy_operator_http_bytes inside Tauri and records elevenlabs_proxy probe', async () => {
+      clearLastTtsPlaybackProbeForTest();
+      const operatorIpc = await import('../ipc/operator');
+      const originalTauri = (window as any).__TAURI_INTERNALS__;
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+
+      (window as any).__TAURI_INTERNALS__ = { invoke: vi.fn() };
+
+      class MockAudio {
+        src = '';
+        volume = 1;
+        paused = true;
+        onplay: (() => void) | null = null;
+        onended: (() => void) | null = null;
+        onerror: ((e: any) => void) | null = null;
+        constructor(src: string) {
+          this.src = src;
+        }
+        play() {
+          this.paused = false;
+          this.onplay?.();
+          setTimeout(() => this.onended?.(), 5);
+          return Promise.resolve();
+        }
+        pause() {
+          this.paused = true;
+        }
+      }
+      (globalThis as any).Audio = MockAudio;
+      (globalThis as any).URL = {
+        createObjectURL: vi.fn(() => 'blob:http://localhost/proxy-audio'),
+        revokeObjectURL: vi.fn(),
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const proxySpy = vi.spyOn(operatorIpc, 'proxyOperatorHttpBytes').mockResolvedValue({
+        success: true,
+        status: 200,
+        contentType: 'audio/mpeg',
+        bodyBase64: btoa('mock-elevenlabs-mp3-bytes'),
+        byteLength: 25,
+        latencyMs: 42,
+      });
+
+      try {
+        const onEnd = vi.fn();
+        await ttsNarrator.speak('Hola desde el proxy nativo de ElevenLabs.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_native_proxy_test',
+          elevenlabsModel: 'eleven_v4_turbo',
+          onEnd,
+        });
+
+        expect(proxySpy).toHaveBeenCalledTimes(1);
+        const [reqArg] = proxySpy.mock.calls[0];
+        expect(reqArg.credentialProvider).toBe('elevenlabs');
+        expect(reqArg.url).toContain('/v1/text-to-speech/');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(onEnd).toHaveBeenCalled();
+
+        const probe = getLastTtsPlaybackProbe();
+        expect(probe?.engine).toBe('elevenlabs_proxy');
+        expect(probe?.model).toBe('eleven_v4_turbo');
+        expect(probe?.byteLength).toBe(25);
+      } finally {
+        proxySpy.mockRestore();
+        fetchSpy.mockRestore();
+        if (originalTauri === undefined) {
+          delete (window as any).__TAURI_INTERNALS__;
+        } else {
+          (window as any).__TAURI_INTERNALS__ = originalTauri;
+        }
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        clearLastTtsPlaybackProbeForTest();
+      }
+    });
+
+    it('T2: retries once with eleven_flash_v2_5 when eleven_v4_turbo returns recoverable HTTP 422 model error', async () => {
+      clearLastTtsPlaybackProbeForTest();
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      (globalThis as any).MediaSource = undefined;
+
+      class MockAudio {
+        src = '';
+        volume = 1;
+        paused = true;
+        onplay: (() => void) | null = null;
+        onended: (() => void) | null = null;
+        onerror: ((e: any) => void) | null = null;
+        constructor(src: string) {
+          this.src = src;
+        }
+        play() {
+          this.paused = false;
+          this.onplay?.();
+          setTimeout(() => this.onended?.(), 5);
+          return Promise.resolve();
+        }
+        pause() {
+          this.paused = true;
+        }
+      }
+      (globalThis as any).Audio = MockAudio;
+      (globalThis as any).URL = {
+        createObjectURL: vi.fn(() => 'blob:http://localhost/retry-audio'),
+        revokeObjectURL: vi.fn(),
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 422,
+          statusText: 'Unprocessable Entity',
+          text: async () => '{"detail":{"status":"model_not_found"}}',
+        } as any)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          blob: async () => new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/mpeg' }),
+        } as any);
+
+      try {
+        await ttsNarrator.speak('Probando reintento a Flash v2.5.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_retry_test',
+          elevenlabsModel: 'eleven_v4_turbo',
+        });
+
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        const firstBody = JSON.parse(String((fetchSpy.mock.calls[0][1] as any).body));
+        const secondBody = JSON.parse(String((fetchSpy.mock.calls[1][1] as any).body));
+        expect(firstBody.model_id).toBe('eleven_v4_turbo');
+        expect(secondBody.model_id).toBe('eleven_flash_v2_5');
+        expect((window as any).speechSynthesis.speak).not.toHaveBeenCalled();
+
+        const probe = getLastTtsPlaybackProbe();
+        expect(probe?.engine).toBe('elevenlabs_http');
+        expect(probe?.model).toBe('eleven_flash_v2_5');
+      } finally {
+        fetchSpy.mockRestore();
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+        clearLastTtsPlaybackProbeForTest();
+      }
+    });
+
+    it('T2: records fallbackReason in TtsPlaybackProbe and surfaces non-blocking voiceError during active voice session', async () => {
+      clearLastTtsPlaybackProbeForTest();
+      const { voiceSessionStore } = await import('./voice/voiceSessionStore');
+      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: async () => '{"detail":"invalid_api_key"}',
+      } as any);
+
+      voiceSessionStore.startSession('test-t2-fallback', 'thread');
+
+      try {
+        await ttsNarrator.speak('Aviso visible de respaldo.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_bad_key',
+        });
+
+        expect((window as any).speechSynthesis.speak).toHaveBeenCalled();
+        const probe = getLastTtsPlaybackProbe();
+        expect(probe?.engine).toBe('browser');
+        expect(probe?.statusCode).toBe(401);
+        expect(probe?.fallbackReason).toContain('401');
+
+        const vs = voiceSessionStore.getSnapshot();
+        expect(vs.phase).toBe('active');
+        expect(vs.voiceError?.message).toContain('ElevenLabs');
+      } finally {
+        consoleWarnSpy.mockRestore();
+        fetchSpy.mockRestore();
+        voiceSessionStore.stopSession();
+        clearLastTtsPlaybackProbeForTest();
+      }
+    });
+
+    it('T2/S2: defaults omitted elevenlabsModel to eleven_flash_v2_5 while honoring explicit model overrides', async () => {
+      clearLastTtsPlaybackProbeForTest();
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      (globalThis as any).MediaSource = undefined;
+      (globalThis as any).URL = {
+        createObjectURL: vi.fn(() => 'blob:http://localhost/flash-default-audio'),
+        revokeObjectURL: vi.fn(),
+      };
+      (globalThis as any).Audio = class {
+        volume = 1;
+        onplay: (() => void) | null = null;
+        onended: (() => void) | null = null;
+        play() {
+          setTimeout(() => {
+            this.onplay?.();
+            this.onended?.();
+          }, 2);
+          return Promise.resolve();
+        }
+        pause() {}
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: vi.fn().mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' })),
+      } as any);
+
+      try {
+        await ttsNarrator.speak('Probando modelo Flash por defecto.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_flash_default_test',
+        });
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const body = JSON.parse(String((fetchSpy.mock.calls[0][1] as any).body));
+        expect(body.model_id).toBe('eleven_flash_v2_5');
+        expect(getLastTtsPlaybackProbe()?.model).toBe('eleven_flash_v2_5');
+      } finally {
+        fetchSpy.mockRestore();
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+        clearLastTtsPlaybackProbeForTest();
+      }
+    });
+
+    it('T17: emits onAudioSpan only when real playback starts and forwards SpeechSynthesis onboundary events', async () => {
+      const originalAudio = (globalThis as any).Audio;
+      const originalURL = (globalThis as any).URL;
+      const originalMediaSource = (globalThis as any).MediaSource;
+      (globalThis as any).MediaSource = undefined;
+      (globalThis as any).URL = {
+        createObjectURL: vi.fn(() => 'blob:http://localhost/span-audio'),
+        revokeObjectURL: vi.fn(),
+      };
+
+      const timeline: string[] = [];
+      (globalThis as any).Audio = class {
+        volume = 1;
+        currentTime = 0;
+        duration = 2.4;
+        onplay: (() => void) | null = null;
+        onended: (() => void) | null = null;
+        play() {
+          timeline.push('audio.play');
+          setTimeout(() => {
+            timeline.push('audio.onplay');
+            this.onplay?.();
+            this.currentTime = 2.4;
+            this.onended?.();
+          }, 15);
+          return Promise.resolve();
+        }
+        pause() {}
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        timeline.push('fetch.resolved');
+        return {
+          ok: true,
+          status: 200,
+          blob: vi.fn().mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' })),
+        } as any;
+      });
+
+      const onAudioSpan = vi.fn((span: any) => {
+        timeline.push(`onAudioSpan:${span.durationSec}`);
+      });
+
+      try {
+        await ttsNarrator.speak('Probando sincronización real de audio.', {
+          engine: 'elevenlabs',
+          elevenlabsApiKey: 'xi_span_test',
+          onAudioSpan,
+        } as any);
+
+        expect(onAudioSpan).toHaveBeenCalledTimes(1);
+        expect(onAudioSpan.mock.calls[0][0].durationSec).toBeCloseTo(2.4, 4);
+        expect(typeof onAudioSpan.mock.calls[0][0].getCurrentTime).toBe('function');
+        const idxOnPlay = timeline.indexOf('audio.onplay');
+        const idxSpan = timeline.findIndex((entry) => entry.startsWith('onAudioSpan:'));
+        expect(idxOnPlay).toBeGreaterThan(-1);
+        expect(idxSpan).toBeGreaterThan(idxOnPlay);
+
+        // Also check SpeechSynthesis word boundaries across chunks in speakBrowser
+        const boundaries: Array<{ charIndex: number; charLength: number; spokenLength: number }> = [];
+        const browserAudioSpans: any[] = [];
+        ((window as any).speechSynthesis.speak as ReturnType<typeof vi.fn>).mockImplementationOnce((utt: any) => {
+          setTimeout(() => {
+            utt.onstart?.();
+            utt.onboundary?.({ name: 'word', charIndex: 5, charLength: 5 });
+            utt.onend?.();
+          }, 5);
+        });
+
+        await ttsNarrator.speak('Hola mundo.', {
+          engine: 'browser',
+          onAudioSpan: (s: any) => browserAudioSpans.push(s),
+          onWordBoundary: (b: any) => boundaries.push(b),
+        } as any);
+
+        expect(browserAudioSpans.length).toBeGreaterThanOrEqual(1);
+        expect(boundaries).toEqual([{ charIndex: 5, charLength: 5, spokenLength: 11 }]);
+      } finally {
+        fetchSpy.mockRestore();
+        (globalThis as any).Audio = originalAudio;
+        (globalThis as any).URL = originalURL;
+        (globalThis as any).MediaSource = originalMediaSource;
+      }
+    });
+
+    it('T17: detects audible speech bounds for WebAudio buffers and returns null for silent mocks', () => {
+      const sampleRate = 10000;
+      const duration = 2.0;
+      const samples = new Float32Array(sampleRate * duration);
+      // Fill [0.08s, 1.55s) with audible speech amplitude, leaving pre-roll & trailing silence at 0
+      const startIdx = Math.floor(0.08 * sampleRate);
+      const endIdx = Math.floor(1.55 * sampleRate);
+      for (let i = startIdx; i < endIdx; i += 1) {
+        samples[i] = 0.25;
+      }
+      const speechBuffer = {
+        duration,
+        sampleRate,
+        getChannelData: () => samples,
+      } as unknown as AudioBuffer;
+
+      const bounds = detectAudibleSpeechBounds(speechBuffer);
+      expect(bounds).not.toBeNull();
+      expect(bounds?.leadSec).toBeCloseTo(0.08, 2);
+      expect(bounds?.endSec).toBeCloseTo(1.55, 2);
+
+      // Silent virtual mock buffer returns null so full duration is preserved
+      const silentBuffer = {
+        duration,
+        sampleRate,
+        getChannelData: () => new Float32Array(sampleRate * duration),
+      } as unknown as AudioBuffer;
+      expect(detectAudibleSpeechBounds(silentBuffer)).toBeNull();
+      expect(detectAudibleSpeechBounds({ duration } as unknown as AudioBuffer)).toBeNull();
     });
   });
 });

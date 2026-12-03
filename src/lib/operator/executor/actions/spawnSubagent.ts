@@ -4,17 +4,23 @@
 // from `odd` and `execute` modes, and registering the child run with `subagentReturnWatcher`.
 
 import { invokeCommand } from '../../../ipc';
+import type { SubagentSettings } from '../../../ipc/chat';
 import { appOperatorController } from '../../appOperatorController';
 import { ctxClient } from '../../context/ctxClient';
-import type { ActionReceipt, SubagentDelegationMode, TurnContext } from '../../contract';
+import type { ActionReceipt, ConfiguredTierModel, SubagentDelegationMode, TurnContext } from '../../contract';
 import { trackDelegatedSubagent } from '../../subagentReturnWatcher';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
+import { createDispatchRequestId } from './dispatchId';
 import { formatDelegatedTask, resolveDelegationMode } from './oddBrief';
 
 export interface SpawnSubagentActionPayload {
   type?: 'spawn_subagent';
   cli?: string;
   provider?: string;
+  model?: string;
+  effort?: string;
+  tier?: 'orchestrator' | 'worker';
+  handoffKey?: string;
   role?: string;
   workspace?: 'inherit' | 'share' | 'branch';
   via?: 'thread' | 'terminal';
@@ -48,19 +54,62 @@ export async function executeSpawnSubagentAction(
     mode: args.mode,
     oddMode: args.oddMode,
     targetKind: 'subagent',
+    tier: args.tier,
   });
   const effectiveOddMode =
     effectiveMode === 'odd' || (args.oddMode === true && args.mode !== 'explore');
 
+  let provider = normalizeThreadProvider(args.provider ?? args.cli);
+  let model = args.model?.trim() || undefined;
+  let effort = args.effort?.trim() || undefined;
+
+  let resolvedWorker: ConfiguredTierModel | null | undefined = context?.configuredWorker;
+  const hasTauriBridge =
+    typeof window !== 'undefined' && Boolean((window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+  if (resolvedWorker === undefined && !provider && !model && hasTauriBridge && args.via !== 'terminal') {
+    try {
+      const snap = await invokeCommand<{ settings?: SubagentSettings }>('get_subagent_settings', {
+        workspaceId: context?.workspaceId ?? null,
+      });
+      const firstStack = snap?.settings?.stack?.find((s) => s.enabled);
+      resolvedWorker = snap?.settings?.defaultDelegation ?? firstStack ?? null;
+    } catch (err) {
+      console.warn('[spawnSubagent] Could not load worker defaults:', err);
+    }
+  }
+
+  if (resolvedWorker && (args.tier === 'worker' || (!provider && !model))) {
+    const workerProvider = normalizeThreadProvider(resolvedWorker.provider);
+    if (!provider && workerProvider) {
+      provider = workerProvider;
+    }
+    if (!model && (!provider || (workerProvider && provider === workerProvider))) {
+      model = resolvedWorker.model;
+      if (!effort && resolvedWorker.effort) {
+        effort = resolvedWorker.effort;
+      }
+    }
+  }
+
+  const role =
+    (args.role || '').trim() ||
+    (effectiveOddMode ? 'ODD Planner' : effectiveMode === 'explore' ? 'Explorer' : 'Subagent');
+  const explicitHandoffKey = args.handoffKey?.trim() || undefined;
+  const resolvedHandoffKey =
+    explicitHandoffKey ||
+    (context?.workspaceId
+      ? rawTask.length > 180
+        ? `brief:${role}:${createDispatchRequestId('ctx')}`
+        : `brief:${role}`
+      : undefined);
+  const pointerHandoffKey =
+    explicitHandoffKey || (context?.workspaceId && rawTask.length > 180 ? resolvedHandoffKey : undefined);
   const taskBody = formatDelegatedTask(rawTask, {
     mode: effectiveMode,
     oddMode: effectiveOddMode,
     targetKind: 'subagent',
+    handoffKey: pointerHandoffKey,
   });
-  const provider = normalizeThreadProvider(args.provider ?? args.cli);
-  const role =
-    (args.role || '').trim() ||
-    (effectiveOddMode ? 'ODD Planner' : effectiveMode === 'explore' ? 'Explorer' : 'Subagent');
   const workspaceMode = args.workspace || 'inherit';
 
   if (args.via === 'terminal') {
@@ -92,6 +141,7 @@ export async function executeSpawnSubagentAction(
   const parentThreadId = context?.boundThreadId || vs.boundThreadId || undefined;
 
   const payload: Record<string, unknown> = {
+    id: createDispatchRequestId('run'),
     via: 'thread',
     role,
     workspaceMode,
@@ -102,12 +152,32 @@ export async function executeSpawnSubagentAction(
   if (provider) {
     payload.provider = provider;
   }
+  if (model) {
+    payload.model = model;
+  }
+  if (effort) {
+    payload.effort = effort;
+  }
   if (parentThreadId) {
     payload.from = `thread:${parentThreadId}`;
     payload.parent = `thread:${parentThreadId}`;
   }
 
   try {
+    // S2.3: Persist agreed task brief in SharedContextStore (project scope when available) before dispatching child
+    const shareKey = resolvedHandoffKey || `brief:${role}`;
+    try {
+      await ctxClient.sharePut(
+        shareKey,
+        taskBody,
+        context?.workspaceId
+          ? { scope: 'project', scopeId: context.workspaceId, agent: role }
+          : undefined
+      );
+    } catch (err) {
+      console.warn('[spawnSubagent] Failed to persist brief handoff:', err);
+    }
+
     const res = await invokeCommand<{
       status?: string;
       address?: string;
@@ -128,9 +198,6 @@ export async function executeSpawnSubagentAction(
     }
 
     const threadId = extractThreadId(res?.address, res?.threadId);
-
-    // S2.3: Persist agreed task brief in SharedContextStore (`brief:<role>`) for fast subagent handoff
-    void ctxClient.sharePut(`brief:${role}`, taskBody).catch(() => {});
 
     // S2: Register child subagent with the closed-loop return watcher so its findings
     // are read via `dispatch_read`, stored in Working Context, and spoken on completion.
@@ -175,6 +242,10 @@ export async function executeSpawnSubagentAction(
         workspace: workspaceMode,
         ...(args.alreadyAnnounced ? { alreadyAnnounced: true } : {}),
         ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        ...(args.tier ? { tier: args.tier } : {}),
+        ...(pointerHandoffKey ? { handoffKey: pointerHandoffKey } : {}),
         ...(res?.address ? { address: res.address } : {}),
         ...(threadId ? { threadId } : {}),
         ...(parentThreadId ? { parentThreadId } : {}),

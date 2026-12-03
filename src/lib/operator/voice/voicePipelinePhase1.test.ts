@@ -64,12 +64,35 @@ describe('SETH Voice Mode — Phase 1 (Barge-in, Adaptive VAD, Turn Arbitrator, 
     expect(gate.evaluateFrame(0.05, 128, 0.005, 1528)).toBe(true);
     expect(gate.isArmed()).toBe(false);
 
-    // Repeated empty barge-in triggers auto-tighten sensitivity margin
+    // Repeated empty barge-in triggers auto-tighten sensitivity margin (capped at 1.8x)
     gate.recordEmptyBargeIn();
     gate.recordEmptyBargeIn();
     expect(gate.getEffectiveMarginMultiplier()).toBeGreaterThan(1.5);
+    gate.recordEmptyBargeIn();
+    expect(gate.getEffectiveMarginMultiplier()).toBeLessThanOrEqual(1.8);
     gate.recordValidBargeIn();
     expect(gate.getEffectiveMarginMultiplier()).toBe(1);
+  });
+
+  it('S7: BargeInGate calibrates default speaking threshold for quiet mics and supports zero-guard thinking mode', () => {
+    const gate = new BargeInGate();
+    // Speaking mode with default thresholds (~200ms guard, 0.020 RMS, 160ms sustained)
+    gate.arm(1000, { mode: 'speaking' });
+    // Inside 200ms guard -> ignored
+    expect(gate.evaluateFrame(0.025, 80, 0.002, 1100)).toBe(false);
+    // Quiet normal human speech (0.022 RMS) after guard -> triggers after 160ms sustained
+    expect(gate.evaluateFrame(0.022, 80, 0.002, 1250)).toBe(false);
+    expect(gate.evaluateFrame(0.022, 80, 0.002, 1330)).toBe(true);
+
+    // Even after repeated empty triggers during TTS, thinking mode ignores echo-margin escalation & guard
+    gate.recordEmptyBargeIn();
+    gate.recordEmptyBargeIn();
+    expect(gate.getEffectiveMarginMultiplier()).toBeGreaterThan(1.5);
+
+    gate.arm(2000, { mode: 'thinking' });
+    // Immediate frame at t=2000ms (0ms attack guard) + 120ms at 0.018 RMS -> interrupts while thinking
+    expect(gate.evaluateFrame(0.018, 60, 0.002, 2000)).toBe(false);
+    expect(gate.evaluateFrame(0.018, 60, 0.002, 2060)).toBe(true);
   });
 
   it('S1: voiceSessionStore marks interrupted assistant replies in conversation history', () => {
@@ -352,6 +375,20 @@ describe('SETH Voice Mode — Phase 1 (Barge-in, Adaptive VAD, Turn Arbitrator, 
     expect(spoken).not.toContain('a1b2c3d');
     expect(spoken).not.toMatch(/Seguimos conversando por ac[aá]/i);
     expect(spoken).toContain('zedVoice.ts');
+    expect(spoken).toContain('docs.kite.dev');
+  });
+
+  it('S4/T6: normalizeForVoiceSpeech supports opt-in omitFilenames for qualitative speech while preserving runtimes and domains', () => {
+    const raw =
+      'Se editó el archivo VoiceCallBar.tsx y se ajustó src/lib/operator/voice/audioSpanSync.ts:42 (ArgosStrip.tsx, líneas 10-20) para Node.js según https://docs.kite.dev/voice/spec.';
+    const spoken = normalizeForVoiceSpeech(raw, { omitFilenames: true });
+
+    expect(spoken).not.toContain('VoiceCallBar.tsx');
+    expect(spoken).not.toContain('audioSpanSync.ts');
+    expect(spoken).not.toContain('ArgosStrip.tsx');
+    expect(spoken).not.toContain('líneas 10-20');
+    expect(spoken).toContain('Se editó ese módulo');
+    expect(spoken).toContain('Node.js');
     expect(spoken).toContain('docs.kite.dev');
   });
 

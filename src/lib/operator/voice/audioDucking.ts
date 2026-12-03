@@ -1,13 +1,41 @@
 /**
- * Kite Code — Audio Ducking & Zen Earcon Sound Cues
- *  - Ethereal singing bowl Zen chord on recording start and stop (synthesized via Web Audio API)
- *  - Windows Core Audio master volume ducking to 20% on start, smooth restoration on stop
- *  - Strictly the 'zen' sound cue only (no other themes or selectors).
+ * Kite Code — Per-App Audio Ducking Coordinator & Zen Earcon Sound Cues
+ *  - Ethereal singing bowl Zen chord on microphone listening start and stop (Web Audio API)
+ *  - Coordinates independent named duck holds (`mic`, `agent_speaking`, `dictation`) so external
+ *    apps stay ducked while either the microphone is listening OR Argos is speaking (even if mic
+ *    is muted), and restore cleanly as soon as the last hold releases.
  */
 
-import { isTauriEnvironment, operatorDuckAudio, operatorRestoreAudio } from '../../ipc';
+import * as ipc from '../../ipc';
+
+function isNativeTauri(): boolean {
+  try {
+    return typeof ipc.isTauriEnvironment === 'function' && ipc.isTauriEnvironment();
+  } catch {
+    return false;
+  }
+}
+
+export type AudioDuckingHold = 'mic' | 'agent_speaking' | 'dictation';
+
+export interface AudioDuckingHoldOptions {
+  /** Target external-app volume ratio (0.05..=0.95). Defaults to 0.20 (20%). */
+  ratio?: number;
+  /** Suppress the Zen earcon cue on hold transition. */
+  suppressCue?: boolean;
+}
+
+const DEFAULT_DUCK_RATIO = 0.20;
 
 let sharedAudioCtx: AudioContext | null = null;
+const activeDuckHolds = new Map<AudioDuckingHold, number>();
+let nativeIpcQueue: Promise<void> = Promise.resolve();
+
+function enqueueNativeDuckOp(op: () => Promise<void>): Promise<void> {
+  const next = nativeIpcQueue.then(op, op);
+  nativeIpcQueue = next.catch(() => {});
+  return next;
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -24,7 +52,20 @@ function getAudioContext(): AudioContext | null {
 
 export function _resetAudioContextForTesting(): void {
   sharedAudioCtx = null;
-  isCurrentlyDucked = false;
+  activeDuckHolds.clear();
+  nativeIpcQueue = Promise.resolve();
+}
+
+export function isAudioDuckingActive(): boolean {
+  return activeDuckHolds.size > 0;
+}
+
+export function isAudioDuckingHoldActive(hold: AudioDuckingHold): boolean {
+  return activeDuckHolds.has(hold);
+}
+
+export function getActiveAudioDuckingHolds(): AudioDuckingHold[] {
+  return Array.from(activeDuckHolds.keys());
 }
 
 /**
@@ -34,7 +75,13 @@ export function _resetAudioContextForTesting(): void {
  * Start: F4 (349.23 Hz) + C5 (523.25 Hz) singing bowl chord
  * Stop:  G4 (392.00 Hz) + D5 (587.33 Hz) resolving cadence
  */
+function isSilentAudioTestMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean((window as unknown as { __KITE_TEST_SILENT_AUDIO__?: boolean }).__KITE_TEST_SILENT_AUDIO__);
+}
+
 export function playZenCue(start: boolean): void {
+  if (isSilentAudioTestMode()) return;
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -68,52 +115,117 @@ export function playZenCue(start: boolean): void {
   }
 }
 
-let isCurrentlyDucked = false;
-
 /**
- * Starts audio ducking (reduces system volume to 20%) and plays the Zen start chime.
- * Idempotent when already ducked so persistent continuous sessions never replay chimes in silence.
+ * Acquires a named audio ducking hold (`mic`, `agent_speaking`, or `dictation`).
+ * Ducks external apps via Windows WASAPI per-session audio ducking while keeping
+ * Kite Code and its WebView2 audio processes at full volume.
  */
-export async function startAudioDucking(options?: { suppressCue?: boolean }): Promise<void> {
-  const alreadyDucked = isCurrentlyDucked;
-  isCurrentlyDucked = true;
+export async function acquireAudioDuckingHold(
+  hold: AudioDuckingHold,
+  options?: AudioDuckingHoldOptions
+): Promise<void> {
+  const ratio =
+    typeof options?.ratio === 'number' && Number.isFinite(options.ratio)
+      ? Math.max(0.05, Math.min(0.95, options.ratio))
+      : DEFAULT_DUCK_RATIO;
+  const wasActive = activeDuckHolds.size > 0;
+  const prevRatio = activeDuckHolds.get(hold);
+  activeDuckHolds.set(hold, ratio);
 
-  // 1. Play Zen start chime once per session/capture unless suppressed
-  if (!alreadyDucked && !options?.suppressCue) {
+  // Play the Zen start chime only on initial microphone listening engagement
+  if (!wasActive && hold === 'mic' && !options?.suppressCue) {
     playZenCue(true);
   }
 
-  // 2. Trigger native Windows WASAPI ducking if running inside Tauri
-  if (!alreadyDucked && isTauriEnvironment()) {
-    try {
-      await operatorDuckAudio(0.20);
-    } catch {
-      // ignore
-    }
+  // Trigger native Windows WASAPI per-session ducking in strict FIFO order whenever this hold
+  // is newly acquired or updates its target ratio.
+  if ((prevRatio === undefined || prevRatio !== ratio) && isNativeTauri()) {
+    await enqueueNativeDuckOp(async () => {
+      try {
+        if (typeof ipc.operatorDuckAudio === 'function') {
+          await ipc.operatorDuckAudio(ratio, hold);
+        }
+      } catch {
+        // ignore
+      }
+    });
   }
 }
 
 /**
- * Stops audio ducking (restores system volume to original level),
- * waits 60ms for the curve to initialize, and plays the Zen stop chime.
+ * Releases a named audio ducking hold. Restores external applications once no
+ * other holds remain active.
  */
-export async function stopAudioDucking(options?: { suppressCue?: boolean }): Promise<void> {
-  const wasDucked = isCurrentlyDucked;
-  isCurrentlyDucked = false;
+export async function releaseAudioDuckingHold(
+  hold: AudioDuckingHold,
+  options?: { suppressCue?: boolean }
+): Promise<void> {
+  const hadHold = activeDuckHolds.delete(hold);
+  const nowEmpty = activeDuckHolds.size === 0;
 
-  // Always ask Windows to restore. A failed listen can duck and then clear the
-  // JS flag before the native fade saved the original level.
-  if (isTauriEnvironment()) {
-    try {
-      await operatorRestoreAudio();
-    } catch {
-      // ignore
-    }
+  // Always notify native backend in strict FIFO order so a hold is never stranded.
+  if (isNativeTauri()) {
+    await enqueueNativeDuckOp(async () => {
+      try {
+        if (typeof ipc.operatorRestoreAudio === 'function') {
+          await ipc.operatorRestoreAudio(hold);
+        }
+      } catch {
+        // ignore
+      }
+    });
   }
 
-  if (!wasDucked || options?.suppressCue) return;
+  if (!hadHold || !nowEmpty || hold !== 'mic' || options?.suppressCue) return;
 
   setTimeout(() => {
     playZenCue(false);
   }, 60);
+}
+
+/**
+ * Releases every active audio ducking hold and restores all ducked external applications.
+ */
+export async function releaseAllAudioDuckingHolds(
+  options?: { suppressCue?: boolean }
+): Promise<void> {
+  const hadMic = activeDuckHolds.has('mic');
+  activeDuckHolds.clear();
+
+  if (isNativeTauri()) {
+    await enqueueNativeDuckOp(async () => {
+      try {
+        if (typeof ipc.operatorRestoreAudio === 'function') {
+          await ipc.operatorRestoreAudio('all');
+        }
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  if (!hadMic || options?.suppressCue) return;
+
+  setTimeout(() => {
+    playZenCue(false);
+  }, 60);
+}
+
+/**
+ * Starts microphone audio ducking (`mic` hold) and plays the Zen start chime.
+ * Idempotent when already held so persistent continuous sessions never replay chimes in silence.
+ */
+export async function startAudioDucking(options?: { suppressCue?: boolean }): Promise<void> {
+  await acquireAudioDuckingHold('mic', {
+    ratio: DEFAULT_DUCK_RATIO,
+    suppressCue: options?.suppressCue,
+  });
+}
+
+/**
+ * Stops microphone audio ducking (`mic` hold), restoring external volume if no other
+ * hold (such as `agent_speaking`) is active, and plays the Zen stop chime when mic transitions off.
+ */
+export async function stopAudioDucking(options?: { suppressCue?: boolean }): Promise<void> {
+  await releaseAudioDuckingHold('mic', { suppressCue: options?.suppressCue });
 }

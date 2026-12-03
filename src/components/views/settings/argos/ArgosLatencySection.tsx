@@ -43,6 +43,7 @@ function formatActiveTransportLabel(config: OperatorConfig): string {
   const provider = sanitizeRealtimeProvider(config.realtimeProvider);
   if (provider === 'gemini_live') return 'Realtime · Gemini Live';
   if (provider === 'openai') return 'Realtime · OpenAI';
+  if (provider === 'elevenlabs') return 'Realtime · ElevenLabs';
   return 'Realtime · xAI';
 }
 

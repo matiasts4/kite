@@ -47,11 +47,16 @@ export const NarrateSummaryActionSchema = z.object({
 
 export const SubagentDelegationModeSchema = z.enum(['explore', 'odd', 'execute']);
 export type SubagentDelegationMode = z.infer<typeof SubagentDelegationModeSchema>;
+export const OrchestrationTierSchema = z.enum(['orchestrator', 'worker']);
 
 export const SpawnSubagentActionSchema = z.object({
   type: z.literal('spawn_subagent'),
   cli: EngineSchema.optional(),
   provider: EngineSchema.optional(),
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  tier: OrchestrationTierSchema.optional(),
+  handoffKey: z.string().optional(),
   role: z.string().optional(),
   workspace: z.enum(['inherit', 'share', 'branch']).optional(),
   via: z.enum(['thread', 'terminal']).optional(),
@@ -95,6 +100,10 @@ export const LaunchThreadActionSchema = z.object({
   type: z.literal('launch_thread'),
   threadId: z.string().optional(),
   provider: EngineSchema.optional(),
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  tier: OrchestrationTierSchema.optional(),
+  handoffKey: z.string().optional(),
   title: z.string().optional(),
   body: z.string().optional(),
   oddMode: z.boolean().optional(),
@@ -127,6 +136,24 @@ export const PeekRunsActionSchema = z.object({
 export const PeekAgentsActionSchema = z.object({
   type: z.literal('peek_agents'),
   scope: z.enum(['all', 'subagents', 'terminals', 'threads', 'autonomous']).optional(),
+});
+
+export const PeekWorkStatusActionSchema = z.object({
+  type: z.literal('peek_work_status'),
+  scope: z.enum(['all', 'agents', 'threads', 'subagents', 'terminals']).default('all'),
+  onlyActive: z.boolean().optional(),
+  includeReplies: z.boolean().default(true),
+  allWorkspaces: z.boolean().optional(),
+});
+
+export const SearchThreadsActionSchema = z.object({
+  type: z.literal('search_threads'),
+  query: z.string().optional(),
+  status: z.enum(['all', 'running', 'waiting', 'idle', 'error']).default('all'),
+  provider: z.string().optional(),
+  includePreview: z.boolean().default(true),
+  allWorkspaces: z.boolean().optional(),
+  limit: z.number().int().min(1).max(12).optional(),
 });
 
 export const PeekFilesActionSchema = z.object({
@@ -169,13 +196,54 @@ export const DraftStepInputSchema = z.object({
 
 export type DraftStepInput = z.infer<typeof DraftStepInputSchema>;
 
+const ProposalTargetKindEnum = z.enum(['subagent', 'thread', 'agent', 'terminal']);
+
+const PROPOSAL_TARGET_KIND_ALIASES: Record<string, z.infer<typeof ProposalTargetKindEnum>> = {
+  subagent: 'subagent',
+  sub_agent: 'subagent',
+  'sub-agent': 'subagent',
+  spawn_subagent: 'subagent',
+  worker: 'subagent',
+  subagente: 'subagent',
+  thread: 'thread',
+  launch_thread: 'thread',
+  new_thread: 'thread',
+  open_thread: 'thread',
+  hilo: 'thread',
+  agent: 'agent',
+  launch_agent: 'agent',
+  run_agent: 'agent',
+  agente: 'agent',
+  terminal: 'terminal',
+  terminals: 'terminal',
+  open_terminal: 'terminal',
+  open_terminals: 'terminal',
+  pty: 'terminal',
+  shell: 'terminal',
+};
+
+function normalizeProposalTargetKind(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return Object.prototype.hasOwnProperty.call(PROPOSAL_TARGET_KIND_ALIASES, normalized)
+    ? PROPOSAL_TARGET_KIND_ALIASES[normalized]
+    : normalized;
+}
+
 export const ProposeTaskActionSchema = z.object({
   type: z.literal('propose_task'),
-  targetKind: z.enum(['subagent', 'thread', 'agent', 'terminal']).default('subagent'),
+  targetKind: z.preprocess(
+    normalizeProposalTargetKind,
+    ProposalTargetKindEnum.default('subagent')
+  ),
   title: z.string().min(1),
   taskBrief: z.string().min(1),
   role: z.string().optional(),
   provider: EngineSchema.optional(),
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  tier: OrchestrationTierSchema.optional(),
   mode: SubagentDelegationModeSchema.optional(),
   oddMode: z.boolean().optional(),
   workspaceMode: z.enum(['inherit', 'share', 'branch']).optional(),
@@ -187,11 +255,17 @@ export const ProposeTaskActionSchema = z.object({
 export const RefineProposalActionSchema = z.object({
   type: z.literal('refine_proposal'),
   proposalId: z.string().optional(),
-  targetKind: z.enum(['subagent', 'thread', 'agent', 'terminal']).optional(),
+  targetKind: z.preprocess(
+    normalizeProposalTargetKind,
+    ProposalTargetKindEnum.optional()
+  ),
   title: z.string().optional(),
   taskBrief: z.string().optional(),
   role: z.string().optional(),
   provider: EngineSchema.optional(),
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  tier: OrchestrationTierSchema.optional(),
   mode: SubagentDelegationModeSchema.optional(),
   oddMode: z.boolean().optional(),
   workspaceMode: z.enum(['inherit', 'share', 'branch']).optional(),
@@ -344,6 +418,8 @@ export const ActionSchema = z.discriminatedUnion('type', [
   PeekChangesActionSchema,
   PeekRunsActionSchema,
   PeekAgentsActionSchema,
+  PeekWorkStatusActionSchema,
+  SearchThreadsActionSchema,
   PeekFilesActionSchema,
   PeekSearchActionSchema,
   ReadFindingActionSchema,
@@ -377,6 +453,8 @@ export type SwitchWorkspaceAction = z.infer<typeof SwitchWorkspaceActionSchema>;
 export type PeekChangesAction = z.infer<typeof PeekChangesActionSchema>;
 export type PeekRunsAction = z.infer<typeof PeekRunsActionSchema>;
 export type PeekAgentsAction = z.infer<typeof PeekAgentsActionSchema>;
+export type PeekWorkStatusAction = z.infer<typeof PeekWorkStatusActionSchema>;
+export type SearchThreadsAction = z.infer<typeof SearchThreadsActionSchema>;
 export type PeekFilesAction = z.infer<typeof PeekFilesActionSchema>;
 export type PeekSearchAction = z.infer<typeof PeekSearchActionSchema>;
 export type ReadFindingAction = z.infer<typeof ReadFindingActionSchema>;
@@ -425,6 +503,11 @@ export interface WorkspaceThreadSnapshot {
   title: string;
   provider: string;
   status: string;
+  needsYou?: boolean;
+  pendingQuestion?: string;
+  liveLine?: string;
+  lastReplyPreview?: string;
+  workspaceId?: string | null;
   updatedAtUnixMs: number;
 }
 
@@ -445,6 +528,12 @@ export interface WorkspaceAutonomousAgentSnapshot {
   name: string;
   engine: string;
   status: string;
+  needsYou?: boolean;
+  needsYouQuestion?: string;
+  liveLine?: string;
+  lastReplyPreview?: string;
+  activeWorkItemTitle?: string;
+  workingCount?: number;
   activeThreadId?: string;
   updatedAtUnixMs?: number;
 }
@@ -471,6 +560,12 @@ export interface ActionReceipt {
   durationMs?: number;
 }
 
+export interface ConfiguredTierModel {
+  provider: string;
+  model: string;
+  effort?: string | null;
+}
+
 export interface TurnContext {
   workspaceId?: string;
   workspaceName?: string;
@@ -479,6 +574,9 @@ export interface TurnContext {
   mode?: string;
   boundThreadId?: string;
   voiceSessionActive?: boolean;
+  configuredOrchestrator?: ConfiguredTierModel | null;
+  configuredWorker?: ConfiguredTierModel | null;
+  projectPulse?: string;
   draftProposal?: {
     proposalId: string;
     status: string;
@@ -487,6 +585,9 @@ export interface TurnContext {
     taskBrief: string;
     role?: string;
     provider?: string;
+    model?: string;
+    effort?: string;
+    tier?: 'orchestrator' | 'worker';
     mode?: string;
     oddMode?: boolean;
     workspaceMode?: string;
@@ -598,6 +699,10 @@ export const OPERATOR_NATIVE_TOOLS = [
         properties: {
           cli: { type: 'string', enum: ['grok', 'claude', 'codex', 'antigravity', 'opencode'] },
           provider: { type: 'string', enum: ['grok', 'claude', 'codex', 'antigravity', 'opencode'] },
+          model: { type: 'string' },
+          effort: { type: 'string' },
+          tier: { type: 'string', enum: ['orchestrator', 'worker'] },
+          handoffKey: { type: 'string' },
           role: { type: 'string' },
           workspace: { type: 'string', enum: ['inherit', 'share', 'branch'] },
           via: { type: 'string', enum: ['thread', 'terminal'], default: 'thread' },
@@ -687,6 +792,10 @@ export const OPERATOR_NATIVE_TOOLS = [
         properties: {
           threadId: { type: 'string' },
           provider: { type: 'string', enum: ['grok', 'claude', 'codex', 'antigravity', 'opencode'] },
+          model: { type: 'string' },
+          effort: { type: 'string' },
+          tier: { type: 'string', enum: ['orchestrator', 'worker'] },
+          handoffKey: { type: 'string' },
           title: { type: 'string' },
           body: { type: 'string' },
           oddMode: { type: 'boolean' },
@@ -751,6 +860,54 @@ export const OPERATOR_NATIVE_TOOLS = [
         type: 'object',
         properties: {
           scope: { type: 'string', enum: ['all', 'subagents', 'terminals', 'threads', 'autonomous'], default: 'all' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'peek_work_status',
+      description:
+        'Live status briefing of running, waiting/needs-you, and recently completed Agents, Subagents, and Threads including concise summaries of what each one is doing or replied.',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['all', 'agents', 'threads', 'subagents', 'terminals'],
+            default: 'all',
+          },
+          onlyActive: { type: 'boolean', description: 'When true, include only currently running or waiting items.' },
+          includeReplies: {
+            type: 'boolean',
+            default: true,
+            description: 'Include concise summaries of the latest assistant reply for active and recently completed items.',
+          },
+          allWorkspaces: { type: 'boolean', description: 'Include runs across all workspaces instead of only the active one.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_threads',
+      description:
+        'Fast fuzzy search and identification of Threads and Agent chats by topic, title, provider, live running/waiting status, or recent message contents.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional topic, title fragment, agent name, or phrase mentioned by the user.' },
+          status: {
+            type: 'string',
+            enum: ['all', 'running', 'waiting', 'idle', 'error'],
+            default: 'all',
+          },
+          provider: { type: 'string', description: 'Optional provider filter (claude, grok, codex, antigravity, opencode).' },
+          includePreview: { type: 'boolean', default: true },
+          allWorkspaces: { type: 'boolean' },
+          limit: { type: 'integer', minimum: 1, maximum: 12, default: 6 },
         },
       },
     },
@@ -832,6 +989,9 @@ export const OPERATOR_NATIVE_TOOLS = [
           taskBrief: { type: 'string' },
           role: { type: 'string' },
           provider: { type: 'string', enum: ['grok', 'claude', 'codex', 'powershell', 'antigravity', 'opencode'] },
+          model: { type: 'string' },
+          effort: { type: 'string' },
+          tier: { type: 'string', enum: ['orchestrator', 'worker'] },
           mode: { type: 'string', enum: ['explore', 'odd', 'execute'] },
           oddMode: { type: 'boolean' },
           workspaceMode: { type: 'string', enum: ['inherit', 'share', 'branch'] },
@@ -871,6 +1031,9 @@ export const OPERATOR_NATIVE_TOOLS = [
           taskBrief: { type: 'string' },
           role: { type: 'string' },
           provider: { type: 'string', enum: ['grok', 'claude', 'codex', 'powershell', 'antigravity', 'opencode'] },
+          model: { type: 'string' },
+          effort: { type: 'string' },
+          tier: { type: 'string', enum: ['orchestrator', 'worker'] },
           mode: { type: 'string', enum: ['explore', 'odd', 'execute'] },
           oddMode: { type: 'boolean' },
           workspaceMode: { type: 'string', enum: ['inherit', 'share', 'branch'] },

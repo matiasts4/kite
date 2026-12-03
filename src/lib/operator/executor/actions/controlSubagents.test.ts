@@ -214,4 +214,66 @@ describe('S3 / T3 — Active Subagent Lifecycle & Swarm Coordination', () => {
     expect(killRes.overallSuccess).toBe(true);
     expect(ipc.swarmKillWorkerFromUi).toHaveBeenCalledWith('thread-parent', 'auditor');
   });
+
+  it('S8: coordinate_swarm add emits distinct dispatch_run request ids for parallel members', async () => {
+    let n = 0;
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'dispatch_run') {
+        n += 1;
+        return { status: 'submitted', address: `thread:swarm-worker-${n}`, threadId: `swarm-worker-${n}` };
+      }
+      return { ok: true };
+    });
+
+    const res = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'coordinate_swarm',
+            operation: 'add',
+            swarmName: 'Parallel UI',
+            members: [
+              { name: 'voice', role: 'ODD Planner', brief: 'Rediseñar modo voz' },
+              { name: 'notifs', role: 'Explorer', brief: 'Revisar estilo de notificaciones' },
+            ],
+          },
+        ],
+      },
+      { boundThreadId: 'thread-parent' }
+    );
+
+    expect(res.overallSuccess).toBe(true);
+    const runCalls = vi.mocked(ipc.invokeCommand).mock.calls.filter(([cmd]) => cmd === 'dispatch_run');
+    expect(runCalls).toHaveLength(2);
+    const id1 = (runCalls[0][1] as Record<string, unknown>).id;
+    const id2 = (runCalls[1][1] as Record<string, unknown>).id;
+    expect(id1).toEqual(expect.stringMatching(/^run-/));
+    expect(id2).toEqual(expect.stringMatching(/^run-/));
+    expect(id1).not.toBe(id2);
+  });
+
+  it('S8: control_subagent cancel fallback passes address and unique kill id to dispatch_kill', async () => {
+    vi.mocked(ipc.stopSubagentRun).mockRejectedValueOnce(new Error('fallback'));
+    vi.mocked(ipc.invokeCommand).mockResolvedValueOnce({ status: 'settled' });
+
+    const cancelRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [{ type: 'control_subagent', operation: 'cancel', target: 'Explorer' }],
+      },
+      { boundThreadId: 'thread-parent' }
+    );
+
+    expect(cancelRes.overallSuccess).toBe(true);
+    const killCall = vi.mocked(ipc.invokeCommand).mock.calls.find(([cmd]) => cmd === 'dispatch_kill');
+    expect(killCall).toBeTruthy();
+    expect(killCall![1]).toEqual(
+      expect.objectContaining({
+        id: expect.stringMatching(/^kill-/),
+        address: 'thread:child-running-1',
+      })
+    );
+    expect(killCall![1]).not.toHaveProperty('target');
+  });
 });

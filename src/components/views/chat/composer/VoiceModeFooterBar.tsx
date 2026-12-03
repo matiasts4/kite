@@ -47,7 +47,6 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
   className = '',
 }) => {
   const voice = useVoiceSession();
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasObservedListeningRef = useRef(false);
   const [transportMode, setTransportMode] = useState<'cascaded' | 'realtime'>(
     () => loadOperatorConfig().voiceTransportMode ?? 'cascaded'
@@ -120,86 +119,6 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
     ? 'transcribing'
     : 'listening';
 
-  // Live audio-reactive waveform animation on canvas (28px × 12px), throttled to conserve CPU
-  useEffect(() => {
-    let animId = 0;
-    let tick = 0;
-    let lastDraw = 0;
-    const barShapes = [0.62, 0.92, 1.0, 0.84, 0.58];
-
-    const render = (now: number) => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        animId = requestAnimationFrame(render);
-        return;
-      }
-
-      const level = Math.max(0, Math.min(1, voice.liveAudioLevel || 0));
-      const speakingActive = Boolean(voice.isSpeaking) || voice.activeTurnStage === 'speaking';
-      const activeSignal =
-        voice.phase === 'active' &&
-        !voice.micMuted &&
-        !voice.isPausedForDictation &&
-        (speakingActive || level >= 0.03);
-      const minInterval = activeSignal ? 20 : 48;
-      if (lastDraw && now - lastDraw < minInterval) {
-        animId = requestAnimationFrame(render);
-        return;
-      }
-      lastDraw = now;
-
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const width = canvas.width;
-      const height = canvas.height;
-      ctx.clearRect(0, 0, width, height);
-
-      tick += 0.14;
-      const barCount = 5;
-      const barWidth = 3;
-      const gap = 2;
-      const totalWidth = barCount * barWidth + (barCount - 1) * gap;
-      const startX = (width - totalWidth) / 2;
-
-      const computedColor =
-        typeof window !== 'undefined' ? window.getComputedStyle(canvas).color : '';
-      ctx.fillStyle = computedColor || '#5c8fff';
-
-      for (let i = 0; i < barCount; i++) {
-        const x = startX + i * (barWidth + gap);
-        let factor = 0.24;
-
-        if (voice.phase === 'active' && !voice.micMuted && !voice.isPausedForDictation) {
-          if (speakingActive) {
-            factor = Math.min(1, 0.34 + 0.52 * Math.abs(Math.sin(tick * 1.15 + i * 0.9)));
-          } else if (level >= 0.03) {
-            const waveMod = 0.78 + 0.22 * Math.sin(tick * 1.4 + i * 1.1);
-            factor = Math.min(1, 0.26 + level * 0.74 * barShapes[i] * waveMod);
-          } else {
-            factor = 0.22 + 0.08 * Math.abs(Math.sin(tick * 0.45 + i * 0.9));
-          }
-        }
-
-        const barHeight = Math.max(3, Math.min(height, height * factor));
-        const y = (height - barHeight) / 2;
-        ctx.beginPath();
-        if (typeof ctx.roundRect === 'function') {
-          ctx.roundRect(x, y, barWidth, barHeight, 1.5);
-        } else {
-          ctx.rect(x, y, barWidth, barHeight);
-        }
-        ctx.fill();
-      }
-
-      animId = requestAnimationFrame(render);
-    };
-
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
-  }, [voice.phase, voice.micMuted, voice.isPausedForDictation, voice.liveAudioLevel, voice.isSpeaking, voice.activeTurnStage]);
-
   const handleToggleSpeaker = () => {
     if (!voice.speakerMuted) {
       if (typeof ttsNarrator.stopWithRamp === 'function') {
@@ -229,7 +148,7 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
       data-transport={effectiveTransport}
       className={`kite-composer-footer kite-voice-footer ${className}`.trim()}
     >
-      {/* Left cluster — clean live voice status without Zed or technical badges */}
+      {/* Left cluster — tactile live voice status capsule */}
       <div className="kite-composer-footer-left flex items-center gap-1.5">
         <span
           data-testid="voice-live-status-pill"
@@ -240,12 +159,12 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
           aria-live="polite"
         >
           <span className="kite-voice-status__dot" aria-hidden="true" />
+          <span className="kite-voice-status__text">{statusText}</span>
           <span className="kite-voice-status__bars" aria-hidden="true">
             <span className="kite-voice-status__bar" />
             <span className="kite-voice-status__bar" />
             <span className="kite-voice-status__bar" />
           </span>
-          <span className="kite-voice-status__text">{statusText}</span>
         </span>
         {showFlatlineWarning && onReconnectMic ? (
           <button
@@ -254,7 +173,7 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
             data-testid="voice-reconnect-mic-btn"
             aria-label="Reconectar micrófono"
             title="Reconectar micrófono"
-            className="h-8 rounded-control px-2.5 text-xs font-medium inline-flex items-center justify-center border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors shrink-0 cursor-pointer"
+            className="kite-voice-reconnect-btn h-8 rounded-control px-2.5 text-xs font-medium inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
           >
             Reconectar
           </button>
@@ -347,6 +266,8 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
               )
             ) : null}
 
+            <span className="kite-voice-call-controls__divider" aria-hidden="true" />
+
             <button
               type="button"
               onClick={handleEnd}
@@ -354,13 +275,21 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
               aria-label="Finalizar sesión de voz"
               className="kite-voice-end-pill"
             >
-              <canvas
-                ref={canvasRef}
-                width={28}
-                height={12}
-                className="kite-voice-end-pill__wave"
+              <svg
+                width={14}
+                height={14}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="kite-voice-end-pill__icon"
                 aria-hidden="true"
-              />
+              >
+                <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" />
+                <line x1="22" y1="2" x2="2" y2="22" />
+              </svg>
               <span>Finalizar</span>
             </button>
           </div>

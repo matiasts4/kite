@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { VoiceCallBar } from './VoiceCallBar';
 import { VoiceSpeedPopover } from './VoiceSpeedPopover';
+import { saveOperatorConfig, DEFAULT_OPERATOR_CONFIG } from '../../../../lib/operator/operatorConfig';
+import { voiceSessionStore } from '../../../../lib/operator/voice/voiceSessionStore';
 
 describe('VoiceCallBar & VoiceSpeedPopover (S3)', () => {
   beforeEach(() => {
@@ -153,5 +155,70 @@ describe('VoiceCallBar & VoiceSpeedPopover (S3)', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('voice-speed-popover')).not.toBeInTheDocument();
+  });
+
+  it('T6/S2: omits voice assistant model and TTS provider badges across ElevenLabs, Realtime, fallback, and Gemini/Grok configs', () => {
+    localStorage.clear();
+    saveOperatorConfig({
+      ...DEFAULT_OPERATOR_CONFIG,
+      activeProvider: 'antigravity',
+      antigravityModel: 'gemini-4-hydrogen-low',
+      ttsEngine: 'elevenlabs',
+      elevenlabsApiKey: 'xi-badge-test',
+    });
+    voiceSessionStore.setVoiceError(null);
+
+    const { container, rerender } = render(
+      <VoiceCallBar
+        startedAt={Date.now()}
+        playbackSpeed={1}
+        onChangePlaybackSpeed={vi.fn()}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('voice-model-badge')).toBeNull();
+    expect(screen.queryByTestId('voice-tts-engine-badge')).toBeNull();
+    expect(container.querySelector('.kite-voice-callbar__meta-sep')).toBeNull();
+    expect(screen.getByTestId('live-turn-speaker')).toHaveTextContent('Argos');
+    expect(screen.getByTestId('voice-call-timer')).toBeInTheDocument();
+
+    act(() => {
+      voiceSessionStore.startSession('thr-el-rt', 'thread');
+      voiceSessionStore.setActiveTransport('realtime', 'elevenlabs');
+      voiceSessionStore.setVoiceError({
+        message: 'ElevenLabs no disponible (HTTP 401). Usando voz local temporalmente.',
+        at: Date.now(),
+        retryable: true,
+      });
+      saveOperatorConfig({
+        ...DEFAULT_OPERATOR_CONFIG,
+        activeProvider: 'grok',
+        grokModel: 'grok-4.1-fast-non-reasoning',
+        ttsEngine: 'browser',
+      });
+    });
+
+    rerender(
+      <VoiceCallBar
+        startedAt={Date.now()}
+        playbackSpeed={1.25}
+        onChangePlaybackSpeed={vi.fn()}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('voice-model-badge')).toBeNull();
+    expect(screen.queryByTestId('voice-tts-engine-badge')).toBeNull();
+    expect(container.querySelector('.kite-voice-callbar__meta-sep')).toBeNull();
+    expect(screen.getByTestId('voice-speed-trigger')).toHaveTextContent('1.25x');
+
+    act(() => {
+      voiceSessionStore.setVoiceError(null);
+      voiceSessionStore.stopSession();
+    });
+    localStorage.clear();
   });
 });

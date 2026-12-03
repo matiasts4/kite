@@ -7,8 +7,104 @@
 import { sanitizeReply } from './planner/sanitize';
 import { loadOperatorConfig, syncNativeCredentialsWithVault } from './operatorConfig';
 import { normalizeForVoiceSpeech, SpeechSentenceQueue } from './voice/speechProsody';
+import {
+  acquireAudioDuckingHold,
+  isAudioDuckingHoldActive,
+  releaseAudioDuckingHold,
+} from './voice/audioDucking';
+import { voiceSessionStore } from './voice/voiceSessionStore';
+import {
+  getAudibleAudioContextTime,
+  registerActiveVoiceAudioTimingGetter,
+} from './voice/pcm24kPlayer';
+import { isTauriEnvironment } from '../ipc/core';
+import { proxyOperatorHttpBytes } from '../ipc/operator';
 import { emitTrace } from './trace/trace';
 import { runLedger } from './runLedger';
+
+const ELEVENLABS_UNSUPPORTED_STREAM_INPUT_WS_RE = /^eleven_v[34](?:$|_|-)/i;
+const ELEVENLABS_RETRY_FALLBACK_MODEL = 'eleven_flash_v2_5';
+
+export interface TtsPlaybackProbe {
+  engine: 'elevenlabs_ws' | 'elevenlabs_http' | 'elevenlabs_proxy' | 'browser';
+  model?: string;
+  fallbackReason?: string;
+  statusCode?: number;
+  byteLength?: number;
+  ts: number;
+}
+
+let lastTtsPlaybackProbe: TtsPlaybackProbe | null = null;
+
+export function getLastTtsPlaybackProbe(): TtsPlaybackProbe | null {
+  return lastTtsPlaybackProbe;
+}
+
+export function clearLastTtsPlaybackProbeForTest(): void {
+  lastTtsPlaybackProbe = null;
+  if (typeof window !== 'undefined') {
+    try {
+      delete (window as any).__KITE_LAST_TTS_PROBE__;
+    } catch {}
+  }
+}
+
+function recordTtsPlaybackProbe(probe: TtsPlaybackProbe): void {
+  lastTtsPlaybackProbe = probe;
+  if (typeof window !== 'undefined') {
+    try {
+      (window as any).__KITE_LAST_TTS_PROBE__ = probe;
+    } catch {}
+  }
+}
+
+class ElevenLabsHttpError extends Error {
+  readonly statusCode: number;
+  readonly detail: string;
+  readonly recoverableModelError: boolean;
+
+  constructor(statusCode: number, detail: string) {
+    super(`ElevenLabs API devolvió HTTP ${statusCode}: ${detail || 'Error'}`);
+    this.name = 'ElevenLabsHttpError';
+    this.statusCode = statusCode;
+    this.detail = detail;
+    const lower = detail.toLowerCase();
+    const authOrQuota =
+      statusCode === 401 ||
+      statusCode === 402 ||
+      statusCode === 403 ||
+      statusCode === 429 ||
+      /quota_exceeded|insufficient_quota|unauthorized|invalid_api_key|payment_required/.test(lower);
+    this.recoverableModelError =
+      !authOrQuota &&
+      (statusCode === 400 || statusCode === 404 || statusCode === 422 || statusCode >= 500);
+  }
+}
+
+function resolveElevenLabsBaseUrl(options?: TTSOptions): string {
+  const fromOpt = options?.elevenlabsBaseUrl?.trim();
+  const fromWindow =
+    typeof window !== 'undefined' && typeof (window as any).__KITE_E2E_ELEVENLABS_BASE_URL__ === 'string'
+      ? String((window as any).__KITE_E2E_ELEVENLABS_BASE_URL__).trim()
+      : '';
+  const raw = fromOpt || fromWindow || 'https://api.elevenlabs.io';
+  return raw.replace(/\/+$/, '');
+}
+
+/**
+ * ElevenLabs legacy `/text-to-speech/{voice}/stream-input` WebSockets reject v3/v4 models
+ * (such as `eleven_v4_turbo`) at handshake; route those directly to HTTP `/stream`.
+ */
+export function supportsElevenLabsStreamInputWs(modelId: string): boolean {
+  const clean = (modelId || '').trim();
+  if (!clean) return true;
+  return !ELEVENLABS_UNSUPPORTED_STREAM_INPUT_WS_RE.test(clean);
+}
+
+function clampElevenLabsSpeed(rate: number): number {
+  if (!Number.isFinite(rate)) return 1.0;
+  return Number(Math.min(1.2, Math.max(0.7, rate)).toFixed(2));
+}
 
 export interface TtsWebSocketLike {
   readyState: number;
@@ -32,6 +128,8 @@ export interface TTSOptions {
   elevenlabsVoiceId?: string;
   elevenlabsStability?: number;
   elevenlabsSimilarity?: number;
+  /** Optional API base URL override (primarily for localhost E2E mock testing). */
+  elevenlabsBaseUrl?: string;
   /** Optional WebSocket factory (primarily for deterministic testing or custom transports). */
   wsFactory?: (url: string) => TtsWebSocketLike;
   /** Optional turnId for emitting `tts.first_audio` latency traces. */
@@ -42,6 +140,18 @@ export interface TTSOptions {
   sttFinalizedAt?: number;
   onStart?: () => void;
   onFirstAudio?: () => void;
+  onAudioSpan?: (span: {
+    startAt: number;
+    endAt: number;
+    durationSec: number;
+    append?: boolean;
+    getCurrentTime: () => number;
+  }) => void;
+  onWordBoundary?: (info: {
+    charIndex: number;
+    charLength: number;
+    spokenLength: number;
+  }) => void;
   onEnd?: () => void;
   onError?: (err: any) => void;
 }
@@ -352,6 +462,69 @@ export function truncateTextToHeardMs(
   return '';
 }
 
+const AUDIBLE_FRAME_SEC = 0.01;
+const AUDIBLE_AMPLITUDE_THRESHOLD = 0.008;
+
+/**
+ * Scans decoded Web Audio channel 0 in 10 ms frames to detect non-silent speech bounds,
+ * trimming codec pre-roll and trailing silence while returning null for silent mock buffers.
+ */
+export function detectAudibleSpeechBounds(
+  buffer: AudioBuffer | null | undefined,
+): { leadSec: number; endSec: number } | null {
+  if (
+    !buffer ||
+    typeof buffer.getChannelData !== 'function' ||
+    !Number.isFinite(buffer.duration) ||
+    buffer.duration <= 0 ||
+    !Number.isFinite(buffer.sampleRate) ||
+    buffer.sampleRate <= 0
+  ) {
+    return null;
+  }
+
+  let data: Float32Array;
+  try {
+    data = buffer.getChannelData(0);
+  } catch {
+    return null;
+  }
+  if (!data || data.length === 0) {
+    return null;
+  }
+
+  const frameLen = Math.max(1, Math.floor(buffer.sampleRate * AUDIBLE_FRAME_SEC));
+  const totalFrames = Math.ceil(data.length / frameLen);
+  let firstFrame = -1;
+  let lastFrame = -1;
+
+  for (let frame = 0; frame < totalFrames; frame += 1) {
+    const start = frame * frameLen;
+    const end = Math.min(data.length, start + frameLen);
+    let peak = 0;
+    for (let i = start; i < end; i += 1) {
+      const abs = Math.abs(data[i]);
+      if (abs > peak) peak = abs;
+      if (peak >= AUDIBLE_AMPLITUDE_THRESHOLD) break;
+    }
+    if (peak >= AUDIBLE_AMPLITUDE_THRESHOLD) {
+      if (firstFrame === -1) firstFrame = frame;
+      lastFrame = frame;
+    }
+  }
+
+  if (firstFrame === -1) {
+    return null;
+  }
+
+  const leadSec = Math.min(buffer.duration * 0.25, (firstFrame * frameLen) / buffer.sampleRate);
+  const endSec = Math.min(buffer.duration, ((lastFrame + 1) * frameLen) / buffer.sampleRate);
+  if (endSec - leadSec < Math.max(0.25, buffer.duration * 0.35)) {
+    return null;
+  }
+  return { leadSec, endSec };
+}
+
 class TTSNarrator {
   private speaking = false;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
@@ -359,6 +532,10 @@ class TTSNarrator {
   private activeAudioUrl: string | null = null;
   private activeAudioContext: AudioContext | null = null;
   private activeGainNode: GainNode | null = null;
+  private activeBufferSource: AudioBufferSourceNode | null = null;
+  private activeBufferStartedAtMs = 0;
+  private activeBufferDurationMs = 0;
+  private activeSpeakerLevelInterval: ReturnType<typeof setInterval> | null = null;
   private activeAbortController: AbortController | null = null;
   private activeInterruptResolvers = new Set<() => void>();
   private rampStepInterval: ReturnType<typeof setInterval> | null = null;
@@ -367,6 +544,7 @@ class TTSNarrator {
   private rampingAudioUrl: string | null = null;
   private rampingAudioContext: AudioContext | null = null;
   private rampingGainNode: GainNode | null = null;
+  private rampingBufferSource: AudioBufferSourceNode | null = null;
   private safetyTimer: any = null;
   private keepAliveInterval: any = null;
   private generation = 0;
@@ -393,6 +571,7 @@ class TTSNarrator {
 
   public isSpeaking(): boolean {
     if (this.speaking) return true;
+    if (this.activeBufferSource) return true;
     if (this.activeAudio && !this.activeAudio.paused && !this.activeAudio.ended) return true;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       return window.speechSynthesis.speaking || Boolean(this.activeUtterance);
@@ -474,7 +653,9 @@ class TTSNarrator {
       Number.isFinite(this.activeAudio.currentTime) &&
       this.activeAudio.currentTime > 0
         ? this.activeAudio.currentTime * 1000
-        : 0;
+        : this.activeBufferSource && this.activeBufferStartedAtMs > 0
+          ? Math.max(0, Date.now() - this.activeBufferStartedAtMs)
+          : 0;
     const activeHeardMs =
       audioCurrentMs > 0
         ? Math.round(audioCurrentMs)
@@ -487,7 +668,9 @@ class TTSNarrator {
       Number.isFinite(this.activeAudio.duration) &&
       this.activeAudio.duration > 0
         ? this.activeAudio.duration * 1000
-        : 0;
+        : this.activeBufferDurationMs > 0
+          ? this.activeBufferDurationMs
+          : 0;
     const totalEstimatedMs =
       audioDurationMs > 0 ? audioDurationMs : this.estimatedTotalDurationMs;
 
@@ -512,7 +695,85 @@ class TTSNarrator {
     return { playedText, audioEndMs };
   }
 
+  private bindHtmlAudioClockAndSpan(
+    audio: HTMLAudioElement,
+    textToSpeak: string,
+    options: TTSOptions
+  ): { emitOnPlay: () => void; cleanupClock: () => void } {
+    const getCurrentTime = () => (Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+    const speed = clampElevenLabsSpeed(options.rate ?? 1.0);
+    const fallbackDurSec = Math.max(0.4, estimateSpeechDurationMs(textToSpeak, speed) / 1000);
+    let playStarted = false;
+    let lastEmittedDur = 0;
+
+    const emitSpan = (durSec: number) => {
+      if (!Number.isFinite(durSec) || durSec <= 0) return;
+      if (Math.abs(durSec - lastEmittedDur) < 0.01) return;
+      lastEmittedDur = durSec;
+      options.onAudioSpan?.({
+        startAt: 0,
+        endAt: durSec,
+        durationSec: durSec,
+        getCurrentTime,
+      });
+    };
+
+    const handleDurationResolved = () => {
+      if (!playStarted) return;
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        emitSpan(audio.duration);
+      }
+    };
+
+    if (typeof (audio as any).addEventListener === 'function') {
+      audio.addEventListener('loadedmetadata', handleDurationResolved);
+      audio.addEventListener('durationchange', handleDurationResolved);
+    }
+
+    return {
+      emitOnPlay: () => {
+        playStarted = true;
+        registerActiveVoiceAudioTimingGetter(getCurrentTime, 'ttsNarrator');
+        const resolvedDur =
+          Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallbackDurSec;
+        emitSpan(resolvedDur);
+      },
+      cleanupClock: () => {
+        if (typeof (audio as any).removeEventListener === 'function') {
+          audio.removeEventListener('loadedmetadata', handleDurationResolved);
+          audio.removeEventListener('durationchange', handleDurationResolved);
+        }
+        registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
+      },
+    };
+  }
+
+  private clearSpeakerAudioMeter(): void {
+    if (this.activeSpeakerLevelInterval) {
+      clearInterval(this.activeSpeakerLevelInterval);
+      this.activeSpeakerLevelInterval = null;
+    }
+    try {
+      voiceSessionStore.setSpeakerAudioLevel(0);
+    } catch {}
+  }
+
+  private stopActiveBufferSource(): void {
+    this.clearSpeakerAudioMeter();
+    if (this.activeBufferSource) {
+      try {
+        this.activeBufferSource.onended = null;
+        this.activeBufferSource.stop();
+        this.activeBufferSource.disconnect();
+      } catch {}
+      this.activeBufferSource = null;
+    }
+    this.activeBufferStartedAtMs = 0;
+    this.activeBufferDurationMs = 0;
+  }
+
   private detachAudioGain(): void {
+    this.clearSpeakerAudioMeter();
     if (this.activeGainNode) {
       try {
         this.activeGainNode.disconnect();
@@ -583,6 +844,14 @@ class TTSNarrator {
         URL.revokeObjectURL(this.rampingAudioUrl);
       } catch {}
       this.rampingAudioUrl = null;
+    }
+    if (this.rampingBufferSource) {
+      try {
+        this.rampingBufferSource.onended = null;
+        this.rampingBufferSource.stop();
+        this.rampingBufferSource.disconnect();
+      } catch {}
+      this.rampingBufferSource = null;
     }
     if (this.rampingGainNode) {
       try {
@@ -674,13 +943,35 @@ class TTSNarrator {
     }
   }
 
+  private ownedAgentDuckHold = false;
+
+  private acquireAgentSpeakingDuck(): void {
+    this.ownedAgentDuckHold = true;
+    void acquireAudioDuckingHold('agent_speaking', { suppressCue: true });
+  }
+
+  private releaseAgentSpeakingDuck(): void {
+    if (!this.ownedAgentDuckHold && !isAudioDuckingHoldActive('agent_speaking')) return;
+    this.ownedAgentDuckHold = false;
+    void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
+  }
+
   public stop(): void {
+    this.stopInternal(true);
+  }
+
+  private stopInternal(releaseDuck: boolean): void {
     this.generation++;
     this.abortActiveLlmStreams();
     this.abortPersistentWsTurn();
     this.captureInterruptedPlayback();
     this.finalizeRampingAudio();
+    this.stopActiveBufferSource();
     this.detachAudioGain();
+    registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
+    if (releaseDuck) {
+      this.releaseAgentSpeakingDuck();
+    }
     if (this.activeAbortController) {
       try {
         this.activeAbortController.abort();
@@ -730,6 +1021,8 @@ class TTSNarrator {
     this.abortPersistentWsTurn();
     const info = this.captureInterruptedPlayback();
     this.finalizeRampingAudio();
+    this.releaseAgentSpeakingDuck();
+    registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
 
     if (this.activeAbortController) {
       try {
@@ -757,18 +1050,24 @@ class TTSNarrator {
     const audioUrl = this.activeAudioUrl;
     const gainNode = this.activeGainNode;
     const audioCtx = this.activeAudioContext;
+    const bufSource = this.activeBufferSource;
     this.activeAudio = null;
     this.activeAudioUrl = null;
     this.activeGainNode = null;
     this.activeAudioContext = null;
+    this.activeBufferSource = null;
+    this.activeBufferStartedAtMs = 0;
+    this.activeBufferDurationMs = 0;
+    this.clearSpeakerAudioMeter();
     this.resolveActiveInterrupts();
 
-    if (audio && rampMs > 0) {
+    if ((audio || bufSource) && rampMs > 0) {
       const safeRampMs = Math.max(4, Math.min(200, Math.round(rampMs)));
       this.rampingAudio = audio;
       this.rampingAudioUrl = audioUrl;
       this.rampingGainNode = gainNode;
       this.rampingAudioContext = audioCtx;
+      this.rampingBufferSource = bufSource;
 
       if (gainNode && audioCtx) {
         try {
@@ -785,26 +1084,35 @@ class TTSNarrator {
         } catch {}
       }
 
-      const startVolume = typeof audio.volume === 'number' ? Math.max(0, Math.min(1, audio.volume)) : 1;
-      const steps = 4;
-      const stepMs = Math.max(1, Math.floor(safeRampMs / steps));
-      let stepIndex = 0;
-      this.rampStepInterval = setInterval(() => {
-        stepIndex += 1;
-        const ratio = Math.max(0, 1 - stepIndex / steps);
-        try {
-          audio.volume = startVolume * ratio;
-        } catch {}
-        if (stepIndex >= steps && this.rampStepInterval) {
-          clearInterval(this.rampStepInterval);
-          this.rampStepInterval = null;
-        }
-      }, stepMs);
+      if (audio) {
+        const startVolume = typeof audio.volume === 'number' ? Math.max(0, Math.min(1, audio.volume)) : 1;
+        const steps = 4;
+        const stepMs = Math.max(1, Math.floor(safeRampMs / steps));
+        let stepIndex = 0;
+        this.rampStepInterval = setInterval(() => {
+          stepIndex += 1;
+          const ratio = Math.max(0, 1 - stepIndex / steps);
+          try {
+            audio.volume = startVolume * ratio;
+          } catch {}
+          if (stepIndex >= steps && this.rampStepInterval) {
+            clearInterval(this.rampStepInterval);
+            this.rampStepInterval = null;
+          }
+        }, stepMs);
+      }
 
       this.rampFinishTimer = setTimeout(() => {
         this.finalizeRampingAudio();
       }, safeRampMs);
     } else {
+      if (bufSource) {
+        try {
+          bufSource.onended = null;
+          bufSource.stop();
+          bufSource.disconnect();
+        } catch {}
+      }
       if (audio) {
         try {
           audio.pause();
@@ -852,8 +1160,8 @@ class TTSNarrator {
   public createStreamingQueue(optionsOrLang: TTSOptions | string = {}): SpeechSentenceQueue {
     const options: TTSOptions =
       typeof optionsOrLang === 'string' ? { lang: optionsOrLang } : optionsOrLang;
-    // Reset any prior audio once at the start of the streaming utterance
-    this.stop();
+    // Reset any prior audio and release any previous hold; acquire once a sentence actually starts
+    this.stopInternal(true);
     this.resetTurnPlaybackState(true);
     const streamGen = this.generation;
     let firstNotified = false;
@@ -862,11 +1170,13 @@ class TTSNarrator {
       onFirstSentence: () => {
         if (!firstNotified) {
           firstNotified = true;
+          this.acquireAgentSpeakingDuck();
           options.onStart?.();
         }
       },
       speakSentence: async (sentence, index) => {
         if (this.generation !== streamGen) return;
+        this.acquireAgentSpeakingDuck();
         await this.speakSentenceWithoutReset(sentence, {
           ...options,
           onStart: index === 0 && !firstNotified ? options.onStart : undefined,
@@ -876,11 +1186,102 @@ class TTSNarrator {
       onComplete: () => {
         if (this.generation === streamGen) {
           this.resetTurnPlaybackState(true);
+          this.releaseAgentSpeakingDuck();
           options.onEnd?.();
         }
       },
-      onError: options.onError,
+      onAbort: () => {
+        if (this.generation === streamGen) {
+          this.stopInternal(true);
+        }
+      },
+      onError: (err) => {
+        if (this.generation === streamGen) {
+          this.releaseAgentSpeakingDuck();
+        }
+        options.onError?.(err);
+      },
     });
+  }
+
+  private resolveTtsEngineAndKeySync(
+    options: TTSOptions,
+    overrideConfig?: any
+  ): {
+    engine: 'browser' | 'elevenlabs';
+    apiKey: string;
+    config: any;
+    needsVaultSync: boolean;
+  } {
+    let config: any = overrideConfig ?? null;
+    if (!config) {
+      try {
+        config = loadOperatorConfig();
+      } catch {}
+    }
+
+    const explicitBrowser =
+      options.engine === 'browser' ||
+      (options.engine === undefined &&
+        config?.ttsEngine === 'browser' &&
+        config?.ttsEngineExplicit === true);
+
+    const apiKey = (options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim();
+    const isTauri =
+      typeof window !== 'undefined' &&
+      Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+
+    const needsVaultSync =
+      !explicitBrowser &&
+      !apiKey &&
+      (isTauri || options.engine === 'elevenlabs' || config?.ttsEngine === 'elevenlabs');
+
+    const engine: 'browser' | 'elevenlabs' =
+      !explicitBrowser && apiKey.length > 0
+        ? 'elevenlabs'
+        : options.engine || config?.ttsEngine || 'browser';
+
+    return { engine, apiKey, config, needsVaultSync };
+  }
+
+  private emitTtsErrorTrace(
+    options: TTSOptions,
+    stage: 'ws' | 'http' | 'playback',
+    err: unknown,
+    fallbackEngine?: string
+  ): void {
+    try {
+      const msg = err instanceof Error ? err.message : String(err || 'TTS error');
+      emitTrace({
+        turnId: options.turnId || 'tts',
+        ev: 'tts.error',
+        engine: stage === 'ws' ? 'elevenlabs_ws' : 'elevenlabs_http',
+        stage,
+        error: msg.slice(0, 320),
+        fallbackEngine,
+      });
+    } catch {}
+  }
+
+  private notifyActiveVoiceFallback(err: unknown): { reason: string; statusCode?: number } {
+    const reason = err instanceof Error ? err.message : String(err || 'ElevenLabs unavailable');
+    const statusCode =
+      err instanceof ElevenLabsHttpError
+        ? err.statusCode
+        : typeof (err as any)?.statusCode === 'number'
+          ? (err as any).statusCode
+          : undefined;
+    try {
+      const snap = voiceSessionStore.getSnapshot();
+      if (snap.phase === 'active' && !snap.voiceError?.openPrivacySettings) {
+        voiceSessionStore.setVoiceError({
+          message: `ElevenLabs no disponible (${statusCode ? `HTTP ${statusCode}` : 'conexión'}). Usando voz local temporalmente.`,
+          at: Date.now(),
+          retryable: true,
+        });
+      }
+    } catch {}
+    return { reason, statusCode };
   }
 
   private async speakSentenceWithoutReset(
@@ -893,93 +1294,120 @@ class TTSNarrator {
     const textToSpeak = cleanTextForSpeech(sanitized);
     if (!textToSpeak) return;
 
-    let config: any = null;
-    try {
-      config = loadOperatorConfig();
-    } catch {}
-
-    const engine = options.engine || config?.ttsEngine || 'browser';
-    const apiKey = (options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim();
-    if (engine === 'elevenlabs' && apiKey.length > 0) {
+    let resolved = this.resolveTtsEngineAndKeySync(options);
+    if (resolved.needsVaultSync) {
       try {
-        await this.speakElevenLabs(textToSpeak, { ...options, onError: undefined }, config, myGen);
+        const hydrated = await syncNativeCredentialsWithVault();
+        resolved = this.resolveTtsEngineAndKeySync(options, hydrated);
+      } catch {}
+      if (this.generation !== myGen) return;
+    }
+
+    let fallbackMeta: { reason: string; statusCode?: number } | undefined;
+    if (resolved.engine === 'elevenlabs' && resolved.apiKey.length > 0) {
+      try {
+        await this.speakElevenLabs(
+          textToSpeak,
+          { ...options, onError: undefined },
+          resolved.config,
+          myGen
+        );
         return;
       } catch (err: any) {
         if (this.generation !== myGen || err?.name === 'AbortError' || err?.code === 20) {
           return;
         }
+        this.emitTtsErrorTrace(options, 'http', err, 'browser');
+        fallbackMeta = this.notifyActiveVoiceFallback(err);
+        console.warn(
+          '[TTSNarrator] Error en ElevenLabs TTS streaming (queue), activando fallback a voz nativa:',
+          err
+        );
       }
     }
 
     if (this.generation !== myGen) return;
-    return this.speakBrowser(textToSpeak, options, myGen);
+    return this.speakBrowser(textToSpeak, options, myGen, fallbackMeta);
   }
 
   public async speak(text: string, optionsOrLang: TTSOptions | string = {}): Promise<void> {
     const options: TTSOptions =
       typeof optionsOrLang === 'string' ? { lang: optionsOrLang } : optionsOrLang;
 
-    // Cancel any previous speech and record generation
-    this.stop();
+    // Cancel any previous speech and record generation without flickering the audio duck hold
+    this.stopInternal(false);
     this.resetTurnPlaybackState(true);
     const myGen = this.generation;
 
     // Sanitize to prevent prompt echo, code fences or noise from reaching TTS
     const sanitized = sanitizeReply(text, '', 2000);
     const textToSpeak = cleanTextForSpeech(sanitized);
-    if (!textToSpeak) return;
-
-    let config: any = null;
-    try {
-      config = loadOperatorConfig();
-    } catch {}
-
-    let engine = options.engine || config?.ttsEngine || 'browser';
-    let apiKey = (options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim();
-    if (engine === 'elevenlabs' && !apiKey) {
-      try {
-        config = await syncNativeCredentialsWithVault();
-        apiKey = (options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim();
-      } catch {}
-    }
-
-    if (engine === 'elevenlabs' && apiKey.length > 0) {
-      try {
-        // Suppress caller onError during ElevenLabs attempt so playback/stream failures
-        // fall back cleanly to speakBrowser without prematurely re-arming the mic or calling stop().
-        await this.speakElevenLabs(textToSpeak, { ...options, onError: undefined }, config, myGen);
-        if (this.generation === myGen) {
-          this.resetTurnPlaybackState(true);
-        }
-        return;
-      } catch (err: any) {
-        // If interrupted, stopped by user, or superseded, NEVER fall back to local voice!
-        if (
-          this.generation !== myGen ||
-          err?.name === 'AbortError' ||
-          err?.code === 20 ||
-          (typeof err?.message === 'string' &&
-            (err.message.includes('interrupted') ||
-              err.message.includes('abort') ||
-              err.message.includes('pause')))
-        ) {
-          return;
-        }
-        console.warn(
-          '[TTSNarrator] Error en ElevenLabs TTS streaming, activando fallback a voz nativa:',
-          err
-        );
-      }
-    }
-
-    // Never fall back to browser voice if user requested to stop or interrupt
-    if (this.generation !== myGen) {
+    if (!textToSpeak) {
+      this.releaseAgentSpeakingDuck();
       return;
     }
 
-    await this.speakBrowser(textToSpeak, options, myGen);
-    if (this.generation === myGen) {
-      this.resetTurnPlaybackState(true);
+    this.acquireAgentSpeakingDuck();
+    try {
+      let resolved = this.resolveTtsEngineAndKeySync(options);
+      if (resolved.needsVaultSync) {
+        try {
+          const hydrated = await syncNativeCredentialsWithVault();
+          resolved = this.resolveTtsEngineAndKeySync(options, hydrated);
+        } catch {}
+        if (this.generation !== myGen) return;
+      }
+
+      let fallbackMeta: { reason: string; statusCode?: number } | undefined;
+      if (resolved.engine === 'elevenlabs' && resolved.apiKey.length > 0) {
+        try {
+          // Suppress caller onError during ElevenLabs attempt so playback/stream failures
+          // fall back cleanly to speakBrowser without prematurely re-arming the mic or calling stop().
+          await this.speakElevenLabs(
+            textToSpeak,
+            { ...options, onError: undefined },
+            resolved.config,
+            myGen
+          );
+          if (this.generation === myGen) {
+            this.resetTurnPlaybackState(true);
+          }
+          return;
+        } catch (err: any) {
+          // If interrupted, stopped by user, or superseded, NEVER fall back to local voice!
+          if (
+            this.generation !== myGen ||
+            err?.name === 'AbortError' ||
+            err?.code === 20 ||
+            (typeof err?.message === 'string' &&
+              (err.message.includes('interrupted') ||
+                err.message.includes('abort') ||
+                err.message.includes('pause')))
+          ) {
+            return;
+          }
+          this.emitTtsErrorTrace(options, 'http', err, 'browser');
+          fallbackMeta = this.notifyActiveVoiceFallback(err);
+          console.warn(
+            '[TTSNarrator] Error en ElevenLabs TTS streaming, activando fallback a voz nativa:',
+            err
+          );
+        }
+      }
+
+      // Never fall back to browser voice if user requested to stop or interrupt
+      if (this.generation !== myGen) {
+        return;
+      }
+
+      await this.speakBrowser(textToSpeak, options, myGen, fallbackMeta);
+      if (this.generation === myGen) {
+        this.resetTurnPlaybackState(true);
+      }
+    } finally {
+      if (this.generation === myGen) {
+        this.releaseAgentSpeakingDuck();
+      }
     }
   }
 
@@ -1023,15 +1451,17 @@ class TTSNarrator {
 
     const apiKey = (options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim();
     const voiceId = options.elevenlabsVoiceId || config?.elevenlabsVoiceId || '21m00Tcm4TlvDq8ikWAM';
-    const model = options.elevenlabsModel || config?.elevenlabsModel || 'eleven_v4_turbo';
+    const model = options.elevenlabsModel || config?.elevenlabsModel || 'eleven_flash_v2_5';
     const stability = options.elevenlabsStability ?? config?.elevenlabsStability ?? 0.5;
     const similarity = options.elevenlabsSimilarity ?? config?.elevenlabsSimilarity ?? 0.8;
-    const speed = options.rate ?? config?.ttsRate ?? 1.0;
+    const speed = clampElevenLabsSpeed(options.rate ?? config?.ttsRate ?? 1.0);
 
     const wsKey = `${voiceId}::${model}::${apiKey}`;
-    const wsUrl = `wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
+    const httpBase = resolveElevenLabsBaseUrl(options);
+    const wsBase = httpBase.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+    const wsUrl = `${wsBase}/v1/text-to-speech/${encodeURIComponent(
       voiceId
-    )}/stream-input?model_id=${encodeURIComponent(model)}&output_format=mp3_44100_128&optimize_streaming_latency=3`;
+    )}/stream-input?model_id=${encodeURIComponent(model)}&output_format=mp3_44100_128`;
 
     if (this.persistentWs && this.persistentWsKey !== wsKey) {
       this.closePersistentTtsSocket();
@@ -1041,53 +1471,83 @@ class TTSNarrator {
       if (this.persistentWs && this.persistentWs.readyState === 1) {
         return this.persistentWs;
       }
-      if (this.persistentWs && this.persistentWs.readyState !== 0) {
+      if (this.persistentWs) {
+        // Never reuse a stalled CONNECTING (0) or CLOSING/CLOSED socket.
         this.closePersistentTtsSocket();
       }
 
-      const ws = this.persistentWs ?? wsFactory(wsUrl);
+      const ws = wsFactory(wsUrl);
       this.persistentWs = ws;
       this.persistentWsKey = wsKey;
 
       if (ws.readyState === 1) {
-        ws.send(
-          JSON.stringify({
-            text: ' ',
-            voice_settings: { stability, similarity_boost: similarity, speed },
-            xi_api_key: apiKey,
-          })
-        );
+        try {
+          ws.send(
+            JSON.stringify({
+              text: ' ',
+              voice_settings: { stability, similarity_boost: similarity, speed },
+              xi_api_key: apiKey,
+            })
+          );
+        } catch (err) {
+          this.closePersistentTtsSocket();
+          throw err;
+        }
       } else {
         await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const finish = (fn: () => void) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            this.persistentWsRejectors.delete(onHandshakeAbort);
+            fn();
+          };
+          const onHandshakeAbort = (err: Error) => {
+            finish(() => {
+              this.closePersistentTtsSocket();
+              reject(err);
+            });
+          };
+          this.persistentWsRejectors.add(onHandshakeAbort);
+
           const timeout = setTimeout(() => {
-            reject(new Error('ElevenLabs WS connect timeout'));
+            finish(() => {
+              this.closePersistentTtsSocket();
+              reject(new Error('ElevenLabs WS connect timeout'));
+            });
           }, 4000);
           ws.onopen = () => {
-            clearTimeout(timeout);
-            try {
-              ws.send(
-                JSON.stringify({
-                  text: ' ',
-                  voice_settings: { stability, similarity_boost: similarity, speed },
-                  xi_api_key: apiKey,
-                })
-              );
-              resolve();
-            } catch (err) {
-              reject(err);
-            }
+            finish(() => {
+              try {
+                ws.send(
+                  JSON.stringify({
+                    text: ' ',
+                    voice_settings: { stability, similarity_boost: similarity, speed },
+                    xi_api_key: apiKey,
+                  })
+                );
+                resolve();
+              } catch (err) {
+                this.closePersistentTtsSocket();
+                reject(err);
+              }
+            });
           };
           ws.onerror = (err) => {
-            clearTimeout(timeout);
-            reject(err instanceof Error ? err : new Error('ElevenLabs WS connect error'));
+            finish(() => {
+              this.closePersistentTtsSocket();
+              reject(err instanceof Error ? err : new Error('ElevenLabs WS connect error'));
+            });
           };
           ws.onclose = () => {
-            clearTimeout(timeout);
-            if (this.persistentWs === ws) {
-              this.persistentWs = null;
-              this.persistentWsKey = '';
-            }
-            reject(new Error('ElevenLabs WS closed before open'));
+            finish(() => {
+              if (this.persistentWs === ws) {
+                this.persistentWs = null;
+                this.persistentWsKey = '';
+              }
+              reject(new Error('ElevenLabs WS closed before open'));
+            });
           };
         });
       }
@@ -1113,18 +1573,50 @@ class TTSNarrator {
     const audioChunks: Uint8Array[] = [];
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      const timeout = setTimeout(() => {
-        if (!settled) {
+      let idleFlushTimer: ReturnType<typeof setTimeout> | null = null;
+      let firstAudioTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearTimers = () => {
+        clearTimeout(hardTimeout);
+        if (firstAudioTimer) {
+          clearTimeout(firstAudioTimer);
+          firstAudioTimer = null;
+        }
+        if (idleFlushTimer) {
+          clearTimeout(idleFlushTimer);
+          idleFlushTimer = null;
+        }
+      };
+
+      // Fail fast (6s) only if no first audio chunk ever arrives; once streaming starts,
+      // idleFlushTimer completes the turn and hardTimeout provides a generous 30s safety cap.
+      firstAudioTimer = setTimeout(() => {
+        if (!settled && audioChunks.length === 0) {
           settled = true;
+          clearTimers();
           this.persistentWsRejectors.delete(onAbortReject);
+          this.closePersistentTtsSocket();
           reject(new Error('ElevenLabs WS synthesis timeout'));
         }
-      }, 15_000);
+      }, 6_000);
+
+      const hardTimeout = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          clearTimers();
+          this.persistentWsRejectors.delete(onAbortReject);
+          this.closePersistentTtsSocket();
+          if (audioChunks.length > 0) {
+            resolve();
+          } else {
+            reject(new Error('ElevenLabs WS synthesis timeout'));
+          }
+        }
+      }, 30_000);
 
       const onAbortReject = (err: Error) => {
         if (!settled) {
           settled = true;
-          clearTimeout(timeout);
+          clearTimers();
           this.persistentWsRejectors.delete(onAbortReject);
           reject(err);
         }
@@ -1138,18 +1630,34 @@ class TTSNarrator {
           if (!payload) return;
           if (payload.error) {
             settled = true;
-            clearTimeout(timeout);
+            clearTimers();
             this.persistentWsRejectors.delete(onAbortReject);
+            this.closePersistentTtsSocket();
             reject(new Error(String(payload.error)));
             return;
           }
           if (typeof payload.audio === 'string' && payload.audio.length > 0) {
             const bytes = this.decodeBase64ToBytes(payload.audio);
-            if (bytes.length > 0) audioChunks.push(bytes);
+            if (bytes.length > 0) {
+              audioChunks.push(bytes);
+              if (firstAudioTimer) {
+                clearTimeout(firstAudioTimer);
+                firstAudioTimer = null;
+              }
+              if (idleFlushTimer) clearTimeout(idleFlushTimer);
+              idleFlushTimer = setTimeout(() => {
+                if (!settled) {
+                  settled = true;
+                  clearTimers();
+                  this.persistentWsRejectors.delete(onAbortReject);
+                  resolve();
+                }
+              }, 650);
+            }
           }
-          if (payload.isFinal) {
+          if (payload.isFinal || payload.is_final) {
             settled = true;
-            clearTimeout(timeout);
+            clearTimers();
             this.persistentWsRejectors.delete(onAbortReject);
             resolve();
           }
@@ -1161,7 +1669,7 @@ class TTSNarrator {
       ws.onerror = (err) => {
         if (!settled) {
           settled = true;
-          clearTimeout(timeout);
+          clearTimers();
           this.persistentWsRejectors.delete(onAbortReject);
           this.closePersistentTtsSocket();
           reject(err instanceof Error ? err : new Error('ElevenLabs WS error'));
@@ -1175,7 +1683,7 @@ class TTSNarrator {
         }
         if (!settled) {
           settled = true;
-          clearTimeout(timeout);
+          clearTimers();
           this.persistentWsRejectors.delete(onAbortReject);
           if (audioChunks.length > 0) {
             resolve();
@@ -1190,11 +1698,12 @@ class TTSNarrator {
           JSON.stringify({
             text: `${textToSpeak} `,
             try_trigger_generation: true,
+            flush: true,
           })
         );
       } catch (sendErr) {
         settled = true;
-        clearTimeout(timeout);
+        clearTimers();
         this.persistentWsRejectors.delete(onAbortReject);
         this.closePersistentTtsSocket();
         reject(sendErr instanceof Error ? sendErr : new Error('ElevenLabs WS send error'));
@@ -1203,6 +1712,7 @@ class TTSNarrator {
 
     if (this.generation !== myGen) return;
     if (audioChunks.length === 0) {
+      this.closePersistentTtsSocket();
       throw new Error('ElevenLabs WS produced empty audio');
     }
 
@@ -1214,16 +1724,280 @@ class TTSNarrator {
       offset += chunk.length;
     }
 
+    return this.playAudioBlob(
+      new Blob([merged as unknown as BlobPart], { type: 'audio/mpeg' }),
+      textToSpeak,
+      options,
+      myGen,
+      'elevenlabs_ws',
+      model,
+      200,
+      merged.byteLength
+    );
+  }
+
+  private emitTtsFirstAudioTelemetry(
+    options: TTSOptions,
+    engine: 'elevenlabs_ws' | 'elevenlabs_http' | 'elevenlabs_proxy',
+    model: string,
+    statusCode: number | undefined,
+    byteLength: number | undefined
+  ): void {
+    recordTtsPlaybackProbe({
+      engine,
+      model,
+      statusCode,
+      byteLength,
+      ts: Date.now(),
+    });
+    const firstAudioTs = Date.now();
+    options.onFirstAudio?.();
+    if (options.turnId) {
+      try {
+        const t0 = options.sttFinalizedAt ?? options.turnStartedAt;
+        const ledgerEngine = engine === 'elevenlabs_ws' ? 'elevenlabs_ws' : 'elevenlabs_http';
+        runLedger.recordVoiceClassification(options.turnId, {
+          ttsEngine: ledgerEngine,
+        });
+        runLedger.recordVoiceMilestones(options.turnId, {
+          firstAudioAt: firstAudioTs,
+        });
+        emitTrace({
+          turnId: options.turnId,
+          ev: 'tts.first_audio',
+          engine: ledgerEngine,
+          firstAudioAt: firstAudioTs,
+          ttfaMs: t0 ? Math.max(0, firstAudioTs - t0) : undefined,
+        });
+      } catch {}
+    }
+  }
+
+  private async playEncodedAudioBytes(
+    bytes: Uint8Array,
+    contentType: string,
+    textToSpeak: string,
+    options: TTSOptions,
+    myGen: number,
+    engine: 'elevenlabs_http' | 'elevenlabs_proxy',
+    model: string,
+    statusCode: number,
+    controller: AbortController
+  ): Promise<void> {
+    if (this.generation !== myGen || controller.signal.aborted) return;
+
+    const webAudioOk = await this.playBytesViaWebAudio(
+      bytes,
+      textToSpeak,
+      options,
+      myGen,
+      engine,
+      model,
+      statusCode,
+      controller
+    );
+    if (webAudioOk) return;
+
+    if (this.generation !== myGen || controller.signal.aborted) return;
+    const blob = new Blob([bytes as unknown as BlobPart], {
+      type: contentType || 'audio/mpeg',
+    });
+    return this.playAudioBlob(
+      blob,
+      textToSpeak,
+      options,
+      myGen,
+      engine,
+      model,
+      statusCode,
+      bytes.byteLength,
+      controller
+    );
+  }
+
+  private async playBytesViaWebAudio(
+    bytes: Uint8Array,
+    textToSpeak: string,
+    options: TTSOptions,
+    myGen: number,
+    engine: 'elevenlabs_http' | 'elevenlabs_proxy',
+    model: string,
+    statusCode: number,
+    controller: AbortController
+  ): Promise<boolean> {
+    if (typeof window === 'undefined') return false;
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (typeof AudioCtx !== 'function') return false;
+
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        await Promise.race([
+          ctx.resume().catch(() => {}),
+          new Promise<void>((r) => setTimeout(r, 80)),
+        ]);
+      }
+      if (
+        ctx.state === 'suspended' ||
+        typeof ctx.decodeAudioData !== 'function' ||
+        typeof ctx.createBufferSource !== 'function' ||
+        typeof ctx.createGain !== 'function'
+      ) {
+        try {
+          void ctx.close();
+        } catch {}
+        return false;
+      }
+
+      const rawCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      const decoded = await ctx.decodeAudioData(rawCopy);
+      if (this.generation !== myGen || controller.signal.aborted) {
+        try {
+          void ctx.close();
+        } catch {}
+        return true;
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = decoded;
+      const gain = ctx.createGain();
+      gain.gain.value = options.volume ?? 1.0;
+
+      const analyser = typeof ctx.createAnalyser === 'function' ? ctx.createAnalyser() : null;
+      if (analyser) {
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        analyser.connect(gain);
+      } else {
+        source.connect(gain);
+      }
+      gain.connect(ctx.destination);
+
+      this.detachAudioGain();
+      this.stopActiveBufferSource();
+      this.activeAudioContext = ctx;
+      this.activeGainNode = gain;
+      this.activeBufferSource = source;
+      this.activeBufferDurationMs = Math.round((decoded.duration || 0) * 1000);
+      this.activeBufferStartedAtMs = Date.now();
+
+      if (analyser) {
+        const buf = new Uint8Array(analyser.fftSize || 256);
+        this.activeSpeakerLevelInterval = setInterval(() => {
+          if (this.generation !== myGen || this.activeBufferSource !== source) return;
+          try {
+            analyser.getByteTimeDomainData(buf);
+            let sumSq = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const centered = (buf[i] - 128) / 128;
+              sumSq += centered * centered;
+            }
+            const rms = Math.min(1, Math.sqrt(sumSq / buf.length) * 2.4);
+            voiceSessionStore.setSpeakerAudioLevel(rms);
+          } catch {}
+        }, 50);
+      }
+
+      await new Promise<void>((resolve) => {
+        let finished = false;
+        let onInterruptResolve: (() => void) | null = null;
+        const cleanup = () => {
+          if (finished) return;
+          finished = true;
+          this.speaking = false;
+          registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
+          if (onInterruptResolve) {
+            this.activeInterruptResolvers.delete(onInterruptResolve);
+            onInterruptResolve = null;
+          }
+          if (this.activeBufferSource === source) {
+            this.stopActiveBufferSource();
+            this.detachAudioGain();
+          } else {
+            this.clearSpeakerAudioMeter();
+          }
+          if (this.activeAbortController === controller) {
+            this.activeAbortController = null;
+          }
+        };
+
+        onInterruptResolve = () => {
+          cleanup();
+          resolve();
+        };
+        this.activeInterruptResolvers.add(onInterruptResolve);
+
+        source.onended = () => {
+          if (this.generation === myGen) {
+            this.markUtteranceCompleted(textToSpeak);
+          }
+          cleanup();
+          options.onEnd?.();
+          resolve();
+        };
+
+        const startAt = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+        const rawDurationSec =
+          decoded.duration && Number.isFinite(decoded.duration) && decoded.duration > 0
+            ? decoded.duration
+            : Math.max(0.4, estimateSpeechDurationMs(textToSpeak, options.rate ?? 1) / 1000);
+        const bounds =
+          decoded.duration && Number.isFinite(decoded.duration) && decoded.duration > 0
+            ? detectAudibleSpeechBounds(decoded)
+            : null;
+        const spanStartAt = startAt + (bounds ? bounds.leadSec : 0);
+        const spanEndAt = startAt + (bounds ? bounds.endSec : rawDurationSec);
+        const spanDurationSec = Math.max(0.1, spanEndAt - spanStartAt);
+        const getCurrentTime = () => getAudibleAudioContextTime(ctx);
+        registerActiveVoiceAudioTimingGetter(getCurrentTime, 'ttsNarrator');
+
+        this.speaking = true;
+        this.markUtterancePlaybackStarted();
+        this.emitTtsFirstAudioTelemetry(options, engine, model, statusCode, bytes.byteLength);
+        options.onStart?.();
+        source.start(startAt);
+        options.onAudioSpan?.({
+          startAt: spanStartAt,
+          endAt: spanEndAt,
+          durationSec: spanDurationSec,
+          getCurrentTime,
+        });
+      });
+
+      return true;
+    } catch {
+      if (ctx && this.activeAudioContext !== ctx) {
+        try {
+          void ctx.close();
+        } catch {}
+      }
+      return false;
+    }
+  }
+
+  private async playAudioBlob(
+    blob: Blob,
+    textToSpeak: string,
+    options: TTSOptions,
+    myGen: number,
+    engine: 'elevenlabs_ws' | 'elevenlabs_http' | 'elevenlabs_proxy',
+    model: string,
+    statusCode?: number,
+    byteLength?: number,
+    controller?: AbortController
+  ): Promise<void> {
+    if (this.generation !== myGen || controller?.signal.aborted) return;
+
     if (typeof Audio === 'undefined') {
-      options.onFirstAudio?.();
+      this.emitTtsFirstAudioTelemetry(options, engine, model, statusCode, byteLength ?? blob.size);
       options.onStart?.();
       options.onEnd?.();
       return;
     }
 
-    const blob = new Blob([merged], { type: 'audio/mpeg' });
     return new Promise<void>((resolve, reject) => {
-      if (this.generation !== myGen) {
+      if (this.generation !== myGen || controller?.signal.aborted) {
         resolve();
         return;
       }
@@ -1234,6 +2008,7 @@ class TTSNarrator {
       this.activeAudio = audio;
       audio.volume = options.volume ?? 1.0;
       this.attachAudioGain(audio, audio.volume);
+      const clockSync = this.bindHtmlAudioClockAndSpan(audio, textToSpeak, options);
 
       let finished = false;
       let onInterruptResolve: (() => void) | null = null;
@@ -1241,6 +2016,7 @@ class TTSNarrator {
         if (finished) return;
         finished = true;
         this.speaking = false;
+        clockSync.cleanupClock();
         if (onInterruptResolve) {
           this.activeInterruptResolvers.delete(onInterruptResolve);
           onInterruptResolve = null;
@@ -1255,6 +2031,9 @@ class TTSNarrator {
           } catch {}
           this.activeAudioUrl = null;
         }
+        if (controller && this.activeAbortController === controller) {
+          this.activeAbortController = null;
+        }
       };
 
       onInterruptResolve = () => {
@@ -1264,7 +2043,7 @@ class TTSNarrator {
       this.activeInterruptResolvers.add(onInterruptResolve);
 
       audio.onplay = () => {
-        if (this.generation !== myGen) {
+        if (this.generation !== myGen || controller?.signal.aborted) {
           cleanup();
           try {
             audio.pause();
@@ -1274,26 +2053,8 @@ class TTSNarrator {
         }
         this.speaking = true;
         this.markUtterancePlaybackStarted();
-        const firstAudioTs = Date.now();
-        options.onFirstAudio?.();
-        if (options.turnId) {
-          try {
-            const t0 = options.sttFinalizedAt ?? options.turnStartedAt;
-            runLedger.recordVoiceClassification(options.turnId, {
-              ttsEngine: 'elevenlabs_ws',
-            });
-            runLedger.recordVoiceMilestones(options.turnId, {
-              firstAudioAt: firstAudioTs,
-            });
-            emitTrace({
-              turnId: options.turnId,
-              ev: 'tts.first_audio',
-              engine: 'elevenlabs_ws',
-              firstAudioAt: firstAudioTs,
-              ttfaMs: t0 ? Math.max(0, firstAudioTs - t0) : undefined,
-            });
-          } catch {}
-        }
+        this.emitTtsFirstAudioTelemetry(options, engine, model, statusCode, byteLength ?? blob.size);
+        clockSync.emitOnPlay();
         options.onStart?.();
       };
 
@@ -1308,7 +2069,7 @@ class TTSNarrator {
 
       audio.onerror = (e) => {
         cleanup();
-        if (this.generation !== myGen) {
+        if (this.generation !== myGen || controller?.signal.aborted) {
           resolve();
           return;
         }
@@ -1317,7 +2078,7 @@ class TTSNarrator {
 
       audio.play().catch((playErr) => {
         cleanup();
-        if (this.generation !== myGen) {
+        if (this.generation !== myGen || controller?.signal.aborted) {
           resolve();
           return;
         }
@@ -1334,374 +2095,356 @@ class TTSNarrator {
   ): Promise<void> {
     if (this.generation !== myGen) return;
 
+    const requestedModel = options.elevenlabsModel || config?.elevenlabsModel || 'eleven_flash_v2_5';
     const wsFactory = this.resolveWsFactory(options);
-    if (wsFactory) {
+    const hasClientApiKey = Boolean((options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim());
+    const shouldUseWs =
+      Boolean(wsFactory) &&
+      (Boolean(options.wsFactory) ||
+        (!isTauriEnvironment() &&
+          hasClientApiKey &&
+          supportsElevenLabsStreamInputWs(requestedModel)));
+    if (wsFactory && shouldUseWs) {
       try {
         await this.speakElevenLabsWs(textToSpeak, options, config, myGen, wsFactory);
         return;
       } catch (wsErr: any) {
+        this.closePersistentTtsSocket();
         if (this.generation !== myGen || wsErr?.name === 'AbortError') {
           return;
         }
+        this.emitTtsErrorTrace(options, 'ws', wsErr, 'elevenlabs_http');
         console.warn('[TTSNarrator] ElevenLabs WS stream-input falló, degradando a HTTP /stream:', wsErr);
       }
     }
 
     const apiKey = (options.elevenlabsApiKey || config?.elevenlabsApiKey || '').trim();
     const voiceId = options.elevenlabsVoiceId || config?.elevenlabsVoiceId || '21m00Tcm4TlvDq8ikWAM';
-    const model = options.elevenlabsModel || config?.elevenlabsModel || 'eleven_v4_turbo';
     const stability = options.elevenlabsStability ?? config?.elevenlabsStability ?? 0.5;
     const similarity = options.elevenlabsSimilarity ?? config?.elevenlabsSimilarity ?? 0.8;
-    const speed = options.rate ?? config?.ttsRate ?? 1.0;
+    const speed = clampElevenLabsSpeed(options.rate ?? config?.ttsRate ?? 1.0);
+    const baseUrl = resolveElevenLabsBaseUrl(options);
 
     this.beginUtteranceTracking(textToSpeak, speed);
 
     const controller = new AbortController();
     this.activeAbortController = controller;
 
-    const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
+    const url = `${baseUrl}/v1/text-to-speech/${encodeURIComponent(
       voiceId
-    )}/stream?output_format=mp3_44100_128&optimize_streaming_latency=3`;
+    )}/stream?output_format=mp3_44100_128`;
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'xi-api-key': apiKey,
-      },
-      body: JSON.stringify({
+    const synthesizeAttempt = async (attemptModel: string): Promise<void> => {
+      if (this.generation !== myGen || controller.signal.aborted) return;
+
+      const payloadJson = JSON.stringify({
         text: textToSpeak,
-        model_id: model,
+        model_id: attemptModel,
         voice_settings: {
           stability,
           similarity_boost: similarity,
           speed,
         },
-      }),
-      signal: controller.signal,
-    });
+      });
 
-    if (this.generation !== myGen || controller.signal.aborted) return;
+      const forceFetchTts =
+        typeof window !== 'undefined' && Boolean((window as any).__KITE_TEST_USE_FETCH_TTS__);
 
-    if (!res.ok) {
-      throw new Error(`ElevenLabs API devolvió HTTP ${res.status}: ${res.statusText}`);
-    }
-
-    const canStream =
-      typeof MediaSource !== 'undefined' &&
-      typeof MediaSource.isTypeSupported === 'function' &&
-      MediaSource.isTypeSupported('audio/mpeg') &&
-      Boolean(res.body && typeof res.body.getReader === 'function');
-
-    if (canStream && res.body) {
-      return new Promise<void>((resolve, reject) => {
-        const mediaSource = new MediaSource();
-        const audioUrl = URL.createObjectURL(mediaSource);
-        this.activeAudioUrl = audioUrl;
-        const audio = new Audio(audioUrl);
-        this.activeAudio = audio;
-        audio.volume = options.volume ?? 1.0;
-        this.attachAudioGain(audio, audio.volume);
-
-        let finished = false;
-        let onInterruptResolve: (() => void) | null = null;
-        const cleanup = () => {
-          if (finished) return;
-          finished = true;
-          this.speaking = false;
-          if (onInterruptResolve) {
-            this.activeInterruptResolvers.delete(onInterruptResolve);
-            onInterruptResolve = null;
+      if (isTauriEnvironment() && !forceFetchTts) {
+        let proxyHandled = false;
+        let proxyResp: Awaited<ReturnType<typeof proxyOperatorHttpBytes>> | null = null;
+        try {
+          proxyResp = await proxyOperatorHttpBytes({
+            url,
+            method: 'POST',
+            credentialProvider: 'elevenlabs',
+            headers: {
+              'Content-Type': 'application/json',
+              'xi-api-key': apiKey,
+            },
+            body: payloadJson,
+            timeoutSecs: 30,
+          });
+          proxyHandled = true;
+        } catch (ipcErr: any) {
+          const msg = ipcErr instanceof Error ? ipcErr.message : String(ipcErr || '');
+          if (!/unknown command|not found/i.test(msg)) {
+            throw ipcErr;
           }
-          if (this.activeAudio === audio) {
-            this.activeAudio = null;
-            this.detachAudioGain();
-          }
-          if (this.activeAudioUrl === audioUrl) {
-            try {
-              URL.revokeObjectURL(audioUrl);
-            } catch {}
-            this.activeAudioUrl = null;
-          }
-          if (this.activeAbortController === controller) {
-            this.activeAbortController = null;
-          }
-        };
+        }
 
-        onInterruptResolve = () => {
-          cleanup();
-          resolve();
-        };
-        this.activeInterruptResolvers.add(onInterruptResolve);
+        if (this.generation !== myGen || controller.signal.aborted) return;
 
-        audio.onplay = () => {
-          if (this.generation !== myGen || controller.signal.aborted) {
-            cleanup();
-            try {
-              audio.pause();
-            } catch {}
-            resolve();
-            return;
-          }
-          this.speaking = true;
-          this.markUtterancePlaybackStarted();
-          const firstAudioTs = Date.now();
-          options.onFirstAudio?.();
-          if (options.turnId) {
-            try {
-              const t0 = options.sttFinalizedAt ?? options.turnStartedAt;
-              runLedger.recordVoiceClassification(options.turnId, {
-                ttsEngine: 'elevenlabs_http',
-              });
-              runLedger.recordVoiceMilestones(options.turnId, {
-                firstAudioAt: firstAudioTs,
-              });
-              emitTrace({
-                turnId: options.turnId,
-                ev: 'tts.first_audio',
-                engine: 'elevenlabs_http',
-                firstAudioAt: firstAudioTs,
-                ttfaMs: t0 ? Math.max(0, firstAudioTs - t0) : undefined,
-              });
-            } catch {}
-          }
-          options.onStart?.();
-        };
-
-        audio.onended = () => {
-          if (this.generation === myGen) {
-            this.markUtteranceCompleted(textToSpeak);
-          }
-          cleanup();
-          options.onEnd?.();
-          resolve();
-        };
-
-        audio.onerror = (e) => {
-          cleanup();
-          if (this.generation !== myGen || controller.signal.aborted) {
-            resolve();
-            return;
-          }
-          reject(e);
-        };
-
-        mediaSource.addEventListener('sourceopen', async () => {
-          if (this.generation !== myGen || controller.signal.aborted) {
-            cleanup();
-            resolve();
-            return;
-          }
-
-          let sourceBuffer: SourceBuffer;
-          try {
-            sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg');
-          } catch (sbErr) {
-            cleanup();
-            reject(
-              sbErr instanceof Error ? sbErr : new Error('MediaSource addSourceBuffer failed')
+        if (proxyHandled && proxyResp) {
+          if (proxyResp.success && typeof proxyResp.bodyBase64 === 'string') {
+            const bytes = this.decodeBase64ToBytes(proxyResp.bodyBase64);
+            if (bytes.byteLength === 0) {
+              throw new Error('ElevenLabs proxy devolvió audio vacío');
+            }
+            return this.playEncodedAudioBytes(
+              bytes,
+              proxyResp.contentType || 'audio/mpeg',
+              textToSpeak,
+              options,
+              myGen,
+              'elevenlabs_proxy',
+              attemptModel,
+              proxyResp.status || 200,
+              controller
             );
-            return;
           }
 
-          const reader = res.body!.getReader();
-          let startedPlayback = false;
-          const queue: Uint8Array[] = [];
-          let isAppending = false;
-          let readerDone = false;
+          if (typeof proxyResp.status === 'number' && proxyResp.status > 0) {
+            const detail = String(proxyResp.body || proxyResp.error || 'Error').trim().slice(0, 220);
+            throw new ElevenLabsHttpError(proxyResp.status, detail);
+          }
+          throw new Error(proxyResp.error || 'ElevenLabs proxy request failed');
+        }
+      }
 
-          const pump = () => {
-            if (isAppending || queue.length === 0 || !sourceBuffer || mediaSource.readyState !== 'open') return;
-            const chunk = queue.shift()!;
-            try {
-              isAppending = true;
-              sourceBuffer.appendBuffer(chunk as unknown as BufferSource);
-            } catch {
-              isAppending = false;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'xi-api-key': apiKey,
+        },
+        body: payloadJson,
+        signal: controller.signal,
+      });
+
+      if (this.generation !== myGen || controller.signal.aborted) return;
+
+      if (!res.ok) {
+        let detail = '';
+        try {
+          detail = (await res.text()).trim().slice(0, 220);
+        } catch {}
+        throw new ElevenLabsHttpError(res.status, detail || res.statusText || 'Error');
+      }
+
+      const canStream =
+        typeof MediaSource !== 'undefined' &&
+        typeof MediaSource.isTypeSupported === 'function' &&
+        MediaSource.isTypeSupported('audio/mpeg') &&
+        Boolean(res.body && typeof res.body.getReader === 'function');
+
+      if (canStream && res.body) {
+        return new Promise<void>((resolve, reject) => {
+          const mediaSource = new MediaSource();
+          const audioUrl = URL.createObjectURL(mediaSource);
+          this.activeAudioUrl = audioUrl;
+          const audio = new Audio(audioUrl);
+          this.activeAudio = audio;
+          audio.volume = options.volume ?? 1.0;
+          this.attachAudioGain(audio, audio.volume);
+          const clockSync = this.bindHtmlAudioClockAndSpan(audio, textToSpeak, options);
+
+          let finished = false;
+          let onInterruptResolve: (() => void) | null = null;
+          const cleanup = () => {
+            if (finished) return;
+            finished = true;
+            this.speaking = false;
+            clockSync.cleanupClock();
+            if (onInterruptResolve) {
+              this.activeInterruptResolvers.delete(onInterruptResolve);
+              onInterruptResolve = null;
+            }
+            if (this.activeAudio === audio) {
+              this.activeAudio = null;
+              this.detachAudioGain();
+            }
+            if (this.activeAudioUrl === audioUrl) {
+              try {
+                URL.revokeObjectURL(audioUrl);
+              } catch {}
+              this.activeAudioUrl = null;
+            }
+            if (this.activeAbortController === controller) {
+              this.activeAbortController = null;
             }
           };
 
-          sourceBuffer.addEventListener('updateend', () => {
-            isAppending = false;
-            if (!startedPlayback && audio.paused) {
-              startedPlayback = true;
-              void audio.play().catch((playErr) => {
-                if (this.generation === myGen && !controller.signal.aborted) {
-                  cleanup();
-                  reject(playErr);
-                }
-              });
-            }
-            if (queue.length > 0) {
-              pump();
-            } else if (readerDone && mediaSource.readyState === 'open') {
+          onInterruptResolve = () => {
+            cleanup();
+            resolve();
+          };
+          this.activeInterruptResolvers.add(onInterruptResolve);
+
+          audio.onplay = () => {
+            if (this.generation !== myGen || controller.signal.aborted) {
+              cleanup();
               try {
-                mediaSource.endOfStream();
+                audio.pause();
               } catch {}
+              resolve();
+              return;
+            }
+            this.speaking = true;
+            this.markUtterancePlaybackStarted();
+            this.emitTtsFirstAudioTelemetry(options, 'elevenlabs_http', attemptModel, 200, undefined);
+            clockSync.emitOnPlay();
+            options.onStart?.();
+          };
+
+          audio.onended = () => {
+            if (this.generation === myGen) {
+              this.markUtteranceCompleted(textToSpeak);
+            }
+            cleanup();
+            options.onEnd?.();
+            resolve();
+          };
+
+          audio.onerror = (e) => {
+            cleanup();
+            if (this.generation !== myGen || controller.signal.aborted) {
+              resolve();
+              return;
+            }
+            reject(e);
+          };
+
+          mediaSource.addEventListener('sourceopen', async () => {
+            if (this.generation !== myGen || controller.signal.aborted) {
+              cleanup();
+              resolve();
+              return;
+            }
+
+            let sourceBuffer: SourceBuffer;
+            try {
+              sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg');
+            } catch (sbErr) {
+              cleanup();
+              reject(
+                sbErr instanceof Error ? sbErr : new Error('MediaSource addSourceBuffer failed')
+              );
+              return;
+            }
+
+            const reader = res.body!.getReader();
+            let startedPlayback = false;
+            const queue: Uint8Array[] = [];
+            let isAppending = false;
+            let readerDone = false;
+
+            const pump = () => {
+              if (isAppending || queue.length === 0 || !sourceBuffer || mediaSource.readyState !== 'open') return;
+              const chunk = queue.shift()!;
+              try {
+                isAppending = true;
+                sourceBuffer.appendBuffer(chunk as unknown as BufferSource);
+              } catch {
+                isAppending = false;
+              }
+            };
+
+            sourceBuffer.addEventListener('updateend', () => {
+              isAppending = false;
+              if (!startedPlayback && audio.paused) {
+                startedPlayback = true;
+                void audio.play().catch((playErr) => {
+                  if (this.generation === myGen && !controller.signal.aborted) {
+                    cleanup();
+                    reject(playErr);
+                  }
+                });
+              }
+              if (queue.length > 0) {
+                pump();
+              } else if (readerDone && mediaSource.readyState === 'open') {
+                try {
+                  mediaSource.endOfStream();
+                } catch {}
+              }
+            });
+
+            try {
+              while (true) {
+                if (finished || this.generation !== myGen || controller.signal.aborted) {
+                  try {
+                    void reader.cancel();
+                  } catch {}
+                  cleanup();
+                  resolve();
+                  return;
+                }
+                const { done, value } = await reader.read();
+                if (done) {
+                  readerDone = true;
+                  if (!isAppending && queue.length === 0 && mediaSource.readyState === 'open') {
+                    try {
+                      mediaSource.endOfStream();
+                    } catch {}
+                  }
+                  break;
+                }
+                if (value && value.length > 0) {
+                  queue.push(value);
+                  pump();
+                }
+              }
+            } catch (readErr) {
+              if (this.generation === myGen && !controller.signal.aborted) {
+                cleanup();
+                reject(readErr);
+              }
             }
           });
-
-          try {
-            while (true) {
-              if (finished || this.generation !== myGen || controller.signal.aborted) {
-                try {
-                  void reader.cancel();
-                } catch {}
-                cleanup();
-                resolve();
-                return;
-              }
-              const { done, value } = await reader.read();
-              if (done) {
-                readerDone = true;
-                if (!isAppending && queue.length === 0 && mediaSource.readyState === 'open') {
-                  try {
-                    mediaSource.endOfStream();
-                  } catch {}
-                }
-                break;
-              }
-              if (value && value.length > 0) {
-                queue.push(value);
-                pump();
-              }
-            }
-          } catch (readErr) {
-            if (this.generation === myGen && !controller.signal.aborted) {
-              cleanup();
-              reject(readErr);
-            }
-          }
         });
-      });
-    }
-
-    const blob = await res.blob();
-    if (this.generation !== myGen || controller.signal.aborted) return;
-
-    if (typeof Audio === 'undefined') {
-      options.onStart?.();
-      options.onEnd?.();
-      return;
-    }
-
-    return new Promise<void>((resolve, reject) => {
-      if (this.generation !== myGen || controller.signal.aborted) {
-        resolve();
-        return;
       }
 
-      const audioUrl = URL.createObjectURL(blob);
-      this.activeAudioUrl = audioUrl;
-      const audio = new Audio(audioUrl);
-      this.activeAudio = audio;
-      audio.volume = options.volume ?? 1.0;
-      this.attachAudioGain(audio, audio.volume);
+      const blob = await res.blob();
+      return this.playAudioBlob(
+        blob,
+        textToSpeak,
+        options,
+        myGen,
+        'elevenlabs_http',
+        attemptModel,
+        200,
+        blob.size,
+        controller
+      );
+    };
 
-      let finished = false;
-      let onInterruptResolve: (() => void) | null = null;
-      const cleanup = () => {
-        if (finished) return;
-        finished = true;
-        this.speaking = false;
-        if (onInterruptResolve) {
-          this.activeInterruptResolvers.delete(onInterruptResolve);
-          onInterruptResolve = null;
-        }
-        if (this.activeAudio === audio) {
-          this.activeAudio = null;
-          this.detachAudioGain();
-        }
-        if (this.activeAudioUrl === audioUrl) {
-          try {
-            URL.revokeObjectURL(audioUrl);
-          } catch {}
-          this.activeAudioUrl = null;
-        }
-        if (this.activeAbortController === controller) {
-          this.activeAbortController = null;
-        }
-      };
-
-      onInterruptResolve = () => {
-        cleanup();
-        resolve();
-      };
-      this.activeInterruptResolvers.add(onInterruptResolve);
-
-      audio.onplay = () => {
-        if (this.generation !== myGen || controller.signal.aborted) {
-          cleanup();
-          try {
-            audio.pause();
-          } catch {}
-          resolve();
-          return;
-        }
-        this.speaking = true;
-        this.markUtterancePlaybackStarted();
-        const firstAudioTs = Date.now();
-        options.onFirstAudio?.();
-        if (options.turnId) {
-          try {
-            const t0 = options.sttFinalizedAt ?? options.turnStartedAt;
-            runLedger.recordVoiceClassification(options.turnId, {
-              ttsEngine: 'elevenlabs_http',
-            });
-            runLedger.recordVoiceMilestones(options.turnId, {
-              firstAudioAt: firstAudioTs,
-            });
-            emitTrace({
-              turnId: options.turnId,
-              ev: 'tts.first_audio',
-              engine: 'elevenlabs_http',
-              firstAudioAt: firstAudioTs,
-              ttfaMs: t0 ? Math.max(0, firstAudioTs - t0) : undefined,
-            });
-          } catch {}
-        }
-        options.onStart?.();
-      };
-
-      audio.onended = () => {
-        if (this.generation === myGen) {
-          this.markUtteranceCompleted(textToSpeak);
-        }
-        cleanup();
-        options.onEnd?.();
-        resolve();
-      };
-
-      audio.onerror = (e) => {
-        cleanup();
-        // If interrupted or stopped by user, resolve silently without triggering browser fallback
-        if (this.generation !== myGen || controller.signal.aborted) {
-          resolve();
-          return;
-        }
-        reject(e);
-      };
-
-      audio.play().catch((playErr) => {
-        cleanup();
-        // If interrupted or stopped by user, resolve silently without triggering browser fallback
-        if (this.generation !== myGen || controller.signal.aborted) {
-          resolve();
-          return;
-        }
-        reject(playErr);
-      });
-    });
+    try {
+      await synthesizeAttempt(requestedModel);
+    } catch (err: any) {
+      if (this.generation !== myGen || controller.signal.aborted) return;
+      if (
+        err instanceof ElevenLabsHttpError &&
+        err.recoverableModelError &&
+        requestedModel !== ELEVENLABS_RETRY_FALLBACK_MODEL
+      ) {
+        this.emitTtsErrorTrace(options, 'http', err, ELEVENLABS_RETRY_FALLBACK_MODEL);
+        console.warn(
+          `[TTSNarrator] Modelo ElevenLabs "${requestedModel}" devolvió HTTP ${err.statusCode}, reintentando con ${ELEVENLABS_RETRY_FALLBACK_MODEL}:`,
+          err
+        );
+        await synthesizeAttempt(ELEVENLABS_RETRY_FALLBACK_MODEL);
+        return;
+      }
+      throw err;
+    }
   }
 
   private async speakBrowser(
     textToSpeak: string,
     options: TTSOptions,
-    myGen?: number
+    myGen?: number,
+    fallbackMeta?: { reason: string; statusCode?: number }
   ): Promise<void> {
     if (myGen !== undefined && this.generation !== myGen) return;
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      recordTtsPlaybackProbe({
+        engine: 'browser',
+        fallbackReason: fallbackMeta?.reason || 'SpeechSynthesis unavailable',
+        statusCode: fallbackMeta?.statusCode,
+        ts: Date.now(),
+      });
       options.onError?.(new Error('SpeechSynthesis no disponible en este entorno'));
       return;
     }
@@ -1730,6 +2473,14 @@ class TTSNarrator {
     const tunedRate = Math.min(1.45, Math.max(0.75, baseRate * profile.rateMultiplier));
     const tunedPitch = Math.min(1.3, Math.max(0.8, basePitch * profile.pitchMultiplier));
 
+    let chunkOffsetAcc = 0;
+    const chunkOffsets = chunks.map((chunk) => {
+      const offset = chunkOffsetAcc;
+      chunkOffsetAcc += chunk.length + 1;
+      return offset;
+    });
+    const totalSpokenLength = chunks.join(' ').length || textToSpeak.length;
+
     return new Promise<void>((resolve) => {
       let chunkIdx = 0;
       let hasStarted = false;
@@ -1739,6 +2490,7 @@ class TTSNarrator {
       const finishAll = () => {
         if (isDone) return;
         isDone = true;
+        registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
         if (onInterruptResolve) {
           this.activeInterruptResolvers.delete(onInterruptResolve);
           onInterruptResolve = null;
@@ -1781,6 +2533,7 @@ class TTSNarrator {
           return;
         }
 
+        const currentChunkOffset = chunkOffsets[chunkIdx] ?? 0;
         const chunkText = chunks[chunkIdx];
         chunkIdx++;
 
@@ -1828,6 +2581,20 @@ class TTSNarrator {
           this.markUtterancePlaybackStarted();
           if (!hasStarted) {
             hasStarted = true;
+            const getCurrentTime = () =>
+              (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
+            const startAt = getCurrentTime();
+            const totalDurSec = Math.max(
+              0.4,
+              estimateSpeechDurationMs(textToSpeak, tunedRate) / 1000
+            );
+            registerActiveVoiceAudioTimingGetter(getCurrentTime, 'ttsNarrator');
+            recordTtsPlaybackProbe({
+              engine: 'browser',
+              fallbackReason: fallbackMeta?.reason,
+              statusCode: fallbackMeta?.statusCode,
+              ts: Date.now(),
+            });
             const firstAudioTs = Date.now();
             options.onFirstAudio?.();
             if (options.turnId) {
@@ -1848,7 +2615,30 @@ class TTSNarrator {
                 });
               } catch {}
             }
+            options.onAudioSpan?.({
+              startAt,
+              endAt: startAt + totalDurSec,
+              durationSec: totalDurSec,
+              getCurrentTime,
+            });
             options.onStart?.();
+          }
+        };
+
+        utterance.onboundary = (ev: SpeechSynthesisEvent) => {
+          if (myGen !== undefined && this.generation !== myGen) return;
+          if (!ev || (ev.name !== undefined && ev.name !== 'word' && typeof ev.charIndex !== 'number')) {
+            return;
+          }
+          if (typeof ev.charIndex === 'number' && Number.isFinite(ev.charIndex)) {
+            options.onWordBoundary?.({
+              charIndex: currentChunkOffset + Math.max(0, Math.floor(ev.charIndex)),
+              charLength:
+                typeof ev.charLength === 'number' && Number.isFinite(ev.charLength)
+                  ? Math.max(0, Math.floor(ev.charLength))
+                  : 0,
+              spokenLength: totalSpokenLength,
+            });
           }
         };
 

@@ -23,6 +23,7 @@ function formatTransportBadge(
     if (realtimeProvider === 'gemini_live') return 'Realtime · Gemini Live';
     if (realtimeProvider === 'xai') return 'Realtime · xAI';
     if (realtimeProvider === 'openai') return 'Realtime · OpenAI';
+    if (realtimeProvider === 'elevenlabs') return 'Realtime · ElevenLabs';
     return 'Realtime';
   }
   return 'Cascaded';

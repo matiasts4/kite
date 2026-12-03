@@ -1,5 +1,5 @@
 export type OperatorProviderId = 'opencode' | 'vercel' | 'cloudflare' | 'antigravity' | 'grok' | 'local';
-export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai';
+export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai' | 'elevenlabs';
 
 export type OperatorTaskType =
   | 'open_terminals'
@@ -112,13 +112,16 @@ export interface OperatorProviderConfig {
   openaiRealtimeApiKey?: string;
   voiceIdleTimeoutSec?: number;
   voiceVolume?: number;
+  audioDuckingEnabled?: boolean;
   // Voice & TTS preferences
   ttsEnabled: boolean;
   ttsLanguage: string;
   ttsRate: number;
   ttsEngine?: 'browser' | 'elevenlabs';
+  ttsEngineExplicit?: boolean;
   elevenlabsApiKey?: string;
   elevenlabsModel?: string;
+  elevenlabsRealtimeModel?: string;
   elevenlabsVoiceId?: string;
   elevenlabsStability?: number;
   elevenlabsSimilarity?: number;

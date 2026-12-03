@@ -1,12 +1,19 @@
 import { invokeCommand } from '../../../ipc';
-import type { ActionReceipt, TurnContext } from '../../contract';
+import type { SubagentSettings } from '../../../ipc/chat';
+import { ctxClient } from '../../context/ctxClient';
+import type { ActionReceipt, ConfiguredTierModel, TurnContext } from '../../contract';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
+import { createDispatchRequestId } from './dispatchId';
 import { formatDelegatedTask } from './oddBrief';
 
 export interface LaunchThreadActionPayload {
   type: 'launch_thread';
   threadId?: string;
   provider?: string;
+  model?: string;
+  effort?: string;
+  tier?: 'orchestrator' | 'worker';
+  handoffKey?: string;
   title?: string;
   body?: string;
   oddMode?: boolean;
@@ -28,6 +35,8 @@ export async function executeLaunchThreadAction(
 ): Promise<ActionReceipt> {
   let targetThreadId = action.threadId;
   let provider = normalizeProvider(action.provider);
+  let model = action.model?.trim() || undefined;
+  let effort = action.effort?.trim() || undefined;
   let createdNewThread = false;
 
   // Infer provider from body if not explicitly set
@@ -40,14 +49,47 @@ export async function executeLaunchThreadAction(
     else if (lowerBody.includes('opencode')) provider = 'opencode';
   }
 
-  // If no threadId was given, create a general chat thread
+  // If no threadId was given, create a general chat thread (resolving configured orchestrator tier cleanly)
   if (!targetThreadId) {
+    let resolvedOrchestrator: ConfiguredTierModel | null | undefined = context?.configuredOrchestrator;
+    const hasTauriBridge =
+      typeof window !== 'undefined' && Boolean((window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+    if (resolvedOrchestrator === undefined && (!provider || !model) && hasTauriBridge) {
+      try {
+        const snap = await invokeCommand<{ settings?: SubagentSettings }>('get_subagent_settings', {
+          workspaceId: context?.workspaceId ?? null,
+        });
+        resolvedOrchestrator = snap?.settings?.defaultOrchestrator ?? null;
+      } catch (err) {
+        console.warn('[launchThread] Could not read subagent settings:', err);
+      }
+    }
+
+    if (resolvedOrchestrator && (action.tier === 'orchestrator' || action.oddMode !== false || !provider)) {
+      const orchProvider = normalizeProvider(resolvedOrchestrator.provider);
+      if (!provider && orchProvider) {
+        provider = orchProvider;
+      }
+      if (!model && orchProvider && provider === orchProvider) {
+        model = resolvedOrchestrator.model;
+        if (!effort && resolvedOrchestrator.effort) {
+          effort = resolvedOrchestrator.effort;
+        }
+      }
+    }
+
     try {
       const createPayload: Record<string, unknown> = {
         workspaceId: context?.workspaceId,
       };
       if (provider) {
         createPayload.provider = provider;
+      }
+      if (model) {
+        createPayload.model = model;
+      }
+      if (effort) {
+        createPayload.effort = effort;
       }
       const created = await invokeCommand<{ id?: string }>('create_general_chat', createPayload);
       if (!created || !created.id) {
@@ -86,14 +128,33 @@ export async function executeLaunchThreadAction(
     }
   }
 
-  // If there is a body to send, send it via dispatch_send (with optional ODD-first framing)
+  // If there is a body to send, send it via dispatch_send (with optional ODD-first framing + project handoff)
+  const resolvedHandoffKey =
+    action.body && context?.workspaceId
+      ? action.handoffKey?.trim() ||
+        (action.body.trim().length > 180 ? `brief:thread-${createDispatchRequestId('ctx')}` : undefined)
+      : action.handoffKey?.trim() || undefined;
+
   if (action.body) {
+    if (resolvedHandoffKey && context?.workspaceId) {
+      try {
+        await ctxClient.sharePut(resolvedHandoffKey, action.body, {
+          scope: 'project',
+          scopeId: context.workspaceId,
+          agent: 'Argos',
+        });
+      } catch (err) {
+        console.warn('[launchThread] Failed to persist project handoff context:', err);
+      }
+    }
     const preparedBody = formatDelegatedTask(action.body, {
       oddMode: action.oddMode,
       targetKind: 'thread',
+      handoffKey: resolvedHandoffKey,
     });
     try {
       const sendRes = await invokeCommand<{ status?: string; error?: string }>('dispatch_send', {
+        id: createDispatchRequestId('send'),
         address: `thread:${targetThreadId}`,
         body: preparedBody,
         caller: 'agent',
@@ -167,6 +228,10 @@ export async function executeLaunchThreadAction(
     data: {
       threadId: targetThreadId,
       ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(action.tier ? { tier: action.tier } : {}),
+      ...(resolvedHandoffKey ? { handoffKey: resolvedHandoffKey } : {}),
       ...(cleanTitle ? { title: cleanTitle } : {}),
       ...(action.oddMode ? { oddMode: true } : {}),
       focused: shouldFocusThread,

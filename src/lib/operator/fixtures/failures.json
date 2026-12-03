@@ -17,5 +17,75 @@
     "trace": "unit:useOperatorTurn",
     "observed": "Tras la primera orden el turno quedaba ocupado, el orbe seguía en pensando o en error, y el clic no mostraba la escucha ni ejecutaba la siguiente instrucción.",
     "status": "encoded"
+  },
+  {
+    "id": "elevenlabs-explicit-lockin-on-unrelated-save",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "guarda cualquier ajuste de audio y habla con ElevenLabs",
+    "expected": "Guardar ajustes no relacionados mantiene elevenlabs activo cuando hay API key y evita fijar ttsEngineExplicit en snapshots sin cambio.",
+    "trace": "unit:operator+ttsNarrator",
+    "observed": "saveOperatorConfig activaba ttsEngineExplicit=true al guardar snapshots con patch.ttsEngine igual a base.ttsEngine, dejando fijada la voz local aunque hubiera clave de ElevenLabs.",
+    "status": "encoded"
+  },
+  {
+    "id": "elevenlabs-v4-legacy-ws-and-422-browser-fallback",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "usa ElevenLabs con eleven_v4_turbo en modo voz sin voz robótica local",
+    "expected": "Usa proxy_operator_http_bytes nativo sin optimize_streaming_latency, reintenta eleven_flash_v2_5 ante HTTP 422 y reporta probe o respaldo visible.",
+    "trace": "e2e:voice-audio-pipeline",
+    "observed": "El flujo web/WS previo fallaba por optimize_streaming_latency, CORS o MSE y degradaba silenciosamente a browser SpeechSynthesis.",
+    "status": "encoded"
+  },
+  {
+    "id": "argos-barge-in-releases-ducking-hold",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "interrumpí a Argos mientras responde en voz alta",
+    "expected": "Al abortar un turno por barge-in libera el hold agent_speaking y permite retomar la escucha limpia.",
+    "trace": "unit:argosInstructions",
+    "observed": "Un turno abortado mid-stream podía dejar activo el hold agent_speaking hasta finalizar el audio o timeout.",
+    "status": "encoded"
+  },
+  {
+    "id": "grok-http-404-freezes-continuous-listening",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "hablá corto tras delegar un subagente en modo Cascaded",
+    "expected": "Si xAI WebSocket devuelve vacío en un clip corto y el fallback HTTP de api.x.ai responde 404 sin Cloudflare, conserva la sesión continua sin congelar el micrófono.",
+    "trace": "unit:zedVoiceNative+2026-11-29.jsonl",
+    "observed": "transcribeWithGrokCloud lanzaba ENDPOINT_NOT_FOUND fatal en HTTP 404, dejando voice.isFatalError=true y deteniendo ArgosStrip el resto de la llamada.",
+    "status": "encoded"
+  },
+  {
+    "id": "argos-thinking-bargein-cancels-inflight-turn",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "corregí o interrumpí a Argos mientras piensa durante el turno",
+    "expected": "Mientras turn.busy está activo, ArgosStrip arma BargeInMonitor en modo thinking, cancela el turno en vuelo sin error ni voz obsoleta y reabre el micrófono de inmediato.",
+    "trace": "unit:useOperatorTurn+ZedStrip",
+    "observed": "ArgosStrip solo armaba BargeInMonitor cuando speakingTts estaba activo y useOperatorTurn encolaba el turno sin cancelarlo.",
+    "status": "encoded"
+  },
+  {
+    "id": "dispatch-run-static-id-swallows-second-parallel-subagent",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "encargá una segunda tarea en paralelo mientras ya hay un subagente lanzado",
+    "expected": "El segundo dispatch_run sin id genera un request id único y lanza un segundo subagente independiente en paralelo sin reutilizar el threadId del primero.",
+    "trace": "2026-11-30.jsonl+cargo:dispatch_wire+unit:executor",
+    "observed": "commands.rs usaba \"run\" como fallback estático y spawnSubagent enviaba dispatch_run sin id, por lo que Service.receipts devolvía el recibo cacheado del primer subagente en 34ms.",
+    "status": "encoded"
+  },
+  {
+    "id": "interrupted-turn-executes-late-actions-after-bargein",
+    "recordedAt": "2026-11-29",
+    "layer": "hacer",
+    "phrase": "interrumpí a Argos mientras planifica y corregí antes de que responda",
+    "expected": "cancelActiveTurn genera un turnId concreto, aborta un AbortSignal en runOperatorTurn y bloquea acciones tardías o TTS aunque planTurnLLM resuelva tarde.",
+    "trace": "2026-11-30.jsonl:l3go+unit:useOperatorTurn+operator",
+    "observed": "cancelActiveTurn solo rechazaba la carrera externa en UI sin pasar AbortSignal a runOperatorTurn y dejaba activeTurnIdRef null cuando se omitía turnId.",
+    "status": "encoded"
   }
 ]

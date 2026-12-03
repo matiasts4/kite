@@ -61,6 +61,22 @@ describe('zedAssistantFailureMessage', () => {
         actionCount: 0,
       })
     ).toMatch(/no respondió/i);
+
+    expect(
+      zedAssistantFailureMessage({
+        strategy: 'heuristic-fallback',
+        fallbackReason: 'Tiempo de espera agotado (60s) ejecutando antigravity',
+        actionCount: 0,
+      })
+    ).toMatch(/no respondió/i);
+
+    expect(
+      zedAssistantFailureMessage({
+        strategy: 'heuristic-fallback',
+        fallbackReason: 'Tiempo de espera agotado (60s) ejecutando antigravity',
+        actionCount: 1,
+      })
+    ).toBe('El asistente no respondió.');
   });
 
   it('stays quiet when the model answered and the local plan ran', () => {

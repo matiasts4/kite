@@ -19,6 +19,10 @@ import {
   readThreadFinalOutput,
   summarizeSubagentFindingsForVoice,
 } from '../../subagentReturnWatcher';
+import {
+  buildLiveWorkRadar,
+  formatLiveWorkBriefingEs,
+} from '../../context/liveWorkRadar';
 import type { ActionReceipt, TurnContext } from '../../contract';
 
 const STATUS_ES: Record<string, string> = {
@@ -35,6 +39,9 @@ const STATUS_ES: Record<string, string> = {
 
 const GENERIC_SUBAGENT_TARGET_RE =
   /^(?:el\s+)?(?:[uú]ltimo\s+)?(?:subagente|subagent|explorador|explorer)$/i;
+
+const COLLECTIVE_STATUS_TARGET_RE =
+  /^(?:todos|all|agentes|los\s+agentes|threads|hilos|los\s+hilos|los\s+threads|trabajo|en\s+ejecuci[oó]n)$/i;
 
 async function resolveFindingsForThread(
   threadId: string | undefined,
@@ -56,6 +63,54 @@ async function describeNonTerminalTarget(
 ): Promise<{ summaryEs: string; spokenSummaryEs: string } | null> {
   const norm = target.trim().toLowerCase();
   if (!norm) return null;
+
+  // 0. Collective live status briefing ("todos", "los agentes", "los threads")
+  if (COLLECTIVE_STATUS_TARGET_RE.test(norm)) {
+    const scope = /thread|hilo/i.test(norm)
+      ? 'threads'
+      : /agente/i.test(norm)
+        ? 'agents'
+        : 'all';
+    const radar = await buildLiveWorkRadar({
+      workspaceId: context?.workspaceId,
+      includeReplies: true,
+    });
+    const text = formatLiveWorkBriefingEs(radar, { scope });
+    return { summaryEs: text, spokenSummaryEs: text };
+  }
+
+  // 0b. Prefer fresh Live Work Radar match for named agents/subagents/threads so stale 3s TurnContext
+  // snapshots never hide active streaming lines, pending confirmations, or newly arrived replies.
+  if (!GENERIC_SUBAGENT_TARGET_RE.test(norm)) {
+    const liveRadar = await buildLiveWorkRadar({
+      workspaceId: context?.workspaceId,
+      includeReplies: true,
+    }).catch(() => null);
+    if (liveRadar && liveRadar.all.length > 0) {
+      const liveMatch = liveRadar.all.find(
+        (entry) =>
+          entry.kind !== 'terminal' &&
+          (entry.id.toLowerCase() === norm ||
+            entry.name.toLowerCase() === norm ||
+            entry.name.toLowerCase().includes(norm))
+      );
+      if (liveMatch) {
+        const stateDesc =
+          liveMatch.needsYou || liveMatch.status === 'needs_you'
+            ? 'está esperando tu confirmación'
+            : STATUS_ES[liveMatch.status] || liveMatch.status;
+        const detail = liveMatch.pendingQuestion
+          ? ` Pendiente: ${liveMatch.pendingQuestion}.`
+          : liveMatch.liveLine
+            ? ` Actualmente: ${liveMatch.liveLine}.`
+            : liveMatch.lastReplyPreview
+              ? ` Último resultado: ${liveMatch.lastReplyPreview}.`
+              : '';
+        const text = `${liveMatch.name} (${liveMatch.provider}) ${stateDesc}.${detail}`;
+        return { summaryEs: text, spokenSummaryEs: text };
+      }
+    }
+  }
 
   // 1. Subagents in the active workspace (exact/partial match or generic "subagente"/"explorador")
   const subagents = context?.activeSubagents || [];
@@ -198,6 +253,32 @@ async function describeNonTerminalTarget(
           ? ` Tarea registrada: ${match.taskSummary}.`
           : '';
       const text = `${match.name} (${match.kind}) ${stateDesc}.${detail}`;
+      return { summaryEs: text, spokenSummaryEs: text };
+    }
+  }
+
+  // 4b. Live Work Radar fallback when TurnContext was stale or didn't contain the entity yet
+  const liveRadar = await buildLiveWorkRadar({
+    workspaceId: context?.workspaceId,
+    includeReplies: true,
+  }).catch(() => null);
+  if (liveRadar) {
+    const liveMatch = liveRadar.all.find(
+      (entry) =>
+        entry.id.toLowerCase() === norm ||
+        entry.name.toLowerCase() === norm ||
+        entry.name.toLowerCase().includes(norm)
+    );
+    if (liveMatch) {
+      const stateDesc = STATUS_ES[liveMatch.status] || liveMatch.status;
+      const detail = liveMatch.pendingQuestion
+        ? ` Pendiente: ${liveMatch.pendingQuestion}.`
+        : liveMatch.liveLine
+          ? ` Actualmente: ${liveMatch.liveLine}.`
+          : liveMatch.lastReplyPreview
+            ? ` Último resultado: ${liveMatch.lastReplyPreview}.`
+            : '';
+      const text = `${liveMatch.name} (${liveMatch.provider}) ${stateDesc}.${detail}`;
       return { summaryEs: text, spokenSummaryEs: text };
     }
   }

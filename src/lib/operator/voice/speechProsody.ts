@@ -11,6 +11,95 @@ const UNIX_OR_REPO_PATH_RE =
 const RAW_URL_RE = /https?:\/\/([a-zA-Z0-9.-]+)(?:\/[^\s,;()'"`]*)?/gi;
 const CLI_FLAG_RE = /(?:^|(?<=\s))--[a-z][a-z0-9-]*(?:=[^\s,;()'"`]+)?/gi;
 const ISOLATED_SHA_RE = /\b(?=[0-9a-f]{7,40}\b)(?=.*\d)(?=.*[a-f])[0-9a-f]{7,40}\b/gi;
+const FRAMEWORK_DOT_NAMES_RE =
+  /^(?:node|next|nuxt|react|vue|svelte|three|d3|chart|express|nest|astro|solid|alpine|ember|backbone|angular|electron|deno|bun)\.js$/i;
+const CODE_FILE_EXT_PATTERN =
+  'ts|tsx|js|jsx|mjs|cjs|mts|cts|rs|css|scss|less|html|htm|json|jsonc|md|mdx|toml|yaml|yml|py|go|java|kt|swift|rb|php|sh|ps1|sql|graphql|gql|vue|svelte|cpp|hpp|cs|lock|env|txt|csv|xml|svg';
+const LINE_SUFFIX_PATTERN = '(?::\\d+(?:\\s*-\\s*\\d+)?|#L\\d+(?:-L?\\d+)?)?';
+const FILE_TOKEN_PATTERN = [
+  `[A-Za-z]:\\\\[^\\s,;()'"\`]+${LINE_SUFFIX_PATTERN}`,
+  `\\/(?:Users|home|var|tmp|opt|etc|mnt)\\/[^\\s,;()'"\`:!?]+${LINE_SUFFIX_PATTERN}`,
+  `(?:\\.{1,2}\\/|(?:src|src-tauri|odd|docs|scripts|crates|packages|tests)\\/)(?:[A-Za-z0-9_.-]+\\/)*[A-Za-z0-9_.-]*${LINE_SUFFIX_PATTERN}`,
+  `(?<![A-Za-z0-9_./\\\\-])(?:[A-Za-z0-9_.~@-]+\\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\\.(?:${CODE_FILE_EXT_PATTERN})(?![A-Za-z0-9_-])${LINE_SUFFIX_PATTERN}`,
+  `(?<![A-Za-z0-9_./\\\\-])\\.(?:env(?:\\.[A-Za-z0-9_-]+)?|gitignore|gitattributes|npmrc|prettierrc|eslintrc)(?![A-Za-z0-9_-])`,
+].join('|');
+const FILE_TOKEN_WRAPPED = `(?:${FILE_TOKEN_PATTERN})`;
+const FILE_LIST_PATTERN = `${FILE_TOKEN_WRAPPED}(?:(?:\\s*,\\s*|\\s+(?:y|e|and)\\s+)${FILE_TOKEN_WRAPPED})*`;
+
+const PAREN_FILE_OR_LINE_RE = new RegExp(
+  `\\(\\s*(?:(?:en|de|ver|see|archivo|archivos|fichero|ficheros|ruta|rutas|file|files)\\s+)?(${FILE_LIST_PATTERN})(?:\\s*,\\s*(?:l[ií]neas?|lines?|L)\\s*\\d+(?:\\s*(?:-|a|–|al)\\s*\\d+)?)?\\s*\\)`,
+  'gi'
+);
+const PAREN_LINE_ONLY_RE = /\(\s*(?:en\s+)?(?:las?\s+)?(?:l[ií]neas?|lines?|L)\s*\d+(?:\s*(?:-|a|–|al)\s*\d+)?\s*\)/gi;
+const STANDALONE_LINE_PHRASE_RE = /,?\s*\ben\s+las?\s+l[ií]neas?\s+\d+(?:\s*(?:-|a|–|al)\s*\d+)?\b/gi;
+const INLINE_LINE_RANGE_RE = /\b(?:l[ií]neas?|lines?)\s+\d+(?:\s*(?:-|a|–|al)\s*\d+)\b/gi;
+const PREP_FILE_PHRASE_RE = new RegExp(
+  `\\b(?:(?:en|de|desde|dentro\\s+de|sobre|contra|hacia)\\s+(?:(los?\\s+archivos?|el\\s+archivo|los?\\s+ficheros?|el\\s+fichero)\\s+)?|del\\s+(archivo|fichero)\\s+)(${FILE_LIST_PATTERN})`,
+  'gi'
+);
+const DIRECT_FILE_NOUN_RE = new RegExp(
+  `\\b(?:(los)\\s+(?:archivos|ficheros)|el\\s+(?:archivo|fichero))\\s+(${FILE_LIST_PATTERN})`,
+  'gi'
+);
+const LEADING_FILE_COLON_RE = new RegExp(
+  `(${FILE_LIST_PATTERN})(?:\\s*:\\s+|\\s+[—–-]+\\s+)`,
+  'gi'
+);
+const BARE_FILE_LIST_RE = new RegExp(FILE_LIST_PATTERN, 'gi');
+
+function isPreservedBareFrameworkList(listText: string): boolean {
+  const items = listText
+    .split(/(?:\s*,\s*|\s+(?:y|e|and)\s+)/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return items.length > 0 && items.every((item) => FRAMEWORK_DOT_NAMES_RE.test(item));
+}
+
+/**
+ * Strips raw file paths, code filenames, extensions, line citations, and file-centric
+ * prepositional phrases when qualitative spoken output (`omitFilenames: true`) is requested,
+ * while preserving framework dot-names (`Node.js`) and external domain names (`docs.kite.dev`).
+ */
+export function stripFileReferencesForQualitativeSpeech(text: string): string {
+  if (!text) return '';
+  let out = text;
+
+  out = out.replace(PAREN_FILE_OR_LINE_RE, (full, list: string) =>
+    isPreservedBareFrameworkList(list) ? full : ''
+  );
+  out = out.replace(PAREN_LINE_ONLY_RE, '');
+  out = out.replace(STANDALONE_LINE_PHRASE_RE, '');
+  out = out.replace(INLINE_LINE_RANGE_RE, '');
+
+  out = out.replace(
+    PREP_FILE_PHRASE_RE,
+    (full, nounPrep: string | undefined, delNoun: string | undefined, list: string) => {
+      if (!nounPrep && !delNoun && isPreservedBareFrameworkList(list)) {
+        return full;
+      }
+      return '';
+    }
+  );
+
+  out = out.replace(DIRECT_FILE_NOUN_RE, (_full, plural: string | undefined) =>
+    plural ? 'esos módulos' : 'ese módulo'
+  );
+
+  out = out.replace(LEADING_FILE_COLON_RE, (full, list: string) =>
+    isPreservedBareFrameworkList(list) ? full : ''
+  );
+
+  out = out.replace(BARE_FILE_LIST_RE, (full) =>
+    isPreservedBareFrameworkList(full) ? full : ''
+  );
+
+  return out
+    .replace(/,?\s+\b(?:en|de|y|e)\s*(?=[.!?](?:\s|$)|$)/gi, '')
+    .replace(/,\s*(?=[.!?])/g, '')
+    .replace(/\s+([.,;!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const TEMPLATE_CLICHE_PATTERNS: RegExp[] = [
   /\s*Seguimos conversando por ac[aá]\.?\s*/gi,
@@ -21,6 +110,7 @@ const TEMPLATE_CLICHE_PATTERNS: RegExp[] = [
 export interface ProsodyOptions {
   maxSentences?: number;
   stripClichés?: boolean;
+  omitFilenames?: boolean;
 }
 
 function humanizeFileBasename(rawPath: string): string {
@@ -65,9 +155,13 @@ export function normalizeForVoiceSpeech(
   // 4. Humanize raw URLs to domain only
   cleaned = cleaned.replace(RAW_URL_RE, (_m, host: string) => host.replace(/^www\./i, ''));
 
-  // 5. Humanize Windows and repo/POSIX paths (keep readable basename, never recite C:\Users\...)
-  cleaned = cleaned.replace(WINDOWS_PATH_RE, (full) => humanizeFileBasename(full));
-  cleaned = cleaned.replace(UNIX_OR_REPO_PATH_RE, (full) => humanizeFileBasename(full));
+  // 5. Handle Windows and repo/POSIX paths and optional qualitative filename omission
+  if (options.omitFilenames) {
+    cleaned = stripFileReferencesForQualitativeSpeech(cleaned);
+  } else {
+    cleaned = cleaned.replace(WINDOWS_PATH_RE, (full) => humanizeFileBasename(full));
+    cleaned = cleaned.replace(UNIX_OR_REPO_PATH_RE, (full) => humanizeFileBasename(full));
+  }
 
   // 6. Remove CLI flags and isolated hex commit SHAs
   cleaned = cleaned.replace(CLI_FLAG_RE, '');
@@ -91,11 +185,13 @@ export function normalizeForVoiceSpeech(
 
   // 9. Clean dangling punctuation and whitespace artifacts left by removals
   cleaned = cleaned
-    .replace(/\(\s*\)/g, '')
+    .replace(/\(\s*(?:run|id|uuid|hilo|thread|ruta|path)?\s*:?\s*\)/gi, '')
     .replace(/\[\s*\]/g, '')
+    .replace(/,\s*,+/g, ',')
     .replace(/\s+([.,;!?])/g, '$1')
     .replace(/,\s*\./g, '.')
     .replace(/\.\s*\./g, '.')
+    .replace(/^\s*[,;:\-—]+\s*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -275,6 +371,7 @@ export interface SpeechSentenceQueueCallbacks {
   speakSentence: (sentence: string, index: number) => Promise<void>;
   onFirstSentence?: (sentence: string) => void;
   onComplete?: () => void;
+  onAbort?: () => void;
   onError?: (err: unknown) => void;
 }
 
@@ -318,9 +415,13 @@ export class SpeechSentenceQueue {
   }
 
   public abort(): void {
+    const wasAborted = this.aborted;
     this.aborted = true;
     this.closed = true;
     this.queue = [];
+    if (!wasAborted) {
+      this.callbacks.onAbort?.();
+    }
     this.notifyDone();
   }
 

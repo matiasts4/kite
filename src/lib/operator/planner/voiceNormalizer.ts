@@ -62,9 +62,9 @@ export function normalizeSpanishVoiceStt(rawInput: string): NormalizedVoiceUtter
     text = pauseFixed;
   }
 
-  // 3. Phonetic "threads" misrecognitions ("threats", "treads", "trids", "treds")
+  // 3. Phonetic "threads" misrecognitions ("threats", "treads", "trids", "treds", "triads", "traiads")
   const threadsFixed = text.replace(
-    /(?<![a-záéíóúñ])(?:threats?|treads?|trids?|treds?|zreds?)(?![a-záéíóúñ])/gi,
+    /(?<![a-záéíóúñ])(?:threats?|treads?|trids?|treds?|zreds?|threds?|triads?|traiads?)(?![a-záéíóúñ])/gi,
     (m) => (m.toLowerCase().endsWith('s') ? 'threads' : 'thread')
   );
   if (threadsFixed !== text) {
@@ -138,6 +138,63 @@ export function normalizeSpanishVoiceStt(rawInput: string): NormalizedVoiceUtter
   return {
     raw,
     normalized: text.replace(/\s+/g, ' ').trim(),
+    corrections,
+  };
+}
+
+function foldAccentsLower(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+/**
+ * Extends Spanish STT normalization with lightweight dynamic entity-name repairs
+ * for active workspace Autonomous Agents & Subagents (e.g. "orión" -> "Orion").
+ */
+export function normalizeWithWorkspaceEntities(
+  rawInput: string,
+  context?: {
+    autonomousAgents?: Array<{ name: string }>;
+    activeSubagents?: Array<{ role: string }>;
+  }
+): NormalizedVoiceUtterance {
+  const base = normalizeSpanishVoiceStt(rawInput);
+  if (!base.normalized || !context) return base;
+
+  const entityNames = [
+    ...(context.autonomousAgents?.map((a) => a.name) ?? []),
+    ...(context.activeSubagents?.map((s) => s.role) ?? []),
+  ]
+    .map((n) => (n || '').trim())
+    .filter((n) => n.length >= 3 && /^[a-zA-Z0-9áéíóúñÁÉÍÓÚÑ\s-]+$/.test(n));
+
+  if (entityNames.length === 0) return base;
+
+  let text = base.normalized;
+  const corrections = [...base.corrections];
+
+  for (const canonical of entityNames) {
+    const folded = foldAccentsLower(canonical);
+    const escaped = folded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const accentAwarePattern = escaped
+      .replace(/a/g, '[aá]')
+      .replace(/e/g, '[eé]')
+      .replace(/i/g, '[ií]')
+      .replace(/o/g, '[oó]')
+      .replace(/u/g, '[uúü]');
+    const re = new RegExp(`(?<![a-záéíóúñ])${accentAwarePattern}(?![a-záéíóúñ])`, 'gi');
+    const next = text.replace(re, (m) => (m === canonical ? m : canonical));
+    if (next !== text) {
+      corrections.push(`entity_${folded}`);
+      text = next;
+    }
+  }
+
+  return {
+    raw: base.raw,
+    normalized: text,
     corrections,
   };
 }

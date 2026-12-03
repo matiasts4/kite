@@ -287,7 +287,10 @@ export async function planTurnLLM(
         }
       : {};
 
-  const nativeToolsEnabled = provider.id !== 'local';
+  // CLI providers (cli-antigravity, cli-grok) transport plain text prompts without OpenAI-style
+  // native tool definitions, so they require the strict JSON schema & examples in the system prompt.
+  const nativeToolsEnabled =
+    provider.id !== 'local' && !provider.id.startsWith('cli-');
   const promptParts = await buildOperatorPromptPartsAsync(context, chatReach, {
     pendingDisambiguation: planOptions?.pendingDisambiguation,
     draftProposal: activeDraftProposal,
@@ -319,7 +322,7 @@ export async function planTurnLLM(
 
   let rawOutput = '';
   let latencyMs = 0;
-  let modelName = 'unknown';
+  let modelName = provider.model?.trim() || 'unknown';
 
   const recordTurnTokenBreakdown = (
     tokenCounts?: { prompt?: number; completion?: number; cache?: number },
@@ -327,7 +330,8 @@ export async function planTurnLLM(
   ) => {
     const systemStaticTokens = estimateTokensApprox(promptParts.staticPrefix);
     const contextDynamicTokens = estimateTokensApprox(promptParts.dynamicTail);
-    const toolsSchemaTokens = estimateTokensApprox(JSON.stringify(toolsSent));
+    const toolsSchemaTokens =
+      toolsSent.length === 0 ? 0 : estimateTokensApprox(JSON.stringify(toolsSent));
     const historyTokens = estimateTokensApprox(
       historyMessages.map((m) => m.content).join('\n')
     );
@@ -397,7 +401,7 @@ export async function planTurnLLM(
         stream: true,
         reasoning: 'low',
         signal: planOptions?.signal,
-        tools: toolsForCall,
+        tools: nativeToolsEnabled ? toolsForCall : undefined,
         onFirstToken: (ts) => {
           if (!firstTokenSeen) {
             firstTokenSeen = true;
@@ -437,14 +441,16 @@ export async function planTurnLLM(
       }
     }
 
-    // Single automatic retry with full catalog if pruned tools missed an emitted tool or returned a suite miss
+    // Single automatic retry with full catalog if pruned native tools missed an emitted tool or returned a suite miss
     const prunedToolNames = new Set(activeTools.map((t) => t.function.name));
     const hasOutOfSuiteToolCall = Boolean(
-      !usedFullCatalogRetry &&
+      nativeToolsEnabled &&
+        !usedFullCatalogRetry &&
         res.toolCalls?.some((tc) => !prunedToolNames.has(tc.name))
     );
     const hasAmbiguousEmptyToolMiss = Boolean(
-      !usedFullCatalogRetry &&
+      nativeToolsEnabled &&
+        !usedFullCatalogRetry &&
         (!res.toolCalls || res.toolCalls.length === 0) &&
         suiteClassification.confidence === 'low' &&
         !res.rawText.trim()
@@ -457,14 +463,14 @@ export async function planTurnLLM(
 
     rawOutput = res.rawText;
     latencyMs = res.latencyMs;
-    modelName = res.model || 'unknown';
+    modelName = res.model || modelName;
 
     runLedger.recordProviderResponse(currentTurnId, {
       latencyMs,
       tokenCounts: res.tokenCounts,
       rawText: rawOutput,
     });
-    recordTurnTokenBreakdown(res.tokenCounts, activeTools);
+    recordTurnTokenBreakdown(res.tokenCounts, nativeToolsEnabled ? activeTools : []);
 
     // If native tool calls were returned, validate and construct plan directly
     if (res.toolCalls && res.toolCalls.length > 0) {
@@ -555,12 +561,12 @@ export async function planTurnLLM(
 
       const retryRes = await provider.plan(correctionMessages, {
         signal: planOptions?.signal,
-        tools: activeTools,
+        tools: nativeToolsEnabled ? activeTools : undefined,
       });
       rawOutput = retryRes.rawText;
       latencyMs += retryRes.latencyMs;
       if (retryRes.tokenCounts) {
-        recordTurnTokenBreakdown(retryRes.tokenCounts, activeTools);
+        recordTurnTokenBreakdown(retryRes.tokenCounts, nativeToolsEnabled ? activeTools : []);
       }
 
       const retryValidated = parseAndValidateModelPlan(rawOutput, staticSystemPrompt, input);
@@ -588,7 +594,9 @@ export async function planTurnLLM(
     }
   } catch (err: any) {
     // Check if error was timeout or cancellation
-    const isTimeout = err?.errorCategory === 'timeout' || /timed out/i.test(err?.message || '');
+    const isTimeout =
+      err?.errorCategory === 'timeout' ||
+      /timed out|tiempo de espera agotado/i.test(err?.message || '');
     const isCancellation = err?.name === 'AbortError' || /aborted/i.test(err?.message || '');
 
     if (isTimeout) {

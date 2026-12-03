@@ -16,6 +16,12 @@ function hasTauriRuntime(): boolean {
 }
 import { consultChats, fetchLiveChatCatalog, liveChatReader } from '../../chatIndex';
 import { ctxClient } from '../../context/ctxClient';
+import { createDispatchRequestId } from './dispatchId';
+import {
+  buildLiveWorkRadar,
+  formatLiveWorkBriefingEs,
+} from '../../context/liveWorkRadar';
+import { searchWorkspaceThreads } from '../../context/threadSearch';
 import {
   findSubagentFindingInWorkingContext,
   getSessionWorkingContext,
@@ -33,10 +39,12 @@ import {
   type PeekFilesAction,
   type PeekRunsAction,
   type PeekSearchAction,
+  type PeekWorkStatusAction,
   type ProposeTaskAction,
   type ReadFindingAction,
   type RecallConversationsAction,
   type RefineProposalAction,
+  type SearchThreadsAction,
   type StaySilentAction,
   type SubagentDelegationMode,
   type TurnContext,
@@ -59,6 +67,8 @@ export const PEEK_ACTION_TYPES = new Set([
   'peek_changes',
   'peek_runs',
   'peek_agents',
+  'peek_work_status',
+  'search_threads',
   'peek_files',
   'peek_search',
   'read_finding',
@@ -284,8 +294,8 @@ export async function executePeekAgentsAction(
 ): Promise<ActionReceipt> {
   const scope = action.scope ?? 'all';
   let subagents = context?.activeSubagents || [];
-  const terminals = context?.activeTerminals || [];
-  const threads = context?.activeThreads || [];
+  let terminals = context?.activeTerminals || [];
+  let threads = context?.activeThreads || [];
   let autonomous = context?.autonomousAgents || [];
   let routines: Array<{ id: string; name: string; enabled: boolean; agentId?: string }> = [];
   let swarmTitle: string | undefined;
@@ -293,17 +303,12 @@ export async function executePeekAgentsAction(
   let liveRefreshed = false;
 
   if (hasTauriRuntime()) {
-    const [subRes, agentsRes, routinesRes, swarmRes] = await Promise.all([
-      scope === 'all' || scope === 'subagents'
-        ? withPeekTimeout(
-            ipc.listAllSubagentRuns({ workspaceId: context?.workspaceId ?? null, limit: 24 }),
-            PEEK_TIMEOUT_MS,
-            null
-          )
-        : Promise.resolve({ value: null, timedOut: false }),
-      scope === 'all' || scope === 'autonomous'
-        ? withPeekTimeout(ipc.listAgentProfiles(), PEEK_TIMEOUT_MS, null)
-        : Promise.resolve({ value: null, timedOut: false }),
+    const [radar, routinesRes, swarmRes] = await Promise.all([
+      buildLiveWorkRadar({
+        workspaceId: context?.workspaceId,
+        includeReplies: false,
+        timeoutMs: PEEK_TIMEOUT_MS,
+      }).catch(() => null),
       scope === 'all' || scope === 'autonomous'
         ? withPeekTimeout(ipc.listRoutines(), PEEK_TIMEOUT_MS, null)
         : Promise.resolve({ value: null, timedOut: false }),
@@ -312,29 +317,64 @@ export async function executePeekAgentsAction(
         : Promise.resolve({ value: null, timedOut: false }),
     ]);
 
-    if (!subRes.timedOut && subRes.value && Array.isArray(subRes.value.runs)) {
-      liveRefreshed = true;
-      subagents = subRes.value.runs.map((entry) => ({
-        id: entry.run.childThreadId || entry.run.subagentId,
-        role: entry.run.role || entry.threadTitle || 'Subagent',
-        provider: entry.run.provider || 'claude',
-        status: entry.run.status || 'running',
-        parentThreadId: entry.run.parentThreadId || entry.threadId,
-        title: entry.threadTitle,
-        latestActivity: entry.run.latestActivity || entry.run.prompt || undefined,
-        updatedAtUnixMs: entry.run.updatedAtUnixMs || Date.now(),
-      }));
-    }
-
-    if (!agentsRes.timedOut && Array.isArray(agentsRes.value)) {
-      liveRefreshed = true;
-      autonomous = agentsRes.value.map((ag: any) => ({
-        id: String(ag.id),
-        name: String(ag.name || ag.id),
-        engine: String(ag.engine || 'claude'),
-        status: String(ag.status || 'idle'),
-        activeThreadId: typeof ag.activeThreadId === 'string' ? ag.activeThreadId : undefined,
-      }));
+    if (radar) {
+      if (radar.subagents.length > 0) {
+        liveRefreshed = true;
+        subagents = radar.subagents.map((entry) => ({
+          id: entry.id,
+          role: entry.name,
+          provider: entry.provider,
+          status: entry.status,
+          parentThreadId: entry.parentThreadId,
+          title: entry.name,
+          latestActivity: entry.liveLine,
+          updatedAtUnixMs: entry.updatedAtUnixMs,
+        }));
+      }
+      if (radar.agents.length > 0) {
+        liveRefreshed = true;
+        autonomous = radar.agents.map((ag) => ({
+          id: ag.id,
+          name: ag.name,
+          engine: ag.provider,
+          status: ag.status,
+          ...(ag.needsYou ? { needsYou: true } : {}),
+          ...(ag.pendingQuestion ? { needsYouQuestion: ag.pendingQuestion } : {}),
+          ...(ag.liveLine ? { liveLine: ag.liveLine } : {}),
+          ...(ag.lastReplyPreview ? { lastReplyPreview: ag.lastReplyPreview } : {}),
+          ...(ag.activeWorkItemTitle ? { activeWorkItemTitle: ag.activeWorkItemTitle } : {}),
+          ...(ag.workingCount ? { workingCount: ag.workingCount } : {}),
+          ...(ag.threadId ? { activeThreadId: ag.threadId } : {}),
+          ...(ag.updatedAtUnixMs ? { updatedAtUnixMs: ag.updatedAtUnixMs } : {}),
+        }));
+      }
+      if (radar.threads.length > 0) {
+        liveRefreshed = true;
+        threads = radar.threads.slice(0, 12).map((th) => ({
+          id: th.id,
+          title: th.name,
+          provider: th.provider,
+          status: th.status,
+          ...(th.needsYou ? { needsYou: true } : {}),
+          ...(th.pendingQuestion ? { pendingQuestion: th.pendingQuestion } : {}),
+          ...(th.liveLine ? { liveLine: th.liveLine } : {}),
+          ...(th.lastReplyPreview ? { lastReplyPreview: th.lastReplyPreview } : {}),
+          workspaceId: th.workspaceId ?? null,
+          updatedAtUnixMs: th.updatedAtUnixMs,
+        }));
+      }
+      if (radar.terminals.length > 0 && terminals.length === 0) {
+        terminals = radar.terminals.map((t, idx) => ({
+          sessionId: t.id,
+          who: t.name,
+          engine: t.provider,
+          title: t.name,
+          state: t.status,
+          latestLine: t.liveLine,
+          idx: idx + 1,
+          workspaceId: t.workspaceId ?? undefined,
+        }));
+      }
     }
 
     if (!routinesRes.timedOut && routinesRes.value && Array.isArray((routinesRes.value as any).routines)) {
@@ -399,6 +439,135 @@ export async function executePeekAgentsAction(
       routines: routines.slice(0, 8),
       ...(swarmTitle ? { swarmTitle, swarmMembersCount } : {}),
       findingsCount: wc?.findings.length ?? 0,
+    },
+  };
+}
+
+export async function executePeekWorkStatusAction(
+  action: PeekWorkStatusAction,
+  actionIdx: number = 0,
+  context?: TurnContext
+): Promise<ActionReceipt> {
+  const scope = action.scope ?? 'all';
+  const onlyActive = Boolean(action.onlyActive);
+  const includeReplies = action.includeReplies !== false;
+
+  const radar = await buildLiveWorkRadar({
+    workspaceId: context?.workspaceId,
+    allWorkspaces: Boolean(action.allWorkspaces),
+    includeReplies,
+    timeoutMs: PEEK_TIMEOUT_MS,
+  });
+
+  // Merge context fallback entries when running outside Tauri or in unit tests with mock TurnContext
+  if (!hasTauriRuntime()) {
+    if (radar.agents.length === 0 && context?.autonomousAgents?.length) {
+      radar.agents.push(
+        ...context.autonomousAgents.map((a) => ({
+          id: a.id,
+          kind: 'agent' as const,
+          name: a.name,
+          provider: a.engine,
+          status: (a.needsYou ? 'needs_you' : a.status === 'running' ? 'running' : 'idle') as any,
+          needsYou: Boolean(a.needsYou),
+          pendingQuestion: a.needsYouQuestion,
+          liveLine: a.liveLine,
+          lastReplyPreview: a.lastReplyPreview,
+          threadId: a.activeThreadId,
+          updatedAtUnixMs: a.updatedAtUnixMs || Date.now(),
+        }))
+      );
+    }
+    if (radar.threads.length === 0 && context?.activeThreads?.length) {
+      radar.threads.push(
+        ...context.activeThreads.map((th) => ({
+          id: th.id,
+          kind: 'thread' as const,
+          name: th.title,
+          provider: th.provider,
+          status: (th.needsYou ? 'needs_you' : th.status === 'running' ? 'running' : 'idle') as any,
+          needsYou: Boolean(th.needsYou),
+          pendingQuestion: th.pendingQuestion,
+          liveLine: th.liveLine,
+          lastReplyPreview: th.lastReplyPreview,
+          threadId: th.id,
+          updatedAtUnixMs: th.updatedAtUnixMs || Date.now(),
+        }))
+      );
+    }
+    if (radar.subagents.length === 0 && context?.activeSubagents?.length) {
+      radar.subagents.push(
+        ...context.activeSubagents.map((s) => ({
+          id: s.id,
+          kind: 'subagent' as const,
+          name: s.role,
+          provider: s.provider,
+          status: (s.status === 'running' ? 'running' : s.status === 'waiting' ? 'waiting' : 'completed') as any,
+          needsYou: s.status === 'waiting',
+          liveLine: s.latestActivity,
+          lastReplyPreview: s.findingsSummary,
+          threadId: s.id,
+          parentThreadId: s.parentThreadId,
+          updatedAtUnixMs: s.updatedAtUnixMs || Date.now(),
+        }))
+      );
+    }
+    radar.all = [...radar.agents, ...radar.subagents, ...radar.threads, ...radar.terminals];
+    radar.runningCount = radar.all.filter((e) => e.status === 'running').length;
+    radar.needsYouCount = radar.all.filter((e) => e.status === 'needs_you' || e.needsYou).length;
+    radar.completedRecentCount = radar.all.filter((e) => e.status === 'completed').length;
+  }
+
+  const briefing = formatLiveWorkBriefingEs(radar, { scope, onlyActive, maxItems: 5 });
+
+  return {
+    actionIdx,
+    type: 'peek_work_status',
+    ok: true,
+    summaryEs: briefing,
+    spokenSummaryEs: briefing,
+    data: {
+      scope,
+      onlyActive,
+      runningCount: radar.runningCount,
+      needsYouCount: radar.needsYouCount,
+      completedRecentCount: radar.completedRecentCount,
+      agents: radar.agents.slice(0, 8),
+      subagents: radar.subagents.slice(0, 8),
+      threads: radar.threads.slice(0, 8),
+      terminals: radar.terminals.slice(0, 6),
+    },
+  };
+}
+
+export async function executeSearchThreadsAction(
+  action: SearchThreadsAction,
+  actionIdx: number = 0,
+  context?: TurnContext
+): Promise<ActionReceipt> {
+  const result = await searchWorkspaceThreads({
+    query: action.query,
+    status: action.status ?? 'all',
+    provider: action.provider,
+    workspaceId: context?.workspaceId,
+    allWorkspaces: Boolean(action.allWorkspaces),
+    includePreview: action.includePreview !== false,
+    limit: action.limit ?? 6,
+  });
+
+  return {
+    actionIdx,
+    type: 'search_threads',
+    ok: true,
+    summaryEs: result.spokenSummaryEs,
+    spokenSummaryEs: result.spokenSummaryEs,
+    data: {
+      query: result.query,
+      statusFilter: result.statusFilter,
+      runningCount: result.runningCount,
+      needsYouCount: result.needsYouCount,
+      count: result.matches.length,
+      matches: result.matches,
     },
   };
 }
@@ -476,11 +645,13 @@ export async function executePeekSearchAction(
   let timedOut = false;
 
   if (hasTauriRuntime()) {
+    const invokeFlatSearch =
+      typeof ipc.invokeFlatCommand === 'function' ? ipc.invokeFlatCommand : ipc.invokeCommand;
     const res = await withPeekTimeout<{
       matches?: Array<{ path?: string; file?: string; line?: number; snippet?: string; text?: string }>;
       results?: Array<{ path?: string; file?: string; line?: number; snippet?: string; text?: string }>;
     } | null>(
-      ipc.invokeCommand('ctx_search', {
+      invokeFlatSearch('ctx_search', {
         query,
         ...(action.path ? { path: action.path } : {}),
         kind,
@@ -609,7 +780,10 @@ export async function executeReadFindingAction(
       rawRef,
     ];
     for (const key of shareCandidates) {
-      const found = await ctxClient.shareGet(key);
+      const found = context?.workspaceId
+        ? (await ctxClient.shareGet(key, { scope: 'project', scopeId: context.workspaceId })) ??
+          (await ctxClient.shareGet(key, { scope: 'session' }))
+        : await ctxClient.shareGet(key);
       if (found) {
         content = found;
         source = 'share';
@@ -634,7 +808,8 @@ export async function executeReadFindingAction(
       messages?: Array<{ content?: string }>;
     } | null>(
       ipc.invokeCommand('dispatch_read', {
-        target: rawRef.startsWith('thread:') ? rawRef : `thread:${rawRef}`,
+        id: createDispatchRequestId('read'),
+        address: rawRef.startsWith('thread:') ? rawRef : `thread:${rawRef}`,
         ...(action.lines ? { lines: action.lines } : {}),
       }),
       PEEK_TIMEOUT_MS,
@@ -787,6 +962,9 @@ export async function executeProposeTaskAction(
     taskBrief: action.taskBrief.trim(),
     ...(action.role ? { role: action.role } : {}),
     ...(action.provider ? { provider: action.provider } : {}),
+    ...(action.model ? { model: action.model } : {}),
+    ...(action.effort ? { effort: action.effort } : {}),
+    ...(action.tier ? { tier: action.tier } : {}),
     ...(action.mode ? { mode: action.mode } : {}),
     ...(action.oddMode !== undefined ? { oddMode: action.oddMode } : {}),
     ...(action.workspaceMode ? { workspaceMode: action.workspaceMode } : {}),
@@ -800,7 +978,17 @@ export async function executeProposeTaskAction(
 
   voiceSessionStore.setDraftProposal(scopeKey, proposal);
   voiceSessionStore.setHandsFreeReplyWindow(HANDS_FREE_REPLY_WINDOW_MS, now);
-  void ctxClient.sharePut(`proposal:${proposal.proposalId}`, JSON.stringify(proposal)).catch(() => {});
+  void ctxClient
+    .sharePut(
+      `proposal:${proposal.proposalId}`,
+      JSON.stringify(proposal),
+      context?.workspaceId
+        ? { scope: 'project', scopeId: context.workspaceId, agent: 'Argos' }
+        : undefined
+    )
+    .catch((err) => {
+      console.warn('[peekWorkspace] Failed to store draft proposal in kite-ctx:', err);
+    });
 
   const stepsTail = normalizedSteps
     ? ` (${normalizedSteps.length} pasos)`
@@ -837,6 +1025,9 @@ export async function executeRefineProposalAction(
           taskBrief: action.taskBrief,
           role: action.role,
           provider: action.provider,
+          model: action.model,
+          effort: action.effort,
+          tier: action.tier,
           mode: action.mode,
           oddMode: action.oddMode,
           workspaceMode: action.workspaceMode,
@@ -905,6 +1096,9 @@ export async function executeRefineProposalAction(
     ...(action.taskBrief ? { taskBrief: action.taskBrief.trim() } : {}),
     ...(action.role !== undefined ? { role: action.role } : {}),
     ...(action.provider !== undefined ? { provider: action.provider } : {}),
+    ...(action.model !== undefined ? { model: action.model } : {}),
+    ...(action.effort !== undefined ? { effort: action.effort } : {}),
+    ...(action.tier !== undefined ? { tier: action.tier } : {}),
     ...(action.mode !== undefined ? { mode: action.mode } : {}),
     ...(action.oddMode !== undefined ? { oddMode: action.oddMode } : {}),
     ...(action.workspaceMode !== undefined ? { workspaceMode: action.workspaceMode } : {}),
@@ -926,7 +1120,17 @@ export async function executeRefineProposalAction(
     };
   }
 
-  void ctxClient.sharePut(`proposal:${updated.proposalId}`, JSON.stringify(updated)).catch(() => {});
+  void ctxClient
+    .sharePut(
+      `proposal:${updated.proposalId}`,
+      JSON.stringify(updated),
+      context?.workspaceId
+        ? { scope: 'project', scopeId: context.workspaceId, agent: 'Argos' }
+        : undefined
+    )
+    .catch((err) => {
+      console.warn('[peekWorkspace] Failed to update draft proposal in kite-ctx:', err);
+    });
 
   const questionTail = updated.questionForUser?.trim() || '¿Lo confirmamos así?';
   const spokenSummaryEs = `Actualicé la propuesta para ${updated.title}. ${questionTail}`;
@@ -1163,6 +1367,9 @@ export async function executeConfirmProposalAction(
       {
         type: 'launch_thread',
         provider: proposal.provider as Engine | undefined,
+        model: proposal.model,
+        effort: proposal.effort,
+        tier: proposal.tier ?? 'orchestrator',
         title: proposal.title,
         body: proposal.taskBrief,
         oddMode: proposal.oddMode,
@@ -1198,10 +1405,15 @@ export async function executeConfirmProposalAction(
       {
         type: 'spawn_subagent',
         provider: proposal.provider as Engine | undefined,
+        model: proposal.model,
+        effort: proposal.effort,
+        tier: proposal.tier,
         role: proposal.role,
         workspace: proposal.workspaceMode,
         via: 'thread',
-        mode: (proposal.mode as SubagentDelegationMode | undefined) || (proposal.oddMode ? 'odd' : 'explore'),
+        mode:
+          (proposal.mode as SubagentDelegationMode | undefined) ||
+          (proposal.oddMode ? 'odd' : proposal.tier === 'worker' ? 'execute' : 'explore'),
         oddMode: proposal.oddMode,
         task: proposal.taskBrief,
         alreadyAnnounced: true,

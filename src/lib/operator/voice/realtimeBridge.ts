@@ -11,19 +11,31 @@ import {
 } from '../contract';
 import { executePlan } from '../executor';
 import { voiceSessionStore, type RealtimeProviderId } from './voiceSessionStore';
+import { formatRealtimeToolOutput } from './realtimeContext';
 
 const REALTIME_TOOL_NAMES = new Set([
+  'peek_work_status',
+  'search_threads',
   'peek_changes',
   'peek_runs',
   'peek_agents',
   'peek_files',
+  'peek_search',
+  'read_finding',
+  'read_diff',
   'recall_conversations',
   'propose_task',
   'refine_proposal',
   'confirm_proposal',
   'cancel_proposal',
   'spawn_subagent',
+  'control_subagent',
+  'launch_thread',
+  'launch_agent',
   'manage_tasks',
+  'manage_routines',
+  'manage_memory',
+  'navigate_view',
   'stay_silent',
 ]);
 
@@ -182,6 +194,7 @@ export class RealtimeVoiceBridge {
   private readonly handlers: RealtimeBridgeHandlers;
   private connected = false;
   private unlisteners: Array<() => void> = [];
+  private subscribeGeneration = 0;
 
   constructor(handlers: RealtimeBridgeHandlers = {}) {
     this.handlers = handlers;
@@ -261,6 +274,7 @@ export class RealtimeVoiceBridge {
   }
 
   private clearListeners(): void {
+    this.subscribeGeneration += 1;
     for (const unlisten of this.unlisteners) {
       try {
         unlisten();
@@ -271,80 +285,106 @@ export class RealtimeVoiceBridge {
     this.unlisteners = [];
   }
 
-  public async subscribeEvents(contextProvider: () => TurnContext): Promise<void> {
+  public async subscribeEvents(
+    contextProvider: () => TurnContext | Promise<TurnContext>
+  ): Promise<void> {
     if (!isTauriEnvironment()) return;
     this.clearListeners();
+    const gen = this.subscribeGeneration;
+
+    const register = async (
+      listenFn: typeof import('@tauri-apps/api/event').listen,
+      eventName: string,
+      handler: (ev: { payload: any }) => void
+    ): Promise<boolean> => {
+      const unlisten = await listenFn<any>(eventName, handler);
+      if (this.subscribeGeneration !== gen) {
+        try {
+          unlisten();
+        } catch {}
+        return false;
+      }
+      this.unlisteners.push(unlisten);
+      return true;
+    };
 
     try {
       const eventMod = await import('@tauri-apps/api/event');
+      if (this.subscribeGeneration !== gen) return;
       if (typeof eventMod?.listen !== 'function') return;
 
-      this.unlisteners.push(
-        await eventMod.listen<any>('voice:realtime-tool-call', (ev) => {
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-tool-call', (ev) => {
           const payload = ev?.payload;
           if (!payload) return;
           const callId = String(payload.call_id || payload.callId || payload.id || '').trim();
           const name = String(payload.name || '').trim();
           const args = payload.arguments ?? payload.args ?? {};
           if (callId && name) {
-            void this.handleToolCallEvent({ callId, name, arguments: args }, contextProvider());
+            void Promise.resolve(contextProvider())
+              .catch(() => ({} as TurnContext))
+              .then((resolvedCtx) =>
+                this.handleToolCallEvent({ callId, name, arguments: args }, resolvedCtx)
+              );
           }
-        })
-      );
+        }))
+      ) {
+        return;
+      }
 
-      this.unlisteners.push(
-        await eventMod.listen<{ delta?: string; sampleRate?: number }>(
-          'voice:realtime-audio-delta',
-          (ev) => {
-            if (ev?.payload?.delta) {
-              this.handlers.onAudioDelta?.(ev.payload.delta, ev.payload.sampleRate);
-            }
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-audio-delta', (ev) => {
+          if (ev?.payload?.delta) {
+            this.handlers.onAudioDelta?.(ev.payload.delta, ev.payload.sampleRate);
           }
-        )
-      );
+        }))
+      ) {
+        return;
+      }
 
-      this.unlisteners.push(
-        await eventMod.listen<unknown>('voice:realtime-clear-audio', () => {
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-clear-audio', () => {
           this.handlers.onClearAudio?.();
-        })
-      );
+        }))
+      ) {
+        return;
+      }
 
-      this.unlisteners.push(
-        await eventMod.listen<{ text?: string; interim?: boolean; delta?: boolean }>(
-          'voice:realtime-user-speech',
-          (ev) => {
-            if (ev?.payload) {
-              this.handlers.onUserSpeech?.({
-                text: typeof ev.payload.text === 'string' ? ev.payload.text : '',
-                interim: Boolean(ev.payload.interim),
-                ...(ev.payload.delta !== undefined ? { delta: Boolean(ev.payload.delta) } : {}),
-              });
-            }
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-user-speech', (ev) => {
+          if (ev?.payload) {
+            this.handlers.onUserSpeech?.({
+              text: typeof ev.payload.text === 'string' ? ev.payload.text : '',
+              interim: Boolean(ev.payload.interim),
+              ...(ev.payload.delta !== undefined ? { delta: Boolean(ev.payload.delta) } : {}),
+            });
           }
-        )
-      );
+        }))
+      ) {
+        return;
+      }
 
-      this.unlisteners.push(
-        await eventMod.listen<any>('voice:realtime-transcript', (ev) => {
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-transcript', (ev) => {
           if (ev?.payload) {
             this.handlers.onTranscript?.(ev.payload);
           }
-        })
-      );
+        }))
+      ) {
+        return;
+      }
 
-      this.unlisteners.push(
-        await eventMod.listen<{ ok?: boolean; error?: string }>('voice:realtime-status', (ev) => {
-          const payload = ev?.payload;
-          if (
-            payload &&
-            payload.ok === false &&
-            typeof payload.error === 'string' &&
-            payload.error.trim().length > 0
-          ) {
-            this.handlers.onStatusError?.(payload.error);
-          }
-        })
-      );
+      await register(eventMod.listen, 'voice:realtime-status', (ev) => {
+        const payload = ev?.payload;
+        if (
+          payload &&
+          payload.ok === false &&
+          typeof payload.error === 'string' &&
+          payload.error.trim().length > 0
+        ) {
+          this.handlers.onStatusError?.(payload.error);
+        }
+      });
     } catch (err) {
       console.warn('[RealtimeVoiceBridge] subscribeEvents failed:', err);
     }
@@ -512,7 +552,7 @@ export class RealtimeVoiceBridge {
       };
     }
 
-    const outputJson = JSON.stringify(outputPayload);
+    const outputJson = formatRealtimeToolOutput(toolCall.name, outputPayload);
     if (isTauriEnvironment()) {
       try {
         await invokeFlatCommand('voice_realtime_submit_tool_result', {
@@ -534,6 +574,47 @@ export class RealtimeVoiceBridge {
     }
 
     return { ok, outputJson };
+  }
+
+  /**
+   * Sends a typed user message directly into the active Realtime voice conversation.
+   */
+  public async sendUserText(text: string): Promise<boolean> {
+    const clean = (text || '').trim();
+    if (!clean || !this.connected || !isTauriEnvironment()) return false;
+    try {
+      const res = await invokeFlatCommand<{ ok?: boolean }>('voice_realtime_send_text', {
+        text: clean,
+        role: 'user',
+        respond: true,
+      });
+      return res?.ok !== false;
+    } catch (err) {
+      console.warn('[RealtimeVoiceBridge] voice_realtime_send_text failed:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Delivers a concise background update (agent/thread completion or needs_you alert)
+   * directly to the active Realtime Talker so it speaks naturally in the same voice
+   * without colliding with Cascaded TTS.
+   */
+  public async sendProactiveUpdate(summary: string, respond: boolean = true): Promise<boolean> {
+    const clean = (summary || '').trim();
+    if (!clean || !this.connected || !isTauriEnvironment()) return false;
+    try {
+      const framed = `[Actualización del proyecto en vivo — informa brevemente al usuario en 1 o 2 oraciones naturales]: ${clean}`;
+      const res = await invokeFlatCommand<{ ok?: boolean }>('voice_realtime_send_text', {
+        text: framed,
+        role: 'user',
+        respond,
+      });
+      return res?.ok !== false;
+    } catch (err) {
+      console.warn('[RealtimeVoiceBridge] sendProactiveUpdate failed:', err);
+      return false;
+    }
   }
 
   public async truncateAssistantAudio(itemId: string, audioEndMs: number): Promise<void> {

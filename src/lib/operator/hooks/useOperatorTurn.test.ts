@@ -6,6 +6,7 @@ import {
   withTurnTimeout,
   withPriorTurnHistory,
   OperatorTurnTimeoutError,
+  OperatorTurnInterruptedError,
   OPERATOR_TURN_TIMEOUT_MS,
   OPERATOR_TURN_TIMEOUT_MESSAGE,
 } from './useOperatorTurnLogic';
@@ -307,15 +308,20 @@ describe('useOperatorTurn hook', () => {
       await result.current.runTurn('nueva orden', { source: 'texto', ttsEnabled: false });
     });
 
-    expect(runOperatorTurnMock).toHaveBeenCalledWith('nueva orden', {
-      workspaceId: 'ws-1',
-      source: 'texto',
-      ttsEnabled: false,
-      history: [
-        { role: 'user', content: 'abre una terminal' },
-        { role: 'assistant', content: 'Listo.' },
-      ],
-    });
+    expect(runOperatorTurnMock).toHaveBeenCalledWith(
+      'nueva orden',
+      expect.objectContaining({
+        workspaceId: 'ws-1',
+        source: 'texto',
+        ttsEnabled: false,
+        turnId: expect.stringMatching(/^turn-/),
+        signal: expect.any(AbortSignal),
+        history: [
+          { role: 'user', content: 'abre una terminal' },
+          { role: 'assistant', content: 'Listo.' },
+        ],
+      })
+    );
   });
 
   it('shows an error toast when the assistant ends without a response', () => {
@@ -377,5 +383,152 @@ describe('useOperatorTurn hook', () => {
 
     expect(toast.error).not.toHaveBeenCalled();
     expect(result.current.stage).toBe('done');
+  });
+
+  it('S7: cancelActiveTurn aborts an in-flight turn immediately without toasting, ignores stale trace/resolution, and preserves a newer turn busy state', async () => {
+    let listener: ((ev: TraceEvent) => void) | undefined;
+    subscribeTraceMock.mockImplementation((cb) => {
+      listener = cb;
+      return () => {};
+    });
+
+    let resolveSlow!: (val: any) => void;
+    let resolveFast!: (val: any) => void;
+    runOperatorTurnMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlow = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFast = resolve;
+          })
+      );
+
+    const { result } = renderHook(() => useOperatorTurn('ws-1'));
+
+    let slowPromise!: Promise<any>;
+    act(() => {
+      slowPromise = result.current.runTurn('orden lenta', { turnId: 'turn-slow-1' });
+    });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.stage).toBe('planning');
+
+    act(() => {
+      result.current.cancelActiveTurn();
+    });
+
+    await expect(slowPromise).rejects.toBeInstanceOf(OperatorTurnInterruptedError);
+    expect(result.current.busy).toBe(false);
+    expect(result.current.stage).toBe('idle');
+    expect(toast.error).not.toHaveBeenCalled();
+
+    // Start a newer turn while the cancelled old turn is still pending in background
+    let fastPromise!: Promise<any>;
+    act(() => {
+      fastPromise = result.current.runTurn('orden nueva', { turnId: 'turn-fast-2' });
+    });
+    expect(result.current.busy).toBe(true);
+
+    // Late trace/resolution from the cancelled turn must be ignored and must not clear busy
+    await act(async () => {
+      emitTurnEnd(listener, {
+        ev: 'turn.end',
+        turnId: 'turn-slow-1',
+        overallSuccess: false,
+        error: 'No debería mostrarse',
+      });
+      resolveSlow({
+        turnId: 'turn-slow-1',
+        plan: { strategy: 'llm', actions: [] },
+        receipts: [],
+        reply: 'Respuesta vieja obsoleta',
+        overallSuccess: true,
+        durationMs: 9000,
+        strategy: 'llm',
+      });
+      await Promise.resolve();
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe(true);
+    expect(result.current.lastTurn?.turnId).not.toBe('turn-slow-1');
+
+    await act(async () => {
+      resolveFast({
+        turnId: 'turn-fast-2',
+        plan: { strategy: 'llm', actions: [] },
+        receipts: [],
+        reply: 'Nueva orden lista.',
+        overallSuccess: true,
+        durationMs: 25,
+        strategy: 'llm',
+      });
+      await fastPromise;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.lastTurn?.turnId).toBe('turn-fast-2');
+  });
+
+  it('S8: cancelActiveTurn aborts passed AbortSignal and ignores late traces even when turnId was omitted by caller', async () => {
+    let listener: ((ev: TraceEvent) => void) | undefined;
+    subscribeTraceMock.mockImplementation((cb) => {
+      listener = cb;
+      return () => {};
+    });
+
+    let capturedOpts: any;
+    let resolveSlow!: (val: any) => void;
+    runOperatorTurnMock.mockImplementationOnce((_input: string, opts: any) => {
+      capturedOpts = opts;
+      return new Promise((resolve) => {
+        resolveSlow = resolve;
+      });
+    });
+
+    const { result } = renderHook(() => useOperatorTurn('ws-1'));
+
+    let slowPromise!: Promise<any>;
+    act(() => {
+      slowPromise = result.current.runTurn('cómo me lo de directo mejor', { source: 'voz' });
+    });
+
+    expect(capturedOpts?.turnId).toEqual(expect.stringMatching(/^turn-/));
+    expect(capturedOpts?.signal).toBeInstanceOf(AbortSignal);
+    expect(capturedOpts?.signal?.aborted).toBe(false);
+
+    act(() => {
+      result.current.cancelActiveTurn();
+    });
+
+    await expect(slowPromise).rejects.toBeInstanceOf(OperatorTurnInterruptedError);
+    expect(capturedOpts.signal.aborted).toBe(true);
+
+    // Late trace/error matching generated turnId must be suppressed cleanly
+    await act(async () => {
+      emitTurnEnd(listener, {
+        ev: 'turn.end',
+        turnId: capturedOpts.turnId,
+        overallSuccess: false,
+        error: 'Timeout tardío que no debe mostrarse',
+      });
+      resolveSlow({
+        turnId: capturedOpts.turnId,
+        plan: { strategy: 'llm', actions: [] },
+        receipts: [],
+        reply: 'tarde',
+        overallSuccess: true,
+        durationMs: 5000,
+        strategy: 'llm',
+      });
+      await Promise.resolve();
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(result.current.stage).toBe('idle');
   });
 });

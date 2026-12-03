@@ -14,6 +14,7 @@ import { executePlan } from '../index';
 vi.mock('../../../ipc', () => ({
   isTauriEnvironment: vi.fn(() => true),
   invokeCommand: vi.fn().mockResolvedValue({}),
+  invokeFlatCommand: vi.fn().mockResolvedValue({}),
   readWorkspaceChanges: vi.fn(),
   readWorkspaceFileDiff: vi.fn(),
   listAllSubagentRuns: vi.fn(),
@@ -152,7 +153,7 @@ describe('S1 / T1 — Upgraded peek_changes, peek_agents, peek_search & read_fin
   });
 
   it('peek_search queries ctx_search / fallback files and returns bounded matches', async () => {
-    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+    vi.mocked(ipc.invokeFlatCommand).mockImplementation(async (cmd: string) => {
       if (cmd === 'ctx_search') {
         return {
           matches: [
@@ -187,6 +188,15 @@ describe('S1 / T1 — Upgraded peek_changes, peek_agents, peek_search & read_fin
     const data = res.receipts[0].data as any;
     expect(data.matches).toHaveLength(1);
     expect(data.matches[0].path).toBe('src/lib/operator/contract.ts');
+    expect(ipc.invokeFlatCommand).toHaveBeenCalledWith(
+      'ctx_search',
+      expect.objectContaining({
+        query: 'PeekSearchActionSchema',
+        kind: 'symbol',
+        limit: 5,
+        workspaceId: 'ws-1',
+      })
+    );
 
     // Fallback search when Tauri is unavailable
     vi.mocked(ipc.isTauriEnvironment).mockReturnValue(false);
@@ -234,5 +244,53 @@ describe('S1 / T1 — Upgraded peek_changes, peek_agents, peek_search & read_fin
     );
     expect(wcReceipt.ok).toBe(true);
     expect((wcReceipt.data as any).content).toContain('guardia de estado');
+  });
+
+  it('S8: read_finding dispatch_read fallback passes address and unique read id', async () => {
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'dispatch_read') {
+        return { text: 'Salida real desde dispatch_read' };
+      }
+      return {};
+    });
+
+    const receipt = await executeReadFindingAction(
+      { type: 'read_finding', hashOrThreadId: 'child-live-9' },
+      0,
+      { boundThreadId: 'thread-1' }
+    );
+
+    expect(receipt.ok).toBe(true);
+    expect((receipt.data as any).content).toContain('Salida real desde dispatch_read');
+    const readCall = vi.mocked(ipc.invokeCommand).mock.calls.find(([cmd]) => cmd === 'dispatch_read');
+    expect(readCall).toBeTruthy();
+    expect(readCall![1]).toEqual(
+      expect.objectContaining({
+        id: expect.stringMatching(/^read-/),
+        address: 'thread:child-live-9',
+      })
+    );
+    expect(readCall![1]).not.toHaveProperty('target');
+
+    // Cross-workspace shareGet isolation: ws-beta project finding must NOT leak to ws-alpha read_finding
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(false);
+    await ctxClient.sharePut('finding:child-secret', 'Secreto de Beta', {
+      scope: 'project',
+      scopeId: 'ws-beta',
+    });
+    const alphaRead = await executeReadFindingAction(
+      { type: 'read_finding', hashOrThreadId: 'child-secret' },
+      0,
+      { workspaceId: 'ws-alpha' }
+    );
+    expect(alphaRead.ok).toBe(false);
+    const betaRead = await executeReadFindingAction(
+      { type: 'read_finding', hashOrThreadId: 'child-secret' },
+      0,
+      { workspaceId: 'ws-beta' }
+    );
+    expect(betaRead.ok).toBe(true);
+    expect((betaRead.data as any).content).toBe('Secreto de Beta');
   });
 });

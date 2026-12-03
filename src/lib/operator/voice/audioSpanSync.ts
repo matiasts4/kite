@@ -7,6 +7,14 @@ export interface AudioSpan {
   talkerDur: number;
 }
 
+export interface VoiceAudioSegment {
+  charStart: number;
+  charEnd: number;
+  startAt: number;
+  endAt: number;
+  boundaryChars?: number;
+}
+
 export interface LiveTeleprompterLine {
   seq: number;
   kind: 'user' | 'voice';
@@ -14,10 +22,12 @@ export interface LiveTeleprompterLine {
   timeMs: number;
   interim?: boolean;
   spokenChars?: number;
+  boundaryChars?: number;
   utteranceStart?: number;
   utteranceEnd?: number;
   talkerDuration?: number;
   audioSpans?: AudioSpan[];
+  audioSegments?: VoiceAudioSegment[];
 }
 
 export interface TeleprompterParagraph {
@@ -153,6 +163,65 @@ export function computeAudioSpanProgress(
   return 0;
 }
 
+const SENTENCE_PAUSE_WEIGHT = 5.5;
+const CLAUSE_PAUSE_WEIGHT = 2.8;
+
+function isFollowedByPauseBoundary(text: string, index: number): boolean {
+  if (index + 1 >= text.length) return true;
+  return /[\s"'”’)\]]/.test(text[index + 1]);
+}
+
+/**
+ * Maps normalized audio progress (0..1) to a character index while allocating
+ * extra time to sentence/clause punctuation pauses and ignoring numeric decimals.
+ */
+export function mapProgressToSpokenChar(text: string, progress: number): number {
+  const len = text.length;
+  if (len === 0 || !Number.isFinite(progress) || progress <= 0) {
+    return 0;
+  }
+  if (progress >= 1) {
+    return len;
+  }
+
+  let hasPause = false;
+  let totalWeight = 0;
+  const weights = new Float64Array(len);
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = text[i];
+    let w = 1;
+    if (ch === '\n') {
+      w = SENTENCE_PAUSE_WEIGHT;
+      hasPause = true;
+    } else if ((ch === '.' || ch === '!' || ch === '?' || ch === '…') && isFollowedByPauseBoundary(text, i)) {
+      w = SENTENCE_PAUSE_WEIGHT;
+      hasPause = true;
+    } else if ((ch === ',' || ch === ';' || ch === ':') && isFollowedByPauseBoundary(text, i)) {
+      w = CLAUSE_PAUSE_WEIGHT;
+      hasPause = true;
+    }
+    weights[i] = w;
+    totalWeight += w;
+  }
+
+  if (!hasPause || totalWeight <= 0) {
+    return Math.round(progress * len);
+  }
+
+  const targetWeight = progress * totalWeight;
+  let acc = 0;
+  for (let i = 0; i < len; i += 1) {
+    const w = weights[i];
+    const nextAcc = acc + w;
+    if (targetWeight <= nextAcc) {
+      return targetWeight - acc >= w * 0.5 ? i + 1 : i;
+    }
+    acc = nextAcc;
+  }
+  return len;
+}
+
 /**
  * Computes the monotonic spoken character boundary for a teleprompter line.
  * When `line.spokenChars` is defined after barge-in, the cursor stays frozen there.
@@ -171,10 +240,43 @@ export function computeSpokenCharCount(
     return Math.max(0, Math.min(len, Math.floor(line.spokenChars)));
   }
 
-  const progress = computeAudioSpanProgress(currentTime, line);
-  const targetChars = Math.round(progress * len);
+  const boundaryFloor =
+    typeof line.boundaryChars === 'number' && Number.isFinite(line.boundaryChars)
+      ? Math.max(0, Math.floor(line.boundaryChars))
+      : 0;
   const safePrev = Number.isFinite(prevSpokenChars) ? Math.max(0, Math.floor(prevSpokenChars)) : 0;
-  return Math.min(len, Math.max(safePrev, targetChars));
+
+  if (Array.isArray(line.audioSegments) && line.audioSegments.length > 0) {
+    let targetChars = 0;
+    for (const seg of line.audioSegments) {
+      if (!seg) continue;
+      const segStart = Math.max(0, Math.min(len, Math.floor(seg.charStart)));
+      const segEnd = Math.max(segStart, Math.min(len, Math.floor(seg.charEnd)));
+      if (segEnd <= segStart) continue;
+
+      if (typeof seg.boundaryChars === 'number' && Number.isFinite(seg.boundaryChars)) {
+        targetChars = Math.max(targetChars, Math.min(segEnd, Math.floor(seg.boundaryChars)));
+      }
+
+      if (!Number.isFinite(currentTime)) continue;
+
+      if (currentTime >= seg.endAt) {
+        targetChars = Math.max(targetChars, segEnd);
+      } else if (currentTime > seg.startAt && seg.endAt > seg.startAt) {
+        const segProgress = Math.max(
+          0,
+          Math.min(1, (currentTime - seg.startAt) / (seg.endAt - seg.startAt)),
+        );
+        const localChars = mapProgressToSpokenChar(line.text.slice(segStart, segEnd), segProgress);
+        targetChars = Math.max(targetChars, segStart + localChars);
+      }
+    }
+    return Math.min(len, Math.max(safePrev, targetChars, boundaryFloor));
+  }
+
+  const progress = computeAudioSpanProgress(currentTime, line);
+  const targetChars = mapProgressToSpokenChar(line.text, progress);
+  return Math.min(len, Math.max(safePrev, targetChars, boundaryFloor));
 }
 
 function trimSentenceRange(

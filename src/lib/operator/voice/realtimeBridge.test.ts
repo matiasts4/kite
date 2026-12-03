@@ -638,4 +638,223 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
     voiceSessionStore.setInactivityNotice(null);
     expect(voiceSessionStore.getSnapshot().inactivityNotice).toBeNull();
   });
+
+  it('S4: exposes live radar/search tools, hydrates async TurnContext on tool calls, and sends user/proactive text via voice_realtime_send_text', async () => {
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({
+      ok: true,
+      connected: true,
+      provider: 'xai',
+      inputSampleRate: 24000,
+      endpoint: 'wss://api.x.ai/v1/realtime',
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    const conn = await bridge.connect({ provider: 'xai', apiKey: 'xai-test' });
+    expect(conn.activeTransport).toBe('realtime');
+
+    const connectPayload = vi.mocked(ipc.invokeFlatCommand).mock.calls[0][1] as Record<string, any>;
+    const toolNames = (connectPayload.tools as Array<{ name: string }>).map((t) => t.name);
+    expect(toolNames).toContain('peek_work_status');
+    expect(toolNames).toContain('search_threads');
+    expect(toolNames).toContain('control_subagent');
+    expect(toolNames).toContain('navigate_view');
+
+    const execSpy = vi.spyOn(executor, 'executePlan').mockResolvedValueOnce({
+      overallSuccess: true,
+      reply: 'Nova sigue trabajando en permisos.',
+      receipts: [
+        {
+          actionIdx: 0,
+          type: 'peek_work_status',
+          ok: true,
+          summaryEs: 'Nova sigue trabajando en permisos.',
+        },
+      ],
+    });
+
+    await bridge.subscribeEvents(async () => ({
+      workspaceId: 'ws-kite',
+      mode: 'thread',
+      autonomousAgents: [
+        { id: 'ag-1', name: 'Nova', engine: 'claude', status: 'running' },
+      ],
+      activeThreads: [
+        { id: 'th-1', title: 'Auth', provider: 'claude', status: 'running', updatedAtUnixMs: 1000 },
+      ],
+    }));
+
+    emitNativeEvent('voice:realtime-tool-call', {
+      call_id: 'call-radar-1',
+      name: 'peek_work_status',
+      arguments: JSON.stringify({ scope: 'agents', includeReplies: true }),
+    });
+
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledTimes(1);
+    });
+    const passedContext = execSpy.mock.calls[0][1];
+    expect(passedContext?.workspaceId).toBe('ws-kite');
+    expect(passedContext?.autonomousAgents?.[0]?.name).toBe('Nova');
+    expect(passedContext?.activeThreads?.[0]?.title).toBe('Auth');
+
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({ ok: true, sentEvents: 2 });
+    const sentUser = await bridge.sendUserText('¿Cómo va Nova?');
+    expect(sentUser).toBe(true);
+    expect(ipc.invokeFlatCommand).toHaveBeenCalledWith('voice_realtime_send_text', {
+      text: '¿Cómo va Nova?',
+      role: 'user',
+      respond: true,
+    });
+
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({ ok: true, sentEvents: 2 });
+    const sentProactive = await bridge.sendProactiveUpdate('Orion terminó su auditoría.');
+    expect(sentProactive).toBe(true);
+    const flatCalls = vi.mocked(ipc.invokeFlatCommand).mock.calls;
+    const lastCall = flatCalls[flatCalls.length - 1];
+    expect(lastCall?.[0]).toBe('voice_realtime_send_text');
+    expect((lastCall?.[1] as any).text).toContain('Orion terminó su auditoría.');
+  });
+
+  it('T2/S2: connects with provider elevenlabs + elevenlabsRealtimeModel and tracks activeRealtimeProvider in VoiceSessionStore', async () => {
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({
+      ok: true,
+      connected: true,
+      provider: 'elevenlabs',
+      inputSampleRate: 24000,
+      endpoint: 'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    const conn = await bridge.connect({
+      provider: 'elevenlabs',
+      apiKey: 'xi-elevenlabs-rt-test',
+      endpoint: 'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
+      voice: '21m00Tcm4TlvDq8ikWAM',
+      model: 'eleven_realtime_v1_mini',
+    });
+
+    expect(conn).toEqual({
+      activeTransport: 'realtime',
+      provider: 'elevenlabs',
+      inputSampleRate: 24000,
+      endpoint: 'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
+    });
+
+    const connectCall = vi.mocked(ipc.invokeFlatCommand).mock.calls[0];
+    expect(connectCall[0]).toBe('voice_realtime_connect');
+    expect(connectCall[1]).toMatchObject({
+      provider: 'elevenlabs',
+      apiKey: 'xi-elevenlabs-rt-test',
+      voice: '21m00Tcm4TlvDq8ikWAM',
+      model: 'eleven_realtime_v1_mini',
+    });
+
+    voiceSessionStore.startSession('thr-el-bridge', 'thread');
+    voiceSessionStore.setActiveTransport('realtime', 'elevenlabs');
+    expect(voiceSessionStore.getSnapshot().activeTransport).toBe('realtime');
+    expect(voiceSessionStore.getSnapshot().activeRealtimeProvider).toBe('elevenlabs');
+  });
+
+  it('T17: buffers early Realtime audioSpans arriving before the first transcript delta and flushes them onto the voice line', () => {
+    voiceSessionStore.startSession('thr-early-span', 'thread');
+    voiceSessionStore.upsertLiveTeleprompterUser('Hola', false);
+
+    // Audio chunks arrive before any assistant transcript delta exists
+    voiceSessionStore.recordLiveVoiceAudioSpan(2.0, 2.5, 1.0);
+    voiceSessionStore.recordLiveVoiceAudioSpan(2.5, 3.0, 1.0);
+
+    voiceSessionStore.appendLiveTeleprompterVoice('Hola, ', { talkerDuration: 2.0 });
+    const lines = voiceSessionStore.getSnapshot().liveTeleprompterLines ?? [];
+    const voiceLine = lines.find((l) => l.kind === 'voice');
+    expect(voiceLine).toBeDefined();
+    expect(voiceLine?.utteranceStart).toBeCloseTo(2.0, 4);
+    expect(voiceLine?.utteranceEnd).toBeCloseTo(3.0, 4);
+    expect(voiceLine?.audioSpans).toEqual([{ startAt: 2.0, endAt: 3.0, talkerDur: 1.0 }]);
+  });
+
+  it('T17: preserves active Realtime audioSpans on replace without resetTiming, ignores late spans on frozen lines, and populates audioSegments', () => {
+    voiceSessionStore.startSession('thr-rt-preserve', 'thread');
+    voiceSessionStore.upsertLiveTeleprompterUser('Hola', false);
+
+    // Realtime delta + audio chunks arrive
+    voiceSessionStore.appendLiveTeleprompterVoice('Hola, ', { talkerDuration: 1.2 });
+    voiceSessionStore.recordLiveVoiceAudioSpan(5.0, 7.5, 1.0);
+
+    // response.audio_transcript.done sends full text with replace:true (no resetTiming)
+    voiceSessionStore.appendLiveTeleprompterVoice('Hola, todo listo por acá.', {
+      replace: true,
+    });
+    voiceSessionStore.appendLiveTeleprompterVoice('', { talkerDuration: null });
+
+    const linesAfterDone = voiceSessionStore.getSnapshot().liveTeleprompterLines ?? [];
+    const activeVoice = linesAfterDone.find((l) => l.kind === 'voice');
+    expect(activeVoice?.text).toBe('Hola, todo listo por acá.');
+    expect(activeVoice?.audioSpans).toEqual([{ startAt: 5.0, endAt: 7.5, talkerDur: 2.5 }]);
+    expect(activeVoice?.utteranceStart).toBe(5.0);
+    expect(activeVoice?.utteranceEnd).toBe(7.5);
+    expect(activeVoice?.talkerDuration).toBeUndefined();
+
+    // Barge-in freezes line; trailing audio span for this frozen turn must NOT poison next turn
+    voiceSessionStore.freezeLiveVoiceSpokenChars(6.0);
+    voiceSessionStore.recordLiveVoiceAudioSpan(7.5, 9.0, 1.0);
+    const frozenBeforeDrain = (voiceSessionStore.getSnapshot().liveTeleprompterLines ?? []).slice(-1)[0]
+      ?.spokenChars;
+    voiceSessionStore.completeLiveTeleprompterVoice();
+    expect(
+      (voiceSessionStore.getSnapshot().liveTeleprompterLines ?? []).slice(-1)[0]?.spokenChars
+    ).toBe(frozenBeforeDrain);
+
+    // Next turn with resetTiming:true starts clean without inheriting prior spans
+    voiceSessionStore.appendLiveTeleprompterVoice('Primera oración.', {
+      replace: true,
+      resetTiming: true,
+    });
+    voiceSessionStore.setCascadedAudioSpan(0, 1.8, 1.8, {
+      charStart: 0,
+      charEnd: 'Primera oración.'.length,
+    });
+    voiceSessionStore.appendLiveTeleprompterVoice(' Segunda.', { replace: false });
+    voiceSessionStore.setCascadedAudioSpan(1.8, 3.1, 1.3, {
+      append: true,
+      charStart: 'Primera oración. '.length,
+      charEnd: 'Primera oración. Segunda.'.length,
+    });
+
+    const latestVoice = (voiceSessionStore.getSnapshot().liveTeleprompterLines ?? []).slice(-1)[0];
+    expect(latestVoice?.audioSpans).toHaveLength(2);
+    expect(latestVoice?.audioSegments).toEqual([
+      { charStart: 0, charEnd: 'Primera oración.'.length, startAt: 0, endAt: 1.8 },
+      {
+        charStart: 'Primera oración. '.length,
+        charEnd: 'Primera oración. Segunda.'.length,
+        startAt: 1.8,
+        endAt: 3.1,
+      },
+    ]);
+  });
+
+  it('T18: notifies subscribeAudioLevels without triggering full VoiceSessionStore React subscriber re-renders', () => {
+    voiceSessionStore.startSession('thr-audio-channel', 'thread');
+    const storeSub = vi.fn();
+    const audioSub = vi.fn();
+    const unsubStore = voiceSessionStore.subscribe(storeSub);
+    const unsubAudio = voiceSessionStore.subscribeAudioLevels(audioSub);
+
+    try {
+      storeSub.mockClear();
+      audioSub.mockClear();
+
+      voiceSessionStore.setLiveAudioLevel(0.45);
+      voiceSessionStore.setSpeakerAudioLevel(0.6);
+
+      expect(storeSub).not.toHaveBeenCalled();
+      expect(audioSub).toHaveBeenCalledTimes(2);
+      expect(voiceSessionStore.getAudioLevels()).toEqual({ mic: 0.45, speaker: 0.6 });
+      expect(voiceSessionStore.getSnapshot().liveAudioLevel).toBe(0.45);
+      expect(voiceSessionStore.getSnapshot().speakerAudioLevel).toBe(0.6);
+    } finally {
+      unsubStore();
+      unsubAudio();
+    }
+  });
 });

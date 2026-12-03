@@ -44,6 +44,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('./audioDucking', () => ({
   startAudioDucking: vi.fn(async () => {}),
   stopAudioDucking: vi.fn(async () => {}),
+  acquireAudioDuckingHold: vi.fn(async () => {}),
+  releaseAudioDuckingHold: vi.fn(async () => {}),
 }));
 
 function emitNativeEvent(eventName: string, payload: unknown): void {
@@ -510,6 +512,70 @@ describe('zedVoice — Native Rust WASAPI Capture, Adaptive VAD, Barge-In & Stre
     await vi.advanceTimersByTimeAsync(1500);
     await expect(listenPromise).resolves.toBe(
       'Quiero que continuemos con toda la parte de voz mejor'
+    );
+  });
+
+  it('S7: keeps continuous voice session alive when xAI WS returns empty on short clip and HTTP fallback returns 404', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    localStorage.setItem(
+      'kite.operator.providerConfig.v2',
+      JSON.stringify({
+        activeProvider: 'grok',
+        grokApiKey: 'xai-stream-key',
+        grokBaseUrl: 'https://api.x.ai/v1',
+        grokTranscriptionApiKey: 'xai-stream-key',
+        grokTranscriptionBaseUrl: 'https://api.x.ai/v1',
+        grokTranscriptionModel: 'grok-voice-transcribe-2.0',
+      })
+    );
+
+    vi.mocked(ipc.proxyOperatorHttp).mockResolvedValue({
+      success: false,
+      status: 404,
+      body: JSON.stringify({ error: 'Not Found' }),
+    } as any);
+
+    vi.mocked(ipc.invokeFlatCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'voice_audio_start_capture') return { ok: true, sampleRate: 16000 };
+      if (cmd === 'voice_audio_mark_speech_start') return { ok: true, preRollSamples: 6400 };
+      if (cmd === 'voice_audio_stop_capture') {
+        const fakeWav = new Uint8Array(600).fill(1);
+        fakeWav.set([0x52, 0x49, 0x46, 0x46], 0);
+        let binary = '';
+        for (let i = 0; i < fakeWav.length; i++) binary += String.fromCharCode(fakeWav[i]);
+        return {
+          ok: true,
+          wavBytes: fakeWav.length,
+          wavBase64: btoa(binary),
+          sttTranscript: null,
+        };
+      }
+      return { ok: true };
+    });
+
+    const onError = vi.fn();
+    const listenPromise = startOperatorListening({
+      continuous: true,
+      language: 'es-ES',
+      onError,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+
+    for (let i = 0; i < 5; i++) {
+      emitNativeEvent('voice:audio-level', { level: 0.4, rms: 0.12, durationMs: 40 });
+      await vi.advanceTimersByTimeAsync(40);
+    }
+    for (let i = 0; i < 4; i++) {
+      emitNativeEvent('voice:audio-level', { level: 0.01, rms: 0.002, durationMs: 40 });
+    }
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.runAllTimersAsync();
+
+    await expect(listenPromise).resolves.toBe('');
+    expect(onError).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('xAI HTTP fallback unavailable (404)')
     );
   });
 });

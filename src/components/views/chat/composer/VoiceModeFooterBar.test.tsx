@@ -91,7 +91,7 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
     expect(ttsNarrator.stop).toHaveBeenCalled();
   });
 
-  it('renders Finalizar stadium pill and stops session on click', () => {
+  it('renders Finalizar stadium pill with crisp SVG icon (zero canvas) and divider, stopping session on click (S1)', () => {
     voiceSessionStore.startSession('thread-test-1', 'thread');
     const onEnd = vi.fn();
 
@@ -106,6 +106,18 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
     const endBtn = screen.getByLabelText('Finalizar sesión de voz');
     expect(endBtn).toBeInTheDocument();
     expect(endBtn).toHaveTextContent('Finalizar');
+    expect(endBtn.querySelector('canvas')).toBeNull();
+    expect(endBtn.querySelector('svg.kite-voice-end-pill__icon')).not.toBeNull();
+    expect(
+      screen.getByTestId('voice-call-controls').querySelector('.kite-voice-call-controls__divider')
+    ).not.toBeNull();
+
+    const statusPill = screen.getByTestId('voice-live-status-pill');
+    const statusText = statusPill.querySelector('.kite-voice-status__text');
+    const statusBars = statusPill.querySelector('.kite-voice-status__bars');
+    expect(statusText).not.toBeNull();
+    expect(statusBars).not.toBeNull();
+    expect(Boolean(statusText!.compareDocumentPosition(statusBars!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     fireEvent.click(endBtn);
     expect(onEnd).toHaveBeenCalledTimes(1);

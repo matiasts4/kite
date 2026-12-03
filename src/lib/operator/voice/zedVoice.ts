@@ -12,7 +12,12 @@
 
 import { loadOperatorConfig, syncNativeCredentialsWithVault } from '../operatorConfig';
 import { isTauriEnvironment } from '../../ipc';
-import { startAudioDucking, stopAudioDucking } from './audioDucking';
+import {
+  acquireAudioDuckingHold,
+  releaseAudioDuckingHold,
+  startAudioDucking,
+  stopAudioDucking,
+} from './audioDucking';
 import { emitTrace } from '../trace/trace';
 import {
   joinSpeechPartial,
@@ -44,8 +49,9 @@ import {
   computeAdaptiveEndpointMs,
   computeRms,
   trimTrailingPcmSamples,
+  type BargeInArmOptions,
 } from './adaptiveVad';
-export { PreConnectAudioRingBuffer } from './adaptiveVad';
+export { PreConnectAudioRingBuffer, type BargeInArmOptions, type BargeInMode } from './adaptiveVad';
 import { voiceTurnArbitrator } from './turnArbitrator';
 
 // Re-export submodules for clean modular architecture & 100% backward compatibility
@@ -438,17 +444,21 @@ function armNoSpeechTimer(): void {
 }
 
 /**
- * Arms echo-resistant acoustic barge-in monitoring while SETH is speaking TTS.
- * Keeps the persistent microphone graph alive, buffers 400ms pre-roll PCM, and invokes
- * `onBargeIn` immediately upon sustained human speech onset.
+ * Arms echo-resistant acoustic barge-in monitoring while SETH is speaking TTS
+ * or thinking between turns. Keeps the persistent microphone graph alive,
+ * buffers 400ms pre-roll PCM, and invokes `onBargeIn` immediately upon sustained
+ * human speech onset.
  */
-export function armBargeInMonitor(onBargeIn: () => void): boolean {
+export function armBargeInMonitor(
+  onBargeIn: () => void,
+  options?: BargeInArmOptions
+): boolean {
   if (!nativeStreamWarm && (!activeMediaStream || !activeAudioContext)) {
     return false;
   }
   bargeInCallback = onBargeIn;
   isBargeInMonitoring = true;
-  bargeInGate.arm(Date.now());
+  bargeInGate.arm(Date.now(), options);
   return true;
 }
 
@@ -636,9 +646,13 @@ export function setOperatorMicMuted(muted: boolean): void {
   if (next) {
     clearRollingPreviewTimer();
     flushSilenceOnMute(500);
+    void releaseAudioDuckingHold('mic', { suppressCue: true });
   } else {
     adaptiveVad.resetTurn(true);
     nativeAdaptiveVad.resetTurn(true);
+    if (isSessionActive || nativeCaptureActive || isPersistentGraphActive) {
+      void acquireAudioDuckingHold('mic', { suppressCue: true });
+    }
   }
 }
 
@@ -804,7 +818,15 @@ function handlePcmFrame(samples: Float32Array): void {
   }
 }
 
-async function transcribeOperatorAudioBlob(audioBlob: Blob): Promise<string> {
+/** Returns true for xAI hosts whose STT endpoint is WebSocket-only (`/v1/stt`) with no REST fallback. */
+export function isXaiStreamingOnlyBaseUrl(baseUrl: string): boolean {
+  return /^https?:\/\/(?:[^/]+\.)?api\.x\.ai(?:\/|:|$)/i.test((baseUrl || '').trim());
+}
+
+async function transcribeOperatorAudioBlob(
+  audioBlob: Blob,
+  options?: { usedStreamingWsFallback?: boolean }
+): Promise<string> {
   let { grokKey, grokBaseUrl, grokModel, cfAccount, cfToken } = resolveGrokSttConfigSync();
   try {
     if (!grokKey && (!cfAccount.trim() || !cfToken.trim()) && isTauriEnvironment()) {
@@ -830,6 +852,18 @@ async function transcribeOperatorAudioBlob(audioBlob: Blob): Promise<string> {
       return await transcribeWithGrokCloud(audioBlob, grokKey, grokBaseUrl, grokModel);
     } catch (err) {
       grokErr = err;
+      const errStatus = (err as { status?: unknown })?.status;
+      const errCode = (err as { code?: unknown })?.code;
+      const isExpected404 = errCode === 'ENDPOINT_NOT_FOUND' || errStatus === 404;
+      if (
+        !hasCf &&
+        isExpected404 &&
+        options?.usedStreamingWsFallback &&
+        isXaiStreamingOnlyBaseUrl(grokBaseUrl)
+      ) {
+        console.warn('[ArgosVoice] xAI HTTP fallback unavailable (404); preserving active WebSocket STT session.');
+        return '';
+      }
       console.warn('[ZedVoice] Grok Cloud avisó error, probando Cloudflare Whisper como respaldo:', err);
     }
   }
@@ -1660,7 +1694,9 @@ export async function stopOperatorListening(options?: {
         });
       } catch {}
       try {
-        finalText = await transcribeOperatorAudioBlob(audioBlob);
+        finalText = await transcribeOperatorAudioBlob(audioBlob, {
+          usedStreamingWsFallback: Boolean(wasNativeCapture || streamingSession),
+        });
       } catch (err: any) {
         lastError = err?.message || 'Error en transcripción';
       }
@@ -1685,9 +1721,7 @@ export async function stopOperatorListening(options?: {
   }
 
   if (finalText) {
-    if (wasFromBargeIn) {
-      bargeInGate.recordValidBargeIn();
-    }
+    bargeInGate.recordValidBargeIn();
     try {
       emitTrace({
         turnId: currentTurnTraceId,
@@ -1737,7 +1771,14 @@ export async function stopOperatorListening(options?: {
     // Pure silence / empty captures settle quietly without spamming error toasts.
     if (speechWasDetected && lastError && !localTranscript) {
       currentOptions.onError?.(lastError);
-    } else if (speechWasDetected && audioBlob && audioBlob.size > 200 && !localTranscript && !wasFromBargeIn) {
+    } else if (
+      speechWasDetected &&
+      audioBlob &&
+      audioBlob.size > 200 &&
+      !localTranscript &&
+      !wasFromBargeIn &&
+      !currentContinuousMode
+    ) {
       currentOptions.onError?.(
         'No se entendió lo que dijiste. Prueba hablar más claro o más cerca del micrófono.'
       );

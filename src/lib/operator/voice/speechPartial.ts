@@ -7,17 +7,68 @@ function normalizePartialWord(word: string): string {
   return word.replace(PARTIAL_EDGE_PUNCT_RE, '').toLowerCase();
 }
 
-function slicesEqual(a: string[], b: string[]): boolean {
+function normalizePunctuationSpacing(text: string): string {
+  return text
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/([^\s])\s+([,.;:!?…)\]])/g, '$1$2');
+}
+
+interface IndexedWord {
+  norm: string;
+  wordIdx: number;
+}
+
+function extractContentWords(words: string[]): IndexedWord[] {
+  const out: IndexedWord[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const norm = normalizePartialWord(words[i]);
+    if (norm.length > 0) {
+      out.push({ norm, wordIdx: i });
+    }
+  }
+  return out;
+}
+
+function contentSlicesEqual(a: IndexedWord[], b: IndexedWord[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
+    if (a[i].norm !== b[i].norm) return false;
   }
   return true;
 }
 
+function isRevisedFullUtterance(
+  headContent: IndexedWord[],
+  tailContent: IndexedWord[]
+): boolean {
+  if (headContent.length < 6 || tailContent.length < Math.floor(headContent.length * 0.8)) {
+    return false;
+  }
+  const openingMatch =
+    headContent[0].norm === tailContent[0].norm &&
+    headContent[1].norm === tailContent[1].norm &&
+    headContent[2].norm === tailContent[2].norm;
+  if (!openingMatch) return false;
+
+  const tailCounts = new Map<string, number>();
+  for (const item of tailContent) {
+    tailCounts.set(item.norm, (tailCounts.get(item.norm) ?? 0) + 1);
+  }
+  let matched = 0;
+  for (const item of headContent) {
+    const rem = tailCounts.get(item.norm) ?? 0;
+    if (rem > 0) {
+      matched += 1;
+      tailCounts.set(item.norm, rem - 1);
+    }
+  }
+  return matched / headContent.length >= 0.8;
+}
+
 export function joinSpeechPartial(stable: string, interim: string): string {
-  const head = stable.trim();
-  const tail = interim.trim();
+  const head = normalizePunctuationSpacing(stable);
+  const tail = normalizePunctuationSpacing(interim);
   if (!head) return tail;
   if (!tail) return head;
   if (tail.startsWith(head)) return tail;
@@ -25,27 +76,42 @@ export function joinSpeechPartial(stable: string, interim: string): string {
 
   const headWords = head.split(/\s+/);
   const tailWords = tail.split(/\s+/);
-  const headNorm = headWords.map(normalizePartialWord);
-  const tailNorm = tailWords.map(normalizePartialWord);
+  const headContent = extractContentWords(headWords);
+  const tailContent = extractContentWords(tailWords);
 
   if (
-    headNorm.length > 0 &&
-    tailNorm.length >= headNorm.length &&
-    headNorm.every((w) => w.length > 0) &&
-    slicesEqual(headNorm, tailNorm.slice(0, headNorm.length))
+    headContent.length > 0 &&
+    tailContent.length >= headContent.length &&
+    contentSlicesEqual(headContent, tailContent.slice(0, headContent.length))
   ) {
-    if (tailWords.length === headWords.length) return head;
-    return `${head} ${tailWords.slice(headWords.length).join(' ')}`;
+    if (tailContent.length === headContent.length) return head;
+    const nextIdx = tailContent[headContent.length - 1].wordIdx + 1;
+    const suffix = tailWords.slice(nextIdx).join(' ').trim();
+    return suffix ? `${head} ${suffix}` : head;
   }
 
-  const maxWords = Math.min(headWords.length, tailWords.length);
+  const maxWords = Math.min(headContent.length, tailContent.length);
   for (let size = maxWords; size > 0; size -= 1) {
-    const headSlice = headNorm.slice(headWords.length - size);
-    const tailSlice = tailNorm.slice(0, size);
-    if (headSlice.every((w) => w.length > 0) && slicesEqual(headSlice, tailSlice)) {
-      if (tailWords.length === size) return head;
-      return `${head} ${tailWords.slice(size).join(' ')}`;
+    const headSlice = headContent.slice(headContent.length - size);
+    const tailSlice = tailContent.slice(0, size);
+    if (contentSlicesEqual(headSlice, tailSlice)) {
+      if (tailContent.length === size) return head;
+      const nextIdx = tailContent[size - 1].wordIdx + 1;
+      const suffix = tailWords.slice(nextIdx).join(' ').trim();
+      return suffix ? `${head} ${suffix}` : head;
     }
+  }
+
+  if (
+    headContent.length > tailContent.length &&
+    tailContent.length > 0 &&
+    contentSlicesEqual(headContent.slice(0, tailContent.length), tailContent)
+  ) {
+    return head;
+  }
+
+  if (isRevisedFullUtterance(headContent, tailContent)) {
+    return tail;
   }
 
   const max = Math.min(head.length, tail.length);
@@ -89,7 +155,7 @@ export class LiveTranscriptStabilizer {
   }
 
   public pushPartial(rawText: string): string {
-    const clean = (rawText || '').trim();
+    const clean = normalizePunctuationSpacing(rawText || '');
     if (!clean) return this.displayed;
 
     const incomingWords = clean.split(/\s+/);
@@ -129,7 +195,7 @@ export class LiveTranscriptStabilizer {
   }
 
   public pushFinal(rawText: string): string {
-    const clean = (rawText || '').trim();
+    const clean = normalizePunctuationSpacing(rawText || '');
     if (!clean) return this.displayed;
 
     const incomingWords = clean.split(/\s+/);
@@ -153,62 +219,71 @@ export class LiveTranscriptStabilizer {
       return incomingWords;
     }
 
-    const lockedNorm = this.lockedWords.map(normalizePartialWord);
-    const incomingNorm = incomingWords.map(normalizePartialWord);
+    const lockedContent = extractContentWords(this.lockedWords);
+    const incomingContent = extractContentWords(incomingWords);
+    if (lockedContent.length === 0) {
+      return incomingWords;
+    }
+    if (incomingContent.length === 0) {
+      return [];
+    }
 
     // Prevent transient shorter sub-prefix hypotheses from duplicating locked openings.
     const isSubPrefixOfLocked =
-      incomingNorm.length < lockedNorm.length &&
-      incomingNorm.every((word, idx) => word === lockedNorm[idx]);
+      incomingContent.length < lockedContent.length &&
+      contentSlicesEqual(incomingContent, lockedContent.slice(0, incomingContent.length));
     if (isSubPrefixOfLocked) {
       return [];
     }
 
     // Case A: cumulative prefix match (allow >= 80% alignment for minor punctuation/word shifts).
-    if (incomingNorm.length >= lockedNorm.length) {
+    if (incomingContent.length >= lockedContent.length) {
       let matches = 0;
-      for (let i = 0; i < lockedNorm.length; i += 1) {
-        if (lockedNorm[i] === incomingNorm[i]) {
+      for (let i = 0; i < lockedContent.length; i += 1) {
+        if (lockedContent[i].norm === incomingContent[i].norm) {
           matches += 1;
         }
       }
-      if (matches / lockedNorm.length >= 0.8) {
-        return incomingWords.slice(this.lockedWords.length);
+      if (matches / lockedContent.length >= 0.8) {
+        const endWordIdx = incomingContent[lockedContent.length - 1].wordIdx;
+        return incomingWords.slice(endWordIdx + 1);
       }
     }
 
-    // Case B: anchor on the last 2–3 locked words inside a bounded window around the boundary
-    // so inserted/deleted filler words deep inside the locked prefix never duplicate at the seam.
-    const minAnchor = lockedNorm.length === 1 ? 1 : 2;
-    const maxAnchor = Math.min(3, lockedNorm.length);
+    // Case B: anchor on the last 2–3 locked content words inside a bounded window around the boundary
+    // so inserted/deleted filler words or standalone punctuation never duplicate at the seam.
+    const minAnchor = lockedContent.length === 1 ? 1 : 2;
+    const maxAnchor = Math.min(3, lockedContent.length);
     for (let anchorLen = maxAnchor; anchorLen >= minAnchor; anchorLen -= 1) {
-      const anchor = lockedNorm.slice(lockedNorm.length - anchorLen);
-      if (anchor.some((w) => w.length === 0)) continue;
-      const expectedStart = lockedNorm.length - anchorLen;
+      const anchor = lockedContent.slice(lockedContent.length - anchorLen);
+      const expectedStart = lockedContent.length - anchorLen;
       const minStart = Math.max(0, expectedStart - 5);
-      const maxStart = Math.min(incomingNorm.length - anchorLen, expectedStart + 5);
+      const maxStart = Math.min(incomingContent.length - anchorLen, expectedStart + 5);
       for (let start = minStart; start <= maxStart; start += 1) {
-        if (slicesEqual(incomingNorm.slice(start, start + anchorLen), anchor)) {
-          return incomingWords.slice(start + anchorLen);
+        if (contentSlicesEqual(incomingContent.slice(start, start + anchorLen), anchor)) {
+          const endWordIdx = incomingContent[start + anchorLen - 1].wordIdx;
+          return incomingWords.slice(endWordIdx + 1);
         }
       }
     }
 
     // Case C: non-cumulative incremental clause overlapping the end of lockedWords.
-    if (incomingNorm[0] !== lockedNorm[0]) {
-      const maxOverlap = Math.min(4, lockedNorm.length, incomingNorm.length);
+    if (incomingContent[0].norm !== lockedContent[0].norm) {
+      const maxOverlap = Math.min(4, lockedContent.length, incomingContent.length);
       for (let size = maxOverlap; size >= 1; size -= 1) {
-        const lockedEnd = lockedNorm.slice(lockedNorm.length - size);
-        const incomingStart = incomingNorm.slice(0, size);
-        if (lockedEnd.every((w) => w.length > 0) && slicesEqual(lockedEnd, incomingStart)) {
-          return incomingWords.slice(size);
+        const lockedEnd = lockedContent.slice(lockedContent.length - size);
+        const incomingStart = incomingContent.slice(0, size);
+        if (contentSlicesEqual(lockedEnd, incomingStart)) {
+          const endWordIdx = incomingContent[size - 1].wordIdx;
+          return incomingWords.slice(endWordIdx + 1);
         }
       }
     }
 
     // Case D: fallback never shrinks backwards; append strictly beyond locked length.
-    if (incomingWords.length > this.lockedWords.length) {
-      return incomingWords.slice(this.lockedWords.length);
+    if (incomingContent.length > lockedContent.length) {
+      const endWordIdx = incomingContent[lockedContent.length - 1].wordIdx;
+      return incomingWords.slice(endWordIdx + 1);
     }
     return [];
   }

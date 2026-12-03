@@ -4,11 +4,14 @@ import { runLedger } from '../runLedger';
 import { OPERATOR_NATIVE_TOOLS } from '../contract';
 import type { PlannerProvider, ProviderMessage } from '../providers/types';
 import {
+  ensureVoiceSessionPrewarmHook,
   getCachedLiveChatCatalog,
   invalidateChatCatalogCache,
   prewarmVoiceSession,
   resetSessionPrewarmForTests,
 } from '../voice/sessionPrewarm';
+import { CliPlannerProvider } from '../providers/cli';
+import { saveOperatorConfig } from '../operatorConfig';
 import { voiceSessionStore } from '../voice/voiceSessionStore';
 import * as ipc from '../../ipc';
 
@@ -278,5 +281,146 @@ describe('planTurnLLM — KV-Cache Split, Tool Pruning, History Compaction & Pre
     expect(fallbackPlan.actions).toEqual([
       { type: 'confirm_proposal', proposalId: 'prop-1795651197444-4m8i' },
     ]);
+  });
+
+  it('S7/T8: disables nativeToolsEnabled for cli-* providers so cli-antigravity gets full JSON schema, omits tools, and logs configured model', async () => {
+    let capturedMessages: ProviderMessage[] = [];
+    let capturedTools: unknown[] | undefined = ['sentinel'];
+
+    const cliMockProvider: PlannerProvider = {
+      id: 'cli-antigravity',
+      model: 'gemini-4-hydrogen-low',
+      plan: vi.fn(async (messages, opts) => {
+        capturedMessages = messages;
+        capturedTools = opts?.tools;
+        return {
+          rawText: JSON.stringify({
+            answer: 'Podemos rediseñar el Voice Mode para que se vea mucho más profesional.',
+            reply: 'Podemos rediseñar el Voice Mode para que se vea mucho más profesional.',
+            actions: [],
+          }),
+          latencyMs: 320,
+          model: 'gemini-4-hydrogen-low',
+        };
+      }),
+    };
+
+    const plan = await planTurnLLM(
+      'Creo que mejoremos bastante el voice mode',
+      cliMockProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      'turn-cli-schema-s7'
+    );
+
+    expect(plan.strategy).toBe('llm');
+    expect(capturedMessages[0].content).toContain('ESQUEMA JSON PERMITIDO:');
+    expect(capturedMessages[0].content).toContain('EJEMPLOS DE REFERENCIA:');
+    expect(capturedMessages[0].content).not.toContain('MODO HERRAMIENTAS NATIVAS:');
+    expect(capturedTools).toBeUndefined();
+
+    const run = runLedger.getRun('turn-cli-schema-s7');
+    const reqEvent = run?.events.find((e) => e.type === 'provider_request');
+    expect((reqEvent?.payload as { model?: string } | undefined)?.model).toBe(
+      'gemini-4-hydrogen-low'
+    );
+    // When nativeToolsEnabled is false, no native tools schema is sent so toolsSchemaTokens stays 0.
+    expect(run?.tokenBreakdown?.toolsSchemaTokens).toBe(0);
+  });
+
+  it('S7/T8: cli-* providers skip native-tool full-catalog retry on empty output (only 1 correction retry, not 2 extra CLI calls)', async () => {
+    const planSpy = vi.fn(async () => ({
+      rawText: '',
+      latencyMs: 50,
+      model: 'gemini-4-hydrogen-low',
+    }));
+    const cliEmptyProvider: PlannerProvider = {
+      id: 'cli-antigravity',
+      model: 'gemini-4-hydrogen-low',
+      plan: planSpy,
+    };
+
+    const plan = await planTurnLLM(
+      'Creo que mejoremos bastante lo que sería el cómo se ve la parte del voice mode, ya que no me gusta para nada y lo siento poco profesional.',
+      cliEmptyProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      'turn-cli-empty-no-triple'
+    );
+
+    expect(plan.strategy).toBe('heuristic-fallback');
+    // 1 primary attempt + 1 JSON correction retry (never 3 calls via native-tool full-catalog retry)
+    expect(planSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('S7/T8: CliPlannerProvider uses 60s default timeout headroom and records Spanish timeout in RunLedger', async () => {
+    const invokeSpy = vi.mocked(ipc.invokeCommand);
+    invokeSpy.mockResolvedValueOnce({
+      success: false,
+      error: 'Tiempo de espera agotado (60s) ejecutando antigravity',
+      latencyMs: 60012,
+    });
+
+    const cliProvider = new CliPlannerProvider({
+      engine: 'antigravity',
+      model: 'gemini-4-hydrogen-low',
+    });
+
+    const fallbackPlan = await planTurnLLM(
+      'Creo que mejoremos bastante el voice mode',
+      cliProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      'turn-cli-timeout-s7'
+    );
+
+    expect(invokeSpy).toHaveBeenCalledWith(
+      'query_operator_agent',
+      expect.objectContaining({
+        engine: 'antigravity',
+        model: 'gemini-4-hydrogen-low',
+        timeoutSecs: 60,
+      })
+    );
+    expect(fallbackPlan.strategy).toBe('heuristic-fallback');
+    expect(fallbackPlan.fallbackReason).toContain('Tiempo de espera agotado');
+
+    const run = runLedger.getRun('turn-cli-timeout-s7');
+    const timeoutEv = run?.events.find((e) => e.type === 'run_timeout');
+    expect(timeoutEv).toBeDefined();
+    expect(run?.outcome).toBe('timeout');
+    const reqEv = run?.events.find((e) => e.type === 'provider_request');
+    expect((reqEv?.payload as { model?: string } | undefined)?.model).toBe(
+      'gemini-4-hydrogen-low'
+    );
+  });
+
+  it('S7/T8: ensureVoiceSessionPrewarmHook fires prewarm_operator_agent immediately on voice start without waiting on chat catalog', async () => {
+    saveOperatorConfig({
+      activeProvider: 'antigravity',
+      antigravityModel: '   ',
+    });
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+
+    // Hold listChatSummaries pending to verify prewarm_operator_agent is dispatched in parallel, not blocked behind it.
+    let resolveCatalog!: (val: unknown[]) => void;
+    vi.mocked(ipc.listChatSummaries).mockImplementationOnce(
+      () => new Promise<any>((res) => { resolveCatalog = res; })
+    );
+
+    try {
+      ensureVoiceSessionPrewarmHook();
+      voiceSessionStore.startSession('thread-prewarm-s7', 'thread');
+
+      // Allow microtask queue to flush without resolving the catalog promise
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(vi.mocked(ipc.invokeCommand)).toHaveBeenCalledWith('prewarm_operator_agent', {
+        engine: 'antigravity',
+        model: 'gemini-4-hydrogen-low',
+      });
+    } finally {
+      resolveCatalog?.([]);
+      voiceSessionStore.stopSession();
+      vi.mocked(ipc.isTauriEnvironment).mockReturnValue(false);
+    }
   });
 });

@@ -7,8 +7,10 @@ import {
 } from './audioSettingsSync';
 import {
   DEFAULT_OPERATOR_CONFIG,
+  DEFAULT_REALTIME_ENDPOINTS,
   OPERATOR_CONFIG_STORAGE_KEY,
   loadOperatorConfig,
+  sanitizeRealtimeProvider,
   saveOperatorConfig,
 } from '../config/storage';
 import * as ipc from '../../ipc';
@@ -191,6 +193,58 @@ describe('audioSettingsSync (T8 — Unified Audio/Dictation/Voice Source of Trut
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining('[audioSettingsSync]'),
       expect.any(Error)
+    );
+  });
+
+  it('T2/S2: sanitizes elevenlabs realtimeProvider aliases, defaults elevenlabsModel/elevenlabsRealtimeModel, and syncs through UnifiedAudioSettings', async () => {
+    expect(DEFAULT_OPERATOR_CONFIG.elevenlabsModel).toBe('eleven_flash_v2_5');
+    expect(DEFAULT_OPERATOR_CONFIG.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_mini');
+    expect(DEFAULT_REALTIME_ENDPOINTS.elevenlabs).toBe(
+      'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini'
+    );
+
+    for (const alias of [
+      'elevenlabs',
+      'eleven_labs',
+      'elevenlabs_realtime',
+      'elevenlabs-realtime',
+      'eleven',
+      ' ElevenLabs ',
+    ]) {
+      expect(sanitizeRealtimeProvider(alias)).toBe('elevenlabs');
+    }
+
+    localStorage.setItem(
+      OPERATOR_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        realtimeProvider: 'elevenlabs_realtime',
+        elevenlabsRealtimeModel: '   ',
+      })
+    );
+    const hydrated = loadOperatorConfig();
+    expect(hydrated.realtimeProvider).toBe('elevenlabs');
+    expect(hydrated.elevenlabsModel).toBe('eleven_flash_v2_5');
+    expect(hydrated.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_mini');
+
+    const saved = saveOperatorConfig({
+      realtimeProvider: 'elevenlabs',
+      elevenlabsRealtimeModel: ' eleven_realtime_v1_max ',
+    });
+    expect(saved.realtimeProvider).toBe('elevenlabs');
+    expect(saved.elevenlabsRealtimeModel).toBe('eleven_realtime_v1_max');
+
+    const synced = await updateUnifiedAudioSettings({
+      realtimeProvider: 'elevenlabs',
+    });
+    expect(synced.realtimeProvider).toBe('elevenlabs');
+    expect(readUnifiedAudioSettings().realtimeProvider).toBe('elevenlabs');
+    expect(ipc.invokeCommand).toHaveBeenCalledWith(
+      'update_dictation_settings',
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          realtimeProvider: 'elevenlabs',
+        }),
+      })
     );
   });
 });

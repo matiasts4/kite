@@ -8,7 +8,10 @@ import {
   type ArgosFigureId,
 } from '../lib/operator/operatorConfig';
 import { useOperatorTurn } from '../lib/operator/hooks/useOperatorTurn';
-import { resolveZedOrbState } from '../lib/operator/hooks/useOperatorTurnLogic';
+import {
+  resolveZedOrbState,
+  OperatorTurnInterruptedError,
+} from '../lib/operator/hooks/useOperatorTurnLogic';
 import { isBrowserTestLane } from '../lib/browserTestLane';
 import { useOperatorVoice } from '../lib/operator/hooks/useOperatorVoice';
 import {
@@ -16,10 +19,19 @@ import {
   armBargeInMonitor,
   disarmBargeInMonitor,
 } from '../lib/operator/voice/zedVoice';
+import {
+  acquireAudioDuckingHold,
+  releaseAudioDuckingHold,
+  releaseAllAudioDuckingHolds,
+} from '../lib/operator/voice/audioDucking';
 import { subscribeNativeAudioEvents } from '../lib/operator/voice/nativeAudioBridge';
 import { voiceTurnArbitrator } from '../lib/operator/voice/turnArbitrator';
 import { SpeechSentenceQueue } from '../lib/operator/voice/speechProsody';
-import { voiceSessionStore, useVoiceSession } from '../lib/operator/voice/voiceSessionStore';
+import {
+  shallowEqualVoiceSlice,
+  useVoiceSessionSelector,
+  voiceSessionStore,
+} from '../lib/operator/voice/voiceSessionStore';
 import {
   playVoiceConnectCue,
   playVoiceDisconnectCue,
@@ -29,10 +41,17 @@ import {
 } from '../lib/operator/voice/voiceSoundCues';
 import {
   createPcm24kPlayer,
+  getActiveVoiceAudioTime,
   registerActiveVoiceAudioTimingGetter,
   type Pcm24kPlayer,
 } from '../lib/operator/voice/pcm24kPlayer';
 import { RealtimeVoiceBridge } from '../lib/operator/voice/realtimeBridge';
+import {
+  buildRealtimeSessionInstructions,
+  describeRealtimeFallbackReasonEs,
+} from '../lib/operator/voice/realtimeContext';
+import { buildEnrichedTurnContext } from '../lib/operator/context/workspaceSnapshot';
+import { buildLiveWorkRadar } from '../lib/operator/context/liveWorkRadar';
 import { VoiceInactivityAutoSleepGuard } from '../lib/operator/voice/callResilience';
 import {
   DEFAULT_REALTIME_ENDPOINTS,
@@ -41,9 +60,14 @@ import {
 import { getVoicePalette } from '../lib/operator/config/voicePalettes';
 import { readUnifiedAudioSettings } from '../lib/operator/voice/audioSettingsSync';
 import { ensureVoiceCallReceiptsHook } from '../lib/operator/voice/voiceCallReceipts';
+import { ensureVoiceSessionPrewarmHook } from '../lib/operator/voice/sessionPrewarm';
 import { isTauriEnvironment } from '../lib/ipc';
 import { startProactiveAgentWatcher } from '../lib/operator/proactiveWatcher';
-import { startSubagentReturnWatcher } from '../lib/operator/subagentReturnWatcher';
+import {
+  startSubagentReturnWatcher,
+  hasActiveTrackedSubagents,
+} from '../lib/operator/subagentReturnWatcher';
+import { startExternalWorkStatusWatcher } from '../lib/operator/workStatusWatcher';
 import { getTurnTrace, type TraceEvent } from '../lib/operator/trace/trace';
 import { isTerminalTarget } from '../lib/shortcuts/useGlobalShortcuts';
 import { ConsultativeDraftCard } from './views/chat/ConsultativeDraftCard';
@@ -164,6 +188,77 @@ function isHandsFreeReplyActive(): boolean {
   );
 }
 
+interface CascadedStreamSyncState {
+  cumulativeOffsetSec: number;
+  lastSentenceDurationSec: number;
+  publishedChars: number;
+  emittedSpanForCurrentSentence: boolean;
+}
+
+function buildCascadedTtsSyncCallbacks(
+  replyText: string,
+  streamState?: {
+    state: CascadedStreamSyncState;
+    sentenceIdx: number;
+    sentenceCharStart: number;
+  }
+) {
+  return {
+    onAudioSpan: ({
+      startAt,
+      endAt,
+      durationSec,
+      getCurrentTime,
+    }: {
+      startAt: number;
+      endAt: number;
+      durationSec: number;
+      getCurrentTime: () => number;
+    }) => {
+      if (!streamState) {
+        registerActiveVoiceAudioTimingGetter(getCurrentTime, 'ttsNarrator');
+        voiceSessionStore.setCascadedAudioSpan(startAt, endAt, durationSec, {
+          charStart: 0,
+          charEnd: replyText.length,
+        });
+        return;
+      }
+      const { state, sentenceIdx, sentenceCharStart } = streamState;
+      const baseSec = state.cumulativeOffsetSec;
+      const isUpdate = state.emittedSpanForCurrentSentence;
+      state.emittedSpanForCurrentSentence = true;
+      state.lastSentenceDurationSec = durationSec;
+      registerActiveVoiceAudioTimingGetter(
+        () => baseSec + Math.max(0, getCurrentTime() - startAt),
+        'ttsNarrator'
+      );
+      voiceSessionStore.setCascadedAudioSpan(baseSec, baseSec + durationSec, durationSec, {
+        append: sentenceIdx > 0 && !isUpdate,
+        replaceLast: isUpdate,
+        charStart: sentenceCharStart,
+        charEnd: sentenceCharStart + replyText.length,
+      });
+    },
+    onWordBoundary: ({
+      charIndex,
+      charLength,
+      spokenLength,
+    }: {
+      charIndex: number;
+      charLength: number;
+      spokenLength: number;
+    }) => {
+      if (spokenLength <= 0 || !replyText) return;
+      const ratio = Math.min(1, Math.max(0, (charIndex + charLength) / spokenLength));
+      const localMapped = Math.round(ratio * replyText.length);
+      const targetChars = streamState
+        ? streamState.sentenceCharStart + localMapped
+        : localMapped;
+      voiceSessionStore.advanceLiveVoiceBoundaryChars(targetChars);
+    },
+  };
+}
+
 function publishCascadedTeleprompterReply(
   reply: string,
   opts: { willSpeakTts: boolean; rate?: number }
@@ -171,16 +266,15 @@ function publishCascadedTeleprompterReply(
   const trimmed = (reply || '').trim();
   if (!trimmed) return;
   if (opts.willSpeakTts) {
-    const safeRate = Math.max(0.5, opts.rate || 1);
     voiceSessionStore.appendLiveTeleprompterVoice(reply, {
       replace: true,
-      utteranceStart: Date.now() / 1000,
-      talkerDuration: Math.max(0.8, reply.length / (14.5 * safeRate)),
+      resetTiming: true,
     });
     return;
   }
   voiceSessionStore.appendLiveTeleprompterVoice(reply, {
     replace: true,
+    resetTiming: true,
     spokenChars: reply.length,
   });
 }
@@ -201,7 +295,15 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
 }) => {
   const rootRef = useRef<HTMLElement | null>(null);
   const orbContainerRef = useRef<HTMLDivElement | null>(null);
-  const voiceSession = useVoiceSession();
+  const voiceSession = useVoiceSessionSelector(
+    (s) => ({
+      micMuted: s.micMuted,
+      speakerMuted: s.speakerMuted,
+      draftProposal: s.draftProposal,
+      boundThreadId: s.boundThreadId,
+    }),
+    shallowEqualVoiceSlice
+  );
 
   const [point, setPoint] = useState<FloatPoint>(loadSavedPoint);
   const pointRef = useRef<FloatPoint>(point);
@@ -264,6 +366,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   const [isVoiceSessionActive, setIsVoiceSessionActive] = useState(false);
   const isVoiceSessionActiveRef = useRef(false);
   const lastSpokenTurnKeyRef = useRef<string | null>(null);
+  const lastPublishedTurnKeyRef = useRef<string | null>(null);
   const activeSpokenTurnRef = useRef<{ threadId: string | null; turnId?: string } | null>(null);
   const activeSpeechQueueRef = useRef<SpeechSentenceQueue | null>(null);
   const consecutiveEmptyCapturesRef = useRef(0);
@@ -341,8 +444,48 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   const callSpeakerMutedRef = useRef(Boolean(call.speakerMuted));
   callSpeakerMutedRef.current = Boolean(call.speakerMuted);
 
+  const realtimeDuckReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearRealtimeDuckTimer = useCallback(() => {
+    if (realtimeDuckReleaseTimerRef.current) {
+      clearTimeout(realtimeDuckReleaseTimerRef.current);
+      realtimeDuckReleaseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleRealtimeSpeechDuckRelease = useCallback(
+    (paddingMs: number = 120) => {
+      clearRealtimeDuckTimer();
+      const player = pcmPlayerRef.current;
+      const timing = player?.getTiming();
+      const remainingMs =
+        timing && Number.isFinite(timing.scheduledEnd) && Number.isFinite(timing.currentTime)
+          ? Math.max(0, Math.round((timing.scheduledEnd - timing.currentTime) * 1000))
+          : 0;
+      const delayMs = remainingMs + Math.max(0, paddingMs);
+      if (delayMs <= 0) {
+        void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
+        return;
+      }
+      realtimeDuckReleaseTimerRef.current = setTimeout(() => {
+        realtimeDuckReleaseTimerRef.current = null;
+        void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
+      }, delayMs);
+    },
+    [clearRealtimeDuckTimer]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearRealtimeDuckTimer();
+      void releaseAllAudioDuckingHolds({ suppressCue: true });
+    };
+  }, [clearRealtimeDuckTimer]);
+
   const canRearmVoiceSessionMic = useCallback(() => {
     const latest = voiceSessionStore.getSnapshot();
+    if (realtimeActiveRef.current || latest.activeTransport === 'realtime') {
+      return false;
+    }
     const sessionActive =
       isVoiceSessionActiveRef.current ||
       latest.phase === 'active' ||
@@ -417,6 +560,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   const realtimeBridgeRef = useRef<RealtimeVoiceBridge | null>(null);
   const realtimeActiveRef = useRef(false);
   const realtimeAudioLevelUnsubRef = useRef<(() => void) | null>(null);
+  const realtimeReplyCharsRef = useRef(0);
   const realtimeActiveTurnRef = useRef<{
     turnId: string;
     userPrompt: string;
@@ -427,6 +571,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   const reconnectPulseStopRef = useRef<(() => void) | null>(null);
   const turnBusyRef = useRef(false);
   const speakingTtsRef = useRef(false);
+  const activeThinkingTurnRef = useRef<{ threadId: string | null; turnId: string } | null>(null);
   const startVoiceTransportRef = useRef<(mutedNow: boolean) => void>(() => {});
 
   const touchAutoSleep = useCallback((reason?: string) => {
@@ -439,7 +584,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       const player = createPcm24kPlayer((cfg.voiceVolume ?? 100) / 100);
       player.setPlaybackRate(cfg.ttsRate || 1);
       pcmPlayerRef.current = player;
-      registerActiveVoiceAudioTimingGetter(() => pcmPlayerRef.current?.getTiming().currentTime ?? 0);
+      registerActiveVoiceAudioTimingGetter(
+        () => pcmPlayerRef.current?.getTiming().currentTime ?? 0,
+        'pcm24k'
+      );
     }
     return pcmPlayerRef.current;
   }, []);
@@ -451,6 +599,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       consecutiveEmptyCapturesRef.current = 0;
       touchAutoSleep('voice-final');
       voiceSessionStore.setVoiceError(null);
+      voiceSessionStore.setInactivityNotice(null);
       voiceSessionStore.upsertLiveTeleprompterUser(text, false);
       if (onExecuteCommand) {
         const res = await onExecuteCommand(text);
@@ -482,13 +631,19 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           voiceSessionStore.setVoiceRuntimeState({ interimTranscript: '' });
         }
 
+        let streamedAnySentence = false;
         try {
           const opConfig = loadOperatorConfig();
           const speakerMutedNow = call.speakerMuted || vsBefore.speakerMuted;
           let streamedQueue: SpeechSentenceQueue | null = null;
-          let streamedAnySentence = false;
 
-          if (!speakerMutedNow) {
+          if (opConfig.ttsEnabled !== false && !speakerMutedNow) {
+            const streamSyncState: CascadedStreamSyncState = {
+              cumulativeOffsetSec: 0,
+              lastSentenceDurationSec: 0,
+              publishedChars: 0,
+              emittedSpanForCurrentSentence: false,
+            };
             streamedQueue = new SpeechSentenceQueue({
               onFirstSentence: () => {
                 streamedAnySentence = true;
@@ -497,19 +652,41 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                 voiceTurnArbitrator.transition('speaking');
               },
               speakSentence: async (sentence, idx) => {
+                const prefix = idx > 0 && streamSyncState.publishedChars > 0 ? ' ' : '';
+                const sentenceCharStart = streamSyncState.publishedChars + prefix.length;
+                voiceSessionStore.appendLiveTeleprompterVoice(`${prefix}${sentence}`, {
+                  replace: idx === 0,
+                  resetTiming: idx === 0,
+                });
+                streamSyncState.publishedChars += prefix.length + sentence.length;
+                streamSyncState.emittedSpanForCurrentSentence = false;
+                streamSyncState.lastSentenceDurationSec = 0;
+
                 await ttsNarrator.speak(sentence, {
                   voiceName: opConfig.persona?.voice || 'Ara',
                   rate: opConfig.ttsRate || 1.0,
                   lang: opConfig.persona?.language === 'en' ? 'en-US' : 'es-ES',
                   turnId: idx === 0 ? turnId : undefined,
                   turnStartedAt: idx === 0 ? startedAt : undefined,
+                  ...buildCascadedTtsSyncCallbacks(sentence, {
+                    state: streamSyncState,
+                    sentenceIdx: idx,
+                    sentenceCharStart,
+                  }),
                 });
+                streamSyncState.cumulativeOffsetSec += streamSyncState.lastSentenceDurationSec;
+                if (activeSpeechQueueRef.current === streamedQueue) {
+                  const heldOffsetSec = streamSyncState.cumulativeOffsetSec;
+                  registerActiveVoiceAudioTimingGetter(() => heldOffsetSec, 'ttsNarrator');
+                }
               },
               onComplete: () => {
                 if (activeSpeechQueueRef.current === streamedQueue) {
                   activeSpeechQueueRef.current = null;
                 }
                 if (streamedAnySentence) {
+                  voiceSessionStore.completeLiveTeleprompterVoice();
+                  registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
                   setSpeakingTts(false);
                   voiceTurnArbitrator.transition(
                     isVoiceSessionActiveRef.current || isHandsFreeReplyActive() ? 'listening' : 'idle'
@@ -521,6 +698,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             activeSpeechQueueRef.current = streamedQueue;
           }
 
+          activeThinkingTurnRef.current = { threadId: targetThreadId, turnId };
           voiceTurnArbitrator.transition('thinking');
           const res = await turn.runTurn(text, {
             turnId,
@@ -533,9 +711,14 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                 }
               : undefined,
           });
+          if (activeThinkingTurnRef.current?.turnId === turnId) {
+            activeThinkingTurnRef.current = null;
+          }
           if (streamedQueue) {
             if (streamedAnySentence) {
-              lastSpokenTurnKeyRef.current = `turn-${res.turnId || res.reply}`;
+              const streamedKey = `turn-${res.turnId || res.reply}`;
+              lastSpokenTurnKeyRef.current = streamedKey;
+              lastPublishedTurnKeyRef.current = streamedKey;
               void streamedQueue.close();
             } else {
               streamedQueue.abort();
@@ -545,7 +728,18 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             }
           }
           const resolvedThreadId = targetThreadId || voiceSessionStore.getSnapshot().boundThreadId;
-          if (res?.reply && !realtimeActiveRef.current) {
+          const expectedTurnKey = res ? `turn-${res.turnId || res.reply}` : null;
+          if (
+            res?.reply &&
+            !realtimeActiveRef.current &&
+            !streamedAnySentence &&
+            (!expectedTurnKey ||
+              (lastPublishedTurnKeyRef.current !== expectedTurnKey &&
+                lastSpokenTurnKeyRef.current !== expectedTurnKey))
+          ) {
+            if (expectedTurnKey) {
+              lastPublishedTurnKeyRef.current = expectedTurnKey;
+            }
             const opCfg = loadOperatorConfig();
             const willSpeakTts =
               opCfg.ttsEnabled !== false &&
@@ -560,6 +754,15 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         } catch (err) {
           activeSpeechQueueRef.current?.abort();
           activeSpeechQueueRef.current = null;
+          if (streamedAnySentence) {
+            registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
+          }
+          if (activeThinkingTurnRef.current?.turnId === turnId) {
+            activeThinkingTurnRef.current = null;
+          }
+          if (err instanceof OperatorTurnInterruptedError) {
+            return;
+          }
           voiceTurnArbitrator.transition('idle');
           const message =
             err instanceof Error ? err.message : 'No se pudo ejecutar la orden.';
@@ -588,13 +791,24 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
 
   useEffect(() => {
     ensureVoiceCallReceiptsHook();
+    ensureVoiceSessionPrewarmHook({ triggerIfActive: true });
     if (!autoSleepGuardRef.current) {
       autoSleepGuardRef.current = new VoiceInactivityAutoSleepGuard({
         timeoutSec: loadOperatorConfig().voiceIdleTimeoutSec ?? DEFAULT_VOICE_IDLE_TIMEOUT_SEC,
-        isBusy: () => Boolean(turnBusyRef.current || speakingTtsRef.current || voiceRef.current.isTranscribing),
+        // Quota auto-sleep applies ONLY to continuous Realtime S2S streams (Cascaded buffers
+        // locally and consumes zero audio quota during silence) and defers while subagents work.
+        isBusy: () =>
+          !realtimeActiveRef.current ||
+          Boolean(
+            turnBusyRef.current ||
+              speakingTtsRef.current ||
+              voiceRef.current.isTranscribing ||
+              hasActiveTrackedSubagents()
+          ),
         onTimeout: () => {
+          if (!realtimeActiveRef.current) return;
           voiceSessionStore.setInactivityNotice(
-            'Sesión en pausa automática por inactividad para proteger tu cuota de audio.'
+            'Sesión Realtime en pausa automática por inactividad para proteger tu cuota de audio.'
           );
           voiceSessionStore.stopSession();
         },
@@ -617,10 +831,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       realtimeActiveRef.current = false;
       realtimeAudioLevelUnsubRef.current?.();
       realtimeAudioLevelUnsubRef.current = null;
+      realtimeReplyCharsRef.current = 0;
       realtimeActiveTurnRef.current = null;
       void realtimeBridgeRef.current?.disconnect();
       realtimeBridgeRef.current = null;
-      registerActiveVoiceAudioTimingGetter(null);
+      registerActiveVoiceAudioTimingGetter(null, 'pcm24k');
       pcmPlayerRef.current?.close();
       pcmPlayerRef.current = null;
     };
@@ -645,6 +860,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         ? cfg.geminiLiveApiKey
         : provider === 'openai'
         ? cfg.openaiRealtimeApiKey
+        : provider === 'elevenlabs'
+        ? cfg.elevenlabsApiKey
         : cfg.grokApiKey;
     const preset = getVoicePalette(cfg.persona?.voice);
     const providerVoice =
@@ -652,7 +869,13 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         ? preset.providerHints.geminiLive
         : provider === 'openai'
         ? preset.providerHints.openai
+        : provider === 'elevenlabs'
+        ? cfg.elevenlabsVoiceId?.trim() || '21m00Tcm4TlvDq8ikWAM'
         : preset.providerHints.xai;
+    const model =
+      provider === 'elevenlabs'
+        ? cfg.elevenlabsRealtimeModel?.trim() || 'eleven_realtime_v1_mini'
+        : undefined;
     const { micDeviceId } = readUnifiedAudioSettings();
 
     voiceSessionStore.setActiveTransport('realtime', provider);
@@ -663,7 +886,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     );
 
     const bridge = new RealtimeVoiceBridge({
-      onTransportFallback: () => {
+      onTransportFallback: (_mode, reason) => {
+        clearRealtimeDuckTimer();
+        autoSleepGuardRef.current?.stop();
+        void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
         reconnectPulseStopRef.current?.();
         reconnectPulseStopRef.current = null;
         realtimeAudioLevelUnsubRef.current?.();
@@ -671,7 +897,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         realtimeActiveTurnRef.current = null;
         realtimeActiveRef.current = false;
         voiceSessionStore.setActiveTransport('cascaded');
+        voiceSessionStore.setInactivityNotice(describeRealtimeFallbackReasonEs(reason));
         const latestNow = voiceSessionStore.getSnapshot();
+        if (latestNow.micMuted || latestNow.isPausedForDictation) {
+          void releaseAudioDuckingHold('mic', { suppressCue: true });
+        }
         if (
           isVoiceSessionActiveRef.current &&
           !latestNow.micMuted &&
@@ -684,6 +914,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       },
       onAudioDelta: (delta, sampleRate) => {
         touchAutoSleep('realtime-audio');
+        clearRealtimeDuckTimer();
+        void acquireAudioDuckingHold('agent_speaking', { suppressCue: true });
+        voiceTurnArbitrator.transition('speaking');
         const player = getOrCreatePcmPlayer();
         const span = player.enqueuePcm24k(delta, sampleRate || 24000);
         const latestRate = loadOperatorConfig().ttsRate || 1;
@@ -692,23 +925,54 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         }
         voiceSessionStore.setVoiceRuntimeState({ isSpeaking: true });
         voiceSessionStore.setSpeakerAudioLevel(player.getSpeakerLevel());
+        scheduleRealtimeSpeechDuckRelease(350);
       },
       onTranscript: (ev) => {
         if (typeof ev.type === 'string' && ev.type.includes('input_audio_transcription')) {
           return;
         }
-        const chunk = typeof ev.delta === 'string' ? ev.delta : typeof ev.text === 'string' ? ev.text : '';
-        const replace = Boolean(ev.text && !ev.delta);
+        const rawTranscript = (ev as { transcript?: unknown }).transcript;
+        const chunk =
+          typeof ev.delta === 'string'
+            ? ev.delta
+            : typeof ev.text === 'string'
+            ? ev.text
+            : typeof rawTranscript === 'string'
+            ? rawTranscript
+            : '';
+        const replace = Boolean((ev.text || rawTranscript) && !ev.delta);
         if (chunk) {
-          voiceSessionStore.appendLiveTeleprompterVoice(chunk, { replace });
+          realtimeReplyCharsRef.current = replace
+            ? chunk.length
+            : realtimeReplyCharsRef.current + chunk.length;
           if (realtimeActiveTurnRef.current) {
             realtimeActiveTurnRef.current.replyAcc = replace
               ? chunk
               : `${realtimeActiveTurnRef.current.replyAcc}${chunk}`;
           }
+          const safeRate = Math.max(0.5, loadOperatorConfig().ttsRate || 1);
+          const streamedFloorDur = Math.max(0.8, realtimeReplyCharsRef.current / (15.5 * safeRate));
+          voiceSessionStore.appendLiveTeleprompterVoice(chunk, {
+            replace,
+            talkerDuration: streamedFloorDur,
+          });
         }
         if (typeof ev.type === 'string' && ev.type.includes('done')) {
-          voiceSessionStore.setVoiceRuntimeState({ isSpeaking: false });
+          realtimeReplyCharsRef.current = 0;
+          voiceSessionStore.appendLiveTeleprompterVoice('', { talkerDuration: null });
+          const player = pcmPlayerRef.current;
+          const timing = player?.getTiming();
+          const hasPendingAudio = Boolean(
+            timing &&
+              Number.isFinite(timing.scheduledEnd) &&
+              timing.scheduledEnd > timing.currentTime + 0.05
+          );
+          if (!hasPendingAudio) {
+            voiceSessionStore.completeLiveTeleprompterVoice();
+            voiceSessionStore.setVoiceRuntimeState({ isSpeaking: false });
+            voiceTurnArbitrator.transition(isVoiceSessionActiveRef.current ? 'listening' : 'idle');
+          }
+          scheduleRealtimeSpeechDuckRelease(120);
           const activeRt = realtimeActiveTurnRef.current;
           const boundTid = voiceSessionStore.getSnapshot().boundThreadId;
           if (activeRt && boundTid && activeRt.replyAcc.trim()) {
@@ -727,15 +991,23 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         }
       },
       onClearAudio: () => {
+        clearRealtimeDuckTimer();
+        void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
+        realtimeReplyCharsRef.current = 0;
         const player = pcmPlayerRef.current;
         const currentTime = player ? player.getTiming().currentTime : 0;
         player?.clearWithRamp(20);
         voiceSessionStore.freezeLiveVoiceSpokenChars(currentTime);
         voiceSessionStore.setVoiceRuntimeState({ isSpeaking: false });
         voiceSessionStore.setSpeakerAudioLevel(0);
+        voiceTurnArbitrator.transition(isVoiceSessionActiveRef.current ? 'listening' : 'idle');
       },
       onUserSpeech: (ev) => {
         touchAutoSleep('realtime-user-speech');
+        if (ev.interim) {
+          realtimeReplyCharsRef.current = 0;
+        }
+        voiceTurnArbitrator.transition(ev.interim ? 'user_speaking' : 'thinking');
         if (ev.text || !ev.interim) {
           const fullText = voiceSessionStore.upsertLiveTeleprompterUser(ev.text, ev.interim, {
             append: Boolean(ev.delta),
@@ -769,6 +1041,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         }
       },
       onStatusError: (errMsg) => {
+        clearRealtimeDuckTimer();
+        void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
         reconnectPulseStopRef.current?.();
         reconnectPulseStopRef.current = null;
         playVoiceErrorCue(loadOperatorConfig().voiceVolume ?? 100);
@@ -785,51 +1059,89 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     });
     realtimeBridgeRef.current = bridge;
 
-    void bridge
-      .connect({
-        provider,
-        apiKey,
-        endpoint,
-        voice: providerVoice,
-        instructions:
-          'Eres Argos, asistente de voz en Kite Code. Responde breve en voz alta y delega tareas largas de código con call_thinker_agent sin bloquear la conversación.',
-        deviceId: micDeviceId || null,
+    const initialSnap = voiceSessionStore.getSnapshot();
+    const initialMode = initialSnap.boundThreadId ? 'thread' : 'code';
+
+    void Promise.all([
+      buildEnrichedTurnContext(initialMode, workspaceId).catch(() => ({
+        workspaceId: workspaceId ?? undefined,
+        mode: initialMode,
+        boundThreadId: initialSnap.boundThreadId ?? undefined,
+        voiceSessionActive: true,
+      })),
+      buildLiveWorkRadar({
+        workspaceId,
+        includeReplies: false,
+        timeoutMs: 350,
+      }).catch(() => null),
+    ])
+      .then(([enrichedCtx, radar]) => {
+        if (!isVoiceSessionActiveRef.current || realtimeBridgeRef.current !== bridge) {
+          return null;
+        }
+        const instructions = buildRealtimeSessionInstructions(enrichedCtx, radar);
+        return bridge.connect({
+          provider,
+          apiKey,
+          endpoint,
+          voice: providerVoice,
+          ...(model ? { model } : {}),
+          instructions,
+          deviceId: micDeviceId || null,
+        });
       })
       .then(async (res) => {
         reconnectPulseStopRef.current?.();
         reconnectPulseStopRef.current = null;
-        if (!isVoiceSessionActiveRef.current) {
+        if (!res || !isVoiceSessionActiveRef.current || realtimeBridgeRef.current !== bridge) {
           void bridge.disconnect();
           return;
         }
         if (res.activeTransport === 'realtime') {
           realtimeActiveRef.current = true;
+          autoSleepGuardRef.current?.start();
           voiceSessionStore.setActiveTransport('realtime', res.provider ?? provider);
+          voiceTurnArbitrator.transition('listening');
           realtimeAudioLevelUnsubRef.current?.();
-          realtimeAudioLevelUnsubRef.current = await subscribeNativeAudioEvents({
+          const unsubLevel = await subscribeNativeAudioEvents({
             onAudioLevel: (lvl) => {
               if (!realtimeActiveRef.current) return;
               voiceSessionStore.setLiveAudioLevel(lvl);
             },
           });
-          if (!isVoiceSessionActiveRef.current) {
-            realtimeAudioLevelUnsubRef.current?.();
+          if (!isVoiceSessionActiveRef.current || realtimeBridgeRef.current !== bridge) {
+            unsubLevel();
             realtimeAudioLevelUnsubRef.current = null;
             void bridge.disconnect();
             return;
           }
-          void bridge.subscribeEvents(() => {
+          realtimeAudioLevelUnsubRef.current = unsubLevel;
+          void bridge.subscribeEvents(async () => {
             const snap = voiceSessionStore.getSnapshot();
-            return {
-              workspaceId: workspaceId ?? undefined,
-              mode: snap.boundThreadId ? 'thread' : 'code',
-              boundThreadId: snap.boundThreadId ?? undefined,
-              voiceSessionActive: true,
-            };
+            const mode = snap.boundThreadId ? 'thread' : 'code';
+            try {
+              const enriched = await buildEnrichedTurnContext(mode, workspaceId);
+              return {
+                ...enriched,
+                mode,
+                boundThreadId: snap.boundThreadId ?? enriched.boundThreadId,
+                voiceSessionActive: true,
+              };
+            } catch {
+              return {
+                workspaceId: workspaceId ?? undefined,
+                mode,
+                boundThreadId: snap.boundThreadId ?? undefined,
+                voiceSessionActive: true,
+              };
+            }
           });
           const snap = voiceSessionStore.getSnapshot();
           if (snap.micMuted || snap.isPausedForDictation) {
             void bridge.setMuted(true);
+            void releaseAudioDuckingHold('mic', { suppressCue: true });
+          } else {
+            void acquireAudioDuckingHold('mic', { suppressCue: true });
           }
         }
       });
@@ -851,8 +1163,21 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           turnId,
           userPrompt: text,
           source: 'texto',
+          strategy: realtimeActiveRef.current ? 'realtime' : undefined,
           createdAt: startedAt,
         });
+      }
+      if (realtimeActiveRef.current && realtimeBridgeRef.current?.isConnected()) {
+        const sent = await realtimeBridgeRef.current.sendUserText(text);
+        if (sent) {
+          realtimeActiveTurnRef.current = {
+            turnId,
+            userPrompt: text,
+            createdAt: startedAt,
+            replyAcc: '',
+          };
+          return;
+        }
       }
       try {
         const res = await turn.runTurn(text, {
@@ -914,7 +1239,6 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         if (!vs.speakerMuted && !callSpeakerMutedRef.current) {
           playVoiceConnectCue(loadOperatorConfig().voiceVolume ?? 100);
         }
-        autoSleepGuardRef.current?.start();
         startVoiceTransportRef.current(nowMutedOrPaused);
       } else if (!shouldBeActive && isVoiceSessionActiveRef.current) {
         consecutiveEmptyCapturesRef.current = 0;
@@ -934,6 +1258,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         void realtimeBridgeRef.current?.disconnect();
         realtimeBridgeRef.current = null;
         pcmPlayerRef.current?.clearWithRamp(20);
+        clearRealtimeDuckTimer();
+        void releaseAllAudioDuckingHolds({ suppressCue: true });
         voiceSessionStore.setSpeakerAudioLevel(0);
         if (!vs.speakerMuted && !callSpeakerMutedRef.current) {
           playVoiceDisconnectCue(loadOperatorConfig().voiceVolume ?? 100);
@@ -948,18 +1274,24 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       } else if (shouldBeActive) {
         if (realtimeActiveRef.current && nowMutedOrPaused !== wasMutedOrPaused) {
           void realtimeBridgeRef.current?.setMuted(nowMutedOrPaused);
+          if (nowMutedOrPaused) {
+            void releaseAudioDuckingHold('mic', { suppressCue: true });
+          } else {
+            void acquireAudioDuckingHold('mic', { suppressCue: true });
+          }
         }
         if (nowMutedOrPaused) {
           cancelPostSpeechRearm();
           disarmBargeInMonitor();
           if (voiceRef.current.isListening) {
             voiceRef.current.stopListening({ release: true });
-          } else if (!realtimeActiveRef.current) {
+          } else if (!realtimeActiveRef.current && !wasMutedOrPaused) {
             void releaseOperatorCapture();
           }
         } else if (
           wasMutedOrPaused &&
           !realtimeActiveRef.current &&
+          vs.activeTransport !== 'realtime' &&
           !voiceRef.current.isListening &&
           !voiceRef.current.isTranscribing &&
           !voiceRef.current.isFatalError &&
@@ -970,6 +1302,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           void voiceRef.current.startListening({ continuous: true });
         }
         if (vs.speakerMuted) {
+          clearRealtimeDuckTimer();
+          void releaseAudioDuckingHold('agent_speaking', { suppressCue: true });
           pcmPlayerRef.current?.clearWithRamp(20);
           voiceSessionStore.setSpeakerAudioLevel(0);
         }
@@ -1009,13 +1343,19 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
 
   // Continuous listening loop: re-arm microphone with calm backoff on silence and stop on fatal STT errors
   useEffect(() => {
-    if (!isVoiceSessionActive || realtimeActiveRef.current) return;
+    const vsInit = voiceSessionStore.getSnapshot();
+    if (!isVoiceSessionActive || realtimeActiveRef.current || vsInit.activeTransport === 'realtime') {
+      return;
+    }
     if (postSpeechRearmTimerRef.current !== null) return;
     if (voice.isListening || voice.isTranscribing || turn.busy || speakingTts || voice.error || voice.isFatalError) {
       return;
     }
-    const vs = voiceSessionStore.getSnapshot();
-    if (vs.micMuted || vs.isPausedForDictation || (vs.phase !== 'active' && vs.phase !== 'starting')) {
+    if (
+      vsInit.micMuted ||
+      vsInit.isPausedForDictation ||
+      (vsInit.phase !== 'active' && vsInit.phase !== 'starting')
+    ) {
       return;
     }
 
@@ -1032,6 +1372,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       const latest = voiceSessionStore.getSnapshot();
       if (
         isVoiceSessionActiveRef.current &&
+        !realtimeActiveRef.current &&
+        latest.activeTransport !== 'realtime' &&
         (latest.phase === 'active' || latest.phase === 'starting') &&
         !latest.micMuted &&
         !latest.isPausedForDictation &&
@@ -1088,10 +1430,12 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       } else if (voiceSessionStore.getSnapshot().speakerAudioLevel) {
         voiceSessionStore.setSpeakerAudioLevel(0);
         if (realtimeActiveRef.current) {
+          voiceSessionStore.completeLiveTeleprompterVoice();
           voiceSessionStore.setVoiceRuntimeState({ isSpeaking: false });
+          voiceTurnArbitrator.transition(isVoiceSessionActiveRef.current ? 'listening' : 'idle');
         }
       }
-    }, 60);
+    }, 80);
     return () => window.clearInterval(timer);
   }, [isVoiceSessionActive, speakingTts]);
 
@@ -1105,18 +1449,21 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   }, [voice.isListening, voice.isTranscribing, speakingTts, voice.interimTranscript]);
 
   useEffect(() => {
-    voiceSessionStore.setLiveAudioLevel(voice.audioLevel);
-  }, [voice.audioLevel]);
-
-  useEffect(() => {
     voiceSessionStore.setActiveTurnStage(turn.stage, turn.stageLabel);
   }, [turn.stage, turn.stageLabel]);
 
-  // S2: Proactive speech callback shared by subagent return watcher & terminal watcher.
-  // Coordinates speakingTts, VoiceTurnArbitrator, acoustic barge-in, and mic re-arming with 180ms echo guard.
+  // S2 / S5: Proactive speech callback shared by subagent return, terminal & external work watchers.
+  // Routes through Realtime `sendProactiveUpdate` when Realtime S2S is active so Cascaded TTS never overlaps it.
   const speakProactiveInSession = useCallback((text: string) => {
     const vs = voiceSessionStore.getSnapshot();
     if (callSpeakerMutedRef.current || vs.speakerMuted) return;
+    touchAutoSleep('proactive-tts');
+    if (realtimeActiveRef.current || vs.activeTransport === 'realtime') {
+      if (realtimeBridgeRef.current?.isConnected()) {
+        void realtimeBridgeRef.current.sendProactiveUpdate(text);
+      }
+      return;
+    }
     if (voiceRef.current.isListening) {
       voiceRef.current.stopListening();
     }
@@ -1124,11 +1471,18 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     setSpeakingTts(true);
     voiceTurnArbitrator.transition('speaking');
     const opConfig = loadOperatorConfig();
+    publishCascadedTeleprompterReply(text, {
+      willSpeakTts: true,
+      rate: opConfig.ttsRate || 1.0,
+    });
     ttsNarrator.speak(text, {
       voiceName: opConfig.persona?.voice || 'Ara',
       rate: opConfig.ttsRate || 1.0,
       lang: opConfig.persona?.language === 'en' ? 'en-US' : 'es-ES',
+      ...buildCascadedTtsSyncCallbacks(text),
       onEnd: () => {
+        voiceSessionStore.completeLiveTeleprompterVoice();
+        registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
         setSpeakingTts(false);
         voiceTurnArbitrator.transition(
           isVoiceSessionActiveRef.current || isHandsFreeReplyActive() ? 'listening' : 'idle'
@@ -1136,6 +1490,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         schedulePostSpeechRearmRef.current(POST_TTS_ECHO_GUARD_MS);
       },
       onError: () => {
+        voiceSessionStore.completeLiveTeleprompterVoice();
+        registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
         setSpeakingTts(false);
         voiceTurnArbitrator.transition(
           isVoiceSessionActiveRef.current || isHandsFreeReplyActive() ? 'listening' : 'idle'
@@ -1143,9 +1499,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         schedulePostSpeechRearmRef.current(POST_TTS_ECHO_GUARD_MS);
       },
     });
-  }, []);
+  }, [touchAutoSleep]);
 
-  // S2: Mount closed-loop subagent return watcher and terminal proactive watcher while ArgosStrip is active.
+  // S2 / S5: Mount closed-loop subagent, terminal & external Thread/Agent work status watchers.
   useEffect(() => {
     const isVoiceOpen = () => {
       const vs = voiceSessionStore.getSnapshot();
@@ -1161,51 +1517,88 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       speak: speakProactiveInSession,
       reportAttention: () => {},
     });
+    const stopWorkWatcher = startExternalWorkStatusWatcher({
+      getWorkspaceId: () => workspaceId,
+      isVoiceSessionOpen: isVoiceOpen,
+      speak: speakProactiveInSession,
+    });
     return () => {
       stopSubagentWatcher();
       stopTerminalWatcher();
+      stopWorkWatcher();
     };
-  }, [speakProactiveInSession]);
+  }, [speakProactiveInSession, workspaceId]);
 
-  // S1: Acoustic full-duplex barge-in while Argos is speaking in an active voice session.
+  // S1 / S7: Full-duplex barge-in while Argos is speaking TTS OR thinking between turns.
   useEffect(() => {
-    if (!speakingTts || !isVoiceSessionActive) {
-      disarmBargeInMonitor();
-      return;
-    }
     const vs = voiceSessionStore.getSnapshot();
-    if (vs.micMuted || vs.isPausedForDictation || vs.phase !== 'active') {
+    const isCascadedActive =
+      isVoiceSessionActive &&
+      !realtimeActiveRef.current &&
+      vs.activeTransport !== 'realtime' &&
+      !vs.micMuted &&
+      !vs.isPausedForDictation &&
+      (vs.phase === 'active' || vs.phase === 'starting');
+    const canMonitorBargeIn =
+      isCascadedActive &&
+      (speakingTts || (turn.busy && !voice.isListening && !voice.isTranscribing));
+
+    if (!canMonitorBargeIn) {
       disarmBargeInMonitor();
       return;
     }
 
-    armBargeInMonitor(() => {
-      cancelPostSpeechRearm();
-      activeSpeechQueueRef.current?.abort();
-      activeSpeechQueueRef.current = null;
-      ttsNarrator.stop();
-      setSpeakingTts(false);
+    armBargeInMonitor(
+      () => {
+        cancelPostSpeechRearm();
+        const wasThinking = turnBusyRef.current;
+        voiceSessionStore.freezeLiveVoiceSpokenChars(getActiveVoiceAudioTime());
+        activeSpeechQueueRef.current?.abort();
+        activeSpeechQueueRef.current = null;
+        ttsNarrator.stop();
+        registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
+        setSpeakingTts(false);
 
-      const spokenTurn = activeSpokenTurnRef.current;
-      if (spokenTurn?.threadId) {
-        voiceSessionStore.markTurnInterrupted(spokenTurn.threadId, spokenTurn.turnId);
-      }
+        if (wasThinking) {
+          turn.cancelActiveTurn();
+        }
 
-      const latest = voiceSessionStore.getSnapshot();
-      if (
-        isVoiceSessionActiveRef.current &&
-        latest.phase === 'active' &&
-        !latest.micMuted &&
-        !latest.isPausedForDictation
-      ) {
-        void voiceRef.current.startListening({ continuous: true, fromBargeIn: true });
-      }
-    });
+        const thinkingTurn = activeThinkingTurnRef.current;
+        if (thinkingTurn?.threadId) {
+          voiceSessionStore.markTurnInterrupted(thinkingTurn.threadId, thinkingTurn.turnId);
+        }
+        activeThinkingTurnRef.current = null;
+
+        const spokenTurn = activeSpokenTurnRef.current;
+        if (spokenTurn?.threadId && spokenTurn.turnId !== thinkingTurn?.turnId) {
+          voiceSessionStore.markTurnInterrupted(spokenTurn.threadId, spokenTurn.turnId);
+        }
+
+        const latest = voiceSessionStore.getSnapshot();
+        if (
+          isVoiceSessionActiveRef.current &&
+          (latest.phase === 'active' || latest.phase === 'starting') &&
+          !latest.micMuted &&
+          !latest.isPausedForDictation
+        ) {
+          void voiceRef.current.startListening({ continuous: true, fromBargeIn: true });
+        }
+      },
+      { mode: speakingTts ? 'speaking' : 'thinking' }
+    );
 
     return () => {
       disarmBargeInMonitor();
     };
-  }, [speakingTts, isVoiceSessionActive, cancelPostSpeechRearm]);
+  }, [
+    speakingTts,
+    turn.busy,
+    turn.cancelActiveTurn,
+    isVoiceSessionActive,
+    voice.isListening,
+    voice.isTranscribing,
+    cancelPostSpeechRearm,
+  ]);
 
   // When turn finishes with reply, auto-speak if TTS is enabled and not muted
   useEffect(() => {
@@ -1217,7 +1610,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         : null;
 
     const vs = voiceSessionStore.getSnapshot();
-    if (turn.stage === 'done' && reply && !call.speakerMuted && !vs.speakerMuted) {
+    const shouldSpeakTurnStage = turn.stage === 'done' || turn.stage === 'error';
+    if (shouldSpeakTurnStage && reply && !call.speakerMuted && !vs.speakerMuted && !realtimeActiveRef.current) {
       if (turnKey && lastSpokenTurnKeyRef.current === turnKey) {
         return;
       }
@@ -1230,7 +1624,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       voiceTurnArbitrator.transition('speaking');
       const opConfig = loadOperatorConfig();
       touchAutoSleep('tts-start');
-      if (!realtimeActiveRef.current) {
+      if (!realtimeActiveRef.current && (!turnKey || lastPublishedTurnKeyRef.current !== turnKey)) {
+        if (turnKey) {
+          lastPublishedTurnKeyRef.current = turnKey;
+        }
         publishCascadedTeleprompterReply(reply, {
           willSpeakTts: opConfig.ttsEnabled !== false,
           rate: opConfig.ttsRate || 1.0,
@@ -1241,8 +1638,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         rate: opConfig.ttsRate || 1.0,
         lang: opConfig.persona?.language === 'en' ? 'en-US' : 'es-ES',
         turnId: turn.lastTurn?.turnId,
+        ...buildCascadedTtsSyncCallbacks(reply),
         onEnd: () => {
           setSpeakingTts(false);
+          registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
           if (!realtimeActiveRef.current) {
             voiceSessionStore.completeLiveTeleprompterVoice();
           }
@@ -1254,6 +1653,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         },
         onError: () => {
           setSpeakingTts(false);
+          registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
           if (!realtimeActiveRef.current) {
             voiceSessionStore.completeLiveTeleprompterVoice();
           }
@@ -1264,7 +1664,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           schedulePostSpeechRearm(POST_TTS_ECHO_GUARD_MS);
         },
       });
-    } else if (turn.stage === 'done' && canRearmVoiceSessionMic()) {
+    } else if ((turn.stage === 'done' || turn.stage === 'error') && canRearmVoiceSessionMic()) {
       voiceTurnArbitrator.transition('listening');
       // Re-arm microphone immediately if TTS was muted or had no reply
       schedulePostSpeechRearm(0);
@@ -1289,10 +1689,13 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         (window as any).__kiteVoiceSessionActive = false;
       }
       disarmBargeInMonitor();
+      clearRealtimeDuckTimer();
+      void releaseAllAudioDuckingHolds({ suppressCue: true });
       activeSpeechQueueRef.current?.abort();
       activeSpeechQueueRef.current = null;
       voice.stopListening({ release: true });
       ttsNarrator.stop();
+      registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
       setSpeakingTts(false);
       voiceTurnArbitrator.transition('idle');
       return;
@@ -1352,7 +1755,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       return;
     }
     setOrbPulseKey((k) => k + 1);
-    turn.resetStage();
+    if (turnBusyRef.current) {
+      turn.cancelActiveTurn();
+    } else {
+      turn.resetStage();
+    }
     await voice.startListening();
   }, [voice, call.muted, onToggleMute, turn, cancelPostSpeechRearm]);
 
@@ -1540,7 +1947,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   });
 
   const effectiveAudioLevel = voice.isListening
-    ? () => voice.audioLevel
+    ? voice.getAudioLevel
     : getAudioLevel;
 
   // Active status text note: returns null when idle so NO bottom bar appears!
@@ -1900,7 +2307,13 @@ export interface ArgosStripHostProps extends Omit<ArgosStripProps, 'call'> {
 export type ZedStripHostProps = ArgosStripHostProps;
 
 export const ArgosStripHost: React.FC<ArgosStripHostProps> = ({ call, ...rest }) => {
-  const voiceSession = useVoiceSession();
+  const voiceSession = useVoiceSessionSelector(
+    (s) => ({
+      phase: s.phase,
+      activeSurface: s.activeSurface,
+    }),
+    shallowEqualVoiceSlice
+  );
   const isVoiceSessionRunning =
     voiceSession.phase === 'active' || voiceSession.phase === 'starting';
 

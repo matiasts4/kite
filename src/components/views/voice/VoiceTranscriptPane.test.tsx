@@ -270,4 +270,24 @@ describe('VoiceTranscriptPane (S7)', () => {
     expect(await screen.findByText('Realtime · OpenAI')).toBeInTheDocument();
     expect(screen.getByText('Última llamada global')).toBeInTheDocument();
   });
+
+  it('T2/S2: displays Realtime · ElevenLabs badge for elevenlabs voice call receipts', async () => {
+    await saveVoiceCallReceipt({
+      callId: 'call_elevenlabs_rt_1',
+      startedAt: 1_700_000_200_000,
+      endedAt: 1_700_000_215_000,
+      durationMs: 15_000,
+      turnCount: 1,
+      toolsExecuted: ['peek_work_status'],
+      boundThreadId: 'thr-el-1',
+      transport: 'realtime',
+      realtimeProvider: 'elevenlabs',
+      summaryLead: 'Sesión con ElevenLabs Realtime.',
+    });
+
+    render(<VoiceTranscriptPane callId="call_elevenlabs_rt_1" />);
+
+    expect(await screen.findByText('Realtime · ElevenLabs')).toBeInTheDocument();
+    expect(screen.getByText('Sesión con ElevenLabs Realtime.')).toBeInTheDocument();
+  });
 });

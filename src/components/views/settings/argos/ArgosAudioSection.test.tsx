@@ -228,7 +228,7 @@ describe('ArgosAudioSection — Offline STT, Realtime Mode, Unified Audio & Rece
     fireEvent.click(idleTrigger);
     expect(await screen.findByText('1 min')).toBeInTheDocument();
     expect(screen.getByText('5 min')).toBeInTheDocument();
-    expect(screen.getByText('Desactivado')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Desactivado/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('1 min'));
 
@@ -245,7 +245,7 @@ describe('ArgosAudioSection — Offline STT, Realtime Mode, Unified Audio & Rece
     });
 
     fireEvent.click(idleTrigger);
-    fireEvent.click(await screen.findByText('Desactivado'));
+    fireEvent.click(await screen.findByRole('option', { name: /Desactivado/i }));
     expect(onFieldChange).toHaveBeenCalledWith('voiceIdleTimeoutSec', 0);
   });
 
@@ -272,12 +272,98 @@ describe('ArgosAudioSection — Offline STT, Realtime Mode, Unified Audio & Rece
 
     fireEvent.click(screen.getByTestId('voice-picker-use'));
 
-    expect(onFieldChange).toHaveBeenCalledWith(
-      'persona',
-      expect.objectContaining({ voice: 'Vega' })
-    );
+    expect(onFieldChange).toHaveBeenCalledWith('persona', expect.objectContaining({ voice: 'Vega' }));
     await waitFor(() => {
       expect(screen.queryByTestId('voice-picker')).not.toBeInTheDocument();
     });
+  });
+
+  it('T2/S2: selects ElevenLabs Realtime (24 kHz), syncs model endpoint, and renders vault status + API key input', async () => {
+    const onFieldChange = vi.fn();
+    const { container, rerender } = render(
+      <ArgosAudioSection
+        config={{
+          ...DEFAULT_OPERATOR_CONFIG,
+          voiceTransportMode: 'realtime',
+          realtimeProvider: 'xai',
+          realtimeEndpoint: 'wss://api.x.ai/v1/realtime',
+        }}
+        onFieldChange={onFieldChange}
+      />
+    );
+
+    expect(container.querySelectorAll('select')).toHaveLength(0);
+    const providerTrigger = screen
+      .getByTestId('realtime-provider-select')
+      .querySelector('[role="combobox"]') as HTMLElement;
+    fireEvent.click(providerTrigger);
+    fireEvent.click(await screen.findByText(/ElevenLabs Realtime \(24 kHz\)/i));
+
+    expect(onFieldChange).toHaveBeenCalledWith('realtimeProvider', 'elevenlabs');
+    expect(onFieldChange).toHaveBeenCalledWith(
+      'realtimeEndpoint',
+      'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini'
+    );
+
+    onFieldChange.mockClear();
+    rerender(
+      <ArgosAudioSection
+        config={{
+          ...DEFAULT_OPERATOR_CONFIG,
+          voiceTransportMode: 'realtime',
+          realtimeProvider: 'elevenlabs',
+          realtimeEndpoint: 'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
+          elevenlabsRealtimeModel: 'eleven_realtime_v1_mini',
+          elevenlabsApiKey: '',
+        }}
+        onFieldChange={onFieldChange}
+      />
+    );
+
+    expect(screen.queryByText(/Protegida en Bóveda Local SQLite/i)).not.toBeInTheDocument();
+
+    const modelWrap = screen.getByTestId('elevenlabs-realtime-model-select');
+    const modelTrigger = modelWrap.querySelector('[role="combobox"]') as HTMLElement;
+    expect(modelTrigger).toHaveTextContent(/Eleven Realtime v1 Mini/i);
+    fireEvent.click(modelTrigger);
+    fireEvent.click(await screen.findByText(/Eleven Realtime v1 Max/i));
+
+    expect(onFieldChange).toHaveBeenCalledWith('elevenlabsRealtimeModel', 'eleven_realtime_v1_max');
+    expect(onFieldChange).toHaveBeenCalledWith(
+      'realtimeEndpoint',
+      'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_max'
+    );
+
+    const keyInput = screen.getByTestId('elevenlabs-realtime-api-key-input') as HTMLInputElement;
+    expect(keyInput).toHaveAttribute('type', 'password');
+    fireEvent.change(keyInput, { target: { value: 'xi-realtime-test' } });
+    expect(onFieldChange).toHaveBeenCalledWith('elevenlabsApiKey', 'xi-realtime-test');
+
+    rerender(
+      <ArgosAudioSection
+        config={{
+          ...DEFAULT_OPERATOR_CONFIG,
+          voiceTransportMode: 'realtime',
+          realtimeProvider: 'elevenlabs',
+          realtimeEndpoint: 'wss://custom-proxy.internal/eleven-realtime',
+          elevenlabsRealtimeModel: 'eleven_realtime_v1_max',
+          elevenlabsApiKey: 'xi-vault-configured',
+        }}
+        onFieldChange={onFieldChange}
+      />
+    );
+
+    expect(screen.getByText(/Protegida en Bóveda Local SQLite/i)).toBeInTheDocument();
+    expect(screen.getByTestId('elevenlabs-realtime-api-key-input')).toHaveValue(
+      'xi-vault-configured'
+    );
+
+    onFieldChange.mockClear();
+    fireEvent.click(
+      screen.getByTestId('elevenlabs-realtime-model-select').querySelector('[role="combobox"]') as HTMLElement
+    );
+    fireEvent.click(await screen.findByText(/Eleven Realtime v1 Mini/i));
+    expect(onFieldChange).toHaveBeenCalledWith('elevenlabsRealtimeModel', 'eleven_realtime_v1_mini');
+    expect(onFieldChange).not.toHaveBeenCalledWith('realtimeEndpoint', expect.any(String));
   });
 });

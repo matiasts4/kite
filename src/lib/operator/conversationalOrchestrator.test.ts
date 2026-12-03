@@ -111,6 +111,29 @@ describe('SETH Conversational Orchestrator — S1..S4', () => {
       expect(oddPrompt).not.toMatch(/solo lectura/i);
     });
 
+    it('instructs explore subagents to open with a qualitative voice-ready summary and relegate technical refs to Detalle técnico idempotently', () => {
+      const explorePrompt = formatDelegatedTask('Explorar sincronización de audio', {
+        mode: 'explore',
+        oddMode: false,
+        targetKind: 'subagent',
+      });
+      expect(explorePrompt).toMatch(/resumen ejecutivo cualitativo/i);
+      expect(explorePrompt).toMatch(/sin mencionar nombres de archivos/i);
+      expect(explorePrompt).toContain('## Detalle técnico');
+
+      const readOnlyOnlyPrompt = formatDelegatedTask('Solo lectura: investigar causas de latencia', {
+        mode: 'explore',
+        oddMode: false,
+      });
+      expect(readOnlyOnlyPrompt).toContain('## Detalle técnico');
+
+      const alreadyFormatted = formatDelegatedTask(
+        'Solo lectura: investigar latencia. Dejar rutas en ## Detalle técnico.',
+        { mode: 'explore', oddMode: false }
+      );
+      expect(alreadyFormatted.match(/## Detalle técnico/g)?.length).toBe(1);
+    });
+
     it('anchors prompt instructions on spawn_subagent in active voice threads and restricts launch_thread to explicit requests', () => {
       const prompt = buildOperatorSystemPrompt({
         workspaceId: 'ws-kite',
@@ -219,7 +242,32 @@ describe('SETH Conversational Orchestrator — S1..S4', () => {
         findingsSummary: summary,
       });
       expect(speech).toMatch(/Explorer|explorador/i);
+      expect(speech).toMatch(/analicemos opciones/i);
       expect(speech).toMatch(/\?$/);
+    });
+
+    it('drops file-inventory and Detalle técnico sections plus inline filenames in summarizeSubagentFindingsForVoice while preserving qualitative causes and options', () => {
+      const noisyReport = [
+        '## Archivos revisados',
+        '- `src/components/views/chat/composer/VoiceCallBar.tsx`',
+        '- `src/lib/operator/voice/audioSpanSync.ts`',
+        '',
+        '## Hallazgos principales',
+        '- `VoiceCallBar.tsx`: seguía mostrando el modelo y proveedor en la barra.',
+        '- En `src/lib/operator/voice/audioSpanSync.ts:42` el cursor no esperaba al inicio audible del clip; conviene recortar ese silencio inicial o ajustar la tolerancia.',
+        '',
+        '## Detalle técnico',
+        '- `src/components/ArgosStrip.tsx:120` — chunking incremental.',
+      ].join('\n');
+
+      const summary = summarizeSubagentFindingsForVoice(noisyReport, 400);
+      expect(summary).not.toContain('VoiceCallBar.tsx');
+      expect(summary).not.toContain('audioSpanSync.ts');
+      expect(summary).not.toContain('ArgosStrip.tsx');
+      expect(summary).not.toMatch(/Archivos revisados|Detalle t[eé]cnico/i);
+      expect(summary).not.toContain('chunking incremental');
+      expect(summary).toMatch(/segu[ií]a mostrando el modelo/i);
+      expect(summary).toMatch(/conviene recortar ese silencio inicial/i);
     });
 
     it('on subagent settlement reads findings via dispatch_read, updates working context & episodic memory, records proactive turn, and respects VoiceTurnArbitrator', async () => {

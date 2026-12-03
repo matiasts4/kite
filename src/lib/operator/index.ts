@@ -13,7 +13,7 @@ import {
   planTurnHeuristic,
 } from './planner/heuristic';
 import { planTurnLLM } from './planner/llm';
-import { normalizeSpanishVoiceStt } from './planner/voiceNormalizer';
+import { normalizeWithWorkspaceEntities } from './planner/voiceNormalizer';
 import { analyzeClausePolarity } from './planner/clausePolarity';
 import {
   buildPendingDisambiguationState,
@@ -46,8 +46,11 @@ import {
 } from './context/episodicMemory';
 import { ensureVoiceSessionPrewarmHook } from './voice/sessionPrewarm';
 import { ensureVoiceCallReceiptsHook } from './voice/voiceCallReceipts';
+import { formatReactObservationBatch } from './context/reactEnvelope';
+import { OperatorTurnInterruptedError } from './hooks/useOperatorTurnLogic';
 
 export { resolvePlannerProvider } from './providers/resolvePlanner';
+export { OperatorTurnInterruptedError };
 
 export * from './contract';
 export * from './trace/types';
@@ -81,6 +84,8 @@ export interface RunOperatorTurnOptions {
   history?: ProviderMessage[];
   /** Optional streaming callback invoked as each complete conversational sentence arrives from LLM. */
   onStreamSentence?: (sentence: string) => void;
+  /** Optional AbortSignal for cancelling an in-flight turn on user barge-in or shutdown. */
+  signal?: AbortSignal;
 }
 
 const DESTRUCTIVE_ACTION_TYPES = new Set<string>([
@@ -120,15 +125,11 @@ export function getOptimisticAsyncAck(plan: OperatorPlan): string | null {
 }
 
 /**
- * Formats read-only ReAct observations concisely for multi-hop planning loops.
+ * Formats read-only ReAct observations concisely into structured `<= 450`-token envelopes
+ * preserving agent/thread status, diffs, matches, and `<<ccr:HASH>>` pointers without raw 400-char slicing.
  */
 export function formatReactObservation(receipts: ActionReceipt[]): string {
-  return receipts
-    .map(
-      (r) =>
-        `[Observación ${r.type}]: ${r.summaryEs}${r.data ? ` | ${JSON.stringify(r.data).slice(0, 400)}` : ''}`
-    )
-    .join('\n');
+  return formatReactObservationBatch(receipts);
 }
 
 export interface OperatorTurnResult {
@@ -202,12 +203,30 @@ export async function runOperatorTurn(
   const startTime = Date.now();
   const sttFinalizedAt = options.sttFinalizedAt ?? (options.source === 'voz' ? startTime : undefined);
   const turnId = options.turnId || `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const isTurnAborted = (): boolean => Boolean(options.signal?.aborted);
+  const throwIfAborted = (): void => {
+    if (isTurnAborted()) {
+      throw new OperatorTurnInterruptedError();
+    }
+  };
+  throwIfAborted();
+
   if (!runLedger.getRun(turnId)) {
     runLedger.startRun(input, {
       runId: turnId,
       taskType: options.source === 'voz' ? 'voice_turn' : 'operator_turn',
     });
   }
+  const throwIfAbortedPreTry = (): void => {
+    if (isTurnAborted()) {
+      runLedger.completeRun(turnId, {
+        reply: '',
+        outcome: 'failure',
+        errorCategory: 'interrupted',
+      });
+      throw new OperatorTurnInterruptedError();
+    }
+  };
   runLedger.recordVoiceClassification(turnId, {
     transport: 'cascaded',
   });
@@ -221,9 +240,11 @@ export async function runOperatorTurn(
     (await buildEnrichedTurnContext(options.mode, options.workspaceId).catch(() =>
       captureCurrentTurnContext(options.mode, options.workspaceId)
     ));
+  throwIfAbortedPreTry();
   if (context.workspaceId) {
     await loadWorkspaceEpisodicMemory(context.workspaceId).catch(() => {});
   }
+  throwIfAbortedPreTry();
   runLedger.recordVoiceMilestones(turnId, { contextReadyAt: Date.now() });
 
   emitTrace({
@@ -242,8 +263,8 @@ export async function runOperatorTurn(
     options.diagnosisProvider || (options.provider ? options.provider : tieredProviders.l2Provider);
 
   try {
-    // 0. Normalize Spanish STT phonetics & analyze clause-level polarity (preserving raw input in trace).
-    const sttNorm = normalizeSpanishVoiceStt(input);
+    // 0. Normalize Spanish STT phonetics & active entity names (preserving raw input in trace).
+    const sttNorm = normalizeWithWorkspaceEntities(input, context);
     const normalizedInput = sttNorm.normalized || input;
     const polarity = analyzeClausePolarity(normalizedInput);
     const disambiguationScope = context.boundThreadId || context.workspaceId || '__default__';
@@ -442,23 +463,36 @@ export async function runOperatorTurn(
           }
         : streamingQueue
           ? (sentence: string) => {
-              streamedViaQueue = true;
               streamingQueue.enqueue(sentence);
             }
           : undefined;
 
       const llmAbortController = new AbortController();
       const unregisterLlmAbort = ttsNarrator.registerActiveLlmAbort(llmAbortController);
+      const externalSignal = options.signal;
+      const onExternalAbort = () => {
+        llmAbortController.abort();
+      };
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          llmAbortController.abort();
+        } else {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
 
       const MAX_PEEK_HOPS = 3;
       let workingHistory: ProviderMessage[] = effectiveHistory ? [...effectiveHistory] : [];
+      let streamingQueueFinalized = false;
       try {
+        throwIfAborted();
         let llmPlan = await planTurnLLM(normalizedInput, provider, context, turnId, workingHistory, {
           onStreamSentence: streamSentenceHandler,
           pendingDisambiguation: activePending,
           draftProposal: activeDraftProposal,
           signal: llmAbortController.signal,
         });
+        throwIfAborted();
 
         // S3.1: Bounded ReAct loop (max 3 read-only peek_* hops before answering or proposing)
         let peekHop = 0;
@@ -467,13 +501,15 @@ export async function runOperatorTurn(
           llmPlan.actions.length > 0 &&
           llmPlan.actions.every((a) => isPeekActionType(a.type))
         ) {
+          throwIfAborted();
           const peekExec = await executePlan(llmPlan, context, turnId);
+          throwIfAborted();
           accumulatedPeekReceipts.push(...peekExec.receipts);
           const obsSummary = formatReactObservation(peekExec.receipts);
           workingHistory = [
             ...workingHistory,
             { role: 'assistant', content: JSON.stringify({ actions: llmPlan.actions }) },
-            { role: 'user', content: `Resultados de inspección rápida (solo lectura):\n${obsSummary}\nResponde al usuario o emite "propose_task" según corresponda.` },
+            { role: 'user', content: `Resultados de inspección rápida (solo lectura):\n${obsSummary}\nResponde al usuario de forma cualitativa (comportamiento, causas y opciones, sin nombrar archivos ni rutas salvo que lo pida explícitamente) o emite "propose_task" según corresponda.` },
           ];
           peekHop += 1;
           llmPlan = await planTurnLLM(normalizedInput, provider, context, turnId, workingHistory, {
@@ -482,10 +518,12 @@ export async function runOperatorTurn(
             draftProposal: voiceSessionStore.getDraftProposal(disambiguationScope),
             signal: llmAbortController.signal,
           });
+          throwIfAborted();
         }
 
         // L1 -> L2 Diagnosis Escalation (reusing already-collected peek_* context & cached prefix)
         if (llmPlan.escalate && (options.diagnosisProvider || tieredProviders.canEscalate)) {
+          throwIfAborted();
           runLedger.recordVoiceClassification(turnId, { tier: 'L2' });
           emitTrace({
             turnId,
@@ -514,24 +552,32 @@ export async function runOperatorTurn(
             signal: llmAbortController.signal,
             forceFullToolCatalog: true,
           });
+          throwIfAborted();
         }
 
         plan = llmPlan;
+        if (streamingQueue) {
+          streamingQueueFinalized = true;
+          if (streamingQueue.hasSpokenAny()) {
+            streamedViaQueue = true;
+            await streamingQueue.close();
+          } else {
+            streamingQueue.abort();
+          }
+        }
       } finally {
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
         unregisterLlmAbort();
-      }
-
-      if (streamingQueue) {
-        if (streamingQueue.hasSpokenAny()) {
-          streamedViaQueue = true;
-          await streamingQueue.close();
-        } else {
+        if (streamingQueue && !streamingQueueFinalized) {
           streamingQueue.abort();
         }
       }
     }
 
     // S8: Active Disambiguation Guard (max 1 concrete question before delegating or executing ambiguous actions)
+    throwIfAborted();
     const clarification = detectPreExecutionDisambiguation(
       normalizedInput,
       plan,
@@ -564,6 +610,7 @@ export async function runOperatorTurn(
     }
 
     // 2. Execute actions and collect verified receipts
+    throwIfAborted();
     const isSilentTurn =
       plan.actions.length > 0 && plan.actions.every((a) => a.type === 'stay_silent');
     if (plan.actions.length > 0 && !isSilentTurn) {
@@ -594,6 +641,7 @@ export async function runOperatorTurn(
       }
     }
     const execution = await executePlan(plan, context, turnId);
+    throwIfAborted();
     const receipts = [...accumulatedPeekReceipts, ...execution.receipts];
     const durationMs = Date.now() - startTime;
     const providerFailure = zedAssistantFailureMessage({
@@ -637,6 +685,7 @@ export async function runOperatorTurn(
     }
 
     // 3. Speak reply via TTS if requested, not muted, not already streamed via queue, and not already optimistically spoken
+    throwIfAborted();
     if (
       options.ttsEnabled &&
       !options.muted &&
@@ -696,6 +745,23 @@ export async function runOperatorTurn(
 
     return turnResult;
   } catch (err: any) {
+    if (err instanceof OperatorTurnInterruptedError || isTurnAborted()) {
+      const interruptedErr =
+        err instanceof OperatorTurnInterruptedError ? err : new OperatorTurnInterruptedError();
+      emitTrace({
+        turnId,
+        ev: 'turn.end',
+        overallSuccess: false,
+        durationMs: Date.now() - startTime,
+      });
+      runLedger.completeRun(turnId, {
+        reply: '',
+        outcome: 'failure',
+        errorCategory: 'interrupted',
+      });
+      throw interruptedErr;
+    }
+
     const errorMsg = err?.message || 'Error inesperado durante la ejecución del turno';
     const durationMs = Date.now() - startTime;
     const providerFailure =

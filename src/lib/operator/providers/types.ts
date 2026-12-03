@@ -40,6 +40,7 @@ export interface PlannerProviderResult {
 
 export interface PlannerProvider {
   id: string;
+  readonly model?: string;
   plan(
     messages: ProviderMessage[],
     options?: PlannerProviderOptions

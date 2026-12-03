@@ -46,6 +46,7 @@ const TRACE_EVENT_KIND_MAP: Record<TraceEventKind, true> = {
   'tts.first_sentence': true,
   'tts.first_audio': true,
   'tts.speak': true,
+  'tts.error': true,
   'turn.end': true,
 };
 

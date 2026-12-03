@@ -1,0 +1,530 @@
+/* Kite Reactive Agent Presences — Layered Parallax Gaze, Studio Auras & Customizer */
+
+.agent-avatar {
+  flex-shrink: 0;
+  display: block;
+  overflow: visible;
+  user-select: none;
+}
+
+.ap-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  --gaze-x: 0;
+  --gaze-y: 0;
+  --tilt-deg: 0deg;
+  --gaze-prox: 0;
+}
+
+.ap-wrap[data-interactive='true'] {
+  cursor: pointer;
+}
+
+.ap-wrap[data-interactive='true']:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 4px;
+  border-radius: var(--card-radius);
+}
+
+/* Layered 3D-feel cursor parallax: body tilts, face shifts deeper, catchlights lead */
+.ap-tilt {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: translate(
+      calc(var(--gaze-x, 0) * 5.8px),
+      calc(var(--gaze-y, 0) * 4.5px)
+    )
+    rotate(var(--tilt-deg, 0deg));
+  transition: transform 80ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ap-wrap[data-interactive='true']:hover .ap-tilt {
+  transform: translate(
+      calc(var(--gaze-x, 0) * 6.5px),
+      calc(var(--gaze-y, 0) * 5px - 2.5px)
+    )
+    rotate(var(--tilt-deg, 0deg))
+    scale(1.055);
+}
+
+.ap-body {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ap-sheen {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: translate(
+    calc(var(--gaze-x, 0) * -5.5px),
+    calc(var(--gaze-y, 0) * -4px)
+  );
+  transition: transform 95ms ease-out;
+}
+
+.ap-face {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: translate(
+    calc(var(--gaze-x, 0) * 10.8px),
+    calc(var(--gaze-y, 0) * 8.2px)
+  );
+  transition: transform 75ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ap-eye-pupils {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: translate(
+    calc(var(--gaze-x, 0) * 3px),
+    calc(var(--gaze-y, 0) * 2.4px)
+  );
+  transition: transform 65ms ease-out;
+}
+
+.ap-accessory {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  transform: translate(
+      calc(var(--gaze-x, 0) * 2px),
+      calc(var(--gaze-y, 0) * 1.2px)
+    )
+    rotate(calc(var(--gaze-x, 0) * -4deg));
+  transition: transform 110ms ease-out;
+}
+
+.ap-eye-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ap-wrap[data-interactive='true'] .ap-eye-blink,
+.agent-avatar[data-variant='hero'] .ap-eye-blink,
+.agent-avatar[data-variant='card'] .ap-eye-blink {
+  animation: ap-blink 4.8s ease-in-out infinite;
+}
+
+.ap-wrap[data-interactive='true'] .ap-body,
+.agent-avatar[data-variant='hero'] .ap-body,
+.agent-avatar[data-variant='card'] .ap-body {
+  animation: ap-breathe 3.6s ease-in-out infinite;
+}
+
+.agent-avatar[data-mood='curious'] .ap-body {
+  transform: rotate(-4.5deg) translateY(1.5px) scale(1.02);
+}
+
+.agent-avatar[data-mood='greeting'] .ap-body,
+.agent-avatar[data-mood='excited'] .ap-body,
+.ap-wrap[data-poked='true'] .ap-body {
+  animation: ap-hop 620ms cubic-bezier(0.22, 1, 0.36, 1) 1, ap-breathe 3.6s ease-in-out 620ms infinite;
+}
+
+.agent-avatar[data-state='running'] .ap-body {
+  animation: ap-run-pulse 1.65s ease-in-out infinite;
+}
+
+.agent-avatar[data-state='needsYou'] .ap-body {
+  animation: ap-alert-nudge 1.8s ease-in-out infinite;
+}
+
+/* Studio-grade Aura Choreography */
+.ap-ambient-bloom {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ap-bloom-breathe 3.6s ease-in-out infinite;
+}
+
+.ap-aura__wave {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: ap-energy-wave 2.4s cubic-bezier(0.18, 0.72, 0.32, 1) infinite;
+}
+
+.ap-aura__wave--2 {
+  animation-delay: 1.2s;
+}
+
+.agent-avatar[data-state='running'] .ap-aura__wave {
+  animation-duration: 1.4s;
+}
+
+.ap-needs-you-ring {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: ap-energy-wave 1.9s ease-out infinite;
+}
+
+.ap-needs-you-ring--b {
+  animation-delay: 0.95s;
+}
+
+.ap-orbit-ribbon {
+  opacity: 0.96;
+  animation: ap-orbit-shimmer 2.8s ease-in-out infinite;
+}
+
+.ap-orbit-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ap-radar-spin 4.2s linear infinite;
+}
+
+.agent-avatar[data-state='running'] .ap-orbit-spin {
+  animation-duration: 2.2s;
+}
+
+.ap-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ap-spark-float 2.6s ease-in-out infinite;
+}
+
+.ap-spark--2 {
+  animation-delay: 0.55s;
+  animation-duration: 3s;
+}
+
+.ap-spark--3 {
+  animation-delay: 1.1s;
+  animation-duration: 2.4s;
+}
+
+.ap-spark--4 {
+  animation-delay: 1.55s;
+  animation-duration: 3.1s;
+}
+
+.ap-spark--5 {
+  animation-delay: 0.85s;
+  animation-duration: 2.6s;
+}
+
+.ap-spark--6 {
+  animation-delay: 1.95s;
+  animation-duration: 2.8s;
+}
+
+.ap-aura__radar-sweep {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ap-radar-spin 3.8s linear infinite;
+}
+
+.agent-avatar[data-state='running'] .ap-aura__radar-sweep {
+  animation-duration: 1.9s;
+}
+
+.ap-visor-scan {
+  animation: ap-visor-sweep 1.35s ease-in-out infinite alternate;
+}
+
+@keyframes ap-breathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.018);
+  }
+}
+
+@keyframes ap-bloom-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes ap-blink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  94.5% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes ap-hop {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  28% {
+    transform: translateY(-8px) scale(1.08, 0.94);
+  }
+  58% {
+    transform: translateY(2px) scale(0.96, 1.04);
+  }
+  80% {
+    transform: translateY(-3px) scale(1.02, 0.99);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ap-run-pulse {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.035);
+  }
+}
+
+@keyframes ap-alert-nudge {
+  0%,
+  100% {
+    transform: rotate(0deg) translateY(0);
+  }
+  30% {
+    transform: rotate(-4deg) translateY(-2.5px);
+  }
+  65% {
+    transform: rotate(3.5deg) translateY(-1px);
+  }
+}
+
+@keyframes ap-energy-wave {
+  0% {
+    opacity: 0.78;
+    transform: scale(0.84);
+  }
+  70% {
+    opacity: 0.2;
+    transform: scale(1.16);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.24);
+  }
+}
+
+@keyframes ap-orbit-shimmer {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes ap-moon-glide-front {
+  0%,
+  100% {
+    transform: translate(-18px, 4px) scale(0.92);
+  }
+  50% {
+    transform: translate(10px, -7px) scale(1.12);
+  }
+}
+
+@keyframes ap-moon-glide-back {
+  0%,
+  100% {
+    transform: translate(16px, -4px) scale(0.85);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate(-10px, 6px) scale(1);
+    opacity: 0.85;
+  }
+}
+
+@keyframes ap-spark-float {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(2px) scale(0.76);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.12);
+  }
+}
+
+@keyframes ap-radar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ap-visor-sweep {
+  from {
+    transform: translateX(-8px);
+  }
+  to {
+    transform: translateX(22px);
+  }
+}
+
+/* Studio Customizer Layout & Controls (Semantic Tokens Only) */
+.ap-studio__stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  padding: var(--space-4, 16px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  border-radius: var(--card-radius);
+  background: var(--glass-nested-bg, var(--pane));
+}
+
+.ap-studio__preview-well {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 112px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--accent) 14%, transparent),
+    transparent 74%
+  );
+}
+
+.ap-studio__hint {
+  font-size: var(--text-badge, 10.5px);
+  color: var(--text-secondary);
+}
+
+.ap-studio__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  width: 100%;
+}
+
+.ap-state-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+}
+
+.ap-studio__pill-btn {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-meta, 11.5px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.ap-studio__pill-btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.ap-studio__pill-btn--active {
+  background: var(--selected-fill);
+  border-color: var(--vl-stroke-strong, var(--panel-stroke));
+  color: var(--text-primary);
+}
+
+.ap-studio__pill-btn:disabled {
+  opacity: var(--disabled-opacity, 0.5);
+  cursor: default;
+}
+
+.agent-face-option {
+  min-width: var(--control-row, 28px);
+  height: var(--control-row, 28px);
+  border-radius: var(--control-radius);
+  gap: 6px;
+}
+
+.agent-face-option__swatch {
+  background: var(--ap-swatch-color, var(--accent));
+  border-radius: var(--pill-radius);
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+/* Motion Safety Gates */
+html[data-window-state='minimized'] .ap-body,
+html[data-window-state='minimized'] .ap-eye-blink,
+html[data-window-state='minimized'] .ap-ambient-bloom,
+html[data-window-state='minimized'] .ap-aura__wave,
+html[data-window-state='minimized'] .ap-needs-you-ring,
+html[data-window-state='minimized'] .ap-orbit-ribbon,
+html[data-window-state='minimized'] .ap-orbit-spin,
+html[data-window-state='minimized'] .ap-spark,
+html[data-window-state='minimized'] .ap-aura__radar-sweep,
+html[data-window-state='minimized'] .ap-visor-scan {
+  animation-play-state: paused !important;
+}
+
+html[data-motion='reduce'] .ap-tilt,
+html[data-motion='reduce'] .ap-body,
+html[data-motion='reduce'] .ap-face,
+html[data-motion='reduce'] .ap-sheen,
+html[data-motion='reduce'] .ap-eye-pupils,
+html[data-motion='reduce'] .ap-accessory,
+html[data-motion='reduce'] .ap-eye-blink,
+html[data-motion='reduce'] .ap-ambient-bloom,
+html[data-motion='reduce'] .ap-aura__wave,
+html[data-motion='reduce'] .ap-needs-you-ring,
+html[data-motion='reduce'] .ap-orbit-ribbon,
+html[data-motion='reduce'] .ap-orbit-spin,
+html[data-motion='reduce'] .ap-spark,
+html[data-motion='reduce'] .ap-aura__radar-sweep,
+html[data-motion='reduce'] .ap-visor-scan {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-tilt,
+  .ap-body,
+  .ap-face,
+  .ap-sheen,
+  .ap-eye-pupils,
+  .ap-accessory,
+  .ap-eye-blink,
+  .ap-ambient-bloom,
+  .ap-aura__wave,
+  .ap-needs-you-ring,
+  .ap-orbit-ribbon,
+  .ap-orbit-spin,
+  .ap-spark,
+  .ap-aura__radar-sweep,
+  .ap-visor-scan {
+    animation: none !important;
+    transition: none !important;
+  }
+}

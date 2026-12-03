@@ -25,21 +25,32 @@ import {
   writeAgentActivityIndicatorStyle,
   type AgentActivityIndicatorColor,
 } from '../../../lib/kitePrefs';
-import { ThemeHeroFigure } from '../../theme/ThemeHeroFigure';
 import {
+  ThemeHeroFigure,
+  type FigureVoiceState,
+  type HeroFigureStatus,
+} from '../../theme/ThemeHeroFigure';
+import {
+  ARGOS_FIGURE_OPTIONS,
   BACKDROP_PRESETS,
   BACKDROP_WALLPAPER_URLS,
   CODE_FONT_OPTIONS,
   DEFAULT_THEME_CUSTOMIZATIONS,
+  HERO_FIGURE_COLOR_PRESETS,
   HERO_FIGURE_OPTIONS,
   UI_FONT_OPTIONS,
   exportThemeJson,
   exportThemeString,
+  getHeroCharacterDescriptor,
   getThemePackById,
   importThemePayload,
+  normalizeHeroCharacterId,
+  normalizeHeroFigureId,
   sanitizeCustomImageUrl,
   type AppearanceMode,
   type ConcreteBackdropPresetId,
+  type HeroCharacterId,
+  type HeroFigureId,
   type KiteThemeCustomizations,
   type KiteThemeOverrides,
 } from '../../../lib/themeCustomizations';
@@ -175,6 +186,10 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   const activePack = getThemePackById(palette);
   const darkPack = getThemePackById(customizations.darkThemeId);
   const lightPack = getThemePackById(customizations.lightThemeId);
+  const activeCharacterId: HeroCharacterId = normalizeHeroCharacterId(
+    customizations.figure.character
+  );
+  const activeCharacterMeta = getHeroCharacterDescriptor(activeCharacterId);
 
   const [customUrlDraft, setCustomUrlDraft] = useState(customizations.backdrop.customImageUrl);
   const [importDraft, setImportDraft] = useState('');
@@ -183,6 +198,9 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
     text: string;
   } | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [labStatus, setLabStatus] = useState<HeroFigureStatus>('idle');
+  const [labVoiceState, setLabVoiceState] = useState<FigureVoiceState>('idle');
+  const [labPulseKey, setLabPulseKey] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const indicatorStyle = useAgentActivityIndicatorStyle();
   const indicatorColor = useAgentActivityIndicatorColor();
@@ -363,6 +381,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
             <span className="theme-preview__pane-header">
               <span className="theme-preview__line theme-preview__line--primary" />
               <ThemeHeroFigure
+                character={activeCharacterId}
+                color={null}
                 figure={pack.defaultFigure}
                 paletteId={pack.id}
                 variant="miniature"
@@ -728,44 +748,270 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
         </div>
       </section>
 
-      {/* 4. Empty-State Hero Figures & Watermark */}
+      {/* 4. Argos Optical Presence & Architectural Watermark */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Figuras de portada y marca de agua</h2>
-        <div className="customizations-figure-grid">
-          {HERO_FIGURE_OPTIONS.map((option) => {
-            const active = customizations.figure.style === option.id;
-            const figureToPreview =
-              option.id === 'theme-default' ? activePack.defaultFigure : option.id;
-            return (
-              <button
-                key={option.id}
-                aria-pressed={active}
-                className="customizations-figure-tile"
-                onClick={() => updateFigure({ style: option.id })}
-                type="button"
-              >
-                <span aria-hidden="true" className="customizations-figure-tile__art">
-                  {figureToPreview === 'none' ? (
-                    <span className="customizations-figure-tile__none">Aa</span>
-                  ) : (
-                    <ThemeHeroFigure
-                      figure={figureToPreview}
-                      paletteId={activePack.id}
-                      variant="card"
-                    />
-                  )}
-                </span>
-                <span className="customizations-figure-tile__label">{option.label}</span>
-                <span className="customizations-figure-tile__blurb">{option.blurb}</span>
-              </button>
-            );
-          })}
-        </div>
+        <h2 className="settings-group__title">Argos y marca de agua</h2>
+
+        {(() => {
+          const normalizedStyle = normalizeHeroFigureId(customizations.figure.style);
+          const resolvedStyle: HeroFigureId =
+            normalizedStyle === 'theme-default' ? activePack.defaultFigure : normalizedStyle;
+          const previewFigure: HeroFigureId =
+            resolvedStyle === 'none' ? 'argos-presence' : resolvedStyle;
+          const previewTitle =
+            resolvedStyle === 'none'
+              ? 'Minimalista (Sin figura)'
+              : activeCharacterMeta.shortLabel;
+          const figureColor = customizations.figure.color ?? null;
+          const presetHexSet = new Set(
+            HERO_FIGURE_COLOR_PRESETS.map((p) => p.value?.toLowerCase()).filter(Boolean)
+          );
+          const isCustomFigureColor = Boolean(
+            figureColor && !presetHexSet.has(figureColor.toLowerCase())
+          );
+          const activeAccentHex = customizations.overrides.accent ?? activePack.tokens.accent;
+          const customFigureColorPickerVal =
+            figureColor && /^#[0-9a-fA-F]{6}$/.test(figureColor)
+              ? figureColor
+              : /^#[0-9a-fA-F]{6}$/.test(activeAccentHex)
+                ? activeAccentHex
+                : '#5c8fff';
+
+          const labStatePills: readonly {
+            id: string;
+            label: string;
+            status?: HeroFigureStatus;
+            voiceState?: FigureVoiceState;
+            isGreet?: boolean;
+          }[] = [
+            { id: 'idle', label: 'Reposo', status: 'idle' },
+            { id: 'listening', label: 'Escuchando', voiceState: 'listening' },
+            { id: 'thinking', label: 'Pensando', status: 'thinking' },
+            { id: 'writing', label: 'Escribiendo', status: 'writing' },
+            { id: 'needsYou', label: 'Atención', status: 'needsYou' },
+            { id: 'speaking', label: 'Voz', voiceState: 'speaking' },
+            { id: 'greet', label: 'Saludar', isGreet: true },
+          ];
+
+          const noneOption = HERO_FIGURE_OPTIONS.find((f) => f.id === 'none');
+
+          return (
+            <>
+              <div className="ui-card customizations-lab" data-testid="presence-live-preview">
+                <div className="ui-card__row settings-row settings-row--stacked">
+                  <div className="customizations-lab__header">
+                    <div className="settings-row__copy">
+                      <h3 className="settings-row__title">
+                        Vista previa interactiva · {previewTitle}
+                      </h3>
+                      <p>
+                        Mueve el cursor por la ventana para que la mirada óptica te siga, o haz clic
+                        sobre Argos para activar el pulso óptico.
+                      </p>
+                    </div>
+                    <div
+                      aria-label="Estados en vivo de la vista previa"
+                      className="customizations-lab__states"
+                      role="group"
+                    >
+                      {labStatePills.map((pill) => {
+                        const pressed = pill.voiceState
+                          ? labVoiceState === pill.voiceState
+                          : !pill.isGreet && labVoiceState === 'idle' && labStatus === pill.status;
+                        return (
+                          <button
+                            key={pill.id}
+                            aria-pressed={pill.isGreet ? undefined : pressed}
+                            className="customizations-lab__state-pill"
+                            onClick={() => {
+                              if (pill.isGreet) {
+                                setLabVoiceState('idle');
+                                setLabStatus('idle');
+                                setLabPulseKey((k) => k + 1);
+                              } else if (pill.voiceState) {
+                                setLabStatus('idle');
+                                setLabVoiceState(pill.voiceState);
+                              } else if (pill.status) {
+                                setLabVoiceState('idle');
+                                setLabStatus(pill.status);
+                              }
+                            }}
+                            type="button"
+                          >
+                            {pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="customizations-lab__stage customizations-lab__stage--single">
+                    {resolvedStyle === 'none' ? (
+                      <div className="customizations-lab__minimal-preview">
+                        <span className="customizations-figure-tile__none">Aa</span>
+                        <span>Modo minimalista activo (estados vacíos sin figura)</span>
+                      </div>
+                    ) : (
+                      <ThemeHeroFigure
+                        character={activeCharacterId}
+                        color={figureColor}
+                        figure={previewFigure}
+                        mood={labStatus === 'writing' ? 'curious' : 'idle'}
+                        paletteId={activePack.id}
+                        status={labStatus}
+                        triggerKey={`preview-${activeCharacterId}-${previewFigure}-${labPulseKey}`}
+                        variant="hero"
+                        voiceLevel={
+                          labVoiceState === 'speaking'
+                            ? 0.72
+                            : labVoiceState === 'listening'
+                              ? 0.56
+                              : 0
+                        }
+                        voiceState={labVoiceState}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="ui-card__row settings-row">
+                  <div className="settings-row__copy">
+                    <h3 className="settings-row__title">Color de luz óptica</h3>
+                    <p>
+                      Sincroniza el brillo óptico de Argos con el tema activo o elige un color fijo.
+                    </p>
+                  </div>
+                  <div
+                    className="customizations-indicator-colors"
+                    role="group"
+                    aria-label="Color de luz óptica"
+                  >
+                    {HERO_FIGURE_COLOR_PRESETS.slice(0, 1).map((opt) => (
+                      <button
+                        key={opt.id}
+                        aria-pressed={figureColor === null}
+                        className="customizations-indicator-color-pill"
+                        onClick={() => updateFigure({ color: null })}
+                        type="button"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="customizations-indicator-color-dot"
+                          style={{ '--swatch-bg': opt.swatch } as React.CSSProperties}
+                        />
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+
+                    <span className="customizations-indicator-color-swatches">
+                      {HERO_FIGURE_COLOR_PRESETS.slice(1).map((opt) => {
+                        const active =
+                          Boolean(figureColor && opt.value) &&
+                          figureColor!.toLowerCase() === opt.value!.toLowerCase();
+                        return (
+                          <button
+                            key={opt.id}
+                            aria-label={opt.label}
+                            aria-pressed={active}
+                            className="customizations-indicator-swatch"
+                            onClick={() => updateFigure({ color: opt.value })}
+                            title={opt.label}
+                            type="button"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="customizations-indicator-swatch__fill"
+                              style={{ '--swatch-bg': opt.swatch } as React.CSSProperties}
+                            />
+                          </button>
+                        );
+                      })}
+                      <ColorPickerPopover
+                        active={isCustomFigureColor}
+                        ariaLabel="Color personalizado del visor de Argos"
+                        dialogLabel="Selector de color del visor de Argos"
+                        onChange={(nextHex) => updateFigure({ color: nextHex })}
+                        title="Color personalizado"
+                        triggerVariant="compact"
+                        value={customFigureColorPickerVal}
+                      />
+                      {isCustomFigureColor && (
+                        <span className="customizations-indicator-custom__hex">{figureColor}</span>
+                      )}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="customizations-figure-grid" data-testid="figure-gallery">
+                {ARGOS_FIGURE_OPTIONS.map((variantOpt) => {
+                  const active =
+                    normalizedStyle !== 'none' && activeCharacterId === variantOpt.id;
+                  return (
+                    <button
+                      key={variantOpt.id}
+                      aria-pressed={active}
+                      className="customizations-figure-tile"
+                      data-figure-character={variantOpt.id}
+                      data-figure-family="argos"
+                      data-testid={`argos-variation-${variantOpt.id}`}
+                      onClick={() =>
+                        updateFigure({
+                          character: variantOpt.id,
+                          style: normalizedStyle === 'none' ? 'theme-default' : normalizedStyle,
+                        })
+                      }
+                      type="button"
+                    >
+                      <span aria-hidden="true" className="customizations-figure-tile__art">
+                        <ThemeHeroFigure
+                          character={variantOpt.id}
+                          color={figureColor}
+                          figure="argos-presence"
+                          paletteId={activePack.id}
+                          variant="card"
+                        />
+                      </span>
+                      <span className="customizations-figure-tile__label">
+                        {variantOpt.label}
+                      </span>
+                      {variantOpt.badge && (
+                        <span className="customizations-figure-tile__badge">
+                          {variantOpt.badge}
+                        </span>
+                      )}
+                      <span className="customizations-figure-tile__blurb">
+                        {variantOpt.blurb}
+                      </span>
+                    </button>
+                  );
+                })}
+                {noneOption && (
+                  <button
+                    key={noneOption.id}
+                    aria-pressed={normalizedStyle === 'none'}
+                    className="customizations-figure-tile"
+                    data-figure-character={activeCharacterId}
+                    data-figure-family={noneOption.family}
+                    onClick={() => updateFigure({ style: 'none' })}
+                    type="button"
+                  >
+                    <span aria-hidden="true" className="customizations-figure-tile__art">
+                      <span className="customizations-figure-tile__none">Aa</span>
+                    </span>
+                    <span className="customizations-figure-tile__label">{noneOption.label}</span>
+                    <span className="customizations-figure-tile__blurb">{noneOption.blurb}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          );
+        })()}
 
         <div className="ui-card">
           <SwitchSettingRow
             checked={customizations.figure.showWatermark}
-            description="Proyecta una marca de agua sutil de la figura seleccionada en la esquina del espacio de trabajo."
+            description="Proyecta una trama arquitectónica sutil de puntos y aura radial en la esquina del espacio de trabajo."
             id="figure-watermark-switch"
             onToggle={() => updateFigure({ showWatermark: !customizations.figure.showWatermark })}
             title="Marca de agua en el fondo"

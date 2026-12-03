@@ -1,4 +1,5 @@
 import ReactDOM from 'react-dom/client';
+import '@fontsource-variable/geist';
 import { App } from './App';
 import { MotionProvider } from './motion/standard/context';
 import { preseedThemeCustomizationsOnBoot } from './lib/themeCustomizations';

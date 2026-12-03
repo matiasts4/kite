@@ -4,12 +4,10 @@ import {
   getActivePaletteForState,
   getThemePackById,
   resolveEffectiveBackdropPreset,
-  resolveEffectiveHeroFigure,
   sanitizeCustomImageUrl,
   type ConcreteBackdropPresetId,
   type KiteThemeCustomizations,
 } from '../../lib/themeCustomizations';
-import { ThemeHeroFigure } from './ThemeHeroFigure';
 
 export interface StageBackdropProps {
   customizations: KiteThemeCustomizations;
@@ -33,15 +31,11 @@ const StageBackdropInner: React.FC<StageBackdropProps> = ({
     return null;
   }
 
-  const effectiveFigure = resolveEffectiveHeroFigure(customizations, pack);
   const effectiveGrain =
     customizations.backdrop.grain ||
     (customizations.backdrop.preset === 'theme-default' && pack.defaultGrain);
 
-  const showWatermark =
-    variant === 'stage' &&
-    customizations.figure.showWatermark &&
-    effectiveFigure !== 'none';
+  const showWatermark = variant === 'stage' && customizations.figure.showWatermark;
   const safeCustomImageUrl = sanitizeCustomImageUrl(customizations.backdrop.customImageUrl);
   const presetWallpaperUrl = BACKDROP_WALLPAPER_URLS[effectivePreset];
 
@@ -102,12 +96,10 @@ const StageBackdropInner: React.FC<StageBackdropProps> = ({
         <div
           className="stage-backdrop__watermark"
           data-testid="stage-backdrop-watermark"
+          data-watermark-style="architectural-dots"
         >
-          <ThemeHeroFigure
-            figure={effectiveFigure}
-            paletteId={activePaletteId}
-            variant="watermark"
-          />
+          <span className="stage-backdrop__watermark-aura" />
+          <span className="stage-backdrop__watermark-grid" />
         </div>
       )}
     </div>

@@ -61,3 +61,4 @@ export {
   type SubagentRoleIconProps,
   type AgentRoleKind,
 } from './SubagentRoleIcon';
+export { Icon, ICON_SIZES, type IconProps, type IconSize } from './Icon';

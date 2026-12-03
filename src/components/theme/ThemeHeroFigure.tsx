@@ -1,21 +1,20 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   getActivePaletteForState,
+  getHeroCharacterDescriptor,
+  getHeroFigureFamily,
   getThemePackById,
+  normalizeHeroCharacterId,
+  normalizeHeroFigureId,
   readThemeCustomizations,
   resolveEffectiveHeroFigure,
   type ConcreteHeroFigureId,
+  type HeroCharacterId,
   type HeroFigureId,
   type KiteThemeCustomizations,
 } from '../../lib/themeCustomizations';
-import {
-  EditorialBotanicalSvg,
-  IsometricConstructSvg,
-  KineticRingSvg,
-  KiteCrestSvg,
-  OrbitalConstellationSvg,
-  PixelCompanionSvg,
-} from './heroFigures';
+import { ArgosHeroSvg } from './argosHeroFigures';
+import { applyElementGaze, useViewportGaze } from '../../lib/useViewportGaze';
 
 export type FigureVoiceState =
   | 'idle'
@@ -28,12 +27,16 @@ export type FigureVoiceState =
 
 export type FigureMood = 'idle' | 'greeting' | 'curious' | 'excited';
 export type FigureReaction = 'idle' | 'greeting' | 'excited';
+export type HeroFigureStatus = 'idle' | 'writing' | 'thinking' | 'needsYou' | 'error';
 
 export interface ThemeHeroFigureProps {
+  character?: HeroCharacterId;
   figure?: HeroFigureId;
   fallbackFigure?: Exclude<ConcreteHeroFigureId, 'none'>;
+  color?: string | null;
   paletteId?: string;
   variant?: 'hero' | 'miniature' | 'watermark' | 'card' | 'assistant';
+  status?: HeroFigureStatus;
   voiceState?: FigureVoiceState;
   voiceLevel?: number;
   mood?: FigureMood;
@@ -42,14 +45,17 @@ export interface ThemeHeroFigureProps {
   className?: string;
 }
 
-const GREETING_DURATION_MS = 1650;
-const EXCITED_DURATION_MS = 1350;
+const GREETING_DURATION_MS = 1200;
+const EXCITED_DURATION_MS = 950;
 
 export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
+  character,
   figure,
   fallbackFigure,
+  color,
   paletteId,
   variant = 'hero',
+  status = 'idle',
   voiceState = 'idle',
   voiceLevel = 0,
   mood = 'idle',
@@ -68,9 +74,14 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
     isHero ? 'greeting' : 'idle'
   );
   const [burstCount, setBurstCount] = useState(0);
-  const [gaze, setGaze] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const reactionTimerRef = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  // Track cursor strictly for the optical focus inside the visor (maxTiltDeg: 0 keeps the helm rigid).
+  useViewportGaze(rootRef, isInteractive, {
+    radius: 220,
+    maxTiltDeg: 0,
+  });
 
   const scheduleReactionReset = useCallback((durationMs: number) => {
     if (reactionTimerRef.current !== null) {
@@ -98,7 +109,10 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
   }, [isHero, triggerKey, scheduleReactionReset]);
 
   useEffect(() => {
-    if (figure && figure !== 'theme-default') return;
+    const needsLiveStyle = !figure || figure === 'theme-default';
+    const needsLiveColor = color === undefined;
+    const needsLiveCharacter = character === undefined;
+    if (!needsLiveStyle && !needsLiveColor && !needsLiveCharacter) return;
     const handleUpdate = (e: Event) => {
       const detail = (e as CustomEvent<{ customizations?: KiteThemeCustomizations }>).detail;
       if (detail?.customizations) {
@@ -109,23 +123,40 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
     };
     window.addEventListener('kite:theme-changed', handleUpdate);
     return () => window.removeEventListener('kite:theme-changed', handleUpdate);
-  }, [figure]);
+  }, [character, figure, color]);
 
   const effectivePaletteId = paletteId ?? getActivePaletteForState(liveState);
   const pack = getThemePackById(effectivePaletteId);
 
+  const normalizedExplicit =
+    figure && figure !== 'theme-default' ? normalizeHeroFigureId(figure) : null;
   const rawResolved: ConcreteHeroFigureId =
-    !figure || figure === 'theme-default'
+    !normalizedExplicit || normalizedExplicit === 'theme-default'
       ? resolveEffectiveHeroFigure(liveState, pack)
-      : figure;
+      : normalizedExplicit;
 
+  const normalizedFallback = fallbackFigure
+    ? (normalizeHeroFigureId(fallbackFigure, 'argos-presence') as Exclude<
+        ConcreteHeroFigureId,
+        'none'
+      >)
+    : undefined;
   const resolvedFigure: ConcreteHeroFigureId =
-    rawResolved === 'none' && fallbackFigure ? fallbackFigure : rawResolved;
+    rawResolved === 'none' && normalizedFallback ? normalizedFallback : rawResolved;
 
   if (resolvedFigure === 'none') {
     return null;
   }
 
+  const resolvedCharacter: HeroCharacterId =
+    character !== undefined
+      ? normalizeHeroCharacterId(character)
+      : normalizeHeroCharacterId(liveState.figure.character);
+  const characterMeta = getHeroCharacterDescriptor(resolvedCharacter);
+  const resolvedColor = color !== undefined ? color : liveState.figure.color;
+  const resolvedFamily = getHeroFigureFamily(resolvedFigure);
+  const effectiveMood: FigureMood =
+    mood === 'idle' && status === 'writing' ? 'curious' : mood;
   const clampedLevel = Math.max(0, Math.min(1, Number.isFinite(voiceLevel) ? voiceLevel : 0));
 
   const triggerExcited = () => {
@@ -135,40 +166,35 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
     scheduleReactionReset(EXCITED_DURATION_MS);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleLocalPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isInteractive || !rootRef.current) return;
-    const rect = rootRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
-    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
-    setGaze({ x: Number(nx.toFixed(2)), y: Number(ny.toFixed(2)) });
+    applyElementGaze(rootRef.current, e.clientX, e.clientY, 220, 0);
   };
 
-  const handlePointerLeave = () => {
-    if (!isInteractive) return;
-    setGaze({ x: 0, y: 0 });
+  const rootStyle: React.CSSProperties & Record<string, string> = {
+    '--voice-level': clampedLevel.toFixed(3),
   };
-
-  const svgProps = {
-    uid,
-    voiceState,
-    reaction,
-    mood,
-  };
+  if (resolvedColor) {
+    rootStyle['--figure-tone'] = resolvedColor;
+  }
 
   return (
     <div
       ref={rootRef}
       aria-hidden={isInteractive ? undefined : true}
-      aria-label={isInteractive ? 'Interactuar con la figura de portada' : undefined}
-      className={`theme-hero-figure theme-hero-figure--${variant} theme-hero-figure--${resolvedFigure} ${
+      aria-label={isInteractive ? `Interactuar con ${characterMeta.shortLabel}` : undefined}
+      className={`theme-hero-figure theme-hero-figure--${variant} theme-hero-figure--${resolvedFigure} theme-hero-figure--char-${resolvedCharacter} theme-hero-figure--family-${resolvedFamily} ${
         isInteractive ? 'theme-hero-figure--interactive' : ''
       } ${className}`.trim()}
       data-burst={burstCount}
+      data-figure-character={resolvedCharacter}
+      data-figure-color={resolvedColor ?? 'theme'}
+      data-figure-family={resolvedFamily}
       data-figure-style={resolvedFigure}
       data-interactive={isInteractive ? 'true' : 'false'}
-      data-mood={mood}
+      data-mood={effectiveMood}
       data-reaction={reaction}
+      data-status={status}
       data-testid={`theme-hero-figure-${resolvedFigure}`}
       data-voice-state={voiceState}
       onClick={isInteractive ? triggerExcited : undefined}
@@ -182,27 +208,27 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
             }
           : undefined
       }
-      onPointerLeave={isInteractive ? handlePointerLeave : undefined}
-      onPointerMove={isInteractive ? handlePointerMove : undefined}
+      onPointerMove={isInteractive ? handleLocalPointerMove : undefined}
       role={isInteractive ? 'button' : undefined}
-      style={
-        {
-          '--voice-level': clampedLevel.toFixed(3),
-          '--gaze-x': String(gaze.x),
-          '--gaze-y': String(gaze.y),
-        } as React.CSSProperties
-      }
+      style={rootStyle}
       tabIndex={isInteractive ? 0 : undefined}
-      title={isInteractive ? 'Haz clic para saludar' : undefined}
+      title={isInteractive ? 'Haz clic para activar el pulso óptico de Argos' : undefined}
     >
       <div className="theme-hero-figure__halo" />
-      <div key={`${resolvedFigure}-${burstCount}-${String(triggerKey ?? '')}`} className="theme-hero-figure__stage">
-        {resolvedFigure === 'pixel-companion' && <PixelCompanionSvg {...svgProps} />}
-        {resolvedFigure === 'isometric-construct' && <IsometricConstructSvg {...svgProps} />}
-        {resolvedFigure === 'editorial-botanical' && <EditorialBotanicalSvg {...svgProps} />}
-        {resolvedFigure === 'orbital-constellation' && <OrbitalConstellationSvg {...svgProps} />}
-        {resolvedFigure === 'kite-crest' && <KiteCrestSvg {...svgProps} />}
-        {resolvedFigure === 'kinetic-ring' && <KineticRingSvg {...svgProps} />}
+      <div
+        key={`${resolvedCharacter}-${resolvedFigure}-${burstCount}-${String(triggerKey ?? '')}`}
+        className="theme-hero-figure__stage"
+      >
+        <ArgosHeroSvg
+          character={resolvedCharacter}
+          customColor={resolvedColor}
+          mood={effectiveMood}
+          reaction={reaction}
+          status={status}
+          uid={uid}
+          variant={variant}
+          voiceState={voiceState}
+        />
       </div>
     </div>
   );

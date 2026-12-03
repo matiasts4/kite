@@ -5,7 +5,6 @@ import { CustomizationsTab } from './CustomizationsTab';
 import {
   BACKDROP_PRESETS,
   DEFAULT_THEME_CUSTOMIZATIONS,
-  HERO_FIGURE_OPTIONS,
   VISUAL_THEME_PACKS,
   sanitizeThemeCustomizations,
   type KiteThemeCustomizations,
@@ -144,16 +143,64 @@ describe('CustomizationsTab UI overhaul', () => {
       })
     );
 
-    const pixelFigure = HERO_FIGURE_OPTIONS.find((f) => f.id === 'pixel-companion');
-    expect(pixelFigure).toBeDefined();
-    await user.click(
-      screen.getByRole('button', { name: new RegExp(`^${pixelFigure!.label}`, 'i') })
-    );
+    // Argos Hound & Eye variation selection & optical light color controls
+    await user.click(screen.getByTestId('argos-variation-argos-eye-eclipse'));
     expect(onUpdateCustomizations).toHaveBeenCalledWith(
       expect.objectContaining({
-        figure: expect.objectContaining({ style: 'pixel-companion' }),
+        figure: expect.objectContaining({ character: 'argos-eye-eclipse' }),
       })
     );
+
+    await user.click(screen.getByRole('button', { name: /^Minimalista \(Sin figura\)/i }));
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ style: 'none' }),
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Blanco óptico$/i }));
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ color: '#eef2ff' }),
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: /Color del tema/i }));
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ color: null }),
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: /Color personalizado del visor de Argos/i }));
+    const visorHexInput = screen.getByLabelText(/Código hexadecimal/i);
+    fireEvent.change(visorHexInput, { target: { value: '#a78bfa' } });
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ color: '#a78bfa' }),
+      })
+    );
+
+    const livePreview = screen.getByTestId('presence-live-preview');
+    expect(livePreview).toBeInTheDocument();
+    expect(screen.getByTestId('figure-gallery')).toBeInTheDocument();
+    expect(screen.queryByTestId('figure-character-switcher')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('character-option-ghosty')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Escribiendo$/i }));
+    expect(livePreview.querySelector('[data-status="writing"]')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Pensando$/i }));
+    expect(livePreview.querySelector('[data-status="thinking"]')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Atención$/i }));
+    expect(livePreview.querySelector('[data-status="needsYou"]')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Saludar$/i }));
+    expect(livePreview.querySelector('[data-reaction="greeting"]')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Reposo$/i }));
+    expect(livePreview.querySelector('[data-status="idle"]')).not.toBeNull();
 
     await user.click(screen.getByRole('switch', { name: /Marca de agua en el fondo/i }));
     expect(onUpdateCustomizations).toHaveBeenCalledWith(
@@ -161,6 +208,101 @@ describe('CustomizationsTab UI overhaul', () => {
         figure: expect.objectContaining({ showWatermark: true }),
       })
     );
+  });
+
+  it('renders Argos with 4 existing Hound & Eye cards + 2 visible prototypes + Minimalista, zero Ghosty UI, and live Reposo/Escuchando/Pensando/Voz preview states', async () => {
+    const user = userEvent.setup();
+    const onUpdateCustomizations = vi.fn();
+
+    const { rerender } = render(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={onUpdateCustomizations}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    // Ghosty switcher and tiles are permanently removed
+    expect(screen.queryByTestId('figure-character-switcher')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('character-option-ghosty')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ghosty/i)).not.toBeInTheDocument();
+
+    // 4 existing Argos cards + 2 new prototype cards + 1 Minimalista card = 7 tiles
+    const gallery = screen.getByTestId('figure-gallery');
+    expect(gallery.querySelectorAll('button')).toHaveLength(7);
+    expect(screen.getByTestId('argos-variation-argos-hound')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByTestId('argos-variation-argos-hound-profile')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-eye-eclipse')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-eye-prism')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-hound-minimal')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-sigil-abstract')).toBeInTheDocument();
+    expect(screen.getAllByText('Prototipo')).toHaveLength(2);
+
+    await user.click(screen.getByTestId('argos-variation-argos-eye-prism'));
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ character: 'argos-eye-prism' }),
+      })
+    );
+
+    await user.click(screen.getByTestId('argos-variation-argos-hound-minimal'));
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ character: 'argos-hound-minimal' }),
+      })
+    );
+
+    await user.click(screen.getByTestId('argos-variation-argos-sigil-abstract'));
+    expect(onUpdateCustomizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        figure: expect.objectContaining({ character: 'argos-sigil-abstract' }),
+      })
+    );
+
+    // Rerender with abstract prototype active to verify Reposo / Escuchando / Pensando / Voz in live preview
+    rerender(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={{
+          ...DEFAULT_THEME_CUSTOMIZATIONS,
+          figure: {
+            ...DEFAULT_THEME_CUSTOMIZATIONS.figure,
+            character: 'argos-sigil-abstract',
+          },
+        }}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={onUpdateCustomizations}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    const livePreview = screen.getByTestId('presence-live-preview');
+    expect(livePreview.querySelector('.kite-hc__vector-emblem--sigil-abstract')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Escuchando$/i }));
+    expect(livePreview.querySelector('[data-voice-state="listening"]')).not.toBeNull();
+    expect(livePreview.querySelector('.kite-hc__listen-wave')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Pensando$/i }));
+    expect(livePreview.querySelector('.kite-hc__scanner-beam')).not.toBeNull();
+    expect(livePreview.querySelector('.kite-hc__think-node')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /^Voz$/i }));
+    expect(livePreview.querySelector('[data-voice-state="speaking"]')).not.toBeNull();
+    expect(livePreview.querySelector('.theme-hero-figure__bars')).not.toBeNull();
   });
 
   it('controls Frosted Glass, Opacity, Blur, Contrast, Overrides, Daltonized Diffs, Fonts, and Reset Overrides', async () => {

@@ -7,6 +7,18 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      fontFamily: {
+        sans: [
+          '"Geist Variable"',
+          '"Geist"',
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"Segoe UI Variable Text"',
+          '"Segoe UI"',
+          'system-ui',
+          'sans-serif',
+        ],
+      },
       colors: {
         background: '#0d1117',
         surface: '#161b22',

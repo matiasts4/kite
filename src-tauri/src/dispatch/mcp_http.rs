@@ -614,6 +614,61 @@ async fn handle_connection(
     }
 }
 
+fn normalize_thread_address(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(':') {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("thread:{trimmed}"))
+    }
+}
+
+fn query_param_value<'a>(target: &'a str, key: &str) -> Option<&'a str> {
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k.trim().eq_ignore_ascii_case(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_mcp_http_loopback_headers(
+    target: &str,
+    headers: &HashMap<String, String>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let from_override = headers
+        .get("x-kite-address")
+        .and_then(|s| normalize_thread_address(s))
+        .or_else(|| {
+            headers
+                .get("x-kite-thread-id")
+                .and_then(|s| normalize_thread_address(s))
+        })
+        .or_else(|| {
+            query_param_value(target, "thread").and_then(normalize_thread_address)
+        });
+    let workspace_id_override = headers
+        .get("x-kite-workspace-id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let workspace_path_override = headers
+        .get("x-kite-workspace-path")
+        .map(|s| s.trim().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && !crate::dispatch::cli_wire::is_plugin_config_directory(Path::new(s))
+        });
+    (from_override, workspace_id_override, workspace_path_override)
+}
+
 async fn dispatch_http_request(
     stream: &mut TcpStream,
     state: &ServerState,
@@ -701,16 +756,15 @@ async fn dispatch_http_request(
             }
         };
 
-        let from_override = req
-            .headers
-            .get("x-kite-address")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let (from_override, workspace_id_override, workspace_path_override) =
+            resolve_mcp_http_loopback_headers(&req.target, &req.headers);
         let result = tokio::task::spawn_blocking(move || {
             let options = crate::dispatch::cli_wire::LoopbackCallOptions {
                 from_override: from_override.as_deref(),
                 force_thread_mode: from_override.is_none(),
                 force_multiplexed_daemon: from_override.is_none(),
+                workspace_id_override: workspace_id_override.as_deref(),
+                workspace_path_override: workspace_path_override.as_deref(),
             };
             let runner = |argv: &[String]| {
                 crate::dispatch::cli_wire::execute_cli_captured_with_options(
@@ -1228,5 +1282,38 @@ mod tests {
         if let Some(v) = prev {
             std::env::set_var("KITE_MCP_HTTP_HUB", v);
         }
+    }
+
+    #[test]
+    fn mcp_http_header_and_query_extractors_resolve_thread_and_workspace_overrides() {
+        let mut hdrs = HashMap::new();
+        hdrs.insert("x-kite-thread-id".to_string(), "tid-raw-1".to_string());
+        hdrs.insert("x-kite-workspace-id".to_string(), "ws-99".to_string());
+        hdrs.insert(
+            "x-kite-workspace-path".to_string(),
+            r"C:\Users\PC\Desktop\Proyectos\kite".to_string(),
+        );
+        let (from, ws_id, ws_path) =
+            resolve_mcp_http_loopback_headers("/mcp", &hdrs);
+        assert_eq!(from.as_deref(), Some("thread:tid-raw-1"));
+        assert_eq!(ws_id.as_deref(), Some("ws-99"));
+        assert_eq!(
+            ws_path.as_deref(),
+            Some(r"C:\Users\PC\Desktop\Proyectos\kite")
+        );
+
+        let mut plugin_hdrs = HashMap::new();
+        plugin_hdrs.insert(
+            "x-kite-workspace-path".to_string(),
+            r"C:\Users\PC\.gemini\config\plugins\kite-dispatch".to_string(),
+        );
+        let (q_from, q_ws_id, q_ws_path) =
+            resolve_mcp_http_loopback_headers("/mcp?thread=tid-query-2", &plugin_hdrs);
+        assert_eq!(q_from.as_deref(), Some("thread:tid-query-2"));
+        assert_eq!(q_ws_id, None);
+        assert_eq!(
+            q_ws_path, None,
+            "plugin config directory in X-Kite-Workspace-Path must be ignored"
+        );
     }
 }

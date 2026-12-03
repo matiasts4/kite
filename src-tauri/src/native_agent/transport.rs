@@ -824,6 +824,7 @@ mod tests {
                 model: Some("gpt-5-mini".into()),
                 effort: None,
                 permission_mode: Some("readOnly".into()),
+                orchestrator: None,
             },
             provider,
         )
@@ -874,6 +875,7 @@ mod tests {
                 model: Some("gpt-5-mini".into()),
                 effort: None,
                 permission_mode: Some("supervised".into()),
+                orchestrator: None,
             },
             provider,
         )
@@ -981,6 +983,7 @@ mod tests {
                 model: Some("gpt-5-mini".into()),
                 effort: None,
                 permission_mode: Some("supervised".into()),
+                orchestrator: None,
             },
             provider,
         )

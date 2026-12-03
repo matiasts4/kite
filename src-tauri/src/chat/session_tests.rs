@@ -251,11 +251,12 @@ fn a_declaration_chooses_the_mode_without_guessing() {
     assert_eq!(declared_session_mode(&codex, true), SessionMode::Persistent);
     assert_eq!(declared_session_mode(&codex, false), SessionMode::OneShot);
 
+    let claude = declaration("claude").expect("claude declaration");
+    assert_eq!(declared_session_mode(&claude, true), SessionMode::Persistent);
+    assert_eq!(declared_session_mode(&claude, false), SessionMode::OneShot);
+
     let gemini = declaration("gemini").expect("gemini declaration");
     assert_eq!(declared_session_mode(&gemini, true), SessionMode::OneShot);
-
-    let claude = declaration("claude").expect("claude declaration");
-    assert_eq!(declared_session_mode(&claude, true), SessionMode::OneShot);
 }
 
 #[test]
@@ -499,11 +500,13 @@ fn dead_idle_transport_or_immutable_model_switch_respawns_preserving_resume_hand
         model: Some("gemini-4-argon".to_string()),
         effort: None,
         permission_mode: Some("auto".to_string()),
+        orchestrator: None,
     };
     let hydrogen = PersistentControls {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         permission_mode: Some("auto".to_string()),
+        orchestrator: None,
     };
 
     let first = attach(
@@ -570,6 +573,7 @@ fn mutable_transport_updates_controls_in_place_without_respawn() {
                 model: Some("grok-4".to_string()),
                 effort: Some("medium".to_string()),
                 permission_mode: Some("acceptEdits".to_string()),
+                orchestrator: None,
             },
             true,
         ),
@@ -582,6 +586,7 @@ fn mutable_transport_updates_controls_in_place_without_respawn() {
         model: Some("grok-4.7".to_string()),
         effort: Some("high".to_string()),
         permission_mode: Some("acceptEdits".to_string()),
+        orchestrator: None,
     };
     let incoming = ScriptedTransport::new().with_controls(next_controls.clone(), true);
     let outcome = manager

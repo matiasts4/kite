@@ -112,18 +112,13 @@ pub(super) fn delta_step_items(
     delta
 }
 
-pub(super) fn emit_subagent_steps_event(thread_id: &str, subagent_id: &str, run: &Value) {
-    let settled = matches!(
-        run.get("status").and_then(Value::as_str),
-        Some("completed" | "failed" | "killed")
-    );
-    let all_items: &[Value] = run
-        .get("items")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let delta = delta_step_items(thread_id, subagent_id, all_items, settled);
-    emit_subagent_event(json!({
+pub(super) fn build_subagent_steps_payload(
+    thread_id: &str,
+    subagent_id: &str,
+    run: &Value,
+    delta: Vec<Value>,
+) -> Value {
+    let mut payload = json!({
         "kind": "subagentStepsUpdated",
         "threadId": thread_id,
         "subagentId": subagent_id,
@@ -135,7 +130,46 @@ pub(super) fn emit_subagent_steps_event(thread_id: &str, subagent_id: &str, run:
         "status": run.get("status").cloned().unwrap_or_else(|| json!("running")),
         "model": run.get("model").cloned().unwrap_or(Value::Null),
         "provider": run.get("provider").cloned().unwrap_or(Value::Null),
-    }));
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(recent) = run
+            .get("recentSteps")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            obj.insert("recentSteps".to_string(), recent.clone());
+        }
+        if let Some(changed) = run
+            .get("changedFilesSummary")
+            .filter(|v| !v.is_null())
+        {
+            obj.insert("changedFilesSummary".to_string(), changed.clone());
+        }
+        if let Some(usage) = run.get("usage").filter(|v| !v.is_null()) {
+            obj.insert("usage".to_string(), usage.clone());
+        }
+        if let Some(branch) = run
+            .get("branchName")
+            .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+        {
+            obj.insert("branchName".to_string(), branch.clone());
+        }
+    }
+    payload
+}
+
+pub(super) fn emit_subagent_steps_event(thread_id: &str, subagent_id: &str, run: &Value) {
+    let settled = matches!(
+        run.get("status").and_then(Value::as_str),
+        Some("completed" | "failed" | "killed")
+    );
+    let all_items: &[Value] = run
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let delta = delta_step_items(thread_id, subagent_id, all_items, settled);
+    let payload = build_subagent_steps_payload(thread_id, subagent_id, run, delta);
+    emit_subagent_event(payload);
 }
 
 pub(super) fn emit_subagent_runs_removed(thread_id: &str, removed: Vec<(String, String)>) {
@@ -447,5 +481,281 @@ fn activity_line_for_text(text: &str) -> String {
         };
     }
     text.lines().next().unwrap_or(text).chars().take(120).collect()
+}
+
+fn clip_step_text(raw: &str, max_chars: usize) -> Option<String> {
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return None;
+    }
+    let mut chars = clean.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        Some(format!("{}…", head.trim_end()))
+    } else {
+        Some(head)
+    }
+}
+
+pub(super) fn summarize_recent_steps(items: &[Value], max: usize) -> Vec<Value> {
+    if max == 0 || items.is_empty() {
+        return Vec::new();
+    }
+    let mut previews: Vec<Value> = Vec::with_capacity(max.min(items.len()));
+    for (idx, item) in items.iter().enumerate().rev() {
+        if previews.len() >= max {
+            break;
+        }
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        if !matches!(kind, "tool" | "command" | "reasoning") {
+            continue;
+        }
+        if kind == "reasoning" {
+            let text = item.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+        }
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("step-{idx}"));
+        let tool_kind = item
+            .get("toolKind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let streaming = item
+            .get("streaming")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let title = if kind == "reasoning" {
+            item.get("title")
+                .and_then(Value::as_str)
+                .and_then(|s| clip_step_text(s, 80))
+                .or_else(|| {
+                    item.get("text")
+                        .and_then(Value::as_str)
+                        .and_then(|t| clip_step_text(&activity_line_for_text(t), 80))
+                })
+                .unwrap_or_else(|| "Thinking".to_string())
+        } else {
+            item.get("title")
+                .and_then(Value::as_str)
+                .and_then(|s| clip_step_text(s, 80))
+                .or_else(|| {
+                    item.get("toolName")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clip_step_text(s, 80))
+                })
+                .or_else(|| {
+                    item.get("command")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clip_step_text(s, 80))
+                })
+                .or_else(|| {
+                    item.get("filePath")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clip_step_text(s, 80))
+                })
+                .unwrap_or_else(|| {
+                    if kind == "command" {
+                        "Command".to_string()
+                    } else {
+                        "Tool".to_string()
+                    }
+                })
+        };
+        let target = if kind == "reasoning" {
+            None
+        } else {
+            item.get("filePath")
+                .and_then(Value::as_str)
+                .and_then(|s| clip_step_text(s, 80))
+                .or_else(|| {
+                    item.get("command")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clip_step_text(s, 80))
+                })
+                .or_else(|| {
+                    item.get("query")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clip_step_text(s, 80))
+                })
+                .or_else(|| {
+                    item.get("detail")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clip_step_text(s, 80))
+                })
+                .filter(|tgt| tgt != &title)
+        };
+        let preview = SubagentStepPreview {
+            id,
+            kind: kind.to_string(),
+            tool_kind,
+            title,
+            target,
+            status,
+            streaming,
+        };
+        if let Ok(val) = serde_json::to_value(preview) {
+            previews.push(val);
+        }
+    }
+    previews.reverse();
+    previews
+}
+
+fn normalize_changed_file_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if cfg!(windows) {
+        trimmed.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn extract_diff_git_paths(text: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("diff --git ") else {
+            continue;
+        };
+        if let Some((_, b_side)) = rest.rsplit_once(" b/") {
+            let clean = b_side.trim();
+            if !clean.is_empty() && clean != "/dev/null" {
+                paths.push(clean.to_string());
+                continue;
+            }
+        }
+        if let Some((a_side, _)) = rest.split_once(" b/") {
+            let clean = a_side.strip_prefix("a/").unwrap_or(a_side).trim();
+            if !clean.is_empty() && clean != "/dev/null" {
+                paths.push(clean.to_string());
+            }
+        }
+    }
+    paths
+}
+
+fn count_unified_diff_lines(text: &str) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut in_diff = false;
+    for line in text.lines() {
+        if line.starts_with("diff --git ") || line.starts_with("@@ -") {
+            in_diff = true;
+            continue;
+        }
+        if !in_diff {
+            continue;
+        }
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("index ") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+pub(super) fn summarize_changed_files(items: &[Value]) -> Option<Value> {
+    const CHANGED_TOOL_KINDS: [&str; 4] = ["fileChange", "edit", "delete", "move"];
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut unique_paths: Vec<String> = Vec::new();
+    let mut total_added = 0usize;
+    let mut total_removed = 0usize;
+
+    for item in items {
+        let tool_kind = item.get("toolKind").and_then(Value::as_str).unwrap_or("");
+        let is_changed_kind = CHANGED_TOOL_KINDS.contains(&tool_kind);
+        let explicit_added = item
+            .get("addedLines")
+            .or_else(|| item.pointer("/diff/additions"))
+            .and_then(Value::as_u64);
+        let explicit_removed = item
+            .get("removedLines")
+            .or_else(|| item.pointer("/diff/deletions"))
+            .and_then(Value::as_u64);
+        let has_explicit_counts = explicit_added.is_some() || explicit_removed.is_some();
+
+        let diff_text = item
+            .get("diff")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("patch").and_then(Value::as_str))
+            .or_else(|| {
+                item.get("text")
+                    .and_then(Value::as_str)
+                    .filter(|t| t.contains("diff --git") || t.contains("@@ -"))
+            })
+            .or_else(|| {
+                item.get("detail")
+                    .and_then(Value::as_str)
+                    .filter(|t| t.contains("diff --git") || t.contains("@@ -"))
+            });
+        let has_diff_markers = diff_text.is_some();
+
+        if !is_changed_kind && !has_explicit_counts && !has_diff_markers {
+            continue;
+        }
+
+        let mut item_paths: Vec<String> = Vec::new();
+        if let Some(fp) = item
+            .get("filePath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            item_paths.push(fp.to_string());
+        } else if let Some(text) = diff_text {
+            item_paths.extend(extract_diff_git_paths(text));
+        }
+        if item_paths.is_empty() {
+            continue;
+        }
+
+        for raw_path in item_paths {
+            let key = normalize_changed_file_key(&raw_path);
+            if !key.is_empty() && seen_keys.insert(key) {
+                unique_paths.push(raw_path.trim().to_string());
+            }
+        }
+
+        if has_explicit_counts {
+            total_added += explicit_added.unwrap_or(0) as usize;
+            total_removed += explicit_removed.unwrap_or(0) as usize;
+        } else if let Some(text) = diff_text {
+            let (add, rem) = count_unified_diff_lines(text);
+            total_added += add;
+            total_removed += rem;
+        }
+    }
+
+    if unique_paths.is_empty() {
+        return None;
+    }
+
+    let files_count = unique_paths.len();
+    unique_paths.truncate(8);
+    serde_json::to_value(SubagentChangedFilesSummary {
+        files_count,
+        added_lines: total_added,
+        removed_lines: total_removed,
+        paths: unique_paths,
+    })
+    .ok()
 }
 

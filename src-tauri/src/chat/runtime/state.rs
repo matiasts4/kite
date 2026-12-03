@@ -1,8 +1,10 @@
+use crate::chat::acp_engine::{acp_spec, GenericAcpSession, PooledAcpSessionHandle};
 use crate::chat::drivers::{declaration, DriverVersion};
 use crate::chat::persistent::{
     unsupported_wire, use_shared_acp_mux, use_shared_grok_mux, AgyAcpSessionHandle,
-    AntigravitySession, GrokPooledSessionHandle, GrokSession, OpenCodeServerSession,
-    PersistentControls, ANTIGRAVITY_DRIVER, GROK_DRIVER, OPENCODE_DRIVER,
+    AntigravitySession, ClaudeStreamSession, CodexAppServerSession, GrokPooledSessionHandle,
+    GrokSession, OpenCodeServerSession, PersistentControls, PiRpcSession, ANTIGRAVITY_DRIVER,
+    CLAUDE_DRIVER, GROK_DRIVER, OPENCODE_DRIVER, PI_DRIVER,
 };
 use crate::chat::session::{
     declared_session_mode, SessionManager, SessionMode, SessionTransport,
@@ -161,9 +163,10 @@ pub fn send_route(provider: &str, persistent_enabled: bool) -> SendRoute {
     if unsupported_wire(provider).is_some() {
         return SendRoute::OneShot;
     }
-    match declared.driver.as_str() {
-        ANTIGRAVITY_DRIVER | OPENCODE_DRIVER | GROK_DRIVER => SendRoute::Persistent,
-        _ => SendRoute::OneShot,
+    if declared.wire.is_supported() {
+        SendRoute::Persistent
+    } else {
+        SendRoute::OneShot
     }
 }
 
@@ -181,12 +184,10 @@ pub fn session_manager() -> &'static Mutex<SessionManager> {
 }
 
 fn normalize_provider_key(provider: &str) -> String {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "agy" | "antigravity" => "antigravity".to_string(),
-        "open-code" | "opencode" => "opencode".to_string(),
-        "claude-code" | "claude" => "claude".to_string(),
-        other => other.to_string(),
+    if let Some(canon) = crate::chat::models::canonical_thread_provider_id(provider) {
+        return canon.to_string();
     }
+    provider.trim().to_ascii_lowercase()
 }
 
 pub fn sync_thread_provider_session_id_for_provider(
@@ -245,6 +246,10 @@ pub enum TransportKind {
     Antigravity,
     OpenCodeServer,
     GrokAgent,
+    CodexAppServer,
+    ClaudeStream,
+    PiRpc,
+    GenericAcp,
 }
 
 /// A lasting transport chosen from the declaration, plus the version evidence
@@ -281,6 +286,10 @@ pub fn select_persistent_transport(
         ANTIGRAVITY_DRIVER => TransportKind::Antigravity,
         OPENCODE_DRIVER => TransportKind::OpenCodeServer,
         GROK_DRIVER => TransportKind::GrokAgent,
+        "codex" => TransportKind::CodexAppServer,
+        CLAUDE_DRIVER => TransportKind::ClaudeStream,
+        PI_DRIVER => TransportKind::PiRpc,
+        other if acp_spec(other).is_some() => TransportKind::GenericAcp,
         other => {
             return Err(format!(
                 "Unsupported: {other} declares a lasting wire but this build has no adapter for it"
@@ -289,7 +298,11 @@ pub fn select_persistent_transport(
     };
     let transport: Box<dyn SessionTransport> = match kind {
         TransportKind::Antigravity => {
-            if use_shared_acp_mux() {
+            let is_orchestrator = controls
+                .model
+                .as_deref()
+                .is_some_and(crate::chat::models::is_antigravity_orchestrator_model);
+            if use_shared_acp_mux() && !is_orchestrator {
                 Box::new(AgyAcpSessionHandle::new(controls))
             } else {
                 Box::new(AntigravitySession::new(controls))
@@ -301,6 +314,22 @@ pub fn select_persistent_transport(
                 Box::new(GrokPooledSessionHandle::new(controls))
             } else {
                 Box::new(GrokSession::new(controls))
+            }
+        }
+        TransportKind::CodexAppServer => Box::new(CodexAppServerSession::new(controls)),
+        TransportKind::ClaudeStream => Box::new(ClaudeStreamSession::new(controls)),
+        TransportKind::PiRpc => Box::new(PiRpcSession::new(controls)),
+        TransportKind::GenericAcp => {
+            let spec = acp_spec(declared.driver.as_str()).ok_or_else(|| {
+                format!(
+                    "Unsupported: {} is missing from the ACP specification registry",
+                    declared.driver
+                )
+            })?;
+            if spec.multiplex {
+                Box::new(PooledAcpSessionHandle::new(spec, controls))
+            } else {
+                Box::new(GenericAcpSession::new(spec, controls))
             }
         }
     };

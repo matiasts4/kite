@@ -76,6 +76,66 @@ pub(crate) fn normalize_acp_tool_name(raw: &str) -> Option<String> {
 }
 
 impl ToolCallTracker {
+    /// Returns `true` for recognized lifecycle/protocol frames whose `ingest()`
+    /// intentionally emits zero UI events (so runtime does not warn `unknownFrame`).
+    pub fn is_recognized_benign_frame(frame: &Value) -> bool {
+        if frame.get("type").and_then(Value::as_str) == Some("stream_event") {
+            return matches!(
+                frame.pointer("/event/type").and_then(Value::as_str),
+                Some(
+                    "content_block_delta"
+                        | "content_block_start"
+                        | "content_block_stop"
+                        | "message_start"
+                        | "message_delta"
+                        | "message_stop"
+                        | "ping"
+                )
+            );
+        }
+        if let Some(method) = frame.get("method").and_then(Value::as_str) {
+            return matches!(
+                method,
+                "thread/started"
+                    | "turn/started"
+                    | "thread/compacted"
+                    | "turn/diff/updated"
+                    | "item/mcpToolCall/progress"
+                    | "item/started"
+                    | "item/completed"
+                    | "item/reasoning/textDelta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "thread/tokenUsage/updated"
+                    | "item/plan/delta"
+                    | "turn/plan/updated"
+            );
+        }
+        if let Some(kind) = frame.get("type").and_then(Value::as_str) {
+            return matches!(
+                kind,
+                "agent_start"
+                    | "agent_end"
+                    | "message_start"
+                    | "message_end"
+                    | "turn_end"
+                    | "auto_compaction_start"
+                    | "auto_compaction_end"
+                    | "auto_retry_start"
+                    | "auto_retry_end"
+                    | "available_commands_update"
+                    | "session_info_update"
+                    | "hook_execution"
+                    | "config_option_update"
+                    | "current_mode_update"
+                    | "mode_update"
+                    | "commands_update"
+                    | "user_message_chunk"
+                    | "step_start"
+            );
+        }
+        false
+    }
+
     pub fn snapshot(&self, id: &str) -> Option<&ToolCallSnapshot> {
         self.calls.get(id)
     }
@@ -98,7 +158,10 @@ impl ToolCallTracker {
         if let Some(event) = reverse_request(frame) {
             return vec![event];
         }
-        let update = frame.pointer("/params/update").unwrap_or(frame);
+        let update = frame
+            .pointer("/params/update")
+            .or_else(|| frame.get("params"))
+            .unwrap_or(frame);
         let kind = update
             .get("sessionUpdate")
             .or_else(|| update.get("type"))
@@ -106,30 +169,141 @@ impl ToolCallTracker {
             .and_then(Value::as_str)
             .unwrap_or("");
         match kind {
-            "tool_call" | "tool_use" => {
+            "tool_call" | "tool_use" | "tool_execution_start" => {
                 let snap = self.merge_tool(update, true);
                 vec![ProviderTurnEvent::ToolCallUpdated { tool: snap }]
             }
-            "tool_call_update" => {
-                let snap = self.merge_tool(update, false);
+            "tool_call_update" | "tool_execution_update" | "tool_execution_end" => {
+                let mut normalized = update.clone();
+                if kind == "tool_execution_end" {
+                    let status = if update.get("isError").and_then(Value::as_bool) == Some(true) {
+                        "failed"
+                    } else {
+                        "completed"
+                    };
+                    if let Some(obj) = normalized.as_object_mut() {
+                        obj.entry("status").or_insert_with(|| json!(status));
+                    }
+                }
+                let snap = self.merge_tool(&normalized, false);
                 vec![ProviderTurnEvent::ToolCallUpdated { tool: snap }]
             }
-            "tool_call_content_chunk" => {
+            "tool_call_content_chunk"
+            | "item/commandExecution/outputDelta"
+            | "item/fileChange/outputDelta" => {
                 let snap = self.append_chunk(update);
                 vec![ProviderTurnEvent::ToolCallUpdated { tool: snap }]
             }
-            "agent_message_chunk" | "content_delta" | "text_delta" => text_delta(update),
-            "agent_thought_chunk" | "thought_delta" | "thinking" | "reasoning" => {
-                reasoning_delta(update)
+            "item/mcpToolCall/progress" => {
+                let has_text = ["message", "delta", "text", "content"].iter().any(|key| {
+                    update
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                });
+                if has_text {
+                    let snap = self.append_chunk(update);
+                    vec![ProviderTurnEvent::ToolCallUpdated { tool: snap }]
+                } else {
+                    Vec::new()
+                }
             }
-            "plan" | "plan_update" | "x.ai/exit_plan_mode" | "_x.ai/exit_plan_mode" => {
-                vec![plan_event(update)]
+            "item/started" | "item/completed" => {
+                let item_val = update.get("item").unwrap_or(update);
+                let item_type = item_val.get("type").and_then(Value::as_str).unwrap_or("");
+                if matches!(item_type, "agentMessage" | "userMessage" | "reasoning") {
+                    Vec::new()
+                } else {
+                    let snap = self.merge_tool(item_val, kind == "item/started");
+                    vec![ProviderTurnEvent::ToolCallUpdated { tool: snap }]
+                }
             }
-            "session/request_permission" | "permission/request" => {
+            "agent_message_chunk" | "content_delta" | "text_delta" | "item/agentMessage/delta" => {
+                text_delta(update)
+            }
+            "agent_thought_chunk"
+            | "thought_delta"
+            | "thinking"
+            | "reasoning"
+            | "item/reasoning/textDelta"
+            | "item/reasoning/summaryTextDelta" => reasoning_delta(update),
+            "plan"
+            | "plan_update"
+            | "x.ai/exit_plan_mode"
+            | "_x.ai/exit_plan_mode"
+            | "cursor/create_plan"
+            | "turn/plan/updated"
+            | "item/plan/delta" => {
+                let ev = plan_event(update);
+                if matches!(
+                    &ev,
+                    ProviderTurnEvent::PlanUpdated { body, title, .. }
+                        if body.is_empty() && title == "Plan"
+                ) {
+                    Vec::new()
+                } else {
+                    vec![ev]
+                }
+            }
+            "session/request_permission"
+            | "permission/request"
+            | "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "execCommandApproval"
+            | "applyPatchApproval"
+            | "mcpServer/elicitation/request"
+            | "elicitation/create" => {
                 vec![approval_event(frame)]
             }
-            "turn_completed" | "turn_complete" | "turn.completed" | "usage_update" | "step_finish" => {
-                usage_events(update, frame)
+            "turn_completed"
+            | "turn_complete"
+            | "turn.completed"
+            | "turn/completed"
+            | "usage_update"
+            | "thread/tokenUsage/updated"
+            | "step_finish"
+            | "result" => usage_events(update, frame),
+            "system" => {
+                let sid = frame
+                    .get("session_id")
+                    .or_else(|| update.get("session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if sid.is_some() {
+                    vec![ProviderTurnEvent::SessionStarted {
+                        provider_session_id: sid,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            "stream_event" => {
+                let Some(ev) = frame.get("event") else {
+                    return Vec::new();
+                };
+                match ev.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "content_block_delta" => {
+                        let delta = ev.get("delta").unwrap_or(&Value::Null);
+                        match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "thinking_delta" => reasoning_delta(delta),
+                            "text_delta" => text_delta(delta),
+                            _ => Vec::new(),
+                        }
+                    }
+                    "content_block_start" => {
+                        let block = ev.get("content_block").unwrap_or(&Value::Null);
+                        match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "tool_use" => {
+                                let snap = self.merge_tool(block, true);
+                                vec![ProviderTurnEvent::ToolCallUpdated { tool: snap }]
+                            }
+                            "thinking" => reasoning_delta(block),
+                            _ => Vec::new(),
+                        }
+                    }
+                    "message_start" | "message_delta" => usage_events(ev, frame),
+                    _ => Vec::new(),
+                }
             }
             "available_commands_update"
             | "session_info_update"
@@ -139,7 +313,20 @@ impl ToolCallTracker {
             | "mode_update"
             | "commands_update"
             | "user_message_chunk"
-            | "step_start" => Vec::new(),
+            | "step_start"
+            | "thread/started"
+            | "turn/started"
+            | "thread/compacted"
+            | "turn/diff/updated"
+            | "agent_start"
+            | "agent_end"
+            | "message_start"
+            | "message_end"
+            | "turn_end"
+            | "auto_compaction_start"
+            | "auto_compaction_end"
+            | "auto_retry_start"
+            | "auto_retry_end" => Vec::new(),
             _ if frame.get("method").is_some() || frame.get("type").is_some() => {
                 vec![ProviderTurnEvent::Notice {
                     code: "unknownFrame".into(),
@@ -440,6 +627,9 @@ impl ToolCallTracker {
         let chunk = update
             .get("content")
             .or_else(|| update.get("text"))
+            .or_else(|| update.get("delta"))
+            .or_else(|| update.pointer("/delta/text"))
+            .or_else(|| update.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let entry = self.calls.entry(id.clone()).or_insert_with(|| ToolCallSnapshot {

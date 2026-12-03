@@ -4,34 +4,232 @@ use crate::terminal::SpawnMode;
 use portable_pty::CommandBuilder;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptArgStyle {
+    Positional,
+    PositionalWithDashGuard,
+    FlagValue(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeArgStyle {
+    None,
+    FlagValue(&'static str),
+    FlagValueOrContinue {
+        flag: &'static str,
+        continue_flag: &'static str,
+    },
+    SessionFile(&'static str),
+    FlagOnResumeOrContinue(&'static str),
+    ClaudeSession,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TuiLauncherSpec {
+    pub id: &'static str,
+    pub aliases: &'static [&'static str],
+    pub programs: &'static [&'static str],
+    pub base_args: &'static [&'static str],
+    pub auto_approve_args: &'static [&'static str],
+    pub system_prompt_flag: Option<&'static str>,
+    pub prompt_style: PromptArgStyle,
+    pub resume_style: ResumeArgStyle,
+    pub pass_prompt_on_resume: bool,
+}
+
+impl TuiLauncherSpec {
+    pub const fn simple(
+        id: &'static str,
+        aliases: &'static [&'static str],
+        programs: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            aliases,
+            programs,
+            base_args: &[],
+            auto_approve_args: &[],
+            system_prompt_flag: None,
+            prompt_style: PromptArgStyle::Positional,
+            resume_style: ResumeArgStyle::None,
+            pass_prompt_on_resume: false,
+        }
+    }
+}
+
+pub const TUI_LAUNCHERS: &[TuiLauncherSpec] = &[
+    TuiLauncherSpec {
+        id: "claude-code",
+        aliases: &["claude"],
+        programs: &["claude"],
+        base_args: &[],
+        auto_approve_args: &["--permission-mode", "bypassPermissions"],
+        system_prompt_flag: Some("--system-prompt"),
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::ClaudeSession,
+        pass_prompt_on_resume: true,
+    },
+    TuiLauncherSpec {
+        id: "codex",
+        aliases: &[],
+        programs: &["codex"],
+        base_args: &[],
+        auto_approve_args: &["--approve-for-me"],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::FlagValue("resume"),
+        pass_prompt_on_resume: true,
+    },
+    TuiLauncherSpec {
+        id: "cursor",
+        aliases: &["cursor-agent"],
+        programs: &["cursor-agent", "agent"],
+        base_args: &[],
+        auto_approve_args: &[],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::FlagValue("--resume"),
+        pass_prompt_on_resume: false,
+    },
+    TuiLauncherSpec {
+        id: "gemini",
+        aliases: &[],
+        programs: &["gemini"],
+        base_args: &[],
+        auto_approve_args: &[],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::SessionFile("--session-file"),
+        pass_prompt_on_resume: false,
+    },
+    TuiLauncherSpec::simple("github-copilot", &["copilot"], &["copilot"]),
+    TuiLauncherSpec {
+        id: "droid",
+        aliases: &[],
+        programs: &["droid"],
+        base_args: &[],
+        auto_approve_args: &[],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::FlagValue("--resume"),
+        pass_prompt_on_resume: false,
+    },
+    TuiLauncherSpec {
+        id: "open-code",
+        aliases: &["opencode"],
+        programs: &["opencode"],
+        base_args: &[],
+        auto_approve_args: &["--auto"],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::FlagValue("--prompt"),
+        resume_style: ResumeArgStyle::FlagValue("--session"),
+        pass_prompt_on_resume: true,
+    },
+    TuiLauncherSpec::simple("deep-seek", &["deepseek"], &["deepseek"]),
+    TuiLauncherSpec {
+        id: "grok",
+        aliases: &[],
+        programs: &["grok"],
+        base_args: &[],
+        auto_approve_args: &["--always-approve"],
+        system_prompt_flag: Some("--system-prompt-override"),
+        prompt_style: PromptArgStyle::PositionalWithDashGuard,
+        resume_style: ResumeArgStyle::FlagValue("-r"),
+        pass_prompt_on_resume: true,
+    },
+    TuiLauncherSpec {
+        id: "kimi",
+        aliases: &[],
+        programs: &["kimi"],
+        base_args: &[],
+        auto_approve_args: &[],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::FlagValue("--session"),
+        pass_prompt_on_resume: false,
+    },
+    TuiLauncherSpec::simple("amp", &[], &["amp"]),
+    TuiLauncherSpec {
+        id: "antigravity",
+        aliases: &["agy"],
+        programs: &["agy"],
+        base_args: &[],
+        auto_approve_args: &["--dangerously-skip-permissions"],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::FlagValue("-i"),
+        resume_style: ResumeArgStyle::FlagValue("--conversation"),
+        pass_prompt_on_resume: true,
+    },
+    TuiLauncherSpec {
+        id: "gentle-shell",
+        aliases: &["gentleshell", "gentle", "gentle-pi"],
+        programs: &["gentle-shell", "pi"],
+        base_args: &["--tui-mode", "regular"],
+        auto_approve_args: &["--approve"],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::FlagValueOrContinue {
+            flag: "--session",
+            continue_flag: "--continue",
+        },
+        pass_prompt_on_resume: true,
+    },
+    TuiLauncherSpec {
+        id: "aider",
+        aliases: &[],
+        programs: &["aider"],
+        base_args: &[],
+        auto_approve_args: &[],
+        system_prompt_flag: None,
+        prompt_style: PromptArgStyle::Positional,
+        resume_style: ResumeArgStyle::FlagOnResumeOrContinue("--restore-chat-history"),
+        pass_prompt_on_resume: false,
+    },
+    TuiLauncherSpec::simple("muse", &[], &["muse"]),
+    TuiLauncherSpec::simple("opencode2", &["open-code-2", "opencode-2"], &["opencode2"]),
+    TuiLauncherSpec::simple("kiro", &["kiro-cli"], &["kiro-cli"]),
+    TuiLauncherSpec::simple("cline", &[], &["cline"]),
+    TuiLauncherSpec::simple("goose", &[], &["goose"]),
+    TuiLauncherSpec::simple("qwen-code", &["qwen"], &["qwen"]),
+    TuiLauncherSpec::simple("hermes", &[], &["hermes"]),
+    TuiLauncherSpec::simple("aug", &["auggie", "augment"], &["auggie"]),
+    TuiLauncherSpec::simple("devin", &[], &["devin"]),
+    TuiLauncherSpec::simple("omp", &["oh-my-pi"], &["omp"]),
+    TuiLauncherSpec::simple("kilo", &["kilocode", "kilo-code"], &["kilo"]),
+    TuiLauncherSpec::simple("mimo-code", &["mimo", "mimocode"], &["mimo"]),
+    TuiLauncherSpec::simple("codebuddy", &["code-buddy"], &["codebuddy"]),
+    TuiLauncherSpec::simple("pi", &["pi-coding-agent"], &["pi"]),
+    TuiLauncherSpec::simple("qoder", &["qodercli"], &["qodercli", "qoder"]),
+];
+
+pub fn lookup_tui_launcher(engine: &str) -> Option<&'static TuiLauncherSpec> {
+    let key = engine.trim();
+    if key.is_empty() {
+        return None;
+    }
+    TUI_LAUNCHERS.iter().find(|spec| {
+        spec.id.eq_ignore_ascii_case(key)
+            || spec
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(key))
+    })
+}
+
+pub fn canonical_tui_launcher_id(engine: &str) -> Option<&'static str> {
+    lookup_tui_launcher(engine)
+        .or_else(|| lookup_tui_launcher(&canonical_agent_engine(engine)))
+        .map(|spec| spec.id)
+}
+
 pub fn is_agent_cli_engine(engine: &str) -> bool {
-    let canonical = canonical_agent_engine(engine);
-    matches!(
-        canonical.as_str(),
-        "claude-code" | "codex" | "gemini" | "open-code" | "cursor" | "grok" | "antigravity"
-    ) || !program_names(&canonical).is_empty()
-        || !program_names(engine.trim()).is_empty()
+    canonical_tui_launcher_id(engine).is_some()
 }
 
 pub fn program_names(engine: &str) -> &'static [&'static str] {
-    match engine {
-        "claude-code" | "claude" => &["claude"],
-        "codex" => &["codex"],
-        "cursor" => &["cursor-agent", "agent"],
-        "gemini" => &["gemini"],
-        "github-copilot" => &["copilot"],
-        "droid" => &["droid"],
-        "open-code" | "opencode" => &["opencode"],
-        "deep-seek" | "deepseek" => &["deepseek"],
-        "grok" => &["grok"],
-        "kimi" => &["kimi"],
-        "amp" => &["amp"],
-        "antigravity" | "agy" => &["agy"],
-        "gentle-shell" | "gentleshell" | "gentle" | "gentle-pi" => &["gentle-shell", "pi"],
-        "aider" => &["aider"],
-        "muse" => &["muse"],
-        _ => &[],
-    }
+    lookup_tui_launcher(engine)
+        .map(|spec| spec.programs)
+        .unwrap_or(&[])
 }
 
 pub fn resolve_raw_program(word: &str) -> Option<String> {
@@ -204,42 +402,119 @@ pub fn query_registry_path(key: &str, val_name: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
+static REGISTRY_PATH_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<Option<Option<std::ffi::OsString>>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+static PATH_ENV_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(windows)]
+fn registry_path_cache() -> &'static std::sync::RwLock<Option<Option<std::ffi::OsString>>> {
+    REGISTRY_PATH_CACHE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+#[cfg(windows)]
+fn merge_into_process_path(fresh_path: &std::ffi::OsStr) {
+    let _guard = PATH_ENV_SYNC_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let curr = std::env::var("PATH").unwrap_or_default();
+    let updated = merge_process_and_registry_path(&curr, &fresh_path.to_string_lossy());
+    if updated != curr {
+        std::env::set_var("PATH", updated);
+    }
+}
+
+pub fn invalidate_registry_path_cache() {
+    #[cfg(windows)]
+    if let Ok(mut guard) = registry_path_cache().write() {
+        *guard = None;
+    }
+}
+
+pub fn refresh_process_path_from_registry() {
+    #[cfg(windows)]
+    {
+        invalidate_registry_path_cache();
+        if let Some(fresh_path) = fresh_registry_path() {
+            merge_into_process_path(&fresh_path);
+        }
+    }
+}
+
+#[cfg(windows)]
 pub fn fresh_registry_path() -> Option<std::ffi::OsString> {
-    static CACHED: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-    CACHED
-        .get_or_init(|| {
-            let query_keys = [
-                ("HKCU\\Environment", "Path"),
-                (
-                    "HKLM\\System\\CurrentControlSet\\Control\\Session Manager\\Environment",
-                    "Path",
-                ),
-            ];
-            let mut parts = Vec::new();
-            for (key, val_name) in query_keys {
-                if let Some(val) = query_registry_path(key, val_name) {
-                    parts.push(val);
-                }
-            }
-            if parts.is_empty() {
-                None
-            } else {
-                Some(std::ffi::OsString::from(parts.join(";")))
-            }
-        })
-        .clone()
+    if let Ok(guard) = registry_path_cache().read() {
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+    }
+
+    let query_keys = [
+        ("HKCU\\Environment", "Path"),
+        (
+            "HKLM\\System\\CurrentControlSet\\Control\\Session Manager\\Environment",
+            "Path",
+        ),
+    ];
+    let mut parts = Vec::new();
+    for (key, val_name) in query_keys {
+        if let Some(val) = query_registry_path(key, val_name) {
+            parts.push(val);
+        }
+    }
+    let computed = if parts.is_empty() {
+        None
+    } else {
+        Some(std::ffi::OsString::from(parts.join(";")))
+    };
+
+    if let Ok(mut guard) = registry_path_cache().write() {
+        *guard = Some(computed.clone());
+    }
+    computed
+}
+
+fn normalize_path_segment_key(seg: &str) -> String {
+    let trimmed = seg.trim().trim_matches('"');
+    if cfg!(windows) {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.len() == 3
+            && lower.as_bytes()[1] == b':'
+            && (lower.ends_with('\\') || lower.ends_with('/'))
+        {
+            format!("{}:\\", lower.as_bytes()[0] as char)
+        } else {
+            lower.trim_end_matches(['\\', '/']).to_string()
+        }
+    } else {
+        let trimmed_slash = trimmed.trim_end_matches('/');
+        if trimmed_slash.is_empty() && !trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            trimmed_slash.to_string()
+        }
+    }
 }
 
 fn merge_process_and_registry_path(curr: &str, fresh: &str) -> String {
-    let curr_trimmed = curr.trim();
-    let fresh_trimmed = fresh.trim();
-    if curr_trimmed.is_empty() {
-        fresh_trimmed.to_string()
-    } else if fresh_trimmed.is_empty() {
-        curr_trimmed.to_string()
-    } else {
-        format!("{curr_trimmed};{fresh_trimmed}")
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    for raw in [curr, fresh] {
+        for part in raw.split(sep) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = normalize_path_segment_key(trimmed);
+            if !key.is_empty() && seen.insert(key) {
+                merged.push(trimmed.to_string());
+            }
+        }
     }
+    merged.join(if cfg!(windows) { ";" } else { ":" })
 }
 
 pub fn where_program(name: &str) -> Option<String> {
@@ -250,15 +525,154 @@ pub fn where_program(name: &str) -> Option<String> {
     {
         if let Some(fresh_path) = fresh_registry_path() {
             if let Some(found) = search_path_var(name, Some(fresh_path.clone())) {
-                if let Ok(curr) = std::env::var("PATH") {
-                    let updated = merge_process_and_registry_path(&curr, &fresh_path.to_string_lossy());
-                    std::env::set_var("PATH", updated);
-                }
+                merge_into_process_path(&fresh_path);
                 return Some(found);
             }
         }
     }
     None
+}
+
+pub(crate) fn known_program_candidates(
+    name: &str,
+    local: &str,
+    appdata: &str,
+    home: &str,
+) -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if name == "agy" && !local.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(local)
+                .join("agy")
+                .join("bin")
+                .join("agy.exe"),
+        );
+    }
+    if name == "codex" && !local.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(local)
+                .join("Programs")
+                .join("OpenAI")
+                .join("Codex")
+                .join("bin")
+                .join("codex.exe"),
+        );
+        candidates.push(
+            std::path::PathBuf::from(local)
+                .join("Programs")
+                .join("OpenAI")
+                .join("codex.exe"),
+        );
+    }
+    if name == "kimi" && !home.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".kimi-code")
+                .join("bin")
+                .join("kimi.exe"),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".kimi-code")
+                .join("bin")
+                .join("kimi"),
+        );
+    }
+    if name == "cursor-agent" && !local.is_empty() {
+        let dir = std::path::PathBuf::from(local).join("cursor-agent");
+        candidates.push(dir.join("cursor-agent.exe"));
+        candidates.push(dir.join("cursor-agent.cmd"));
+        candidates.push(dir.join("cursor-agent.ps1"));
+    }
+    if name == "grok" && !home.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".grok")
+                .join("bin")
+                .join("grok.exe"),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".grok")
+                .join("bin")
+                .join("grok"),
+        );
+    }
+    if name == "npm" && !local.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(local)
+                .join("Programs")
+                .join("nodejs")
+                .join("npm.cmd"),
+        );
+    }
+    if !home.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(format!(".{name}"))
+                .join("bin")
+                .join(format!("{name}.exe")),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(format!(".{name}"))
+                .join("bin")
+                .join(name),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join("bin")
+                .join(format!("{name}.exe")),
+        );
+        candidates.push(std::path::PathBuf::from(home).join("bin").join(name));
+    }
+    if !appdata.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(appdata)
+                .join("npm")
+                .join(format!("{name}.cmd")),
+        );
+        candidates.push(
+            std::path::PathBuf::from(appdata)
+                .join("npm")
+                .join(format!("{name}.exe")),
+        );
+    }
+    if !home.is_empty() {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join(format!("{name}.exe")),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join(name),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".cargo")
+                .join("bin")
+                .join(format!("{name}.exe")),
+        );
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".cargo")
+                .join("bin")
+                .join(name),
+        );
+    }
+    if !local.is_empty() {
+        let winget_links = std::path::PathBuf::from(local)
+            .join("Microsoft")
+            .join("WinGet")
+            .join("Links");
+        candidates.push(winget_links.join(format!("{name}.exe")));
+        candidates.push(winget_links.join(format!("{name}.cmd")));
+    }
+    candidates
 }
 
 pub fn known_program_path(name: &str) -> Option<String> {
@@ -267,78 +681,14 @@ pub fn known_program_path(name: &str) -> Option<String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_default();
-    let mut candidates = Vec::new();
-    if name == "agy" {
-        candidates.push(
-            std::path::PathBuf::from(&local)
-                .join("agy")
-                .join("bin")
-                .join("agy.exe"),
-        );
+    let mut candidates = known_program_candidates(name, &local, &appdata, &home);
+    if name == "npm" {
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            if !pf.is_empty() {
+                candidates.push(std::path::PathBuf::from(pf).join("nodejs").join("npm.cmd"));
+            }
+        }
     }
-    if name == "codex" {
-        candidates.push(
-            std::path::PathBuf::from(&local)
-                .join("Programs")
-                .join("OpenAI")
-                .join("codex.exe"),
-        );
-    }
-    if name == "grok" {
-        candidates.push(
-            std::path::PathBuf::from(&home)
-                .join(".grok")
-                .join("bin")
-                .join("grok.exe"),
-        );
-        candidates.push(
-            std::path::PathBuf::from(&home)
-                .join(".grok")
-                .join("bin")
-                .join("grok"),
-        );
-    }
-    candidates.push(
-        std::path::PathBuf::from(&home)
-            .join(format!(".{name}"))
-            .join("bin")
-            .join(format!("{name}.exe")),
-    );
-    candidates.push(
-        std::path::PathBuf::from(&home)
-            .join(format!(".{name}"))
-            .join("bin")
-            .join(name),
-    );
-    candidates.push(
-        std::path::PathBuf::from(&appdata)
-            .join("npm")
-            .join(format!("{name}.cmd")),
-    );
-    candidates.push(
-        std::path::PathBuf::from(&home)
-            .join(".local")
-            .join("bin")
-            .join(format!("{name}.exe")),
-    );
-    candidates.push(
-        std::path::PathBuf::from(&home)
-            .join(".local")
-            .join("bin")
-            .join(name),
-    );
-    candidates.push(
-        std::path::PathBuf::from(&home)
-            .join(".cargo")
-            .join("bin")
-            .join(format!("{name}.exe")),
-    );
-    candidates.push(
-        std::path::PathBuf::from(&home)
-            .join(".cargo")
-            .join("bin")
-            .join(name),
-    );
     candidates
         .into_iter()
         .find(|path| path.is_file())
@@ -457,6 +807,68 @@ pub fn sanitize_cli_system_prompt(sys: &str) -> String {
     }
 }
 
+fn non_empty_session_id(id: &Option<String>) -> Option<&str> {
+    id.as_deref().filter(|s| !s.is_empty())
+}
+
+fn push_claude_fresh_session_args(session_id: &str, args: &mut Vec<String>) -> Option<String> {
+    let target_uuid = if Uuid::parse_str(session_id).is_ok() {
+        session_id.to_string()
+    } else {
+        Uuid::new_v4().to_string()
+    };
+    args.push("--session-id".to_string());
+    args.push(target_uuid.clone());
+    Some(target_uuid)
+}
+
+fn push_claude_resume_session_args(
+    session_id: &str,
+    cwd: &str,
+    provider_session_id: &Option<String>,
+    args: &mut Vec<String>,
+) -> Option<String> {
+    let candidate_id = non_empty_session_id(provider_session_id).or_else(|| {
+        if Uuid::parse_str(session_id).is_ok() {
+            Some(session_id)
+        } else {
+            None
+        }
+    });
+    if let Some(id) = candidate_id {
+        if claude_session_file_exists(cwd, id) {
+            args.push("--resume".to_string());
+            args.push(id.to_string());
+            return Some(id.to_string());
+        }
+    }
+    let fresh_uuid = candidate_id
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    args.push("--session-id".to_string());
+    args.push(fresh_uuid.clone());
+    Some(fresh_uuid)
+}
+
+fn push_prompt_args(style: PromptArgStyle, prompt: &str, args: &mut Vec<String>) {
+    match style {
+        PromptArgStyle::Positional => {
+            args.push(prompt.to_string());
+        }
+        PromptArgStyle::PositionalWithDashGuard => {
+            if prompt.trim_start().starts_with('-') {
+                args.push("--".to_string());
+            }
+            args.push(prompt.to_string());
+        }
+        PromptArgStyle::FlagValue(flag) => {
+            args.push(flag.to_string());
+            args.push(prompt.to_string());
+        }
+    }
+}
+
 pub fn build_agent_cli_args_ext(
     engine: &str,
     session_id: &str,
@@ -466,250 +878,95 @@ pub fn build_agent_cli_args_ext(
     auto_approve: bool,
     system_prompt: Option<&str>,
 ) -> (Vec<String>, Option<String>) {
-    let canonical = canonical_agent_engine(engine);
     let mut args: Vec<String> = Vec::new();
     let mut bound_id: Option<String> = None;
+    let is_fresh_or_agent = matches!(mode, SpawnMode::Fresh | SpawnMode::Agent { .. });
+
+    let Some(spec) =
+        lookup_tui_launcher(engine).or_else(|| lookup_tui_launcher(&canonical_agent_engine(engine)))
+    else {
+        if is_fresh_or_agent {
+            if let Some(prompt) = initial_prompt {
+                args.push(prompt.to_string());
+            }
+        }
+        return (args, bound_id);
+    };
+
+    for &base_arg in spec.base_args {
+        args.push(base_arg.to_string());
+    }
 
     match mode {
         SpawnMode::Fresh | SpawnMode::Agent { .. } => {
-            match canonical.as_str() {
-                "grok" => {
-                    if auto_approve {
-                        args.push("--always-approve".to_string());
-                    }
-                    if let Some(sys) = system_prompt {
-                        args.push("--system-prompt-override".to_string());
-                        args.push(sanitize_cli_system_prompt(sys));
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        if prompt.trim_start().starts_with('-') {
-                            args.push("--".to_string());
-                        }
-                        args.push(prompt.to_string());
-                    }
-                }
-                "codex" => {
-                    if auto_approve {
-                        args.push("--approve-for-me".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
-                "antigravity" => {
-                    if auto_approve {
-                        args.push("--dangerously-skip-permissions".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push("-i".to_string());
-                        args.push(prompt.to_string());
-                    }
-                }
-                "claude-code" => {
-                    let target_uuid = if Uuid::parse_str(session_id).is_ok() {
-                        session_id.to_string()
-                    } else {
-                        Uuid::new_v4().to_string()
-                    };
-                    args.push("--session-id".to_string());
-                    args.push(target_uuid.clone());
-                    bound_id = Some(target_uuid);
-
-                    if auto_approve {
-                        args.push("--permission-mode".to_string());
-                        args.push("bypassPermissions".to_string());
-                    }
-                    if let Some(sys) = system_prompt {
-                        args.push("--system-prompt".to_string());
-                        args.push(sanitize_cli_system_prompt(sys));
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
-                "open-code" => {
-                    if auto_approve {
-                        args.push("--auto".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push("--prompt".to_string());
-                        args.push(prompt.to_string());
-                    }
-                }
-                "gentle-shell" => {
-                    args.push("--tui-mode".to_string());
-                    args.push("regular".to_string());
-                    if auto_approve {
-                        args.push("--approve".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
-                _ => {
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
+            if spec.resume_style == ResumeArgStyle::ClaudeSession {
+                bound_id = push_claude_fresh_session_args(session_id, &mut args);
             }
         }
         SpawnMode::Resume {
             provider_session_id,
             allow_continue_fallback,
             ..
-        } => {
-            match canonical.as_str() {
-                "antigravity" => {
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("--conversation".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    }
-                    if auto_approve {
-                        args.push("--dangerously-skip-permissions".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push("-i".to_string());
-                        args.push(prompt.to_string());
-                    }
+        } => match spec.resume_style {
+            ResumeArgStyle::None => {}
+            ResumeArgStyle::FlagValue(flag) => {
+                if let Some(id) = non_empty_session_id(provider_session_id) {
+                    args.push(flag.to_string());
+                    args.push(id.to_string());
+                    bound_id = Some(id.to_string());
                 }
-                "codex" => {
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("resume".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    }
-                    if auto_approve {
-                        args.push("--approve-for-me".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
-                "claude-code" => {
-                    let candidate_id = provider_session_id
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            if Uuid::parse_str(session_id).is_ok() {
-                                Some(session_id)
-                            } else {
-                                None
-                            }
-                        });
-                    if let Some(id) = candidate_id {
-                        if claude_session_file_exists(cwd, id) {
-                            args.push("--resume".to_string());
-                            args.push(id.to_string());
-                            bound_id = Some(id.to_string());
-                        } else {
-                            let fresh_uuid = candidate_id
-                                .filter(|id| Uuid::parse_str(id).is_ok())
-                                .map(str::to_string)
-                                .unwrap_or_else(|| Uuid::new_v4().to_string());
-                            args.push("--session-id".to_string());
-                            args.push(fresh_uuid.clone());
-                            bound_id = Some(fresh_uuid);
-                        }
-                    } else {
-                        let fresh_uuid = Uuid::new_v4().to_string();
-                        args.push("--session-id".to_string());
-                        args.push(fresh_uuid.clone());
-                        bound_id = Some(fresh_uuid);
-                    }
-                    if auto_approve {
-                        args.push("--permission-mode".to_string());
-                        args.push("bypassPermissions".to_string());
-                    }
-                    if let Some(sys) = system_prompt {
-                        args.push("--system-prompt".to_string());
-                        args.push(sanitize_cli_system_prompt(sys));
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
-                "open-code" => {
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("--session".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    }
-                    if auto_approve {
-                        args.push("--auto".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push("--prompt".to_string());
-                        args.push(prompt.to_string());
-                    }
-                }
-                "grok" => {
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("-r".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    }
-                    if auto_approve {
-                        args.push("--always-approve".to_string());
-                    }
-                    if let Some(sys) = system_prompt {
-                        args.push("--system-prompt-override".to_string());
-                        args.push(sanitize_cli_system_prompt(sys));
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        if prompt.trim_start().starts_with('-') {
-                            args.push("--".to_string());
-                        }
-                        args.push(prompt.to_string());
-                    }
-                }
-                "gemini" => {
-                    if let Some(id_or_path) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        if std::path::Path::new(id_or_path).is_file() {
-                            args.push("--session-file".to_string());
-                            args.push(id_or_path.to_string());
-                            bound_id = Some(id_or_path.to_string());
-                        }
-                    }
-                }
-                "kimi" => {
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("--session".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    }
-                }
-                "cursor" | "droid" => {
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("--resume".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    }
-                }
-                "aider" => {
-                    if *allow_continue_fallback || provider_session_id.is_some() {
-                        args.push("--restore-chat-history".to_string());
-                    }
-                }
-                "gentle-shell" => {
-                    args.push("--tui-mode".to_string());
-                    args.push("regular".to_string());
-                    if let Some(id) = provider_session_id.as_deref().filter(|s| !s.is_empty()) {
-                        args.push("--session".to_string());
-                        args.push(id.to_string());
-                        bound_id = Some(id.to_string());
-                    } else if *allow_continue_fallback {
-                        args.push("--continue".to_string());
-                    }
-                    if auto_approve {
-                        args.push("--approve".to_string());
-                    }
-                    if let Some(prompt) = initial_prompt {
-                        args.push(prompt.to_string());
-                    }
-                }
-                _ => {}
             }
+            ResumeArgStyle::FlagValueOrContinue {
+                flag,
+                continue_flag,
+            } => {
+                if let Some(id) = non_empty_session_id(provider_session_id) {
+                    args.push(flag.to_string());
+                    args.push(id.to_string());
+                    bound_id = Some(id.to_string());
+                } else if *allow_continue_fallback {
+                    args.push(continue_flag.to_string());
+                }
+            }
+            ResumeArgStyle::SessionFile(flag) => {
+                if let Some(id_or_path) = non_empty_session_id(provider_session_id) {
+                    if std::path::Path::new(id_or_path).is_file() {
+                        args.push(flag.to_string());
+                        args.push(id_or_path.to_string());
+                        bound_id = Some(id_or_path.to_string());
+                    }
+                }
+            }
+            ResumeArgStyle::FlagOnResumeOrContinue(flag) => {
+                if *allow_continue_fallback || provider_session_id.is_some() {
+                    args.push(flag.to_string());
+                }
+            }
+            ResumeArgStyle::ClaudeSession => {
+                bound_id = push_claude_resume_session_args(
+                    session_id,
+                    cwd,
+                    provider_session_id,
+                    &mut args,
+                );
+            }
+        },
+    }
+
+    if auto_approve {
+        for &arg in spec.auto_approve_args {
+            args.push(arg.to_string());
+        }
+    }
+
+    if let (Some(flag), Some(sys)) = (spec.system_prompt_flag, system_prompt) {
+        args.push(flag.to_string());
+        args.push(sanitize_cli_system_prompt(sys));
+    }
+
+    if is_fresh_or_agent || spec.pass_prompt_on_resume {
+        if let Some(prompt) = initial_prompt {
+            push_prompt_args(spec.prompt_style, prompt, &mut args);
         }
     }
 
@@ -759,5 +1016,522 @@ mod path_precedence_tests {
             merge_process_and_registry_path("C:\\sandbox\\bin", ""),
             "C:\\sandbox\\bin"
         );
+    }
+}
+
+#[cfg(test)]
+mod tui_launcher_tests {
+    use super::{
+        build_agent_cli_args_ext, build_agent_launch_command, canonical_tui_launcher_id,
+        is_agent_cli_engine, lookup_tui_launcher, program_names, AGENT_TERMINAL_UTF8_PREAMBLE,
+        TUI_LAUNCHERS,
+    };
+    use crate::terminal::SpawnMode;
+    use std::collections::HashSet;
+
+    const NEW_ENGINES: &[(&str, &str)] = &[
+        ("opencode2", "opencode2"),
+        ("kiro", "kiro-cli"),
+        ("cline", "cline"),
+        ("goose", "goose"),
+        ("qwen-code", "qwen"),
+        ("hermes", "hermes"),
+        ("aug", "auggie"),
+        ("devin", "devin"),
+        ("omp", "omp"),
+        ("kilo", "kilo"),
+        ("mimo-code", "mimo"),
+        ("codebuddy", "codebuddy"),
+        ("pi", "pi"),
+    ];
+
+    #[test]
+    fn all_13_new_tui_engines_resolve_lookup_program_names_and_cli_detection() {
+        for &(engine, command) in NEW_ENGINES {
+            let spec = lookup_tui_launcher(engine)
+                .unwrap_or_else(|| panic!("missing launcher spec for {engine}"));
+            assert_eq!(spec.id, engine);
+            assert_eq!(spec.programs, &[command]);
+            assert_eq!(canonical_tui_launcher_id(engine), Some(engine));
+            assert_eq!(program_names(engine), &[command]);
+            assert!(
+                is_agent_cli_engine(engine),
+                "{engine} should be recognized as an agent CLI engine"
+            );
+        }
+    }
+
+    #[test]
+    fn new_tui_engines_alias_case_and_whitespace_resolution() {
+        let alias_cases: &[(&str, &str, &str)] = &[
+            ("open-code-2", "opencode2", "opencode2"),
+            ("opencode-2", "opencode2", "opencode2"),
+            ("kiro-cli", "kiro", "kiro-cli"),
+            ("qwen", "qwen-code", "qwen"),
+            ("  QWEN-CODE  ", "qwen-code", "qwen"),
+            ("auggie", "aug", "auggie"),
+            ("augment", "aug", "auggie"),
+            ("oh-my-pi", "omp", "omp"),
+            ("kilocode", "kilo", "kilo"),
+            ("kilo-code", "kilo", "kilo"),
+            ("mimo", "mimo-code", "mimo"),
+            ("mimocode", "mimo-code", "mimo"),
+            ("code-buddy", "codebuddy", "codebuddy"),
+            ("pi-coding-agent", "pi", "pi"),
+            ("  PI ", "pi", "pi"),
+        ];
+
+        for &(input, expected_id, expected_cmd) in alias_cases {
+            let spec = lookup_tui_launcher(input)
+                .unwrap_or_else(|| panic!("alias {input:?} should resolve"));
+            assert_eq!(spec.id, expected_id);
+            assert_eq!(canonical_tui_launcher_id(input), Some(expected_id));
+            assert_eq!(program_names(input), &[expected_cmd]);
+            assert!(is_agent_cli_engine(input));
+        }
+
+        // `pi` resolves to the standalone `pi` CLI without inheriting `gentle-shell`'s `--tui-mode`
+        assert_eq!(program_names("pi"), &["pi"]);
+        assert_eq!(program_names("gentle-pi"), &["gentle-shell", "pi"]);
+        assert_eq!(canonical_tui_launcher_id("pi"), Some("pi"));
+        assert_eq!(
+            canonical_tui_launcher_id("gentle-pi"),
+            Some("gentle-shell")
+        );
+        let (pi_args, _) = build_agent_cli_args_ext(
+            "pi",
+            "sess-pi",
+            "C:/tmp",
+            &SpawnMode::Fresh,
+            Some("hello"),
+            false,
+            None,
+        );
+        assert_eq!(pi_args, vec!["hello"]);
+
+        let (gentle_args, _) = build_agent_cli_args_ext(
+            "gentle-pi",
+            "sess-gentle",
+            "C:/tmp",
+            &SpawnMode::Fresh,
+            Some("hello"),
+            false,
+            None,
+        );
+        assert_eq!(gentle_args, vec!["--tui-mode", "regular", "hello"]);
+    }
+
+    #[test]
+    fn new_tui_engines_build_launch_args_and_command_cleanly() {
+        let mut launch_targets: Vec<(&str, &str)> = NEW_ENGINES.to_vec();
+        launch_targets.extend_from_slice(&[
+            ("kiro-cli", "kiro-cli"),
+            ("qwen", "qwen"),
+            ("auggie", "auggie"),
+            ("mimo", "mimo"),
+        ]);
+
+        for (engine, command) in launch_targets {
+            let (fresh_no_prompt, bound_no_prompt) = build_agent_cli_args_ext(
+                engine,
+                "sess-1",
+                "C:/tmp",
+                &SpawnMode::Fresh,
+                None,
+                true,
+                None,
+            );
+            assert!(
+                fresh_no_prompt.is_empty(),
+                "{engine} fresh without prompt should have no extra args, got {fresh_no_prompt:?}"
+            );
+            assert!(bound_no_prompt.is_none());
+
+            let cmd_no_prompt = build_agent_launch_command(command, &fresh_no_prompt);
+            assert!(cmd_no_prompt.contains(AGENT_TERMINAL_UTF8_PREAMBLE));
+            assert!(cmd_no_prompt.ends_with(&format!("& '{command}'")));
+
+            let (fresh_with_prompt, bound_with_prompt) = build_agent_cli_args_ext(
+                engine,
+                "sess-2",
+                "C:/tmp",
+                &SpawnMode::Fresh,
+                Some("inspect repo"),
+                false,
+                None,
+            );
+            assert_eq!(fresh_with_prompt, vec!["inspect repo"]);
+            assert!(bound_with_prompt.is_none());
+
+            let cmd_with_prompt = build_agent_launch_command(command, &fresh_with_prompt);
+            assert!(cmd_with_prompt.contains(AGENT_TERMINAL_UTF8_PREAMBLE));
+            assert!(cmd_with_prompt.ends_with(&format!("& '{command}' 'inspect repo'")));
+
+            let (agent_args, agent_bound) = build_agent_cli_args_ext(
+                engine,
+                "sess-3",
+                "C:/tmp",
+                &SpawnMode::Agent {
+                    hybrid_shell_agent: None,
+                },
+                Some("check status"),
+                false,
+                None,
+            );
+            assert_eq!(agent_args, vec!["check status"]);
+            assert!(!agent_args.contains(&"--continue".to_string()));
+            assert!(agent_bound.is_none());
+
+            let (resume_args, resume_bound) = build_agent_cli_args_ext(
+                engine,
+                "sess-4",
+                "C:/tmp",
+                &SpawnMode::Resume {
+                    provider_session_id: Some("sess-1".to_string()),
+                    allow_continue_fallback: true,
+                    hybrid_shell_agent: None,
+                },
+                None,
+                false,
+                None,
+            );
+            assert!(
+                resume_args.is_empty(),
+                "{engine} resume should not fabricate flags, got {resume_args:?}"
+            );
+            assert!(resume_bound.is_none());
+        }
+    }
+
+    #[test]
+    fn existing_tui_engines_aliases_and_args_are_preserved() {
+        let existing_program_cases: &[(&str, &[&str])] = &[
+            ("claude-code", &["claude"]),
+            ("claude", &["claude"]),
+            ("codex", &["codex"]),
+            ("cursor", &["cursor-agent", "agent"]),
+            ("cursor-agent", &["cursor-agent", "agent"]),
+            ("gemini", &["gemini"]),
+            ("github-copilot", &["copilot"]),
+            ("copilot", &["copilot"]),
+            ("droid", &["droid"]),
+            ("open-code", &["opencode"]),
+            ("opencode", &["opencode"]),
+            ("deep-seek", &["deepseek"]),
+            ("deepseek", &["deepseek"]),
+            ("grok", &["grok"]),
+            ("kimi", &["kimi"]),
+            ("amp", &["amp"]),
+            ("antigravity", &["agy"]),
+            ("agy", &["agy"]),
+            ("gentle-shell", &["gentle-shell", "pi"]),
+            ("gentleshell", &["gentle-shell", "pi"]),
+            ("gentle", &["gentle-shell", "pi"]),
+            ("gentle-pi", &["gentle-shell", "pi"]),
+            ("aider", &["aider"]),
+            ("muse", &["muse"]),
+        ];
+
+        for &(engine, expected_programs) in existing_program_cases {
+            assert_eq!(
+                program_names(engine),
+                expected_programs,
+                "program_names mismatch for {engine}"
+            );
+            assert!(
+                is_agent_cli_engine(engine),
+                "{engine} must stay an agent CLI engine"
+            );
+        }
+
+        for non_agent in ["powershell", "cmd", "bash", "terminal", "", "unknown"] {
+            assert!(
+                !is_agent_cli_engine(non_agent),
+                "{non_agent:?} must not be an agent CLI engine"
+            );
+            assert!(program_names(non_agent).is_empty());
+        }
+
+        let (agy_fresh, _) = build_agent_cli_args_ext(
+            "antigravity",
+            "s1",
+            "C:/tmp",
+            &SpawnMode::Fresh,
+            Some("hi"),
+            true,
+            None,
+        );
+        assert_eq!(agy_fresh, vec!["--dangerously-skip-permissions", "-i", "hi"]);
+
+        let (claude_fresh, claude_bound) = build_agent_cli_args_ext(
+            "claude",
+            "11111111-1111-4111-8111-111111111111",
+            "C:/tmp",
+            &SpawnMode::Fresh,
+            Some("hi"),
+            true,
+            Some("SYS"),
+        );
+        assert_eq!(
+            claude_bound.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+        assert_eq!(
+            claude_fresh,
+            vec![
+                "--session-id",
+                "11111111-1111-4111-8111-111111111111",
+                "--permission-mode",
+                "bypassPermissions",
+                "--system-prompt",
+                "SYS",
+                "hi",
+            ]
+        );
+
+        let (codex_resume, codex_bound) = build_agent_cli_args_ext(
+            "codex",
+            "s2",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: Some("thread-1".to_string()),
+                allow_continue_fallback: false,
+                hybrid_shell_agent: None,
+            },
+            Some("next"),
+            true,
+            None,
+        );
+        assert_eq!(codex_bound.as_deref(), Some("thread-1"));
+        assert_eq!(
+            codex_resume,
+            vec!["resume", "thread-1", "--approve-for-me", "next"]
+        );
+
+        let (grok_fresh, _) = build_agent_cli_args_ext(
+            "grok",
+            "s3",
+            "C:/tmp",
+            &SpawnMode::Fresh,
+            Some("-dash"),
+            true,
+            Some("SYS"),
+        );
+        assert_eq!(
+            grok_fresh,
+            vec![
+                "--always-approve",
+                "--system-prompt-override",
+                "SYS",
+                "--",
+                "-dash",
+            ]
+        );
+
+        let (oc_resume, oc_bound) = build_agent_cli_args_ext(
+            "opencode",
+            "s4",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: Some("ses-9".to_string()),
+                allow_continue_fallback: false,
+                hybrid_shell_agent: None,
+            },
+            Some("go"),
+            true,
+            None,
+        );
+        assert_eq!(oc_bound.as_deref(), Some("ses-9"));
+        assert_eq!(
+            oc_resume,
+            vec!["--session", "ses-9", "--auto", "--prompt", "go"]
+        );
+
+        let (cursor_resume, cursor_bound) = build_agent_cli_args_ext(
+            "cursor",
+            "s5",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: Some("cur-1".to_string()),
+                allow_continue_fallback: false,
+                hybrid_shell_agent: None,
+            },
+            Some("ignored"),
+            false,
+            None,
+        );
+        assert_eq!(cursor_bound.as_deref(), Some("cur-1"));
+        assert_eq!(cursor_resume, vec!["--resume", "cur-1"]);
+
+        let (droid_resume, droid_bound) = build_agent_cli_args_ext(
+            "droid",
+            "s6",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: Some("dr-1".to_string()),
+                allow_continue_fallback: false,
+                hybrid_shell_agent: None,
+            },
+            None,
+            false,
+            None,
+        );
+        assert_eq!(droid_bound.as_deref(), Some("dr-1"));
+        assert_eq!(droid_resume, vec!["--resume", "dr-1"]);
+
+        let (kimi_resume, kimi_bound) = build_agent_cli_args_ext(
+            "kimi",
+            "s7",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: Some("km-1".to_string()),
+                allow_continue_fallback: false,
+                hybrid_shell_agent: None,
+            },
+            None,
+            false,
+            None,
+        );
+        assert_eq!(kimi_bound.as_deref(), Some("km-1"));
+        assert_eq!(kimi_resume, vec!["--session", "km-1"]);
+
+        let (aider_resume, aider_bound) = build_agent_cli_args_ext(
+            "aider",
+            "s8",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: None,
+                allow_continue_fallback: true,
+                hybrid_shell_agent: None,
+            },
+            None,
+            false,
+            None,
+        );
+        assert!(aider_bound.is_none());
+        assert_eq!(aider_resume, vec!["--restore-chat-history"]);
+
+        let (gentle_resume, gentle_bound) = build_agent_cli_args_ext(
+            "gentle-shell",
+            "s9",
+            "C:/tmp",
+            &SpawnMode::Resume {
+                provider_session_id: None,
+                allow_continue_fallback: true,
+                hybrid_shell_agent: None,
+            },
+            Some("continue task"),
+            true,
+            None,
+        );
+        assert!(gentle_bound.is_none());
+        assert_eq!(
+            gentle_resume,
+            vec![
+                "--tui-mode",
+                "regular",
+                "--continue",
+                "--approve",
+                "continue task",
+            ]
+        );
+    }
+
+    #[test]
+    fn tui_launcher_registry_has_unique_ids_aliases_and_non_empty_programs() {
+        let mut seen_keys = HashSet::new();
+        assert_eq!(TUI_LAUNCHERS.len(), 29);
+        for spec in TUI_LAUNCHERS {
+            let id = spec.id.trim().to_ascii_lowercase();
+            assert!(!id.is_empty());
+            assert_eq!(spec.id, id, "spec.id must be trimmed lowercase");
+            assert!(
+                seen_keys.insert(id.clone()),
+                "duplicate launcher key: {id}"
+            );
+            assert!(
+                !spec.programs.is_empty(),
+                "spec {id} must define at least one program name"
+            );
+            for &alias in spec.aliases {
+                let norm = alias.trim().to_ascii_lowercase();
+                assert!(!norm.is_empty());
+                assert_eq!(alias, norm, "alias for {id} must be trimmed lowercase");
+                assert!(
+                    seen_keys.insert(norm.clone()),
+                    "duplicate alias/id key {norm} on {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn qoder_launcher_resolves_qodercli() {
+        let spec = lookup_tui_launcher("qoder").expect("qoder launcher must be registered");
+        assert_eq!(spec.id, "qoder");
+        assert_eq!(program_names("qoder"), &["qodercli", "qoder"]);
+        assert_eq!(program_names("qodercli"), &["qodercli", "qoder"]);
+        assert!(is_agent_cli_engine("qoder"));
+    }
+
+    #[test]
+    fn known_program_candidates_cover_official_codex_kimi_cursor_droid_and_winget_paths() {
+        use std::path::PathBuf;
+
+        let local = r"C:\Users\Test\AppData\Local";
+        let appdata = r"C:\Users\Test\AppData\Roaming";
+        let home = r"C:\Users\Test";
+
+        let codex = super::known_program_candidates("codex", local, appdata, home);
+        assert_eq!(
+            codex.first().cloned(),
+            Some(PathBuf::from(local).join("Programs").join("OpenAI").join("Codex").join("bin").join("codex.exe"))
+        );
+        assert!(codex.contains(&PathBuf::from(appdata).join("npm").join("codex.cmd")));
+
+        let kimi = super::known_program_candidates("kimi", local, appdata, home);
+        assert!(kimi.contains(&PathBuf::from(home).join(".kimi-code").join("bin").join("kimi.exe")));
+
+        let cursor = super::known_program_candidates("cursor-agent", local, appdata, home);
+        assert!(cursor.contains(&PathBuf::from(local).join("cursor-agent").join("cursor-agent.exe")));
+        assert!(cursor.contains(&PathBuf::from(local).join("cursor-agent").join("cursor-agent.cmd")));
+        assert!(cursor.contains(&PathBuf::from(local).join("cursor-agent").join("cursor-agent.ps1")));
+
+        let droid = super::known_program_candidates("droid", local, appdata, home);
+        assert!(droid.contains(&PathBuf::from(home).join("bin").join("droid.exe")));
+
+        let copilot = super::known_program_candidates("copilot", local, appdata, home);
+        assert!(copilot.contains(
+            &PathBuf::from(local)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("copilot.exe")
+        ));
+    }
+
+    #[test]
+    fn merge_process_and_registry_path_deduplicates_without_unbounded_growth() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let curr = if cfg!(windows) {
+            r"C:\Windows\System32;C:\Users\Test\AppData\Local\Programs\OpenAI\Codex\bin\"
+        } else {
+            "/usr/bin:/home/test/.local/bin/"
+        };
+        let fresh = if cfg!(windows) {
+            r"c:\windows\system32;C:\Users\Test\AppData\Local\Programs\OpenAI\Codex\bin;C:\Tools\bin"
+        } else {
+            "/usr/bin:/home/test/.local/bin:/opt/bin"
+        };
+        let merged = super::merge_process_and_registry_path(curr, fresh);
+        let parts: Vec<&str> = merged.split(sep).collect();
+        assert_eq!(parts.len(), 3, "expected deduplicated 3 entries, got {parts:?}");
+        if cfg!(windows) {
+            assert_eq!(parts[2], r"C:\Tools\bin");
+        } else {
+            assert_eq!(parts[2], "/opt/bin");
+        }
+        // Second merge is idempotent
+        assert_eq!(super::merge_process_and_registry_path(&merged, fresh), merged);
     }
 }

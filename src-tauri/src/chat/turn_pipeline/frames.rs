@@ -13,17 +13,33 @@ use crate::chat::session::ApprovalDecision;
 use super::*;
 
 pub(super) fn reverse_request(frame: &Value) -> Option<ProviderTurnEvent> {
+    if frame.get("type").and_then(Value::as_str) == Some("control_request") {
+        let subtype = frame.pointer("/request/subtype").and_then(Value::as_str)?;
+        return match subtype {
+            "can_use_tool" | "elicitation" | "hook_callback" => Some(approval_event(frame)),
+            _ => None,
+        };
+    }
     let method = frame.get("method").and_then(Value::as_str)?;
     match method {
-        "x.ai/ask_user_question" | "_x.ai/ask_user_question" | "AskUserQuestion" => {
-            Some(ProviderTurnEvent::UserInputRequested {
-                request: user_input_from(frame),
-            })
-        }
-        "x.ai/exit_plan_mode" | "_x.ai/exit_plan_mode" => Some(plan_event(
+        "x.ai/ask_user_question"
+        | "_x.ai/ask_user_question"
+        | "AskUserQuestion"
+        | "cursor/ask_question"
+        | "item/tool/requestUserInput" => Some(ProviderTurnEvent::UserInputRequested {
+            request: user_input_from(frame),
+        }),
+        "x.ai/exit_plan_mode" | "_x.ai/exit_plan_mode" | "cursor/create_plan" => Some(plan_event(
             frame.get("params").unwrap_or(frame),
         )),
-        "session/request_permission" | "permission/request" => Some(approval_event(frame)),
+        "session/request_permission"
+        | "permission/request"
+        | "item/commandExecution/requestApproval"
+        | "item/fileChange/requestApproval"
+        | "execCommandApproval"
+        | "applyPatchApproval"
+        | "mcpServer/elicitation/request"
+        | "elicitation/create" => Some(approval_event(frame)),
         _ => None,
     }
 }
@@ -32,10 +48,15 @@ pub(super) fn user_input_from(frame: &Value) -> UserInputRequest {
     let params = frame.get("params").unwrap_or(frame);
     let request_id = params
         .get("id")
+        .or_else(|| frame.get("request_id"))
         .or_else(|| frame.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or("question")
-        .to_string();
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .unwrap_or_else(|| "question".to_string());
     let rows = params
         .get("questions")
         .and_then(Value::as_array)
@@ -89,8 +110,14 @@ pub(super) fn user_input_from(frame: &Value) -> UserInputRequest {
 }
 
 pub(super) fn approval_event(frame: &Value) -> ProviderTurnEvent {
-    let params = frame.get("params").unwrap_or(frame);
-    let raw_id = params.get("id").or_else(|| frame.get("id"));
+    let params = frame
+        .get("params")
+        .or_else(|| frame.get("request"))
+        .unwrap_or(frame);
+    let raw_id = params
+        .get("id")
+        .or_else(|| frame.get("request_id"))
+        .or_else(|| frame.get("id"));
     let (request_id, rpc_id_is_string) = match raw_id {
         Some(Value::String(s)) if !s.trim().is_empty() => (s.clone(), true),
         Some(Value::Number(n)) => (n.to_string(), false),
@@ -211,9 +238,36 @@ pub(super) fn approval_event(frame: &Value) -> ProviderTurnEvent {
 }
 
 pub(super) fn plan_event(update: &Value) -> ProviderTurnEvent {
+    let body = update
+        .get("plan")
+        .or_else(|| update.get("body"))
+        .or_else(|| update.get("delta"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            update.get("plan").and_then(Value::as_array).map(|steps| {
+                steps
+                    .iter()
+                    .filter_map(|step| {
+                        let text = step.get("step").and_then(Value::as_str)?.trim();
+                        if text.is_empty() {
+                            return None;
+                        }
+                        let st = step
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("pending");
+                        Some(format!("- [{st}] {text}"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        })
+        .unwrap_or_default();
     ProviderTurnEvent::PlanUpdated {
         title: update
             .get("title")
+            .or_else(|| update.get("explanation"))
             .or_else(|| update.get("step"))
             .and_then(Value::as_str)
             .unwrap_or("Plan")
@@ -223,12 +277,7 @@ pub(super) fn plan_event(update: &Value) -> ProviderTurnEvent {
             .and_then(Value::as_str)
             .unwrap_or("proposed")
             .to_string(),
-        body: update
-            .get("plan")
-            .or_else(|| update.get("body"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        body,
     }
 }
 
@@ -250,7 +299,11 @@ pub(super) fn text_delta(update: &Value) -> Vec<ProviderTurnEvent> {
 
 pub(super) fn reasoning_delta(update: &Value) -> Vec<ProviderTurnEvent> {
     let text = update
-        .get("text")
+        .get("thinking")
+        .or_else(|| update.get("text"))
+        .or_else(|| update.get("delta"))
+        .or_else(|| update.pointer("/delta/thinking"))
+        .or_else(|| update.pointer("/delta/text"))
         .or_else(|| update.pointer("/content/text"))
         .and_then(Value::as_str)
         .unwrap_or("");
@@ -265,9 +318,13 @@ pub(super) fn reasoning_delta(update: &Value) -> Vec<ProviderTurnEvent> {
 
 pub(super) fn usage_events(update: &Value, frame: &Value) -> Vec<ProviderTurnEvent> {
     let usage = update
-        .get("usage")
+        .pointer("/tokenUsage/total")
+        .or_else(|| update.get("tokenUsage"))
+        .or_else(|| update.get("usage"))
+        .or_else(|| update.pointer("/message/usage"))
         .or_else(|| update.pointer("/part/tokens"))
         .or_else(|| frame.get("usage"))
+        .or_else(|| frame.pointer("/message/usage"))
         .unwrap_or(update);
     let input_tokens = usage
         .get("inputTokens")
@@ -293,6 +350,9 @@ pub(super) fn usage_events(update: &Value, frame: &Value) -> Vec<ProviderTurnEve
     let context_window_tokens = usage
         .get("contextWindowTokens")
         .or_else(|| usage.get("context_window_tokens"))
+        .or_else(|| usage.get("modelContextWindow"))
+        .or_else(|| update.pointer("/tokenUsage/modelContextWindow"))
+        .or_else(|| update.get("modelContextWindow"))
         .and_then(Value::as_i64);
     let duration_seconds = usage
         .get("durationSeconds")
@@ -326,11 +386,15 @@ pub(super) fn explicit_tool_id(update: &Value) -> Option<String> {
         src.get("tool_call_id"),
         src.get("callID"),
         src.get("callId"),
+        src.get("itemId"),
+        src.get("item_id"),
         src.get("id"),
         update.get("toolCallId"),
         update.get("tool_call_id"),
         update.get("callID"),
         update.get("callId"),
+        update.get("itemId"),
+        update.get("item_id"),
         update.get("id"),
     ] {
         if let Some(id) = candidate

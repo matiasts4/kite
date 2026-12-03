@@ -345,7 +345,10 @@ pub(crate) fn pump_persistent_session_with_permit(
                 let stalled_long_enough =
                     last_stdout_event.elapsed() >= super::antigravity_fallback::STALL_PROBE_DELAY;
                 if super::antigravity_fallback::is_antigravity_driver(&driver_name)
-                    && (stalled_long_enough || has_in_flight_bg_cmd || has_async_subagent)
+                    && (stalled_long_enough
+                        || has_in_flight_bg_cmd
+                        || has_async_subagent
+                        || fallback.has_open_async_work())
                     && last_transcript_probe.elapsed() >= super::antigravity_fallback::STALL_PROBE_INTERVAL
                 {
                     last_transcript_probe = Instant::now();
@@ -388,8 +391,13 @@ pub(crate) fn pump_persistent_session_with_permit(
                         }
                     }
                 }
-                if has_async_subagent || has_in_flight_bg_cmd {
+                let has_open_fallback_async = fallback.has_open_async_work();
+                if has_async_subagent || has_in_flight_bg_cmd || has_open_fallback_async {
                     last_progress = Instant::now();
+                    if quiet_noted {
+                        prune_quiet_turn_note(&thread_id, Some(&run_id));
+                        quiet_noted = false;
+                    }
                 } else if !quiet_noted && last_progress.elapsed() >= Duration::from_secs(20) {
                     emit_note_item(&thread_id, &run_id, QUIET_TURN_NOTE_TEXT);
                     quiet_noted = true;
@@ -602,6 +610,7 @@ pub(crate) fn resolve_antigravity_poll_outcome_in_dir(
             let needs_exit_catchup = fallback.catchup_activated
                 || exited_abruptly
                 || has_open_bg_tool
+                || fallback.has_open_async_work()
                 || (ok && live_assistant_empty);
             if needs_exit_catchup {
                 let _ = super::antigravity_fallback::poll_transcript_catchup_in_dir(
@@ -732,14 +741,9 @@ pub fn start_turn_with_binding(
             let ag_list = crate::persist::agents().lock().unwrap();
             if let Some(ag) = ag_list.iter().find(|a| a.id == profile_id) {
                 if ag.engine != "claude" && ag.engine != "claude-code" {
-                    let corrected = match ag.engine.as_str() {
-                        "codex" => "codex",
-                        "cursor" => "cursor",
-                        "gemini" => "gemini",
-                        "grok" => "grok",
-                        "opencode" | "open-code" => "opencode",
-                        _ => "antigravity",
-                    };
+                    let corrected =
+                        crate::chat::models::canonical_thread_provider_id(ag.engine.as_str())
+                            .unwrap_or("antigravity");
                     thread["provider"] = json!(corrected);
                 }
             }
@@ -1307,21 +1311,36 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("unknown");
 
+    let browser_tool_count = past_items
+        .iter()
+        .filter(|it| is_browser_tool_item(it))
+        .count();
+    let is_browser_thread = agent_name.eq_ignore_ascii_case("browser")
+        || agent_name.eq_ignore_ascii_case("android")
+        || browser_tool_count >= 2;
+    let idle_secs = compute_thread_idle_secs(thread, &past_items);
+    let ttl_secs = kite_ctx::CacheEconomics::for_provider(provider_name).ttl_secs as u64;
+    let is_cold_cache = idle_secs > 0 && ttl_secs > 0 && idle_secs >= ttl_secs;
+
     let needs_engine = past_items.len() > 14
+        || (is_browser_thread && (past_items.len() > 10 || is_cold_cache))
         || past_items
             .iter()
             .any(|it| it.get("text").and_then(|v| v.as_str()).is_some_and(|t| t.len() > 900));
     let ctx_engine = needs_engine
         .then(|| {
             if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
-                kite_ctx::ContextEngine::open_in_memory().ok()
+                kite_ctx::ContextEngine::open_in_memory()
+                    .ok()
+                    .map(std::sync::Arc::new)
             } else {
-                kite_ctx::ContextEngine::open_default().ok()
+                crate::context_monitor::shared_context_engine().ok()
             }
         })
         .flatten();
 
-    let window_start = if past_items.len() > 14 {
+    let (window_cap, window_batch) = if is_browser_thread { (10, 4) } else { (14, 6) };
+    let planned_window_start = if past_items.len() > window_cap {
         if let Some(ref eng) = ctx_engine {
             let item_hashes: Vec<String> = past_items
                 .iter()
@@ -1332,24 +1351,110 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                     kite_ctx::sha256_hex(&format!("{id}|{kind}|{text}"))
                 })
                 .collect();
-            eng.kv()
-                .plan_thread_window(session_id, provider_name, &item_hashes, 14, 6)
-                .map(|p| p.live_start_index)
-                .unwrap_or_else(|_| past_items.len() - 14)
+            let plan = if is_browser_thread {
+                eng.kv().plan_browser_window(
+                    session_id,
+                    provider_name,
+                    &item_hashes,
+                    window_cap,
+                    window_batch,
+                    idle_secs,
+                )
+            } else {
+                eng.kv().plan_thread_window(
+                    session_id,
+                    provider_name,
+                    &item_hashes,
+                    window_cap,
+                    window_batch,
+                )
+            };
+            plan.map(|p| p.live_start_index)
+                .unwrap_or_else(|_| past_items.len() - window_cap)
         } else {
-            past_items.len() - 14
+            past_items.len() - window_cap
         }
     } else {
         0
     };
-    if window_start > 0 && window_start < past_items.len() {
+    // Consult `KvAligner::evaluate_net_cost` before mutating a hot KV prefix mid-batch:
+    // if the cache invalidation penalty exceeds multi-turn savings while below the hard
+    // batch-advance threshold (`window_cap + window_batch`), preserve the prefix intact.
+    let window_start = if planned_window_start > 0
+        && planned_window_start < past_items.len()
+        && !is_cold_cache
+        && !is_browser_thread
+        && past_items.len() < window_cap + window_batch
+    {
+        let delta_tokens: usize = past_items[..planned_window_start]
+            .iter()
+            .map(|it| kite_ctx::estimate_tokens(it.get("text").and_then(|v| v.as_str()).unwrap_or("")))
+            .sum();
+        let suffix_tokens: usize = past_items[planned_window_start..]
+            .iter()
+            .map(|it| kite_ctx::estimate_tokens(it.get("text").and_then(|v| v.as_str()).unwrap_or("")))
+            .sum();
+        let decision = kite_ctx::evaluate_net_cost(
+            provider_name,
+            delta_tokens,
+            suffix_tokens,
+            6,
+            idle_secs as f64,
+        );
+        if decision.allow_mutation {
+            planned_window_start
+        } else {
+            0
+        }
+    } else {
+        planned_window_start
+    };
+    let dropped_items: Vec<&Value> = if window_start > 0 && window_start < past_items.len() {
+        let dropped = past_items[..window_start].to_vec();
         past_items = past_items[window_start..].to_vec();
+        dropped
+    } else {
+        Vec::new()
+    };
+
+    let mut cold_superseded_indices = std::collections::HashSet::new();
+    if is_browser_thread && is_cold_cache {
+        let mut latest_by_surface: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (idx, item) in past_items.iter().enumerate() {
+            if is_browser_snapshot_item(item) {
+                let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                latest_by_surface.insert(extract_browser_surface_key(text), idx);
+            }
+        }
+        for (idx, item) in past_items.iter().enumerate() {
+            if is_browser_snapshot_item(item) && idx + 2 < past_items.len() {
+                let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let key = extract_browser_surface_key(text);
+                if latest_by_surface.get(&key) != Some(&idx) {
+                    cold_superseded_indices.insert(idx);
+                }
+            }
+        }
     }
 
     let mut context_buffer = String::new();
     context_buffer.push_str("--- Previous Conversation History ---\n");
+    if is_browser_thread && !dropped_items.is_empty() {
+        if let Some(trail) = build_earlier_browser_trail(
+            &dropped_items,
+            ctx_engine.as_deref(),
+            session_id,
+            agent_name,
+            provider_name,
+            model_name,
+        ) {
+            context_buffer.push('\n');
+            context_buffer.push_str(&trail);
+        }
+    }
 
-    for item in past_items {
+    for (idx, item) in past_items.into_iter().enumerate() {
         let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
@@ -1369,7 +1474,7 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                 let trimmed = text.trim();
                 if trimmed.chars().count() > 4000 || trimmed.len() > 1200 {
                     if let Some(compressed) = compress_thread_segment_cached(
-                        ctx_engine.as_ref(),
+                        ctx_engine.as_deref(),
                         trimmed,
                         4000,
                         session_id,
@@ -1401,9 +1506,20 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                     .unwrap_or("completed");
                 context_buffer.push_str(&format!("\n[Tool Call: {} ({})]\n", tool_name, status));
                 let trimmed = text.trim();
-                if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
+                if cold_superseded_indices.contains(&idx) {
+                    let collapsed = collapse_superseded_browser_snapshot(
+                        ctx_engine.as_deref(),
+                        trimmed,
+                        session_id,
+                        agent_name,
+                        provider_name,
+                        model_name,
+                    );
+                    context_buffer.push_str(&collapsed);
+                    context_buffer.push('\n');
+                } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
                     if let Some(compressed) = compress_thread_segment_cached(
-                        ctx_engine.as_ref(),
+                        ctx_engine.as_deref(),
                         trimmed,
                         1500,
                         session_id,
@@ -1434,6 +1550,264 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
     context_buffer.push_str("\n--- Current Request ---\n");
     context_buffer.push_str(current_prompt);
     context_buffer
+}
+
+fn is_browser_tool_item(item: &Value) -> bool {
+    if item.get("kind").and_then(|v| v.as_str()) != Some("tool") {
+        return false;
+    }
+    let name_hit = item
+        .get("toolName")
+        .or_else(|| item.get("title"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.contains("browser") || lower.contains("android")
+        });
+    if name_hit {
+        return true;
+    }
+    let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let trimmed = text.trim_start();
+    trimmed.starts_with("[browser:")
+        || trimmed.starts_with("[android:")
+        || text.contains("\"action\":\"snapshot\"")
+        || text.contains("\"action\": \"snapshot\"")
+        || text.contains("\"action\":\"open\"")
+        || text.contains("\"action\": \"open\"")
+        || text.contains("\"hostFacts\"")
+}
+
+fn is_browser_snapshot_item(item: &Value) -> bool {
+    if !is_browser_tool_item(item) {
+        return false;
+    }
+    let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    text.len() > 300
+        && (text.contains("[browser:snapshot]")
+            || text.contains("[browser:open]")
+            || text.contains("[android:snapshot]")
+            || text.contains("[android:open]")
+            || text.contains("\"snapshot\":")
+            || text.contains("\"action\":\"snapshot\"")
+            || text.contains("\"action\": \"snapshot\""))
+}
+
+fn extract_browser_surface_key(text: &str) -> String {
+    for prefix in ["surface=", "device="] {
+        if let Some(pos) = text.find(prefix) {
+            let rest = &text[pos + prefix.len()..];
+            let tok: String = rest
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != ',' && *c != ')')
+                .collect();
+            if !tok.is_empty() {
+                return tok;
+            }
+        }
+    }
+    for pat in [
+        "\"surfaceId\":\"",
+        "\"surfaceId\": \"",
+        "\"deviceSerial\":\"",
+        "\"deviceSerial\": \"",
+    ] {
+        if let Some(pos) = text.find(pat) {
+            let rest = &text[pos + pat.len()..];
+            if let Some(end) = rest.find('"') {
+                if end > 0 {
+                    return rest[..end].to_string();
+                }
+            }
+        }
+    }
+    "default".to_string()
+}
+
+fn compute_thread_idle_secs(thread: &Value, past_items: &[&Value]) -> u64 {
+    if let Some(explicit) = thread
+        .get("idleSecs")
+        .or_else(|| thread.get("idle_secs"))
+        .and_then(|v| v.as_u64())
+    {
+        return explicit;
+    }
+    let raw_ts = thread
+        .get("updatedAt")
+        .or_else(|| thread.get("lastActivityAt"))
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            past_items.last().and_then(|it| {
+                it.get("timestamp")
+                    .or_else(|| it.get("createdAt"))
+                    .or_else(|| it.get("updatedAt"))
+                    .and_then(|v| v.as_u64())
+            })
+        });
+    let Some(mut ts) = raw_ts else {
+        return 0;
+    };
+    if ts > 1_000_000_000_000 {
+        ts /= 1000;
+    }
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    now_secs.saturating_sub(ts)
+}
+
+fn record_browser_history_prune_once(
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+    dedup_key: &str,
+    session_id: &str,
+    agent_name: &str,
+    provider_name: &str,
+    model_name: &str,
+    raw_tokens: usize,
+    compressed_tokens: usize,
+) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let db_scope = std::env::var(kite_ctx::ENV_DB_PATH).unwrap_or_default();
+    let cache_key = format!("{db_scope}|{session_id}|{dedup_key}");
+    if let Ok(mut guard) = seen.lock() {
+        if !guard.insert(cache_key) {
+            return;
+        }
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+    }
+    if let Some(eng) = ctx_engine {
+        if raw_tokens > compressed_tokens {
+            let _ = eng.ledger().record(&kite_ctx::LedgerEventInput {
+                session_id: session_id.to_string(),
+                agent: agent_name.to_string(),
+                provider: provider_name.to_string(),
+                model: model_name.to_string(),
+                category: "browser".to_string(),
+                command_or_tool: "browser:history_prune".to_string(),
+                raw_tokens,
+                compressed_tokens,
+                cache_hit: false,
+                overhead_ms: 1,
+            });
+        }
+    }
+}
+
+fn build_earlier_browser_trail(
+    dropped: &[&Value],
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+    session_id: &str,
+    agent_name: &str,
+    provider_name: &str,
+    model_name: &str,
+) -> Option<String> {
+    let browser_items: Vec<&Value> = dropped
+        .iter()
+        .copied()
+        .filter(|it| is_browser_tool_item(it))
+        .collect();
+    if browser_items.is_empty() {
+        return None;
+    }
+
+    let mut raw_bundle = String::new();
+    let mut lines = Vec::new();
+    let skip = browser_items.len().saturating_sub(6);
+    if skip > 0 {
+        lines.push(format!("- ... (+{skip} earlier browser calls)"));
+    }
+    for (i, item) in browser_items.iter().enumerate() {
+        let tool = item
+            .get("toolName")
+            .or_else(|| item.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("kite_browser");
+        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        raw_bundle.push_str(tool);
+        raw_bundle.push_str(": ");
+        raw_bundle.push_str(text);
+        raw_bundle.push('\n');
+        if i >= skip {
+            let first_line = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let clipped: String = first_line.chars().take(120).collect();
+            lines.push(format!("- {tool}: {clipped}"));
+        }
+    }
+
+    let preview: String = raw_bundle.chars().take(240).collect();
+    let ccr_hash = ctx_engine.and_then(|eng| {
+        eng.ccr()
+            .put(&raw_bundle, &preview, "browser_history_prune", session_id)
+            .ok()
+    });
+    let ccr_part = ccr_hash
+        .as_deref()
+        .map(|h| format!("; <<ccr:{h}>>"))
+        .unwrap_or_default();
+    let rendered = format!(
+        "[Earlier browser trail ({} calls{ccr_part})]\n{}\n",
+        browser_items.len(),
+        lines.join("\n")
+    );
+    let raw_tokens = kite_ctx::estimate_tokens(&raw_bundle);
+    let comp_tokens = kite_ctx::estimate_tokens(&rendered);
+    let trail_hash = kite_ctx::sha256_hex(&raw_bundle);
+    record_browser_history_prune_once(
+        ctx_engine,
+        &trail_hash,
+        session_id,
+        agent_name,
+        provider_name,
+        model_name,
+        raw_tokens,
+        comp_tokens,
+    );
+    Some(rendered)
+}
+
+fn collapse_superseded_browser_snapshot(
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+    trimmed: &str,
+    session_id: &str,
+    agent_name: &str,
+    provider_name: &str,
+    model_name: &str,
+) -> String {
+    let surface = extract_browser_surface_key(trimmed);
+    let preview: String = trimmed.chars().take(240).collect();
+    let ccr_hash = ctx_engine.and_then(|eng| {
+        eng.ccr()
+            .put(trimmed, &preview, "browser_snapshot_superseded", session_id)
+            .ok()
+    });
+    let ccr_part = ccr_hash
+        .as_deref()
+        .map(|h| format!("; <<ccr:{h}>>"))
+        .unwrap_or_default();
+    let collapsed = format!("[Superseded browser snapshot for {surface}{ccr_part}]");
+    let raw_tokens = kite_ctx::estimate_tokens(trimmed);
+    let comp_tokens = kite_ctx::estimate_tokens(&collapsed);
+    let dedup_key = format!("snap:{}", kite_ctx::sha256_hex(trimmed));
+    record_browser_history_prune_once(
+        ctx_engine,
+        &dedup_key,
+        session_id,
+        agent_name,
+        provider_name,
+        model_name,
+        raw_tokens,
+        comp_tokens,
+    );
+    collapsed
 }
 
 fn compress_thread_segment_cached(

@@ -30,6 +30,7 @@ pub const COMPLETED_SETTLE_GRACE: Duration = Duration::from_secs(5);
 pub const IMMEDIATE_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(8);
 pub const TRANSIENT_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(30);
 pub const API_RETRY_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(120);
+pub const ACTIVE_PRIOR_TASK_LOG_WINDOW: Duration = Duration::from_secs(120);
 
 const BACKGROUND_TASK_MARKER: &str = "Tool is running as a background task with task id:";
 const INTERRUPTED_TOOL_TEXT: &str = "Interrupted before completion; retried in subsequent steps.";
@@ -81,12 +82,17 @@ pub struct TranscriptCatchupState {
     pub settled_task_ids: HashSet<String>,
     pub pending_tool_map: HashMap<i64, (String, TranscriptToolCall)>,
     pub pending_bg_task_tools: HashMap<String, (i64, String, TranscriptToolCall)>,
+    pub has_open_async_work: bool,
+    pub prior_task_log_guard_active: bool,
     pub catchup_activated: bool,
     pub last_verdict_key: Option<(i64, u8, Instant)>,
     pub last_verdict: Option<TranscriptVerdict>,
 }
 
 impl TranscriptCatchupState {
+    pub fn has_open_async_work(&self) -> bool {
+        self.has_open_async_work || !self.pending_bg_task_tools.is_empty()
+    }
     /// Returns `(ok, error_message)` once a terminal transcript verdict has remained stable
     /// past its settle grace window and stdout has also stayed silent for `COMPLETED_SETTLE_GRACE`.
     pub fn ready_to_settle(
@@ -330,9 +336,16 @@ pub(crate) fn extract_system_message_sender(content: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
-/// Strips the `<SYSTEM_MESSAGE>` / `[Message] ... content=` / `Task id "..." finished with result:`
-/// wrapper from a background task completion message so only the clean command output remains.
-pub fn clean_background_task_system_message_output(raw: &str) -> String {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SystemMessageKind {
+    StillRunning { sender: String },
+    TaskFinished { sender: String, output: String },
+    TaskCanceled { sender: String, output: String },
+    SystemTeardown,
+    Other,
+}
+
+fn extract_system_message_envelope_body(raw: &str) -> &str {
     let mut slice = raw.trim();
     if let Some(close_idx) = slice.rfind("</SYSTEM_MESSAGE>") {
         let before_close = &slice[..close_idx];
@@ -352,12 +365,104 @@ pub fn clean_background_task_system_message_output(raw: &str) -> String {
             slice = slice[content_pos + "content=".len()..].trim();
         }
     }
+    slice
+}
+
+fn first_non_empty_line_lower(text: &str) -> String {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Strips the `<SYSTEM_MESSAGE>` / `[Message] ... content=` / `Task id "..." finished|canceled with result:`
+/// wrapper from a background task completion or cancellation message so only the clean command output remains.
+pub fn clean_background_task_system_message_output(raw: &str) -> String {
+    let mut slice = extract_system_message_envelope_body(raw);
     if slice.starts_with("Task id ") {
-        if let Some(res_pos) = slice.find("finished with result:") {
-            slice = slice[res_pos + "finished with result:".len()..].trim_start_matches([' ', '\t', '\r', '\n']);
+        let header_end = slice.find('\n').unwrap_or(slice.len());
+        let header = &slice[..header_end];
+        let markers = [
+            "finished with result:",
+            "was canceled with result:",
+            "was cancelled with result:",
+        ];
+        if let Some((pos, len)) = markers
+            .iter()
+            .filter_map(|m| header.find(m).map(|idx| (idx, m.len())))
+            .min_by_key(|(idx, _)| *idx)
+        {
+            slice = slice[pos + len..].trim_start_matches([' ', '\t', '\r', '\n']);
         }
     }
     slice.trim().to_string()
+}
+
+pub(crate) fn classify_system_message(raw: &str) -> SystemMessageKind {
+    let Some(sender) = extract_system_message_sender(raw) else {
+        return SystemMessageKind::Other;
+    };
+    let body = extract_system_message_envelope_body(raw);
+    let body_lower = body.to_ascii_lowercase();
+    let first_line_lower = first_non_empty_line_lower(body);
+
+    if sender.eq_ignore_ascii_case("system") {
+        if body_lower.contains("all your subagents and background tasks have been stopped") {
+            return SystemMessageKind::SystemTeardown;
+        }
+        return SystemMessageKind::Other;
+    }
+
+    if first_line_lower.starts_with("task id ") {
+        if first_line_lower.contains("was canceled with result:")
+            || first_line_lower.contains("was cancelled with result:")
+        {
+            return SystemMessageKind::TaskCanceled {
+                sender,
+                output: clean_background_task_system_message_output(raw),
+            };
+        }
+        if first_line_lower.contains("finished with result:") {
+            return SystemMessageKind::TaskFinished {
+                sender,
+                output: clean_background_task_system_message_output(raw),
+            };
+        }
+    }
+
+    if first_line_lower.starts_with("background command is still running")
+        || first_line_lower.contains("is still running after ")
+        || ((first_line_lower.starts_with("task ")
+            || first_line_lower.starts_with("background task ")
+            || first_line_lower.starts_with("schedule ")
+            || first_line_lower.starts_with("workflow "))
+            && first_line_lower.contains("still running"))
+    {
+        return SystemMessageKind::StillRunning { sender };
+    }
+
+    SystemMessageKind::TaskFinished {
+        sender,
+        output: clean_background_task_system_message_output(raw),
+    }
+}
+
+pub(crate) fn is_still_running_system_message(raw: &str) -> bool {
+    if matches!(classify_system_message(raw), SystemMessageKind::StillRunning { .. }) {
+        return true;
+    }
+    let body = extract_system_message_envelope_body(raw);
+    let first_line_lower = first_non_empty_line_lower(body);
+    if first_line_lower.starts_with("task id ")
+        && (first_line_lower.contains("finished with result:")
+            || first_line_lower.contains("was canceled with result:")
+            || first_line_lower.contains("was cancelled with result:"))
+    {
+        return false;
+    }
+    first_line_lower.starts_with("background command is still running")
+        || first_line_lower.contains("is still running after ")
 }
 
 fn extract_invoked_subagent_cid(content: &str) -> Option<String> {
@@ -409,13 +514,357 @@ pub(crate) fn is_in_flight_api_retry_error(msg: &str) -> bool {
     (1..=4).any(|attempt| lower.contains(&format!("api error (attempt {attempt})")))
 }
 
-pub fn analyze_turn_verdict(
+fn unquote_json_scalar(val: &Value) -> Option<String> {
+    match val {
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+                if let Ok(unquoted) = serde_json::from_str::<String>(trimmed) {
+                    let inner = unquoted.trim();
+                    return (!inner.is_empty()).then(|| inner.to_string());
+                }
+                let inner = trimmed[1..trimmed.len() - 1].trim();
+                return (!inner.is_empty()).then(|| inner.to_string());
+            }
+            Some(trimmed.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn extract_unquoted_arg_str(args: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| args.get(*key))
+        .find_map(unquote_json_scalar)
+}
+
+fn extract_unquoted_arg_str_list(args: &Value, keys: &[&str]) -> Vec<String> {
+    for key in keys {
+        let Some(val) = args.get(*key) else {
+            continue;
+        };
+        match val {
+            Value::Array(arr) => {
+                return arr.iter().filter_map(unquote_json_scalar).collect();
+            }
+            Value::String(raw) => {
+                let mut candidate = raw.trim().to_string();
+                for _ in 0..2 {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&candidate) {
+                        match parsed {
+                            Value::Array(arr) => {
+                                return arr.iter().filter_map(unquote_json_scalar).collect();
+                            }
+                            Value::String(inner) => {
+                                candidate = inner.trim().to_string();
+                                continue;
+                            }
+                            _ => break,
+                        }
+                    }
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
+pub(crate) fn tool_call_is_daemon(tc: &TranscriptToolCall) -> bool {
+    extract_unquoted_arg_str(&tc.args, &["IsDaemon", "is_daemon", "isDaemon"])
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
+fn parse_manage_task_status_token(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "RUNNING" => Some(true),
+        "DONE" | "COMPLETED" | "FAILED" | "ERROR" | "KILLED" | "CANCELED" | "CANCELLED"
+        | "EXITED" | "STOPPED" => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn extract_manage_task_status_updates(content: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut current_task: Option<String> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Task:") {
+            let id = rest.trim();
+            if !id.is_empty() {
+                current_task = Some(id.to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Status:") {
+            if let Some(ref tid) = current_task {
+                if let Some(is_running) = parse_manage_task_status_token(rest) {
+                    out.push((tid.clone(), is_running));
+                }
+            }
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("/task-") && !lower.contains("daemon") {
+            let has_running = trimmed
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .any(|tok| tok.eq_ignore_ascii_case("RUNNING"));
+            if has_running {
+                for token in trimmed.split_whitespace() {
+                    let clean_tok = token.trim_matches(|ch: char| {
+                        matches!(ch, '"' | '\'' | ',' | ')' | '(' | '[' | ']' | ':' | ';')
+                    });
+                    if let Some((_, suffix)) = clean_tok.split_once("/task-") {
+                        if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
+                            out.push((clean_tok.to_string(), true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn looks_like_subagent_recipient(recipient: &str) -> bool {
+    recipient.len() >= 8
+        && !recipient.contains(' ')
+        && !recipient.eq_ignore_ascii_case("parent")
+        && !recipient.eq_ignore_ascii_case("user")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AnalyzedTurnState {
+    verdict: TranscriptVerdict,
+    has_open_async_work: bool,
+    resolved_bg_tasks: HashSet<String>,
+    all_tasks_torndown: bool,
+}
+
+#[derive(Default)]
+struct AsyncStepTracker {
+    open_bg_tasks: HashSet<String>,
+    resolved_bg_tasks: HashSet<String>,
+    all_tasks_torndown: bool,
+    open_subagents: HashSet<String>,
+    known_subagents: HashSet<String>,
+    daemon_tool_steps: HashSet<i64>,
+    daemon_task_ids: HashSet<String>,
+    invoke_steps: HashSet<i64>,
+    manage_task_steps: HashMap<i64, (String, Option<String>)>,
+    send_message_steps: HashMap<i64, String>,
+    manage_subagents_steps: HashMap<i64, (String, Vec<String>)>,
+    expected_tool_steps: HashSet<i64>,
+    finished_tool_steps: HashSet<i64>,
+    active_running_generic: bool,
+}
+
+impl AsyncStepTracker {
+    fn ingest_step(&mut self, step: &TranscriptStep, last_error_step: i64) {
+        match step.step_type.as_str() {
+            "PLANNER_RESPONSE" => {
+                if !step.tool_calls.is_empty() {
+                    let after_last_error = step.step_index > last_error_step;
+                    for (idx, tc) in step.tool_calls.iter().enumerate() {
+                        let expected_step = step.step_index + 1 + idx as i64;
+                        let (_, clean) = strip_mcp_prefix(&tc.name, &Value::Null);
+                        if tool_call_is_daemon(tc) {
+                            self.daemon_tool_steps.insert(expected_step);
+                        }
+                        if clean == "invoke_subagent" {
+                            self.invoke_steps.insert(expected_step);
+                        } else if clean == "manage_task" {
+                            let action = extract_unquoted_arg_str(&tc.args, &["Action", "action"])
+                                .unwrap_or_default()
+                                .to_ascii_lowercase();
+                            let task_id =
+                                extract_unquoted_arg_str(&tc.args, &["TaskId", "task_id", "taskId"]);
+                            self.manage_task_steps
+                                .insert(expected_step, (action, task_id));
+                        } else if clean == "send_message" {
+                            if let Some(recipient) =
+                                extract_unquoted_arg_str(&tc.args, &["Recipient", "recipient"])
+                            {
+                                self.send_message_steps.insert(expected_step, recipient);
+                            }
+                        } else if clean == "manage_subagents" {
+                            let action = extract_unquoted_arg_str(&tc.args, &["Action", "action"])
+                                .unwrap_or_default()
+                                .to_ascii_lowercase();
+                            let cids = extract_unquoted_arg_str_list(
+                                &tc.args,
+                                &["ConversationIds", "conversation_ids", "conversationIds"],
+                            );
+                            self.manage_subagents_steps
+                                .insert(expected_step, (action, cids));
+                        }
+                        if after_last_error {
+                            self.expected_tool_steps.insert(expected_step);
+                        }
+                    }
+                }
+            }
+            "GENERIC" => {
+                let step_failed = matches!(step.status.as_str(), "ERROR" | "FAILED")
+                    || step
+                        .content
+                        .contains("Encountered error in step execution:");
+                if let Some(task_id) = extract_background_task_id(&step.content) {
+                    if self.daemon_tool_steps.contains(&step.step_index) {
+                        self.daemon_task_ids.insert(task_id);
+                    } else {
+                        self.open_bg_tasks.insert(task_id);
+                    }
+                    self.finished_tool_steps.insert(step.step_index);
+                } else if step.status != "RUNNING" {
+                    self.finished_tool_steps.insert(step.step_index);
+                } else if step.step_index > last_error_step {
+                    self.active_running_generic = true;
+                }
+                if self.invoke_steps.contains(&step.step_index) {
+                    if let Some(cid) = extract_invoked_subagent_cid(&step.content) {
+                        self.known_subagents.insert(cid.clone());
+                        self.open_subagents.insert(cid);
+                    }
+                }
+                if let Some((action, task_id_opt)) = self.manage_task_steps.get(&step.step_index) {
+                    if !step_failed {
+                        if action == "kill" {
+                            if let Some(tid) = task_id_opt {
+                                self.open_bg_tasks.remove(tid);
+                                self.resolved_bg_tasks.insert(tid.clone());
+                            }
+                        } else {
+                            for (tid, is_running) in extract_manage_task_status_updates(&step.content)
+                            {
+                                if self.daemon_task_ids.contains(&tid) {
+                                    continue;
+                                }
+                                if is_running {
+                                    self.open_bg_tasks.insert(tid);
+                                } else {
+                                    self.open_bg_tasks.remove(&tid);
+                                    self.resolved_bg_tasks.insert(tid);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(recipient) = self.send_message_steps.get(&step.step_index) {
+                    if !step_failed
+                        && (self.known_subagents.contains(recipient)
+                            || looks_like_subagent_recipient(recipient))
+                    {
+                        self.known_subagents.insert(recipient.clone());
+                        self.open_subagents.insert(recipient.clone());
+                    }
+                }
+                if let Some((action, cids)) = self.manage_subagents_steps.get(&step.step_index) {
+                    if !step_failed {
+                        if action == "kill_all" {
+                            self.open_subagents.clear();
+                        } else if action == "kill" {
+                            for cid in cids {
+                                self.open_subagents.remove(cid);
+                            }
+                        }
+                    }
+                }
+            }
+            "SYSTEM_MESSAGE" => match classify_system_message(&step.content) {
+                SystemMessageKind::StillRunning { sender } => {
+                    if !self.daemon_task_ids.contains(&sender) {
+                        self.open_bg_tasks.insert(sender);
+                    }
+                }
+                SystemMessageKind::TaskFinished { sender, .. }
+                | SystemMessageKind::TaskCanceled { sender, .. } => {
+                    self.open_bg_tasks.remove(&sender);
+                    self.resolved_bg_tasks.insert(sender.clone());
+                    self.open_subagents.remove(&sender);
+                }
+                SystemMessageKind::SystemTeardown => {
+                    self.open_bg_tasks.clear();
+                    self.open_subagents.clear();
+                    self.all_tasks_torndown = true;
+                }
+                SystemMessageKind::Other => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn collect_prior_async_context(prior_steps: &[&TranscriptStep]) -> (HashSet<String>, HashSet<String>) {
+    let mut tracker = AsyncStepTracker::default();
+    for step in prior_steps {
+        tracker.ingest_step(step, -1);
+    }
+    (tracker.open_bg_tasks, tracker.daemon_task_ids)
+}
+
+fn has_recently_active_task_log(
+    logs_dir: &Path,
+    task_ids: &HashSet<String>,
+    max_age: Duration,
+) -> bool {
+    let Some(tasks_dir) = logs_dir.parent().map(|p| p.join("tasks")) else {
+        return false;
+    };
+    if !tasks_dir.is_dir() {
+        return false;
+    }
+    let now = SystemTime::now();
+    for task_id in task_ids {
+        let segment = task_id.rsplit('/').next().unwrap_or(task_id.as_str()).trim();
+        if segment.is_empty()
+            || segment.contains("..")
+            || segment.contains('/')
+            || segment.contains('\\')
+        {
+            continue;
+        }
+        let log_path = tasks_dir.join(format!("{segment}.log"));
+        let Ok(meta) = fs::metadata(&log_path) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if let Ok(age) = now.duration_since(modified) {
+            if age <= max_age {
+                return true;
+            }
+        } else {
+            // Clock skew where mtime is slightly in the future still counts as active.
+            return true;
+        }
+    }
+    false
+}
+
+fn analyze_turn_state(
     turn_slice: &[TranscriptStep],
     last_stdout_step_index: Option<i64>,
     catchup_already_active: bool,
-) -> TranscriptVerdict {
+    prior_daemon_task_ids: &HashSet<String>,
+) -> AnalyzedTurnState {
     if turn_slice.is_empty() {
-        return TranscriptVerdict::NoCatchupNeeded;
+        return AnalyzedTurnState {
+            verdict: TranscriptVerdict::NoCatchupNeeded,
+            has_open_async_work: false,
+            resolved_bg_tasks: HashSet::new(),
+            all_tasks_torndown: false,
+        };
     }
     let max_step = turn_slice.last().map(|s| s.step_index).unwrap_or(-1);
     let has_non_user_work = turn_slice.iter().any(|s| s.step_type != "USER_INPUT");
@@ -426,11 +875,10 @@ pub fn analyze_turn_verdict(
     let has_bg_or_system_work = turn_slice.iter().any(|s| {
         s.step_type == "SYSTEM_MESSAGE"
             || s.step_type == "ERROR_MESSAGE"
-            || (s.step_type == "GENERIC" && extract_background_task_id(&s.content).is_some())
+            || (s.step_type == "GENERIC"
+                && (extract_background_task_id(&s.content).is_some()
+                    || !extract_manage_task_status_updates(&s.content).is_empty()))
     });
-    if !catchup_already_active && !advanced_past_stdout && !has_bg_or_system_work {
-        return TranscriptVerdict::NoCatchupNeeded;
-    }
 
     let last_error_step = turn_slice
         .iter()
@@ -439,66 +887,44 @@ pub fn analyze_turn_verdict(
         .map(|s| s.step_index)
         .unwrap_or(-1);
 
-    let mut open_bg_tasks: HashSet<String> = HashSet::new();
-    let mut open_subagents: HashSet<String> = HashSet::new();
-    let mut invoke_steps: HashSet<i64> = HashSet::new();
-    let mut expected_tool_steps: HashSet<i64> = HashSet::new();
-    let mut finished_tool_steps: HashSet<i64> = HashSet::new();
-    let mut active_running_generic = false;
-
+    let mut tracker = AsyncStepTracker {
+        daemon_task_ids: prior_daemon_task_ids.clone(),
+        ..Default::default()
+    };
     for step in turn_slice {
-        match step.step_type.as_str() {
-            "PLANNER_RESPONSE" => {
-                if !step.tool_calls.is_empty() {
-                    let after_last_error = step.step_index > last_error_step;
-                    for (idx, tc) in step.tool_calls.iter().enumerate() {
-                        let expected_step = step.step_index + 1 + idx as i64;
-                        let (_, clean) = strip_mcp_prefix(&tc.name, &Value::Null);
-                        if clean == "invoke_subagent" {
-                            invoke_steps.insert(expected_step);
-                        }
-                        if after_last_error {
-                            expected_tool_steps.insert(expected_step);
-                        }
-                    }
-                }
-            }
-            "GENERIC" => {
-                if let Some(task_id) = extract_background_task_id(&step.content) {
-                    // Ownership transfers to `open_bg_tasks` until a matching `SYSTEM_MESSAGE` arrives.
-                    open_bg_tasks.insert(task_id);
-                    finished_tool_steps.insert(step.step_index);
-                } else if step.status != "RUNNING" {
-                    finished_tool_steps.insert(step.step_index);
-                } else if step.step_index > last_error_step {
-                    active_running_generic = true;
-                }
-                if invoke_steps.contains(&step.step_index) {
-                    if let Some(cid) = extract_invoked_subagent_cid(&step.content) {
-                        open_subagents.insert(cid);
-                    }
-                }
-            }
-            "SYSTEM_MESSAGE" => {
-                if let Some(sender) = extract_system_message_sender(&step.content) {
-                    open_bg_tasks.remove(&sender);
-                    open_subagents.remove(&sender);
-                }
-            }
-            _ => {}
-        }
+        tracker.ingest_step(step, last_error_step);
     }
 
-    let unresolved_sync_tools = expected_tool_steps
+    let has_open_async_work = !tracker.open_bg_tasks.is_empty() || !tracker.open_subagents.is_empty();
+
+    if !catchup_already_active
+        && !advanced_past_stdout
+        && !has_bg_or_system_work
+        && !has_open_async_work
+    {
+        return AnalyzedTurnState {
+            verdict: TranscriptVerdict::NoCatchupNeeded,
+            has_open_async_work,
+            resolved_bg_tasks: tracker.resolved_bg_tasks,
+            all_tasks_torndown: tracker.all_tasks_torndown,
+        };
+    }
+
+    let unresolved_sync_tools = tracker
+        .expected_tool_steps
         .iter()
-        .any(|s| !finished_tool_steps.contains(s));
+        .any(|s| !tracker.finished_tool_steps.contains(s));
     let has_open_work = unresolved_sync_tools
-        || active_running_generic
-        || !open_bg_tasks.is_empty()
-        || !open_subagents.is_empty();
+        || tracker.active_running_generic
+        || has_open_async_work;
 
     let Some(last) = turn_slice.last() else {
-        return TranscriptVerdict::NoCatchupNeeded;
+        return AnalyzedTurnState {
+            verdict: TranscriptVerdict::NoCatchupNeeded,
+            has_open_async_work,
+            resolved_bg_tasks: tracker.resolved_bg_tasks,
+            all_tasks_torndown: tracker.all_tasks_torndown,
+        };
     };
 
     if last.step_type == "PLANNER_RESPONSE"
@@ -507,22 +933,51 @@ pub fn analyze_turn_verdict(
         && !last.content.trim().is_empty()
         && !has_open_work
     {
-        return TranscriptVerdict::Completed {
-            step_index: last.step_index,
+        return AnalyzedTurnState {
+            verdict: TranscriptVerdict::Completed {
+                step_index: last.step_index,
+            },
+            has_open_async_work,
+            resolved_bg_tasks: tracker.resolved_bg_tasks,
+            all_tasks_torndown: tracker.all_tasks_torndown,
         };
     }
 
     if last.step_type == "ERROR_MESSAGE" && !has_open_work {
         let msg = clean_error_text(last);
         let immediate = is_immediate_terminal_error(&msg);
-        return TranscriptVerdict::TerminalError {
-            step_index: last.step_index,
-            message: msg,
-            immediate,
+        return AnalyzedTurnState {
+            verdict: TranscriptVerdict::TerminalError {
+                step_index: last.step_index,
+                message: msg,
+                immediate,
+            },
+            has_open_async_work,
+            resolved_bg_tasks: tracker.resolved_bg_tasks,
+            all_tasks_torndown: tracker.all_tasks_torndown,
         };
     }
 
-    TranscriptVerdict::ActiveProgress
+    AnalyzedTurnState {
+        verdict: TranscriptVerdict::ActiveProgress,
+        has_open_async_work,
+        resolved_bg_tasks: tracker.resolved_bg_tasks,
+        all_tasks_torndown: tracker.all_tasks_torndown,
+    }
+}
+
+pub fn analyze_turn_verdict(
+    turn_slice: &[TranscriptStep],
+    last_stdout_step_index: Option<i64>,
+    catchup_already_active: bool,
+) -> TranscriptVerdict {
+    analyze_turn_state(
+        turn_slice,
+        last_stdout_step_index,
+        catchup_already_active,
+        &HashSet::new(),
+    )
+    .verdict
 }
 
 fn normalize_fallback_command(raw: &str) -> String {
@@ -893,6 +1348,7 @@ pub fn poll_transcript_catchup_in_dir(
     let modified = meta.modified().ok();
     if !force_read
         && state.catchup_activated
+        && !state.prior_task_log_guard_active
         && len == state.last_file_len
         && modified == state.last_modified
     {
@@ -917,7 +1373,49 @@ pub fn poll_transcript_catchup_in_dir(
 
     let all_steps = parse_transcript_steps(&raw);
     let turn_slice = slice_active_turn_steps(&all_steps, state.baseline_step_index, turn_started_at_ms);
-    let verdict = analyze_turn_verdict(turn_slice, last_stdout_step_index, state.catchup_activated);
+    let turn_start_idx = turn_slice.first().map(|s| s.step_index).unwrap_or(i64::MAX);
+    let prior_steps: Vec<&TranscriptStep> = all_steps
+        .iter()
+        .filter(|s| s.step_index < turn_start_idx)
+        .collect();
+    let (mut prior_open_bg, prior_daemon_task_ids) = collect_prior_async_context(&prior_steps);
+
+    let analyzed = analyze_turn_state(
+        turn_slice,
+        last_stdout_step_index,
+        state.catchup_activated,
+        &prior_daemon_task_ids,
+    );
+    if analyzed.all_tasks_torndown {
+        prior_open_bg.clear();
+    } else {
+        for resolved in &analyzed.resolved_bg_tasks {
+            prior_open_bg.remove(resolved);
+        }
+    }
+    let prior_log_live = !prior_open_bg.is_empty()
+        && has_recently_active_task_log(logs_dir, &prior_open_bg, ACTIVE_PRIOR_TASK_LOG_WINDOW);
+
+    let mut verdict = analyzed.verdict;
+    let mut has_open_async_work = analyzed.has_open_async_work;
+    let mut prior_guard_active = false;
+    if prior_log_live
+        && matches!(
+            verdict,
+            TranscriptVerdict::NoCatchupNeeded | TranscriptVerdict::Completed { .. }
+        )
+    {
+        verdict = TranscriptVerdict::ActiveProgress;
+        has_open_async_work = true;
+        prior_guard_active = true;
+    } else if prior_log_live {
+        has_open_async_work = true;
+        prior_guard_active = true;
+    }
+
+    state.has_open_async_work = has_open_async_work;
+    state.prior_task_log_guard_active = prior_guard_active;
+
     if matches!(verdict, TranscriptVerdict::NoCatchupNeeded) {
         return CatchupPollResult {
             projected_updates: false,
@@ -976,30 +1474,65 @@ pub fn poll_transcript_catchup_in_dir(
             if let Some(task_id) = extract_background_task_id(&step.content) {
                 if !state.settled_task_ids.contains(&task_id) {
                     if let Some((tool_id, tc)) = state.pending_tool_map.get(&step.step_index).cloned() {
-                        state
-                            .pending_bg_task_tools
-                            .insert(task_id, (step.step_index, tool_id, tc));
+                        if !tool_call_is_daemon(&tc) {
+                            state
+                                .pending_bg_task_tools
+                                .insert(task_id, (step.step_index, tool_id, tc));
+                        }
                     }
                 }
             }
         }
         if step.step_type == "SYSTEM_MESSAGE" {
-            if let Some(sender) = extract_system_message_sender(&step.content) {
-                if !state.settled_task_ids.contains(&sender) {
-                    if let Some((gen_step_idx, tool_id, tc)) = state.pending_bg_task_tools.remove(&sender) {
-                        let cleaned_out = clean_background_task_system_message_output(&step.content);
-                        record_tool_step(
-                            thread_id,
-                            run_id,
-                            tool_id,
-                            tc,
-                            "completed",
-                            (!cleaned_out.is_empty()).then_some(cleaned_out),
-                        );
+            match classify_system_message(&step.content) {
+                SystemMessageKind::StillRunning { .. } | SystemMessageKind::Other => {}
+                SystemMessageKind::TaskFinished { sender, output } => {
+                    if !state.settled_task_ids.contains(&sender) {
+                        if let Some((gen_step_idx, tool_id, tc)) =
+                            state.pending_bg_task_tools.remove(&sender)
+                        {
+                            record_tool_step(
+                                thread_id,
+                                run_id,
+                                tool_id,
+                                tc,
+                                "completed",
+                                (!output.is_empty()).then_some(output),
+                            );
+                            state.completed_generic_steps.insert(gen_step_idx);
+                            projected = true;
+                        }
+                        state.settled_task_ids.insert(sender);
+                    }
+                }
+                SystemMessageKind::TaskCanceled { sender, output } => {
+                    if !state.settled_task_ids.contains(&sender) {
+                        if let Some((gen_step_idx, tool_id, tc)) =
+                            state.pending_bg_task_tools.remove(&sender)
+                        {
+                            record_tool_step(
+                                thread_id,
+                                run_id,
+                                tool_id,
+                                tc,
+                                "stopped",
+                                (!output.is_empty()).then_some(output),
+                            );
+                            state.completed_generic_steps.insert(gen_step_idx);
+                            projected = true;
+                        }
+                        state.settled_task_ids.insert(sender);
+                    }
+                }
+                SystemMessageKind::SystemTeardown => {
+                    let pending: Vec<(String, (i64, String, TranscriptToolCall))> =
+                        state.pending_bg_task_tools.drain().collect();
+                    for (sender, (gen_step_idx, tool_id, tc)) in pending {
+                        record_tool_step(thread_id, run_id, tool_id, tc, "stopped", None);
                         state.completed_generic_steps.insert(gen_step_idx);
+                        state.settled_task_ids.insert(sender);
                         projected = true;
                     }
-                    state.settled_task_ids.insert(sender);
                 }
             }
         }
@@ -2310,5 +2843,668 @@ mod tests {
             .filter_map(|i| i.get("id").and_then(Value::as_str))
             .collect();
         assert_eq!(tool_ids, vec!["call_2415074881387755261"]);
+    }
+
+    #[test]
+    fn still_running_heartbeat_keeps_bg_task_open_and_prevents_premature_completion() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-heartbeat-{uid}");
+        let rid = format!("fb-heartbeat-r-{uid}");
+        let asst_id = format!("fb-heartbeat-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-heartbeat-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+
+        seed_thread_and_run(&tid, &rid, &asst_id, 276);
+        let tpath = dir.join("transcript_full.jsonl");
+        let phase1 = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "render trailer" }),
+            json!({
+                "step_index": 275,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "node video/scripts/render-video.mjs",
+                        "NotificationTimeoutSeconds": 300
+                    }
+                }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 276,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Created At: 2026-12-02T19:07:27-03:00\nTool is running as a background task with task id: conv-hb/task-276\nTask Description: node video/scripts/render-video.mjs\n"
+            }),
+            json!({
+                "step_index": 277,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Lancé el renderizado en segundo plano (`task-276`)."
+            }),
+            json!({
+                "step_index": 278,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:12:39Z sender=conv-hb/task-276 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 300s: node video/scripts/render-video.mjs\n</SYSTEM_MESSAGE>"
+            }),
+            json!({
+                "step_index": 279,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{
+                    "name": "manage_task",
+                    "args": { "Action": "\"status\"", "TaskId": "\"conv-hb/task-276\"" }
+                }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 280,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Task: conv-hb/task-276\nStatus: RUNNING\nLog output:\nRendered 1466/2520, time remaining: 3m 49s\n"
+            }),
+            json!({
+                "step_index": 281,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "El renderizado sigue avanzando (`1466/2520` frames)."
+            }),
+        ];
+        fs::write(
+            &tpath,
+            phase1.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+
+        let mut state = TranscriptCatchupState::default();
+        let r1 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            now_ms() - 5_000,
+            Some(281),
+            &mut state,
+            true,
+        );
+        assert_eq!(
+            r1.verdict,
+            TranscriptVerdict::ActiveProgress,
+            "300s still-running heartbeat + manage_task(RUNNING) must keep turn ActiveProgress"
+        );
+        assert!(state.has_open_async_work());
+        assert_eq!(
+            state.ready_to_settle(&r1.verdict, Instant::now() + Duration::from_secs(60), Duration::from_secs(60)),
+            None
+        );
+
+        let mid_items = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t["items"].as_array().cloned())
+            .unwrap();
+        let bg_mid = mid_items
+            .iter()
+            .find(|it| it["id"] == format!("t_{rid}_276"))
+            .expect("bg item after heartbeat");
+        assert_eq!(bg_mid["status"], json!("running"));
+        assert_eq!(bg_mid["streaming"], json!(true));
+
+        let mut phase2 = phase1.to_vec();
+        phase2.extend([
+            json!({
+                "step_index": 282,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:16:10Z sender=conv-hb/task-276 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-hb/task-276\" finished with result:\nCommand exited with code 0.\n\nCommand output:\nRendered 2520/2520\n</SYSTEM_MESSAGE>"
+            }),
+            json!({
+                "step_index": 283,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Listo: el trailer MP4 quedó renderizado."
+            }),
+        ]);
+        fs::write(
+            &tpath,
+            phase2.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+
+        let r2 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            now_ms() - 5_000,
+            Some(281),
+            &mut state,
+            true,
+        );
+        assert_eq!(r2.verdict, TranscriptVerdict::Completed { step_index: 283 });
+        assert!(!state.has_open_async_work());
+
+        let final_items = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t["items"].as_array().cloned())
+            .unwrap();
+        let bg_done = final_items
+            .iter()
+            .find(|it| it["id"] == format!("t_{rid}_276"))
+            .expect("bg item after finish");
+        assert_eq!(bg_done["status"], json!("completed"));
+        assert_eq!(bg_done["streaming"], json!(false));
+        let txt = bg_done["text"].as_str().unwrap_or("");
+        assert!(txt.contains("Rendered 2520/2520"), "got: {txt}");
+        assert!(!txt.contains("<SYSTEM_MESSAGE>"));
+    }
+
+    #[test]
+    fn canceled_bg_task_system_teardown_daemon_exclusion_and_finished_still_running_stdout() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-edge-{uid}");
+        let rid = format!("fb-edge-r-{uid}");
+        let asst_id = format!("fb-edge-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-edge-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+        seed_thread_and_run(&tid, &rid, &asst_id, 11);
+
+        // 1. Canceled task settles tool item to "stopped" with header stripped and allows Completed.
+        let cancel_rows = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "run" }),
+            json!({
+                "step_index": 10,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "run_command", "args": { "CommandLine": "npm test" } }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 11,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: conv-edge/task-11\n"
+            }),
+            json!({
+                "step_index": 12,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:08:55Z sender=conv-edge/task-11 priority=MESSAGE_PRIORITY_LOW content=Task id \"conv-edge/task-11\" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>"
+            }),
+            json!({
+                "step_index": 13,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Cancelado."
+            }),
+        ];
+        fs::write(
+            dir.join("transcript_full.jsonl"),
+            cancel_rows.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        let mut st = TranscriptCatchupState::default();
+        let res_cancel = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            now_ms() - 5_000,
+            None,
+            &mut st,
+            true,
+        );
+        assert_eq!(res_cancel.verdict, TranscriptVerdict::Completed { step_index: 13 });
+        assert!(!st.has_open_async_work());
+        let items = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t["items"].as_array().cloned())
+            .unwrap();
+        let canceled_it = items.iter().find(|it| it["id"] == format!("t_{rid}_11")).unwrap();
+        assert_eq!(canceled_it["status"], json!("stopped"));
+        assert_eq!(canceled_it["streaming"], json!(false));
+        assert_eq!(canceled_it["text"], json!("Tool execution was canceled"));
+
+        // 2. sender=system teardown clears open bg tasks/subagents and settles open tools to "stopped".
+        let teardown_rows = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "run2" }),
+            json!({
+                "step_index": 20,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "run_command", "args": { "CommandLine": "cargo build" } }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 21,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: conv-edge/task-21\n"
+            }),
+            json!({
+                "step_index": 22,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:16:09Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>"
+            }),
+            json!({
+                "step_index": 23,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Reiniciando."
+            }),
+        ];
+        fs::write(
+            dir.join("transcript_full.jsonl"),
+            teardown_rows.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        let mut st_td = TranscriptCatchupState::default();
+        let res_td = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            now_ms() - 5_000,
+            None,
+            &mut st_td,
+            true,
+        );
+        assert_eq!(res_td.verdict, TranscriptVerdict::Completed { step_index: 23 });
+        assert!(!st_td.has_open_async_work());
+        let td_items = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t["items"].as_array().cloned())
+            .unwrap();
+        let td_it = td_items.iter().find(|it| it["id"] == format!("t_{rid}_21")).unwrap();
+        assert_eq!(td_it["status"], json!("stopped"));
+        assert_eq!(td_it["streaming"], json!(false));
+
+        // 3. IsDaemon: true (bool and stringified "true") never blocks completion.
+        let daemon_steps = parse_transcript_steps(
+            &[
+                json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "start dev server" }),
+                json!({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [
+                        { "name": "run_command", "args": { "CommandLine": "npm run dev", "IsDaemon": true } },
+                        { "name": "schedule", "args": { "CronExpression": "*/5 * * * *", "IsDaemon": "\"true\"" } }
+                    ],
+                    "content": ""
+                }),
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-edge/task-2\n"
+                }),
+                json!({
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-edge/task-3\n"
+                }),
+                json!({
+                    "step_index": 4,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [],
+                    "content": "Dev server y daemon activos."
+                }),
+            ]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        assert_eq!(
+            analyze_turn_verdict(&daemon_steps, None, false),
+            TranscriptVerdict::Completed { step_index: 4 }
+        );
+
+        // 4. Finished task whose stdout quotes "Background command is still running" still classifies as TaskFinished.
+        let finished_steps = parse_transcript_steps(
+            &[
+                json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "run" }),
+                json!({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{ "name": "run_command", "args": { "CommandLine": "cargo test" } }],
+                    "content": ""
+                }),
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-edge/task-99\n"
+                }),
+                json!({
+                    "step_index": 3,
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T22:20:00Z sender=conv-edge/task-99 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-edge/task-99\" finished with result:\nCommand exited with code 0.\n\nCommand output:\nBackground command is still running test passed\n</SYSTEM_MESSAGE>"
+                }),
+                json!({
+                    "step_index": 4,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [],
+                    "content": "Pasaron todos."
+                }),
+            ]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        assert_eq!(
+            analyze_turn_verdict(&finished_steps, None, false),
+            TranscriptVerdict::Completed { step_index: 4 }
+        );
+    }
+
+    #[test]
+    fn cross_turn_manage_task_running_and_live_prior_task_log_prevent_premature_settle() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-xturn-{uid}");
+        let rid = format!("fb-xturn-r-{uid}");
+        let asst_id = format!("fb-xturn-a-{uid}");
+        let brain_dir = std::env::temp_dir().join(format!("kite-agy-xturn-{uid}"));
+        let logs_dir = brain_dir.join(".system_generated").join("logs");
+        let tasks_dir = brain_dir.join(".system_generated").join("tasks");
+        fs::create_dir_all(&logs_dir).unwrap();
+        fs::create_dir_all(&tasks_dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: brain_dir.clone(),
+        };
+        seed_thread_and_run(&tid, &rid, &asst_id, 10);
+
+        let base_rows = vec![
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-02T19:00:00Z", "content": "render" }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "run_command", "args": { "CommandLine": "node render.mjs" } }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: conv-xt/task-276\n"
+            }),
+            json!({
+                "step_index": 3,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-02T19:16:00Z",
+                "content": "cuanto le falta?"
+            }),
+        ];
+
+        // Subcase A: Turn 2 checks manage_task(status) -> Status: RUNNING -> narrates status.
+        let mut sub_a = base_rows.clone();
+        sub_a.extend([
+            json!({
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "manage_task", "args": { "Action": "\"status\"", "TaskId": "\"conv-xt/task-276\"" } }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Task: conv-xt/task-276\nStatus: RUNNING\nLast progress: 1s ago\n"
+            }),
+            json!({
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Faltan 3 minutos."
+            }),
+        ]);
+        fs::write(
+            logs_dir.join("transcript_full.jsonl"),
+            sub_a.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        let mut st_a = TranscriptCatchupState {
+            baseline_step_index: Some(2),
+            baseline_initialized: true,
+            ..Default::default()
+        };
+        let res_a = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &logs_dir,
+            now_ms() - 5_000,
+            Some(6),
+            &mut st_a,
+            true,
+        );
+        assert_eq!(res_a.verdict, TranscriptVerdict::ActiveProgress);
+        assert!(st_a.has_open_async_work());
+
+        // Subcase B: Turn 2 has NO manage_task, only a reply, while ../tasks/task-276.log is active on disk.
+        let mut sub_b = base_rows.clone();
+        sub_b.push(json!({
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [],
+            "content": "Sigo esperando que termine."
+        }));
+        fs::write(
+            logs_dir.join("transcript_full.jsonl"),
+            sub_b.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        fs::write(tasks_dir.join("task-276.log"), "Rendered 1900/2520\n").unwrap();
+        let mut st_b = TranscriptCatchupState {
+            baseline_step_index: Some(2),
+            baseline_initialized: true,
+            ..Default::default()
+        };
+        let res_b = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &logs_dir,
+            now_ms() - 5_000,
+            Some(4),
+            &mut st_b,
+            true,
+        );
+        assert_eq!(
+            res_b.verdict,
+            TranscriptVerdict::ActiveProgress,
+            "recently updated prior-turn task-276.log must keep Turn 2 ActiveProgress"
+        );
+        assert!(st_b.has_open_async_work());
+
+        // Subcase C: SystemTeardown between Turn 1 and Turn 2 (or manage_task kill / DONE) allows Completed.
+        let _ = fs::remove_file(tasks_dir.join("task-276.log"));
+        let mut sub_c = sub_a.clone();
+        sub_c.extend([
+            json!({
+                "step_index": 7,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "manage_task", "args": { "Action": "\"status\"", "TaskId": "\"conv-xt/task-276\"" } }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 8,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Task: conv-xt/task-276\nStatus: DONE\n"
+            }),
+            json!({
+                "step_index": 9,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Terminó."
+            }),
+        ]);
+        fs::write(
+            logs_dir.join("transcript_full.jsonl"),
+            sub_c.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        let mut st_c = TranscriptCatchupState {
+            baseline_step_index: Some(2),
+            baseline_initialized: true,
+            ..Default::default()
+        };
+        let res_c = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &logs_dir,
+            now_ms() - 5_000,
+            Some(9),
+            &mut st_c,
+            true,
+        );
+        assert_eq!(res_c.verdict, TranscriptVerdict::Completed { step_index: 9 });
+        assert!(!st_c.has_open_async_work());
+    }
+
+    #[test]
+    fn send_message_revives_open_subagent_and_manage_subagents_kill_clears_it() {
+        let sub_cid = "sub-revive-1234abcd";
+        let revived_steps = parse_transcript_steps(
+            &[
+                json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "check" }),
+                json!({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{ "name": "invoke_subagent", "args": { "Role": "Verifier" } }],
+                    "content": ""
+                }),
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": json!({ "conversationId": sub_cid }).to_string()
+                }),
+                json!({
+                    "step_index": 3,
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": format!("[Message] sender={sub_cid} content=First pass ok")
+                }),
+                json!({
+                    "step_index": 4,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{ "name": "send_message", "args": { "Recipient": sub_cid, "Message": "Re-verify" } }],
+                    "content": ""
+                }),
+                json!({
+                    "step_index": 5,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Message sent."
+                }),
+                json!({
+                    "step_index": 6,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [],
+                    "content": "Esperando la re-verificación del subagente."
+                }),
+            ]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        assert_eq!(
+            analyze_turn_verdict(&revived_steps, None, false),
+            TranscriptVerdict::ActiveProgress,
+            "send_message to existing subagent must keep turn ActiveProgress"
+        );
+
+        let mut killed_steps = revived_steps.clone();
+        killed_steps.extend(parse_transcript_steps(
+            &[
+                json!({
+                    "step_index": 7,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{ "name": "manage_subagents", "args": { "Action": "\"kill\"", "ConversationIds": format!("[\"{sub_cid}\"]") } }],
+                    "content": ""
+                }),
+                json!({
+                    "step_index": 8,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Killed subagents."
+                }),
+                json!({
+                    "step_index": 9,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [],
+                    "content": "Subagente cerrado."
+                }),
+            ]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        ));
+        assert_eq!(
+            analyze_turn_verdict(&killed_steps, None, false),
+            TranscriptVerdict::Completed { step_index: 9 }
+        );
     }
 }

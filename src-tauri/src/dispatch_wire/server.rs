@@ -145,7 +145,10 @@ fn serve(listener: TcpListener, token: String, stop_flag: &'static AtomicBool) {
 }
 
 pub(crate) fn is_gui_action_payload(action: &str, payload: &Value) -> bool {
-    if matches!(action, "swarm" | "providers" | "models" | "agent" | "browser") {
+    if matches!(
+        action,
+        "swarm" | "providers" | "models" | "agent" | "browser" | "android"
+    ) {
         return true;
     }
     if action == "run"
@@ -322,24 +325,37 @@ fn thread_workspace_path_by_ref(thread_ref: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn non_plugin_dir_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    if crate::dispatch::cli_wire::is_plugin_config_directory(&path) {
+        None
+    } else {
+        Some(path)
+    }
+}
+
 pub(crate) fn resolve_request_workspace_path(request: &Value) -> Option<PathBuf> {
     if let Some(explicit) = request
         .get("workspacePath")
         .or_else(|| request.get("workspace_path"))
         .or_else(|| request.get("cwd"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .and_then(non_plugin_dir_path)
     {
-        return Some(PathBuf::from(explicit));
+        return Some(explicit);
     }
-    if let Some(ws) = request
-        .get("workspace")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && cli::normalize_workspace_mode(s).is_none())
-    {
-        return Some(PathBuf::from(ws));
+    for key in ["from", "parent"] {
+        if let Some(tref) = request.get(key).and_then(Value::as_str) {
+            if let Some(path) = thread_workspace_path_by_ref(tref).filter(|p| {
+                !crate::dispatch::cli_wire::is_plugin_config_directory(p)
+            }) {
+                return Some(path);
+            }
+        }
     }
     if let Some(ws_path) = request
         .get("workspaceId")
@@ -348,15 +364,18 @@ pub(crate) fn resolve_request_workspace_path(request: &Value) -> Option<PathBuf>
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(crate::persist::workspace_path)
+        .and_then(|p| non_plugin_dir_path(&p))
     {
-        return Some(PathBuf::from(ws_path));
+        return Some(ws_path);
     }
-    for key in ["from", "parent"] {
-        if let Some(tref) = request.get(key).and_then(Value::as_str) {
-            if let Some(path) = thread_workspace_path_by_ref(tref) {
-                return Some(path);
-            }
-        }
+    if let Some(ws) = request
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && cli::normalize_workspace_mode(s).is_none())
+        .and_then(non_plugin_dir_path)
+    {
+        return Some(ws);
     }
     None
 }
@@ -545,7 +564,13 @@ pub(crate) fn resolve_command_with_subagent_settings_using<F>(
 where
     F: Fn(&str) -> bool,
 {
-    let ws_path = resolve_request_workspace_path(request);
+    let ws_path = match command {
+        cli::Command::Run {
+            cwd: Some(ref explicit_cwd),
+            ..
+        } => non_plugin_dir_path(explicit_cwd).or_else(|| resolve_request_workspace_path(request)),
+        _ => resolve_request_workspace_path(request),
+    };
     let cfg_dir = if cfg!(test) {
         None
     } else {
@@ -560,6 +585,7 @@ where
             mut model,
             mut effort,
             mut workspace,
+            cwd,
             override_stack,
             name,
             explicit_name,
@@ -613,13 +639,27 @@ where
                     override_stack,
                     &is_healthy,
                 );
-                let (next_p, next_m, next_e) =
+                let is_browser_role = role
+                    .as_deref()
+                    .map(|r| {
+                        r.eq_ignore_ascii_case(crate::dispatch::role::BROWSER_ROLE_NAME)
+                            || r.eq_ignore_ascii_case(crate::dispatch::role::ANDROID_ROLE_NAME)
+                    })
+                    .unwrap_or(false);
+                let (next_p, next_m, next_e) = if is_browser_role {
+                    settings.resolve_browser_selection_defaults(
+                        provider.as_deref(),
+                        model.as_deref(),
+                        effort.as_deref(),
+                    )
+                } else {
                     crate::subagent_settings::resolve_thread_selection_defaults(
                         settings,
                         provider,
                         model,
                         effort,
-                    );
+                    )
+                };
                 provider = next_p;
                 model = next_m;
                 effort = next_e;
@@ -689,6 +729,7 @@ where
                 model,
                 effort,
                 workspace,
+                cwd,
                 override_stack,
                 name,
                 explicit_name,
@@ -1141,7 +1182,7 @@ fn resolve_launch_workspace(
         }
 
         let direct = Path::new(raw);
-        if direct.is_dir() {
+        if direct.is_dir() && !crate::dispatch::cli_wire::is_plugin_config_directory(direct) {
             return (None, Some(direct.to_path_buf()));
         }
         return (None, None);
@@ -1472,6 +1513,93 @@ fn execute_agent_command(
     response
 }
 
+fn is_subtask_launch_signature(title: Option<&str>, prompt: &str) -> bool {
+    let title_lower = title.unwrap_or("").trim().to_ascii_lowercase();
+    let first_line_lower = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let has_task_prefix = |s: &str| {
+        if let Some(rest) = s.strip_prefix('t') {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() && rest[digits.len()..].starts_with([':', '-', '.', ' ']) {
+                return true;
+            }
+        }
+        [
+            "execute t",
+            "task ",
+            "worker #",
+            "worker-",
+            "subagent",
+            "review:",
+            "unit ",
+            "step ",
+        ]
+        .iter()
+        .any(|prefix| s.starts_with(prefix))
+    };
+    (!title_lower.is_empty() && has_task_prefix(&title_lower))
+        || (!first_line_lower.is_empty() && has_task_prefix(&first_line_lower))
+}
+
+pub(crate) fn guard_thread_launch_subagent_misuse(
+    request: &Value,
+    perms: &CallerPermissions,
+    title: Option<&str>,
+    prompt: &str,
+    open: bool,
+    orchestrate: bool,
+) -> Result<(), String> {
+    if caller_of(request) == Caller::Human {
+        return Ok(());
+    }
+    let caller_tid = request_thread_id(request);
+    if let Some(tid) = caller_tid {
+        let is_child_subagent = read_thread_with(tid, |t| {
+            let has_parent = t
+                .get("parentThreadId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            let side_agent = t.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+                && t.get("sideChat").and_then(Value::as_bool) == Some(true);
+            Some(has_parent || side_agent)
+        })
+        .unwrap_or(false);
+        if is_child_subagent {
+            return Err(
+                "Blocked: child subagent threads must not launch top-level sidebar threads via `kite_thread(action='launch')`. Report back to the parent thread or delegate via `kite_subagent_run`."
+                    .to_string(),
+            );
+        }
+    }
+    if perms.agent_id.is_some() {
+        return Ok(());
+    }
+    let in_thread_mode = caller_tid.is_some()
+        || request
+            .get("threadMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if in_thread_mode {
+        if !open && !orchestrate {
+            return Err(
+                "Blocked: `kite_thread(action='launch')` cannot be used inside Thread Mode for background subtasks or subagent fallback (it creates visible top-level sidebar threads on the main workspace model). Use `kite_subagent_run` or `kite_swarm` instead, and reserve `kite_thread(action='launch')` only for explicit user requests with `open=true`."
+                    .to_string(),
+            );
+        }
+        if is_subtask_launch_signature(title, prompt) {
+            return Err(
+                "Blocked: prompt/title looks like an ODD/subtask delegation (`T#` / `Task` / `Worker` / `Review`). Use `kite_subagent_run` (or `kite_swarm`) so workers execute on the configured Settings -> Subagents stack inside RightDock rather than creating top-level threads."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn execute_agent_command_inner(
     request: &Value,
     id: &str,
@@ -1532,6 +1660,16 @@ fn execute_agent_command_inner(
             open,
             orchestrate,
         } => {
+            if let Err(msg) = guard_thread_launch_subagent_misuse(
+                request,
+                perms,
+                title.as_deref(),
+                prompt,
+                *open,
+                *orchestrate,
+            ) {
+                return agent_error_envelope(id, msg);
+            }
             let (resolved_workspace_id, resolved_ws_dir) =
                 resolve_launch_workspace(workspace_id.as_deref(), request);
             let safe_provider = resolve_launch_provider(provider.as_deref(), perms);
@@ -1988,6 +2126,7 @@ fn execute_agent_command_inner(
                 model: profile.default_model.clone(),
                 effort: None,
                 workspace: Some("inherit".to_string()),
+                cwd: None,
                 override_stack: true,
                 name: None,
                 explicit_name: false,
@@ -2061,6 +2200,9 @@ fn build_correlation_query_from_argv(
                 }
                 cli::AgentCommand::Tool(cli::AgentToolCommand::Browser { .. }) => {
                     query.expected_tools.push("kite_browser".to_string());
+                }
+                cli::AgentCommand::Tool(cli::AgentToolCommand::Android { .. }) => {
+                    query.expected_tools.push("kite_android".to_string());
                 }
                 _ => {}
             }
@@ -2520,7 +2662,31 @@ fn execute_command_inner(
     if crate::dispatch::address::is_caller_endpoint(from) {
         prepare(&mut guard, from, None);
     }
-    let workspace = resolve_request_workspace_path(request);
+    let explicit_cwd = match command {
+        cli::Command::Run {
+            cwd: Some(ref explicit_cwd),
+            ..
+        } => {
+            let trimmed = explicit_cwd.trim();
+            if trimmed.is_empty() {
+                None
+            } else if crate::dispatch::cli_wire::is_plugin_config_directory(Path::new(trimmed)) {
+                return Receipt::new(
+                    id,
+                    "run",
+                    crate::dispatch::ReceiptStatus::Rejected,
+                    "",
+                    false,
+                    None,
+                    Some(crate::dispatch::DispatchError::PathRejected.code().into()),
+                );
+            } else {
+                Some(PathBuf::from(trimmed))
+            }
+        }
+        _ => None,
+    };
+    let workspace = explicit_cwd.or_else(|| resolve_request_workspace_path(request));
     let ctx = ExecContext {
         id,
         caller,
@@ -2778,16 +2944,36 @@ fn dispatch_over_core_pipe(args: &[String]) -> Option<Value> {
     };
     // The daemon parses the same argv the loopback endpoint accepts, so an
     // external script keeps dispatching while no GUI window is open (S5).
-    let cwd = std::env::current_dir().ok().map(|path| path.display().to_string());
+    let cwd = std::env::current_dir()
+        .ok()
+        .filter(|p| !crate::dispatch::cli_wire::is_plugin_config_directory(p))
+        .map(|path| path.display().to_string());
+    let from = std::env::var("KITE_ADDRESS").unwrap_or_default();
+    let thread_mode =
+        std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1") || from.starts_with("thread:");
+    let multiplexed_daemon =
+        from.trim().is_empty() && std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1");
     let mut envelope = json!({
         "argv": args,
         "id": uuid::Uuid::new_v4().to_string(),
         "caller": caller,
-        "from": std::env::var("KITE_ADDRESS").unwrap_or_default(),
+        "from": from,
         "workspacePath": cwd.clone(),
         "workspace": cwd,
     });
     if let Some(obj) = envelope.as_object_mut() {
+        if thread_mode {
+            obj.insert("threadMode".to_string(), json!(true));
+        }
+        if multiplexed_daemon {
+            obj.insert("multiplexedDaemon".to_string(), json!(true));
+        }
+        if let Ok(ws_id) = std::env::var("KITE_WORKSPACE_ID") {
+            let trimmed = ws_id.trim();
+            if !trimmed.is_empty() {
+                obj.insert("workspaceId".to_string(), json!(trimmed));
+            }
+        }
         if let Ok(agent_id) = std::env::var("KITE_AGENT_ID") {
             let trimmed = agent_id.trim();
             if !trimmed.is_empty() {

@@ -235,6 +235,7 @@ pub(super) fn parse_run_detailed<'a>(
     let mut model = None;
     let mut effort = None;
     let mut workspace = None;
+    let mut cwd = None;
     let mut override_stack = false;
     let mut name = None;
     let mut explicit_name = false;
@@ -292,6 +293,21 @@ pub(super) fn parse_run_detailed<'a>(
                         "Invalid `--workspace` mode `{raw}`. Allowed: inherit, share, branch."
                     ))
                 })?);
+            }
+            "--cwd" | "--workspace-path" => {
+                let raw = need_flag_detailed(items, flag, inline_val)?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(bad_args(format!("`{flag}` value cannot be empty.")));
+                }
+                if crate::dispatch::cli_wire::is_plugin_config_directory(std::path::Path::new(
+                    trimmed,
+                )) {
+                    return Err(bad_args(format!(
+                        "Refusing plugin configuration directory `{trimmed}` for `{flag}`."
+                    )));
+                }
+                cwd = Some(trimmed.to_string());
             }
             "--override-stack" if inline_val.is_none() => override_stack = true,
             "--name" => {
@@ -382,6 +398,7 @@ pub(super) fn parse_run_detailed<'a>(
         model,
         effort,
         workspace,
+        cwd,
         override_stack,
         name,
         explicit_name,

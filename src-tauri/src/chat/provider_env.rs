@@ -39,6 +39,8 @@ pub struct ProviderEnvironment {
     pub mcp_sources: Vec<String>,
     /// `Unknown` unless a session probe observed the servers after start.
     pub mcp_preservation: Preservation,
+    /// Per-provider account/config home environment variable when supported.
+    pub account_home_var: Option<String>,
 }
 
 struct DriverFacts {
@@ -48,6 +50,7 @@ struct DriverFacts {
     /// Present only when the CLI's own sign-in command was observed.
     recovery: Option<&'static str>,
     mcp_sources: &'static [&'static str],
+    account_home_var: Option<&'static str>,
 }
 
 /// Evidence from the read-only driver matrix. Paths are written as they were
@@ -62,6 +65,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
             "~/.gemini/antigravity-cli/mcp/*",
             "~/.gemini/antigravity/mcp_config.json",
         ],
+        account_home_var: Some("GEMINI_HOME"),
     },
     DriverFacts {
         driver: "claude",
@@ -69,6 +73,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
         auth_source: "~/.claude/.credentials.json",
         recovery: Some("claude login"),
         mcp_sources: &["~/.claude.json"],
+        account_home_var: Some("CLAUDE_CONFIG_DIR"),
     },
     DriverFacts {
         driver: "codex",
@@ -76,6 +81,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
         auth_source: "~/.codex/auth.json",
         recovery: Some("codex login"),
         mcp_sources: &["~/.codex/config.toml"],
+        account_home_var: Some("CODEX_HOME"),
     },
     DriverFacts {
         driver: "cursor",
@@ -83,6 +89,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
         auth_source: "unknown",
         recovery: None,
         mcp_sources: &["~/.cursor/mcp.json"],
+        account_home_var: Some("CURSOR_CONFIG_DIR"),
     },
     DriverFacts {
         driver: "gemini",
@@ -90,6 +97,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
         auth_source: "~/.gemini/oauth_creds.json; ~/.gemini/google_accounts.json; GEMINI_API_KEY",
         recovery: None,
         mcp_sources: &[],
+        account_home_var: Some("GEMINI_HOME"),
     },
     DriverFacts {
         driver: "grok",
@@ -97,6 +105,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
         auth_source: "~/.grok/auth.json",
         recovery: None,
         mcp_sources: &[],
+        account_home_var: Some("GROK_HOME"),
     },
     DriverFacts {
         driver: "opencode",
@@ -104,38 +113,131 @@ const DRIVER_FACTS: &[DriverFacts] = &[
         auth_source: "unknown: CLI configuration; the secret store was not observed",
         recovery: None,
         mcp_sources: &["~/.config/opencode/opencode.json"],
+        account_home_var: Some("XDG_DATA_HOME"),
+    },
+    DriverFacts {
+        driver: "pi",
+        inherited_names: &["PI_CODING_AGENT_DIR"],
+        auth_source: "~/.pi/agent",
+        recovery: None,
+        mcp_sources: &[],
+        account_home_var: Some("PI_CODING_AGENT_DIR"),
     },
 ];
+
+/// Returns the isolated account/config home environment variable name for a driver.
+pub fn account_home_variable(driver: &str) -> Option<&'static str> {
+    let canon = crate::chat::models::canonical_thread_provider_id(driver).unwrap_or(driver.trim());
+    if let Some(found) = DRIVER_FACTS
+        .iter()
+        .find(|facts| facts.driver.eq_ignore_ascii_case(canon))
+        .and_then(|facts| facts.account_home_var)
+    {
+        return Some(found);
+    }
+    crate::chat::acp_engine::acp_spec(canon).map(|spec| spec.effective_account_home_var())
+}
+
+/// Resolves a per-connection account home override under a root directory when
+/// an isolated profile directory exists on disk for `connection_id`.
+pub fn resolve_connection_account_home_at(
+    profiles_root: &std::path::Path,
+    provider: &str,
+    connection_id: Option<&str>,
+) -> Option<(String, String)> {
+    let var_name = account_home_variable(provider)?;
+    let raw_id = connection_id?.trim();
+    if raw_id.is_empty() {
+        return None;
+    }
+    let sanitized: String = raw_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        return None;
+    }
+    let dir = profiles_root.join(sanitized);
+    if dir.is_dir() {
+        Some((var_name.to_string(), dir.to_string_lossy().to_string()))
+    } else {
+        None
+    }
+}
+
+/// Resolves a per-connection account home environment override inside Kite's shared account profiles folder.
+pub fn account_home_override_for_connection(
+    provider: &str,
+    connection_id: Option<&str>,
+) -> Option<(String, String)> {
+    resolve_connection_account_home_at(
+        &crate::connections::shared_account_profiles_root(),
+        provider,
+        connection_id,
+    )
+}
 
 /// The inherited environment for one driver, or `None` when the driver is not
 /// known. An unknown driver stays unknown; nothing is inferred for it.
 pub fn environment_for(driver: &str) -> Option<ProviderEnvironment> {
-    let facts = DRIVER_FACTS.iter().find(|facts| facts.driver == driver)?;
+    if let Some(facts) = DRIVER_FACTS.iter().find(|facts| facts.driver == driver) {
+        return Some(ProviderEnvironment {
+            driver: facts.driver.to_string(),
+            inherited_names: facts
+                .inherited_names
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect(),
+            auth_source: facts.auth_source.to_string(),
+            auth_recovery: recovery_text(facts),
+            mcp_sources: facts
+                .mcp_sources
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect(),
+            mcp_preservation: Preservation::Unknown,
+            account_home_var: facts.account_home_var.map(str::to_string),
+        });
+    }
+    let spec = crate::chat::acp_engine::acp_spec(driver).filter(|spec| spec.id == driver)?;
+    let home_var = spec.effective_account_home_var();
+    let mut inherited: Vec<String> = spec
+        .auth
+        .api_key_env_vars
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    if !inherited.iter().any(|k| k.eq_ignore_ascii_case(home_var)) {
+        inherited.push(home_var.to_string());
+    }
     Some(ProviderEnvironment {
-        driver: facts.driver.to_string(),
-        inherited_names: facts
-            .inherited_names
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect(),
-        auth_source: facts.auth_source.to_string(),
-        auth_recovery: recovery_text(facts),
-        mcp_sources: facts
-            .mcp_sources
-            .iter()
-            .map(|path| (*path).to_string())
-            .collect(),
+        driver: spec.id.to_string(),
+        inherited_names: inherited,
+        auth_source: format!("${home_var}"),
+        auth_recovery: if spec.auth_recovery.trim().is_empty() {
+            format!(
+                "unknown: no sign-in command was observed for the {} CLI.",
+                spec.id
+            )
+        } else {
+            spec.auth_recovery.to_string()
+        },
+        mcp_sources: Vec::new(),
         mcp_preservation: Preservation::Unknown,
+        account_home_var: Some(home_var.to_string()),
     })
 }
 
 /// The driver CLI's own sign-in command when it was observed, or an explicit
 /// `unknown:` sentence when it was not. `None` only for an unknown driver.
 pub fn auth_recovery_instruction(driver: &str) -> Option<String> {
-    DRIVER_FACTS
-        .iter()
-        .find(|facts| facts.driver == driver)
-        .map(recovery_text)
+    environment_for(driver).map(|env| env.auth_recovery)
 }
 
 fn recovery_text(facts: &DriverFacts) -> String {
@@ -591,5 +693,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn account_home_variable_and_environment_cover_all_23_providers() {
+        for provider in crate::chat::models::THREAD_PROVIDERS {
+            assert!(
+                account_home_variable(provider).is_some(),
+                "{provider} must declare an account home variable"
+            );
+            let env = environment_for(provider)
+                .unwrap_or_else(|| panic!("{provider} must return ProviderEnvironment"));
+            assert!(env.account_home_var.is_some(), "{provider}");
+        }
+        assert_eq!(account_home_variable("codex"), Some("CODEX_HOME"));
+        assert_eq!(account_home_variable("claude"), Some("CLAUDE_CONFIG_DIR"));
+        assert_eq!(account_home_variable("pi"), Some("PI_CODING_AGENT_DIR"));
+        assert_eq!(account_home_variable("copilot"), Some("COPILOT_HOME"));
+
+        let temp_profiles = TempProviderHome::new();
+        let conn_dir = temp_profiles.path().join("copilot_oauth_user_a");
+        fs::create_dir_all(&conn_dir).expect("create isolated profile dir");
+        let resolved = resolve_connection_account_home_at(
+            temp_profiles.path(),
+            "copilot",
+            Some("copilot:oauth:user/a"),
+        )
+        .expect("resolved connection home override");
+        assert_eq!(resolved.0, "COPILOT_HOME");
+        assert_eq!(resolved.1, conn_dir.to_string_lossy());
+        assert!(resolve_connection_account_home_at(
+            temp_profiles.path(),
+            "copilot",
+            Some("nonexistent:conn"),
+        )
+        .is_none());
     }
 }

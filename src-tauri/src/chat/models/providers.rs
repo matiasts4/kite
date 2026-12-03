@@ -168,7 +168,7 @@ pub fn cached_provider_model_ids(provider: &str) -> Vec<String> {
     ids
 }
 
-pub const THREAD_PROVIDERS: [&str; 7] = [
+pub const THREAD_PROVIDERS: [&str; 23] = [
     "antigravity",
     "grok",
     "codex",
@@ -176,6 +176,22 @@ pub const THREAD_PROVIDERS: [&str; 7] = [
     "cursor",
     "opencode",
     "gemini",
+    "opencode2",
+    "copilot",
+    "kimi",
+    "droid",
+    "kiro",
+    "cline",
+    "goose",
+    "qwen-code",
+    "hermes",
+    "aug",
+    "devin",
+    "omp",
+    "kilo",
+    "mimo-code",
+    "codebuddy",
+    "pi",
 ];
 
 pub fn canonical_thread_provider_id(raw: &str) -> Option<&'static str> {
@@ -187,6 +203,22 @@ pub fn canonical_thread_provider_id(raw: &str) -> Option<&'static str> {
         "gemini" => Some("gemini"),
         "grok" => Some("grok"),
         "opencode" | "open-code" => Some("opencode"),
+        "opencode2" | "open-code-2" | "opencode-2" => Some("opencode2"),
+        "copilot" | "github-copilot" => Some("copilot"),
+        "kimi" => Some("kimi"),
+        "droid" => Some("droid"),
+        "kiro" | "kiro-cli" => Some("kiro"),
+        "cline" => Some("cline"),
+        "goose" => Some("goose"),
+        "qwen-code" | "qwen" => Some("qwen-code"),
+        "hermes" => Some("hermes"),
+        "aug" | "auggie" | "augment" => Some("aug"),
+        "devin" => Some("devin"),
+        "omp" | "oh-my-pi" => Some("omp"),
+        "kilo" | "kilocode" | "kilo-code" => Some("kilo"),
+        "mimo-code" | "mimo" | "mimocode" => Some("mimo-code"),
+        "codebuddy" | "code-buddy" => Some("codebuddy"),
+        "pi" | "pi-coding-agent" => Some("pi"),
         _ => None,
     }
 }
@@ -196,13 +228,7 @@ pub fn provider_models_for(
     connection_id: Option<&str>,
     force_refresh: bool,
 ) -> Value {
-    let canon = match provider {
-        "agy" => "antigravity",
-        "claude-code" => "claude",
-        "open-code" => "opencode",
-        "cursor-agent" => "cursor",
-        other => other,
-    };
+    let canon = canonical_thread_provider_id(provider).unwrap_or(provider);
     let cache_key = catalog_cache_key(canon, connection_id);
 
     // 1. Check in-memory cache first unless force_refresh is requested
@@ -242,10 +268,8 @@ pub fn provider_models_for(
         "cursor" => fetch_cursor_models_dynamic(),
         "grok" => fetch_grok_models_dynamic(),
         "opencode" => fetch_opencode_models_dynamic(),
-        // Claude and Gemini have no list command wired here. An empty list
-        // means the menu offers Automatic, not a stand-in catalog.
         "claude" | "gemini" => Vec::new(),
-        _ => Vec::new(),
+        other => fetch_acp_or_rpc_models_dynamic(other),
     };
 
     // 3. Cache the results if non-empty
@@ -266,38 +290,14 @@ pub fn provider_models_for(
 }
 
 pub fn provider_ok(provider: &str) -> bool {
-    matches!(
-        provider,
-        "antigravity"
-            | "agy"
-            | "claude"
-            | "claude-code"
-            | "codex"
-            | "cursor"
-            | "cursor-agent"
-            | "grok"
-            | "opencode"
-            | "open-code"
-            | "gemini"
-    )
+    canonical_thread_provider_id(provider).is_some()
 }
 
 pub fn mode_ok(provider: &str, mode: &str) -> bool {
-    match provider {
-        "claude"
-        | "claude-code"
-        | "codex"
-        | "cursor"
-        | "cursor-agent"
-        | "grok"
-        | "opencode"
-        | "open-code"
-        | "antigravity"
-        | "agy"
-        | "gemini" => {
-            matches!(mode, "acceptEdits" | "fullAccess" | "readOnly")
-        }
-        _ => false,
+    if provider_ok(provider) {
+        matches!(mode, "acceptEdits" | "fullAccess" | "readOnly")
+    } else {
+        false
     }
 }
 
@@ -680,6 +680,162 @@ pub fn discover_thread_providers_with_settings(
     })
 }
 
+pub(super) fn provider_metadata_tuple(id: &str) -> (&'static str, &'static str, &'static str, Option<&'static str>, bool, bool) {
+    match id {
+        "antigravity" => ("Antigravity", "acp", "Google", Some("1.4.5"), true, true),
+        "grok" => ("Grok", "acp", "xAI", Some("1.0.77"), true, true),
+        "codex" => ("Codex", "codex-app-server", "OpenAI", Some("0.163.0"), false, true),
+        "claude" => ("Claude Code", "claude-stream-json", "Anthropic", None, false, true),
+        "gemini" => ("Gemini CLI", "gemini-cli", "Google", None, false, false),
+        "opencode" => ("OpenCode", "opencode-http", "OpenCode", Some("2.1.4"), true, true),
+        "pi" => ("Pi", "pi-rpc", "Pi", None, false, true),
+        other => {
+            if let Some(spec) = crate::chat::acp_engine::acp_spec(other) {
+                let vendor = match spec.id {
+                    "cursor" => "Cursor",
+                    "copilot" => "GitHub",
+                    "kimi" => "Moonshot",
+                    "droid" => "Factory",
+                    "opencode2" => "OpenCode",
+                    "kiro" => "Amazon",
+                    "cline" => "Cline",
+                    "goose" => "Block",
+                    "qwen-code" => "Alibaba",
+                    "hermes" => "Nous Research",
+                    "aug" => "Augment",
+                    "devin" => "Cognition",
+                    "omp" => "Pi",
+                    "kilo" => "Kilo",
+                    "mimo-code" => "Xiaomi",
+                    "codebuddy" => "Tencent",
+                    _ => "ACP",
+                };
+                (
+                    spec.display_name,
+                    "acp",
+                    vendor,
+                    spec.min_version,
+                    spec.multiplex,
+                    spec.models.effort_config_option_id.is_some(),
+                )
+            } else {
+                ("Unknown", "acp", "Community", None, false, false)
+            }
+        }
+    }
+}
+
+fn version_probe_cache() -> &'static Mutex<HashMap<String, (Option<String>, Option<bool>, Instant)>> {
+    static CELL: std::sync::OnceLock<Mutex<HashMap<String, (Option<String>, Option<bool>, Instant)>>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn probe_provider_version_cached(
+    canon: &str,
+    min_version: Option<&str>,
+) -> (Option<String>, Option<bool>) {
+    let Some(min_str) = min_version else {
+        return (None, None);
+    };
+    let Some(min_parsed) = crate::chat::drivers::parse_version(min_str) else {
+        return (None, None);
+    };
+    if let Ok(guard) = version_probe_cache().lock() {
+        if let Some((ver, ok, at)) = guard.get(canon) {
+            if at.elapsed() < Duration::from_secs(60) {
+                return (ver.clone(), *ok);
+            }
+        }
+    }
+    let Some(program) = provider_program_path(canon) else {
+        return (None, None);
+    };
+    let probe_args: &[&str] = crate::chat::acp_engine::acp_spec(canon)
+        .map(|spec| spec.version_args)
+        .unwrap_or(&["--version"]);
+    let (detected, is_ok) = match crate::hidden_exec::run(&program, probe_args, Duration::from_secs(3)) {
+        Ok(out) => {
+            let combined = format!("{} {}", out.stdout_lossy(), out.stderr_lossy());
+            if let Some(parsed) = crate::chat::drivers::parse_version(&combined) {
+                (Some(parsed.to_string()), Some(parsed >= min_parsed))
+            } else {
+                (None, None)
+            }
+        }
+        Err(_) => (None, None),
+    };
+    if let Ok(mut guard) = version_probe_cache().lock() {
+        guard.insert(canon.to_string(), (detected.clone(), is_ok, Instant::now()));
+    }
+    (detected, is_ok)
+}
+
+/// Builds one normalized `ChatProviderDescriptor` JSON object for tests or live IPC.
+pub fn build_chat_provider_descriptor_with(
+    id: &str,
+    binary_present: bool,
+    detected_version: Option<&str>,
+    version_ok: Option<bool>,
+    signed_in: Option<bool>,
+    models: Vec<Value>,
+) -> Value {
+    let (label, transport_kind, vendor, min_version, supports_multiplex, supports_effort) =
+        provider_metadata_tuple(id);
+    let status = classify_catalog_availability_with_version(binary_present, version_ok, signed_in);
+    let account_home_var = crate::chat::provider_env::account_home_variable(id);
+    let engine_id = match id {
+        "claude" => "claude-code",
+        "opencode" => "open-code",
+        other => other,
+    };
+    json!({
+        "id": id,
+        "label": label,
+        "transportKind": transport_kind,
+        "status": status,
+        "vendor": vendor,
+        "engineId": engine_id,
+        "minVersion": min_version,
+        "detectedVersion": detected_version,
+        "accountHomeVariable": account_home_var,
+        "supportsMultiplex": supports_multiplex,
+        "supportsEffort": supports_effort,
+        "models": models,
+    })
+}
+
+/// Single-source-of-truth catalog snapshot for all 23 Thread providers.
+pub fn list_chat_providers_snapshot() -> Value {
+    let providers: Vec<Value> = THREAD_PROVIDERS
+        .iter()
+        .map(|&id| {
+            let binary_present = provider_binary_present(id);
+            let (_, _, _, min_version, _, _) = provider_metadata_tuple(id);
+            let (detected_version, version_ok) = if binary_present {
+                probe_provider_version_cached(id, min_version)
+            } else {
+                (None, None)
+            };
+            let signed_in = if binary_present {
+                provider_signed_in(id)
+            } else {
+                None
+            };
+            let cached = cached_provider_models(id, None);
+            build_chat_provider_descriptor_with(
+                id,
+                binary_present,
+                detected_version.as_deref(),
+                version_ok,
+                signed_in,
+                cached,
+            )
+        })
+        .collect();
+    json!({ "providers": providers })
+}
+
 pub fn format_providers_text(discovery: &Value) -> String {
     let settings = crate::subagent_settings::get_subagent_settings();
     format_providers_text_with_settings(discovery, &settings)
@@ -929,6 +1085,8 @@ mod tests {
                 model: "gemini-3-flash".to_string(),
                 effort: None,
             }),
+            default_orchestrator: None,
+            browser_delegation: None,
             override_policy: OverridePolicy::Ask,
         };
 

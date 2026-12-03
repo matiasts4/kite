@@ -18,6 +18,7 @@ pub fn tool_family_for_command(cmd: &AgentToolCommand) -> &'static str {
         | AgentToolCommand::CtxCcrRetrieve { .. } => "ctx",
         AgentToolCommand::DiffStatus { .. } | AgentToolCommand::DiffFile { .. } => "diff",
         AgentToolCommand::Browser { .. } => "browser",
+        AgentToolCommand::Android { .. } => "android",
     }
 }
 
@@ -87,6 +88,33 @@ fn describe_agent_tool_command(cmd: &AgentToolCommand) -> String {
             } else {
                 format!(
                     "kite_browser.{act} target={}",
+                    target.chars().take(80).collect::<String>()
+                )
+            }
+        }
+        AgentToolCommand::Android { payload_json } => {
+            let parsed = serde_json::from_str::<Value>(payload_json).ok();
+            let act = parsed
+                .as_ref()
+                .and_then(|v| v.get("action"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let target = parsed
+                .as_ref()
+                .and_then(|v| {
+                    v.get("package")
+                        .or_else(|| v.get("device"))
+                        .or_else(|| v.get("deviceSerial"))
+                        .or_else(|| v.get("avd"))
+                        .or_else(|| v.get("intent"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("");
+            if target.is_empty() {
+                format!("kite_android.{act}")
+            } else {
+                format!(
+                    "kite_android.{act} target={}",
                     target.chars().take(80).collect::<String>()
                 )
             }
@@ -545,9 +573,38 @@ fn execute_agent_tool_inner(
             } else {
                 return Err("No authorized root available for kite_ctx search.".to_string());
             };
-            let mut matches = Vec::new();
             let capped = (*limit).clamp(1, 50);
-            collect_text_search_matches(&search_root, &query.to_ascii_lowercase(), capped, &mut matches);
+            let engine = ContextEngine::open_default().ok();
+            let agent_label = resolve_agent_handle(agent_id).unwrap_or_else(|| "Agent".to_string());
+            let session_id = if caller_from.trim().is_empty() {
+                "default"
+            } else {
+                caller_from.trim()
+            };
+            let batch_res = kite_ctx::execute_batch_search(
+                engine.as_ref(),
+                &kite_ctx::BatchSearchRequest {
+                    cwd: Some(search_root.display().to_string()),
+                    queries: vec![kite_ctx::SearchQueryItem {
+                        query_type: "text".to_string(),
+                        pattern: query.to_string(),
+                        path: None,
+                        glob: None,
+                        file_type: None,
+                        multiline: None,
+                        output_mode: Some("content".to_string()),
+                        sort_by: None,
+                        case_sensitive: Some(false),
+                        context_lines: Some(0),
+                        max_results: Some(capped),
+                    }],
+                    max_bytes: Some(kite_ctx::DEFAULT_INLINE_MAX_BYTES),
+                    session_id: Some(session_id.to_string()),
+                    agent: Some(agent_label),
+                    provider: Some("kite".to_string()),
+                    model: Some("agent-tool".to_string()),
+                },
+            );
             let knowledge = crate::agent_mind::knowledge::search_knowledge_packs_at(
                 &crate::agent_mind::agents_root(),
                 agent_id.unwrap_or(""),
@@ -557,7 +614,8 @@ fn execute_agent_tool_inner(
             Ok(json!({
                 "query": query,
                 "root": search_root.display().to_string(),
-                "matches": matches,
+                "summary": batch_res.text,
+                "ccrHash": batch_res.ccr_hash,
                 "knowledgeMatches": knowledge["matches"],
             }))
         }
@@ -571,7 +629,13 @@ fn execute_agent_tool_inner(
                 .map_err(|e| format!("Failed to open kite-ctx store: {e}"))?;
             let parsed_scope = match scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(raw) => ContextScope::parse(raw).map_err(|e| e.to_string())?,
-                None => ContextScope::Session,
+                None => {
+                    if caller_from.trim().is_empty() {
+                        ContextScope::Project
+                    } else {
+                        ContextScope::Session
+                    }
+                }
             };
             let sid = scope_id
                 .as_deref()
@@ -579,7 +643,7 @@ fn execute_agent_tool_inner(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| {
                     if caller_from.trim().is_empty() {
-                        "agent-shared"
+                        "default"
                     } else {
                         caller_from.trim()
                     }
@@ -617,7 +681,13 @@ fn execute_agent_tool_inner(
                 .map_err(|e| format!("Failed to open kite-ctx store: {e}"))?;
             let parsed_scope = match scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(raw) => ContextScope::parse(raw).map_err(|e| e.to_string())?,
-                None => ContextScope::Session,
+                None => {
+                    if caller_from.trim().is_empty() {
+                        ContextScope::Project
+                    } else {
+                        ContextScope::Session
+                    }
+                }
             };
             let sid = scope_id
                 .as_deref()
@@ -625,7 +695,7 @@ fn execute_agent_tool_inner(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| {
                     if caller_from.trim().is_empty() {
-                        "agent-shared"
+                        "default"
                     } else {
                         caller_from.trim()
                     }
@@ -755,6 +825,41 @@ fn execute_agent_tool_inner(
                     obj.entry("sessionId".to_string())
                         .or_insert_with(|| json!(caller_tid));
                 }
+                let thread_meta = if !caller_tid.is_empty() {
+                    crate::persist::find_thread_direct(caller_tid)
+                } else {
+                    None
+                };
+                let resolved_provider = thread_meta
+                    .as_ref()
+                    .and_then(|t| t.get("provider").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::env::var("KITE_PROVIDER")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    });
+                let resolved_model = thread_meta
+                    .as_ref()
+                    .and_then(|t| t.get("model").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::env::var("KITE_MODEL")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    });
+                if let Some(p) = resolved_provider {
+                    obj.entry("provider".to_string()).or_insert_with(|| json!(p));
+                }
+                if let Some(m) = resolved_model {
+                    obj.entry("model".to_string()).or_insert_with(|| json!(m));
+                }
                 let agent_label = resolve_agent_handle(agent_id)
                     .unwrap_or_else(|| "browser-agent".to_string());
                 obj.entry("agent".to_string())
@@ -787,6 +892,92 @@ fn execute_agent_tool_inner(
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("kite_browser action failed");
+                return Err(err.to_string());
+            }
+            Ok(result)
+        }
+        AgentToolCommand::Android { payload_json } => {
+            let mut payload: Value = serde_json::from_str(payload_json)
+                .map_err(|e| format!("Invalid kite_android payload JSON: {e}"))?;
+            if let Some(obj) = payload.as_object_mut() {
+                let caller_tid = caller_from
+                    .trim()
+                    .strip_prefix("thread:")
+                    .unwrap_or(caller_from.trim())
+                    .trim();
+                if !caller_tid.is_empty() {
+                    obj.entry("threadId".to_string())
+                        .or_insert_with(|| json!(caller_tid));
+                    obj.entry("sessionId".to_string())
+                        .or_insert_with(|| json!(caller_tid));
+                }
+                let thread_meta = if !caller_tid.is_empty() {
+                    crate::persist::find_thread_direct(caller_tid)
+                } else {
+                    None
+                };
+                let resolved_provider = thread_meta
+                    .as_ref()
+                    .and_then(|t| t.get("provider").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::env::var("KITE_PROVIDER")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    });
+                let resolved_model = thread_meta
+                    .as_ref()
+                    .and_then(|t| t.get("model").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::env::var("KITE_MODEL")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    });
+                if let Some(p) = resolved_provider {
+                    obj.entry("provider".to_string()).or_insert_with(|| json!(p));
+                }
+                if let Some(m) = resolved_model {
+                    obj.entry("model".to_string()).or_insert_with(|| json!(m));
+                }
+                let agent_label = resolve_agent_handle(agent_id)
+                    .unwrap_or_else(|| "android-agent".to_string());
+                obj.entry("agent".to_string())
+                    .or_insert_with(|| json!(agent_label));
+            }
+            let result = if tokio::runtime::Handle::try_current().is_ok() {
+                let payload_owned = payload.clone();
+                std::thread::spawn(move || {
+                    tauri::async_runtime::block_on(crate::android_qa::execute_android_action(
+                        crate::get_app_handle(),
+                        &payload_owned,
+                    ))
+                })
+                .join()
+                .map_err(|_| "android action worker thread panicked".to_string())?
+            } else {
+                tauri::async_runtime::block_on(crate::android_qa::execute_android_action(
+                    crate::get_app_handle(),
+                    &payload,
+                ))
+            };
+            let is_plain_error = result.get("ok").and_then(Value::as_bool) == Some(false)
+                && result.get("pausedForUser").and_then(Value::as_bool) != Some(true)
+                && result.get("requiresApproval").and_then(Value::as_bool) != Some(true)
+                && result.get("blocked").and_then(Value::as_bool) != Some(true)
+                && result.get("status").is_none()
+                && result.get("failedStepIndex").is_none();
+            if is_plain_error {
+                let err = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("kite_android action failed");
                 return Err(err.to_string());
             }
             Ok(result)

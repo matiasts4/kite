@@ -779,6 +779,7 @@ impl DaemonSharedState {
 
 pub(crate) struct AgyAcpDaemon {
     init_lock: Mutex<()>,
+    session_open_lock: Mutex<()>,
     state: Arc<DaemonSharedState>,
 }
 
@@ -796,6 +797,7 @@ impl AgyAcpDaemon {
     fn new_with_lease() -> Arc<Self> {
         Arc::new(Self {
             init_lock: Mutex::new(()),
+            session_open_lock: Mutex::new(()),
             state: Arc::new(DaemonSharedState::new(1)),
         })
     }
@@ -1504,6 +1506,16 @@ pub struct AgyAcpSessionHandle {
     spawns: u32,
 }
 
+fn is_transient_session_new_error(msg: &str) -> bool {
+    let lower = msg.trim().to_ascii_lowercase();
+    !lower.is_empty()
+        && (lower.contains("failed to start")
+            || lower.contains("refused")
+            || lower.contains("busy")
+            || lower.contains("temporarily unavailable")
+            || lower.contains("try again"))
+}
+
 impl AgyAcpSessionHandle {
     pub fn new(controls: PersistentControls) -> Self {
         Self::with_probe(controls, None, Box::new(SystemDriverProbe))
@@ -1783,63 +1795,91 @@ impl SessionTransport for AgyAcpSessionHandle {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let (session_id, mailbox, open_response) = if let Some(ref handle) = requested_resume {
-            let mailbox = daemon.register_session(handle);
-            let open_id = daemon.alloc_id();
-            let open_line = agy_acp_session_load_line(open_id, handle, session_cwd);
-            match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
-                Ok(resp) if resp.get("error").is_none() => {
-                    let resolved_sid = extract_session_id(&resp)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| handle.clone());
-                    let final_mb = if resolved_sid != *handle {
-                        daemon.unregister_session(handle);
-                        daemon.register_session(&resolved_sid)
-                    } else {
-                        mailbox
-                    };
-                    if let Ok(mut mb) = final_mb.lock() {
-                        mb.events.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+        let (session_id, mailbox, open_response) = {
+            let _open_guard = daemon
+                .session_open_lock
+                .lock()
+                .map_err(|_| "antigravity acp session open lock was poisoned".to_string())?;
+            if let Some(ref handle) = requested_resume {
+                let mailbox = daemon.register_session(handle);
+                let open_id = daemon.alloc_id();
+                let open_line = agy_acp_session_load_line(open_id, handle, session_cwd);
+                match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
+                    Ok(resp) if resp.get("error").is_none() => {
+                        let resolved_sid = extract_session_id(&resp)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| handle.clone());
+                        let final_mb = if resolved_sid != *handle {
+                            daemon.unregister_session(handle);
+                            daemon.register_session(&resolved_sid)
+                        } else {
+                            mailbox
+                        };
+                        if let Ok(mut mb) = final_mb.lock() {
+                            mb.events
+                                .retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+                        }
+                        (resolved_sid, final_mb, resp)
                     }
-                    (resolved_sid, final_mb, resp)
+                    Ok(resp) => {
+                        daemon.unregister_session(handle);
+                        daemon.release_lease();
+                        return Err(format!(
+                            "antigravity acp refused session/load: {}",
+                            rpc_error_text(&resp)
+                        ));
+                    }
+                    Err(err) => {
+                        daemon.unregister_session(handle);
+                        daemon.release_lease();
+                        return Err(err);
+                    }
                 }
-                Ok(resp) => {
-                    daemon.unregister_session(handle);
+            } else {
+                let retry_delay = Duration::from_millis(if cfg!(test) { 5 } else { 250 });
+                let mut last_resp: Option<Value> = None;
+                for attempt in 0..2 {
+                    let open_id = daemon.alloc_id();
+                    let open_line = agy_acp_session_new_line(open_id, session_cwd);
+                    match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
+                        Ok(resp) if resp.get("error").is_none() => {
+                            last_resp = Some(resp);
+                            break;
+                        }
+                        Ok(resp) => {
+                            let err_text = rpc_error_text(&resp);
+                            if attempt == 0
+                                && is_transient_session_new_error(&err_text)
+                                && !daemon.is_eof()
+                            {
+                                chat_log(&format!(
+                                    "antigravity acp transient session/new failure, retrying: {err_text}"
+                                ));
+                                std::thread::sleep(retry_delay);
+                                continue;
+                            }
+                            daemon.release_lease();
+                            return Err(format!("antigravity acp refused session/new: {err_text}"));
+                        }
+                        Err(err) => {
+                            daemon.release_lease();
+                            return Err(err);
+                        }
+                    }
+                }
+                let Some(resp) = last_resp else {
                     daemon.release_lease();
-                    return Err(format!(
-                        "antigravity acp refused session/load: {}",
-                        rpc_error_text(&resp)
-                    ));
-                }
-                Err(err) => {
-                    daemon.unregister_session(handle);
+                    return Err("antigravity acp session/new did not complete".to_string());
+                };
+                let Some(sid) = extract_session_id(&resp).map(str::to_string) else {
                     daemon.release_lease();
-                    return Err(err);
-                }
+                    return Err(
+                        "antigravity acp session/new did not return a sessionId".to_string()
+                    );
+                };
+                let mailbox = daemon.register_session(&sid);
+                (sid, mailbox, resp)
             }
-        } else {
-            let open_id = daemon.alloc_id();
-            let open_line = agy_acp_session_new_line(open_id, session_cwd);
-            let resp = match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
-                Ok(resp) if resp.get("error").is_none() => resp,
-                Ok(resp) => {
-                    daemon.release_lease();
-                    return Err(format!(
-                        "antigravity acp refused session/new: {}",
-                        rpc_error_text(&resp)
-                    ));
-                }
-                Err(err) => {
-                    daemon.release_lease();
-                    return Err(err);
-                }
-            };
-            let Some(sid) = extract_session_id(&resp).map(str::to_string) else {
-                daemon.release_lease();
-                return Err("antigravity acp session/new did not return a sessionId".to_string());
-            };
-            let mailbox = daemon.register_session(&sid);
-            (sid, mailbox, resp)
         };
 
         let (mut available_models, mut available_thought_levels) =
@@ -2022,6 +2062,13 @@ impl SessionTransport for AgyAcpSessionHandle {
             return true;
         }
         if !self.is_alive() {
+            return false;
+        }
+        if next
+            .model
+            .as_deref()
+            .is_some_and(crate::chat::models::is_antigravity_orchestrator_model)
+        {
             return false;
         }
         if self.controls == *next {
@@ -2727,6 +2774,7 @@ mod tests {
             model: Some("gemini-4-argon-high".to_string()),
             effort: Some("xhigh".to_string()),
             permission_mode: Some("acceptEdits".to_string()),
+            orchestrator: None,
         };
         let mut handle = AgyAcpSessionHandle::with_pool_and_probe(
             controls,
@@ -2749,6 +2797,7 @@ mod tests {
             model: Some("gemini-4-neon".to_string()),
             effort: Some("low".to_string()),
             permission_mode: Some("readOnly".to_string()),
+            orchestrator: None,
         };
         assert!(handle.update_controls(&updated));
         let cfg_reqs = record.requests_for_method("session/set_config_option");
@@ -2768,6 +2817,7 @@ mod tests {
                 model: Some("gemini-4-neon".to_string()),
                 effort: Some("medium".to_string()),
                 permission_mode: Some("auto".to_string()),
+                orchestrator: None,
             },
             Arc::clone(&pool),
             Some(PathBuf::from("mock-agy")),
@@ -3017,6 +3067,7 @@ mod tests {
                 model: Some("gemini-pro-orchestrator-neon".to_string()),
                 effort: Some("high".to_string()),
                 permission_mode: Some("fullAccess".to_string()),
+                orchestrator: None,
             },
             Arc::clone(&pool),
             Some(PathBuf::from("mock-agy")),
@@ -3040,6 +3091,7 @@ mod tests {
             model: Some("gemini-4-narrow".to_string()),
             effort: Some("xhigh".to_string()),
             permission_mode: Some("fullAccess".to_string()),
+            orchestrator: None,
         }));
         let cfg_reqs = record.requests_for_method("session/set_config_option");
         assert_eq!(cfg_reqs.len(), 4, "expected model + clamped thought_level: {cfg_reqs:?}");
@@ -3053,10 +3105,20 @@ mod tests {
             model: Some("gpt-oss-120b".to_string()),
             effort: None,
             permission_mode: Some("fullAccess".to_string()),
+            orchestrator: None,
         }));
         let cfg_reqs = record.requests_for_method("session/set_config_option");
         assert_eq!(cfg_reqs.last().unwrap()["params"]["configId"], "model");
         assert_eq!(cfg_reqs.last().unwrap()["params"]["value"], "gpt-oss-120b-medium");
+
+        // 4. Switching back onto an orchestrator refuses in-place ACP mutation so
+        //    SessionManager hands off to AntigravitySession with --settings!
+        assert!(!handle.update_controls(&PersistentControls {
+            model: Some("gemini-pro-orchestrator-neon".to_string()),
+            effort: None,
+            permission_mode: Some("fullAccess".to_string()),
+            orchestrator: None,
+        }));
     }
 
     #[test]
@@ -3259,5 +3321,185 @@ mod tests {
                 .any(|(k, v)| k == "KITE_WORKSPACE_ID" && v == "ws-42"),
             "workspace env must remain intact: {scrubbed:?}"
         );
+    }
+
+    #[test]
+    fn concurrent_session_new_calls_serialize_and_transient_error_retries_once() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug)]
+        struct SerialCheckSpawner {
+            spawns: Arc<AtomicUsize>,
+            active_session_new: Arc<AtomicUsize>,
+            overlapping_detected: Arc<AtomicBool>,
+            session_new_attempts: Arc<AtomicUsize>,
+            fail_first_session_new: bool,
+        }
+
+        impl AgyAcpSpawner for SerialCheckSpawner {
+            fn spawn(
+                &self,
+                _program: &Path,
+                _cwd: Option<&Path>,
+                _extra_env: &[(String, String)],
+            ) -> Result<SpawnedAgyAcpProcess, String> {
+                let spawn_idx = self.spawns.fetch_add(1, Ordering::SeqCst) + 1;
+                let (c2s_w, c2s_r) = memory_pipe();
+                let (s2c_w, s2c_r) = memory_pipe();
+                let c2s_killer = c2s_w.clone();
+                let s2c_killer = s2c_w.clone();
+                let active = Arc::clone(&self.active_session_new);
+                let overlap = Arc::clone(&self.overlapping_detected);
+                let attempts = Arc::clone(&self.session_new_attempts);
+                let fail_first = self.fail_first_session_new;
+
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(c2s_r);
+                    let mut line = String::new();
+                    let mut next_session = 0usize;
+                    let mut s2c = s2c_w;
+                    let write_frame = |writer: &mut PipeWriter, payload: Value| -> bool {
+                        let text = format!("{payload}\n");
+                        writer.write_all(text.as_bytes()).is_ok()
+                    };
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
+                                    continue;
+                                };
+                                let id = req.get("id").cloned();
+                                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                                match method {
+                                    "initialize" => {
+                                        let _ = write_frame(
+                                            &mut s2c,
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "result": { "protocolVersion": 1 }
+                                            }),
+                                        );
+                                    }
+                                    "session/new" => {
+                                        if active.fetch_add(1, Ordering::SeqCst) > 0 {
+                                            overlap.store(true, Ordering::SeqCst);
+                                        }
+                                        std::thread::sleep(Duration::from_millis(20));
+                                        let n = attempts.fetch_add(1, Ordering::SeqCst);
+                                        active.fetch_sub(1, Ordering::SeqCst);
+                                        if fail_first && n == 0 {
+                                            let _ = write_frame(
+                                                &mut s2c,
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": -32000,
+                                                        "message": "Failed to start Antigravity conversation"
+                                                    }
+                                                }),
+                                            );
+                                        } else {
+                                            next_session += 1;
+                                            let _ = write_frame(
+                                                &mut s2c,
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "sessionId": format!("ser-{spawn_idx}-s{next_session}"),
+                                                        "configOptions": []
+                                                    }
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    _ => {
+                                        if id.is_some() {
+                                            let _ = write_frame(
+                                                &mut s2c,
+                                                json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                Ok(SpawnedAgyAcpProcess {
+                    stdin: Box::new(c2s_w),
+                    stdout: Box::new(s2c_r),
+                    stderr: None,
+                    child: None,
+                    killer: Some(Box::new(move || {
+                        c2s_killer.close();
+                        s2c_killer.close();
+                    })),
+                })
+            }
+        }
+
+        // 1. 4 concurrent session/new calls serialize via session_open_lock without overlap.
+        let overlap = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let spawner = Arc::new(SerialCheckSpawner {
+            spawns: Arc::new(AtomicUsize::new(0)),
+            active_session_new: Arc::new(AtomicUsize::new(0)),
+            overlapping_detected: Arc::clone(&overlap),
+            session_new_attempts: Arc::clone(&attempts),
+            fail_first_session_new: false,
+        });
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(spawner)));
+
+        let sids: Vec<String> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..4)
+                .map(|idx| {
+                    let pool = Arc::clone(&pool);
+                    scope.spawn(move || {
+                        let mut handle = AgyAcpSessionHandle::with_pool_and_probe(
+                            PersistentControls::default(),
+                            pool,
+                            Some(PathBuf::from("mock-agy")),
+                            fake_probe(),
+                        );
+                        handle
+                            .spawn(&spec_for(&format!("burst-{idx}"), None))
+                            .expect("concurrent spawn must succeed");
+                        handle.resume_handle().expect("sessionId")
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        assert!(!overlap.load(Ordering::SeqCst), "session/new RPCs must not overlap in flight");
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        let uniq: std::collections::HashSet<&str> = sids.iter().map(String::as_str).collect();
+        assert_eq!(uniq.len(), 4);
+
+        // 2. Transient "Failed to start Antigravity conversation" retries once and succeeds.
+        let retry_attempts = Arc::new(AtomicUsize::new(0));
+        let retry_spawner = Arc::new(SerialCheckSpawner {
+            spawns: Arc::new(AtomicUsize::new(0)),
+            active_session_new: Arc::new(AtomicUsize::new(0)),
+            overlapping_detected: Arc::new(AtomicBool::new(false)),
+            session_new_attempts: Arc::clone(&retry_attempts),
+            fail_first_session_new: true,
+        });
+        let retry_pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(retry_spawner)));
+        let mut h = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            retry_pool,
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        h.spawn(&spec_for("retry-new", None))
+            .expect("transient session/new refusal should recover on bounded retry");
+        assert_eq!(retry_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(h.resume_handle().as_deref(), Some("ser-1-s1"));
     }
 }

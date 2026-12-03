@@ -24,12 +24,15 @@ pub(super) fn provider_binary_present(canon: &str) -> bool {
     match canon {
         "antigravity" => binary_exists("agy") || binary_exists("antigravity"),
         "codex" => binary_exists("codex"),
-        "cursor" => binary_exists("cursor") || binary_exists("agent"),
+        "cursor" => binary_exists("cursor-agent") || binary_exists("cursor") || binary_exists("agent"),
         "grok" => binary_exists("grok"),
         "opencode" => binary_exists("opencode"),
         "claude" => binary_exists("claude"),
         "gemini" => binary_exists("gemini"),
-        _ => true,
+        "pi" => binary_exists("pi"),
+        other => crate::chat::acp_engine::acp_spec(other)
+            .map(|spec| binary_exists(spec.command))
+            .unwrap_or(false),
     }
 }
 
@@ -54,18 +57,66 @@ pub(super) fn provider_signed_in(canon: &str) -> Option<bool> {
     }
 }
 
+pub(super) fn provider_program_path(canon: &str) -> Option<std::path::PathBuf> {
+    let cmd = match canon {
+        "antigravity" => return resolve_bin("agy", &[]).or_else(|| resolve_bin("antigravity", &[])),
+        "codex" => "codex",
+        "cursor" => {
+            return resolve_bin("cursor-agent", &[])
+                .or_else(|| resolve_bin("cursor", &[]))
+                .or_else(|| resolve_bin("agent", &[]));
+        }
+        "claude" => "claude",
+        "gemini" => "gemini",
+        "pi" => "pi",
+        other => crate::chat::acp_engine::acp_spec(other)?.command,
+    };
+    resolve_bin(cmd, &[])
+}
+
+pub fn classify_catalog_availability_with_version(
+    binary_present: bool,
+    version_ok: Option<bool>,
+    signed_in: Option<bool>,
+) -> &'static str {
+    if !binary_present {
+        "missing-binary"
+    } else if version_ok == Some(false) {
+        "too-old"
+    } else if signed_in == Some(false) {
+        "signed-out"
+    } else {
+        "ready"
+    }
+}
+
 pub(super) fn catalog_payload(canon: &str, models: &[Value], cached: bool) -> Value {
     let state = if models.is_empty() {
-        classify_catalog_availability(provider_binary_present(canon), provider_signed_in(canon))
+        let binary_present = provider_binary_present(canon);
+        let (_, _, _, min_version, _, _) = provider_metadata_tuple(canon);
+        let (_, version_ok) = if binary_present {
+            probe_provider_version_cached(canon, min_version)
+        } else {
+            (None, None)
+        };
+        classify_catalog_availability_with_version(
+            binary_present,
+            version_ok,
+            provider_signed_in(canon),
+        )
     } else {
         "ready"
     };
-    json!({
+    let mut payload = json!({
         "provider": canon,
         "models": models,
         "cached": cached,
         "catalogState": state,
-    })
+    });
+    if canon == "antigravity" {
+        payload["orchestratorConfig"] = antigravity_orchestrator_config(models);
+    }
+    payload
 }
 
 pub(crate) struct CachedProviderModels {

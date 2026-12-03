@@ -19,6 +19,40 @@ use crate::chat::threads::{blank_thread, chat_item, touch, upsert_item};
 use crate::chat::utils::now_ms;
 use crate::persist::{persist, threads, workspace_path};
 
+fn lock_hydrated_threads(
+    thread_ids: &[&str],
+) -> Result<std::sync::MutexGuard<'static, Vec<Value>>, String> {
+    for &id in thread_ids {
+        if !id.trim().is_empty() {
+            crate::persist::hydrate_thread(id);
+        }
+    }
+    for _ in 0..4 {
+        let guard = threads()
+            .lock()
+            .map_err(|_| "threads lock poisoned".to_string())?;
+        let stub_id = thread_ids
+            .iter()
+            .copied()
+            .filter(|id| !id.trim().is_empty())
+            .find(|id| {
+                guard
+                    .iter()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(*id))
+                    .is_some_and(crate::persist::is_thread_stub)
+            })
+            .map(str::to_string);
+        let Some(id) = stub_id else {
+            return Ok(guard);
+        };
+        drop(guard);
+        crate::persist::hydrate_thread(&id);
+    }
+    threads()
+        .lock()
+        .map_err(|_| "threads lock poisoned".to_string())
+}
+
 fn sync_matching_subagent_items(
     parent: &mut Value,
     subagent_id: &str,
@@ -162,9 +196,8 @@ fn sync_matching_subagent_items(
 }
 
 pub fn sync_child_thread_to_parent(child_thread_id: &str) {
-    crate::persist::hydrate_thread(child_thread_id);
     let snapshot = {
-        let Ok(all_threads) = threads().lock() else {
+        let Ok(all_threads) = lock_hydrated_threads(&[child_thread_id]) else {
             return;
         };
         let Some(child) = all_threads
@@ -201,6 +234,51 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let child_usage = child.get("usage").and_then(|u| {
+            let input_tokens = u
+                .get("inputTokens")
+                .or_else(|| u.get("input_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output_tokens = u
+                .get("outputTokens")
+                .or_else(|| u.get("output_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cost_usd = u
+                .get("costUsd")
+                .or_else(|| u.get("cost_usd"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if input_tokens > 0 || output_tokens > 0 || cost_usd > 0.0 {
+                serde_json::to_value(SubagentRunUsage {
+                    input_tokens,
+                    output_tokens,
+                    cost_usd,
+                })
+                .ok()
+            } else {
+                None
+            }
+        });
+        let child_git_branch = child
+            .get("gitBranch")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let child_workspace_mode = child
+            .get("workspaceMode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let child_worktree_path = child
+            .get("worktreePath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         (
             parent_tid,
             child_status,
@@ -208,11 +286,25 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
             child_model,
             child_provider,
             child_failure,
+            child_usage,
+            child_git_branch,
+            child_workspace_mode,
+            child_worktree_path,
         )
     };
 
-    let (parent_tid, child_status, child_items, child_model, child_provider, child_failure) =
-        snapshot;
+    let (
+        parent_tid,
+        child_status,
+        child_items,
+        child_model,
+        child_provider,
+        child_failure,
+        child_usage,
+        child_git_branch,
+        child_workspace_mode,
+        child_worktree_path,
+    ) = snapshot;
     let is_killed = crate::chat::kill_registry::is_thread_killed(child_thread_id);
     let run_status = if is_killed {
         "killed"
@@ -237,9 +329,8 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
     let mut updated_tool_items: Vec<Value> = Vec::new();
     let mut should_persist = is_terminal;
 
-    crate::persist::hydrate_thread(&parent_tid);
     {
-        let Ok(mut all_threads) = threads().lock() else {
+        let Ok(mut all_threads) = lock_hydrated_threads(&[parent_tid.as_str()]) else {
             return;
         };
         if let Some(parent) = all_threads
@@ -286,6 +377,28 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
                         }
                     }
                     let (step_count, computed_latest) = summarize_run_progress(&filtered_items);
+                    let recent_steps = summarize_recent_steps(&filtered_items, 3);
+                    let changed_files_summary = summarize_changed_files(&filtered_items);
+                    let resolved_branch = child_git_branch.clone().or_else(|| {
+                        let ws_mode = child_workspace_mode
+                            .as_deref()
+                            .or_else(|| run.get("workspaceMode").and_then(Value::as_str))
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if !ws_mode.eq_ignore_ascii_case("branch") {
+                            return None;
+                        }
+                        let wt = child_worktree_path.as_deref()?;
+                        let leaf = wt
+                            .trim_end_matches(['/', '\\'])
+                            .rsplit(['/', '\\'])
+                            .next()
+                            .map(str::trim)
+                            .unwrap_or("");
+                        leaf.strip_prefix("subagent-")
+                            .filter(|short_id| !short_id.is_empty())
+                            .map(|short_id| format!("kite/subagent-{short_id}"))
+                    });
                     let prev_status = run
                         .get("status")
                         .and_then(Value::as_str)
@@ -339,6 +452,28 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
                     }
                     run["status"] = json!(run_status);
                     run["stepCount"] = json!(step_count);
+                    if recent_steps.is_empty() {
+                        if let Some(obj) = run.as_object_mut() {
+                            obj.remove("recentSteps");
+                        }
+                    } else {
+                        run["recentSteps"] = Value::Array(recent_steps);
+                    }
+                    if let Some(ref summary) = changed_files_summary {
+                        run["changedFilesSummary"] = summary.clone();
+                    } else if let Some(obj) = run.as_object_mut() {
+                        obj.remove("changedFilesSummary");
+                    }
+                    if let Some(ref usage_val) = child_usage {
+                        run["usage"] = usage_val.clone();
+                    } else if let Some(obj) = run.as_object_mut() {
+                        obj.remove("usage");
+                    }
+                    if let Some(ref branch) = resolved_branch {
+                        run["branchName"] = json!(branch);
+                    } else if let Some(obj) = run.as_object_mut() {
+                        obj.remove("branchName");
+                    }
                     if let Some(ref latest) = latest_activity {
                         run["latestActivity"] = json!(latest);
                     }
@@ -479,11 +614,8 @@ pub fn send_subagent_message_with_launcher(
         return Err("message is required".to_string());
     }
 
-    crate::persist::hydrate_thread(thread_id);
     let (child_tid, emitted_run, updated_items) = {
-        let mut all = threads()
-            .lock()
-            .map_err(|_| "threads lock poisoned".to_string())?;
+        let mut all = lock_hydrated_threads(&[thread_id])?;
         let Some(parent) = all
             .iter_mut()
             .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
@@ -639,11 +771,8 @@ pub fn steer_subagent_thread(
 
 pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Value, String> {
     let mut did_kill = false;
-    crate::persist::hydrate_thread(thread_id);
     let (child_tid, existing_status, settled_detail, already_settled_nat) = {
-        let all = threads()
-            .lock()
-            .map_err(|_| "threads lock poisoned".to_string())?;
+        let all = lock_hydrated_threads(&[thread_id])?;
         let Some(parent) = all
             .iter()
             .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
@@ -726,14 +855,11 @@ pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Valu
     let mut already_settled_in_race = false;
     let mut should_clear_killed = false;
     let mut updated_items: Vec<Value> = Vec::new();
-    crate::persist::hydrate_thread(thread_id);
-    if let Some(ref cid) = child_tid {
-        crate::persist::hydrate_thread(cid);
-    }
     {
-        let mut all = threads()
-            .lock()
-            .map_err(|_| "threads lock poisoned".to_string())?;
+        let mut all = match child_tid.as_deref() {
+            Some(cid) => lock_hydrated_threads(&[thread_id, cid])?,
+            None => lock_hydrated_threads(&[thread_id])?,
+        };
         if let Some(parent) = all
             .iter_mut()
             .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))

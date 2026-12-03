@@ -657,7 +657,7 @@ fn insert_subagent_item_chronologically(items: &mut Vec<Value>, item: Value) {
     items.insert(insert_at, item);
 }
 
-fn collect_resolved_bg_tasks_from_logs_dir(logs_dir: &Path) -> HashMap<String, String> {
+fn collect_resolved_bg_tasks_from_logs_dir(logs_dir: &Path) -> HashMap<String, (&'static str, String)> {
     let mut resolved = HashMap::new();
     let full = logs_dir.join("transcript_full.jsonl");
     let compact = logs_dir.join("transcript.jsonl");
@@ -685,14 +685,26 @@ fn collect_resolved_bg_tasks_from_logs_dir(logs_dir: &Path) -> HashMap<String, S
         let Some(content) = step.get("content").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(sender) =
-            crate::chat::runtime::antigravity_fallback::extract_system_message_sender(content)
-        {
-            let cleaned =
-                crate::chat::runtime::antigravity_fallback::clean_background_task_system_message_output(content);
-            if !cleaned.is_empty() {
-                resolved.insert(sender, cleaned);
+        match crate::chat::runtime::antigravity_fallback::classify_system_message(content) {
+            crate::chat::runtime::antigravity_fallback::SystemMessageKind::TaskFinished {
+                sender,
+                output,
+            } => {
+                if !output.is_empty() {
+                    resolved.insert(sender, ("completed", output));
+                }
             }
+            crate::chat::runtime::antigravity_fallback::SystemMessageKind::TaskCanceled {
+                sender,
+                output,
+            } => {
+                if !output.is_empty() {
+                    resolved.insert(sender, ("stopped", output));
+                }
+            }
+            crate::chat::runtime::antigravity_fallback::SystemMessageKind::StillRunning { .. }
+            | crate::chat::runtime::antigravity_fallback::SystemMessageKind::SystemTeardown
+            | crate::chat::runtime::antigravity_fallback::SystemMessageKind::Other => {}
         }
     }
     resolved
@@ -706,7 +718,8 @@ fn reconcile_antigravity_background_tasks_in_thread(
     let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) else {
         return updated_items;
     };
-    let mut resolved_by_dir: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+    let mut resolved_by_dir: HashMap<PathBuf, HashMap<String, (&'static str, String)>> =
+        HashMap::new();
     for it in items.iter_mut() {
         if it.get("kind").and_then(Value::as_str) != Some("tool") {
             continue;
@@ -721,18 +734,62 @@ fn reconcile_antigravity_background_tasks_in_thread(
         if trimmed.starts_with("The following is a <SYSTEM_MESSAGE>")
             || (trimmed.starts_with("<SYSTEM_MESSAGE>") && trimmed.contains("[Message]"))
         {
-            let cleaned =
-                crate::chat::runtime::antigravity_fallback::clean_background_task_system_message_output(trimmed);
-            if !cleaned.is_empty() && cleaned != text {
-                it["text"] = json!(cleaned);
-                if it.get("streaming").and_then(Value::as_bool) == Some(true) {
-                    it["streaming"] = json!(false);
+            use crate::chat::runtime::antigravity_fallback::{
+                classify_system_message, clean_background_task_system_message_output,
+                is_still_running_system_message, SystemMessageKind,
+            };
+            match classify_system_message(trimmed) {
+                SystemMessageKind::StillRunning { .. } => {
+                    continue;
                 }
-                if it.get("status").and_then(Value::as_str) == Some("running") {
-                    it["status"] = json!("completed");
+                SystemMessageKind::TaskCanceled { output, .. } => {
+                    let mut changed = false;
+                    if !output.is_empty() && output != text {
+                        it["text"] = json!(output);
+                        changed = true;
+                    }
+                    if it.get("streaming").and_then(Value::as_bool) == Some(true) {
+                        it["streaming"] = json!(false);
+                        changed = true;
+                    }
+                    if it.get("status").and_then(Value::as_str) == Some("running") {
+                        it["status"] = json!("stopped");
+                        changed = true;
+                    }
+                    if changed {
+                        updated_items.push(it.clone());
+                    }
+                    continue;
                 }
-                updated_items.push(it.clone());
-                continue;
+                SystemMessageKind::TaskFinished { output, .. } => {
+                    if !output.is_empty() && output != text {
+                        it["text"] = json!(output);
+                        if it.get("streaming").and_then(Value::as_bool) == Some(true) {
+                            it["streaming"] = json!(false);
+                        }
+                        if it.get("status").and_then(Value::as_str) == Some("running") {
+                            it["status"] = json!("completed");
+                        }
+                        updated_items.push(it.clone());
+                    }
+                    continue;
+                }
+                SystemMessageKind::SystemTeardown | SystemMessageKind::Other => {
+                    if !is_still_running_system_message(trimmed) {
+                        let cleaned = clean_background_task_system_message_output(trimmed);
+                        if !cleaned.is_empty() && cleaned != text {
+                            it["text"] = json!(cleaned);
+                            if it.get("streaming").and_then(Value::as_bool) == Some(true) {
+                                it["streaming"] = json!(false);
+                            }
+                            if it.get("status").and_then(Value::as_str) == Some("running") {
+                                it["status"] = json!("completed");
+                            }
+                            updated_items.push(it.clone());
+                        }
+                    }
+                    continue;
+                }
             }
         }
         if let Some(task_id) =
@@ -746,9 +803,9 @@ fn reconcile_antigravity_background_tasks_in_thread(
                 let map = resolved_by_dir
                     .entry(dir.clone())
                     .or_insert_with(|| collect_resolved_bg_tasks_from_logs_dir(&dir));
-                if let Some(cleaned_out) = map.get(&task_id) {
+                if let Some((target_status, cleaned_out)) = map.get(&task_id) {
                     it["text"] = json!(cleaned_out);
-                    it["status"] = json!("completed");
+                    it["status"] = json!(target_status);
                     it["streaming"] = json!(false);
                     updated_items.push(it.clone());
                 }
@@ -1408,12 +1465,16 @@ fn reconcile_antigravity_subagents_with_discovered(
                 provider: (!provider.is_empty()).then(|| provider.clone()),
                 model: effective_model,
                 workspace_mode: rec.workspace_mode,
+                branch_name: None,
                 prompt: rec.prompt,
                 status: rec.status,
                 transcript_uri: rec.transcript_uri.clone(),
                 child_thread_id: None,
                 latest_activity: None,
                 step_count: 0,
+                recent_steps: Vec::new(),
+                changed_files_summary: None,
+                usage: None,
                 items: Vec::new(),
                 started_at_unix_ms: rec.created_at_ms,
                 updated_at_unix_ms: now,

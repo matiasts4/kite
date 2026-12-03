@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -7,8 +8,57 @@ use crate::chat::normalize::catalog_cache_key;
 use crate::chat::utils::{binary_exists, resolve_bin};
 use super::*;
 
+pub const AGY_ORCHESTRATOR_PLANNERS: [&str; 4] = [
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "claude-opus-5-5",
+];
+
+pub const AGY_ORCHESTRATOR_EXECUTORS: [&str; 3] = [
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "claude-sonnet-5-5",
+];
+
+pub const AGY_DEFAULT_PLANNER_MODEL: &str = "gemini-4-neon";
+pub const AGY_DEFAULT_PLANNER_EFFORT: &str = "xhigh";
+pub const AGY_DEFAULT_EXECUTOR_MODEL: &str = "gemini-4-hydrogen";
+pub const AGY_DEFAULT_EXECUTOR_EFFORT: &str = "xhigh";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorRoleSelection {
+    pub model_id: String,
+    pub effort: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planner: Option<OrchestratorRoleSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executor: Option<OrchestratorRoleSelection>,
+}
+
+const STATIC_AGY_ROLE_NAMES: [(&str, &str); 6] = [
+    ("gemini-4-neon", "Gemini 4 Neon"),
+    ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("gemini-4-argon", "Gemini 4 Argon"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+];
+
 pub fn fetch_antigravity_models_dynamic() -> Vec<Value> {
     query_agy_models_cli().unwrap_or_default()
+}
+
+/// Returns true for Antigravity orchestrator model IDs (`gemini-pro-orchestrator*`).
+pub fn is_antigravity_orchestrator_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    !lower.is_empty() && lower.contains("orchestrator")
 }
 
 /// Returns true for Antigravity model IDs known not to accept `--effort` / `thought_level`.
@@ -17,8 +67,441 @@ pub fn is_antigravity_non_effort_model(model: &str) -> bool {
     if lower.is_empty() {
         return false;
     }
-    lower.contains("orchestrator")
+    is_antigravity_orchestrator_model(&lower)
         || matches!(lower.as_str(), "gpt-oss-120b" | "gpt-oss-120b-medium")
+}
+
+fn normalize_agy_orchestrator_tier(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "minimal" | "min" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" | "med" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" | "x-high" | "extra-high" | "extra_high" | "very-high" | "very high" | "extra high" | "extra" => {
+            Some("xhigh")
+        }
+        "max" | "maximum" => Some("max"),
+        "ultra" => Some("ultra"),
+        _ => None,
+    }
+}
+
+fn format_agy_orchestrator_tier(effort: &str) -> &'static str {
+    match normalize_agy_orchestrator_tier(effort).unwrap_or("medium") {
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        _ => "Medium",
+    }
+}
+
+fn static_agy_role_display_name(model_id: &str) -> Option<&'static str> {
+    STATIC_AGY_ROLE_NAMES
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(model_id.trim()))
+        .map(|(_, name)| *name)
+}
+
+fn catalog_model_entry<'a>(models: &'a [Value], candidate: &str) -> Option<&'a Value> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    models.iter().find(|entry| {
+        let id_match = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.eq_ignore_ascii_case(trimmed));
+        let name_match = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(trimmed));
+        id_match || name_match
+    })
+}
+
+fn catalog_effort_levels(entry: &Value) -> Vec<String> {
+    entry
+        .get("effortLevels")
+        .and_then(Value::as_array)
+        .map(|levels| {
+            levels
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn reconcile_role_effort(model_id: &str, requested_effort: &str, models: &[Value]) -> String {
+    let normalized = normalize_agy_orchestrator_tier(requested_effort)
+        .unwrap_or("medium")
+        .to_string();
+    if let Some(entry) = catalog_model_entry(models, model_id) {
+        let allowed = catalog_effort_levels(entry);
+        if !allowed.is_empty() {
+            if let Some(clamped) = clamp_effort_to_levels(&normalized, &allowed) {
+                return clamped;
+            }
+        }
+    }
+    normalized
+}
+
+fn resolve_agy_role_display_name(model_id: &str, models: &[Value]) -> String {
+    if let Some(name) = catalog_model_entry(models, model_id)
+        .and_then(|entry| entry.get("name").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return name.to_string();
+    }
+    static_agy_role_display_name(model_id)
+        .map(str::to_string)
+        .unwrap_or_else(|| model_id.trim().to_string())
+}
+
+/// Formats `(model_id, effort)` into the string grammar consumed by `agy`
+/// settings/CLI (`"<Model Name> (<Tier>)"`, e.g. `"Gemini 4 Neon (XHigh)"`).
+pub fn format_agy_orchestrator_role(
+    model_id: &str,
+    effort: &str,
+    models: &[Value],
+) -> Option<String> {
+    let trimmed_id = model_id.trim();
+    if trimmed_id.is_empty() {
+        return None;
+    }
+    let resolved_id = catalog_model_entry(models, trimmed_id)
+        .and_then(|entry| entry.get("id").and_then(Value::as_str))
+        .unwrap_or(trimmed_id);
+    let reconciled_effort = reconcile_role_effort(resolved_id, effort, models);
+    let display = resolve_agy_role_display_name(resolved_id, models);
+    let tier = format_agy_orchestrator_tier(&reconciled_effort);
+    Some(format!("{display} ({tier})"))
+}
+
+/// Parses either `"<Model Name> (<Tier>)"` or `"<model-id>-<tier>"` into
+/// canonical `OrchestratorRoleSelection`.
+pub fn parse_agy_orchestrator_role(raw: &str, models: &[Value]) -> Option<OrchestratorRoleSelection> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (base_raw, tier_raw): (&str, Option<&str>) = if trimmed.ends_with(')') {
+        if let Some(open) = trimmed.rfind('(') {
+            let inner = trimmed[open + 1..trimmed.len() - 1].trim();
+            if normalize_agy_orchestrator_tier(inner).is_some() {
+                (trimmed[..open].trim(), Some(inner))
+            } else {
+                (trimmed, None)
+            }
+        } else {
+            (trimmed, None)
+        }
+    } else if let Some((prefix, suffix)) = trimmed.rsplit_once('-') {
+        if !prefix.is_empty() && normalize_agy_orchestrator_tier(suffix).is_some() {
+            (prefix.trim(), Some(suffix))
+        } else {
+            (trimmed, None)
+        }
+    } else {
+        (trimmed, None)
+    };
+
+    let matched_id = catalog_model_entry(models, base_raw)
+        .and_then(|entry| entry.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+        .or_else(|| {
+            STATIC_AGY_ROLE_NAMES
+                .iter()
+                .find(|(id, name)| {
+                    id.eq_ignore_ascii_case(base_raw) || name.eq_ignore_ascii_case(base_raw)
+                })
+                .map(|(id, _)| (*id).to_string())
+        })?;
+
+    let default_effort = catalog_model_entry(models, &matched_id)
+        .and_then(|entry| entry.get("defaultEffort").and_then(Value::as_str))
+        .unwrap_or("medium");
+    let effort = reconcile_role_effort(&matched_id, tier_raw.unwrap_or(default_effort), models);
+    Some(OrchestratorRoleSelection {
+        model_id: matched_id,
+        effort,
+    })
+}
+
+fn sanitize_orchestrator_role_value(
+    raw: &Value,
+    allowed_ids: &[&str],
+    models: &[Value],
+) -> Option<OrchestratorRoleSelection> {
+    let parsed = match raw {
+        Value::String(s) => parse_agy_orchestrator_role(s, models)?,
+        Value::Object(map) => {
+            let model_raw = map
+                .get("modelId")
+                .or_else(|| map.get("model_id"))
+                .or_else(|| map.get("model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let effort_raw = map
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("medium");
+            parse_agy_orchestrator_role(model_raw, models)
+                .map(|base| {
+                    let effort = reconcile_role_effort(&base.model_id, effort_raw, models);
+                    OrchestratorRoleSelection {
+                        model_id: base.model_id,
+                        effort,
+                    }
+                })?
+        }
+        _ => return None,
+    };
+
+    let canon_id = allowed_ids
+        .iter()
+        .find(|allowed| allowed.eq_ignore_ascii_case(&parsed.model_id))?;
+    let effort = reconcile_role_effort(canon_id, &parsed.effort, models);
+    Some(OrchestratorRoleSelection {
+        model_id: (*canon_id).to_string(),
+        effort,
+    })
+}
+
+pub fn sanitize_orchestrator_selection(
+    raw: &Value,
+    models: &[Value],
+) -> Option<OrchestratorSelection> {
+    let obj = raw.as_object()?;
+    let planner = obj
+        .get("planner")
+        .filter(|v| !v.is_null())
+        .and_then(|v| sanitize_orchestrator_role_value(v, &AGY_ORCHESTRATOR_PLANNERS, models));
+    let executor = obj
+        .get("executor")
+        .filter(|v| !v.is_null())
+        .and_then(|v| sanitize_orchestrator_role_value(v, &AGY_ORCHESTRATOR_EXECUTORS, models));
+    if planner.is_none() && executor.is_none() {
+        None
+    } else {
+        Some(OrchestratorSelection { planner, executor })
+    }
+}
+
+pub fn extract_orchestrator_selection(thread: &Value) -> Option<OrchestratorSelection> {
+    let raw = thread.get("orchestrator")?;
+    sanitize_orchestrator_selection(raw, &[])
+}
+
+pub fn sanitize_orchestrator_patch_with_existing(
+    patch_val: &Value,
+    existing: Option<&Value>,
+    models: &[Value],
+) -> Value {
+    if patch_val.is_null() {
+        return Value::Null;
+    }
+    let Some(obj) = patch_val.as_object() else {
+        return existing.cloned().unwrap_or(Value::Null);
+    };
+    let prev = existing.and_then(|v| sanitize_orchestrator_selection(v, models));
+    let planner = match obj.get("planner") {
+        Some(v) if v.is_null() => None,
+        Some(v) => sanitize_orchestrator_role_value(v, &AGY_ORCHESTRATOR_PLANNERS, models),
+        None => prev.as_ref().and_then(|s| s.planner.clone()),
+    };
+    let executor = match obj.get("executor") {
+        Some(v) if v.is_null() => None,
+        Some(v) => sanitize_orchestrator_role_value(v, &AGY_ORCHESTRATOR_EXECUTORS, models),
+        None => prev.as_ref().and_then(|s| s.executor.clone()),
+    };
+    if planner.is_none() && executor.is_none() {
+        Value::Null
+    } else {
+        serde_json::to_value(OrchestratorSelection { planner, executor }).unwrap_or(Value::Null)
+    }
+}
+
+pub fn default_orchestrator_selection(models: &[Value]) -> OrchestratorSelection {
+    OrchestratorSelection {
+        planner: Some(OrchestratorRoleSelection {
+            model_id: AGY_DEFAULT_PLANNER_MODEL.to_string(),
+            effort: reconcile_role_effort(
+                AGY_DEFAULT_PLANNER_MODEL,
+                AGY_DEFAULT_PLANNER_EFFORT,
+                models,
+            ),
+        }),
+        executor: Some(OrchestratorRoleSelection {
+            model_id: AGY_DEFAULT_EXECUTOR_MODEL.to_string(),
+            effort: reconcile_role_effort(
+                AGY_DEFAULT_EXECUTOR_MODEL,
+                AGY_DEFAULT_EXECUTOR_EFFORT,
+                models,
+            ),
+        }),
+    }
+}
+
+pub fn merge_orchestrator_selection(
+    primary: Option<&OrchestratorSelection>,
+    fallback: &OrchestratorSelection,
+) -> OrchestratorSelection {
+    OrchestratorSelection {
+        planner: primary
+            .and_then(|sel| sel.planner.clone())
+            .or_else(|| fallback.planner.clone()),
+        executor: primary
+            .and_then(|sel| sel.executor.clone())
+            .or_else(|| fallback.executor.clone()),
+    }
+}
+
+pub fn read_agy_orchestrator_settings_at(path: &Path, models: &[Value]) -> OrchestratorSelection {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return OrchestratorSelection::default();
+    };
+    let clean = raw.trim_start_matches('\u{FEFF}');
+    let Ok(parsed) = serde_json::from_str::<Value>(clean) else {
+        return OrchestratorSelection::default();
+    };
+    let Some(orch) = parsed.get("orchestrator") else {
+        return OrchestratorSelection::default();
+    };
+    sanitize_orchestrator_selection(orch, models).unwrap_or_default()
+}
+
+pub fn agy_cli_settings_path() -> std::path::PathBuf {
+    crate::quota::utils::user_home_dir()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("settings.json")
+}
+
+pub fn read_agy_orchestrator_settings(models: &[Value]) -> OrchestratorSelection {
+    read_agy_orchestrator_settings_at(&agy_cli_settings_path(), models)
+}
+
+pub fn resolve_effective_antigravity_orchestrator(
+    thread_selection: Option<&OrchestratorSelection>,
+    models: &[Value],
+) -> OrchestratorSelection {
+    let defaults = default_orchestrator_selection(models);
+    let from_settings = if cfg!(test) {
+        OrchestratorSelection::default()
+    } else {
+        read_agy_orchestrator_settings(models)
+    };
+    let base = merge_orchestrator_selection(Some(&from_settings), &defaults);
+    let merged = merge_orchestrator_selection(thread_selection, &base);
+    let mut reconciled = OrchestratorSelection::default();
+    if let Some(planner) = merged.planner {
+        if let Some(clean) = sanitize_orchestrator_role_value(
+            &json!({ "modelId": planner.model_id, "effort": planner.effort }),
+            &AGY_ORCHESTRATOR_PLANNERS,
+            models,
+        ) {
+            reconciled.planner = Some(clean);
+        }
+    }
+    if let Some(executor) = merged.executor {
+        if let Some(clean) = sanitize_orchestrator_role_value(
+            &json!({ "modelId": executor.model_id, "effort": executor.effort }),
+            &AGY_ORCHESTRATOR_EXECUTORS,
+            models,
+        ) {
+            reconciled.executor = Some(clean);
+        }
+    }
+    if reconciled.planner.is_none() {
+        reconciled.planner = defaults.planner;
+    }
+    if reconciled.executor.is_none() {
+        reconciled.executor = defaults.executor;
+    }
+    reconciled
+}
+
+pub fn build_agy_orchestrator_settings_json(
+    selection: &OrchestratorSelection,
+    models: &[Value],
+) -> Option<String> {
+    let mut inner = serde_json::Map::new();
+    if let Some(ref planner) = selection.planner {
+        if let Some(formatted) =
+            format_agy_orchestrator_role(&planner.model_id, &planner.effort, models)
+        {
+            inner.insert("planner".to_string(), json!(formatted));
+        }
+    }
+    if let Some(ref executor) = selection.executor {
+        if let Some(formatted) =
+            format_agy_orchestrator_role(&executor.model_id, &executor.effort, models)
+        {
+            inner.insert("executor".to_string(), json!(formatted));
+        }
+    }
+    if inner.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&json!({ "orchestrator": Value::Object(inner) })).ok()
+    }
+}
+
+fn filter_role_models(models: &[Value], allowlist: &[&str]) -> Vec<Value> {
+    allowlist
+        .iter()
+        .filter_map(|id| {
+            models
+                .iter()
+                .find(|entry| {
+                    entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m.eq_ignore_ascii_case(id))
+                })
+                .cloned()
+        })
+        .collect()
+}
+
+pub fn antigravity_orchestrator_config_with(
+    models: &[Value],
+    settings_selection: &OrchestratorSelection,
+) -> Value {
+    let planners = filter_role_models(models, &AGY_ORCHESTRATOR_PLANNERS);
+    let executors = filter_role_models(models, &AGY_ORCHESTRATOR_EXECUTORS);
+    let defaults = default_orchestrator_selection(models);
+    let current = merge_orchestrator_selection(Some(settings_selection), &defaults);
+    json!({
+        "planners": planners,
+        "executors": executors,
+        "current": current,
+        "defaults": defaults,
+    })
+}
+
+pub fn antigravity_orchestrator_config(models: &[Value]) -> Value {
+    let from_settings = if cfg!(test) {
+        OrchestratorSelection::default()
+    } else {
+        read_agy_orchestrator_settings(models)
+    };
+    antigravity_orchestrator_config_with(models, &from_settings)
 }
 
 /// Sanitizes an Antigravity CLI `--effort` value against model support and the

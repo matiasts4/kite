@@ -479,3 +479,205 @@ fn acp_tool_call_preserves_normalized_tool_name_and_ignores_wait_timeout_failure
         other => panic!("expected ToolCallUpdated, got {other:?}"),
     }
 }
+
+#[test]
+fn codex_claude_pi_and_dialect_reverse_requests_project_cleanly() {
+    let mut tracker = ToolCallTracker::default();
+
+    let codex_approval = tracker.ingest(&json!({
+        "id": 77,
+        "method": "item/commandExecution/requestApproval",
+        "params": { "command": "cargo test", "reason": "Run unit suite" }
+    }));
+    assert!(matches!(
+        codex_approval.first(),
+        Some(ProviderTurnEvent::ApprovalRequested { request_id, rpc_id_is_string: false, .. })
+            if request_id == "77"
+    ));
+
+    let codex_input = tracker.ingest(&json!({
+        "id": "ui-1",
+        "method": "item/tool/requestUserInput",
+        "params": {
+            "questions": [{
+                "id": "env",
+                "header": "Target",
+                "options": ["dev", "prod"]
+            }]
+        }
+    }));
+    assert!(matches!(
+        codex_input.first(),
+        Some(ProviderTurnEvent::UserInputRequested { request }) if request.request_id == "ui-1"
+    ));
+
+    let claude_perm = tracker.ingest(&json!({
+        "type": "control_request",
+        "request_id": "req_9",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": { "command": "git status" }
+        }
+    }));
+    assert!(matches!(
+        claude_perm.first(),
+        Some(ProviderTurnEvent::ApprovalRequested { request_id, rpc_id_is_string: true, tool_name, .. })
+            if request_id == "req_9" && tool_name == "Bash"
+    ));
+
+    let cursor_q = tracker.ingest(&json!({
+        "jsonrpc": "2.0",
+        "id": "cq-1",
+        "method": "cursor/ask_question",
+        "params": { "questions": [{ "id": "q1", "question": "Proceed?", "options": ["yes", "no"] }] }
+    }));
+    assert!(matches!(
+        cursor_q.first(),
+        Some(ProviderTurnEvent::UserInputRequested { request }) if request.request_id == "cq-1"
+    ));
+
+    let pi_tool = tracker.ingest(&json!({
+        "type": "tool_execution_start",
+        "toolCallId": "pi-t1",
+        "toolName": "bash",
+        "args": { "command": "ls" }
+    }));
+    assert!(matches!(
+        pi_tool.first(),
+        Some(ProviderTurnEvent::ToolCallUpdated { tool }) if tool.id == "pi-t1"
+    ));
+}
+
+#[test]
+fn codex_and_claude_streaming_frames_project_without_unknown_frame_notices() {
+    let mut tracker = ToolCallTracker::default();
+
+    let codex_reasoning = tracker.ingest(&json!({
+        "method": "item/reasoning/textDelta",
+        "params": { "itemId": "rs-1", "delta": "Checking files..." }
+    }));
+    assert!(matches!(
+        codex_reasoning.first(),
+        Some(ProviderTurnEvent::ReasoningDelta { text }) if text == "Checking files..."
+    ));
+
+    let codex_msg_start = tracker.ingest(&json!({
+        "method": "item/started",
+        "params": { "item": { "id": "msg-1", "type": "agentMessage" } }
+    }));
+    assert!(codex_msg_start.is_empty());
+    assert!(ToolCallTracker::is_recognized_benign_frame(&json!({
+        "method": "item/started",
+        "params": { "item": { "id": "msg-1", "type": "agentMessage" } }
+    })));
+
+    let codex_tool = tracker.ingest(&json!({
+        "method": "item/started",
+        "params": {
+            "item": {
+                "id": "cmd-1",
+                "type": "commandExecution",
+                "command": "cargo check",
+                "status": "inProgress"
+            }
+        }
+    }));
+    assert!(matches!(
+        codex_tool.first(),
+        Some(ProviderTurnEvent::ToolCallUpdated { tool }) if tool.id == "cmd-1"
+    ));
+
+    let codex_chunk = tracker.ingest(&json!({
+        "method": "item/commandExecution/outputDelta",
+        "params": { "itemId": "cmd-1", "delta": "Compiling kite...\n" }
+    }));
+    match codex_chunk.first() {
+        Some(ProviderTurnEvent::ToolCallUpdated { tool }) => {
+            assert_eq!(tool.id, "cmd-1");
+            assert!(tool.output.contains("Compiling kite..."), "{}", tool.output);
+        }
+        other => panic!("expected ToolCallUpdated for outputDelta, got {other:?}"),
+    }
+
+    let codex_usage = tracker.ingest(&json!({
+        "method": "thread/tokenUsage/updated",
+        "params": {
+            "tokenUsage": {
+                "total": {
+                    "inputTokens": 420,
+                    "outputTokens": 80,
+                    "cachedInputTokens": 120
+                },
+                "modelContextWindow": 200000
+            }
+        }
+    }));
+    assert!(matches!(
+        codex_usage.first(),
+        Some(ProviderTurnEvent::UsageUpdated { usage })
+            if usage.input_tokens == 420 && usage.output_tokens == 80 && usage.context_window_tokens == Some(200000)
+    ));
+
+    let codex_plan = tracker.ingest(&json!({
+        "method": "turn/plan/updated",
+        "params": {
+            "explanation": "Rollout plan",
+            "plan": [{ "step": "Run cargo test", "status": "completed" }]
+        }
+    }));
+    assert!(matches!(
+        codex_plan.first(),
+        Some(ProviderTurnEvent::PlanUpdated { title, body, .. })
+            if title == "Rollout plan" && body.contains("Run cargo test")
+    ));
+
+    assert!(ToolCallTracker::is_recognized_benign_frame(&json!({
+        "method": "turn/diff/updated",
+        "params": { "diff": "" }
+    })));
+
+    let claude_thinking = tracker.ingest(&json!({
+        "type": "stream_event",
+        "event": {
+            "type": "content_block_delta",
+            "delta": { "type": "thinking_delta", "thinking": "Step 1" }
+        }
+    }));
+    assert!(matches!(
+        claude_thinking.first(),
+        Some(ProviderTurnEvent::ReasoningDelta { text }) if text == "Step 1"
+    ));
+
+    let claude_tool = tracker.ingest(&json!({
+        "type": "stream_event",
+        "event": {
+            "type": "content_block_start",
+            "content_block": { "type": "tool_use", "id": "tu-1", "name": "Read" }
+        }
+    }));
+    assert!(matches!(
+        claude_tool.first(),
+        Some(ProviderTurnEvent::ToolCallUpdated { tool }) if tool.id == "tu-1"
+    ));
+
+    let claude_usage = tracker.ingest(&json!({
+        "type": "stream_event",
+        "event": {
+            "type": "message_delta",
+            "usage": { "input_tokens": 90, "output_tokens": 15 }
+        }
+    }));
+    assert!(matches!(
+        claude_usage.first(),
+        Some(ProviderTurnEvent::UsageUpdated { usage }) if usage.output_tokens == 15
+    ));
+
+    assert!(ToolCallTracker::is_recognized_benign_frame(&json!({
+        "type": "stream_event",
+        "event": { "type": "content_block_stop", "index": 0 }
+    })));
+    assert!(!ToolCallTracker::is_recognized_benign_frame(&json!({
+        "method": "unknown/future_method"
+    })));
+}

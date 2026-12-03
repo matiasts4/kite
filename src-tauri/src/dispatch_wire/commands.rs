@@ -19,6 +19,16 @@ fn req_value(request: Option<Value>) -> Value {
     request.get("request").cloned().unwrap_or(request)
 }
 
+pub(crate) fn resolve_request_id(request: &Value, op: &str) -> String {
+    request
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{op}-{}", uuid::Uuid::new_v4().simple()))
+}
+
 fn proxy_dispatch(action: &str, request: Option<Value>) -> Option<Value> {
     if !crate::core_daemon::is_external_daemon_owner() {
         return None;
@@ -41,11 +51,7 @@ pub fn dispatch_send(request: Option<Value>) -> Value {
         return res;
     }
     let request = req_value(request);
-    let id = request
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("send")
-        .to_string();
+    let id = resolve_request_id(&request, "send");
     let address = request.get("address").and_then(Value::as_str).unwrap_or("").to_string();
     let body = request.get("body").and_then(Value::as_str).map(|s| s.to_string());
     let command = cli::Command::Send {
@@ -84,8 +90,8 @@ pub fn dispatch_ls(request: Option<Value>) -> Value {
         return res;
     }
     let request = req_value(request);
-    let id = request.get("id").and_then(Value::as_str).unwrap_or("ls");
-    serde_json::to_value(execute_command(&request, &cli::Command::Ls, id)).unwrap_or(Value::Null)
+    let id = resolve_request_id(&request, "ls");
+    serde_json::to_value(execute_command(&request, &cli::Command::Ls, &id)).unwrap_or(Value::Null)
 }
 
 pub fn dispatch_run(request: Option<Value>) -> Value {
@@ -93,7 +99,7 @@ pub fn dispatch_run(request: Option<Value>) -> Value {
         return res;
     }
     let request = req_value(request);
-    let id = request.get("id").and_then(Value::as_str).unwrap_or("run").to_string();
+    let id = resolve_request_id(&request, "run");
     let raw_via = request.get("via").and_then(Value::as_str);
     let from_str = request.get("from").and_then(Value::as_str).unwrap_or("");
     let explicit_via = raw_via.is_some();
@@ -206,6 +212,14 @@ pub fn dispatch_run(request: Option<Value>) -> Value {
         model,
         effort,
         workspace,
+        cwd: request
+            .get("workspacePath")
+            .or_else(|| request.get("workspace_path"))
+            .or_else(|| request.get("cwd"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         override_stack: request
             .get("overrideStack")
             .and_then(Value::as_bool)
@@ -258,7 +272,7 @@ pub fn dispatch_wait(request: Option<Value>) -> Value {
         return res;
     }
     let request = req_value(request);
-    let id = request.get("id").and_then(Value::as_str).unwrap_or("wait").to_string();
+    let id = resolve_request_id(&request, "wait");
     let until = request
         .get("until")
         .and_then(Value::as_array)
@@ -289,7 +303,7 @@ pub fn dispatch_read(request: Option<Value>) -> Value {
         return res;
     }
     let request = req_value(request);
-    let id = request.get("id").and_then(Value::as_str).unwrap_or("read").to_string();
+    let id = resolve_request_id(&request, "read");
     let command = cli::Command::Read {
         address: request.get("address").and_then(Value::as_str).unwrap_or("").to_string(),
         lines: request.get("lines").and_then(Value::as_u64).unwrap_or(80) as usize,
@@ -306,7 +320,7 @@ pub fn dispatch_report(request: Option<Value>) -> Value {
         return res;
     }
     let request = req_value(request);
-    let id = request.get("id").and_then(Value::as_str).unwrap_or("report").to_string();
+    let id = resolve_request_id(&request, "report");
     let command = cli::Command::Report {
         to: request.get("to").and_then(Value::as_str).map(|s| s.to_string()),
         from: request.get("from").and_then(Value::as_str).map(|s| s.to_string()),
@@ -325,11 +339,7 @@ fn dispatch_address_command(
         return res;
     }
     let request = req_value(request);
-    let id = request
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or(action)
-        .to_string();
+    let id = resolve_request_id(&request, action);
     let address = request
         .get("address")
         .and_then(Value::as_str)

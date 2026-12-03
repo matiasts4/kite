@@ -746,6 +746,8 @@ fn compose_manual_and_skill_reflect_configured_stack_and_roles() {
             model: "grok-4.7-build-fast".to_string(),
             effort: Some("low".to_string()),
         }),
+        default_orchestrator: None,
+        browser_delegation: None,
         override_policy: OverridePolicy::Ask,
     };
     let roles = vec![SubagentRoleRecord {
@@ -1306,6 +1308,44 @@ fn parse_agent_service_tool_commands_across_all_domains() {
             target: "agent:1234".to_string(),
             message: "Review PR".to_string(),
         }
+    );
+}
+
+#[test]
+fn run_parses_explicit_cwd_and_rejects_plugin_config_directory() {
+    let parsed = parse_args(&owned(&[
+        "kite",
+        "dispatch",
+        "run",
+        "--via",
+        "thread",
+        "--cwd",
+        r"C:\Users\PC\Desktop\Proyectos\kite",
+        "Inspect workspace",
+    ]))
+    .expect("valid --cwd must parse");
+    match parsed {
+        Command::Run { cwd, .. } => {
+            assert_eq!(cwd.as_deref(), Some(r"C:\Users\PC\Desktop\Proyectos\kite"));
+        }
+        other => panic!("expected Command::Run, got {other:?}"),
+    }
+
+    let err = parse_args_detailed(&owned(&[
+        "kite",
+        "dispatch",
+        "run",
+        "--via",
+        "thread",
+        "--cwd",
+        r"C:\Users\PC\.gemini\config\plugins\kite-dispatch",
+        "Blocked",
+    ]))
+    .expect_err("plugin directory must be rejected by --cwd");
+    assert!(
+        err.1.contains("plugin configuration directory"),
+        "unexpected error detail: {}",
+        err.1
     );
 }
 

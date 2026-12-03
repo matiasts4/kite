@@ -66,6 +66,10 @@ pub struct SubagentSettings {
     pub stack: Vec<SubagentStackEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_delegation: Option<DefaultDelegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_orchestrator: Option<DefaultDelegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_delegation: Option<DefaultDelegation>,
     #[serde(default)]
     pub override_policy: OverridePolicy,
 }
@@ -189,9 +193,43 @@ pub fn normalize_settings(input: SubagentSettings) -> Result<SubagentSettings, S
         None
     };
 
+    let default_orchestrator = if let Some(def) = input.default_orchestrator {
+        let provider = canonical_provider_or_err(&def.provider)?;
+        let model = def.model.trim().to_string();
+        if model.is_empty() {
+            return Err("Default orchestrator requires a non-empty model id.".to_string());
+        }
+        let effort = clean_optional_effort(def.effort.as_deref())?;
+        Some(DefaultDelegation {
+            provider,
+            model,
+            effort,
+        })
+    } else {
+        None
+    };
+
+    let browser_delegation = if let Some(def) = input.browser_delegation {
+        let provider = canonical_provider_or_err(&def.provider)?;
+        let model = def.model.trim().to_string();
+        if model.is_empty() {
+            return Err("Browser delegation requires a non-empty model id.".to_string());
+        }
+        let effort = clean_optional_effort(def.effort.as_deref())?;
+        Some(DefaultDelegation {
+            provider,
+            model,
+            effort,
+        })
+    } else {
+        None
+    };
+
     Ok(SubagentSettings {
         stack,
         default_delegation,
+        default_orchestrator,
+        browser_delegation,
         override_policy: input.override_policy,
     })
 }
@@ -211,7 +249,36 @@ pub fn parse_subagent_settings_json(raw: &str) -> SubagentSettings {
     if let Ok(normalized) = normalize_settings(parsed.clone()) {
         return normalized;
     }
+    let mut without_browser = parsed.clone();
+    without_browser.browser_delegation = None;
+    if let Ok(normalized) = normalize_settings(without_browser) {
+        return normalized;
+    }
+    let mut without_orchestrator = parsed.clone();
+    without_orchestrator.default_orchestrator = None;
+    if let Ok(normalized) = normalize_settings(without_orchestrator) {
+        return normalized;
+    }
+    let mut without_delegation = parsed.clone();
+    without_delegation.default_delegation = None;
+    if let Ok(normalized) = normalize_settings(without_delegation) {
+        return normalized;
+    }
+    let mut without_orch_and_browser = parsed.clone();
+    without_orch_and_browser.default_orchestrator = None;
+    without_orch_and_browser.browser_delegation = None;
+    if let Ok(normalized) = normalize_settings(without_orch_and_browser) {
+        return normalized;
+    }
+    let mut without_del_and_browser = parsed.clone();
+    without_del_and_browser.default_delegation = None;
+    without_del_and_browser.browser_delegation = None;
+    if let Ok(normalized) = normalize_settings(without_del_and_browser) {
+        return normalized;
+    }
     parsed.default_delegation = None;
+    parsed.default_orchestrator = None;
+    parsed.browser_delegation = None;
     normalize_settings(parsed).unwrap_or_default()
 }
 
@@ -295,6 +362,121 @@ pub fn resolve_default_delegation(
 }
 
 impl SubagentSettings {
+    /// Returns the configured default orchestrator for large threads, normalized if present.
+    pub fn resolve_default_orchestrator(&self) -> Option<DefaultDelegation> {
+        self.default_orchestrator.as_ref().and_then(|entry| {
+            let provider = canonical_thread_provider_id(&entry.provider)
+                .map(str::to_string)
+                .unwrap_or_else(|| entry.provider.trim().to_string());
+            let model = entry.model.trim().to_string();
+            if provider.is_empty() || model.is_empty() {
+                return None;
+            }
+            Some(DefaultDelegation {
+                provider,
+                model,
+                effort: entry.effort.clone(),
+            })
+        })
+    }
+
+    /// Selects the configured economical browser model (`browser_delegation`) or the first
+    /// enabled lightweight model (`flash` / `haiku` / `mini` / `lite` / `fast`) when
+    /// delegating to `--role browser` without an explicit `--model`.
+    pub fn resolve_browser_selection_defaults(
+        &self,
+        requested_provider: Option<&str>,
+        requested_model: Option<&str>,
+        requested_effort: Option<&str>,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let explicit_model = requested_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"));
+        if explicit_model.is_some() {
+            return self.resolve_thread_selection_defaults(
+                requested_provider,
+                requested_model,
+                requested_effort,
+            );
+        }
+
+        let canon_prov = requested_provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+            .map(|raw| {
+                canonical_thread_provider_id(raw)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| raw.to_string())
+            });
+        let clean_effort = requested_effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+            .map(str::to_string);
+
+        if let Some(bd) = self.browser_delegation.as_ref() {
+            let bd_prov = canonical_thread_provider_id(&bd.provider)
+                .map(str::to_string)
+                .unwrap_or_else(|| bd.provider.trim().to_string());
+            let bd_model = bd.model.trim().to_string();
+            let provider_matches = canon_prov
+                .as_deref()
+                .map(|p| bd_prov.eq_ignore_ascii_case(p))
+                .unwrap_or(true);
+            if provider_matches && !bd_prov.is_empty() && !bd_model.is_empty() {
+                return (
+                    Some(bd_prov),
+                    Some(bd_model),
+                    clean_effort.or_else(|| bd.effort.clone()),
+                );
+            }
+        }
+
+        if let Some(def) = self.default_delegation.as_ref() {
+            let def_prov = canonical_thread_provider_id(&def.provider)
+                .map(str::to_string)
+                .unwrap_or_else(|| def.provider.trim().to_string());
+            let def_model = def.model.trim().to_string();
+            let provider_matches = canon_prov
+                .as_deref()
+                .map(|p| def_prov.eq_ignore_ascii_case(p))
+                .unwrap_or(true);
+            let allowed = self.stack.is_empty()
+                || self.stack.iter().any(|entry| {
+                    entry.enabled
+                        && entry.provider.eq_ignore_ascii_case(&def_prov)
+                        && entry.model.eq_ignore_ascii_case(&def_model)
+                });
+            if provider_matches && allowed && is_lightweight_model_id(&def_model) {
+                return (
+                    Some(def_prov),
+                    Some(def_model),
+                    clean_effort.or_else(|| def.effort.clone()),
+                );
+            }
+        }
+
+        if let Some(light) = self.stack.iter().find(|entry| {
+            entry.enabled
+                && is_lightweight_model_id(&entry.model)
+                && canon_prov
+                    .as_deref()
+                    .map(|p| entry.provider.eq_ignore_ascii_case(p))
+                    .unwrap_or(true)
+        }) {
+            return (
+                Some(light.provider.clone()),
+                Some(light.model.clone()),
+                clean_effort.or_else(|| light.effort.clone()),
+            );
+        }
+
+        self.resolve_thread_selection_defaults(
+            requested_provider,
+            requested_model,
+            requested_effort,
+        )
+    }
+
     /// Applies configured default delegation or enabled stack defaults when the
     /// caller omits `--provider` and/or `--model` for a thread subagent.
     pub fn resolve_thread_selection_defaults(
@@ -432,7 +614,9 @@ pub fn is_heavy_or_deep_thinking_model(model: &str) -> bool {
 
 pub fn is_lightweight_model_id(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
-    lower.contains("flash")
+    lower.contains("hydrogen")
+        || lower.contains("nano")
+        || lower.contains("flash")
         || lower.contains("haiku")
         || lower.contains("mini")
         || lower.contains("lite")
@@ -948,6 +1132,8 @@ mod tests {
                 model: "gemini-3-flash".to_string(),
                 effort: Some("low".to_string()),
             }),
+            default_orchestrator: None,
+            browser_delegation: None,
             override_policy: OverridePolicy::Ask,
         })
         .unwrap();
@@ -986,6 +1172,8 @@ mod tests {
                 model: "grok-4.7-build-fast".to_string(),
                 effort: Some("low".to_string()),
             }),
+            default_orchestrator: None,
+            browser_delegation: None,
             override_policy: OverridePolicy::Ask,
         });
         assert!(out_of_stack.is_err());
@@ -1224,6 +1412,8 @@ mod tests {
                 model: "gemini-3.8-flash".to_string(),
                 effort: Some("low".to_string()),
             }),
+            default_orchestrator: None,
+            browser_delegation: None,
             override_policy: OverridePolicy::Ask,
         })
         .unwrap();
@@ -1307,5 +1497,202 @@ mod tests {
 
         let _ = fs::remove_dir_all(&cfg);
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn default_orchestrator_survives_normalize_and_sqlite_without_touching_stack() {
+        let raw = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low","enabled":true}],
+            "defaultDelegation": {"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low"},
+            "defaultOrchestrator": {"provider":"agy","model":"gemini-4-neon","effort":"high"},
+            "overridePolicy": "ask"
+        }"#;
+        let parsed = parse_subagent_settings_json(raw);
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["defaultOrchestrator"]["provider"], "antigravity");
+        assert_eq!(serialized["defaultOrchestrator"]["model"], "gemini-4-neon");
+        assert_eq!(serialized["defaultOrchestrator"]["effort"], "high");
+        assert_eq!(parsed.stack.len(), 1);
+        assert_eq!(
+            parsed.resolve_default_orchestrator(),
+            Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-neon".to_string(),
+                effort: Some("high".to_string()),
+            })
+        );
+
+        // Orchestrator model does NOT have to exist in curated lightweight worker stack
+        assert!(!parsed.stack.iter().any(|e| e.model == "gemini-4-neon"));
+
+        // Empty model id in default_orchestrator is rejected cleanly on normalize/save
+        let invalid = normalize_settings(SubagentSettings {
+            default_orchestrator: Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "   ".to_string(),
+                effort: None,
+            }),
+            ..parsed.clone()
+        });
+        assert!(invalid.is_err());
+
+        // Real SQLite roundtrip preserves default_orchestrator independently
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        save_subagent_settings_in_db(&conn, parsed.clone()).unwrap();
+        let loaded = get_subagent_settings_from_db(&conn);
+        assert_eq!(loaded.default_orchestrator, parsed.default_orchestrator);
+        assert_eq!(loaded.stack, parsed.stack);
+    }
+
+    #[test]
+    fn parse_subagent_settings_json_preserves_valid_default_delegation_when_orchestrator_is_corrupt() {
+        let blank_orch_raw = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low","enabled":true}],
+            "defaultDelegation": {"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low"},
+            "defaultOrchestrator": {"provider":"antigravity","model":"   ","effort":null},
+            "overridePolicy": "ask"
+        }"#;
+        let parsed_blank = parse_subagent_settings_json(blank_orch_raw);
+        assert_eq!(
+            parsed_blank.default_delegation,
+            Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-hydrogen".to_string(),
+                effort: Some("low".to_string()),
+            })
+        );
+        assert_eq!(parsed_blank.default_orchestrator, None);
+
+        let unknown_provider_orch_raw = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low","enabled":true}],
+            "defaultDelegation": {"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low"},
+            "defaultOrchestrator": {"provider":"unknown-provider","model":"foo","effort":null},
+            "overridePolicy": "ask"
+        }"#;
+        let parsed_unknown = parse_subagent_settings_json(unknown_provider_orch_raw);
+        assert_eq!(
+            parsed_unknown.default_delegation,
+            Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-hydrogen".to_string(),
+                effort: Some("low".to_string()),
+            })
+        );
+        assert_eq!(parsed_unknown.default_orchestrator, None);
+
+        let corrupt_delegation_raw = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-4-hydrogen","effort":"low","enabled":true}],
+            "defaultDelegation": {"provider":"grok","model":"missing-model","effort":"low"},
+            "defaultOrchestrator": {"provider":"antigravity","model":"gemini-4-neon","effort":"high"},
+            "overridePolicy": "ask"
+        }"#;
+        let parsed_corrupt_delegation = parse_subagent_settings_json(corrupt_delegation_raw);
+        assert_eq!(parsed_corrupt_delegation.default_delegation, None);
+        assert_eq!(
+            parsed_corrupt_delegation.default_orchestrator,
+            Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-neon".to_string(),
+                effort: Some("high".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_browser_selection_defaults_prefers_browser_delegation_then_lightweight_stack_then_explicit_model() {
+        let with_browser_pref = normalize_settings(SubagentSettings {
+            stack: vec![
+                SubagentStackEntry {
+                    provider: "claude".to_string(),
+                    model: "claude-sonnet-4-6".to_string(),
+                    effort: Some("high".to_string()),
+                    enabled: true,
+                },
+                SubagentStackEntry {
+                    provider: "antigravity".to_string(),
+                    model: "gemini-3-flash".to_string(),
+                    effort: Some("low".to_string()),
+                    enabled: true,
+                },
+            ],
+            default_delegation: Some(DefaultDelegation {
+                provider: "claude".to_string(),
+                model: "claude-sonnet-4-6".to_string(),
+                effort: Some("high".to_string()),
+            }),
+            default_orchestrator: None,
+            browser_delegation: Some(DefaultDelegation {
+                provider: "claude".to_string(),
+                model: "claude-haiku-4-5".to_string(),
+                effort: Some("low".to_string()),
+            }),
+            override_policy: OverridePolicy::Ask,
+        })
+        .unwrap();
+
+        let (p, m, e) = with_browser_pref.resolve_browser_selection_defaults(None, None, None);
+        assert_eq!(p.as_deref(), Some("claude"));
+        assert_eq!(m.as_deref(), Some("claude-haiku-4-5"));
+        assert_eq!(e.as_deref(), Some("low"));
+
+        // Explicit --model always wins over browser_delegation
+        let (ep, em, _ee) = with_browser_pref.resolve_browser_selection_defaults(
+            Some("claude"),
+            Some("claude-sonnet-4-6"),
+            None,
+        );
+        assert_eq!(ep.as_deref(), Some("claude"));
+        assert_eq!(em.as_deref(), Some("claude-sonnet-4-6"));
+
+        // Without explicit browser_delegation, picks the enabled lightweight model from stack
+        let mut stack_only = with_browser_pref;
+        stack_only.browser_delegation = None;
+        let (lp, lm, le) = stack_only.resolve_browser_selection_defaults(None, None, None);
+        assert_eq!(lp.as_deref(), Some("antigravity"));
+        assert_eq!(lm.as_deref(), Some("gemini-3-flash"));
+        assert_eq!(le.as_deref(), Some("low"));
+
+        // Recognizes `hydrogen` / `nano` and prefers configured lightweight default_delegation
+        // over another lightweight model sitting earlier in the stack.
+        assert!(is_lightweight_model_id("gemini-4-hydrogen"));
+        assert!(is_lightweight_model_id("gemini-4-nano"));
+        let hydrogen_default = normalize_settings(SubagentSettings {
+            stack: vec![
+                SubagentStackEntry {
+                    provider: "grok".to_string(),
+                    model: "grok-4.7-build-fast".to_string(),
+                    effort: Some("low".to_string()),
+                    enabled: true,
+                },
+                SubagentStackEntry {
+                    provider: "antigravity".to_string(),
+                    model: "gemini-4-hydrogen".to_string(),
+                    effort: Some("low".to_string()),
+                    enabled: true,
+                },
+            ],
+            default_delegation: Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-hydrogen".to_string(),
+                effort: Some("low".to_string()),
+            }),
+            default_orchestrator: Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-neon".to_string(),
+                effort: Some("high".to_string()),
+            }),
+            browser_delegation: None,
+            override_policy: OverridePolicy::Ask,
+        })
+        .unwrap();
+        let (hp, hm, he) = hydrogen_default.resolve_browser_selection_defaults(None, None, None);
+        assert_eq!(hp.as_deref(), Some("antigravity"));
+        assert_eq!(hm.as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(he.as_deref(), Some("low"));
     }
 }

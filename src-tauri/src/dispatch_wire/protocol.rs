@@ -287,7 +287,11 @@ impl Port for LivePort {
         )
         .map_err(|err| {
             crate::chat::utils::chat_log(&format!("start_thread failed: {err}"));
-            DispatchError::TransportUnsupported
+            if err.contains("plugin configuration directory") {
+                DispatchError::PathRejected
+            } else {
+                DispatchError::TransportUnsupported
+            }
         })?;
 
         clear_thread_killed(&spawned.child_thread_id);

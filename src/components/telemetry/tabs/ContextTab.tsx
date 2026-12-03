@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Sparkline } from '../TelemetryGauges';
+import { saveModelPricing } from '../../../lib/ipc';
 import {
   CONTEXT_OFFLINE_MESSAGE,
   formatContextCategoryLabel,
@@ -14,11 +15,13 @@ import {
   type ContextMonitorState,
   type ContextMonitorView,
 } from '../../../lib/contextMonitor';
+import { BrowserEconomicsSection } from './BrowserEconomicsSection';
 
 export interface ContextTabProps {
   load?: () => Promise<ContextMonitorState>;
   onRefresh?: () => Promise<ContextMonitorState>;
   onReset?: () => Promise<boolean>;
+  onSaveModelPricing?: typeof saveModelPricing;
   intervalMs?: number;
 }
 
@@ -33,7 +36,15 @@ function MetricLine({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ContextPanel({ view }: { view: ContextMonitorView }) {
+function ContextPanel({
+  view,
+  onSaveModelPricing,
+  onAfterSave,
+}: {
+  view: ContextMonitorView;
+  onSaveModelPricing?: typeof saveModelPricing;
+  onAfterSave: () => void;
+}) {
   const grossSaved = Math.max(view.lifetime.grossTokensSaved, view.lifetime.tokensSaved);
   const ccrRetrieved = view.lifetime.ccrRetrievedTokens || view.ccrRetrieveTokens;
 
@@ -42,20 +53,25 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
       <div className="ctx-hero">
         <div>
           <div className="ctx-hero-label-row">
-            <div className="ctx-section-title">Ahorro acumulado</div>
-            <span className="ctx-badge-net">Neto</span>
+            <div className="ctx-section-title">Net Savings</div>
+            <span className="ctx-badge-net">Net</span>
           </div>
           <div className="ctx-hero-value">
             {formatTokenCount(view.lifetime.tokensSaved)} tokens
           </div>
           <div className="ctx-hero-sub">
             {formatPercent(view.lifetime.savingsPercent)} · {formatUsd(view.lifetime.estimatedUsdSaved)}
-            <span className="ctx-hero-sub-hint">Estimado</span>
+            <span className="ctx-hero-sub-hint">
+              {view.lifetime.weightedUsdSaved > 0 &&
+              Math.abs(view.lifetime.weightedUsdSaved - view.lifetime.estimatedUsdSaved) >= 0.005
+                ? `(${formatUsd(view.lifetime.weightedUsdSaved)} cache-weighted)`
+                : 'Estimated'}
+            </span>
           </div>
           <div className="ctx-hero-breakdown">
             {ccrRetrieved > 0
-              ? `Bruto ${formatTokenCount(grossSaved)} − CCR ${formatTokenCount(ccrRetrieved)}`
-              : `Bruto ${formatTokenCount(grossSaved)}`}
+              ? `Gross ${formatTokenCount(grossSaved)} − CCR ${formatTokenCount(ccrRetrieved)}`
+              : `Gross ${formatTokenCount(grossSaved)}`}
           </div>
         </div>
         {view.engineVersion ? (
@@ -64,51 +80,51 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
       </div>
 
       <div className="ctx-section">
-        <MetricLine label="Operaciones" value={formatTokenCount(view.lifetime.requests)} />
+        <MetricLine label="Operations" value={formatTokenCount(view.lifetime.requests)} />
         <MetricLine
-          label="Cuota preservada (30d · Pro / 5x)"
+          label="Quota preserved (30d · Pro / 5x)"
           value={`${formatPercent(view.quotaPreservation.proEquivalentPct)} · ${formatPercent(view.quotaPreservation.tier5xPct)}`}
         />
       </div>
 
       <div className="ctx-section ctx-section--divided">
-        <div className="ctx-section-title">Salud del motor</div>
+        <div className="ctx-section-title">Engine Health</div>
         <div className="ctx-health-grid">
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Caché real</span>
+            <span className="ctx-health-tile-label">Real Cache</span>
             <span className="ctx-health-tile-value">
               {formatTokenCount(view.lifetime.cacheHits)} ({formatPercent(view.lifetime.cacheHitRate)})
             </span>
-            <span className="ctx-health-tile-sub">Lecturas + comandos</span>
+            <span className="ctx-health-tile-sub">Reads + commands</span>
           </div>
           <div className="ctx-health-tile">
             <span className="ctx-health-tile-label">KV Prefix Hits</span>
             <span className="ctx-health-tile-value">{formatTokenCount(view.kvPrefixHits)}</span>
-            <span className="ctx-health-tile-sub">{formatTokenCount(view.kvSessions)} sesiones</span>
+            <span className="ctx-health-tile-sub">{formatTokenCount(view.kvSessions)} sessions</span>
           </div>
           <div className="ctx-health-tile">
             <span className="ctx-health-tile-label">CCR FTS5</span>
-            <span className="ctx-health-tile-value">{formatTokenCount(view.ccrEntries)} entradas</span>
+            <span className="ctx-health-tile-value">{formatTokenCount(view.ccrEntries)} entries</span>
             <span className="ctx-health-tile-sub">
-              {formatTokenCount(view.ccrRetrieveCalls)} consultas
+              {formatTokenCount(view.ccrRetrieveCalls)} queries
             </span>
           </div>
           <div className="ctx-health-tile">
             <span className="ctx-health-tile-label">Tool Cache</span>
-            <span className="ctx-health-tile-value">{formatTokenCount(view.toolCacheEntries)} entradas</span>
-            <span className="ctx-health-tile-sub">git inmutable</span>
+            <span className="ctx-health-tile-value">{formatTokenCount(view.toolCacheEntries)} entries</span>
+            <span className="ctx-health-tile-sub">immutable git</span>
           </div>
         </div>
       </div>
 
       <div className="ctx-section ctx-section--divided">
-        <div className="ctx-section-title">Esta sesión</div>
+        <div className="ctx-section-title">This Session</div>
         <div className="ctx-session-headline">
           {formatTokenCount(view.session.tokensSaved)} tokens · {formatPercent(view.session.savingsPercent)} ·{' '}
           {formatUsd(view.session.estimatedUsdSaved)}
         </div>
         <div className="ctx-muted-note">
-          {formatTokenCount(view.session.requests)} operaciones · {formatTokenCount(view.session.cacheHits)} en caché
+          {formatTokenCount(view.session.requests)} operations · {formatTokenCount(view.session.cacheHits)} cached
         </div>
       </div>
 
@@ -118,7 +134,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
       {view.agents.length > 0 ? (
         <div className="ctx-section">
-          <div className="ctx-section-title">Por agente</div>
+          <div className="ctx-section-title">By Agent</div>
           {view.agents.map((row) => (
             <MetricLine
               key={row.agent}
@@ -131,7 +147,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
       {view.models.length > 0 ? (
         <div className="ctx-section">
-          <div className="ctx-section-title">Por modelo</div>
+          <div className="ctx-section-title">By Model</div>
           {view.models.map((row) => (
             <MetricLine
               key={row.model}
@@ -144,7 +160,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
       {view.features.length > 0 ? (
         <div className="ctx-section">
-          <div className="ctx-section-title">Por funcionalidad</div>
+          <div className="ctx-section-title">By Feature</div>
           {view.features.map((row) => (
             <MetricLine
               key={row.feature}
@@ -157,7 +173,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
       {view.categories.length > 0 ? (
         <div className="ctx-section">
-          <div className="ctx-section-title">Por canal</div>
+          <div className="ctx-section-title">By Channel</div>
           {view.categories.map((row) => (
             <MetricLine
               key={row.category}
@@ -168,24 +184,81 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
         </div>
       ) : null}
 
+      {view.benchmark && view.benchmark.sessions > 0 ? (
+        <div className="ctx-section ctx-section--divided">
+          <div className="ctx-section-title">
+            Empirical Session Health ({view.benchmark.sessions} recent)
+          </div>
+          <div className="ctx-health-grid">
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Prompt Cache</span>
+              <span className="ctx-health-tile-value">
+                {formatPercent(view.benchmark.avgCacheHitRate)}
+              </span>
+              <span className="ctx-health-tile-sub">
+                {view.benchmark.totalCacheMisses} misses · {view.benchmark.topCacheMissCause}
+              </span>
+            </div>
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Turns / 10 Ops</span>
+              <span className="ctx-health-tile-value">
+                {view.benchmark.turnsPer10LogicalOps.toFixed(2)}
+              </span>
+              <span className="ctx-health-tile-sub">
+                {view.benchmark.effectiveTps.toFixed(1)} tok/s · {view.benchmark.avgBatchPacking.toFixed(2)}x pack
+              </span>
+            </div>
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Turn-1 Context</span>
+              <span className="ctx-health-tile-value">
+                {formatTokenCount(view.benchmark.turn1MedianTokens)}
+              </span>
+              <span className="ctx-health-tile-sub">
+                {formatPercent(view.benchmark.turnsGe150kPct)} &gt;=150k
+              </span>
+            </div>
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Media &gt;=180k</span>
+              <span className="ctx-health-tile-value">
+                {formatTokenCount(view.benchmark.multimodal180kTurns)} turns
+              </span>
+              <span className="ctx-health-tile-sub">
+                {view.benchmark.multimodal180kTurns > 0
+                  ? 'Delegate QA images'
+                  : 'Clean text context'}
+              </span>
+            </div>
+          </div>
+          {view.benchmark.multimodal180kTurns > 0 ? (
+            <div className="ctx-audit-banner">
+              <span>
+                {view.benchmark.multimodal180kTurns} high-context turns carried media (&gt;=180k).
+                Delegate bulk screenshots to text-only subagents.
+              </span>
+              <code className="ctx-audit-hint">kite ctx benchmark</code>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {view.audit.totalFiles > 0 ? (
         <div className="ctx-section ctx-section--divided">
-          <div className="ctx-section-title">Auditoría Turn-0</div>
+          <div className="ctx-section-title">Turn-0 Audit</div>
           <MetricLine
-            label="Archivos / Tokens Turn-0"
+            label="Turn-0 Files / Tokens"
             value={`${formatTokenCount(view.audit.totalFiles)} / ~${formatTokenCount(view.audit.totalTokens)}`}
           />
           {view.audit.wastedTokens > 0 ? (
             <div className="ctx-audit-banner">
               <span>
-                ~{formatTokenCount(view.audit.wastedTokens)} redundantes ({view.audit.duplicateBlocks} dup ·{' '}
-                {view.audit.staleBlocks} obsoletos · {view.audit.oversizedFiles} grandes)
+                ~{formatTokenCount(view.audit.wastedTokens)} redundant ({view.audit.duplicateBlocks} dup ·{' '}
+                {view.audit.staleBlocks} stale · {view.audit.oversizedFiles} large)
               </span>
               <code className="ctx-audit-hint">kite ctx audit --fix</code>
             </div>
           ) : (
             <div className="ctx-muted-note">
-              Sin bloques duplicados ni reglas obsoletas en Turn-0.
+              No duplicate blocks or stale rules in Turn-0.
             </div>
           )}
           {view.audit.findings.slice(0, 3).map((finding, idx) => (
@@ -194,9 +267,9 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
               label={`${finding.fixable ? '↳ ' : 'ℹ '}${finding.agent} · ${finding.label}`}
               value={
                 finding.fixable
-                  ? `~${formatTokenCount(finding.wastedTokens)} (reparable)`
+                  ? `~${formatTokenCount(finding.wastedTokens)} (fixable)`
                   : `~${formatTokenCount(finding.wastedTokens)} (${
-                      finding.kind === 'cross_host_overlap' ? 'compartido' : 'grande'
+                      finding.kind === 'cross_host_overlap' ? 'shared' : 'large'
                     })`
               }
             />
@@ -206,15 +279,15 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
       {view.discovery && view.discovery.scannedCommands > 0 ? (
         <div className="ctx-section ctx-section--divided">
-          <div className="ctx-section-title">Auditoría de intercepción</div>
+          <div className="ctx-section-title">Interception Audit</div>
           <MetricLine
-            label="Comandos auditados / optimizados"
+            label="Scanned / optimized commands"
             value={`${formatTokenCount(view.discovery.scannedCommands)} / ${formatTokenCount(view.discovery.alreadyOptimized)}`}
           />
           {view.discovery.missedCommands > 0 ? (
             <>
               <MetricLine
-                label="Ahorro potencial no interceptado"
+                label="Missed potential savings"
                 value={`~${formatTokenCount(view.discovery.estimatedMissedTokens)} (${view.discovery.missedCommands} cmds)`}
               />
               {view.discovery.topCandidates.slice(0, 3).map((cand) => (
@@ -227,15 +300,21 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
             </>
           ) : (
             <div className="ctx-muted-note">
-              100% de los comandos elegibles fueron interceptados por hooks activos.
+              100% of eligible commands were intercepted by active hooks.
             </div>
           )}
         </div>
       ) : null}
 
+      <BrowserEconomicsSection
+        browserCost={view.browserCost}
+        onSaveModelPricing={onSaveModelPricing}
+        onAfterSave={onAfterSave}
+      />
+
       <div className="ctx-footer-meta">
-        Sobrecarga {formatMs(view.avgOverheadMs)} · CCR {formatTokenCount(view.ccrEntries)} · Handoffs{' '}
-        {formatTokenCount(view.sharedEntries)} · Lecturas {formatTokenCount(view.readRecords)}
+        Overhead {formatMs(view.avgOverheadMs)} · CCR {formatTokenCount(view.ccrEntries)} · Handoffs{' '}
+        {formatTokenCount(view.sharedEntries)} · Reads {formatTokenCount(view.readRecords)}
       </div>
     </div>
   );
@@ -245,6 +324,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   load = loadContextMonitor,
   onRefresh,
   onReset = resetContextMonitorStats,
+  onSaveModelPricing = saveModelPricing,
   intervalMs = 5000,
 }) => {
   const [state, setState] = useState<PanelState>({ status: 'loading' });
@@ -286,18 +366,18 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   }, [intervalMs, load]);
 
   return (
-    <section aria-label="Monitor de Contexto">
+    <section aria-label="Context Monitor">
       <div className="ctx-tab-toolbar">
         <button type="button" onClick={() => void handleReset()} className="ctx-tab-btn">
-          Reiniciar
+          Reset
         </button>
         <button type="button" onClick={() => void refresh()} className="ctx-tab-btn">
-          Actualizar
+          Refresh
         </button>
       </div>
       {state.status === 'loading' ? (
         <div role="status" className="ctx-card ctx-card--muted">
-          Leyendo métricas del motor de contexto.
+          Reading context engine metrics.
         </div>
       ) : null}
       {state.status === 'offline' ? (
@@ -305,7 +385,13 @@ export const ContextTab: React.FC<ContextTabProps> = ({
           {state.message || CONTEXT_OFFLINE_MESSAGE}
         </div>
       ) : null}
-      {state.status === 'online' ? <ContextPanel view={state.view} /> : null}
+      {state.status === 'online' ? (
+        <ContextPanel
+          view={state.view}
+          onSaveModelPricing={onSaveModelPricing}
+          onAfterSave={() => void refresh()}
+        />
+      ) : null}
     </section>
   );
 };

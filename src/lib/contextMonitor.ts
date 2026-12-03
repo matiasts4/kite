@@ -1,4 +1,10 @@
 import { invokeCommand, isTauriEnvironment } from './ipc';
+import type {
+  BrowserCostRunView,
+  BrowserCostSummaryView,
+  BrowserCostTotalsView,
+  ModelPricingRowView,
+} from '../types';
 import {
   formatMs,
   formatPercent,
@@ -8,7 +14,7 @@ import {
 
 export { formatMs, formatPercent, formatTokenCount, formatUsd };
 
-export const CONTEXT_OFFLINE_MESSAGE = 'El motor de contexto aún no registra actividad.';
+export const CONTEXT_OFFLINE_MESSAGE = 'Context engine has no recorded activity yet.';
 
 export interface ContextTotals {
   requests: number;
@@ -19,6 +25,7 @@ export interface ContextTotals {
   cacheHits: number;
   cacheHitRate: number;
   estimatedUsdSaved: number;
+  weightedUsdSaved: number;
   grossTokensSaved: number;
   ccrRetrievedTokens: number;
   ccrRetrieveCalls: number;
@@ -100,6 +107,25 @@ export interface ContextPromptAuditView {
   findings: ContextAuditFinding[];
 }
 
+export interface ContextBenchmarkView {
+  sessions: number;
+  llmTurns: number;
+  logicalOps: number;
+  turnsPer10LogicalOps: number;
+  avgBatchPacking: number;
+  effectiveTps: number;
+  avgContextTokens: number;
+  turn1MedianTokens: number;
+  turnsGe150kPct: number;
+  multimodal180kTurns: number;
+  avgCacheHitRate: number;
+  prefixAlignmentPct: number;
+  topCacheMissCause: string;
+  totalCacheMisses: number;
+  sustainedCollapseRuns: number;
+  weightedBillableQuotaPerOp: number;
+}
+
 export interface ContextMonitorView {
   engineVersion: string | null;
   activeSessionId: string | null;
@@ -111,6 +137,7 @@ export interface ContextMonitorView {
   features: ContextFeatureRow[];
   discovery: ContextDiscoveryView;
   audit: ContextPromptAuditView;
+  benchmark?: ContextBenchmarkView;
   sparkline: number[];
   avgOverheadMs: number;
   ccrEntries: number;
@@ -122,27 +149,28 @@ export interface ContextMonitorView {
   kvPrefixHits: number;
   toolCacheEntries: number;
   quotaPreservation: QuotaPreservationView;
+  browserCost?: BrowserCostSummaryView;
 }
 
 export function formatContextCategoryLabel(category: string): string {
   switch (category.trim()) {
     case 'read':
-      return 'Lectura';
+      return 'Read';
     case 'exec':
     case 'cmd':
-      return 'Comandos CLI';
+      return 'CLI Commands';
     case 'compress':
-      return 'Compresión';
+      return 'Compression';
     case 'share':
-      return 'Handoffs compartidos';
+      return 'Shared Handoffs';
     case 'ccr':
-      return 'Recuperación CCR';
+      return 'CCR Retrieval';
     case 'mcp':
-      return 'Respuestas MCP';
+      return 'MCP Responses';
     case 'runtime':
-      return 'Runtime in-process';
+      return 'In-Process Runtime';
     case 'browser':
-      return 'Navegador';
+      return 'Browser';
     default:
       return category;
   }
@@ -150,34 +178,38 @@ export function formatContextCategoryLabel(category: string): string {
 
 export function formatContextFeatureLabel(feature: string): string {
   const f = feature.trim();
-  if (f === 'read:dedup' || f === 'read:stub') return 'Lectura · Deduplicación (caché)';
-  if (f === 'read:signatures') return 'Lectura · Firmas (signatures)';
-  if (f === 'read:map') return 'Lectura · Mapa estructural';
-  if (f === 'read:diff') return 'Lectura · Delta diff';
-  if (f === 'read:lines' || f.startsWith('read:lines:')) return 'Lectura · Rango de líneas';
-  if (f === 'read:auto') return 'Lectura · Auto';
-  if (f === 'read:full') return 'Lectura · Completa';
-  if (f === 'stage1_tabular') return 'Compresor JSON · Tabular + Diccionario';
-  if (f === 'stage2_crushed') return 'Compresor JSON · Anclas + CCR';
-  if (f === 'exec:json_crusher') return 'Compresor JSON · CLI';
-  if (f.startsWith('cache:')) return `Caché de comandos · ${f.slice('cache:'.length)}`;
-  if (f.startsWith('lossless:')) return `Compresión lossless · ${f.slice('lossless:'.length)}`;
-  if (f === 'share:put') return 'Handoff compartido · Escritura';
-  if (f === 'share:get') return 'Handoff compartido · Lectura';
-  if (f === 'share:get_full') return 'Handoff compartido · Completo';
-  if (f === 'ccr:retrieve') return 'Recuperación selectiva (CCR)';
-  if (f === 'runtime:thread_history') return 'Runtime · Historial de hilo';
-  if (f === 'runtime:subagent_handoff') return 'Runtime · Handoff de subagente';
+  if (f === 'read:dedup' || f === 'read:stub') return 'Read · Dedup (cache)';
+  if (f === 'read:signatures') return 'Read · Signatures';
+  if (f === 'read:map') return 'Read · Structural map';
+  if (f === 'read:diff') return 'Read · Diff delta';
+  if (f === 'read:lines' || f.startsWith('read:lines:')) return 'Read · Line range';
+  if (f === 'read:auto') return 'Read · Auto';
+  if (f === 'read:full') return 'Read · Full';
+  if (f === 'stage1_tabular') return 'JSON Crusher · Tabular + Dictionary';
+  if (f === 'stage2_crushed') return 'JSON Crusher · Anchors + CCR';
+  if (f === 'exec:json_crusher') return 'JSON Crusher · CLI';
+  if (f.startsWith('cache:')) return `Command cache · ${f.slice('cache:'.length)}`;
+  if (f.startsWith('lossless:')) return `Lossless compression · ${f.slice('lossless:'.length)}`;
+  if (f === 'share:put') return 'Shared handoff · Write';
+  if (f === 'share:get') return 'Shared handoff · Read';
+  if (f === 'share:get_full') return 'Shared handoff · Full';
+  if (f === 'ccr:retrieve') return 'Selective retrieval (CCR)';
+  if (f === 'runtime:thread_history') return 'Runtime · Thread history';
+  if (f === 'runtime:subagent_handoff') return 'Runtime · Subagent handoff';
   if (f.startsWith('runtime:')) return `Runtime · ${f.slice('runtime:'.length)}`;
-  if (f === 'browser:snapshot_stub') return 'Browser · Snapshot sin cambios (caché)';
-  if (f === 'browser:ax_diff') return 'Browser · Delta AX semántico';
-  if (f === 'browser:chrome_strip') return 'Browser · Chrome por origen';
-  if (f === 'browser:network_crush') return 'Browser · Red y consola comprimidas';
-  if (f === 'browser:screenshot_dedup') return 'Browser · Deduplicación de capturas';
-  if (f === 'browser:recipe_replay') return 'Browser · Replay determinístico (0 tokens)';
+  if (f === 'browser:snapshot_stub') return 'Browser · Unchanged snapshot (cache)';
+  if (f === 'browser:ax_diff') return 'Browser · Semantic AX delta';
+  if (f === 'browser:chrome_strip') return 'Browser · Origin chrome strip';
+  if (f === 'browser:network_crush') return 'Browser · Compressed network & console';
+  if (f === 'browser:screenshot_dedup') return 'Browser · Screenshot dedup';
+  if (f === 'browser:recipe_replay') return 'Browser · Deterministic replay (0 tokens)';
   if (f.startsWith('browser:')) return `Browser · ${f.slice('browser:'.length)}`;
-  if (f.startsWith('mcp:')) return `Proxy MCP · ${f.slice('mcp:'.length)}`;
-  if (f.startsWith('exec:')) return `Filtro CLI · ${f.slice('exec:'.length)}`;
+  if (f === 'kite_batch_search') return 'Batched Search (MCP/CLI)';
+  if (f === 'kite_outline') return 'Batched Outline (MCP/CLI)';
+  if (f === 'kite_read_slices') return 'Batched Slices (MCP/CLI)';
+  if (f === 'kite_run_checks') return 'Parallel Checks (MCP/CLI)';
+  if (f.startsWith('mcp:')) return `MCP Proxy · ${f.slice('mcp:'.length)}`;
+  if (f.startsWith('exec:')) return `CLI Filter · ${f.slice('exec:'.length)}`;
   return f;
 }
 
@@ -209,6 +241,106 @@ function bool(value: unknown, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+function parseBrowserCostTotals(raw: Record<string, unknown> | null): BrowserCostTotalsView {
+  return {
+    runs: num(raw?.runs),
+    actionCount: num(raw?.actionCount ?? raw?.action_count),
+    rawTokens: num(raw?.rawTokens ?? raw?.raw_tokens),
+    deliveredTokens: num(raw?.deliveredTokens ?? raw?.delivered_tokens),
+    tokensSaved: num(raw?.tokensSaved ?? raw?.tokens_saved),
+    savingsPercent: num(raw?.savingsPercent ?? raw?.savings_percent),
+    screenshotCount: num(raw?.screenshotCount ?? raw?.screenshot_count),
+    screenshotDedupHits: num(raw?.screenshotDedupHits ?? raw?.screenshot_dedup_hits),
+    recipeReplays: num(raw?.recipeReplays ?? raw?.recipe_replays),
+    axStubs: num(raw?.axStubs ?? raw?.ax_stubs),
+    axDiffs: num(raw?.axDiffs ?? raw?.ax_diffs),
+    chromeStrips: num(raw?.chromeStrips ?? raw?.chrome_strips),
+    baselineUsd: num(raw?.baselineUsd ?? raw?.baseline_usd),
+    actualUsd: num(raw?.actualUsd ?? raw?.actual_usd),
+    savedUsd: num(raw?.savedUsd ?? raw?.saved_usd),
+    costReductionPct: num(raw?.costReductionPct ?? raw?.cost_reduction_pct),
+  };
+}
+
+export function emptyBrowserCostSummary(): BrowserCostSummaryView {
+  return {
+    lifetime: parseBrowserCostTotals(null),
+    session: parseBrowserCostTotals(null),
+    recentRuns: [],
+    pricing: [],
+  };
+}
+
+export function parseBrowserCostSummary(rawInput: unknown): BrowserCostSummaryView {
+  const root = asRecord(rawInput);
+  if (!root) return emptyBrowserCostSummary();
+  const recentRaw = Array.isArray(root.recentRuns ?? root.recent_runs)
+    ? ((root.recentRuns ?? root.recent_runs) as unknown[])
+    : [];
+  const pricingRaw = Array.isArray(root.pricing) ? root.pricing : [];
+
+  const recentRuns: BrowserCostRunView[] = recentRaw
+    .map((item): BrowserCostRunView | null => {
+      const r = asRecord(item);
+      const sessionId = text(r?.sessionId ?? r?.session_id);
+      if (!r || !sessionId) return null;
+      return {
+        sessionId,
+        threadId: text(r.threadId ?? r.thread_id),
+        agent: text(r.agent) ?? 'browser-agent',
+        provider: text(r.provider) ?? 'local',
+        model: text(r.model) ?? 'default',
+        lastOrigin: text(r.lastOrigin ?? r.last_origin) ?? '',
+        actionCount: num(r.actionCount ?? r.action_count),
+        rawTokens: num(r.rawTokens ?? r.raw_tokens),
+        deliveredTokens: num(r.deliveredTokens ?? r.delivered_tokens),
+        tokensSaved: num(r.tokensSaved ?? r.tokens_saved),
+        screenshotCount: num(r.screenshotCount ?? r.screenshot_count),
+        screenshotDedupHits: num(r.screenshotDedupHits ?? r.screenshot_dedup_hits),
+        recipeReplays: num(r.recipeReplays ?? r.recipe_replays),
+        axStubs: num(r.axStubs ?? r.ax_stubs),
+        axDiffs: num(r.axDiffs ?? r.ax_diffs),
+        chromeStrips: num(r.chromeStrips ?? r.chrome_strips),
+        baselineUsd: num(r.baselineUsd ?? r.baseline_usd),
+        actualUsd: num(r.actualUsd ?? r.actual_usd),
+        savedUsd: num(r.savedUsd ?? r.saved_usd),
+        costReductionPct: num(r.costReductionPct ?? r.cost_reduction_pct),
+        startedAt: num(r.startedAt ?? r.started_at),
+        updatedAt: num(r.updatedAt ?? r.updated_at),
+      };
+    })
+    .filter((row): row is BrowserCostRunView => row != null);
+
+  const pricing: ModelPricingRowView[] = pricingRaw
+    .map((item): ModelPricingRowView | null => {
+      const p = asRecord(item);
+      const modelPattern = text(p?.modelPattern ?? p?.model_pattern);
+      if (!p || !modelPattern) return null;
+      return {
+        modelPattern,
+        inputUsdPer1m: num(p.inputUsdPer1m ?? p.input_usd_per_1m),
+        cachedInputUsdPer1m: num(p.cachedInputUsdPer1m ?? p.cached_input_usd_per_1m),
+        outputUsdPer1m: num(p.outputUsdPer1m ?? p.output_usd_per_1m),
+        imageTokensPerShot: num(p.imageTokensPerShot ?? p.image_tokens_per_shot),
+        updatedAt: num(p.updatedAt ?? p.updated_at),
+      };
+    })
+    .filter((row): row is ModelPricingRowView => row != null);
+
+  return {
+    lifetime: parseBrowserCostTotals(asRecord(root.lifetime)),
+    session: parseBrowserCostTotals(asRecord(root.session)),
+    recentRuns,
+    pricing,
+  };
+}
+
+export function formatUsdCompact(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.00';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
 function parseTotals(raw: Record<string, unknown> | null): ContextTotals {
   const tokensSaved = num(raw?.tokens_saved);
   return {
@@ -220,6 +352,7 @@ function parseTotals(raw: Record<string, unknown> | null): ContextTotals {
     cacheHits: num(raw?.cache_hits),
     cacheHitRate: num(raw?.cache_hit_rate),
     estimatedUsdSaved: num(raw?.estimated_usd_saved),
+    weightedUsdSaved: num(raw?.weighted_usd_saved, num(raw?.estimated_usd_saved)),
     grossTokensSaved:
       raw?.gross_tokens_saved !== undefined && raw?.gross_tokens_saved !== null
         ? num(raw.gross_tokens_saved, tokensSaved)
@@ -355,6 +488,30 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
   const ccrRetrieveCalls = num(root.ccr_retrieve_calls, lifetime.ccrRetrieveCalls);
   const ccrRetrieveTokens = num(root.ccr_retrieve_tokens, lifetime.ccrRetrievedTokens);
 
+  const benchRaw = asRecord(root.benchmark);
+  const missRaw = asRecord(benchRaw?.cache_misses);
+  const benchmark: ContextBenchmarkView | undefined =
+    benchRaw && num(benchRaw.sessions) > 0
+      ? {
+          sessions: num(benchRaw.sessions),
+          llmTurns: num(benchRaw.llm_turns),
+          logicalOps: num(benchRaw.logical_ops),
+          turnsPer10LogicalOps: num(benchRaw.turns_per_10_logical_ops),
+          avgBatchPacking: num(benchRaw.avg_batch_packing),
+          effectiveTps: num(benchRaw.effective_tps),
+          avgContextTokens: num(benchRaw.avg_context_tokens),
+          turn1MedianTokens: num(benchRaw.turn1_median_tokens),
+          turnsGe150kPct: num(benchRaw.turns_ge_150k_pct),
+          multimodal180kTurns: num(benchRaw.multimodal_180k_turns),
+          avgCacheHitRate: num(benchRaw.avg_cache_hit_rate),
+          prefixAlignmentPct: num(benchRaw.prefix_alignment_pct),
+          topCacheMissCause: text(benchRaw.top_cache_miss_cause) ?? 'none',
+          totalCacheMisses: num(missRaw?.total_misses),
+          sustainedCollapseRuns: num(missRaw?.sustained_collapse_runs),
+          weightedBillableQuotaPerOp: num(benchRaw.weighted_billable_quota_per_op),
+        }
+      : undefined;
+
   return {
     status: 'online',
     view: {
@@ -382,6 +539,7 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
         oversizedFiles: num(auditRaw?.oversized_files),
         findings: auditFindings,
       },
+      benchmark,
       sparkline,
       avgOverheadMs: num(root.avg_overhead_ms),
       ccrEntries: num(root.ccr_entries),
@@ -398,6 +556,7 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
         tier5xPct: num(quotaRaw?.tier_5x_pct),
         tier20xPct: num(quotaRaw?.tier_20x_pct),
       },
+      browserCost: parseBrowserCostSummary(root.browser_cost ?? root.browserCost),
     },
   };
 }

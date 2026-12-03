@@ -66,7 +66,7 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--text-secondary)',
             }}
           >
-            Ahorro acumulado
+            Cumulative savings
           </div>
           <div
             style={{
@@ -82,7 +82,7 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
           <div style={{ fontSize: '12px', fontWeight: 600, fontVariantNumeric: 'tabular-nums', marginTop: '2px' }}>
             {formatUsd(view.lifetime.savingsUsd)}
             {view.lifetime.estimatedUsd ? (
-              <span style={{ marginLeft: '6px', color: 'var(--text-secondary)', fontWeight: 500 }}>Estimado</span>
+              <span style={{ marginLeft: '6px', color: 'var(--text-secondary)', fontWeight: 500 }}>Estimated</span>
             ) : null}
           </div>
         </div>
@@ -92,10 +92,10 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <MetricLine label="Peticiones" value={formatTokenCount(view.lifetime.requests)} />
-        <MetricLine label="Tokens de caché" value={formatTokenCount(view.lifetime.cacheReadTokens)} />
+        <MetricLine label="Requests" value={formatTokenCount(view.lifetime.requests)} />
+        <MetricLine label="Cache tokens" value={formatTokenCount(view.lifetime.cacheReadTokens)} />
         <MetricLine
-          label="Coste de entrada"
+          label="Input cost"
           value={formatUsd(view.lifetime.inputCostUsd)}
         />
       </div>
@@ -111,14 +111,14 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
             marginBottom: '4px',
           }}
         >
-          Esta sesión
+          This session
         </div>
         <div style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
           {formatTokenCount(view.session.tokensSaved)} tokens · {formatPercent(view.session.savingsPercent)} ·{' '}
           {formatUsd(view.session.savingsUsd)}
         </div>
         <div style={{ fontSize: '10px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-          {formatTokenCount(view.session.requests)} peticiones
+          {formatTokenCount(view.session.requests)} requests
         </div>
       </div>
 
@@ -137,7 +137,7 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--text-secondary)',
             }}
           >
-            Por modelo
+            By model
           </div>
           {view.models.map((row) => (
             <MetricLine
@@ -160,7 +160,7 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--text-secondary)',
             }}
           >
-            Agentes en esta sesión
+            Session agents
           </div>
           {view.agents.map((row) => (
             <MetricLine
@@ -173,9 +173,9 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
       ) : null}
 
       <div style={{ fontSize: '10px', color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-        {view.overheadMs != null ? `Sobrecarga ${formatMs(view.overheadMs)}` : 'Sobrecarga —'}
+        {view.overheadMs != null ? `Overhead ${formatMs(view.overheadMs)}` : 'Overhead —'}
         {' · '}
-        Fallidas {formatTokenCount(view.requestsFailed)}
+        Failed {formatTokenCount(view.requestsFailed)}
       </div>
     </div>
   );
@@ -212,7 +212,7 @@ export const HeadroomTab: React.FC<HeadroomTabProps> = ({
   }, [intervalMs, load]);
 
   return (
-    <section aria-label="Monitor de Headroom">
+    <section aria-label="Headroom Monitor">
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
         <button
           type="button"
@@ -228,12 +228,12 @@ export const HeadroomTab: React.FC<HeadroomTabProps> = ({
             cursor: 'pointer',
           }}
         >
-          Actualizar
+          Refresh
         </button>
       </div>
       {state.status === 'loading' ? (
         <div role="status" style={{ ...cardStyle, color: 'var(--text-secondary)' }}>
-          Leyendo métricas de Headroom.
+          Reading Headroom metrics.
         </div>
       ) : null}
       {state.status === 'offline' ? (

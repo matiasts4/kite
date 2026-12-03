@@ -45,6 +45,94 @@ mod tickets {
     pub mod mcp;
 }
 
+#[allow(dead_code)]
+mod agent_items {
+    use serde_json::Value;
+    use std::path::Path;
+
+    const UNSUPPORTED: &str = "kite_agent_items requires the Kite Code desktop runtime.";
+
+    pub fn list_agent_work_items_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn create_agent_work_item_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn update_agent_work_item_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn answer_agent_work_item_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+}
+
+#[allow(dead_code)]
+mod agent_suggestions {
+    use serde_json::Value;
+    use std::path::Path;
+
+    const UNSUPPORTED: &str = "kite_agent_suggest requires the Kite Code desktop runtime.";
+
+    pub fn list_agent_suggestions_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn create_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn dismiss_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+}
+
+#[allow(dead_code)]
+mod agent_mind {
+    use std::path::PathBuf;
+
+    pub fn agents_root() -> PathBuf {
+        crate::persist::roaming_app_dir().join("agents")
+    }
+
+    pub mod home {
+        use serde_json::Value;
+        use std::path::Path;
+
+        pub struct AgentMindError {
+            pub code: &'static str,
+            pub message: &'static str,
+        }
+
+        const ERR: AgentMindError = AgentMindError {
+            code: "unsupported_in_cli",
+            message: "This kite_memory action requires the Kite Code desktop runtime.",
+        };
+
+        pub fn forget_memory_fact_at(
+            _root: &Path,
+            _agent_id: &str,
+            _query: &str,
+        ) -> Result<Value, AgentMindError> {
+            Err(ERR)
+        }
+
+        pub fn write_agent_memory_topic_at(
+            _root: &Path,
+            _agent_id: &str,
+            _slug: &str,
+            _content: &str,
+            _expected_revision: Option<&str>,
+        ) -> Result<Value, AgentMindError> {
+            Err(ERR)
+        }
+
+        pub fn list_agent_memory_topics_at(
+            _root: &Path,
+            _agent_id: &str,
+        ) -> Result<Vec<Value>, AgentMindError> {
+            Err(ERR)
+        }
+    }
+}
+
 fn sibling_gui_binary() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let parent = exe.parent()?;
@@ -92,6 +180,14 @@ fn main() {
         let code = cli_wire::run_cli(&forwarded, None);
         std::process::exit(code);
     }
+    if args.get(1).map(String::as_str) == Some("android") {
+        let mut forwarded = Vec::with_capacity(args.len() + 1);
+        forwarded.push("agent".to_string());
+        forwarded.push("android".to_string());
+        forwarded.extend(args[2..].iter().cloned());
+        let code = cli_wire::run_cli(&forwarded, None);
+        std::process::exit(code);
+    }
     if args.get(1).map(String::as_str) == Some("ctx") {
         let code = ctx_cli::run_ctx_cli(&args[2..]);
         std::process::exit(code);
@@ -133,6 +229,6 @@ fn main() {
         }
     }
 
-    eprintln!("Usage: kite <dispatch|agent|browser|ctx|mcp> ...");
+    eprintln!("Usage: kite <dispatch|agent|browser|android|ctx|mcp> ...");
     std::process::exit(2);
 }

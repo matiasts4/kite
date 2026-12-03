@@ -25,11 +25,11 @@ export const CpuTab: React.FC<CpuTabProps> = React.memo(({
             label={`${Math.round(snapshot.cpu.systemUsagePercent)}%`}
           />
           <div>
-            <div className="tm-hero-kicker">Carga de Procesador (CPU)</div>
+            <div className="tm-hero-kicker">Processor Load (CPU)</div>
             <div className="tm-hero-value">App: {snapshot.cpu.appUsagePercent.toFixed(1)}%</div>
             <div className="tm-hero-sub">
-              Total del Sistema: {snapshot.cpu.systemUsagePercent.toFixed(1)}% ·{' '}
-              {snapshot.cpu.logicalCores} hilos lógicos
+              System Total: {snapshot.cpu.systemUsagePercent.toFixed(1)}% ·{' '}
+              {snapshot.cpu.logicalCores} logical threads
             </div>
           </div>
         </div>
@@ -38,23 +38,23 @@ export const CpuTab: React.FC<CpuTabProps> = React.memo(({
 
       <div className="tm-spec-sheet">
         <div className="tm-spec-row">
-          <span className="tm-spec-label">Arquitectura / Modelo:</span>
+          <span className="tm-spec-label">Architecture / Model:</span>
           <span className="tm-spec-val" title={snapshot.cpu.model}>
             {snapshot.cpu.model}
           </span>
         </div>
         <div className="tm-spec-row">
-          <span className="tm-spec-label">Árbol de Procesos de Kite:</span>
+          <span className="tm-spec-label">Kite Process Tree:</span>
           <span className="tm-spec-val">
-            {snapshot.runtime.processCount} procesos (PID {snapshot.pid})
+            {snapshot.runtime.processCount} processes (PID {snapshot.pid})
           </span>
         </div>
         <div className="tm-spec-row">
-          <span className="tm-spec-label">Sesiones ConPTY / Agentes:</span>
-          <span className="tm-spec-val">{snapshot.runtime.activeTerminals} activas</span>
+          <span className="tm-spec-label">ConPTY / Agent Sessions:</span>
+          <span className="tm-spec-val">{snapshot.runtime.activeTerminals} active</span>
         </div>
         <div className="tm-spec-row">
-          <span className="tm-spec-label">Rendimiento Render UI / IPC:</span>
+          <span className="tm-spec-label">UI Render / IPC Latency:</span>
           <span className="tm-spec-val">
             {uiFps} FPS · {snapshot.ipcLatencyMs} ms
           </span>

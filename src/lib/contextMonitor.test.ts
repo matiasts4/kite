@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   formatContextFeatureLabel,
+  formatUsdCompact,
   parseContextMonitorEnvelope,
   refreshContextMonitor,
 } from './contextMonitor';
@@ -158,10 +159,54 @@ describe('parseContextMonitorEnvelope', () => {
       count: 3,
       estimatedMissedTokens: 2800,
     });
-    expect(formatContextFeatureLabel('mcp:context7')).toBe('Proxy MCP · context7');
-    expect(formatContextFeatureLabel('runtime:thread_history')).toBe('Runtime · Historial de hilo');
-    expect(formatContextFeatureLabel('exec:json_crusher')).toBe('Compresor JSON · CLI');
-    expect(formatContextFeatureLabel('cache:git log')).toBe('Caché de comandos · git log');
+    expect(formatContextFeatureLabel('mcp:context7')).toBe('MCP Proxy · context7');
+    expect(formatContextFeatureLabel('runtime:thread_history')).toBe('Runtime · Thread history');
+    expect(formatContextFeatureLabel('exec:json_crusher')).toBe('JSON Crusher · CLI');
+    expect(formatContextFeatureLabel('cache:git log')).toBe('Command cache · git log');
+  });
+
+  it('parses cache-weighted USD and empirical benchmark telemetry', () => {
+    const state = parseContextMonitorEnvelope({
+      ...fixture,
+      lifetime: {
+        ...fixture.lifetime,
+        weighted_usd_saved: 0.067,
+      },
+      benchmark: {
+        sessions: 15,
+        llm_turns: 881,
+        logical_ops: 2084,
+        turns_per_10_logical_ops: 4.23,
+        avg_batch_packing: 1.85,
+        effective_tps: 48.3,
+        avg_context_tokens: 238474,
+        turn1_median_tokens: 33745,
+        turns_ge_150k_pct: 71.1,
+        multimodal_180k_turns: 454,
+        avg_cache_hit_rate: 82.6,
+        prefix_alignment_pct: 94.2,
+        top_cache_miss_cause: 'plan_mode_switch',
+        cache_misses: {
+          total_misses: 99,
+          sustained_collapse_runs: 4,
+        },
+        weighted_billable_quota_per_op: 15387,
+      },
+    });
+    expect(state.status).toBe('online');
+    if (state.status !== 'online') return;
+    expect(state.view.lifetime.weightedUsdSaved).toBeCloseTo(0.067);
+    expect(state.view.benchmark).toMatchObject({
+      sessions: 15,
+      turnsPer10LogicalOps: 4.23,
+      multimodal180kTurns: 454,
+      avgCacheHitRate: 82.6,
+      topCacheMissCause: 'plan_mode_switch',
+      totalCacheMisses: 99,
+      sustainedCollapseRuns: 4,
+    });
+    expect(formatContextFeatureLabel('kite_batch_search')).toBe('Batched Search (MCP/CLI)');
+    expect(formatContextFeatureLabel('kite_run_checks')).toBe('Parallel Checks (MCP/CLI)');
   });
 
   it('defaults v0.2 fields safely when older envelopes omit them', () => {
@@ -191,6 +236,96 @@ describe('parseContextMonitorEnvelope', () => {
     expect(state.view.toolCacheEntries).toBe(0);
     expect(state.view.audit.totalFiles).toBe(0);
     expect(state.view.audit.findings).toEqual([]);
+    expect(state.view.browserCost?.lifetime.actualUsd).toBe(0);
+    expect(state.view.browserCost?.recentRuns).toEqual([]);
+  });
+
+  it('parses parameterized browserCost runs, pricing profiles, and compact USD formatting', () => {
+    const withCost = {
+      ...fixture,
+      browser_cost: {
+        lifetime: {
+          runs: 2,
+          actionCount: 7,
+          rawTokens: 20000,
+          deliveredTokens: 3200,
+          tokensSaved: 16800,
+          savingsPercent: 84.0,
+          screenshotCount: 1,
+          screenshotDedupHits: 1,
+          recipeReplays: 2,
+          axStubs: 2,
+          axDiffs: 2,
+          chromeStrips: 3,
+          baselineUsd: 0.064,
+          actualUsd: 0.0085,
+          savedUsd: 0.0555,
+          costReductionPct: 86.7,
+        },
+        session: {
+          runs: 1,
+          actionCount: 4,
+          rawTokens: 12000,
+          deliveredTokens: 1800,
+          tokensSaved: 10200,
+          savingsPercent: 85.0,
+          screenshotCount: 1,
+          screenshotDedupHits: 0,
+          recipeReplays: 1,
+          axStubs: 1,
+          axDiffs: 1,
+          chromeStrips: 2,
+          baselineUsd: 0.036,
+          actualUsd: 0.0042,
+          savedUsd: 0.0318,
+          costReductionPct: 88.3,
+        },
+        recentRuns: [
+          {
+            sessionId: 'sess-b1',
+            agent: 'browser-agent',
+            provider: 'antigravity',
+            model: 'gemini-3-flash',
+            lastOrigin: 'http://localhost:5173',
+            actionCount: 4,
+            rawTokens: 12000,
+            deliveredTokens: 1800,
+            tokensSaved: 10200,
+            screenshotCount: 1,
+            screenshotDedupHits: 0,
+            recipeReplays: 1,
+            axStubs: 1,
+            axDiffs: 1,
+            chromeStrips: 2,
+            baselineUsd: 0.036,
+            actualUsd: 0.0042,
+            savedUsd: 0.0318,
+            costReductionPct: 88.3,
+            startedAt: 100,
+            updatedAt: 200,
+          },
+        ],
+        pricing: [
+          {
+            modelPattern: 'flash',
+            inputUsdPer1m: 0.3,
+            cachedInputUsdPer1m: 0.03,
+            outputUsdPer1m: 1.2,
+            imageTokensPerShot: 800,
+            updatedAt: 100,
+          },
+        ],
+      },
+    };
+    const parsed = parseContextMonitorEnvelope(withCost);
+    expect(parsed.status).toBe('online');
+    if (parsed.status !== 'online') return;
+    expect(parsed.view.browserCost?.lifetime.actualUsd).toBeCloseTo(0.0085);
+    expect(parsed.view.browserCost?.session.recipeReplays).toBe(1);
+    expect(parsed.view.browserCost?.recentRuns[0].model).toBe('gemini-3-flash');
+    expect(parsed.view.browserCost?.pricing[0].imageTokensPerShot).toBe(800);
+    expect(formatUsdCompact(0.0042)).toBe('$0.0042');
+    expect(formatUsdCompact(0)).toBe('$0.00');
   });
 
   it('invokes refresh_context_monitor when refreshContextMonitor runs in Tauri', async () => {

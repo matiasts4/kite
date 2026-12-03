@@ -402,7 +402,7 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     });
 
     // Clicking Back closes Routines
-    const backBtn = screen.getByRole('button', { name: /Back to Agents/i });
+    const backBtn = screen.getByRole('button', { name: /Back to Threads/i });
     fireEvent.click(backBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
 
@@ -439,5 +439,100 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     expect(notifCss).toMatch(/\.routine-triage-btn\s*\{[^}]*width:\s*auto/s);
     expect(notifCss).toMatch(/\.routine-triage-btn\s*\{[^}]*white-space:\s*nowrap/s);
     expect(notifCss).toMatch(/\.routine-row__actions\s*\{[^}]*opacity:\s*1/s);
+  });
+
+  it('renders precheck, one-shot, deadline, and mode badges and submits Watch PR & Look-Around drafts', async () => {
+    const createPayloads: any[] = [];
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        return {
+          schemaVersion: 1,
+          routines: [
+            {
+              id: 'r-look-around',
+              agentId: 'agent-1',
+              name: 'Nightly Sweep',
+              prompt: 'Look for subtle tech debt',
+              cadence: { kind: 'interval', seconds: 3600 },
+              enabled: true,
+              author: 'builder',
+              workspaceId: null,
+              createdAtUnixMs: 1000,
+              nextRunAtUnixMs: Date.now() + 60000,
+              lastRunAtUnixMs: null,
+              lastRunThreadId: null,
+              lastError: null,
+              triggerType: 'schedule',
+              routineMode: 'look_around',
+              precheckCommand: 'git status --porcelain',
+              oneShot: true,
+              deadlineUnixMs: Date.now() + 3600000,
+            },
+          ],
+          agentRevisions: [{ agentId: 'agent-1', revision: 'a'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            purpose: 'Review diffs',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+        ];
+      }
+      if (cmd === 'list_routine_runs') {
+        return { runs: [] };
+      }
+      if (cmd === 'create_routine') {
+        createPayloads.push(args);
+        return {
+          schemaVersion: 1,
+          routines: [],
+          agentRevisions: [{ agentId: 'agent-1', revision: 'b'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      return null;
+    });
+
+    render(<RoutinesView />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Nightly Sweep')).toBeInTheDocument();
+      expect(screen.getByText('Look-Around')).toBeInTheDocument();
+      expect(screen.getByText('Precheck')).toBeInTheDocument();
+      expect(screen.getByText('One-shot')).toBeInTheDocument();
+      expect(screen.getByText('Deadline')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /New routine/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Watch PR' }));
+
+    const nameInput = screen.getByLabelText(/Routine Name/i) as HTMLInputElement;
+    const precheckInput = screen.getByLabelText(/Precheck command/i) as HTMLInputElement;
+    expect(nameInput.value).toBe('Watch PR Status');
+    expect(precheckInput.value).toContain('gh pr view');
+
+    const oneShotCheckbox = screen.getByRole('checkbox', { name: /Run once \(one-shot\)/i });
+    fireEvent.click(oneShotCheckbox);
+
+    const deadlineInput = screen.getByLabelText(/Deadline \(optional\)/i);
+    fireEvent.change(deadlineInput, { target: { value: '2026-12-15T10:30' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(createPayloads.length).toBe(1);
+    });
+    expect(createPayloads[0].draft.routineMode).toBe('watch_pr');
+    expect(createPayloads[0].draft.oneShot).toBe(true);
+    expect(createPayloads[0].draft.precheckCommand).toContain('gh pr view');
+    expect(typeof createPayloads[0].draft.deadlineUnixMs).toBe('number');
   });
 });

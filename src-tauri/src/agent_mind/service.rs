@@ -1,3 +1,8 @@
+use crate::agent_mind::home::{
+    compute_agent_mind_turn_delta_at, delete_agent_memory_topic_at, forget_memory_fact_at,
+    list_agent_memory_topics_at, load_agent_soul_at, read_agent_memory_topic_at,
+    write_agent_memory_topic_at, write_agent_soul_at, MAX_MEMORY_TOPICS, MAX_TOPIC_BYTES,
+};
 use crate::agent_mind::memory::{
     find_similar_memory_entries, load_agent_mind_at, memory_path, sync_agent_instructions,
     update_memory_meta_at, write_agent_memory_at,
@@ -270,4 +275,181 @@ pub fn capture_agent_skill_from_chat(request: Value) -> Result<Value, AgentMindE
         &messages,
         manual_only,
     )
+}
+
+#[tauri::command]
+pub fn load_agent_soul(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    load_agent_soul_at(&agents_root(), agent_id)
+}
+
+#[tauri::command]
+pub fn write_agent_soul(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    require_confirmation(req)?;
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let soul = req
+        .get("soul")
+        .or_else(|| req.get("content"))
+        .or_else(|| req.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let expected = req
+        .get("expectedRevision")
+        .or_else(|| req.get("expected_revision"))
+        .and_then(Value::as_str);
+    write_agent_soul_at(&agents_root(), agent_id, soul, expected)
+}
+
+#[tauri::command]
+pub fn list_agent_memory_topics(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let topics = list_agent_memory_topics_at(&agents_root(), agent_id)?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "agentId": agent_id,
+        "topics": topics,
+        "maxTopics": MAX_MEMORY_TOPICS,
+        "maxTopicBytes": MAX_TOPIC_BYTES,
+    }))
+}
+
+#[tauri::command]
+pub fn read_agent_memory_topic(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let slug = req
+        .get("slug")
+        .or_else(|| req.get("topic"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let doc = read_agent_memory_topic_at(&agents_root(), agent_id, slug)?;
+    serde_json::to_value(doc).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize memory topic.")
+    })
+}
+
+#[tauri::command]
+pub fn write_agent_memory_topic(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    require_confirmation(req)?;
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let slug = req
+        .get("slug")
+        .or_else(|| req.get("topic"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let content = req
+        .get("content")
+        .or_else(|| req.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let expected = req
+        .get("expectedRevision")
+        .or_else(|| req.get("expected_revision"))
+        .and_then(Value::as_str);
+    let doc = write_agent_memory_topic_at(&agents_root(), agent_id, slug, content, expected)?;
+    serde_json::to_value(doc).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize memory topic.")
+    })
+}
+
+#[tauri::command]
+pub fn delete_agent_memory_topic(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    require_confirmation(req)?;
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let slug = req
+        .get("slug")
+        .or_else(|| req.get("topic"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let expected = req
+        .get("expectedRevision")
+        .or_else(|| req.get("expected_revision"))
+        .and_then(Value::as_str);
+    delete_agent_memory_topic_at(&agents_root(), agent_id, slug, expected)
+}
+
+#[tauri::command]
+pub fn forget_agent_memory_fact(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    require_confirmation(req)?;
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let fact_query = req
+        .get("factQuery")
+        .or_else(|| req.get("fact_query"))
+        .or_else(|| req.get("query"))
+        .or_else(|| req.get("fact"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let res = forget_memory_fact_at(&agents_root(), agent_id, fact_query)?;
+    serde_json::to_value(res).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize forget result.")
+    })
+}
+
+#[tauri::command]
+pub fn compute_agent_mind_turn_delta(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let record_snapshot = req
+        .get("recordSnapshot")
+        .or_else(|| req.get("record_snapshot"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let delta = compute_agent_mind_turn_delta_at(&agents_root(), agent_id, record_snapshot)?;
+    serde_json::to_value(delta).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize turn delta.")
+    })
 }

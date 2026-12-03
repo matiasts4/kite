@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Check, FolderPlus, GitBranch, Network, Search, X } from 'lucide-react';
 import type { Workspace } from '../../types';
 import type { WorkspaceSessionTab, ContextMenuState, MenuItem } from './types';
 import { SidebarContextMenu } from './SidebarFooter';
@@ -8,18 +9,26 @@ import {
   ChevronRightIcon,
   CloseIcon,
   FolderOpenIcon,
-  TrashIcon,
-  CopyIcon,
   PencilIcon,
   ArrowUpIcon,
   ArrowDownIcon,
 } from './sidebarIcons';
-import { invokeCommand } from '../../lib/ipc';
 import { BrandLogo } from '../ui/BrandLogo';
 import { AGENT_CODENAMES, cleanAgentTitle } from '../../lib/agentNames';
+import {
+  buildWorkspaceContextMenuState,
+  copyWorkspacePathAction,
+  moveWorkspaceAction,
+  removeWorkspaceAction,
+  renameWorkspaceAction,
+  resolveWorkspaceMoveTargetIndex,
+  revealWorkspaceAction,
+  togglePinWorkspaceAction,
+} from './workspaceMenuHelpers';
+import './sidebar-pro.css';
 
 export function getTabDisplayName(tab: WorkspaceSessionTab, tabIndex: number): string {
-  const fallback = `Ventana ${tabIndex + 1}`;
+  const fallback = `Window ${tabIndex + 1}`;
   const rawTitle = (tab.title || '').trim();
   const cleaned = cleanAgentTitle(rawTitle);
 
@@ -66,6 +75,9 @@ export interface WorkspaceRosterProps {
   onMoveWorkspace?: (workspaceId: string, toIndex: number) => void;
   onRevealWorkspace?: (workspaceId: string) => void;
   workspaceSessions?: Record<string, WorkspaceSessionTab[]>;
+  gitSummaries?: Record<string, { branch: string | null; changedCount: number }>;
+  onAddWorkspace?: () => void;
+  onConnectSsh?: () => void;
   readOnly?: boolean;
   className?: string;
 }
@@ -86,6 +98,9 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
   onMoveWorkspace,
   onRevealWorkspace,
   workspaceSessions,
+  gitSummaries,
+  onAddWorkspace,
+  onConnectSsh,
   readOnly = false,
   className = '',
 }) => {
@@ -97,6 +112,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
   const [renameTabValue, setRenameTabValue] = useState('');
   const [workspaceOrder, setWorkspaceOrder] = useState<string[] | null>(null);
   const [expandedTabs, setExpandedTabs] = useState<Set<string>>(() => new Set());
+  const [filterQuery, setFilterQuery] = useState('');
 
   const toggleTabExpand = (tabId: string) => {
     setExpandedTabs((prev) => {
@@ -213,199 +229,74 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
     return ordered.length === workspaces.length ? ordered : workspaces;
   })();
 
-  const pinnedWorkspaces = orderedWorkspaces.filter((w) => w.pinned);
-  const unpinnedWorkspaces = orderedWorkspaces.filter((w) => !w.pinned);
+  const normalizedFilter = workspaces.length >= 4 ? filterQuery.trim().toLowerCase() : '';
+  const filteredWorkspaces = normalizedFilter
+    ? orderedWorkspaces.filter((w) => w.displayName.toLowerCase().includes(normalizedFilter))
+    : orderedWorkspaces;
 
-  // Platform-aware reveal title
-  const getRevealTitle = () => {
-    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-    if (/Windows/i.test(ua)) return 'Reveal in File Explorer';
-    if (/Mac OS X|Macintosh/i.test(ua)) return 'Reveal in Finder';
-    return 'Open in File Manager';
+  const pinnedWorkspaces = filteredWorkspaces.filter((w) => w.pinned);
+  const unpinnedWorkspaces = filteredWorkspaces.filter((w) => !w.pinned);
+
+  const handleTogglePin = (wsId: string, pinned: boolean) => {
+    void togglePinWorkspaceAction(wsId, pinned, onTogglePinWorkspace);
   };
 
-  const handleTogglePin = async (wsId: string, pinned: boolean) => {
-    if (onTogglePinWorkspace) {
-      onTogglePinWorkspace(wsId, pinned);
-      return;
-    }
-    try {
-      await invokeCommand('set_workspace_pinned', {
-        supportedSchemaVersion: 1,
-        workspaceId: wsId,
-        pinned,
-      });
-    } catch (err) {
-      console.error('Failed to toggle pin workspace:', err);
-    }
-  };
+  const handleMoveRow = (wsId: string, delta: -1 | 1, group: Workspace[]) => {
+    const groupIndex = group.findIndex((item) => item.id === wsId);
+    const target = group[groupIndex + delta];
+    if (!target) return;
 
-  const handleMoveRow = (wsId: string, delta: number) => {
     const current = orderedWorkspaces.map((item) => item.id);
     const fromIndex = current.indexOf(wsId);
-    if (fromIndex < 0) return;
-    const toIndex = fromIndex + delta;
-    if (toIndex < 0 || toIndex >= current.length || toIndex === fromIndex) return;
-
-    const next = current.slice();
-    const [item] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, item);
-    setWorkspaceOrder(next);
-
-    if (onMoveWorkspace) {
-      onMoveWorkspace(wsId, toIndex);
+    const visualToIndex = current.indexOf(target.id);
+    if (fromIndex >= 0 && visualToIndex >= 0 && fromIndex !== visualToIndex) {
+      const next = current.slice();
+      const [item] = next.splice(fromIndex, 1);
+      next.splice(visualToIndex, 0, item);
+      setWorkspaceOrder(next);
     }
 
-    void invokeCommand('move_workspace', {
-      supportedSchemaVersion: 1,
-      workspaceId: wsId,
-      toIndex,
-    }).catch((err) => {
-      console.error('Failed to move workspace:', err);
-    });
-  };
-
-  const handleRevealWorkspace = async (ws: Workspace) => {
-    if (onRevealWorkspace) {
-      onRevealWorkspace(ws.id);
-      return;
-    }
-    try {
-      await invokeCommand('reveal_workspace', {
-        supportedSchemaVersion: 1,
-        workspaceId: ws.id,
-      });
-    } catch (err) {
-      console.error('Failed to reveal workspace:', err);
-    }
-  };
-
-  const handleCopyPath = (ws: Workspace) => {
-    if (onCopyWorkspacePath) {
-      onCopyWorkspacePath(ws.id);
-      return;
-    }
-    const path =
-      (ws as any).folderUri ||
-      (ws as any).folder ||
-      (ws as any).path ||
-      (ws as any).ssh?.folder ||
-      '';
-    if (path && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(path).catch(console.error);
-    }
-  };
-
-  const handleRemoveWorkspace = async (wsId: string) => {
-    if (onRemoveWorkspaceFromList) {
-      onRemoveWorkspaceFromList(wsId);
-      return;
-    }
-    try {
-      await invokeCommand('remove_workspace_from_list', {
-        supportedSchemaVersion: 1,
-        workspaceId: wsId,
-      });
-    } catch (err) {
-      console.error('Failed to remove workspace:', err);
+    const toIndex = resolveWorkspaceMoveTargetIndex(workspaces, group, wsId, delta);
+    if (toIndex !== null) {
+      void moveWorkspaceAction(wsId, toIndex, onMoveWorkspace);
     }
   };
 
   const handleOpenWorkspaceMenu = (ws: Workspace, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const sshInfo = (ws as Workspace & { ssh?: { host: string; folder: string } }).ssh;
     const group = ws.pinned ? pinnedWorkspaces : unpinnedWorkspaces;
     const groupIndex = group.findIndex((item) => item.id === ws.id);
 
-    const sections: MenuItem[][] = [
-      [
-        {
-          id: 'new-session',
-          title: 'New Session…',
-          icon: <PlusIcon size={13} strokeWidth={2} />,
-          action: () => {
-            if (onNewWorkspaceSession) {
-              onNewWorkspaceSession(ws.id);
-            } else {
-              onSelectWorkspace(ws.id);
-            }
-          },
+    setContextMenu(
+      buildWorkspaceContextMenuState({
+        workspace: ws,
+        x: e.clientX,
+        y: e.clientY,
+        groupIndex,
+        groupLength: group.length,
+        primaryActionTitle: 'New Session…',
+        pinNoun: 'Workspace',
+        removeDetail: 'Keeps project files and sessions.',
+        readOnly,
+        onPrimaryAction: () => {
+          if (onNewWorkspaceSession) {
+            onNewWorkspaceSession(ws.id);
+          } else {
+            onSelectWorkspace(ws.id);
+          }
         },
-      ],
-      [
-        {
-          id: 'pin',
-          title: ws.pinned ? 'Unpin Workspace' : 'Pin Workspace',
-          icon: <PinIcon size={12} filled={ws.pinned} />,
-          action: () => handleTogglePin(ws.id, !ws.pinned),
+        onTogglePin: () => handleTogglePin(ws.id, !ws.pinned),
+        onMove: (delta) => handleMoveRow(ws.id, delta, group),
+        onReveal: () => void revealWorkspaceAction(ws.id, onRevealWorkspace),
+        onCopyPath: () => void copyWorkspacePathAction(ws, onCopyWorkspacePath),
+        onStartRename: () => {
+          setRenamingWorkspaceId(ws.id);
+          setRenameWorkspaceValue(ws.displayName);
         },
-        {
-          id: 'move-up',
-          title: 'Move Up',
-          icon: <ArrowUpIcon size={12} />,
-          disabled: groupIndex <= 0,
-          action: () => handleMoveRow(ws.id, -1),
-        },
-        {
-          id: 'move-down',
-          title: 'Move Down',
-          icon: <ArrowDownIcon size={12} />,
-          disabled: groupIndex < 0 || groupIndex >= group.length - 1,
-          action: () => handleMoveRow(ws.id, 1),
-        },
-      ],
-      [
-        !sshInfo && ws.available !== false
-          ? {
-              id: 'reveal',
-              title: getRevealTitle(),
-              icon: <FolderOpenIcon size={12} />,
-              action: () => handleRevealWorkspace(ws),
-            }
-          : null,
-        {
-          id: 'copy-path',
-          title: 'Copy Path',
-          icon: <CopyIcon size={12} />,
-          action: () => handleCopyPath(ws),
-        },
-      ].filter(Boolean) as MenuItem[],
-      [
-        {
-          id: 'rename',
-          title: 'Rename…',
-          icon: <PencilIcon size={12} />,
-          action: () => {
-            setRenamingWorkspaceId(ws.id);
-            setRenameWorkspaceValue(ws.displayName);
-          },
-        },
-        {
-          id: 'remove',
-          title: 'Remove from List…',
-          detail: 'Keeps project files and sessions.',
-          role: 'destructive',
-          icon: <TrashIcon size={13} />,
-          action: () => handleRemoveWorkspace(ws.id),
-        },
-      ],
-    ];
-
-    setContextMenu({
-      x: e.clientX,
-      y: e.clientY,
-      targetId: ws.id,
-      header: {
-        title: ws.displayName,
-        subtitle: sshInfo
-          ? `${sshInfo.host}:${sshInfo.folder}`
-          : ws.available === false
-          ? 'Folder unavailable'
-          : undefined,
-      },
-      sections,
-    });
+        onRemoveFromList: () => void removeWorkspaceAction(ws.id, onRemoveWorkspaceFromList),
+      }),
+    );
   };
 
   const handleOpenTabMenu = (
@@ -472,15 +363,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
   const commitWorkspaceRename = (wsId: string) => {
     const trimmed = renameWorkspaceValue.trim();
     if (trimmed) {
-      if (onRenameWorkspace) {
-        onRenameWorkspace(wsId, trimmed);
-      } else {
-        void invokeCommand('rename_workspace', {
-          supportedSchemaVersion: 1,
-          workspaceId: wsId,
-          displayName: trimmed,
-        }).catch(console.error);
-      }
+      void renameWorkspaceAction(wsId, trimmed, onRenameWorkspace);
     }
     setRenamingWorkspaceId(null);
   };
@@ -501,6 +384,8 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
     const hasExplicitActive = sessions.some((t) => t.isActive === true);
     const isRenaming = renamingWorkspaceId === ws.id;
     const sshInfo = (ws as Workspace & { ssh?: { host: string; folder: string } }).ssh;
+    const gitSummary = gitSummaries?.[ws.id];
+    const hasGitMeta = Boolean(gitSummary && (gitSummary.branch || gitSummary.changedCount > 0));
 
     if (isRenaming) {
       return (
@@ -543,7 +428,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               title="Save"
               onMouseDown={(e) => e.preventDefault()}
             >
-              ✓
+              <Check size={12} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -552,7 +437,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               onClick={() => setRenamingWorkspaceId(null)}
               onMouseDown={(e) => e.preventDefault()}
             >
-              ✕
+              <X size={12} aria-hidden="true" />
             </button>
           </form>
         </div>
@@ -608,8 +493,32 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               }
               type="button"
             >
-              <FolderOpenIcon size={13} className="workspace-row__icon" />
-              <span className="workspace-row__name">{ws.displayName}</span>
+              <span className="workspace-row__copy">
+                <span className="workspace-row__headline">
+                  <FolderOpenIcon size={14} className="workspace-row__icon" />
+                  <span className="workspace-row__name">{ws.displayName}</span>
+                </span>
+                {hasGitMeta && gitSummary && (
+                  <span className="workspace-row__git" data-testid={`workspace-git-${ws.id}`}>
+                    {gitSummary.branch && (
+                      <span className="workspace-row__git-branch" title={gitSummary.branch}>
+                        <GitBranch size={11} aria-hidden="true" />
+                        <span>{gitSummary.branch}</span>
+                      </span>
+                    )}
+                    {gitSummary.changedCount > 0 && (
+                      <span
+                        className="workspace-row__git-dirty"
+                        title={`${gitSummary.changedCount} uncommitted change${
+                          gitSummary.changedCount === 1 ? '' : 's'
+                        }`}
+                      >
+                        +{gitSummary.changedCount}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </span>
             </button>
 
             <span className="rail-trailing rail-trailing--pair">
@@ -694,7 +603,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                         maxLength={256}
                         value={renameTabValue}
                         onChange={(e) => setRenameTabValue(e.target.value)}
-                        placeholder={`Ventana ${tabIndex + 1}`}
+                        placeholder={`Window ${tabIndex + 1}`}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
                             e.preventDefault();
@@ -714,7 +623,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                         title="Save"
                         onMouseDown={(e) => e.preventDefault()}
                       >
-                        ✓
+                        <Check size={12} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
@@ -723,7 +632,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                         onClick={() => setRenamingTabId(null)}
                         onMouseDown={(e) => e.preventDefault()}
                       >
-                        ✕
+                        <X size={12} aria-hidden="true" />
                       </button>
                     </form>
                   );
@@ -894,29 +803,123 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
 
   if (workspaces.length === 0) {
     return (
-      <div className={`sidebar-empty sidebar-empty--hint ${className}`.trim()}>
-        <p>Add a folder or drop one here</p>
+      <div className={`sidebar-empty sidebar-empty--card ${className}`.trim()}>
+        <span aria-hidden="true" className="sidebar-empty__icon">
+          <FolderPlus size={15} />
+        </span>
+        <h3 className="sidebar-empty__title">No folders added</h3>
+        <p>Add a folder or drop one here to launch terminals and track git diffs.</p>
+        <div className="sidebar-empty__actions">
+          <button
+            type="button"
+            className="sidebar-empty__primary"
+            onClick={() => onAddWorkspace?.()}
+          >
+            <FolderPlus size={12} aria-hidden="true" />
+            <span>Add Local Folder</span>
+          </button>
+          {onConnectSsh ? (
+            <button
+              type="button"
+              className="sidebar-empty__secondary"
+              onClick={onConnectSsh}
+            >
+              <Network size={12} aria-hidden="true" />
+              <span>Connect SSH</span>
+            </button>
+          ) : null}
+        </div>
       </div>
     );
   }
 
   return (
     <>
-      <div className={className}>
-        {pinnedWorkspaces.length > 0 && (
-          <div className="workspace-roster__pinned">
-            <h3 className="chat-rail__band-title">Pinned</h3>
-            <fieldset aria-label="Pinned folders" className="workspace-roster__group">
-              {pinnedWorkspaces.map((ws) => renderWorkspaceBranch(ws))}
-            </fieldset>
-            <div aria-hidden="true" className="sidebar__rule workspace-roster__rule" />
-            <h3 className="chat-rail__band-title">Folders</h3>
+      <div className={`workspace-rail ${className}`.trim()}>
+        {workspaces.length >= 4 && (
+          <div className="workspace-roster__filter">
+            <Search size={12} aria-hidden="true" className="workspace-roster__filter-icon" />
+            <input
+              type="text"
+              aria-label="Filter workspaces"
+              placeholder="Filter workspaces…"
+              className="workspace-roster__filter-input"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.currentTarget.value)}
+            />
+            {filterQuery ? (
+              <button
+                type="button"
+                className="workspace-roster__filter-clear"
+                aria-label="Clear workspace filter"
+                onClick={() => setFilterQuery('')}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
         )}
 
-        <fieldset aria-label="Folders" className="workspace-roster__group">
-          {unpinnedWorkspaces.map((ws) => renderWorkspaceBranch(ws))}
-        </fieldset>
+        {filteredWorkspaces.length === 0 && normalizedFilter ? (
+          <div className="workspace-roster__filter-empty">
+            <p>No matching workspaces</p>
+            <button
+              type="button"
+              className="workspace-roster__filter-reset"
+              onClick={() => setFilterQuery('')}
+            >
+              Clear filter
+            </button>
+          </div>
+        ) : (
+          <>
+            {pinnedWorkspaces.length > 0 && (
+              <div className="workspace-roster__pinned">
+                <h3 className="chat-rail__band-title">Pinned</h3>
+                <fieldset aria-label="Pinned folders" className="workspace-roster__group">
+                  {pinnedWorkspaces.map((ws) => renderWorkspaceBranch(ws))}
+                </fieldset>
+                {unpinnedWorkspaces.length > 0 && (
+                  <>
+                    <div aria-hidden="true" className="sidebar__rule workspace-roster__rule" />
+                    <h3 className="chat-rail__band-title">Folders</h3>
+                  </>
+                )}
+              </div>
+            )}
+
+            {unpinnedWorkspaces.length > 0 && (
+              <fieldset aria-label="Folders" className="workspace-roster__group">
+                {unpinnedWorkspaces.map((ws) => renderWorkspaceBranch(ws))}
+              </fieldset>
+            )}
+          </>
+        )}
+
+        {(onAddWorkspace || onConnectSsh) && (
+          <div className="workspace-roster__bottom" data-testid="workspace-rail-bottom">
+            {onAddWorkspace && (
+              <button
+                type="button"
+                className="workspace-roster__bottom-action"
+                onClick={onAddWorkspace}
+              >
+                <FolderPlus size={14} aria-hidden="true" />
+                <span>Add folder</span>
+              </button>
+            )}
+            {onConnectSsh && (
+              <button
+                type="button"
+                className="workspace-roster__bottom-action"
+                onClick={onConnectSsh}
+              >
+                <Network size={14} aria-hidden="true" />
+                <span>Connect SSH</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <SidebarContextMenu

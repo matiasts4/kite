@@ -69,4 +69,24 @@ describe('SidebarFooter Component', () => {
     await user.click(screen.getByRole('button', { name: /Account/i }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
+
+  it('renders command palette button and running indicator pill when provided', async () => {
+    const user = userEvent.setup();
+    const onOpenCommandPalette = vi.fn();
+
+    render(
+      <SidebarFooter
+        accountName="Alex"
+        appearance="dark"
+        onOpenSettings={vi.fn()}
+        onToggleAppearance={vi.fn()}
+        onOpenCommandPalette={onOpenCommandPalette}
+        runningAgentsCount={3}
+      />
+    );
+
+    expect(screen.getByTestId('sidebar-footer-running')).toHaveTextContent('3');
+    await user.click(screen.getByRole('button', { name: 'Command palette' }));
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+  });
 });

@@ -207,6 +207,23 @@ export interface DriverWorkModeChoice extends DriverChoice {
   plan: boolean;
 }
 
+export interface OrchestratorRoleSelection {
+  modelId: string;
+  effort: string;
+}
+
+export interface OrchestratorSelection {
+  planner?: OrchestratorRoleSelection | null;
+  executor?: OrchestratorRoleSelection | null;
+}
+
+export interface DriverOrchestratorConfig {
+  planners: DriverModelChoice[];
+  executors: DriverModelChoice[];
+  current: OrchestratorSelection;
+  defaults: OrchestratorSelection;
+}
+
 /**
  * What the connected driver declares for this session. The composer renders
  * these rows and nothing else; a control that is absent renders disabled with
@@ -223,6 +240,7 @@ export interface DriverDeclaration {
   providers: DriverChoice[];
   models: DriverModelChoice[];
   effort?: DriverChoice[] | null;
+  orchestrator?: DriverOrchestratorConfig | null;
   permission?: DriverChoice[] | null;
   workMode?: DriverWorkModeChoice[] | null;
   /** Reasons shown on a control this declaration does not list. */

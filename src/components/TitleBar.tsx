@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion } from 'motion/react';
-import { springs, scale } from '../motion/standard/tokens';
+import { motion, useReducedMotion } from 'motion/react';
+import { Bell, Copy, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
+import { springs, scale, eases } from '../motion/standard/tokens';
 import { windowControls } from '../lib/ipc';
 import { SubscriptionQuotaBadge } from './quota/SubscriptionQuotaBadge';
 import { SystemResourceBadge } from './telemetry/SystemResourceBadge';
 import { AgentUpdatesBadge } from './updates/AgentUpdatesBadge';
 import { readQuotaPreferences, QUOTA_PREFS_CHANGED_EVENT } from '../lib/quota/quotaManager';
+import { Icon } from './ui/Icon';
 import './zedFloat.css';
 
 export type TitleBarMode = 'agent' | 'code' | 'chat';
@@ -29,33 +31,114 @@ export interface TitleBarProps {
   activeEngine?: string | null;
 }
 
-/**
- * Mode labels and descriptions:
- * qr = { agent: 'Agent', code: 'Code', chat: 'Thread' }
- * Jr = {
- *   agent: 'Agent mode â€” hand work to agents that remember and improve',
- *   code: 'Code mode â€” work in a folder, open panes, ship',
- *   chat: 'Thread mode â€” work by conversation, with a folder when you need one'
- * }
- */
-const MODE_DESCRIPTIONS: Record<TitleBarMode, { label: string; title: string }> = {
-  agent: {
-    label: 'Agent',
-    title: 'Agent mode â€” hand work to agents that remember and improve',
-  },
+const VISIBLE_MODES = ['code', 'chat'] as const;
+type VisibleTitleBarMode = (typeof VISIBLE_MODES)[number];
+
+const MODE_PILL_SPRING = {
+  type: 'spring' as const,
+  stiffness: 420,
+  damping: 28,
+  mass: 0.72,
+};
+
+interface ModeIconProps {
+  active: boolean;
+  reducedMotion: boolean;
+  transitionTick: number;
+}
+
+const CodeModeIcon: React.FC<ModeIconProps> = ({ active, reducedMotion, transitionTick }) => (
+  <svg
+    width={14}
+    height={14}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.95}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className="mode-toggle__svg mode-toggle__svg--code"
+    data-icon="code"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <motion.polyline
+      key={active ? `code-chev-${transitionTick}` : 'code-chev-idle'}
+      points="4 17 10 11 4 5"
+      initial={active && !reducedMotion && transitionTick > 0 ? { x: -1.4, opacity: 0.7 } : false}
+      animate={{ x: 0, opacity: 1 }}
+      transition={{ duration: 0.28, ease: eases.out }}
+    />
+    <motion.line
+      key={active ? `code-bar-${transitionTick}` : 'code-bar-idle'}
+      x1="12"
+      x2="20"
+      y1="19"
+      y2="19"
+      initial={active && !reducedMotion && transitionTick > 0 ? { opacity: 0.25 } : false}
+      animate={
+        active && !reducedMotion && transitionTick > 0
+          ? { opacity: [0.25, 1, 0.7, 1] }
+          : { opacity: 1 }
+      }
+      transition={{ duration: 0.34, ease: eases.out }}
+    />
+  </svg>
+);
+
+const THREAD_MATRIX_CELLS = [
+  { id: 'tl', x: 2.5, y: 2.5 },
+  { id: 'tr', x: 9, y: 2.5 },
+  { id: 'br', x: 9, y: 9 },
+  { id: 'bl', x: 2.5, y: 9 },
+] as const;
+
+const ThreadModeIcon: React.FC<ModeIconProps> = ({ active, reducedMotion, transitionTick }) => (
+  <svg
+    width={13}
+    height={13}
+    viewBox="0 0 16 16"
+    fill="currentColor"
+    className="mode-toggle__svg mode-toggle__svg--thread"
+    data-icon="thread"
+    aria-hidden="true"
+    focusable="false"
+  >
+    {THREAD_MATRIX_CELLS.map((cell, idx) => (
+      <motion.rect
+        key={active ? `thread-dot-${cell.id}-${transitionTick}` : `thread-dot-${cell.id}-idle`}
+        className="mode-toggle__matrix-dot"
+        x={cell.x}
+        y={cell.y}
+        width={4.5}
+        height={4.5}
+        rx={1.35}
+        initial={active && !reducedMotion && transitionTick > 0 ? { opacity: 0.28, scale: 0.72 } : false}
+        animate={
+          active && !reducedMotion && transitionTick > 0
+            ? { opacity: [0.28, 1, 0.9, 1], scale: [0.72, 1.12, 1] }
+            : { opacity: 1, scale: 1 }
+        }
+        transition={{ duration: 0.34, delay: idx * 0.045, ease: eases.out }}
+      />
+    ))}
+  </svg>
+);
+
+const MODE_DESCRIPTIONS: Record<VisibleTitleBarMode, { label: string; title: string }> = {
   code: {
     label: 'Code',
-    title: 'Code mode â€” work in a folder, open panes, ship',
+    title: 'Code mode — work in a folder, open panes, ship',
   },
   chat: {
     label: 'Thread',
-    title: 'Thread mode â€” work by conversation, with a folder when you need one',
+    title: 'Thread mode — conversations, agents, rooms, and routines',
   },
 };
 
 export const TitleBar: React.FC<TitleBarProps> = ({
   title = 'Kite',
-  activeMode = 'agent',
+  activeMode = 'chat',
   onModeChange,
   sidebarVisible = true,
   onToggleSidebar,
@@ -71,6 +154,26 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   activeSessionTitle = null,
   activeEngine = null,
 }) => {
+  const reducedMotion = Boolean(useReducedMotion());
+  const displayMode: VisibleTitleBarMode = activeMode === 'code' ? 'code' : 'chat';
+  const [transitionMeta, setTransitionMeta] = useState<{
+    mode: VisibleTitleBarMode;
+    dir: 'idle' | 'forward' | 'backward';
+    tick: number;
+  }>({
+    mode: displayMode,
+    dir: 'idle',
+    tick: 0,
+  });
+
+  if (transitionMeta.mode !== displayMode) {
+    setTransitionMeta({
+      mode: displayMode,
+      dir: displayMode === 'chat' ? 'forward' : 'backward',
+      tick: transitionMeta.tick + 1,
+    });
+  }
+
   const [isMax, setIsMax] = useState(false);
   const [thumbReady, setThumbReady] = useState(false);
   const trackRef = useRef<HTMLFieldSetElement>(null);
@@ -203,44 +306,42 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             aria-label={sidebarVisible ? 'Hide sidebar' : 'Show sidebar'}
             type="button"
           >
-            {/* Panel-left icon */}
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <rect width="18" height="18" x="3" y="3" rx="2" />
-              <path d="M9 3v18" />
-            </svg>
+            <Icon icon={PanelLeft} size={14} strokeWidth={1.75} />
           </button>
         )}
       </div>
 
-      {/* Mode Toggle (Agent | Code | Thread) — Stadium Pill & Animated UI standard */}
+      {/* Mode Toggle (Code | Thread) — Dual Stadium Pill & Animated UI standard */}
       {!settingsOpen && (
         <fieldset
           aria-label="Work mode"
-          className="mode-toggle mode-toggle--stadium"
-          data-mode={activeMode}
+          className="mode-toggle mode-toggle--stadium mode-toggle--dual"
+          data-mode={displayMode}
+          data-direction={transitionMeta.dir}
           data-thumb-ready={thumbReady ? '' : undefined}
           ref={trackRef}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              if (displayMode !== 'code') onModeChange?.('code');
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              if (displayMode !== 'chat') onModeChange?.('chat');
+            }
+          }}
         >
-          {(['agent', 'code', 'chat'] as const).map((m) => {
+          <span className="mode-toggle__track-ambient" aria-hidden="true">
+            <span className="mode-toggle__track-glow" />
+          </span>
+          {VISIBLE_MODES.map((m) => {
             const { label, title: modeTitle } = MODE_DESCRIPTIONS[m];
-            const isActive = activeMode === m;
+            const isActive = displayMode === m;
             return (
               <motion.button
                 key={m}
                 type="button"
                 aria-pressed={isActive}
-                whileTap={{ scale: scale.press }}
+                whileTap={reducedMotion ? undefined : { scale: scale.press }}
                 className={`mode-toggle__item${isActive ? ' mode-toggle__item--active' : ''}`}
                 data-label={label}
                 onClick={() => onModeChange?.(m)}
@@ -250,14 +351,72 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   <motion.div
                     layoutId="titlebar-mode-toggle-indicator"
                     className="mode-toggle__stadium-indicator"
-                    transition={springs.selection}
+                    transition={reducedMotion ? { duration: 0 } : MODE_PILL_SPRING}
                     initial={false}
                     aria-hidden="true"
                     data-mode={m}
                   >
-                    <div className="mode-toggle__stadium-backdrop" />
+                    <div className="mode-toggle__stadium-backdrop">
+                      <span className="mode-toggle__stadium-aura" aria-hidden="true" />
+                      {!reducedMotion && transitionMeta.tick > 0 ? (
+                        <motion.span
+                          key={`edge-${transitionMeta.tick}`}
+                          className="mode-toggle__stadium-edge"
+                          aria-hidden="true"
+                          initial={{ opacity: 0.4, scaleX: 0.62 }}
+                          animate={{ opacity: [0.4, 1, 0.85], scaleX: [0.62, 1.06, 1] }}
+                          transition={{ duration: 0.36, ease: eases.out }}
+                        />
+                      ) : (
+                        <span className="mode-toggle__stadium-edge" aria-hidden="true" />
+                      )}
+                      {!reducedMotion && transitionMeta.tick > 0 && (
+                        <motion.span
+                          key={transitionMeta.tick}
+                          className="mode-toggle__stadium-sheen"
+                          aria-hidden="true"
+                          initial={{
+                            x: transitionMeta.dir === 'forward' ? '-125%' : '125%',
+                            opacity: 0,
+                          }}
+                          animate={{
+                            x: transitionMeta.dir === 'forward' ? '135%' : '-135%',
+                            opacity: [0, 0.95, 0],
+                          }}
+                          transition={{ duration: 0.46, ease: eases.out }}
+                        />
+                      )}
+                    </div>
                   </motion.div>
                 )}
+                <motion.span
+                  className="mode-toggle__icon"
+                  aria-hidden="true"
+                  animate={
+                    reducedMotion
+                      ? undefined
+                      : {
+                          scale: isActive ? 1.04 : 0.92,
+                          y: 0,
+                          opacity: isActive ? 1 : 0.66,
+                        }
+                  }
+                  transition={springs.pop}
+                >
+                  {m === 'code' ? (
+                    <CodeModeIcon
+                      active={isActive}
+                      reducedMotion={reducedMotion}
+                      transitionTick={transitionMeta.tick}
+                    />
+                  ) : (
+                    <ThreadModeIcon
+                      active={isActive}
+                      reducedMotion={reducedMotion}
+                      transitionTick={transitionMeta.tick}
+                    />
+                  )}
+                </motion.span>
                 <span className="mode-toggle__label-text">{label}</span>
               </motion.button>
             );
@@ -267,17 +426,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
       {/* Trailing Area / Status & Window Controls */}
       <div className="titlebar__trailing" data-tauri-drag-region>
-        {/* Zed Operator Assistant Button */}
+        {/* Voice & Operations Assistant Button */}
         <button
           type="button"
           className={`chrome-button zed-toggle-button${
             operatorVisible ? ' chrome-button--selected zed-toggle-button--active' : ''
           }`}
           data-testid="operator-toggle"
-          aria-label="Asistente Zed (Operador y Voz)"
+          aria-label="Voice & Operations Assistant"
           aria-pressed={operatorVisible}
           aria-keyshortcuts={platform === 'macos' ? 'Meta+Shift+K' : 'Control+Shift+K'}
-          title={`Asistente Zed (${platform === 'macos' ? 'Cmd+Shift+K' : 'Ctrl+Shift+K'})`}
+          title={`Voice & Operations Assistant (${platform === 'macos' ? 'Cmd+Shift+K' : 'Ctrl+Shift+K'})`}
           onClick={onToggleOperator}
         >
           <span
@@ -344,22 +503,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
           aria-haspopup="dialog"
         >
-          {/* Bell icon */}
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
+          <Icon
+            icon={Bell}
+            size={14}
+            strokeWidth={1.75}
             fill={unreadCount > 0 ? 'currentColor' : 'none'}
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <path d="M10.268 21a2 2 0 0 0 3.464 0" />
-            <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />
-          </svg>
+          />
           {unreadCount > 0 && (
             <span className="notification-bell__badge" aria-hidden="true">
               {unreadCount > 9 ? '9+' : unreadCount}
@@ -376,25 +525,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             className={`chrome-button${browserVisible ? ' chrome-button--selected' : ''}`}
             data-testid="side-panel-toggle"
             onClick={onToggleBrowser}
-            title={`Side panel (${platform === 'macos' ? 'âŒ˜â‡§B' : 'Ctrl+Shift+B'})`}
+            title={`Side panel (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
             type="button"
           >
-            {/* Panel-right icon */}
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <rect width="18" height="18" x="3" y="3" rx="2" />
-              <path d="M15 3v18" />
-            </svg>
+            <Icon icon={PanelRight} size={14} strokeWidth={1.75} />
           </button>
         )}
 
@@ -411,18 +545,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               onClick={handleMinimize}
               type="button"
             >
-              <svg
-                aria-hidden="true"
-                fill="none"
-                focusable="false"
-                height="10"
-                stroke="currentColor"
-                strokeWidth="1"
-                viewBox="0 0 10 10"
-                width="10"
-              >
-                <path d="M0 5.5H10" />
-              </svg>
+              <Icon icon={Minus} size={12} strokeWidth={1.75} />
             </button>
             <button
               aria-label={isMax ? 'Restore' : 'Maximize'}
@@ -431,32 +554,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               type="button"
             >
               {isMax ? (
-                <svg
-                  aria-hidden="true"
-                  fill="none"
-                  focusable="false"
-                  height="10"
-                  stroke="currentColor"
-                  strokeWidth="1"
-                  viewBox="0 0 10 10"
-                  width="10"
-                >
-                  <rect height="7" width="7" x="0.5" y="2.5" />
-                  <path d="M2.5 2.5V0.5H9.5V7.5H7.5" />
-                </svg>
+                <Icon icon={Copy} size={11} strokeWidth={1.75} />
               ) : (
-                <svg
-                  aria-hidden="true"
-                  fill="none"
-                  focusable="false"
-                  height="10"
-                  stroke="currentColor"
-                  strokeWidth="1"
-                  viewBox="0 0 10 10"
-                  width="10"
-                >
-                  <rect height="9" width="9" x="0.5" y="0.5" />
-                </svg>
+                <Icon icon={Square} size={10} strokeWidth={1.75} />
               )}
             </button>
             <button
@@ -466,18 +566,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               onClick={handleClose}
               type="button"
             >
-              <svg
-                aria-hidden="true"
-                fill="none"
-                focusable="false"
-                height="10"
-                stroke="currentColor"
-                strokeWidth="1"
-                viewBox="0 0 10 10"
-                width="10"
-              >
-                <path d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5" />
-              </svg>
+              <Icon icon={X} size={12} strokeWidth={1.75} />
             </button>
           </fieldset>
         )}

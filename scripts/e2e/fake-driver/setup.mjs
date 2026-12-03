@@ -155,6 +155,21 @@ export async function prepareFakeDriverSandbox(sandbox, scenarioConfig = {}) {
     '{"OPENAI_API_KEY":"e2e-fake-codex-key"}\n',
     'utf8',
   );
+  await fs.mkdir(path.join(sandbox.homeDir, '.gemini', 'antigravity-cli'), { recursive: true });
+  await fs.writeFile(
+    path.join(sandbox.homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
+    JSON.stringify(
+      {
+        orchestrator: {
+          planner: 'Gemini 4 Neon (XHigh)',
+          executor: 'Gemini 4 Hydrogen (XHigh)',
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
 
   await ensureGitWorkspace(sandbox.workspaceDir);
   return { scenarioPath };

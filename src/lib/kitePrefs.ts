@@ -126,6 +126,19 @@ export function isValidWorkMode(value: unknown): value is PersistedWorkMode {
   return value === 'agent' || value === 'code' || value === 'chat';
 }
 
+export function normalizeWorkMode(mode: PersistedWorkMode | null): {
+  workMode: 'code' | 'chat';
+  threadSurface: 'thread' | 'agent';
+} {
+  if (mode === 'agent') {
+    return { workMode: 'chat', threadSurface: 'agent' };
+  }
+  if (mode === 'chat') {
+    return { workMode: 'chat', threadSurface: 'thread' };
+  }
+  return { workMode: 'code', threadSurface: 'thread' };
+}
+
 export function readSavedWorkMode(): PersistedWorkMode | null {
   const saved = readKitePref('workMode');
   return isValidWorkMode(saved) ? saved : null;

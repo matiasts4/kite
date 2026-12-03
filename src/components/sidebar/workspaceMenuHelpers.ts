@@ -1,0 +1,304 @@
+import React from 'react';
+import { invokeCommand } from '../../lib/ipc';
+import type { Workspace } from '../../types';
+import type { ContextMenuState, MenuItem } from './types';
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CopyIcon,
+  FolderOpenIcon,
+  PencilIcon,
+  PinIcon,
+  PlusIcon,
+  TrashIcon,
+} from './sidebarIcons';
+
+export interface WorkspaceWithSsh extends Workspace {
+  ssh?: { host: string; folder: string };
+}
+
+export function getRevealWorkspaceTitle(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  if (/Windows/i.test(ua)) return 'Reveal in File Explorer';
+  if (/Mac OS X|Macintosh/i.test(ua)) return 'Reveal in Finder';
+  return 'Open in File Manager';
+}
+
+export function splitWorkspacesByPin<T extends Workspace>(workspaces: readonly T[]): {
+  pinnedWorkspaces: T[];
+  unpinnedWorkspaces: T[];
+  orderedWorkspaces: T[];
+} {
+  const pinnedWorkspaces = workspaces.filter((w) => w.pinned);
+  const unpinnedWorkspaces = workspaces.filter((w) => !w.pinned);
+  return {
+    pinnedWorkspaces,
+    unpinnedWorkspaces,
+    orderedWorkspaces: [...pinnedWorkspaces, ...unpinnedWorkspaces],
+  };
+}
+
+export function resolveWorkspaceMoveTargetIndex(
+  rawWorkspaces: readonly Workspace[],
+  group: readonly Workspace[],
+  wsId: string,
+  delta: -1 | 1,
+): number | null {
+  const groupIndex = group.findIndex((item) => item.id === wsId);
+  if (groupIndex < 0) return null;
+  const target = group[groupIndex + delta];
+  if (!target) return null;
+  const rawIndex = rawWorkspaces.findIndex((item) => item.id === target.id);
+  return rawIndex >= 0 ? rawIndex : null;
+}
+
+export async function togglePinWorkspaceAction(
+  wsId: string,
+  pinned: boolean,
+  onTogglePinWorkspace?: (id: string, pinned: boolean) => void,
+): Promise<void> {
+  if (onTogglePinWorkspace) {
+    onTogglePinWorkspace(wsId, pinned);
+    return;
+  }
+  try {
+    await invokeCommand('set_workspace_pinned', {
+      supportedSchemaVersion: 1,
+      workspaceId: wsId,
+      pinned,
+    });
+  } catch (err) {
+    console.error('Failed to toggle pin workspace:', err);
+  }
+}
+
+export async function renameWorkspaceAction(
+  wsId: string,
+  name: string,
+  onRenameWorkspace?: (id: string, newName: string) => void,
+): Promise<void> {
+  if (onRenameWorkspace) {
+    onRenameWorkspace(wsId, name);
+    return;
+  }
+  try {
+    await invokeCommand('rename_workspace', {
+      supportedSchemaVersion: 1,
+      workspaceId: wsId,
+      name,
+    });
+  } catch (err) {
+    console.error('Failed to rename workspace:', err);
+  }
+}
+
+export async function removeWorkspaceAction(
+  wsId: string,
+  onRemoveWorkspaceFromList?: (id: string) => void,
+): Promise<void> {
+  if (onRemoveWorkspaceFromList) {
+    onRemoveWorkspaceFromList(wsId);
+    return;
+  }
+  try {
+    await invokeCommand('remove_workspace_from_list', {
+      supportedSchemaVersion: 1,
+      workspaceId: wsId,
+    });
+  } catch (err) {
+    console.error('Failed to remove workspace:', err);
+  }
+}
+
+export async function moveWorkspaceAction(
+  wsId: string,
+  toIndex: number,
+  onMoveWorkspace?: (workspaceId: string, toIndex: number) => void,
+): Promise<void> {
+  if (onMoveWorkspace) {
+    onMoveWorkspace(wsId, toIndex);
+    return;
+  }
+  try {
+    await invokeCommand('move_workspace', {
+      supportedSchemaVersion: 1,
+      workspaceId: wsId,
+      toIndex,
+    });
+  } catch (err) {
+    console.error('Failed to move workspace:', err);
+  }
+}
+
+export async function revealWorkspaceAction(
+  wsId: string,
+  onRevealWorkspace?: (workspaceId: string) => void,
+): Promise<void> {
+  if (onRevealWorkspace) {
+    onRevealWorkspace(wsId);
+    return;
+  }
+  try {
+    await invokeCommand('reveal_workspace', {
+      supportedSchemaVersion: 1,
+      workspaceId: wsId,
+    });
+  } catch (err) {
+    console.error('Failed to reveal workspace:', err);
+  }
+}
+
+export async function copyWorkspacePathAction(
+  ws: Workspace,
+  onCopyWorkspacePath?: (id: string) => void,
+): Promise<void> {
+  if (onCopyWorkspacePath) {
+    onCopyWorkspacePath(ws.id);
+    return;
+  }
+  const extra = ws as WorkspaceWithSsh & { folderUri?: string; folder?: string; path?: string };
+  let path = extra.folderUri || extra.folder || extra.path || extra.ssh?.folder || '';
+  if (!path) {
+    try {
+      path = await invokeCommand<string>('copy_workspace_path', {
+        supportedSchemaVersion: 1,
+        workspaceId: ws.id,
+      });
+    } catch (err) {
+      console.error('Failed to copy workspace path:', err);
+      return;
+    }
+  }
+  if (path && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch (err) {
+      console.error('Failed to write workspace path to clipboard:', err);
+    }
+  }
+}
+
+export interface BuildWorkspaceContextMenuOptions {
+  workspace: WorkspaceWithSsh;
+  x: number;
+  y: number;
+  groupIndex: number;
+  groupLength: number;
+  primaryActionTitle: string;
+  primaryActionIcon?: React.ReactNode;
+  pinNoun?: 'Workspace' | 'Project';
+  removeDetail?: string;
+  readOnly?: boolean;
+  onPrimaryAction: () => void;
+  onTogglePin: () => void;
+  onMove: (delta: -1 | 1) => void;
+  onReveal: () => void;
+  onCopyPath: () => void;
+  onStartRename: () => void;
+  onRemoveFromList: () => void;
+}
+
+export function buildWorkspaceContextMenuState({
+  workspace,
+  x,
+  y,
+  groupIndex,
+  groupLength,
+  primaryActionTitle,
+  primaryActionIcon,
+  pinNoun = 'Workspace',
+  removeDetail = 'Keeps project files and sessions.',
+  readOnly = false,
+  onPrimaryAction,
+  onTogglePin,
+  onMove,
+  onReveal,
+  onCopyPath,
+  onStartRename,
+  onRemoveFromList,
+}: BuildWorkspaceContextMenuOptions): ContextMenuState {
+  const sshInfo = workspace.ssh;
+
+  const sections: MenuItem[][] = [
+    [
+      {
+        id: 'new-session',
+        title: primaryActionTitle,
+        icon: primaryActionIcon ?? React.createElement(PlusIcon, { size: 13, strokeWidth: 2 }),
+        action: onPrimaryAction,
+      },
+    ],
+    [
+      {
+        id: 'pin',
+        title: workspace.pinned ? `Unpin ${pinNoun}` : `Pin ${pinNoun}`,
+        icon: React.createElement(PinIcon, { size: 12, filled: workspace.pinned }),
+        disabled: readOnly,
+        action: onTogglePin,
+      },
+      {
+        id: 'move-up',
+        title: 'Move Up',
+        icon: React.createElement(ArrowUpIcon, { size: 12 }),
+        disabled: readOnly || groupIndex <= 0,
+        action: () => onMove(-1),
+      },
+      {
+        id: 'move-down',
+        title: 'Move Down',
+        icon: React.createElement(ArrowDownIcon, { size: 12 }),
+        disabled: readOnly || groupIndex < 0 || groupIndex >= groupLength - 1,
+        action: () => onMove(1),
+      },
+    ],
+    [
+      !sshInfo && workspace.available !== false
+        ? {
+            id: 'reveal',
+            title: getRevealWorkspaceTitle(),
+            icon: React.createElement(FolderOpenIcon, { size: 12 }),
+            action: onReveal,
+          }
+        : null,
+      {
+        id: 'copy-path',
+        title: 'Copy Path',
+        icon: React.createElement(CopyIcon, { size: 12 }),
+        action: onCopyPath,
+      },
+    ].filter(Boolean) as MenuItem[],
+    [
+      {
+        id: 'rename',
+        title: 'Rename…',
+        icon: React.createElement(PencilIcon, { size: 12 }),
+        disabled: readOnly,
+        action: onStartRename,
+      },
+      {
+        id: 'remove',
+        title: 'Remove from List…',
+        detail: removeDetail,
+        role: 'destructive',
+        icon: React.createElement(TrashIcon, { size: 13 }),
+        disabled: readOnly,
+        action: onRemoveFromList,
+      },
+    ],
+  ];
+
+  return {
+    x,
+    y,
+    targetId: workspace.id,
+    header: {
+      title: workspace.displayName,
+      subtitle: sshInfo
+        ? `${sshInfo.host}:${sshInfo.folder}`
+        : workspace.available === false
+        ? 'Folder unavailable'
+        : undefined,
+    },
+    sections,
+  };
+}

@@ -225,10 +225,27 @@ export async function launchIsolatedDesktop(options = {}) {
         killProcessTree(viteChild.pid);
       }
 
+      const sections = [];
       const dump = logs.dump();
       if (dump) {
-        await fsp.writeFile(path.join(artifactsDir, 'process-logs.txt'), dump, 'utf8').catch(() => {});
+        sections.push(dump);
+      } else {
+        sections.push(
+          '[harness] No stdout/stderr emitted by isolated core daemon or desktop GUI (reused :1420 Vite server or clean quiet run).'
+        );
       }
+      sections.push(
+        `[harness] consoleErrors=${consoleErrors.length}, pageErrors=${pageErrors.length}`
+      );
+      if (consoleErrors.length > 0) {
+        sections.push(`[consoleErrors]\n${consoleErrors.join('\n')}`);
+      }
+      if (pageErrors.length > 0) {
+        sections.push(`[pageErrors]\n${pageErrors.join('\n')}`);
+      }
+      await fsp
+        .writeFile(path.join(artifactsDir, 'process-logs.txt'), sections.join('\n'), 'utf8')
+        .catch(() => {});
       for (const debugName of ['driver-calls.jsonl', 'driver-errors.log']) {
         const src = path.join(sandbox.rootDir, debugName);
         if (fs.existsSync(src)) {
@@ -312,6 +329,11 @@ export async function launchIsolatedDesktop(options = {}) {
       'Timed out locating main Kite Code page via CDP'
     );
 
+    const bootCdp = await page.context().newCDPSession(page).catch(() => null);
+    if (bootCdp) {
+      await bootCdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    }
+
     page.on('pageerror', (err) => {
       pageErrors.push(err instanceof Error ? err.stack || err.message : String(err));
     });
@@ -326,7 +348,7 @@ export async function launchIsolatedDesktop(options = {}) {
     await page.waitForFunction(
       () => document.readyState !== 'loading' && Boolean(document.body),
       null,
-      { timeout: bootTimeoutMs }
+      { timeout: bootTimeoutMs, polling: 200 }
     );
     // Wait until the intro splash releases and the main shell work mode toggle renders.
     await page.locator('fieldset[aria-label="Work mode"]').waitFor({

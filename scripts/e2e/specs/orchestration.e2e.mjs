@@ -225,6 +225,7 @@ export async function run(ctx) {
 
   await assertNativeTauriShell(page);
   await waitForBootCoverCleared(page);
+  await page.setViewportSize({ width: 1366, height: 840 });
 
   // 1. ORCH-SUB-01: Parallel subagents visible in transcript & RightDock -> running -> completed.
   await enterActiveThreadComposer(page);
@@ -252,6 +253,7 @@ export async function run(ctx) {
   }
 
   await openSubagentsRightDockTab(page);
+  await page.waitForSelector('[data-testid="subagent-run-card"]', { timeout: 4_000 }).catch(() => {});
   await captureArtifactScreenshot(page, artifactsDir, '01-subagents-running-or-settling');
 
   // Ensure both parallel cards settle to completed state with zero hung running state.
@@ -264,7 +266,12 @@ export async function run(ctx) {
       const bothVisible =
         runCards.some((el) => (el.textContent || '').includes('Worker Alpha')) &&
         runCards.some((el) => (el.textContent || '').includes('Worker Beta'));
-      const anyStillRunning = runCards.some((el) => Boolean(el.querySelector('.subagent-dot--running')));
+      const anyStillRunning = runCards.some((el) =>
+        Boolean(
+          el.querySelector('[data-testid="agent-status-indicator"][data-status="running"], .subagent-dot--running'),
+        ) ||
+        Array.from(el.querySelectorAll('button')).some((b) => (b.textContent || '').trim() === 'Stop'),
+      );
       return parentDone && bothVisible && !anyStillRunning;
     },
     null,
@@ -272,6 +279,19 @@ export async function run(ctx) {
   );
 
   await captureArtifactScreenshot(page, artifactsDir, '02-subagents-completed');
+
+  // Drill into first subagent card and verify SubagentInspectorHeader lineage + readonly footer, plus 960x680 compact layout.
+  const firstInspectBtn = page.locator('[data-testid="subagent-run-card"] button.subagent-run-card__trigger').first();
+  await assertVisibleAndClickableRect(firstInspectBtn, 'First subagent run card trigger');
+  await firstInspectBtn.click();
+  await page.waitForSelector('[data-testid="subagent-readonly-footer"]', { timeout: 10_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '02b-subagent-detail-inspector');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForSelector('[data-testid="subagent-readonly-footer"]', { timeout: 5_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '02c-subagents-compact-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+
   await closeRightDockIfOpen(page);
 
   // 2. ORCH-SWARM-01: Swarm Board renders team title and real members (`scout`, `verifier`).
@@ -310,6 +330,19 @@ export async function run(ctx) {
   );
 
   await captureArtifactScreenshot(page, artifactsDir, '03-swarm-board-live');
+
+  const activityGraphTab = page.getByRole('tab', { name: /Activity Graph/i });
+  await assertVisibleAndClickableRect(activityGraphTab, 'Swarm Activity Graph tab');
+  await activityGraphTab.click();
+  await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 10_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '03b-swarm-activity-graph');
+
+  const rosterTab = page.getByRole('tab', { name: /Roster/i });
+  await assertVisibleAndClickableRect(rosterTab, 'Swarm Roster tab');
+  await rosterTab.click();
+  await page.waitForSelector('[data-testid="swarm-board-inspector"]', { timeout: 5_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '03c-swarm-roster');
+
   await closeRightDockIfOpen(page);
 
   // 3. ORCH-FAIL-01: Failing child exits non-zero and collapses into a discreet non-red disclosure (never hung running).
@@ -368,6 +401,8 @@ export async function run(ctx) {
   if (redCheck.length > 0) {
     throw new Error(`Expected non-red neutral styling on failed subagent disclosure/card, found reddish values: ${JSON.stringify(redCheck)}`);
   }
+
+  await captureArtifactScreenshot(page, artifactsDir, '04b-orchestration-child-failed-expanded');
 
   // Cross-check real backend call logs from the sandboxed driver.
   const driverCalls = await readDriverCallLog(sandbox);

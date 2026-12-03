@@ -367,3 +367,175 @@ describe('AgentAutoPilot multi-turn continuation', () => {
     expect(screen.getByLabelText('Verification gate results')).toHaveTextContent('✓ npm run verify:ipc');
   });
 });
+
+describe('AgentAutoPilot portaled popover & viewport clamping (S1)', () => {
+  beforeEach(() => {
+    listeners.clear();
+    invokeMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('portals the popover into .app-frame--scaled outside .agent-auto with ui-popover class and keeps all 5 modes + guardrails accessible', () => {
+    const appFrame = document.createElement('div');
+    appFrame.className = 'app-frame app-frame--scaled';
+    const railHost = document.createElement('div');
+    appFrame.appendChild(railHost);
+    document.body.appendChild(appFrame);
+
+    const { container, unmount } = render(
+      <AgentAutoPilot
+        surface="thread"
+        profile={{ id: 'agent-1', name: 'Orion', engine: 'claude' }}
+        threadId="thread-1"
+      />,
+      { container: railHost }
+    );
+
+    try {
+      const trigger = screen.getByRole('button', { name: /auto/i });
+      fireEvent.click(trigger);
+
+      const popover = screen.getByRole('dialog', { name: 'Auto' });
+      expect(popover).toHaveClass('ui-popover', 'agent-auto__popover');
+      // Portaled outside .agent-auto, directly inside .app-frame--scaled
+      expect(container.querySelector('.agent-auto')?.contains(popover)).toBe(false);
+      expect(popover.parentElement).toBe(appFrame);
+
+      // All 5 modes + Guardrails are accessible inside the portaled popover
+      for (const modeLabel of ['Complete', 'Dream', 'Harden', 'Review', 'Custom task']) {
+        expect(screen.getByRole('menuitem', { name: `Auto mode: ${modeLabel}` })).toBeInTheDocument();
+      }
+      expect(screen.getByText(/Guardrails & Verification Gates/i)).toBeInTheDocument();
+    } finally {
+      unmount();
+      appFrame.remove();
+    }
+  });
+
+  it('falls back to document.body portal, computes clamped fixed coords, flips upward when bottom space is tight, and closes on outside click or Escape', () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(960);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(680);
+
+    const { container } = render(
+      <AgentAutoPilot
+        surface="terminal"
+        profile={{ id: 'agent-1', name: 'Builder', engine: 'claude' }}
+        paneId="pane-1"
+        sessionId="sess-1"
+        phase="running"
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: /auto/i });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      left: 700,
+      right: 760,
+      top: 560,
+      bottom: 586,
+      width: 60,
+      height: 26,
+      x: 700,
+      y: 560,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(trigger);
+
+    const popover = screen.getByRole('dialog', { name: 'Auto' });
+    expect(popover.parentElement).toBe(document.body);
+    expect(container.querySelector('.agent-auto')?.contains(popover)).toBe(false);
+    expect(popover.style.top).not.toBe('');
+    expect(popover.style.left).not.toBe('');
+    expect(popover.style.maxHeight).not.toBe('');
+
+    const leftVal = Number.parseFloat(popover.style.left);
+    const topVal = Number.parseFloat(popover.style.top);
+    expect(leftVal).toBeGreaterThanOrEqual(12);
+    expect(leftVal).toBeLessThanOrEqual(960 - 320 - 12);
+    // Space below (680 - 586 - 20 = 74px) is insufficient vs space above (560 - 20 = 540px) -> flips upward
+    expect(popover.dataset.placement).toBe('top');
+    expect(topVal).toBeLessThan(560);
+
+    // Clicking inside the portaled popover keeps it open
+    fireEvent.mouseDown(popover);
+    expect(screen.getByRole('dialog', { name: 'Auto' })).toBeInTheDocument();
+
+    // Clicking outside closes it
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('dialog', { name: 'Auto' })).not.toBeInTheDocument();
+
+    // Re-open and test Escape dismissal
+    fireEvent.click(trigger);
+    expect(screen.getByRole('dialog', { name: 'Auto' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Auto' })).not.toBeInTheDocument();
+  });
+
+  it('opens below trigger aligned to its right edge, clamps within viewport, and repositions on resize/scroll', () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
+
+    let triggerRect = {
+      left: 100,
+      right: 160,
+      top: 12,
+      bottom: 38,
+      width: 60,
+      height: 26,
+      x: 100,
+      y: 12,
+      toJSON: () => ({}),
+    };
+
+    render(
+      <AgentAutoPilot
+        surface="thread"
+        profile={{ id: 'agent-1', name: 'Orion', engine: 'claude' }}
+        threadId="thread-1"
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: /auto/i });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockImplementation(() => triggerRect);
+
+    fireEvent.click(trigger);
+
+    const popover = screen.getByRole('dialog', { name: 'Auto' });
+    // Trigger right=160, popoverWidth=320 -> 160-320=-160, clamped to 12px
+    expect(popover.dataset.placement).toBe('bottom');
+    expect(popover.style.top).toBe('46px'); // 38 + 8
+    expect(popover.style.left).toBe('12px');
+
+    // Move trigger right and scroll -> should realign to rect.right - 320
+    triggerRect = {
+      ...triggerRect,
+      left: 800,
+      right: 860,
+      top: 50,
+      bottom: 76,
+      x: 800,
+      y: 50,
+    };
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    expect(popover.style.top).toBe('84px'); // 76 + 8
+    expect(popover.style.left).toBe('540px'); // 860 - 320
+
+    // Scroll should also trigger repositioning
+    triggerRect = {
+      ...triggerRect,
+      top: 90,
+      bottom: 116,
+      y: 90,
+    };
+    act(() => {
+      window.dispatchEvent(new Event('scroll'));
+    });
+    expect(popover.style.top).toBe('124px'); // 116 + 8
+  });
+});

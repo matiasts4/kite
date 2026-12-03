@@ -3,11 +3,14 @@ import { useGlobalShortcuts } from '../../lib/shortcuts/useGlobalShortcuts';
 import type { SupportedPlatform } from '../../lib/shortcuts/types';
 import type { WorkMode } from '../Sidebar';
 import { openDiffsInRightDock } from '../../lib/diffPreviewNav';
+import { requestThreadSplit } from '../../lib/threadSplitNav';
 
 export interface UseAppShortcutsOptions {
   platform: SupportedPlatform;
   workMode: WorkMode;
   setWorkMode: (mode: WorkMode) => void;
+  threadSurface?: 'thread' | 'agent';
+  setThreadSurface?: (surface: 'thread' | 'agent') => void;
   setSidebarVisible: React.Dispatch<React.SetStateAction<boolean>>;
   setRightDockVisible: React.Dispatch<React.SetStateAction<boolean>>;
   settingsOpen: boolean;
@@ -34,6 +37,8 @@ export function useAppShortcuts({
   platform,
   workMode,
   setWorkMode,
+  threadSurface = 'thread',
+  setThreadSurface,
   setSidebarVisible,
   setRightDockVisible,
   settingsOpen,
@@ -105,6 +110,7 @@ export function useAppShortcuts({
         setRoutinesOpen(false);
       },
       'mode-chat': () => {
+        setThreadSurface?.('thread');
         setWorkMode('chat');
         setSettingsOpen(false);
         setRoutinesOpen(false);
@@ -135,6 +141,10 @@ export function useAppShortcuts({
         );
       },
       'split-vertical': () => {
+        if (workMode === 'chat' && threadSurface === 'thread' && !settingsOpen && !routinesOpen) {
+          requestThreadSplit({ action: 'split-picker', axis: 'vertical' });
+          return;
+        }
         if (workMode !== 'code') {
           setWorkMode('code');
           setSettingsOpen(false);
@@ -146,6 +156,10 @@ export function useAppShortcuts({
         );
       },
       'split-horizontal': () => {
+        if (workMode === 'chat' && threadSurface === 'thread' && !settingsOpen && !routinesOpen) {
+          requestThreadSplit({ action: 'split-picker', axis: 'horizontal' });
+          return;
+        }
         if (workMode !== 'code') {
           setWorkMode('code');
           setSettingsOpen(false);
@@ -157,6 +171,10 @@ export function useAppShortcuts({
         );
       },
       'close-pane': () => {
+        if (workMode === 'chat' && threadSurface === 'thread' && !settingsOpen && !routinesOpen) {
+          requestThreadSplit({ action: 'close-focused' });
+          return;
+        }
         window.dispatchEvent(
           new CustomEvent('kite:shortcut-pane-action', { detail: { action: 'close-pane' } })
         );

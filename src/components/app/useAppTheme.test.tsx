@@ -51,7 +51,8 @@ describe('useAppTheme hook', () => {
         },
         figure: {
           ...result.current.customizations.figure,
-          style: 'pixel-companion',
+          style: 'argos-presence',
+          color: '#a78bfa',
         },
         overrides: {
           ...result.current.customizations.overrides,
@@ -61,10 +62,13 @@ describe('useAppTheme hook', () => {
     });
 
     expect(result.current.customizations.backdrop.preset).toBe('aurora-mesh');
-    expect(result.current.customizations.figure.style).toBe('pixel-companion');
+    expect(result.current.customizations.figure.style).toBe('argos-presence');
+    expect(result.current.customizations.figure.character).toBe('argos-hound');
+    expect(result.current.customizations.figure.color).toBe('#a78bfa');
     expect(result.current.customizations.overrides.accent).toBe('#f97316');
     expect(document.documentElement.getAttribute('data-backdrop')).toBe('aurora-mesh');
-    expect(document.documentElement.getAttribute('data-figure')).toBe('pixel-companion');
+    expect(document.documentElement.getAttribute('data-figure')).toBe('argos-presence');
+    expect(document.documentElement.getAttribute('data-figure-character')).toBe('argos-hound');
 
     act(() => {
       result.current.resetThemeOverrides();

@@ -147,12 +147,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
         sync_agent_instructions(&root.0, agent_id).unwrap();
 
         let agents = fs::read_to_string(home.join("AGENTS.md")).unwrap();
-        assert_eq!(fs::read_to_string(home.join("CLAUDE.md")).unwrap(), agents);
+        assert_eq!(
+            fs::read_to_string(home.join("CLAUDE.md")).unwrap(),
+            format!("@AGENTS.md\n\n{agents}")
+        );
         assert_eq!(fs::read_to_string(home.join("README.md")).unwrap(), agents);
+        assert!(home.join("agent.json").is_file());
         assert!(agents.starts_with("# Agent Instructions\n\nAgent ID: `"));
         assert!(agents.contains("## Long-Term Memory (memory.txt)\n\nKeep the release notes in the repo."));
         assert!(agents.contains("## Builder Context & Preferences (user.txt)\n\nPrefers short answers."));
         assert!(agents.contains("## Learned Skills\n\n### Root cause (`root-cause`)\nTrace a failure.\n\n```markdown\nReproduce it first.\n```"));
+        assert!(
+            agents.contains("Operating Context Rule:"),
+            "compiled agent instructions must include the anti-bias Operating Context Rule"
+        );
+        assert!(
+            agents.contains("never a closed ceiling"),
+            "compiled agent instructions must clarify that listed skills are accelerators, not a ceiling"
+        );
     }
 
     #[test]
@@ -1085,5 +1097,477 @@ use std::time::{SystemTime, UNIX_EPOCH};
             .unwrap()
             .iter()
             .any(|s| s["id"].as_str() == Some("quick-check") && s["manualOnly"].as_bool() == Some(false)));
+    }
+
+    #[test]
+    fn agent_home_soul_memory_bidirectional_sync_and_agent_json() {
+        use crate::agent_mind::home::{load_agent_soul_at, write_agent_soul_at};
+
+        let root = TempRoot::new();
+        let agent_id = "11111111-2222-4333-8444-555555555555";
+        let home = root.0.join(agent_id);
+        fs::create_dir_all(&home).unwrap();
+
+        // Legacy memory.txt -> MEMORY.md sync on load_agent_mind_at
+        fs::write(home.join("memory.txt"), "Legacy note preserved.\n").unwrap();
+        let mind = load_agent_mind_at(&root.0, agent_id).unwrap();
+        assert_eq!(mind["memory"].as_str(), Some("Legacy note preserved.\n"));
+        assert_eq!(
+            fs::read_to_string(home.join("MEMORY.md")).unwrap(),
+            "Legacy note preserved.\n"
+        );
+
+        // Write via write_agent_memory_at -> keeps both memory.txt & MEMORY.md in sync
+        let written = write_agent_memory_at(
+            &root.0,
+            agent_id,
+            "memory",
+            "Legacy note preserved.\nUpdated via IPC.\n",
+            "rawBuilderEdit",
+            mind["memoryRevision"].as_str(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(home.join("MEMORY.md")).unwrap(),
+            "Legacy note preserved.\nUpdated via IPC.\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("memory.txt")).unwrap(),
+            "Legacy note preserved.\nUpdated via IPC.\n"
+        );
+
+        // External edit to MEMORY.md -> syncs back to memory.txt without losing notes
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            home.join("MEMORY.md"),
+            "Legacy note preserved.\nUpdated via IPC.\nAdded externally in MEMORY.md.\n",
+        )
+        .unwrap();
+        let reloaded = load_agent_mind_at(&root.0, agent_id).unwrap();
+        assert!(reloaded["memory"]
+            .as_str()
+            .unwrap()
+            .contains("Added externally in MEMORY.md."));
+        assert_eq!(
+            fs::read_to_string(home.join("memory.txt")).unwrap(),
+            "Legacy note preserved.\nUpdated via IPC.\nAdded externally in MEMORY.md.\n"
+        );
+
+        // SOUL.md persistence + agent.json + @AGENTS.md header in CLAUDE.md
+        let initial_soul = load_agent_soul_at(&root.0, agent_id).unwrap();
+        assert_eq!(initial_soul["soul"].as_str(), Some(""));
+        let saved_soul = write_agent_soul_at(
+            &root.0,
+            agent_id,
+            "# Core Persona\nDirect, calm, evidence-first.\n",
+            initial_soul["revision"].as_str(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_soul["soul"].as_str(),
+            Some("# Core Persona\nDirect, calm, evidence-first.\n")
+        );
+        assert!(home.join("agent.json").is_file());
+        let agent_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join("agent.json")).unwrap()).unwrap();
+        assert_eq!(agent_json["agentId"].as_str(), Some(agent_id));
+        assert_eq!(agent_json["hasSoul"].as_bool(), Some(true));
+        assert_eq!(agent_json["hasMemory"].as_bool(), Some(true));
+
+        let agents_md = fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        let claude_md = fs::read_to_string(home.join("CLAUDE.md")).unwrap();
+        assert!(agents_md.contains("## Soul & Persona (SOUL.md)"));
+        assert!(agents_md.contains("Direct, calm, evidence-first."));
+        assert!(claude_md.starts_with("@AGENTS.md\n\n"));
+        assert!(claude_md.contains(&agents_md));
+        let _ = written;
+    }
+
+    #[test]
+    fn memory_topics_enforce_slug_validation_size_and_count_caps() {
+        use crate::agent_mind::home::{
+            delete_agent_memory_topic_at, list_agent_memory_topics_at, read_agent_memory_topic_at,
+            write_agent_memory_topic_at, MAX_MEMORY_TOPICS, MAX_TOPIC_BYTES,
+        };
+
+        let root = TempRoot::new();
+        let agent_id = "22222222-3333-4444-8555-666666666666";
+
+        for bad_slug in [
+            "",
+            "..",
+            "../secret",
+            "nested/topic",
+            "nested\\topic",
+            "/etc/passwd",
+            "C:\\secret",
+            "UpperCase",
+            "dot.slug",
+            "con",
+            &"a".repeat(65),
+        ] {
+            let err = write_agent_memory_topic_at(&root.0, agent_id, bad_slug, "hello", None)
+                .unwrap_err();
+            assert_eq!(err.code, "agent_data_unsafe", "slug {bad_slug:?} must be rejected");
+        }
+
+        let oversized = "x".repeat(MAX_TOPIC_BYTES + 1);
+        let size_err =
+            write_agent_memory_topic_at(&root.0, agent_id, "too-big", &oversized, None).unwrap_err();
+        assert_eq!(size_err.code, "agent_data_too_large");
+
+        let created = write_agent_memory_topic_at(
+            &root.0,
+            agent_id,
+            "release-checklist",
+            "# Release Checklist\nRun verify:gate before tagging.\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(created.slug, "release-checklist");
+        assert_eq!(created.title, "Release Checklist");
+
+        // Stale revision conflict check
+        let conflict = write_agent_memory_topic_at(
+            &root.0,
+            agent_id,
+            "release-checklist",
+            "overwrite",
+            Some("stale-rev"),
+        )
+        .unwrap_err();
+        assert_eq!(conflict.code, "agent_data_conflict");
+
+        let read_back = read_agent_memory_topic_at(&root.0, agent_id, "release-checklist").unwrap();
+        assert_eq!(read_back.revision, created.revision);
+
+        // Enforce 100 topic file cap
+        for idx in 1..MAX_MEMORY_TOPICS {
+            write_agent_memory_topic_at(
+                &root.0,
+                agent_id,
+                &format!("topic-{idx:03}"),
+                "# Topic\nBody\n",
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            list_agent_memory_topics_at(&root.0, agent_id).unwrap().len(),
+            MAX_MEMORY_TOPICS
+        );
+        let cap_err = write_agent_memory_topic_at(
+            &root.0,
+            agent_id,
+            "topic-overflow",
+            "# Overflow\n",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(cap_err.code, "memory_topics_limit");
+
+        delete_agent_memory_topic_at(&root.0, agent_id, "release-checklist", Some(&created.revision))
+            .unwrap();
+        assert_eq!(
+            list_agent_memory_topics_at(&root.0, agent_id).unwrap().len(),
+            MAX_MEMORY_TOPICS - 1
+        );
+    }
+
+    #[test]
+    fn turn_delta_sync_detects_external_edits_forgets_facts_and_injects_first_run_rules() {
+        use crate::agent_mind::home::{
+            compute_agent_mind_turn_delta_at, forget_memory_fact_at, write_agent_memory_topic_at,
+            write_agent_soul_at, FIRST_RUN_RULES,
+        };
+        use crate::agent_mind::memory::compile_snapshot_instructions_with_turn_context_at;
+
+        let root = TempRoot::new();
+        let ws = TempRoot::new();
+        let home = TempRoot::new();
+        let agent_id = "33333333-4444-4555-8666-777777777777";
+
+        write_agent_soul_at(&root.0, agent_id, "# Soul\nConcise reviewer.\n", None).unwrap();
+        write_agent_memory_at(
+            &root.0,
+            agent_id,
+            "memory",
+            "- Prefer pnpm over npm.\n- Secret temporary token hint: drop-me.\n",
+            "rawBuilderEdit",
+            None,
+        )
+        .unwrap();
+        write_agent_memory_topic_at(
+            &root.0,
+            agent_id,
+            "tooling",
+            "# Tooling\nUse Vitest.\nTemporary drop-me line.\n",
+            None,
+        )
+        .unwrap();
+
+        // Baseline turn snapshot
+        let baseline = compute_agent_mind_turn_delta_at(&root.0, agent_id, true).unwrap();
+        assert!(!baseline.changed);
+        assert!(root.0.join(agent_id).join("mind_hashes.json").is_file());
+
+        // External edits between turns
+        fs::write(
+            root.0.join(agent_id).join("SOUL.md"),
+            "# Soul\nConcise reviewer.\nAlways cite line numbers.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.0.join(agent_id).join("MEMORY.md"),
+            "- Prefer pnpm over npm.\n- Secret temporary token hint: drop-me.\n- Always run cargo test.\n",
+        )
+        .unwrap();
+
+        let delta = compute_agent_mind_turn_delta_at(&root.0, agent_id, false).unwrap();
+        assert!(delta.changed);
+        assert!(delta.changed_files.contains(&"SOUL.md".to_string()));
+        assert!(delta.changed_files.contains(&"MEMORY.md".to_string()));
+        assert!(delta.diff_summary.contains("SOUL.md"));
+        assert!(delta
+            .notices
+            .iter()
+            .any(|n| n.contains("Always cite line numbers.")));
+
+        // Compiled instructions include SOUL.md, topic index, delta notices, and FIRST_RUN_RULES at turn 0
+        let first_run_doc = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            agent_id,
+            "Reviewer",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(0),
+        );
+        assert!(first_run_doc.contains("## Soul & Persona (SOUL.md)"));
+        assert!(first_run_doc.contains("## Topic Memory Index (memory/*.md)"));
+        assert!(first_run_doc.contains("memory/tooling.md"));
+        assert!(first_run_doc.contains("## Turn Memory Sync Notices"));
+        assert!(first_run_doc.contains(FIRST_RUN_RULES.trim()));
+
+        // After >= 1 completed turn, FIRST_RUN_RULES is omitted
+        let later_run_doc = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            agent_id,
+            "Reviewer",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(2),
+        );
+        assert!(!later_run_doc.contains("## First-Run Onboarding Rules"));
+
+        // Forget fact across MEMORY.md, memory.txt, and memory/*.md
+        let forgot = forget_memory_fact_at(&root.0, agent_id, "DROP-ME").unwrap();
+        assert_eq!(forgot.removed_count, 2);
+        assert!(forgot.affected_files.contains(&"MEMORY.md".to_string()));
+        assert!(forgot
+            .affected_files
+            .contains(&"memory/tooling.md".to_string()));
+        assert!(!fs::read_to_string(root.0.join(agent_id).join("MEMORY.md"))
+            .unwrap()
+            .contains("drop-me"));
+        assert!(!fs::read_to_string(root.0.join(agent_id).join("memory.txt"))
+            .unwrap()
+            .contains("drop-me"));
+        assert!(!fs::read_to_string(
+            root.0
+                .join(agent_id)
+                .join("memory")
+                .join("tooling.md")
+        )
+        .unwrap()
+        .contains("drop-me"));
+        assert!(!fs::read_to_string(root.0.join(agent_id).join("AGENTS.md"))
+            .unwrap()
+            .contains("drop-me"));
+    }
+
+    #[test]
+    fn directory_layout_skills_load_compile_edit_toggle_and_delete_cleanly() {
+        use crate::agent_mind::memory::{
+            build_compiled_agent_instructions, load_agent_mind_at,
+        };
+        use crate::agent_mind::skills::{
+            load_agent_skill_at, remove_agent_skill_at, set_agent_skill_enabled_at,
+            write_agent_skill_at,
+        };
+
+        let root = TempRoot::new();
+        let agent_id = "44444444-5555-4666-8777-888888888888";
+        let skills_dir = root.0.join(agent_id).join("skills");
+        let bundled_dir = skills_dir.join("dir-skill");
+        fs::create_dir_all(&bundled_dir).unwrap();
+        fs::write(
+            bundled_dir.join("SKILL.md"),
+            "---\nname: Directory Skill\ndescription: Loaded from SKILL.md\ncontext_mode: fork\n---\nInitial directory skill body.\n",
+        )
+        .unwrap();
+        fs::write(
+            skills_dir.join("flat-skill.md"),
+            "---\nname: Flat Skill\ndescription: Loaded from flat file\n---\nFlat skill body.\n",
+        )
+        .unwrap();
+
+        let mind = load_agent_mind_at(&root.0, agent_id).unwrap();
+        let skills = mind["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 2);
+        let dir_entry = skills.iter().find(|s| s["id"] == "dir-skill").unwrap();
+        assert_eq!(dir_entry["name"], "Directory Skill");
+        assert_eq!(dir_entry["contextMode"], "fork");
+        assert_eq!(dir_entry["enabled"], true);
+
+        let compiled = build_compiled_agent_instructions(&root.0, agent_id);
+        assert!(compiled.contains("Initial directory skill body."));
+        assert!(compiled.contains("Context: `fork`"));
+        assert!(compiled.contains("Flat skill body."));
+
+        let loaded_doc = load_agent_skill_at(&root.0, agent_id, "dir-skill").unwrap();
+        assert_eq!(loaded_doc["name"], "Directory Skill");
+        let rev1 = loaded_doc["revision"].as_str().unwrap().to_string();
+
+        // Editing updates skills/dir-skill/SKILL.md in place without creating flat dir-skill.md
+        let updated_src = "---\nname: Directory Skill\ndescription: Updated desc\ncontext_mode: inline\n---\nUpdated directory skill body.\n";
+        let after_edit =
+            write_agent_skill_at(&root.0, agent_id, "dir-skill", updated_src, Some(&rev1))
+                .unwrap();
+        assert!(!skills_dir.join("dir-skill.md").exists());
+        assert_eq!(
+            fs::read_to_string(bundled_dir.join("SKILL.md")).unwrap(),
+            updated_src
+        );
+        let rev2 = after_edit["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "dir-skill")
+            .unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Toggling enabled=false persists in <agent>/skills-meta.json and excludes from compiled instructions
+        let after_disable =
+            set_agent_skill_enabled_at(&root.0, agent_id, "dir-skill", false).unwrap();
+        assert!(root.0.join(agent_id).join("skills-meta.json").is_file());
+        let disabled_entry = after_disable["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "dir-skill")
+            .unwrap();
+        assert_eq!(disabled_entry["enabled"], false);
+        let compiled_disabled = build_compiled_agent_instructions(&root.0, agent_id);
+        assert!(!compiled_disabled.contains("Updated directory skill body."));
+
+        let after_enable =
+            set_agent_skill_enabled_at(&root.0, agent_id, "dir-skill", true).unwrap();
+        assert_eq!(
+            after_enable["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == "dir-skill")
+                .unwrap()["enabled"],
+            true
+        );
+
+        // Removing deletes SKILL.md and removes empty dir-skill directory cleanly
+        let removed = remove_agent_skill_at(&root.0, agent_id, "dir-skill", &rev2).unwrap();
+        assert_eq!(removed["removed"], true);
+        assert!(!bundled_dir.exists());
+        assert!(skills_dir.join("flat-skill.md").is_file());
+    }
+
+    #[test]
+    fn teammates_summary_skips_markdown_headings_and_blank_lines() {
+        use crate::agent_mind::memory::compile_snapshot_instructions_with_turn_context_at;
+
+        let root = TempRoot::new();
+        let ws = TempRoot::new();
+        let home = TempRoot::new();
+        let primary_id = format!("primary-{}", uuid::Uuid::new_v4().simple());
+        let peer_id = format!("peer-{}", uuid::Uuid::new_v4().simple());
+
+        {
+            let mut agents = crate::persist::agents().lock().unwrap();
+            agents.push(crate::persist::AgentProfile {
+                id: primary_id.clone(),
+                name: "Primary Agent".into(),
+                engine: "antigravity".into(),
+                purpose: "Primary".into(),
+                brief: "Primary".into(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_000,
+                pinned: false,
+                order: 98,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: Some(true),
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+            });
+            agents.push(crate::persist::AgentProfile {
+                id: peer_id.clone(),
+                name: "Ship Guard Peer".into(),
+                engine: "antigravity".into(),
+                purpose: "".into(),
+                brief: "## Job\n\nPrepare safe, reviewable Conventional Commit slices.\n\n## Sources\n- AGENTS.md".into(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_000,
+                pinned: false,
+                order: 99,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: Some(true),
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+            });
+        }
+        struct Cleanup(String, String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(mut agents) = crate::persist::agents().lock() {
+                    agents.retain(|a| a.id != self.0 && a.id != self.1);
+                }
+            }
+        }
+        let _cleanup = Cleanup(primary_id.clone(), peer_id.clone());
+
+        let doc = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            &primary_id,
+            "Primary",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(1),
+        );
+        assert!(doc.contains("## Teammates"));
+        assert!(doc.contains("Prepare safe, reviewable Conventional Commit slices."));
+        assert!(!doc.contains(&format!("**Ship Guard Peer** (`{peer_id}`): ## Job")));
     }
 

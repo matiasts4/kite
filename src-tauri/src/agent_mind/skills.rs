@@ -375,10 +375,25 @@ pub fn check_skill_eligibility(meta: &SkillFrontmatter) -> (bool, Vec<String>) {
     (missing.is_empty(), missing)
 }
 
+pub(crate) fn agent_dir_for_skill_path(path: &Path) -> Option<&Path> {
+    let parent = path.parent()?;
+    if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
+        && parent
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("skills")
+    {
+        return parent.parent()?.parent();
+    }
+    if parent.file_name().and_then(|n| n.to_str()) == Some("skills") {
+        return parent.parent();
+    }
+    None
+}
+
 pub(crate) fn skill_summary(skill_id: &str, source: &str, path: &Path) -> (Value, Option<Value>) {
-    let meta = path
-        .parent()
-        .and_then(|skills_dir| skills_dir.parent())
+    let meta = agent_dir_for_skill_path(path)
         .map(read_skills_meta)
         .unwrap_or_default();
     let entry = meta.get(skill_id).cloned().unwrap_or_default();
@@ -470,23 +485,60 @@ pub(crate) fn read_skills(dir: &Path) -> (Vec<Value>, Vec<Value>) {
     let mut meta_map = dir.parent().map(read_skills_meta).unwrap_or_default();
     let mut skills = Vec::new();
     let mut issues = Vec::new();
-    let mut truncated = false;
+    let mut candidates: Vec<(String, PathBuf, bool)> = Vec::new();
     for path in paths {
         let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             issues.push(issue("skillPathRejected", None, None));
             continue;
         };
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                if file_name.ends_with(".md") {
+                    let skill_id = &file_name[..file_name.len() - 3];
+                    issues.push(issue("skillUnreadable", safe_issue_id(skill_id), None));
+                } else if skill_id_ok(file_name) {
+                    issues.push(issue("skillUnreadable", safe_issue_id(file_name), None));
+                }
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() {
+            if file_name.ends_with(".md") {
+                let skill_id = &file_name[..file_name.len() - 3];
+                issues.push(issue("skillPathRejected", safe_issue_id(skill_id), None));
+            } else if skill_id_ok(file_name) {
+                issues.push(issue("skillPathRejected", safe_issue_id(file_name), None));
+            }
+            continue;
+        }
+        if meta.file_type().is_dir() {
+            let skill_id = file_name;
+            let candidate = path.join("SKILL.md");
+            match fs::symlink_metadata(&candidate) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    issues.push(issue("skillUnreadable", safe_issue_id(skill_id), None));
+                    continue;
+                }
+                Ok(file_meta) => {
+                    if !file_meta.file_type().is_file() || !skill_id_ok(skill_id) {
+                        issues.push(issue(
+                            "skillPathRejected",
+                            safe_issue_id(skill_id),
+                            None,
+                        ));
+                        continue;
+                    }
+                    candidates.push((skill_id.to_string(), candidate, true));
+                }
+            }
+            continue;
+        }
         if !file_name.ends_with(".md") {
             continue;
         }
         let skill_id = &file_name[..file_name.len() - 3];
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(_) => {
-                issues.push(issue("skillUnreadable", safe_issue_id(skill_id), None));
-                continue;
-            }
-        };
         if !meta.file_type().is_file() || !skill_id_ok(skill_id) {
             issues.push(issue(
                 "skillPathRejected",
@@ -495,35 +547,42 @@ pub(crate) fn read_skills(dir: &Path) -> (Vec<Value>, Vec<Value>) {
             ));
             continue;
         }
+        candidates.push((skill_id.to_string(), path, false));
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.2.cmp(&a.2)));
+
+    let mut seen_ids = HashSet::new();
+    let mut truncated = false;
+    for (skill_id, path, _) in candidates {
+        if !seen_ids.insert(skill_id.clone()) {
+            continue;
+        }
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(_) => {
-                issues.push(issue(
-                    "skillUnreadable",
-                    Some(skill_id),
-                    None,
-                ));
+                issues.push(issue("skillUnreadable", Some(&skill_id), None));
                 continue;
             }
         };
         if bytes.len() > SKILL_BYTE_LIMIT {
             issues.push(issue(
                 "skillUnreadable",
-                Some(skill_id),
+                Some(&skill_id),
                 Some(&sha256_hex(&bytes)),
             ));
             continue;
         }
         let Ok(source) = String::from_utf8(bytes) else {
-            issues.push(issue("skillUnreadable", Some(skill_id), None));
+            issues.push(issue("skillUnreadable", Some(&skill_id), None));
             continue;
         };
         if skills.len() >= MAX_SKILLS {
             truncated = true;
             continue;
         }
-        let skill_meta = meta_map.remove(skill_id).unwrap_or_default();
-        let (summary, skill_issue) = skill_summary_with_meta(skill_id, &source, &path, &skill_meta);
+        let skill_meta = meta_map.remove(&skill_id).unwrap_or_default();
+        let (summary, skill_issue) =
+            skill_summary_with_meta(&skill_id, &source, &path, &skill_meta);
         skills.push(summary);
         if let Some(skill_issue) = skill_issue {
             issues.push(skill_issue);
@@ -542,7 +601,41 @@ pub(crate) fn skill_path(root: &Path, agent_id: &str, skill_id: &str) -> PathBuf
         .join(format!("{skill_id}.md"))
 }
 
+pub(crate) fn resolve_skill_file(root: &Path, agent_id: &str, skill_id: &str) -> Option<PathBuf> {
+    if !skill_id_ok(skill_id) {
+        return None;
+    }
+    let skills_dir = root.join(agent_id).join("skills");
+    let skill_subdir = skills_dir.join(skill_id);
+    let dir_skill = skill_subdir.join("SKILL.md");
+    if fs::symlink_metadata(&skill_subdir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Some(dir_skill);
+    }
+    if fs::symlink_metadata(&dir_skill).is_ok() {
+        return Some(dir_skill);
+    }
+    let flat_skill = skills_dir.join(format!("{skill_id}.md"));
+    if fs::symlink_metadata(&flat_skill).is_ok() {
+        return Some(flat_skill);
+    }
+    None
+}
+
+fn is_symlink_skill_dir(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
+        && path
+            .parent()
+            .and_then(|p| fs::symlink_metadata(p).ok())
+            .is_some_and(|m| m.file_type().is_symlink())
+}
+
 pub(crate) fn read_skill_source(path: &Path) -> Result<Option<String>, AgentMindError> {
+    if is_symlink_skill_dir(path) {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Agent data could not be opened safely.",
+        ));
+    }
     match read_regular(path) {
         Ok(None) => Ok(None),
         Ok(Some(bytes)) if bytes.len() > SKILL_BYTE_LIMIT => Err(AgentMindError::new(
@@ -577,7 +670,20 @@ pub(crate) fn store_skill_file(
             "The agent data exceeds Kite's safe limit.",
         ));
     }
-    let path = skill_path(root, agent_id, skill_id);
+    let path = match resolve_skill_file(root, agent_id, skill_id) {
+        Some(existing)
+            if existing.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") =>
+        {
+            if is_symlink_skill_dir(&existing) {
+                return Err(AgentMindError::new(
+                    "agent_data_unsafe",
+                    "Agent data could not be opened safely.",
+                ));
+            }
+            existing
+        }
+        _ => skill_path(root, agent_id, skill_id),
+    };
     prepare_file(root, &path)?;
     fs::write(&path, source).map_err(|_| {
         AgentMindError::new(
@@ -602,7 +708,12 @@ pub(crate) fn skill_document(skill_id: &str, source: &str, path: &Path) -> Value
 pub(crate) fn load_agent_skill_at(root: &Path, agent_id: &str, skill_id: &str) -> Result<Value, AgentMindError> {
     ensure_agent_id(agent_id)?;
     ensure_skill_id(skill_id)?;
-    let path = skill_path(root, agent_id, skill_id);
+    let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+        return Err(AgentMindError::new(
+            "agent_data_unreadable",
+            "That skill does not exist.",
+        ));
+    };
     let Some(source) = read_skill_source(&path)? else {
         return Err(AgentMindError::new(
             "agent_data_unreadable",
@@ -621,7 +732,14 @@ pub(crate) fn write_agent_skill_at(
 ) -> Result<Value, AgentMindError> {
     ensure_agent_id(agent_id)?;
     ensure_skill_id(skill_id)?;
-    let path = skill_path(root, agent_id, skill_id);
+    let path = resolve_skill_file(root, agent_id, skill_id)
+        .unwrap_or_else(|| skill_path(root, agent_id, skill_id));
+    if is_symlink_skill_dir(&path) {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Agent data could not be opened safely.",
+        ));
+    }
     if source.trim().is_empty() {
         if let Some(existing) = read_skill_source(&path)? {
             if !existing.trim().is_empty() {
@@ -645,7 +763,12 @@ pub(crate) fn remove_agent_skill_at(
 ) -> Result<Value, AgentMindError> {
     ensure_agent_id(agent_id)?;
     ensure_skill_id(skill_id)?;
-    let path = skill_path(root, agent_id, skill_id);
+    let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+        return Err(AgentMindError::new(
+            "agent_data_unreadable",
+            "That skill does not exist.",
+        ));
+    };
     let Some(source) = read_skill_source(&path)? else {
         return Err(AgentMindError::new(
             "agent_data_unreadable",
@@ -658,7 +781,9 @@ pub(crate) fn remove_agent_skill_at(
             "This agent data changed. Reload it before saving again.",
         ));
     }
-    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+        || is_symlink_skill_dir(&path)
+    {
         return Err(AgentMindError::new(
             "agent_data_unsafe",
             "Agent data could not be opened safely.",
@@ -670,6 +795,11 @@ pub(crate) fn remove_agent_skill_at(
             "Kite could not complete the agent data operation.",
         )
     })?;
+    if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+        if let Some(skill_dir) = path.parent() {
+            let _ = fs::remove_dir(skill_dir);
+        }
+    }
     let agent_dir = root.join(agent_id);
     let mut meta = read_skills_meta(&agent_dir);
     if meta.remove(skill_id).is_some() {
@@ -691,7 +821,12 @@ pub(crate) fn set_agent_skill_enabled_at(
 ) -> Result<Value, AgentMindError> {
     ensure_agent_id(agent_id)?;
     ensure_skill_id(skill_id)?;
-    let path = skill_path(root, agent_id, skill_id);
+    let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+        return Err(AgentMindError::new(
+            "agent_data_unreadable",
+            "That skill does not exist.",
+        ));
+    };
     if read_skill_source(&path)?.is_none() {
         return Err(AgentMindError::new(
             "agent_data_unreadable",
@@ -1225,7 +1360,7 @@ pub fn capture_skill_from_chat_at(
     let base_slug = slugify_skill_name(&clean_name);
     let mut skill_id = base_slug.clone();
     let mut suffix = 2usize;
-    while skill_path(root, agent_id, &skill_id).exists() {
+    while resolve_skill_file(root, agent_id, &skill_id).is_some() {
         let prefix: String = base_slug.chars().take(52).collect();
         skill_id = format!("{prefix}-{suffix}");
         suffix += 1;

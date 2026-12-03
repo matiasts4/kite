@@ -20,6 +20,9 @@ const MAX_NAME_CHARS: usize = 160;
 const MAX_NAME_BYTES: usize = 1024;
 const MAX_PROMPT_CHARS: usize = 64_000;
 const MAX_PROMPT_BYTES: usize = 262_144;
+const MAX_PRECHECK_CHARS: usize = 2048;
+const MAX_PRECHECK_BYTES: usize = 8192;
+const PRECHECK_TIMEOUT_SECS: u64 = 15;
 const MIN_INTERVAL_SECONDS: f64 = 900.0;
 const MAX_INTERVAL_SECONDS: f64 = 9_007_199_254_740_991.0 / 1000.0;
 const MAX_REMEMBERED_RUN_REQUESTS: usize = 256;
@@ -484,6 +487,209 @@ fn validate_permission_mode(value: Option<&Value>) -> RoutineResult<String> {
             Ok(mode.clone())
         }
         Some(_) => Err(invalid("Routine permission mode is invalid.")),
+    }
+}
+
+fn validate_precheck_command(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.chars().count() > MAX_PRECHECK_CHARS
+                || trimmed.len() > MAX_PRECHECK_BYTES
+                || has_disallowed_control(trimmed, false)
+            {
+                return Err(invalid("Precheck command exceeds safe limit."));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(invalid("Precheck command must be a string.")),
+    }
+}
+
+fn validate_one_shot(value: Option<&Value>) -> RoutineResult<bool> {
+    match value {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(invalid("Routine oneShot must be a boolean.")),
+    }
+}
+
+fn validate_deadline_unix_ms(value: Option<&Value>) -> RoutineResult<Option<i64>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => num
+            .as_i64()
+            .filter(|ts| *ts > 0)
+            .map(Some)
+            .ok_or_else(|| invalid("Routine deadlineUnixMs must be a positive timestamp.")),
+        Some(_) => Err(invalid("Routine deadlineUnixMs must be a positive timestamp.")),
+    }
+}
+
+fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if matches!(trimmed, "standard" | "look_around" | "watch_pr") {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                Err(invalid("Routine mode is invalid."))
+            }
+        }
+        Some(_) => Err(invalid("Routine mode is invalid.")),
+    }
+}
+
+fn effective_routine_mode(record: &Value) -> &str {
+    record
+        .get("routineMode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("standard")
+}
+
+fn effective_permission_mode(record: &Value) -> String {
+    if effective_routine_mode(record) == "look_around" {
+        return "readOnly".to_string();
+    }
+    validate_permission_mode(record.get("permissionMode"))
+        .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string())
+}
+
+fn compile_routine_prompt(agent_id: &str, record: &Value) -> String {
+    let base = record
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if effective_routine_mode(record) == "look_around" {
+        let suffix = crate::agent_suggestions::build_look_around_instruction_suffix(agent_id);
+        if base.is_empty() {
+            suffix
+        } else {
+            format!("{base}\n\n{suffix}")
+        }
+    } else {
+        base.to_string()
+    }
+}
+
+pub(crate) fn is_routine_expired(record: &Value, now: i64) -> bool {
+    record
+        .get("deadlineUnixMs")
+        .and_then(Value::as_i64)
+        .is_some_and(|deadline| now >= deadline)
+}
+
+pub(crate) fn apply_oneshot_disable_in_list(
+    list: &mut [Value],
+    agent_id: &str,
+    routine_id: &str,
+) -> bool {
+    let Some(record) = list
+        .iter_mut()
+        .find(|item| is_routine(item, agent_id, routine_id))
+    else {
+        return false;
+    };
+    if record.get("oneShot").and_then(Value::as_bool) == Some(true)
+        && record.get("enabled").and_then(Value::as_bool) == Some(true)
+    {
+        record["enabled"] = json!(false);
+        return true;
+    }
+    false
+}
+
+fn resolve_routine_cwd(workspace: Option<&str>) -> Option<PathBuf> {
+    let ws = workspace.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(mapped) = crate::persist::workspace_path(ws) {
+        let pb = PathBuf::from(mapped);
+        if pb.is_dir() {
+            return Some(pb);
+        }
+    }
+    let direct = PathBuf::from(ws);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    None
+}
+
+pub(crate) fn run_precheck_command(
+    command: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<(), (i32, String)> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = std::process::Command::new("cmd.exe");
+        c.arg("/S").arg("/C").raw_arg(format!("\"{command}\""));
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return Err((-1, format!("Precheck exited with code -1 (0 tokens used): {err}")));
+        }
+    };
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                let code = status.code().unwrap_or(-1);
+                return Err((code, format!("Precheck exited with code {code} (0 tokens used)")));
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err((
+                        -1,
+                        format!(
+                            "Precheck exited with code -1 (0 tokens used): timed out after {}s",
+                            timeout.as_secs()
+                        ),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err((-1, format!("Precheck exited with code -1 (0 tokens used): {err}")));
+            }
+        }
     }
 }
 
@@ -1026,28 +1232,22 @@ fn spawn_routine_settlement_waiter(
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(3) as i64;
-    let timeout_secs = crate::agents::load_agent_autonomy_config(&agent_id)
-        .max_duration_secs
-        .unwrap_or(1800)
-        .clamp(30, 7200);
-    let timeout = Duration::from_secs(timeout_secs);
+    let timeout = crate::chat::runtime::spawn::autonomous_outer_wait_timeout(
+        crate::agents::load_agent_autonomy_config(&agent_id).max_duration_secs,
+        1800,
+    );
     let name = routine
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or("Routine")
         .to_string();
-    let prompt = routine
-        .get("prompt")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let prompt = compile_routine_prompt(&agent_id, &routine);
     let workspace = routine
         .get("workspaceId")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let permission_mode = validate_permission_mode(routine.get("permissionMode"))
-        .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string());
+    let permission_mode = effective_permission_mode(&routine);
+    let is_look_around = effective_routine_mode(&routine) == "look_around";
 
     std::thread::spawn(move || {
         let _guard = InFlightRoutineGuard(routine_id.clone());
@@ -1090,6 +1290,21 @@ fn spawn_routine_settlement_waiter(
             );
 
             if settled_clean {
+                if is_look_around && ok {
+                    let _ = crate::agent_suggestions::extract_suggestions_from_output(
+                        &agent_id,
+                        Some(&routine_id),
+                        workspace.as_deref(),
+                        &assistant_text,
+                    );
+                }
+                let disabled_one_shot = {
+                    let mut list = routines().lock().unwrap();
+                    apply_oneshot_disable_in_list(&mut list, &agent_id, &routine_id)
+                };
+                if disabled_one_shot {
+                    persist();
+                }
                 break;
             }
 
@@ -1215,13 +1430,13 @@ fn execute_routine_record_with_meta(
     trigger_kind: &str,
     retry_attempt: i64,
 ) -> RoutineResult<(String, String)> {
-    let prompt = routine
+    let base_prompt = routine
         .get("prompt")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_string();
-    if prompt.is_empty() {
+    if base_prompt.is_empty() {
         return Err(invalid("Routine prompt is required."));
     }
     let name = routine
@@ -1233,8 +1448,88 @@ fn execute_routine_record_with_meta(
         .get("workspaceId")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let permission_mode = validate_permission_mode(routine.get("permissionMode"))
-        .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string());
+    let permission_mode = effective_permission_mode(routine);
+    let now = now_ms();
+
+    if is_routine_expired(routine, now) {
+        let run_id = Uuid::new_v4().to_string();
+        {
+            let mut list = routines().lock().unwrap();
+            if let Some(record) = list
+                .iter_mut()
+                .find(|record| is_routine(record, agent_id, routine_id))
+            {
+                record["enabled"] = json!(false);
+                record["lastError"] = Value::Null;
+            }
+        }
+        persist();
+        let _ = record_routine_run(&RoutineRunRecord {
+            run_id: run_id.clone(),
+            routine_id: routine_id.to_string(),
+            agent_id: agent_id.to_string(),
+            trigger_kind: trigger_kind.to_string(),
+            status: "skipped".to_string(),
+            started_at_unix_ms: now,
+            finished_at_unix_ms: Some(now),
+            thread_id: None,
+            summary: Some("Routine deadline expired".to_string()),
+            changed_files_count: 0,
+            retry_attempt,
+            error: None,
+        });
+        if let Ok(mut in_flight) = in_flight_routines().lock() {
+            in_flight.remove(routine_id);
+        }
+        return Ok((String::new(), run_id));
+    }
+
+    if let Some(precheck_cmd) = validate_precheck_command(routine.get("precheckCommand"))? {
+        let cwd = resolve_routine_cwd(workspace.as_deref());
+        if let Err((_code, summary_msg)) = run_precheck_command(
+            &precheck_cmd,
+            cwd.as_deref(),
+            Duration::from_secs(PRECHECK_TIMEOUT_SECS),
+        ) {
+            let run_id = Uuid::new_v4().to_string();
+            let finish_now = now_ms();
+            let _ = record_routine_run(&RoutineRunRecord {
+                run_id: run_id.clone(),
+                routine_id: routine_id.to_string(),
+                agent_id: agent_id.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                status: "skipped".to_string(),
+                started_at_unix_ms: now,
+                finished_at_unix_ms: Some(finish_now),
+                thread_id: None,
+                summary: Some(summary_msg),
+                changed_files_count: 0,
+                retry_attempt,
+                error: None,
+            });
+            {
+                let mut list = routines().lock().unwrap();
+                if let Some(record) = list
+                    .iter_mut()
+                    .find(|record| is_routine(record, agent_id, routine_id))
+                {
+                    record["lastRunAtUnixMs"] = json!(now);
+                    record["lastError"] = Value::Null;
+                    if record.get("enabled").and_then(Value::as_bool) == Some(true) {
+                        let next = next_run_after(&record["cadence"], now);
+                        record["nextRunAtUnixMs"] = json!(next);
+                    }
+                }
+            }
+            persist();
+            if let Ok(mut in_flight) = in_flight_routines().lock() {
+                in_flight.remove(routine_id);
+            }
+            return Ok((String::new(), run_id));
+        }
+    }
+
+    let prompt = compile_routine_prompt(agent_id, routine);
     let agent_profile = {
         let roster = agents().lock().unwrap();
         roster.iter().find(|agent| agent.id == agent_id).cloned()
@@ -1247,7 +1542,6 @@ fn execute_routine_record_with_meta(
                 "routine_runtime_unavailable",
                 "Routine runs are unavailable in this Kite Code build.",
             );
-            let now = now_ms();
             let _ = record_routine_run(&RoutineRunRecord {
                 run_id: Uuid::new_v4().to_string(),
                 routine_id: routine_id.to_string(),
@@ -1266,7 +1560,7 @@ fn execute_routine_record_with_meta(
         }
     };
 
-    let now = now_ms();
+    let launch_now = now_ms();
     let (thread_id, run_id) = match launch_routine_chat_turn(
         agent_id,
         routine_id,
@@ -1286,8 +1580,8 @@ fn execute_routine_record_with_meta(
                 agent_id: agent_id.to_string(),
                 trigger_kind: trigger_kind.to_string(),
                 status: "failed".to_string(),
-                started_at_unix_ms: now,
-                finished_at_unix_ms: Some(now),
+                started_at_unix_ms: launch_now,
+                finished_at_unix_ms: Some(launch_now),
                 thread_id: None,
                 summary: Some(format!("Routine '{name}' could not start chat turn.")),
                 changed_files_count: 0,
@@ -1308,7 +1602,7 @@ fn execute_routine_record_with_meta(
         agent_id: agent_id.to_string(),
         trigger_kind: trigger_kind.to_string(),
         status: "running".to_string(),
-        started_at_unix_ms: now,
+        started_at_unix_ms: launch_now,
         finished_at_unix_ms: None,
         thread_id: Some(thread_id.clone()),
         summary: Some(format!("Routine '{name}' running ({trigger_kind}).")),
@@ -1323,11 +1617,11 @@ fn execute_routine_record_with_meta(
             .iter_mut()
             .find(|record| is_routine(record, agent_id, routine_id))
         {
-            record["lastRunAtUnixMs"] = json!(now);
+            record["lastRunAtUnixMs"] = json!(launch_now);
             record["lastRunThreadId"] = json!(thread_id);
             record["lastError"] = Value::Null;
             if record.get("enabled").and_then(Value::as_bool) == Some(true) {
-                let next = next_run_after(&record["cadence"], now);
+                let next = next_run_after(&record["cadence"], launch_now);
                 record["nextRunAtUnixMs"] = json!(next);
             }
         }
@@ -1343,7 +1637,7 @@ fn execute_routine_record_with_meta(
         trigger_kind.to_string(),
         thread_id.clone(),
         run_id.clone(),
-        now,
+        launch_now,
         retry_attempt,
     );
 
@@ -1663,6 +1957,9 @@ where
                 if rec.get("enabled").and_then(Value::as_bool) != Some(true) {
                     return None;
                 }
+                if is_routine_expired(rec, now) {
+                    return None;
+                }
                 let cad = rec.get("cadence")?;
                 if cad.get("kind").and_then(Value::as_str) != Some("event") {
                     return None;
@@ -1904,7 +2201,14 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
     )?;
     let cadence = validate_cadence(draft.get("cadence"))?;
     let workspace = validate_workspace(draft.get("workspaceId"))?;
-    let permission_mode = validate_permission_mode(draft.get("permissionMode"))?;
+    let precheck_command = validate_precheck_command(draft.get("precheckCommand"))?;
+    let one_shot = validate_one_shot(draft.get("oneShot"))?;
+    let deadline_unix_ms = validate_deadline_unix_ms(draft.get("deadlineUnixMs"))?;
+    let routine_mode = validate_routine_mode(draft.get("routineMode"))?;
+    let mut permission_mode = validate_permission_mode(draft.get("permissionMode"))?;
+    if routine_mode.as_deref() == Some("look_around") {
+        permission_mode = "readOnly".to_string();
+    }
     let max_retries = validate_max_retries(draft.get("maxRetries"))?;
     let output_actions = validate_output_actions(draft.get("outputActions"))?;
     let trigger_type = draft
@@ -1939,6 +2243,10 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         "maxRetries": max_retries,
         "outputActions": output_actions,
         "notifyTeammateId": notify_teammate_id,
+        "precheckCommand": precheck_command,
+        "oneShot": one_shot,
+        "deadlineUnixMs": deadline_unix_ms,
+        "routineMode": routine_mode,
         "enabled": true,
         "author": "builder",
         "workspaceId": workspace,
@@ -2007,6 +2315,26 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let next_precheck_command = if update.get("precheckCommand").is_some() {
+        Some(validate_precheck_command(update.get("precheckCommand"))?)
+    } else {
+        None
+    };
+    let next_one_shot = if update.get("oneShot").is_some() {
+        Some(validate_one_shot(update.get("oneShot"))?)
+    } else {
+        None
+    };
+    let next_deadline_unix_ms = if update.get("deadlineUnixMs").is_some() {
+        Some(validate_deadline_unix_ms(update.get("deadlineUnixMs"))?)
+    } else {
+        None
+    };
+    let next_routine_mode = if update.get("routineMode").is_some() {
+        Some(validate_routine_mode(update.get("routineMode"))?)
+    } else {
+        None
+    };
     let next_teammate_id = update
         .get("notifyTeammateId")
         .and_then(Value::as_str)
@@ -2041,6 +2369,21 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         }
         if let Some(tm) = next_teammate_id {
             record["notifyTeammateId"] = json!(tm);
+        }
+        if let Some(cmd_opt) = next_precheck_command {
+            record["precheckCommand"] = json!(cmd_opt);
+        }
+        if let Some(flag) = next_one_shot {
+            record["oneShot"] = json!(flag);
+        }
+        if let Some(deadline_opt) = next_deadline_unix_ms {
+            record["deadlineUnixMs"] = json!(deadline_opt);
+        }
+        if let Some(mode_opt) = next_routine_mode {
+            record["routineMode"] = json!(mode_opt);
+        }
+        if effective_routine_mode(record) == "look_around" {
+            record["permissionMode"] = json!("readOnly");
         }
         if record.get("enabled").and_then(Value::as_bool) == Some(true) {
             record["nextRunAtUnixMs"] = json!(next_run_after(&cadence, now));
@@ -2093,9 +2436,21 @@ pub fn run_routine_now(request: Option<Value>) -> RoutineResult<Value> {
     }
     match start_routine_run(&agent_id, &routine_id, &expected) {
         Ok((thread_id, run_id)) => {
+            if thread_id.is_empty() {
+                release_run_request(&request_id);
+                return Ok(json!({
+                    "started": false,
+                    "skipped": true,
+                    "replayed": false,
+                    "threadId": Value::Null,
+                    "runId": run_id,
+                    "snapshot": routine_collection_snapshot()
+                }));
+            }
             complete_run_request(&request_id, &routine_id, &thread_id);
             Ok(json!({
                 "started": true,
+                "skipped": false,
                 "replayed": false,
                 "threadId": thread_id,
                 "runId": run_id,
@@ -2165,19 +2520,30 @@ fn is_routine_currently_running(record: &Value) -> bool {
     false
 }
 
-fn select_and_advance_due_routines<F, G>(
+fn select_and_advance_due_routines_with_expired<F, G>(
     list: &mut [Value],
     now: i64,
     allows_scheduling: F,
     is_running: G,
-) -> Vec<(String, String)>
+) -> (Vec<(String, String)>, Vec<(String, String)>)
 where
     F: Fn(&str) -> bool,
     G: Fn(&Value) -> bool,
 {
     let mut due = Vec::new();
+    let mut expired = Vec::new();
     for record in list.iter_mut() {
         if record.get("enabled").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        if is_routine_expired(record, now) {
+            record["enabled"] = json!(false);
+            if let (Some(agent_id), Some(routine_id)) = (
+                record.get("agentId").and_then(Value::as_str).map(str::to_string),
+                record.get("id").and_then(Value::as_str).map(str::to_string),
+            ) {
+                expired.push((agent_id, routine_id));
+            }
             continue;
         }
         if record
@@ -2211,45 +2577,80 @@ where
         record["nextRunAtUnixMs"] = json!(next);
         due.push((agent_id, routine_id));
     }
-    due
+    (due, expired)
+}
+
+#[allow(dead_code)]
+fn select_and_advance_due_routines<F, G>(
+    list: &mut [Value],
+    now: i64,
+    allows_scheduling: F,
+    is_running: G,
+) -> Vec<(String, String)>
+where
+    F: Fn(&str) -> bool,
+    G: Fn(&Value) -> bool,
+{
+    select_and_advance_due_routines_with_expired(list, now, allows_scheduling, is_running).0
 }
 
 pub fn tick_due_routines_at(now: i64) -> usize {
-    let due: Vec<(String, String, Value)> = {
+    let (due, expired): (Vec<(String, String, Value)>, Vec<(String, String)>) = {
         let mut list = routines().lock().unwrap();
-        let selected = select_and_advance_due_routines(
+        let (selected, expired) = select_and_advance_due_routines_with_expired(
             &mut list,
             now,
             agent_allows_scheduling,
             is_routine_currently_running,
         );
         if selected.is_empty() {
-            return 0;
-        }
-        let mut pairs = Vec::with_capacity(selected.len());
-        if let Ok(mut in_flight) = in_flight_routines().lock() {
-            for (agent_id, routine_id) in selected {
-                if !in_flight.insert(routine_id.clone()) {
-                    continue;
-                }
-                if let Some(record) = list
-                    .iter()
-                    .find(|record| is_routine(record, &agent_id, &routine_id))
-                    .cloned()
-                {
-                    pairs.push((agent_id, routine_id, record));
-                } else {
-                    in_flight.remove(&routine_id);
+            (Vec::new(), expired)
+        } else {
+            let mut pairs = Vec::with_capacity(selected.len());
+            if let Ok(mut in_flight) = in_flight_routines().lock() {
+                for (agent_id, routine_id) in selected {
+                    if !in_flight.insert(routine_id.clone()) {
+                        continue;
+                    }
+                    if let Some(record) = list
+                        .iter()
+                        .find(|record| is_routine(record, &agent_id, &routine_id))
+                        .cloned()
+                    {
+                        pairs.push((agent_id, routine_id, record));
+                    } else {
+                        in_flight.remove(&routine_id);
+                    }
                 }
             }
+            (pairs, expired)
         }
-        pairs
     };
+
+    for (agent_id, routine_id) in &expired {
+        let _ = record_routine_run(&RoutineRunRecord {
+            run_id: Uuid::new_v4().to_string(),
+            routine_id: routine_id.clone(),
+            agent_id: agent_id.clone(),
+            trigger_kind: "schedule".to_string(),
+            status: "skipped".to_string(),
+            started_at_unix_ms: now,
+            finished_at_unix_ms: Some(now),
+            thread_id: None,
+            summary: Some("Routine deadline expired".to_string()),
+            changed_files_count: 0,
+            retry_attempt: 0,
+            error: None,
+        });
+    }
+
+    if !expired.is_empty() || !due.is_empty() {
+        persist();
+    }
 
     if due.is_empty() {
         return 0;
     }
-    persist();
 
     let mut triggered = 0usize;
     for (agent_id, routine_id, record) in due {
@@ -3081,5 +3482,115 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|item| !(item["id"] == seeded_id.as_str() && item["agentId"] == owner_agent_id.as_str()));
+    }
+
+    #[test]
+    fn precheck_command_passes_on_zero_and_skips_on_nonzero() {
+        let cwd = std::env::temp_dir();
+        let ok = run_precheck_command("exit 0", Some(&cwd), Duration::from_secs(5));
+        assert!(ok.is_ok(), "exit 0 precheck should pass: {ok:?}");
+
+        let err = run_precheck_command("exit 7", Some(&cwd), Duration::from_secs(5))
+            .expect_err("non-zero exit should skip");
+        assert_eq!(err.0, 7);
+        assert!(err.1.contains("Precheck exited with code 7 (0 tokens used)"));
+    }
+
+    #[test]
+    fn oneshot_disables_routine_only_on_non_skipped_completion() {
+        let mut list = vec![
+            json!({
+                "id": "r-one",
+                "agentId": "a-1",
+                "enabled": true,
+                "oneShot": true,
+            }),
+            json!({
+                "id": "r-repeat",
+                "agentId": "a-1",
+                "enabled": true,
+                "oneShot": false,
+            }),
+        ];
+
+        assert!(apply_oneshot_disable_in_list(&mut list, "a-1", "r-one"));
+        assert_eq!(list[0]["enabled"], json!(false));
+        assert!(!apply_oneshot_disable_in_list(&mut list, "a-1", "r-one"));
+        assert!(!apply_oneshot_disable_in_list(&mut list, "a-1", "r-repeat"));
+        assert_eq!(list[1]["enabled"], json!(true));
+    }
+
+    #[test]
+    fn deadline_unix_ms_expires_due_routines_in_scheduler() {
+        let now = 20_000_000i64;
+        let mut list = vec![
+            json!({
+                "id": "r-expired",
+                "agentId": "a-1",
+                "name": "Expired",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "nextRunAtUnixMs": now - 1000,
+                "deadlineUnixMs": now,
+            }),
+            json!({
+                "id": "r-active",
+                "agentId": "a-1",
+                "name": "Active",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "nextRunAtUnixMs": now - 1000,
+                "deadlineUnixMs": now + 60_000,
+            }),
+        ];
+
+        let (due, expired) = select_and_advance_due_routines_with_expired(
+            &mut list,
+            now,
+            |_| true,
+            |_| false,
+        );
+
+        assert_eq!(due, vec![("a-1".to_string(), "r-active".to_string())]);
+        assert_eq!(expired, vec![("a-1".to_string(), "r-expired".to_string())]);
+        assert_eq!(list[0]["enabled"], json!(false));
+        assert_eq!(list[1]["enabled"], json!(true));
+    }
+
+    #[test]
+    fn routine_mode_look_around_forces_read_only_and_validation_checks_fields() {
+        assert_eq!(validate_routine_mode(None).unwrap(), None);
+        assert_eq!(
+            validate_routine_mode(Some(&json!("look_around"))).unwrap().as_deref(),
+            Some("look_around")
+        );
+        assert_eq!(
+            validate_routine_mode(Some(&json!("watch_pr"))).unwrap().as_deref(),
+            Some("watch_pr")
+        );
+        assert!(validate_routine_mode(Some(&json!("bad_mode"))).is_err());
+
+        assert_eq!(validate_precheck_command(Some(&json!("   "))).unwrap(), None);
+        assert_eq!(
+            validate_precheck_command(Some(&json!("  git status --porcelain  ")))
+                .unwrap()
+                .as_deref(),
+            Some("git status --porcelain")
+        );
+        assert!(validate_precheck_command(Some(&json!("line1\nline2"))).is_err());
+        assert!(validate_deadline_unix_ms(Some(&json!(0))).is_err());
+        assert_eq!(validate_deadline_unix_ms(Some(&json!(1_700_000_000_000i64))).unwrap(), Some(1_700_000_000_000));
+
+        let look_around_routine = json!({
+            "routineMode": "look_around",
+            "permissionMode": "fullAccess",
+            "prompt": "Sweep codebase"
+        });
+        assert_eq!(effective_permission_mode(&look_around_routine), "readOnly");
+        let compiled = compile_routine_prompt("agent-nonexistent-test", &look_around_routine);
+        assert!(compiled.contains("Sweep codebase"));
+        assert!(compiled.contains("[Look-Around Mode (Read-Only)]"));
     }
 }

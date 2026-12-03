@@ -21,6 +21,11 @@ vi.mock('../../../lib/ipc', async () => {
   };
 });
 
+vi.mock('../../../lib/ipc/core', () => ({
+  invokeCommand: (...args: unknown[]) => mockInvokeCommand(...args),
+  isTauriEnvironment: () => true,
+}));
+
 describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
   beforeEach(() => {
     mockInvoke.mockReset();
@@ -233,7 +238,7 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
     });
   });
 
-  it('surfaces ONLY Ship Guard and Discovery Architect for 1-click install in AgentCreatePane', async () => {
+  it('surfaces Ship Guard and Discovery Architect in unified AgentCreatePane Templates Gallery without legacy duplicate banner', async () => {
     expect(RECOMMENDED_SPECIALIST_TEMPLATES.map((t) => t.id)).toEqual([
       'ship-guard',
       'discovery-architect',
@@ -255,13 +260,19 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
       if (cmd === 'list_chat_provider_models') {
         return { models: [], catalogState: 'empty' };
       }
-      if (cmd === 'install_curated_agent_template') {
+      if (cmd === 'list_agent_template_catalog') {
+        return { schemaVersion: 1, categories: [], skills: [], templates: [] };
+      }
+      if (cmd === 'install_agent_template_with_parts') {
         return {
           installed: true,
           created: true,
           templateId: 'ship-guard',
           agentId: 'ag-guard',
           agent: createdProfile,
+          installedSkillIds: [],
+          seededRoutineIds: [],
+          soulWritten: true,
         };
       }
       return {};
@@ -270,18 +281,24 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
     const onCreated = vi.fn();
     render(<AgentCreatePane onCreated={onCreated} onCancel={vi.fn()} />);
 
-    expect(screen.getByText('Install Recommended Specialist (Antigravity)')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Install Ship Guard' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Install Discovery Architect' })).toBeInTheDocument();
+    expect(screen.getByTestId('agent-templates-gallery')).toBeInTheDocument();
+    expect(screen.queryByText('Install Recommended Specialist (Antigravity)')).toBeNull();
+    expect(screen.getByRole('option', { name: /Ship Guard/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Discovery Architect/i })).toBeInTheDocument();
     expect(screen.queryByText(/Blind Judge/i)).toBeNull();
     expect(screen.queryByText(/Bug & QA Hunter/i)).toBeNull();
     expect(screen.queryByText(/Repo Watchdog/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Install Ship Guard' }));
+    fireEvent.click(screen.getByRole('option', { name: /Ship Guard/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create from Template/i }));
     await waitFor(() => {
-      expect(mockInvokeCommand).toHaveBeenCalledWith('install_curated_agent_template', {
-        templateId: 'ship-guard',
-      });
+      expect(mockInvokeCommand).toHaveBeenCalledWith(
+        'install_agent_template_with_parts',
+        expect.objectContaining({
+          templateId: 'ship-guard',
+          confirmedByBuilder: true,
+        })
+      );
       expect(onCreated).toHaveBeenCalledWith(createdProfile);
     });
   });

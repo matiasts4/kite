@@ -1,0 +1,786 @@
+use crate::persist::body;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use uuid::Uuid;
+
+const MAX_SUGGESTIONS_PER_AGENT: usize = 100;
+const MAX_TITLE_CHARS: usize = 240;
+const MAX_WHY_CHARS: usize = 2000;
+const MAX_ASK_CHARS: usize = 8000;
+const MAX_LINK_CHARS: usize = 2048;
+
+static SUGGESTIONS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn suggestions_lock() -> &'static Mutex<()> {
+    SUGGESTIONS_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSuggestion {
+    pub id: String,
+    pub agent_id: String,
+    pub title: String,
+    pub why: String,
+    pub ask: String,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub source_routine_id: Option<String>,
+    pub status: String,
+    pub created_at_unix_ms: i64,
+    #[serde(default)]
+    pub decided_at_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSuggestionsStore {
+    #[serde(default)]
+    pub suggestions: Vec<AgentSuggestion>,
+    #[serde(default)]
+    pub dismissed_titles: Vec<String>,
+}
+
+fn validate_agent_id(agent_id: &str) -> Result<String, String> {
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+        || trimmed.chars().any(|ch| ch.is_control())
+    {
+        return Err("Invalid agentId.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn normalize_suggestion_title(title: &str) -> String {
+    title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn clamp_trimmed(raw: &str, max_chars: usize) -> String {
+    raw.trim().chars().take(max_chars).collect()
+}
+
+fn suggestions_file_at(root: &Path, agent_id: &str) -> PathBuf {
+    root.join(agent_id).join("suggestions.json")
+}
+
+pub fn load_suggestions_store_at(root: &Path, agent_id: &str) -> AgentSuggestionsStore {
+    let Ok(safe_id) = validate_agent_id(agent_id) else {
+        return AgentSuggestionsStore::default();
+    };
+    let path = suggestions_file_at(root, &safe_id);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return AgentSuggestionsStore::default();
+    };
+    serde_json::from_str::<AgentSuggestionsStore>(&raw).unwrap_or_default()
+}
+
+fn save_suggestions_store_at(
+    root: &Path,
+    agent_id: &str,
+    store: &AgentSuggestionsStore,
+) -> Result<(), String> {
+    let safe_id = validate_agent_id(agent_id)?;
+    let path = suggestions_file_at(root, &safe_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create suggestions directory: {e}"))?;
+    }
+    let payload = serde_json::to_string_pretty(store)
+        .map_err(|e| format!("Failed to serialize suggestions store: {e}"))?;
+    let tmp = path.with_extension(format!("json.tmp.{}", Uuid::new_v4().simple()));
+    fs::write(&tmp, payload.as_bytes())
+        .map_err(|e| format!("Failed to write suggestions file: {e}"))?;
+    if fs::rename(&tmp, &path).is_err() {
+        fs::write(&path, payload.as_bytes())
+            .map_err(|e| format!("Failed to persist suggestions file: {e}"))?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+fn is_title_suppressed(store: &AgentSuggestionsStore, normalized_title: &str) -> bool {
+    if normalized_title.is_empty() {
+        return true;
+    }
+    if store
+        .dismissed_titles
+        .iter()
+        .any(|t| normalize_suggestion_title(t) == normalized_title)
+    {
+        return true;
+    }
+    store
+        .suggestions
+        .iter()
+        .any(|s| s.status == "pending" && normalize_suggestion_title(&s.title) == normalized_title)
+}
+
+fn count_pending(store: &AgentSuggestionsStore) -> usize {
+    store
+        .suggestions
+        .iter()
+        .filter(|s| s.status == "pending")
+        .count()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParsedSuggestionPayload {
+    title: Option<String>,
+    why: Option<String>,
+    ask: Option<String>,
+    link: Option<String>,
+}
+
+fn strip_optional_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .find('\n')
+            .map(|idx| &rest[idx + 1..])
+            .unwrap_or(rest);
+        if let Some(body) = after_lang.strip_suffix("```") {
+            return body.trim();
+        }
+    }
+    trimmed
+}
+
+fn parse_suggestion_blocks(output: &str) -> Vec<(String, String, String, Option<String>)> {
+    let mut results = Vec::new();
+    let marker = ":::suggestion";
+    let mut cursor = 0usize;
+
+    while let Some(rel_start) = output[cursor..].find(marker) {
+        let content_start = cursor + rel_start + marker.len();
+        let Some(rel_end) = output[content_start..].find(":::") else {
+            break;
+        };
+        let block_raw = &output[content_start..content_start + rel_end];
+        cursor = content_start + rel_end + 3;
+
+        let cleaned = strip_optional_code_fence(block_raw);
+        let Ok(parsed) = serde_json::from_str::<ParsedSuggestionPayload>(cleaned) else {
+            continue;
+        };
+        let title = clamp_trimmed(parsed.title.as_deref().unwrap_or(""), MAX_TITLE_CHARS);
+        if title.is_empty() {
+            continue;
+        }
+        let why = clamp_trimmed(parsed.why.as_deref().unwrap_or(""), MAX_WHY_CHARS);
+        let raw_ask = clamp_trimmed(parsed.ask.as_deref().unwrap_or(""), MAX_ASK_CHARS);
+        let ask = if raw_ask.is_empty() {
+            title.clone()
+        } else {
+            raw_ask
+        };
+        let link = parsed
+            .link
+            .as_deref()
+            .map(|l| clamp_trimmed(l, MAX_LINK_CHARS))
+            .filter(|l| !l.is_empty());
+        results.push((title, why, ask, link));
+    }
+
+    results
+}
+
+pub fn build_look_around_instruction_suffix_at(root: &Path, agent_id: &str) -> String {
+    let store = load_suggestions_store_at(root, agent_id);
+    let mut lines = vec![
+        "[Look-Around Mode (Read-Only)]".to_string(),
+        "Perform a read-only inspection of the repository, recent changes, tests, or open work without modifying files or running destructive commands.".to_string(),
+        "For each actionable improvement or issue worth proposing, emit a suggestion block in this exact format:".to_string(),
+        ":::suggestion".to_string(),
+        "{\"title\": \"Short actionable title\", \"why\": \"Concrete evidence observed\", \"ask\": \"Prompt to execute if accepted\", \"link\": \"optional/path/or/url\"}".to_string(),
+        ":::".to_string(),
+        "If nothing worth surfacing is found, respond solely with HEARTBEAT_OK.".to_string(),
+    ];
+    if !store.dismissed_titles.is_empty() {
+        lines.push("Do NOT repeat these previously dismissed suggestions:".to_string());
+        for title in store.dismissed_titles.iter().take(50) {
+            lines.push(format!("- {title}"));
+        }
+    }
+    lines.join("\n")
+}
+
+pub fn build_look_around_instruction_suffix(agent_id: &str) -> String {
+    let root = crate::agent_mind::agents_root();
+    build_look_around_instruction_suffix_at(&root, agent_id)
+}
+
+fn get_field<'a>(req: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+    req.get(camel).or_else(|| req.get(snake))
+}
+
+fn extract_agent_id(req: &Value) -> Result<String, String> {
+    let raw = get_field(req, "agentId", "agent_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    validate_agent_id(raw)
+}
+
+fn extract_suggestion_id(req: &Value) -> Result<String, String> {
+    req.get("suggestionId")
+        .or_else(|| req.get("suggestion_id"))
+        .or_else(|| req.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "suggestionId is required.".to_string())
+}
+
+fn emit_agent_suggestions_changed(agent_id: &str, pending_count: usize) {
+    if let Some(app) = crate::get_app_handle() {
+        use tauri::Emitter;
+        let _ = app.emit(
+            "kite:agent-suggestions-changed",
+            json!({
+                "agentId": agent_id,
+                "pendingCount": pending_count,
+            }),
+        );
+    }
+}
+
+pub fn extract_suggestions_from_output_at(
+    root: &Path,
+    agent_id: &str,
+    routine_id: Option<&str>,
+    workspace_id: Option<&str>,
+    output: &str,
+) -> usize {
+    let Ok(safe_id) = validate_agent_id(agent_id) else {
+        return 0;
+    };
+    let parsed = parse_suggestion_blocks(output);
+    if parsed.is_empty() {
+        return 0;
+    }
+
+    let (added, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &safe_id);
+        let mut added = 0usize;
+        let now = now_ms();
+
+        for (title, why, ask, link) in parsed {
+            let norm = normalize_suggestion_title(&title);
+            if is_title_suppressed(&store, &norm) {
+                continue;
+            }
+            store.suggestions.insert(
+                0,
+                AgentSuggestion {
+                    id: Uuid::new_v4().to_string(),
+                    agent_id: safe_id.clone(),
+                    title,
+                    why,
+                    ask,
+                    link,
+                    workspace_id: workspace_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                    source_routine_id: routine_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                    status: "pending".to_string(),
+                    created_at_unix_ms: now,
+                    decided_at_unix_ms: None,
+                },
+            );
+            added += 1;
+        }
+
+        if added > 0 {
+            if store.suggestions.len() > MAX_SUGGESTIONS_PER_AGENT {
+                store.suggestions.truncate(MAX_SUGGESTIONS_PER_AGENT);
+            }
+            if save_suggestions_store_at(root, &safe_id, &store).is_err() {
+                return 0;
+            }
+        }
+
+        (added, count_pending(&store))
+    };
+
+    if added > 0 {
+        emit_agent_suggestions_changed(&safe_id, pending_count);
+    }
+
+    added
+}
+
+pub fn extract_suggestions_from_output(
+    agent_id: &str,
+    routine_id: Option<&str>,
+    workspace_id: Option<&str>,
+    output: &str,
+) -> usize {
+    let root = crate::agent_mind::agents_root();
+    extract_suggestions_from_output_at(&root, agent_id, routine_id, workspace_id, output)
+}
+
+pub fn pending_suggestions_count_at(root: &Path, agent_id: &str) -> usize {
+    let store = load_suggestions_store_at(root, agent_id);
+    count_pending(&store)
+}
+
+pub fn pending_suggestions_count(agent_id: &str) -> usize {
+    let root = crate::agent_mind::agents_root();
+    pending_suggestions_count_at(&root, agent_id)
+}
+
+pub fn list_agent_suggestions_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let status_filter = req
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let _guard = suggestions_lock().lock().unwrap();
+    let store = load_suggestions_store_at(root, &agent_id);
+    let pending_count = count_pending(&store);
+    let suggestions: Vec<AgentSuggestion> = match status_filter {
+        Some(filter) => store
+            .suggestions
+            .into_iter()
+            .filter(|s| s.status == filter)
+            .collect(),
+        None => store.suggestions,
+    };
+
+    Ok(json!({
+        "agentId": agent_id,
+        "suggestions": suggestions,
+        "dismissedTitles": store.dismissed_titles,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let title = clamp_trimmed(
+        req.get("title").and_then(Value::as_str).unwrap_or(""),
+        MAX_TITLE_CHARS,
+    );
+    if title.is_empty() {
+        return Err("Suggestion title is required.".to_string());
+    }
+    let why = clamp_trimmed(
+        req.get("why").and_then(Value::as_str).unwrap_or(""),
+        MAX_WHY_CHARS,
+    );
+    let raw_ask = clamp_trimmed(
+        req.get("ask").and_then(Value::as_str).unwrap_or(""),
+        MAX_ASK_CHARS,
+    );
+    let ask = if raw_ask.is_empty() {
+        title.clone()
+    } else {
+        raw_ask
+    };
+    let link = req
+        .get("link")
+        .and_then(Value::as_str)
+        .map(|l| clamp_trimmed(l, MAX_LINK_CHARS))
+        .filter(|l| !l.is_empty());
+    let workspace_id = get_field(req, "workspaceId", "workspace_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let source_routine_id = get_field(req, "sourceRoutineId", "source_routine_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let (suggestion, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let norm = normalize_suggestion_title(&title);
+        if is_title_suppressed(&store, &norm) {
+            return Ok(json!({
+                "created": false,
+                "suppressed": true,
+                "suggestion": Value::Null,
+                "pendingCount": count_pending(&store),
+            }));
+        }
+
+        let suggestion = AgentSuggestion {
+            id: Uuid::new_v4().to_string(),
+            agent_id: agent_id.clone(),
+            title,
+            why,
+            ask,
+            link,
+            workspace_id,
+            source_routine_id,
+            status: "pending".to_string(),
+            created_at_unix_ms: now_ms(),
+            decided_at_unix_ms: None,
+        };
+        store.suggestions.insert(0, suggestion.clone());
+        if store.suggestions.len() > MAX_SUGGESTIONS_PER_AGENT {
+            store.suggestions.truncate(MAX_SUGGESTIONS_PER_AGENT);
+        }
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        (suggestion, count_pending(&store))
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "created": true,
+        "suppressed": false,
+        "suggestion": suggestion,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn accept_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let suggestion_id = extract_suggestion_id(req)?;
+
+    let (updated, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let now = now_ms();
+        let Some(item) = store.suggestions.iter_mut().find(|s| s.id == suggestion_id) else {
+            return Err("Suggestion not found.".to_string());
+        };
+        item.status = "accepted".to_string();
+        item.decided_at_unix_ms = Some(now);
+        let updated = item.clone();
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        (updated, count_pending(&store))
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "accepted": true,
+        "suggestion": updated,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn dismiss_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let suggestion_id = extract_suggestion_id(req)?;
+
+    let (updated, dismissed_titles, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let now = now_ms();
+        let Some(item) = store.suggestions.iter_mut().find(|s| s.id == suggestion_id) else {
+            return Err("Suggestion not found.".to_string());
+        };
+        item.status = "dismissed".to_string();
+        item.decided_at_unix_ms = Some(now);
+        let title = item.title.clone();
+        let updated = item.clone();
+
+        let norm = normalize_suggestion_title(&title);
+        if !norm.is_empty()
+            && !store
+                .dismissed_titles
+                .iter()
+                .any(|existing| normalize_suggestion_title(existing) == norm)
+        {
+            store.dismissed_titles.push(title);
+        }
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        let pending_count = count_pending(&store);
+        (updated, store.dismissed_titles, pending_count)
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "dismissed": true,
+        "suggestion": updated,
+        "dismissedTitles": dismissed_titles,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn clear_dismissed_suggestions_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+
+    let (cleared_count, dismissed_titles, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let cleared_count = store.dismissed_titles.len();
+        store.dismissed_titles.clear();
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        let pending_count = count_pending(&store);
+        (cleared_count, store.dismissed_titles, pending_count)
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "cleared": true,
+        "clearedCount": cleared_count,
+        "dismissedTitles": dismissed_titles,
+        "pendingCount": pending_count,
+    }))
+}
+
+#[tauri::command]
+pub fn list_agent_suggestions(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    list_agent_suggestions_at(&root, &req)
+}
+
+#[tauri::command]
+pub fn create_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    create_agent_suggestion_at(&root, &req)
+}
+
+#[tauri::command]
+pub fn accept_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    accept_agent_suggestion_at(&root, &req)
+}
+
+#[tauri::command]
+pub fn dismiss_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    dismiss_agent_suggestion_at(&root, &req)
+}
+
+#[tauri::command]
+pub fn clear_dismissed_suggestions(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    clear_dismissed_suggestions_at(&root, &req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-suggestions-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn create_list_and_accept_suggestions_persist_correctly() {
+        let root = temp_root();
+        let agent_id = Uuid::new_v4().to_string();
+
+        let created = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Add retry backoff tests",
+                "why": "Observed missing coverage on error branch",
+                "ask": "Write unit tests for retry_backoff_secs",
+                "link": "src-tauri/src/routines.rs"
+            }),
+        )
+        .expect("create suggestion should succeed");
+
+        assert_eq!(created["created"], json!(true));
+        assert_eq!(created["suppressed"], json!(false));
+        assert_eq!(created["pendingCount"], json!(1));
+        let suggestion_id = created["suggestion"]["id"].as_str().unwrap().to_string();
+
+        // Duplicate pending title is suppressed
+        let dup = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "  add   RETRY backoff tests ",
+                "why": "Duplicate",
+                "ask": "Duplicate"
+            }),
+        )
+        .expect("duplicate check should succeed");
+        assert_eq!(dup["created"], json!(false));
+        assert_eq!(dup["suppressed"], json!(true));
+        assert_eq!(pending_suggestions_count_at(&root, &agent_id), 1);
+
+        let accepted = accept_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "suggestionId": suggestion_id
+            }),
+        )
+        .expect("accept should succeed");
+        assert_eq!(accepted["accepted"], json!(true));
+        assert_eq!(accepted["suggestion"]["status"], json!("accepted"));
+        assert_eq!(accepted["pendingCount"], json!(0));
+
+        let listed = list_agent_suggestions_at(
+            &root,
+            &json!({ "agentId": agent_id, "status": "accepted" }),
+        )
+        .expect("list should succeed");
+        assert_eq!(listed["suggestions"].as_array().unwrap().len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dismiss_suppresses_future_extraction_and_clear_resets_memory() {
+        let root = temp_root();
+        let agent_id = Uuid::new_v4().to_string();
+
+        let output = r#"
+Here are findings:
+:::suggestion
+{"title": "Remove stale feature flag", "why": "Flag is always true in config", "ask": "Clean up flag references", "link": "src/flags.ts"}
+:::
+:::suggestion
+```json
+{"title": "Tighten IPC timeout", "why": "Slow commands hang", "ask": "Add 15s timeout"}
+```
+:::
+:::suggestion
+{"title": "", "why": "missing title should be ignored"}
+:::
+"#;
+
+        let extracted = extract_suggestions_from_output_at(
+            &root,
+            &agent_id,
+            Some("routine-1"),
+            Some("ws-1"),
+            output,
+        );
+        assert_eq!(extracted, 2);
+        assert_eq!(pending_suggestions_count_at(&root, &agent_id), 2);
+
+        let listed = list_agent_suggestions_at(&root, &json!({ "agentId": agent_id })).unwrap();
+        let first_id = listed["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["title"] == "Remove stale feature flag")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let dismissed = dismiss_agent_suggestion_at(
+            &root,
+            &json!({ "agentId": agent_id, "suggestionId": first_id }),
+        )
+        .unwrap();
+        assert_eq!(dismissed["dismissed"], json!(true));
+        assert_eq!(dismissed["pendingCount"], json!(1));
+        assert_eq!(
+            dismissed["dismissedTitles"],
+            json!(["Remove stale feature flag"])
+        );
+
+        let suffix = build_look_around_instruction_suffix_at(&root, &agent_id);
+        assert!(suffix.contains("[Look-Around Mode (Read-Only)]"));
+        assert!(suffix.contains("Remove stale feature flag"));
+
+        // Re-extracting same dismissed title (even with different casing/spacing) must be suppressed
+        let re_extracted = extract_suggestions_from_output_at(
+            &root,
+            &agent_id,
+            Some("routine-1"),
+            Some("ws-1"),
+            ":::suggestion\n{\"title\": \"remove  STALE feature flag\", \"why\": \"again\"}\n:::",
+        );
+        assert_eq!(re_extracted, 0);
+
+        // Clearing dismissed memory allows it to be created again
+        let cleared = clear_dismissed_suggestions_at(&root, &json!({ "agentId": agent_id })).unwrap();
+        assert_eq!(cleared["cleared"], json!(true));
+        assert_eq!(cleared["clearedCount"], json!(1));
+        assert_eq!(cleared["dismissedTitles"], json!([]));
+
+        let after_clear = extract_suggestions_from_output_at(
+            &root,
+            &agent_id,
+            Some("routine-1"),
+            Some("ws-1"),
+            ":::suggestion\n{\"title\": \"Remove stale feature flag\", \"why\": \"now allowed\"}\n:::",
+        );
+        assert_eq!(after_clear, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn accepts_snake_case_keys_across_suggestion_operations() {
+        let root = temp_root();
+        let agent_id = Uuid::new_v4().to_string();
+
+        let created = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agent_id": agent_id,
+                "title": "Audit snake_case normalization",
+                "why": "MCP callers pass snake_case fields.",
+                "ask": "Verify MCP payload parity",
+                "workspace_id": "ws-snake",
+                "source_routine_id": "rtn-snake"
+            }),
+        )
+        .expect("snake_case create should succeed");
+        assert_eq!(created["created"], json!(true));
+        assert_eq!(created["suggestion"]["workspaceId"], json!("ws-snake"));
+        assert_eq!(created["suggestion"]["sourceRoutineId"], json!("rtn-snake"));
+        let suggestion_id = created["suggestion"]["id"].as_str().unwrap().to_string();
+
+        let listed = list_agent_suggestions_at(
+            &root,
+            &json!({ "agent_id": agent_id, "status": "pending" }),
+        )
+        .expect("snake_case list should succeed");
+        assert_eq!(listed["pendingCount"], json!(1));
+
+        let dismissed = dismiss_agent_suggestion_at(
+            &root,
+            &json!({ "agent_id": agent_id, "suggestion_id": suggestion_id }),
+        )
+        .expect("snake_case dismiss should succeed");
+        assert_eq!(dismissed["dismissed"], json!(true));
+        assert_eq!(dismissed["pendingCount"], json!(0));
+
+        let cleared = clear_dismissed_suggestions_at(&root, &json!({ "agent_id": agent_id }))
+            .expect("snake_case clear should succeed");
+        assert_eq!(cleared["cleared"], json!(true));
+        assert_eq!(cleared["clearedCount"], json!(1));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { getEngineDisplayName, TEAMMATE_ENGINE_IDS } from '../engineMetadata';
+import { SelectMenu } from '../../../ui/SelectMenu';
 
 export type ToolPolicyDecision = 'allow' | 'ask' | 'deny';
 
@@ -47,7 +48,6 @@ export const AgentToolPolicySection: React.FC<AgentToolPolicySectionProps> = ({
   onChangeMaxDuration,
   onChangeFailoverEngines,
 }) => {
-  const [nextFailover, setNextFailover] = useState<string>('');
   const disabled = readOnly || saving;
 
   const availableFailovers = TEAMMATE_ENGINE_IDS.filter(
@@ -57,7 +57,6 @@ export const AgentToolPolicySection: React.FC<AgentToolPolicySectionProps> = ({
   const handleAddFailover = (engineId: string) => {
     if (!engineId || failoverEngines.includes(engineId)) return;
     onChangeFailoverEngines([...failoverEngines, engineId]);
-    setNextFailover('');
   };
 
   const handleMoveFailover = (idx: number, delta: -1 | 1) => {
@@ -138,7 +137,9 @@ export const AgentToolPolicySection: React.FC<AgentToolPolicySectionProps> = ({
         <div className="agent-settings__row">
           <span className="agent-settings__row-copy">
             <strong>Max duration (seconds)</strong>
-            <small>Wall-clock cap per autonomous run (30–7200s).</small>
+            <small>
+              Wall-clock cap for autonomous routines and playbooks (30–7200s). Interactive agent chats are not stopped by this timer.
+            </small>
           </span>
           <span className="agent-settings__control">
             <input
@@ -198,21 +199,18 @@ export const AgentToolPolicySection: React.FC<AgentToolPolicySectionProps> = ({
             )}
           </span>
           <span className="agent-settings__control">
-            <select
-              aria-label="Add failover engine"
-              className="ui-field rounded-control text-caption"
-              style={{ height: 'var(--vl-control-md, 32px)', maxWidth: '150px' }}
+            <SelectMenu
+              label="Add failover engine"
+              triggerLabel="Add failover…"
+              value={null}
+              rows={availableFailovers.map((eng) => ({
+                id: eng,
+                title: getEngineDisplayName(eng),
+                engine: eng,
+              }))}
+              onSelect={handleAddFailover}
               disabled={disabled || availableFailovers.length === 0}
-              value={nextFailover}
-              onChange={(e) => handleAddFailover(e.currentTarget.value)}
-            >
-              <option value="">Add failover…</option>
-              {availableFailovers.map((eng) => (
-                <option key={eng} value={eng}>
-                  {getEngineDisplayName(eng)}
-                </option>
-              ))}
-            </select>
+            />
           </span>
         </div>
       </div>

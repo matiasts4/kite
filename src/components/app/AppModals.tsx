@@ -28,6 +28,7 @@ export interface AppModalsProps {
   agents: AgentProfile[];
   workMode: WorkMode;
   setWorkMode: (mode: WorkMode) => void;
+  setThreadSurface?: (surface: 'thread' | 'agent') => void;
   setSettingsOpen: (open: boolean) => void;
   setRoutinesOpen: (open: boolean) => void;
   setSelectedAgentId: (id: string | null) => void;
@@ -59,6 +60,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   agents,
   workMode,
   setWorkMode,
+  setThreadSurface,
   setSettingsOpen,
   setRoutinesOpen,
   setSelectedAgentId,
@@ -110,6 +112,11 @@ export const AppModals: React.FC<AppModalsProps> = ({
               setRoutinesOpen(false);
             }}
             onSelectMode={(mode) => {
+              if (mode === 'chat') {
+                setThreadSurface?.('thread');
+              } else if (mode === 'agent') {
+                setThreadSurface?.('agent');
+              }
               setWorkMode(mode);
               setSettingsOpen(false);
               setRoutinesOpen(false);

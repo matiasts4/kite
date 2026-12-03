@@ -13,7 +13,13 @@ vi.mock('../../lib/ipc', () => ({
 }));
 
 vi.mock('../views/AgentsView', () => ({
-  AgentsView: () => <div data-testid="stage-agents-view" />,
+  AgentsView: (props: { viewMode?: string; hubTab?: string }) => (
+    <div
+      data-testid="stage-agents-view"
+      data-view-mode={props.viewMode ?? ''}
+      data-hub-tab={props.hubTab ?? ''}
+    />
+  ),
 }));
 vi.mock('../code/CodeWorkspace', () => ({
   CodeWorkspace: () => <div data-testid="stage-code-view" />,
@@ -187,6 +193,57 @@ describe('AppMainStage lazy mode mounting', () => {
     expect(view).toHaveAttribute('data-has-on-back', 'true');
     fireEvent.click(screen.getByText('Mock Back'));
     expect(setRoutinesOpen).toHaveBeenCalledWith(false);
+  });
+
+  it('switches cleanly between ChatView and AgentsView inside unified chat workMode via threadSurface', async () => {
+    const baseProps = {
+      workMode: 'chat' as const,
+      setWorkMode: vi.fn(),
+      loading: false,
+      error: null,
+      workspaces: [{ id: 'ws-1', displayName: 'kite', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true }],
+      agents: [{ id: 'a-1', name: 'Agent', engine: 'claude', purpose: '', avatar: null, createdAtUnixMs: 1, pinned: false, order: 0 }],
+      setAgents: vi.fn(),
+      selectedWorkspaceId: 'ws-1',
+      setSelectedWorkspaceId: vi.fn(),
+      selectedAgentId: 'a-1',
+      setSelectedAgentId: vi.fn(),
+      selectedThreadId: null,
+      agentEditorOpen: false,
+      setAgentEditorOpen: vi.fn(),
+      agentViewMode: 'chats' as const,
+      setAgentViewMode: vi.fn(),
+      routinesOpen: false,
+      setRoutinesOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      hasOpenedChat: true,
+      loadBootstrap: vi.fn(),
+      loadThreads: vi.fn(),
+      handleAddWorkspace: vi.fn(),
+      handleCodeSessions: vi.fn(),
+      requestedCodeTabId: null,
+      setRequestedCodeTabId: vi.fn(),
+      newSessionRequest: 0,
+    };
+
+    const { rerender } = render(<AppMainStage {...baseProps} threadSurface="thread" />);
+    const chatLayer = (await screen.findByTestId('stage-chat-view')).closest('.mode-layer');
+    expect(chatLayer).toHaveClass('mode-layer--visible');
+    expect(screen.queryByTestId('stage-agents-view')).toBeNull();
+
+    rerender(<AppMainStage {...baseProps} threadSurface="agent" agentViewMode="hub" agentHubTab="templates" />);
+    const agentView = await screen.findByTestId('stage-agents-view');
+    expect(agentView).toHaveAttribute('data-view-mode', 'hub');
+    expect(agentView).toHaveAttribute('data-hub-tab', 'templates');
+    const agentLayer = agentView.closest('.mode-layer');
+    expect(agentLayer).toHaveClass('mode-layer--visible');
+    expect(agentLayer).toHaveAttribute('aria-hidden', 'false');
+    expect(chatLayer).not.toHaveClass('mode-layer--visible');
+    expect(chatLayer).toHaveAttribute('aria-hidden', 'true');
+
+    rerender(<AppMainStage {...baseProps} threadSurface="thread" />);
+    expect(chatLayer).toHaveClass('mode-layer--visible');
+    expect(agentLayer).not.toHaveClass('mode-layer--visible');
   });
 
   it('keeps unvisited mode layers unmounted even when idle chunk prefetch runs', async () => {

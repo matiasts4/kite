@@ -13,7 +13,7 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    expect(screen.getByPlaceholderText(/Escribe un comando/)).toBeDefined();
+    expect(screen.getByPlaceholderText(/Type a command/)).toBeDefined();
     expect(screen.getByText('Switch to Agent Mode')).toBeDefined();
     expect(screen.getByText('Spawn Antigravity')).toBeDefined();
     expect(screen.getByText('Spawn Claude Code')).toBeDefined();
@@ -29,7 +29,7 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    const input = screen.getByPlaceholderText(/Escribe un comando/);
+    const input = screen.getByPlaceholderText(/Type a command/);
     fireEvent.change(input, { target: { value: 'terminal' } });
 
     expect(screen.getByText('Open New Terminal Session')).toBeDefined();
@@ -45,7 +45,7 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    const input = screen.getByPlaceholderText(/Escribe un comando/);
+    const input = screen.getByPlaceholderText(/Type a command/);
     fireEvent.change(input, { target: { value: 'anti gravity' } });
 
     expect(screen.getByText('Spawn Antigravity')).toBeDefined();
@@ -61,7 +61,7 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    const input = screen.getByPlaceholderText(/Escribe un comando/);
+    const input = screen.getByPlaceholderText(/Type a command/);
     fireEvent.change(input, { target: { value: 'cloud' } });
 
     expect(screen.getByText('Spawn Claude Code')).toBeDefined();
@@ -91,9 +91,9 @@ describe('CommandPaletteModal', () => {
     const onSelectAgent = vi.fn();
     const dummyAgent: AgentProfile = {
       id: 'agent-123',
-      name: 'Arquitecto Backend',
+      name: 'Backend Architect',
       engine: 'claude-code',
-      purpose: 'Diseño de arquitectura',
+      purpose: 'Architecture design',
       avatar: null,
       createdAtUnixMs: Date.now(),
       pinned: true,
@@ -110,10 +110,10 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    const input = screen.getByPlaceholderText(/Escribe un comando/);
-    fireEvent.change(input, { target: { value: 'Arquitecto' } });
+    const input = screen.getByPlaceholderText(/Type a command/);
+    fireEvent.change(input, { target: { value: 'Architect' } });
 
-    const agentItem = screen.getByText('Abrir agente Arquitecto Backend');
+    const agentItem = screen.getByText('Open agent Backend Architect');
     expect(agentItem).toBeDefined();
 
     fireEvent.click(agentItem);
@@ -133,7 +133,7 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    const input = screen.getByPlaceholderText(/Escribe un comando/);
+    const input = screen.getByPlaceholderText(/Type a command/);
     fireEvent.change(input, { target: { value: 'lateral' } });
 
     // Press Enter to execute the filtered top command
@@ -153,7 +153,7 @@ describe('CommandPaletteModal', () => {
       />
     );
 
-    const input = screen.getByPlaceholderText(/Escribe un comando/);
+    const input = screen.getByPlaceholderText(/Type a command/);
     fireEvent.keyDown(input, { key: 'Escape' });
 
     expect(onClose).toHaveBeenCalled();

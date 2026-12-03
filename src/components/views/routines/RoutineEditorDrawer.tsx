@@ -8,6 +8,7 @@ import type {
   RoutinePermissionMode,
   RoutineEventKind,
   RoutineOutputAction,
+  RoutineMode,
 } from './types';
 import {
   Clock,
@@ -33,11 +34,30 @@ export interface RoutineEditorDrawerProps {
     maxRetries?: number;
     outputActions?: RoutineOutputAction[];
     notifyTeammateId?: string | null;
+    precheckCommand?: string | null;
+    oneShot?: boolean;
+    deadlineUnixMs?: number | null;
+    routineMode?: RoutineMode;
   }) => Promise<boolean>;
   editingRoutine: RoutineItem | null;
   agents: AgentProfile[];
   busy: boolean;
   error?: string | null;
+}
+
+function toDatetimeLocalValue(timestampMs?: number | null): string {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return '';
+  const d = new Date(timestampMs);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromDatetimeLocalValue(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed).getTime();
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 export const CRON_PRESETS = [
@@ -92,6 +112,10 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   const [maxRetries, setMaxRetries] = useState(0);
   const [outputActions, setOutputActions] = useState<RoutineOutputAction[]>(['notify_desktop']);
   const [notifyTeammateId, setNotifyTeammateId] = useState('');
+  const [routineMode, setRoutineMode] = useState<RoutineMode>('standard');
+  const [precheckCommand, setPrecheckCommand] = useState('');
+  const [oneShot, setOneShot] = useState(false);
+  const [deadlineLocal, setDeadlineLocal] = useState('');
   const [customIntervalMinutes, setCustomIntervalMinutes] = useState(60);
   const [customHour, setCustomHour] = useState(9);
   const [customMinute, setCustomMinute] = useState(0);
@@ -105,7 +129,12 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setPrompt(editingRoutine.prompt || '');
       setAgentId(editingRoutine.agentId || agents[0]?.id || '');
       setTriggerType(editingRoutine.triggerType || (editingRoutine.cadence?.kind === 'event' ? 'event' : editingRoutine.cadence?.kind === 'cron' ? 'cron' : 'schedule'));
-      setPermissionMode(editingRoutine.permissionMode || 'readOnly');
+      const initialMode = (editingRoutine.routineMode || 'standard') as RoutineMode;
+      setRoutineMode(initialMode);
+      setPermissionMode(initialMode === 'look_around' ? 'readOnly' : (editingRoutine.permissionMode || 'readOnly'));
+      setPrecheckCommand(editingRoutine.precheckCommand || '');
+      setOneShot(Boolean(editingRoutine.oneShot));
+      setDeadlineLocal(toDatetimeLocalValue(editingRoutine.deadlineUnixMs));
       setMaxRetries(editingRoutine.maxRetries ?? 0);
       setOutputActions(editingRoutine.outputActions ?? ['notify_desktop']);
       setNotifyTeammateId(editingRoutine.notifyTeammateId ?? '');
@@ -160,6 +189,10 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setMaxRetries(0);
       setOutputActions(['notify_desktop']);
       setNotifyTeammateId('');
+      setRoutineMode('standard');
+      setPrecheckCommand('');
+      setOneShot(false);
+      setDeadlineLocal('');
       setCustomIntervalMinutes(60);
       setCustomHour(9);
       setCustomMinute(0);
@@ -238,12 +271,16 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
         agentId: agentId || selectedAgent?.id,
         cadence: resolvedCadence,
         triggerType,
-        permissionMode,
+        permissionMode: routineMode === 'look_around' ? 'readOnly' : permissionMode,
         maxRetries,
         outputActions,
         notifyTeammateId: outputActions.includes('notify_teammate') && notifyTeammateId.trim()
           ? notifyTeammateId.trim()
           : null,
+        precheckCommand: precheckCommand.trim() ? precheckCommand.trim() : null,
+        oneShot,
+        deadlineUnixMs: fromDatetimeLocalValue(deadlineLocal),
+        routineMode,
       });
       if (ok) {
         onClose();
@@ -259,6 +296,25 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
         msg = err;
       }
       setLocalError(msg);
+    }
+  };
+
+  const handleSelectRoutineMode = (nextMode: RoutineMode) => {
+    setRoutineMode(nextMode);
+    if (nextMode === 'look_around') {
+      setPermissionMode('readOnly');
+    } else if (nextMode === 'watch_pr') {
+      if (!name.trim()) {
+        setName('Watch PR Status');
+      }
+      if (!precheckCommand.trim()) {
+        setPrecheckCommand('gh pr view --json state,mergeable,reviewDecision');
+      }
+      if (!prompt.trim()) {
+        setPrompt(
+          'Inspect open pull request checks, review status, and mergeability, and report actionable updates.',
+        );
+      }
     }
   };
 
@@ -500,6 +556,39 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
               </span>
             </div>
 
+            {/* Routine Mode */}
+            <div className="routine-form__field">
+              <span className="routine-form__label">Routine Mode</span>
+              <div className="routine-toolbar__group">
+                {(
+                  [
+                    { id: 'standard', label: 'Standard' },
+                    { id: 'look_around', label: 'Look Around (Read-Only)' },
+                    { id: 'watch_pr', label: 'Watch PR' },
+                  ] as const
+                ).map((modeOpt) => {
+                  const active = routineMode === modeOpt.id;
+                  return (
+                    <button
+                      key={modeOpt.id}
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={active}
+                      onClick={() => handleSelectRoutineMode(modeOpt.id)}
+                      className={`routine-toolbar__chip${active ? ' routine-toolbar__chip--active' : ''}`}
+                    >
+                      {modeOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {routineMode === 'look_around' && (
+                <span className="routine-quiet-summary">
+                  Runs read-only sweeps and writes non-dismissed findings to the agent Suggestions inbox.
+                </span>
+              )}
+            </div>
+
             {/* Permission Mode */}
             <div className="routine-form__field">
               <span className="routine-form__label">Permission Mode</span>
@@ -518,12 +607,13 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                     { id: 'fullAccess', label: 'Full access' },
                   ] as const
                 ).map((m) => {
-                  const active = permissionMode === m.id;
+                  const active = (routineMode === 'look_around' ? 'readOnly' : permissionMode) === m.id;
+                  const lockedByLookAround = routineMode === 'look_around' && m.id !== 'readOnly';
                   return (
                     <button
                       key={m.id}
                       type="button"
-                      disabled={busy}
+                      disabled={busy || lockedByLookAround}
                       onClick={() => setPermissionMode(m.id)}
                       style={{
                         height: 'var(--vl-control-md, 32px)',
@@ -538,7 +628,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                         color: active ? 'var(--text-primary, #fff)' : 'var(--text-secondary, #9da2b4)',
                         fontSize: '12px',
                         fontWeight: active ? 600 : 400,
-                        cursor: 'pointer',
+                        cursor: lockedByLookAround ? 'not-allowed' : 'pointer',
                       }}
                     >
                       {m.label}
@@ -948,6 +1038,49 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                 </label>
               </div>
             )}
+
+            {/* Precheck Gate, One-Shot & Deadline */}
+            <div className="routine-form__field">
+              <label htmlFor="routine-precheck-input" className="routine-form__label">
+                Precheck command (0 tokens if non-zero exit)
+              </label>
+              <input
+                id="routine-precheck-input"
+                type="text"
+                maxLength={2048}
+                disabled={busy}
+                value={precheckCommand}
+                onChange={(e) => setPrecheckCommand(e.currentTarget.value)}
+                placeholder="e.g. git status --porcelain | findstr ."
+                className="ui-field"
+              />
+            </div>
+
+            <div className="routine-toolbar__row">
+              <label className="notification-confirm-card__checkbox">
+                <input
+                  type="checkbox"
+                  checked={oneShot}
+                  disabled={busy}
+                  onChange={(e) => setOneShot(e.currentTarget.checked)}
+                />
+                <span>Run once (one-shot)</span>
+              </label>
+
+              <div className="routine-form__field">
+                <label htmlFor="routine-deadline-input" className="routine-form__label">
+                  Deadline (optional)
+                </label>
+                <input
+                  id="routine-deadline-input"
+                  type="datetime-local"
+                  disabled={busy}
+                  value={deadlineLocal}
+                  onChange={(e) => setDeadlineLocal(e.currentTarget.value)}
+                  className="ui-field"
+                />
+              </div>
+            </div>
 
             {/* Retries & Output Actions */}
             <div

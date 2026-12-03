@@ -1,5 +1,6 @@
 export type RoutineTriggerType = 'schedule' | 'cron' | 'webhook' | 'event' | 'manual';
 export type RoutinePermissionMode = 'readOnly' | 'auto' | 'fullAccess';
+export type RoutineMode = 'standard' | 'look_around' | 'watch_pr';
 export type RoutineEventKind =
   | 'on_git_commit'
   | 'on_branch_change'
@@ -53,6 +54,10 @@ export interface RoutineItem {
   maxRetries?: number;
   outputActions?: RoutineOutputAction[];
   notifyTeammateId?: string | null;
+  precheckCommand?: string | null;
+  oneShot?: boolean;
+  deadlineUnixMs?: number | null;
+  routineMode?: RoutineMode | null;
 }
 
 export interface RoutineAgentRevision {
@@ -90,4 +95,8 @@ export interface RoutineDraft {
   maxRetries?: number;
   outputActions?: RoutineOutputAction[];
   notifyTeammateId?: string | null;
+  precheckCommand?: string | null;
+  oneShot?: boolean;
+  deadlineUnixMs?: number | null;
+  routineMode?: RoutineMode | null;
 }

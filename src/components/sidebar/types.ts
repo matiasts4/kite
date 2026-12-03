@@ -1,5 +1,12 @@
 import React from 'react';
 import type { ActiveSubagentSummary, Workspace, AgentProfile } from '../../types';
+import type { RosterChildCandidate } from '../views/chat/threadInteraction';
+
+export interface SidebarChildSubagentItem extends RosterChildCandidate {
+  latestActivity?: string | null;
+  model?: string | null;
+  stepCount?: number | null;
+}
 
 export type WorkMode = 'agent' | 'code' | 'chat';
 
@@ -74,6 +81,7 @@ export interface SidebarProps {
   /** Fired when the rail finishes mount/unmount (includes exit animation). */
   onRailPresenceChange?: (mounted: boolean) => void;
   mode: WorkMode;
+  activeThreadSurface?: 'thread' | 'agent';
   workspaces: Workspace[];
   agents: AgentProfile[];
   threads?: ChatThreadSummary[];
@@ -111,7 +119,7 @@ export interface SidebarProps {
   onDeleteAgent?: (agentId: string) => void;
   onOpenAgentSettings?: (agentId: string) => void;
   onInstallAgent?: (engine: string) => void;
-  agentActivity?: Record<string, { runningCount?: number; needsYou?: boolean; atUnixMs?: number; line?: string }>;
+  agentActivity?: Record<string, AgentRailActivity>;
   availability?: { hasProbed?: boolean } & Record<string, boolean>;
   onOpenArchivedChats?: () => void;
   archivedCount?: number;
@@ -120,6 +128,45 @@ export interface SidebarProps {
   onDeleteThread?: (id: string) => void;
   onMoveWorkspace?: (workspaceId: string, toIndex: number) => void;
   onMoveAgent?: (agentId: string, toIndex: number) => void;
+  onOpenCommandPalette?: () => void;
+  onOpenTemplates?: () => void;
+  onOpenRooms?: () => void;
+  onOpenAgentsHub?: (tab?: 'agents' | 'templates' | 'environment') => void;
+  onOpenNeedsYou?: () => void;
+  needsYouCount?: number;
+  activeAgentNav?: 'needsYou' | 'routines' | 'templates' | 'rooms' | 'hub' | null;
+  groupRooms?: Array<{ id: string; name: string; memberAgentIds: string[] }>;
+  selectedGroupId?: string | null;
+  onSelectGroupRoom?: (id: string) => void;
+  onNewGroupRoom?: () => void;
+  onOpenDiffs?: () => void;
+  onOpenFiles?: () => void;
+  onOpenTasks?: () => void;
+  activeCodeNav?: 'diffs' | 'files' | 'tasks' | null;
+  activeWorkspaceChangedCount?: number;
+  workspaceGitSummaries?: Record<string, { branch: string | null; changedCount: number }>;
+  runningAgentsCount?: number;
+  onRailActivitySummaryChange?: (summary: { runningCount: number; needsYouCount: number }) => void;
+}
+
+export interface AgentRailChildRun {
+  id: string;
+  title: string;
+  status: string;
+  threadId?: string | null;
+}
+
+export interface AgentRailActivity {
+  runningCount?: number;
+  needsYou?: boolean;
+  needsYouCount?: number;
+  usageLimited?: boolean;
+  usageLimitReason?: string;
+  activeItemCount?: number;
+  childRuns?: AgentRailChildRun[];
+  atUnixMs?: number;
+  line?: string;
+  runningSources?: string[];
 }
 
 export interface MenuItem {

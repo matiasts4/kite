@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Sidebar, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_WIDTH_STORAGE_KEY } from './Sidebar';
 
 const { mockInvokeCommand } = vi.hoisted(() => ({
@@ -327,5 +327,153 @@ describe('Sidebar resize grip', () => {
     fireEvent(window, new Event('resize'));
     expect(grip).toHaveAttribute('aria-valuenow', '184');
     expect(screen.getByTestId('sidebar')).toHaveStyle({ width: '184px' });
+  });
+});
+
+describe('Sidebar Quick Navigation integration', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders unified Thread + Agents band routing and Workspaces in Code mode', () => {
+    const onOpenCommandPalette = vi.fn();
+    const onNewAgent = vi.fn();
+    const onOpenRooms = vi.fn();
+    const onOpenAgentsHub = vi.fn();
+    const onOpenRoutines = vi.fn();
+
+    const baseProps = {
+      workspaces: [],
+      agents: [],
+      threads: [],
+      selectedWorkspaceId: null,
+      onSelectWorkspace: vi.fn(),
+      selectedAgentId: null,
+      onSelectAgent: vi.fn(),
+      selectedThreadId: null,
+      onSelectThread: vi.fn(),
+      onNewAgent,
+      onAddWorkspace: vi.fn(),
+      onNewChat: vi.fn(),
+      onOpenSettings: vi.fn(),
+      appearance: 'dark' as const,
+      onToggleAppearance: vi.fn(),
+      onOpenCommandPalette,
+      onOpenRooms,
+      onOpenAgentsHub,
+      onOpenRoutines,
+      activeWorkspaceChangedCount: 4,
+      groupRooms: [{ id: 'r1', name: 'Release Ops', memberAgentIds: ['a1', 'a2'] }],
+    };
+
+    const { rerender } = render(<Sidebar {...baseProps} mode="chat" />);
+
+    const agentsBand = screen.getByTestId('sidebar-agents-band');
+    expect(agentsBand).toBeInTheDocument();
+
+    fireEvent.click(within(agentsBand).getByRole('button', { name: 'Manage agents & templates' }));
+    expect(onOpenAgentsHub).toHaveBeenCalledWith('agents');
+
+    fireEvent.click(within(agentsBand).getByRole('button', { name: 'New agent' }));
+    expect(onNewAgent).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(agentsBand).getByRole('button', { name: 'Group Rooms' }));
+    expect(onOpenRooms).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Routines' }));
+    expect(onOpenRoutines).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Command palette' }));
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+
+    rerender(<Sidebar {...baseProps} mode="code" />);
+    expect(screen.getByText('Workspaces')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-agents-band')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-quick-nav')).not.toBeInTheDocument();
+  });
+
+  it('renders a single unified toolbar in chat mode without duplicate search or section heading', () => {
+    const onOpenCommandPalette = vi.fn();
+    render(
+      <Sidebar
+        mode="chat"
+        workspaces={[]}
+        agents={[]}
+        threads={[]}
+        selectedWorkspaceId={null}
+        onSelectWorkspace={vi.fn()}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        selectedThreadId={null}
+        onSelectThread={vi.fn()}
+        onNewAgent={vi.fn()}
+        onAddWorkspace={vi.fn()}
+        onNewChat={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenCommandPalette={onOpenCommandPalette}
+        runningAgentsCount={2}
+        appearance="dark"
+        onToggleAppearance={vi.fn()}
+      />
+    );
+
+    expect(screen.getAllByRole('textbox', { name: 'Search threads' })).toHaveLength(1);
+    expect(screen.queryByTestId('sidebar-command-search')).not.toBeInTheDocument();
+    expect(screen.getByTestId('thread-sidebar-toolbar')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-footer-running')).toHaveTextContent('2');
+    fireEvent.click(screen.getByRole('button', { name: 'Command palette' }));
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards project rename, remove, pin, move, and copy path actions in Thread mode', async () => {
+    const onRenameWorkspace = vi.fn();
+    const onRemoveWorkspaceFromList = vi.fn();
+    const onTogglePinWorkspace = vi.fn();
+    const onMoveWorkspace = vi.fn();
+    const onCopyWorkspacePath = vi.fn();
+
+    render(
+      <Sidebar
+        mode="chat"
+        workspaces={[
+          { id: 'ws-1', displayName: 'Project One', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true },
+          { id: 'ws-2', displayName: 'Project Two', createdAtUnixMs: 2, lastOpenedAtUnixMs: 2, pinned: false, available: true },
+        ]}
+        agents={[]}
+        threads={[]}
+        selectedWorkspaceId={null}
+        onSelectWorkspace={vi.fn()}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        selectedThreadId={null}
+        onSelectThread={vi.fn()}
+        onNewAgent={vi.fn()}
+        onAddWorkspace={vi.fn()}
+        onNewChat={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRenameWorkspace={onRenameWorkspace}
+        onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
+        onTogglePinWorkspace={onTogglePinWorkspace}
+        onMoveWorkspace={onMoveWorkspace}
+        onCopyWorkspacePath={onCopyWorkspacePath}
+        appearance="dark"
+        onToggleAppearance={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Project options for Project One' }));
+    expect(screen.getByRole('menuitem', { name: 'Pin Project' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Move Down' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Copy Path' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }));
+    const input = screen.getByLabelText('Project name');
+    fireEvent.change(input, { target: { value: 'Renamed One' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(onRenameWorkspace).toHaveBeenCalledWith('ws-1', 'Renamed One');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Project options for Project One' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Remove from List/i }));
+    expect(onRemoveWorkspaceFromList).toHaveBeenCalledWith('ws-1');
   });
 });

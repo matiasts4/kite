@@ -9,7 +9,9 @@ import {
   ChatMode,
   ChatAttachment,
   ApprovalRequest,
+  OrchestratorSelection,
 } from './types';
+import type { CatalogEmptyKind } from './catalogEmptyState';
 import type { ChatItem } from '../../../types';
 import { insertQuoteAtCaret } from './citeDraft';
 import {
@@ -43,7 +45,7 @@ import {
 } from './connectionBinding';
 import { ComposerSurface } from './composer/ComposerSurface';
 import { ComposerCommandMenu } from './ComposerCommandMenu';
-import { useVoiceSession } from '../../../lib/operator/voice/voiceSessionStore';
+import { useVoiceSession, voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
 import { composerTextWithLiveSpeech, typedDraftFromComposer } from './liveTranscriptDraft';
 import { VoiceModeFooterBar } from './composer/VoiceModeFooterBar';
 import { ComposerVoiceGlow } from './composer/ComposerVoiceGlow';
@@ -71,6 +73,7 @@ import { ComposerAttachments } from './composer/ComposerAttachments';
 import { ComposerDictationButton } from './composer/ComposerDictationButton';
 import { ComposerPrimaryActionButton } from './composer/ComposerPrimaryActionButton';
 import { resolvePrimaryAction, useDefaultFollowUp } from './composerPrimaryAction';
+import { isAntigravityOrchestratorModel } from './driverDeclaration';
 import { ComposerConfigControls } from './composer/ComposerConfigControls';
 import { usePromptHistory } from './composer/usePromptHistory';
 import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
@@ -92,6 +95,7 @@ export interface ChatComposerProps {
   threadProvider: ChatProvider;
   threadModel: string | null;
   threadEffort?: string | null;
+  threadOrchestrator?: OrchestratorSelection | null;
   threadAgent?: string | null;
   threadConnectionId?: string | null;
   threadItems?: ChatItem[];
@@ -110,7 +114,7 @@ export interface ChatComposerProps {
   attachments: ChatAttachment[];
   totalTokens?: number;
   isRefreshingModels?: boolean;
-  catalogState?: 'missing-binary' | 'signed-out' | 'loading' | 'empty' | null;
+  catalogState?: CatalogEmptyKind | null;
   onRefreshModels?: (provider: ChatProvider) => void;
   ensureDynamicModels?: (provider: ChatProvider) => void;
   ensureDynamicAgents?: (provider: ChatProvider) => void;
@@ -138,6 +142,7 @@ export interface ChatComposerProps {
     mode?: ChatMode;
     model?: string | null;
     effort?: string | null;
+    orchestrator?: OrchestratorSelection | null;
     plan?: boolean;
     agent?: string | null;
     connectionId?: string | null;
@@ -178,6 +183,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   threadProvider,
   threadModel,
   threadEffort,
+  threadOrchestrator = null,
   threadAgent,
   threadConnectionId,
   threadItems = [],
@@ -254,7 +260,47 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (next.typed !== prompt) onChangePrompt(next.typed);
   };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const glowStageRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef({ start: 0, end: 0 });
+  const isVoiceMutedOrPaused = Boolean(voice.micMuted || voice.isPausedForDictation);
+  const isVoiceSpeaking = Boolean(voice.isSpeaking);
+  const isVoiceListening = Boolean(voice.isListening);
+
+  useEffect(() => {
+    if (!isVoiceModeActive) return;
+    let lastEnergyUpdatedAt = 0;
+    let lastEnergy = -1;
+
+    const applyGlowStage = (force = false) => {
+      const stageEl = glowStageRef.current;
+      if (!stageEl) return;
+      const { mic, speaker } = voiceSessionStore.getAudioLevels();
+      const nextState = isVoiceMutedOrPaused
+        ? 'muted'
+        : speaker > 0.05 || isVoiceSpeaking
+          ? 'speaking'
+          : mic > 0.05
+            ? 'listening'
+            : 'idle';
+      if (stageEl.getAttribute('data-voice-state') !== nextState) {
+        stageEl.setAttribute('data-voice-state', nextState);
+      }
+
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!force && now - lastEnergyUpdatedAt < 80) return;
+      const energy = Math.max(mic, speaker);
+      if (force || Math.abs(energy - lastEnergy) >= 0.04) {
+        stageEl.style.setProperty('--voice-energy', String(energy));
+        lastEnergy = energy;
+        lastEnergyUpdatedAt = now;
+      }
+    };
+
+    applyGlowStage(true);
+    return voiceSessionStore.subscribeAudioLevels(() => {
+      applyGlowStage(false);
+    });
+  }, [isVoiceModeActive, isVoiceMutedOrPaused, isVoiceSpeaking, isVoiceListening]);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
   const onChangePromptRef = useRef(onChangePrompt);
@@ -961,18 +1007,17 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* Tier 1: Main Floating Glass Card + Ambient Voice Horizon Glow */}
       <div
+        ref={glowStageRef}
         className="kite-composer-glow-stage"
         data-voice-active={isVoiceModeActive ? 'true' : undefined}
         data-voice-state={
           !isVoiceModeActive
             ? undefined
-            : voice.micMuted || voice.isPausedForDictation
+            : isVoiceMutedOrPaused
               ? 'muted'
-              : (voice.speakerAudioLevel ?? 0) > 0.05
+              : isVoiceSpeaking
                 ? 'speaking'
-                : (voice.liveAudioLevel ?? 0) > 0.05
-                  ? 'listening'
-                  : 'idle'
+                : 'idle'
         }
         style={
           isVoiceModeActive
@@ -980,18 +1025,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 '--voice-deep-rgb': `${Math.round(voiceGlowPalette.deep[0] * 255)}, ${Math.round(voiceGlowPalette.deep[1] * 255)}, ${Math.round(voiceGlowPalette.deep[2] * 255)}`,
                 '--voice-core-rgb': `${Math.round(voiceGlowPalette.core[0] * 255)}, ${Math.round(voiceGlowPalette.core[1] * 255)}, ${Math.round(voiceGlowPalette.core[2] * 255)}`,
                 '--voice-glint-rgb': `${Math.round(voiceGlowPalette.glint[0] * 255)}, ${Math.round(voiceGlowPalette.glint[1] * 255)}, ${Math.round(voiceGlowPalette.glint[2] * 255)}`,
-                '--voice-energy': String(
-                  Math.max(voice.liveAudioLevel ?? 0, voice.speakerAudioLevel ?? 0),
-                ),
+                '--voice-energy': '0',
               } as React.CSSProperties)
             : undefined
         }
       >
         <ComposerVoiceGlow
           active={isVoiceModeActive}
-          muted={Boolean(voice.micMuted || voice.isPausedForDictation)}
-          micLevel={voice.liveAudioLevel ?? 0}
-          speakerLevel={voice.speakerAudioLevel ?? 0}
+          muted={isVoiceMutedOrPaused}
+          micLevel={0}
+          speakerLevel={0}
+          getMicLevel={() => voiceSessionStore.getAudioLevels().mic}
+          getSpeakerLevel={() => voiceSessionStore.getAudioLevels().speaker}
+          subscribeAudioLevels={(cb) => voiceSessionStore.subscribeAudioLevels(cb)}
           palette={voiceGlowPalette}
         />
         <ComposerSurface.Main
@@ -1137,12 +1183,22 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             }}
           />
         ) : (
-          <div ref={footerRef} className="kite-composer-footer">
+          <div
+            ref={footerRef}
+            className={`kite-composer-footer${
+              threadProvider === 'antigravity' &&
+              isAntigravityOrchestratorModel(threadModel) &&
+              declaration.orchestrator
+                ? ' kite-composer-footer--wrap'
+                : ''
+            }`}
+          >
             {/* Left Controls */}
             <ComposerConfigControls
               threadProvider={threadProvider}
               threadModel={threadModel}
               threadEffort={threadEffort}
+              threadOrchestrator={threadOrchestrator}
               threadAgent={threadAgent}
               threadPlan={threadPlan}
               threadMode={threadMode}

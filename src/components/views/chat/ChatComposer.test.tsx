@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatComposer } from './ChatComposer';
 import { expandCitations, insertCitationAtCaret } from './citationChip';
@@ -362,7 +362,33 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(screen.queryByText('Full access')).toBeNull();
   });
 
-  it('disables a control the declaration does not list and shows its reason', () => {
+  it('exposes mode-specific trigger classes, tooltip, and collapsible label/chevron markers on PermissionPickerPopover', () => {
+    const declaration = declarationFromCatalog({ provider: 'claude' });
+    const { rerender } = render(
+      <ChatComposer {...defaultProps} declaration={declaration} threadMode="fullAccess" prompt="" />
+    );
+
+    const trigger = screen.getByTestId('composer-permission-trigger');
+    expect(trigger).toHaveAttribute('data-permission-mode', 'fullAccess');
+    expect(trigger).toHaveClass('kite-composer-permission-trigger', 'kite-composer-permission-trigger--full-access');
+    expect(trigger).toHaveAttribute('title', 'Permission mode: Full access');
+    expect(trigger.querySelector('.kite-composer-permission-label')).toHaveTextContent('Full access');
+    expect(trigger.querySelector('.kite-composer-permission-chevron')).not.toBeNull();
+    expect(trigger.querySelector('.kite-composer-permission-icon--full-access')).not.toBeNull();
+
+    rerender(<ChatComposer {...defaultProps} declaration={declaration} threadMode="readOnly" prompt="" />);
+    expect(trigger).toHaveAttribute('data-permission-mode', 'readOnly');
+    expect(trigger).toHaveClass('kite-composer-permission-trigger--read-only');
+    expect(trigger.querySelector('.kite-composer-permission-icon--read-only')).not.toBeNull();
+
+    rerender(<ChatComposer {...defaultProps} declaration={declaration} threadMode="acceptEdits" prompt="" />);
+    expect(trigger).toHaveAttribute('data-permission-mode', 'acceptEdits');
+    expect(trigger).toHaveClass('kite-composer-permission-trigger--default');
+    expect(trigger.querySelector('.kite-composer-permission-icon--default')).not.toBeNull();
+  });
+
+  it('surfaces undeclared reasoning effort reason inside the unified Model popover without rendering a separate footer pill', async () => {
+    const user = userEvent.setup();
     const reason = 'The connected driver did not declare reasoning effort levels.';
     const declaration = {
       ...declarationFromCatalog({ provider: 'claude' }),
@@ -372,10 +398,11 @@ describe('ChatComposer - Behavioral Tests', () => {
 
     render(<ChatComposer {...defaultProps} declaration={declaration} prompt="" />);
 
-    const effort = screen.getByRole('combobox', { name: /reasoning effort/i });
-    expect(effort).toBeDisabled();
-    expect(effort).toHaveAttribute('title', reason);
-    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /reasoning effort/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /work mode and agent/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox', { name: 'Model' }));
+    expect(screen.getByTestId('model-picker-effort-reason')).toHaveTextContent(reason);
   });
 
   it('keeps the previous send behavior with a declaration-driven composer', async () => {
@@ -1298,5 +1325,93 @@ describe('ChatComposer - Behavioral Tests', () => {
       />,
     );
     expect(screen.getByRole('status')).toHaveTextContent(/120[.,\s]005 \/ 120,000/);
+  });
+
+  it('unifies Planner, Executor, and Reasoning effort inside the single Model popover without Build/Plan footer chrome', async () => {
+    const user = userEvent.setup();
+    const onUpdateConfig = vi.fn();
+    const agyModels = [
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', supportsEffort: false },
+    ];
+    const orchDecl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'gemini-pro-orchestrator-neon',
+      dynamicModels: agyModels,
+    });
+
+    const { rerender } = render(
+      <ChatComposer
+        {...defaultProps}
+        threadProvider="antigravity"
+        threadModel="gemini-pro-orchestrator-neon"
+        threadEffort={null}
+        declaration={orchDecl}
+        onUpdateConfig={onUpdateConfig}
+      />,
+    );
+
+    expect(screen.queryByRole('combobox', { name: 'Reasoning effort' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /work mode and agent/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('orchestrator-planner-control')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('orchestrator-executor-control')).not.toBeInTheDocument();
+
+    const modelBtn = screen.getByRole('combobox', { name: 'Model' });
+    expect(modelBtn).toHaveTextContent('Orchestrator (Neon)');
+    expect(screen.getByTestId('orchestrator-summary-badge')).toHaveTextContent('Neon · Hydrogen');
+
+    // Open unified Model popover -> shows Planner & Executor tabs, 4 planner models, and thinking tiers
+    await user.click(modelBtn);
+    const plannerTab = screen.getByTestId('orchestrator-planner-tab');
+    const executorTab = screen.getByTestId('orchestrator-executor-tab');
+    expect(plannerTab).toHaveAttribute('aria-selected', 'true');
+    const plannerListbox = screen.getByRole('listbox', { name: 'Planner models' });
+    expect(within(plannerListbox).getAllByRole('option')).toHaveLength(4);
+
+    await user.click(within(plannerListbox).getByRole('option', { name: 'Claude Opus 5.5' }));
+    expect(onUpdateConfig).toHaveBeenCalledWith({
+      orchestrator: { planner: { modelId: 'claude-opus-5-5', effort: 'high' } },
+    });
+
+    // Clicking a Planner thinking tier updates planner effort inside the same popover
+    const plannerEffortGroup = screen.getByRole('radiogroup', { name: 'Planner reasoning effort' });
+    await user.click(within(plannerEffortGroup).getByRole('radio', { name: 'High' }));
+    expect(onUpdateConfig).toHaveBeenCalledWith({
+      orchestrator: { planner: { modelId: 'gemini-4-neon', effort: 'high' } },
+    });
+
+    // Switch to Executor tab -> shows 3 executor models & thinking tiers
+    await user.click(executorTab);
+    expect(executorTab).toHaveAttribute('aria-selected', 'true');
+    const executorListbox = screen.getByRole('listbox', { name: 'Executor models' });
+    expect(within(executorListbox).getAllByRole('option')).toHaveLength(3);
+    await user.click(within(executorListbox).getByRole('option', { name: 'Claude Sonnet 5.5' }));
+    expect(onUpdateConfig).toHaveBeenCalledWith({
+      orchestrator: { executor: { modelId: 'claude-sonnet-5-5', effort: 'high' } },
+    });
+
+    // Non-orchestrator shows standard Thinking level tiers inside the unified Model popover
+    rerender(
+      <ChatComposer
+        {...defaultProps}
+        threadProvider="antigravity"
+        threadModel="gemini-4-neon"
+        threadEffort="high"
+        declaration={declarationFromCatalog({
+          provider: 'antigravity',
+          selectedModel: 'gemini-4-neon',
+          dynamicModels: agyModels,
+        })}
+        onUpdateConfig={onUpdateConfig}
+      />,
+    );
+    expect(screen.queryByTestId('orchestrator-planner-tab')).not.toBeInTheDocument();
+    const effortSection = screen.getByTestId('model-picker-effort-section');
+    expect(within(effortSection).getByRole('radiogroup', { name: 'Reasoning effort' })).toBeInTheDocument();
   });
 });

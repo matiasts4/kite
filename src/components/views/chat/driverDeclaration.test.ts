@@ -159,4 +159,69 @@ describe('reconcileEffortForModel', () => {
     expect(reconcileEffortForModel(argon, 'minimal')).toBe('low');
     expect(reconcileEffortForModel(argon, null)).toBeNull();
   });
+
+  it('builds Planner and Executor orchestrator declarations for Antigravity orchestrator models', () => {
+    const models = [
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', supportsEffort: false },
+    ];
+
+    const orchDecl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'gemini-pro-orchestrator-neon',
+      dynamicModels: models,
+      orchestratorConfig: {
+        planners: models.filter((m) =>
+          ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'].includes(m.id)
+        ),
+        executors: models.filter((m) =>
+          ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'].includes(m.id)
+        ),
+        current: {
+          planner: { modelId: 'gemini-4-carbon', effort: 'xhigh' },
+          executor: { modelId: 'claude-sonnet-5-5', effort: 'medium' },
+        },
+        defaults: {
+          planner: { modelId: 'gemini-4-neon', effort: 'xhigh' },
+          executor: { modelId: 'gemini-4-hydrogen', effort: 'xhigh' },
+        },
+      },
+    });
+
+    expect(orchDecl.effort).toBeNull();
+    expect(orchDecl.unlistedReasons?.effort).toBeUndefined();
+    expect(orchDecl.orchestrator?.planners.map((p) => p.id)).toEqual([
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-argon',
+      'claude-opus-5-5',
+    ]);
+    expect(orchDecl.orchestrator?.executors.map((e) => e.id)).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'claude-sonnet-5-5',
+    ]);
+    // gemini-4-carbon only offers low|medium|high so xhigh reconciles to high
+    expect(orchDecl.orchestrator?.current.planner).toEqual({
+      modelId: 'gemini-4-carbon',
+      effort: 'high',
+    });
+    expect(orchDecl.orchestrator?.current.executor).toEqual({
+      modelId: 'claude-sonnet-5-5',
+      effort: 'medium',
+    });
+
+    const standardDecl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'gemini-4-neon',
+      dynamicModels: models,
+    });
+    expect(standardDecl.orchestrator).toBeNull();
+    expect(standardDecl.effort?.map((c) => c.id)).toEqual(['low', 'medium', 'high', 'xhigh']);
+  });
 });

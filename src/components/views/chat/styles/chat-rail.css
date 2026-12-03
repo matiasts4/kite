@@ -32,6 +32,17 @@
   scrollbar-width: none;
   padding: 6px 4px;
   border-radius: var(--pill-radius);
+  opacity: 0.28;
+  transition: opacity 160ms ease;
+}
+
+.chat-turn-rail__dots:has(> .chat-turn-rail__dot:only-child) {
+  opacity: 0.12;
+}
+
+.chat-turn-rail:hover .chat-turn-rail__dots,
+.chat-turn-rail:focus-within .chat-turn-rail__dots {
+  opacity: 1;
 }
 
 .chat-turn-rail__dots::-webkit-scrollbar {
@@ -57,30 +68,35 @@
 }
 
 .chat-turn-rail__pip {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: var(--text-faint, rgba(255, 255, 255, 0.32));
+  background: var(--text-faint);
   opacity: 0.45;
   transition:
     transform 140ms ease,
     background-color 140ms ease,
-    opacity 140ms ease,
-    box-shadow 140ms ease;
+    opacity 140ms ease;
 }
 
 .chat-turn-rail__dot:hover .chat-turn-rail__pip,
 .chat-turn-rail__dot.is-hovered .chat-turn-rail__pip {
-  background: var(--text-secondary, rgba(255, 255, 255, 0.78));
+  background: var(--text-secondary);
   opacity: 0.9;
   transform: scale(1.2);
 }
 
 .chat-turn-rail__dot.is-active .chat-turn-rail__pip {
-  background: var(--text-primary, #f4f4f5);
+  background: var(--text-secondary);
+  opacity: 0.9;
+  transform: scale(1.15);
+  box-shadow: none;
+}
+
+.chat-turn-rail:hover .chat-turn-rail__dot.is-active .chat-turn-rail__pip,
+.chat-turn-rail:focus-within .chat-turn-rail__dot.is-active .chat-turn-rail__pip {
+  background: var(--text-primary);
   opacity: 1;
-  transform: scale(1.22);
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.28);
 }
 
 .chat-turn-rail__card {
@@ -89,9 +105,9 @@
   max-width: calc(100vw - 80px);
   padding: 12px 14px;
   border-radius: var(--card-radius);
-  background: var(--menu-plate, var(--composer, var(--pane, #1c1c1f)));
-  border: 1px solid var(--control-stroke, var(--block-stroke, rgba(255, 255, 255, 0.12)));
-  box-shadow: var(--vl-shadow-overlay, var(--shadow-overlay, 0 12px 32px rgba(0, 0, 0, 0.45)));
+  background: var(--menu-plate, var(--composer, var(--pane)));
+  border: 1px solid var(--control-stroke, var(--block-stroke));
+  box-shadow: var(--vl-shadow-overlay, var(--shadow-overlay));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   display: flex;
@@ -100,7 +116,7 @@
 }
 
 .chat-turn-rail__card-title {
-  color: var(--text-primary, #f4f4f5);
+  color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.38;
@@ -112,7 +128,7 @@
 }
 
 .chat-turn-rail__card-body {
-  color: var(--text-secondary, #a1a1aa);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.42;
   display: -webkit-box;
@@ -128,7 +144,7 @@
   justify-content: space-between;
   gap: 8px;
   margin-top: 4px;
-  color: var(--text-faint, #71717a);
+  color: var(--text-faint);
   font-size: 11px;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;

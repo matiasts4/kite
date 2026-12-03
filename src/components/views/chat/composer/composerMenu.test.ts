@@ -5,6 +5,7 @@ import { composerMenuStyle } from './composerMenu';
 import attachMenu from './AttachMenuPopover.tsx?raw';
 import modelPicker from './ModelPickerPopover.tsx?raw';
 import effortSlider from './EffortSliderPopover.tsx?raw';
+import orchestratorRolePicker from './OrchestratorRolePopover.tsx?raw';
 import connectionPicker from './ConnectionPickerPopover.tsx?raw';
 import workModePicker from './WorkModePickerPopover.tsx?raw';
 import permissionPicker from './PermissionPickerPopover.tsx?raw';
@@ -22,6 +23,7 @@ const POPOVERS = [
   attachMenu,
   modelPicker,
   effortSlider,
+  orchestratorRolePicker,
   connectionPicker,
   workModePicker,
   permissionPicker,

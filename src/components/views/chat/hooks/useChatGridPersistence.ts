@@ -1,8 +1,28 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import type { MutableRefObject, Dispatch, SetStateAction } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
+import { emitThreadGridChanged } from '../../../../lib/threadSplitNav';
 import type { ExtendedChatThread, ChatAttachment } from '../types';
 import { draftThreadRequest, type ChatDraftConfig } from './useChatDraftConfig';
+import {
+  buildTreeFromThreadIds,
+  createThreadLeaf,
+  equalizeThreadSplits,
+  findLeafById,
+  findLeafByThreadId,
+  getAllThreadLeaves,
+  getThreadIdsInTree,
+  moveThreadLeafToZone,
+  removeThreadLeaf,
+  replaceLeafThread,
+  splitThreadLeaf,
+  swapAdjacentThreadLeaf,
+  updateThreadSplitRatios,
+  validateAndPruneTree,
+  type ThreadSplitAxis,
+  type ThreadSplitDropZone,
+  type ThreadSplitNode,
+} from '../threadSplitTree';
 
 export const CHAT_GRID_STORAGE_KEY = 'kite.chat.grid.v1';
 export const CHAT_SUMMARIES_STORAGE_KEY = 'kite.chat.summaries.v1';
@@ -183,6 +203,57 @@ export function pruneThreadsMapLru(
 export interface SavedGridState {
   threadIds: string[];
   focusedThreadId: string | null;
+  root?: ThreadSplitNode | null;
+  focusedLeafId?: string | null;
+}
+
+export function resolveGridStateFromPayload(raw: unknown): SavedGridState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as {
+    threadIds?: unknown;
+    focusedThreadId?: unknown;
+    root?: unknown;
+    focusedLeafId?: unknown;
+  };
+  const legacyIds = Array.isArray(candidate.threadIds)
+    ? candidate.threadIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+  const rootFromPayload = candidate.root
+    ? validateAndPruneTree(candidate.root, { stripPickers: true })
+    : null;
+  const root = rootFromPayload ?? buildTreeFromThreadIds(legacyIds);
+  if (!root) {
+    if (Array.isArray(candidate.threadIds)) {
+      return {
+        threadIds: [],
+        focusedThreadId: null,
+        root: null,
+        focusedLeafId: null,
+      };
+    }
+    return null;
+  }
+
+  const threadIds = getThreadIdsInTree(root);
+  const rawFocusedLeafId = typeof candidate.focusedLeafId === 'string' ? candidate.focusedLeafId : null;
+  const rawFocusedThreadId =
+    typeof candidate.focusedThreadId === 'string' ? candidate.focusedThreadId : null;
+
+  const leafById = rawFocusedLeafId ? findLeafById(root, rawFocusedLeafId) : null;
+  const leafByThread = rawFocusedThreadId ? findLeafByThreadId(root, rawFocusedThreadId) : null;
+  const fallbackLeaf = getAllThreadLeaves(root)[0] ?? null;
+
+  const resolvedLeaf = leafById ?? leafByThread ?? fallbackLeaf;
+  const resolvedFocusedThreadId =
+    resolvedLeaf?.threadId ??
+    (rawFocusedThreadId && threadIds.includes(rawFocusedThreadId) ? rawFocusedThreadId : threadIds[0] ?? null);
+
+  return {
+    threadIds,
+    focusedThreadId: resolvedFocusedThreadId,
+    root,
+    focusedLeafId: resolvedLeaf?.id ?? null,
+  };
 }
 
 export function threadMatchesAgentScope(
@@ -217,13 +288,7 @@ export const readCachedSavedGrid = (): SavedGridState | null => {
     const raw = localStorage.getItem(CHAT_GRID_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && Array.isArray(parsed.threadIds)) {
-      return {
-        threadIds: parsed.threadIds.filter((id: unknown): id is string => typeof id === 'string'),
-        focusedThreadId:
-          typeof parsed.focusedThreadId === 'string' ? parsed.focusedThreadId : null,
-      };
-    }
+    return resolveGridStateFromPayload(parsed);
   } catch {}
   return null;
 };
@@ -267,18 +332,19 @@ export const hydrateInitialChatState = (
     const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
     if (cached) {
       threadsMap[cached.id] = cached;
+      const leaf = createThreadLeaf(cached.id, cached.id);
       return {
         hydrated: true,
         summaries,
         threadsMap,
-        grid: { threadIds: [cached.id], focusedThreadId: cached.id },
+        grid: { threadIds: [cached.id], focusedThreadId: cached.id, root: leaf, focusedLeafId: leaf.id },
       };
     }
     return {
       hydrated: false,
       summaries,
       threadsMap,
-      grid: { threadIds: [], focusedThreadId: null },
+      grid: { threadIds: [], focusedThreadId: null, root: null, focusedLeafId: null },
     };
   }
 
@@ -293,15 +359,23 @@ export const hydrateInitialChatState = (
         const cached = readCachedThread(tid);
         if (cached) threadsMap[cached.id] = cached;
       }
-      const validIds = ids.filter((id) => Boolean(threadsMap[id]));
-      if (validIds.length > 0) {
+      const allowedSet = new Set(Object.keys(threadsMap));
+      const root =
+        savedGrid?.threadIds.includes(initialThreadId) && savedGrid.root
+          ? validateAndPruneTree(savedGrid.root, { stripPickers: true, allowedThreadIds: allowedSet })
+          : createThreadLeaf(initialThreadId);
+      const validIds = getThreadIdsInTree(root);
+      if (root && validIds.length > 0) {
+        const focusedLeaf = findLeafByThreadId(root, initialThreadId) ?? getAllThreadLeaves(root)[0] ?? null;
         return {
           hydrated: true,
           summaries,
           threadsMap,
           grid: {
             threadIds: validIds,
-            focusedThreadId: initialThreadId,
+            focusedThreadId: focusedLeaf?.threadId ?? initialThreadId,
+            root,
+            focusedLeafId: focusedLeaf?.id ?? null,
           },
         };
       }
@@ -312,24 +386,34 @@ export const hydrateInitialChatState = (
         hydrated: true,
         summaries,
         threadsMap,
-        grid: { threadIds: [], focusedThreadId: null },
+        grid: { threadIds: [], focusedThreadId: null, root: null, focusedLeafId: null },
       };
     }
     for (const tid of savedGrid.threadIds) {
       const cached = readCachedThread(tid);
       if (cached) threadsMap[cached.id] = cached;
     }
-    const validIds = savedGrid.threadIds.filter((id) => Boolean(threadsMap[id]));
-    if (validIds.length > 0) {
-      const focused =
-        savedGrid.focusedThreadId && validIds.includes(savedGrid.focusedThreadId)
-          ? savedGrid.focusedThreadId
-          : validIds[0];
+    const allowedSet = new Set(Object.keys(threadsMap));
+    const root = savedGrid.root
+      ? validateAndPruneTree(savedGrid.root, { stripPickers: true, allowedThreadIds: allowedSet })
+      : buildTreeFromThreadIds(savedGrid.threadIds.filter((id) => allowedSet.has(id)));
+    const validIds = getThreadIdsInTree(root);
+    if (root && validIds.length > 0) {
+      const focusedLeaf =
+        (savedGrid.focusedLeafId ? findLeafById(root, savedGrid.focusedLeafId) : null) ??
+        (savedGrid.focusedThreadId ? findLeafByThreadId(root, savedGrid.focusedThreadId) : null) ??
+        getAllThreadLeaves(root)[0] ??
+        null;
       return {
         hydrated: true,
         summaries,
         threadsMap,
-        grid: { threadIds: validIds, focusedThreadId: focused },
+        grid: {
+          threadIds: validIds,
+          focusedThreadId: focusedLeaf?.threadId ?? validIds[0],
+          root,
+          focusedLeafId: focusedLeaf?.id ?? null,
+        },
       };
     }
   }
@@ -338,7 +422,7 @@ export const hydrateInitialChatState = (
     hydrated: false,
     summaries,
     threadsMap,
-    grid: { threadIds: [], focusedThreadId: null },
+    grid: { threadIds: [], focusedThreadId: null, root: null, focusedLeafId: null },
   };
 };
 
@@ -405,38 +489,81 @@ export const loadChatSummariesWithFallback = async (
 };
 
 export const loadSavedGrid = async (initialThreadId?: string | null): Promise<SavedGridState> => {
-  if (initialThreadId) {
-    return { threadIds: [initialThreadId], focusedThreadId: initialThreadId };
-  }
-  let loadedIds: string[] = [];
-  let focused: string | null = null;
+  let resolvedFromIpc: SavedGridState | null = null;
   let ipcSucceeded = false;
   try {
-    const gridRes = await invokeCommand<{ grid: { threadIds?: string[]; focusedThreadId?: string } | null }>(
-      'load_thread_grid'
-    );
+    const gridRes = await invokeCommand<{ grid: Record<string, unknown> | null }>('load_thread_grid');
     if (gridRes && typeof gridRes === 'object' && 'grid' in gridRes) {
       ipcSucceeded = true;
-      if (gridRes.grid?.threadIds && Array.isArray(gridRes.grid.threadIds) && gridRes.grid.threadIds.length > 0) {
-        loadedIds = gridRes.grid.threadIds;
-        focused = gridRes.grid.focusedThreadId ?? loadedIds[0];
-      }
+      resolvedFromIpc = resolveGridStateFromPayload(gridRes.grid);
     }
   } catch (err) {
     console.warn('[ChatView] load_thread_grid notice:', err);
   }
 
+  if (initialThreadId) {
+    if (resolvedFromIpc && resolvedFromIpc.threadIds.includes(initialThreadId)) {
+      const leaf =
+        findLeafByThreadId(resolvedFromIpc.root, initialThreadId) ??
+        getAllThreadLeaves(resolvedFromIpc.root)[0] ??
+        null;
+      return {
+        ...resolvedFromIpc,
+        focusedThreadId: initialThreadId,
+        focusedLeafId: leaf?.id ?? null,
+      };
+    }
+    const cached = readCachedSavedGrid();
+    if (!ipcSucceeded && cached && cached.threadIds.includes(initialThreadId)) {
+      const leaf =
+        findLeafByThreadId(cached.root, initialThreadId) ??
+        getAllThreadLeaves(cached.root)[0] ??
+        null;
+      return {
+        ...cached,
+        focusedThreadId: initialThreadId,
+        focusedLeafId: leaf?.id ?? null,
+      };
+    }
+    const singleLeaf = createThreadLeaf(initialThreadId);
+    return {
+      threadIds: [initialThreadId],
+      focusedThreadId: initialThreadId,
+      root: singleLeaf,
+      focusedLeafId: singleLeaf.id,
+    };
+  }
+
   if (ipcSucceeded) {
+    const normalized: SavedGridState = resolvedFromIpc ?? {
+      threadIds: [],
+      focusedThreadId: null,
+      root: null,
+      focusedLeafId: null,
+    };
     try {
       localStorage.setItem(
         CHAT_GRID_STORAGE_KEY,
-        JSON.stringify({ threadIds: loadedIds, focusedThreadId: focused })
+        JSON.stringify({
+          schemaVersion: 2,
+          threadIds: normalized.threadIds,
+          focusedThreadId: normalized.focusedThreadId,
+          root: normalized.root,
+          focusedLeafId: normalized.focusedLeafId,
+        })
       );
     } catch {}
-    return { threadIds: loadedIds, focusedThreadId: focused };
+    return normalized;
   }
 
-  return readCachedSavedGrid() ?? { threadIds: [], focusedThreadId: null };
+  return (
+    readCachedSavedGrid() ?? {
+      threadIds: [],
+      focusedThreadId: null,
+      root: null,
+      focusedLeafId: null,
+    }
+  );
 };
 
 export const loadThreadWithFallback = async (
@@ -463,6 +590,7 @@ export const loadThreadWithFallback = async (
 export interface UseChatGridPersistenceOptions {
   agentId?: string | null;
   workspaceId?: string | null;
+  embedded?: boolean;
   draftConfig: ChatDraftConfig;
   threadsMap: Record<string, ExtendedChatThread>;
   setThreadsMap: Dispatch<SetStateAction<Record<string, ExtendedChatThread>>>;
@@ -478,6 +606,7 @@ export interface UseChatGridPersistenceOptions {
 export function useChatGridPersistence({
   agentId,
   workspaceId,
+  embedded = false,
   draftConfig,
   threadsMap,
   setThreadsMap,
@@ -489,10 +618,44 @@ export function useChatGridPersistence({
   isMountedRef,
   initialGrid,
 }: UseChatGridPersistenceOptions) {
-  const [gridThreadIds, setGridThreadIds] = useState<string[]>(() => initialGrid?.threadIds ?? []);
-  const [focusedThreadId, setFocusedThreadId] = useState<string | null>(
-    () => initialGrid?.focusedThreadId ?? null
-  );
+  const initialRoot =
+    initialGrid?.root ?? buildTreeFromThreadIds(initialGrid?.threadIds ?? []);
+  const initialFocusedLeafId = (() => {
+    if (!initialRoot) return null;
+    if (initialGrid?.focusedLeafId && findLeafById(initialRoot, initialGrid.focusedLeafId)) {
+      return initialGrid.focusedLeafId;
+    }
+    if (initialGrid?.focusedThreadId) {
+      const byThread = findLeafByThreadId(initialRoot, initialGrid.focusedThreadId);
+      if (byThread) return byThread.id;
+    }
+    return getAllThreadLeaves(initialRoot)[0]?.id ?? null;
+  })();
+
+  const [splitTree, setSplitTreeState] = useState<ThreadSplitNode | null>(initialRoot);
+  const [focusedLeafId, setFocusedLeafIdState] = useState<string | null>(initialFocusedLeafId);
+  const [maximizedLeafId, setMaximizedLeafIdState] = useState<string | null>(null);
+
+  const splitTreeRef = useRef<ThreadSplitNode | null>(splitTree);
+  splitTreeRef.current = splitTree;
+  const focusedLeafIdRef = useRef<string | null>(focusedLeafId);
+  focusedLeafIdRef.current = focusedLeafId;
+  const maximizedLeafIdRef = useRef<string | null>(maximizedLeafId);
+  maximizedLeafIdRef.current = maximizedLeafId;
+
+  const gridThreadIds = useMemo(() => getThreadIdsInTree(splitTree), [splitTree]);
+
+  const focusedThreadId = useMemo(() => {
+    if (!splitTree) return null;
+    const leaf = focusedLeafId ? findLeafById(splitTree, focusedLeafId) : null;
+    if (leaf) return leaf.threadId;
+    return getThreadIdsInTree(splitTree)[0] ?? null;
+  }, [splitTree, focusedLeafId]);
+
+  useEffect(() => {
+    if (agentId || embedded) return;
+    emitThreadGridChanged(gridThreadIds, focusedThreadId);
+  }, [agentId, embedded, gridThreadIds, focusedThreadId]);
 
   const persistAgentTabOrder = async (ids: string[]) => {
     if (!agentId || ids.length === 0) return;
@@ -508,119 +671,459 @@ export function useChatGridPersistence({
     }
   };
 
-  const persistGrid = async (ids: string[], focused: string | null) => {
-    if (agentId) {
+  const persistGrid = useCallback(
+    async (
+      treeOrIds: ThreadSplitNode | null | string[],
+      focusedThreadOrLeafId: string | null
+    ) => {
+      if (agentId) {
+        const ids = Array.isArray(treeOrIds) ? treeOrIds : getThreadIdsInTree(treeOrIds);
+        await persistAgentTabOrder(ids);
+        return;
+      }
+      const rawTree = Array.isArray(treeOrIds)
+        ? buildTreeFromThreadIds(treeOrIds)
+        : treeOrIds;
+      const persistedTree = validateAndPruneTree(rawTree, { stripPickers: true });
+      const ids = getThreadIdsInTree(persistedTree);
+      const leafById = focusedThreadOrLeafId
+        ? findLeafById(persistedTree, focusedThreadOrLeafId)
+        : null;
+      const leafByThread = focusedThreadOrLeafId
+        ? findLeafByThreadId(persistedTree, focusedThreadOrLeafId)
+        : null;
+      const resolvedLeaf =
+        leafById ?? leafByThread ?? getAllThreadLeaves(persistedTree)[0] ?? null;
+      const focused = resolvedLeaf?.threadId ?? ids[0] ?? null;
+      const resolvedLeafId = resolvedLeaf?.id ?? null;
+
+      try {
+        localStorage.setItem(
+          CHAT_GRID_STORAGE_KEY,
+          JSON.stringify({
+            schemaVersion: 2,
+            threadIds: ids,
+            focusedThreadId: focused,
+            root: persistedTree,
+            focusedLeafId: resolvedLeafId,
+          })
+        );
+      } catch {}
+      try {
+        await invokeCommand<void>('save_thread_grid', {
+          grid: {
+            schemaVersion: 2,
+            threadIds: ids,
+            focusedThreadId: focused ?? '11111111-1111-4111-8111-111111111111',
+            root: persistedTree,
+            focusedLeafId: resolvedLeafId,
+          },
+        });
+      } catch (err) {
+        console.warn('[ChatView] save_thread_grid notice:', err);
+      }
       await persistAgentTabOrder(ids);
+    },
+    [agentId]
+  );
+
+  const commitSplitState = useCallback(
+    (
+      nextTree: ThreadSplitNode | null,
+      preferredLeafId: string | null,
+      options: { persist?: boolean; clearMaximize?: boolean } = {}
+    ) => {
+      const leaves = getAllThreadLeaves(nextTree);
+      const resolvedLeaf =
+        (preferredLeafId ? findLeafById(nextTree, preferredLeafId) : null) ??
+        leaves[0] ??
+        null;
+      const nextLeafId = resolvedLeaf?.id ?? null;
+
+      splitTreeRef.current = nextTree;
+      setSplitTreeState(nextTree);
+      focusedLeafIdRef.current = nextLeafId;
+      setFocusedLeafIdState(nextLeafId);
+
+      const currentMax = maximizedLeafIdRef.current;
+      if (
+        options.clearMaximize ||
+        leaves.length <= 1 ||
+        (currentMax && !findLeafById(nextTree, currentMax))
+      ) {
+        maximizedLeafIdRef.current = null;
+        setMaximizedLeafIdState(null);
+      }
+
+      if (options.persist !== false) {
+        void persistGrid(nextTree, nextLeafId);
+      }
+    },
+    [persistGrid]
+  );
+
+  const setGridThreadIds = useCallback(
+    (idsOrUpdater: SetStateAction<string[]>) => {
+      const currentIds = getThreadIdsInTree(splitTreeRef.current);
+      const nextIds =
+        typeof idsOrUpdater === 'function' ? idsOrUpdater(currentIds) : idsOrUpdater;
+      const nextTree = buildTreeFromThreadIds(nextIds);
+      const currentFocusedThread =
+        focusedLeafIdRef.current && splitTreeRef.current
+          ? findLeafById(splitTreeRef.current, focusedLeafIdRef.current)?.threadId ?? null
+          : null;
+      const nextFocusedLeaf =
+        (currentFocusedThread ? findLeafByThreadId(nextTree, currentFocusedThread) : null) ??
+        getAllThreadLeaves(nextTree)[0] ??
+        null;
+      splitTreeRef.current = nextTree;
+      setSplitTreeState(nextTree);
+      focusedLeafIdRef.current = nextFocusedLeaf?.id ?? null;
+      setFocusedLeafIdState(nextFocusedLeaf?.id ?? null);
+      if (getAllThreadLeaves(nextTree).length <= 1) {
+        maximizedLeafIdRef.current = null;
+        setMaximizedLeafIdState(null);
+      }
+    },
+    []
+  );
+
+  const setFocusedThreadId = useCallback((nextThreadId: SetStateAction<string | null>) => {
+    const currentTree = splitTreeRef.current;
+    const currentFocusedThread =
+      focusedLeafIdRef.current && currentTree
+        ? findLeafById(currentTree, focusedLeafIdRef.current)?.threadId ?? null
+        : null;
+    const resolvedThreadId =
+      typeof nextThreadId === 'function' ? nextThreadId(currentFocusedThread) : nextThreadId;
+    if (!currentTree || !resolvedThreadId) {
+      focusedLeafIdRef.current = null;
+      setFocusedLeafIdState(null);
       return;
     }
-    if (!focused && ids.length > 0) focused = ids[0];
+    const matchingLeaf = findLeafByThreadId(currentTree, resolvedThreadId);
+    const fallbackLeaf = matchingLeaf ?? getAllThreadLeaves(currentTree)[0] ?? null;
+    focusedLeafIdRef.current = fallbackLeaf?.id ?? null;
+    setFocusedLeafIdState(fallbackLeaf?.id ?? null);
+  }, []);
+
+  const handleFocusLeaf = useCallback(
+    (leafId: string) => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) return;
+      const target = findLeafById(currentTree, leafId);
+      if (!target) return;
+      if (focusedLeafIdRef.current === leafId) return;
+      focusedLeafIdRef.current = leafId;
+      setFocusedLeafIdState(leafId);
+      if (target.threadId) {
+        void persistGrid(currentTree, leafId);
+      }
+    },
+    [persistGrid]
+  );
+
+  const handleSplitLeaf = useCallback(
+    (
+      targetLeafId: string,
+      axis: ThreadSplitAxis,
+      initialThreadId: string | null = null
+    ): string | null => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) {
+        const root = createThreadLeaf(initialThreadId);
+        commitSplitState(root, root.id, {
+          clearMaximize: true,
+          persist: initialThreadId !== null,
+        });
+        return root.id;
+      }
+      const split = splitThreadLeaf(currentTree, targetLeafId, initialThreadId, axis, 'after');
+      if (!split) return null;
+      commitSplitState(split.root, split.newLeafId, {
+        clearMaximize: true,
+        persist: initialThreadId !== null,
+      });
+      return split.newLeafId;
+    },
+    [commitSplitState]
+  );
+
+  const handleOpenThreadInSplit = useCallback(
+    (threadId: string, axis: ThreadSplitAxis): string | null => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) {
+        const root = createThreadLeaf(threadId);
+        commitSplitState(root, root.id, { clearMaximize: true, persist: true });
+        return root.id;
+      }
+
+      const targetLeafId =
+        focusedLeafIdRef.current ?? getAllThreadLeaves(currentTree)[0]?.id ?? null;
+      const targetLeaf = targetLeafId ? findLeafById(currentTree, targetLeafId) : null;
+
+      if (targetLeaf && targetLeaf.threadId === null) {
+        const existing = findLeafByThreadId(currentTree, threadId);
+        if (existing) {
+          const withoutPicker = removeThreadLeaf(currentTree, targetLeaf.id);
+          commitSplitState(withoutPicker, existing.id, { clearMaximize: true, persist: true });
+          return existing.id;
+        }
+        const replaced = replaceLeafThread(currentTree, targetLeaf.id, threadId);
+        commitSplitState(replaced, targetLeaf.id, { clearMaximize: true, persist: true });
+        return targetLeaf.id;
+      }
+
+      const existing = findLeafByThreadId(currentTree, threadId);
+      if (existing && (!targetLeaf || existing.id === targetLeaf.id)) {
+        commitSplitState(currentTree, existing.id, { clearMaximize: true, persist: true });
+        return existing.id;
+      }
+
+      if (!targetLeaf) return null;
+      const split = splitThreadLeaf(currentTree, targetLeaf.id, threadId, axis, 'after');
+      if (!split) {
+        if (existing) {
+          commitSplitState(currentTree, existing.id, { clearMaximize: true, persist: true });
+          return existing.id;
+        }
+        return null;
+      }
+      commitSplitState(split.root, split.newLeafId, { clearMaximize: true, persist: true });
+      return split.newLeafId;
+    },
+    [commitSplitState]
+  );
+
+  const handleAssignThreadToLeaf = useCallback(
+    (leafId: string, threadId: string) => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) {
+        const root = createThreadLeaf(threadId);
+        commitSplitState(root, root.id, { clearMaximize: true, persist: true });
+        return;
+      }
+      const target = findLeafById(currentTree, leafId);
+      if (!target) return;
+      const existing = findLeafByThreadId(currentTree, threadId);
+      if (existing && existing.id !== leafId && target.threadId === null) {
+        const withoutPicker = removeThreadLeaf(currentTree, leafId);
+        commitSplitState(withoutPicker, existing.id, { clearMaximize: true, persist: true });
+        return;
+      }
+      const nextTree = replaceLeafThread(currentTree, leafId, threadId);
+      commitSplitState(nextTree, leafId, { clearMaximize: true, persist: true });
+    },
+    [commitSplitState]
+  );
+
+  const handleResizeSplit = useCallback(
+    (
+      splitId: string,
+      dividerIndex: number,
+      deltaRatio: number,
+      baselineTree?: ThreadSplitNode | null
+    ) => {
+      const base = baselineTree ?? splitTreeRef.current;
+      if (!base) return;
+      const nextTree = updateThreadSplitRatios(base, splitId, dividerIndex, deltaRatio, 0.2);
+      splitTreeRef.current = nextTree;
+      setSplitTreeState(nextTree);
+    },
+    []
+  );
+
+  const handleCommitSplitLayout = useCallback(() => {
+    void persistGrid(splitTreeRef.current, focusedLeafIdRef.current);
+  }, [persistGrid]);
+
+  const handleEqualizePanes = useCallback(() => {
+    const currentTree = splitTreeRef.current;
+    if (!currentTree) return;
+    const nextTree = equalizeThreadSplits(currentTree);
+    commitSplitState(nextTree, focusedLeafIdRef.current, { persist: true });
+  }, [commitSplitState]);
+
+  const handleSwapPane = useCallback(
+    (leafId: string, direction: -1 | 1 = 1) => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) return;
+      const nextTree = swapAdjacentThreadLeaf(currentTree, leafId, direction);
+      commitSplitState(nextTree, leafId, { persist: true });
+    },
+    [commitSplitState]
+  );
+
+  const handleToggleMaximizePane = useCallback((leafId: string) => {
+    const currentTree = splitTreeRef.current;
+    if (!currentTree || getAllThreadLeaves(currentTree).length <= 1) {
+      maximizedLeafIdRef.current = null;
+      setMaximizedLeafIdState(null);
+      return;
+    }
+    const nextMax = maximizedLeafIdRef.current === leafId ? null : leafId;
+    maximizedLeafIdRef.current = nextMax;
+    setMaximizedLeafIdState(nextMax);
+    if (nextMax && focusedLeafIdRef.current !== leafId) {
+      focusedLeafIdRef.current = leafId;
+      setFocusedLeafIdState(leafId);
+    }
+  }, []);
+
+  const handleCloseLeaf = useCallback(
+    (leafId: string) => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) return;
+      const closingLeaf = findLeafById(currentTree, leafId);
+      if (!closingLeaf) return;
+
+      if (closingLeaf.threadId) {
+        const tid = closingLeaf.threadId;
+        for (const item of attachmentsMapRef.current[tid] || []) {
+          void invokeCommand('release_chat_attachment', {
+            threadId: tid,
+            resourceId: item.resourceId,
+          });
+        }
+        writeAttachments(tid, []);
+      }
+
+      const leaves = getAllThreadLeaves(currentTree);
+      const closingIdx = leaves.findIndex((leaf) => leaf.id === leafId);
+      const fallbackLeaf =
+        leaves[closingIdx - 1] ?? leaves[closingIdx + 1] ?? null;
+      const preferredFocus =
+        focusedLeafIdRef.current === leafId
+          ? fallbackLeaf?.id ?? null
+          : focusedLeafIdRef.current;
+
+      const nextTree = removeThreadLeaf(currentTree, leafId);
+      commitSplitState(nextTree, preferredFocus, {
+        clearMaximize: maximizedLeafIdRef.current === leafId,
+        persist: true,
+      });
+    },
+    [attachmentsMapRef, writeAttachments, commitSplitState]
+  );
+
+  const handleClosePane = useCallback(
+    (threadId: string) => {
+      const currentTree = splitTreeRef.current;
+      if (!currentTree) return;
+      const targetLeaf =
+        findLeafByThreadId(currentTree, threadId) ?? findLeafById(currentTree, threadId);
+      if (!targetLeaf) return;
+      handleCloseLeaf(targetLeaf.id);
+    },
+    [handleCloseLeaf]
+  );
+
+  const handleDropThreadOnLeaf = useCallback(
+    (targetLeafId: string, droppedThreadId: string, zone: ThreadSplitDropZone) => {
+      const res = moveThreadLeafToZone(
+        splitTreeRef.current,
+        droppedThreadId,
+        targetLeafId,
+        zone
+      );
+      if (!res) return;
+      commitSplitState(res.root, res.activeLeafId, {
+        clearMaximize: true,
+        persist: true,
+      });
+    },
+    [commitSplitState]
+  );
+
+  const handleDropThread = useCallback(
+    (
+      targetThreadId: string,
+      droppedThreadId: string,
+      position: 'before' | 'replace' | 'after'
+    ) => {
+      const currentTree = splitTreeRef.current;
+      const targetLeaf =
+        findLeafByThreadId(currentTree, targetThreadId) ??
+        findLeafById(currentTree, targetThreadId);
+      if (!targetLeaf) return;
+      const zone: ThreadSplitDropZone =
+        position === 'before' ? 'left' : position === 'after' ? 'right' : 'replace';
+      handleDropThreadOnLeaf(targetLeaf.id, droppedThreadId, zone);
+    },
+    [handleDropThreadOnLeaf]
+  );
+
+  const handleToggleSplit = useCallback(async () => {
+    const currentTree = splitTreeRef.current;
+    const leaves = getAllThreadLeaves(currentTree);
+    if (leaves.length > 1) {
+      const focused =
+        (focusedLeafIdRef.current ? findLeafById(currentTree, focusedLeafIdRef.current) : null) ??
+        leaves[0];
+      const nextTree = focused?.threadId ? createThreadLeaf(focused.threadId, focused.id) : null;
+      commitSplitState(nextTree, nextTree?.id ?? null, { clearMaximize: true, persist: true });
+      return;
+    }
+
+    const singleLeaf = leaves[0];
+    if (!singleLeaf) return;
+
+    const currentThreadIds = getThreadIdsInTree(currentTree);
+    const existingCandidate = knownThreadsList.find((t) => !currentThreadIds.includes(t.id));
+    if (existingCandidate) {
+      handleSplitLeaf(singleLeaf.id, 'vertical', existingCandidate.id);
+      return;
+    }
+
     try {
-      localStorage.setItem(CHAT_GRID_STORAGE_KEY, JSON.stringify({ threadIds: ids, focusedThreadId: focused }));
-    } catch {}
-    try {
-      await invokeCommand<void>('save_thread_grid', {
-        grid: {
-          schemaVersion: 1,
-          threadIds: ids,
-          focusedThreadId: focused ?? '11111111-1111-4111-8111-111111111111',
-        },
+      const request = draftThreadRequest(draftConfig, agentId);
+      const newThread = agentId
+        ? await invokeCommand<ExtendedChatThread>('create_agent_chat', request)
+        : await invokeCommand<ExtendedChatThread>('create_general_chat', {
+            ...request,
+            workspaceId: workspaceId ?? null,
+          });
+      if (!isMountedRef.current) return;
+      const boundThread = threadWithResolvedBinding(newThread);
+      const split = splitThreadLeaf(
+        splitTreeRef.current ?? createThreadLeaf(singleLeaf.threadId, singleLeaf.id),
+        singleLeaf.id,
+        newThread.id,
+        'vertical',
+        'after'
+      );
+      const nextTree = split?.root ?? createThreadLeaf(newThread.id);
+      const nextGridIds = getThreadIdsInTree(nextTree);
+      setThreadsMap((prev) => {
+        const { [newThread.id]: _reordered, ...rest } = prev;
+        const updated = { ...rest, [newThread.id]: boundThread };
+        const protectedIds = [...nextGridIds, newThread.id];
+        return pruneThreadsMapLru(updated, protectedIds);
+      });
+      const summaryThread = toThreadSummary(boundThread);
+      setKnownThreadsList((prev) => [
+        summaryThread,
+        ...prev.filter((t) => t.id !== newThread.id),
+      ]);
+      commitSplitState(nextTree, focusedLeafIdRef.current ?? singleLeaf.id, {
+        clearMaximize: true,
+        persist: true,
       });
     } catch (err) {
-      console.warn('[ChatView] save_thread_grid notice:', err);
+      console.error('[ChatView] Failed to split with new chat:', err);
     }
-    await persistAgentTabOrder(ids);
-  };
-
-  const handleToggleSplit = async () => {
-    if (gridThreadIds.length > 1) {
-      const single = focusedThreadId ? [focusedThreadId] : gridThreadIds.slice(0, 1);
-      setGridThreadIds(single);
-      void persistGrid(single, focusedThreadId);
-    } else {
-      const existingCandidate = knownThreadsList.find((t) => !gridThreadIds.includes(t.id));
-      if (existingCandidate) {
-        const nextGrid = [...gridThreadIds, existingCandidate.id];
-        setGridThreadIds(nextGrid);
-        void persistGrid(nextGrid, focusedThreadId);
-      } else {
-        try {
-          const request = draftThreadRequest(draftConfig, agentId);
-          const newThread = agentId
-            ? await invokeCommand<ExtendedChatThread>('create_agent_chat', request)
-            : await invokeCommand<ExtendedChatThread>('create_general_chat', {
-                ...request,
-                workspaceId: workspaceId ?? null,
-              });
-          if (!isMountedRef.current) return;
-          const boundThread = threadWithResolvedBinding(newThread);
-          const nextGrid = [...gridThreadIds, newThread.id];
-          setThreadsMap((prev) => {
-            const { [newThread.id]: _reordered, ...rest } = prev;
-            const updated = { ...rest, [newThread.id]: boundThread };
-            const protectedIds = [
-              ...nextGrid,
-              ...(focusedThreadId ? [focusedThreadId] : []),
-              newThread.id,
-            ];
-            return pruneThreadsMapLru(updated, protectedIds);
-          });
-          const summaryThread = toThreadSummary(boundThread);
-          setKnownThreadsList((prev) => [
-            summaryThread,
-            ...prev.filter((t) => t.id !== newThread.id),
-          ]);
-          setGridThreadIds(nextGrid);
-          void persistGrid(nextGrid, focusedThreadId);
-        } catch (err) {
-          console.error('[ChatView] Failed to split with new chat:', err);
-        }
-      }
-    }
-  };
-
-  const handleDropThread = (
-    targetThreadId: string,
-    droppedThreadId: string,
-    position: 'before' | 'replace' | 'after'
-  ) => {
-    if (targetThreadId === droppedThreadId && position === 'replace') return;
-    if (position === 'replace') {
-      const nextGrid = gridThreadIds.map((id) => (id === targetThreadId ? droppedThreadId : id));
-      setGridThreadIds(nextGrid);
-      setFocusedThreadId(droppedThreadId);
-      void persistGrid(nextGrid, droppedThreadId);
-    } else if (position === 'before') {
-      const filtered = gridThreadIds.filter((id) => id !== droppedThreadId);
-      const targetIdx = filtered.indexOf(targetThreadId);
-      if (targetIdx !== -1 && filtered.length < 6) {
-        filtered.splice(targetIdx, 0, droppedThreadId);
-        setGridThreadIds(filtered);
-        setFocusedThreadId(droppedThreadId);
-        void persistGrid(filtered, droppedThreadId);
-      }
-    } else if (position === 'after') {
-      const filtered = gridThreadIds.filter((id) => id !== droppedThreadId);
-      const targetIdx = filtered.indexOf(targetThreadId);
-      if (targetIdx !== -1 && filtered.length < 6) {
-        filtered.splice(targetIdx + 1, 0, droppedThreadId);
-        setGridThreadIds(filtered);
-        setFocusedThreadId(droppedThreadId);
-        void persistGrid(filtered, droppedThreadId);
-      }
-    }
-  };
-
-  const handleClosePane = (threadId: string) => {
-    for (const item of attachmentsMapRef.current[threadId] || []) {
-      void invokeCommand('release_chat_attachment', { threadId, resourceId: item.resourceId });
-    }
-    writeAttachments(threadId, []);
-    const remaining = gridThreadIds.filter((id) => id !== threadId);
-    setGridThreadIds(remaining);
-    const nextFocused = remaining.length > 0 ? (focusedThreadId === threadId ? remaining[0] : focusedThreadId) : null;
-    setFocusedThreadId(nextFocused);
-    void persistGrid(remaining, nextFocused);
-  };
+  }, [
+    agentId,
+    workspaceId,
+    draftConfig,
+    knownThreadsList,
+    isMountedRef,
+    threadWithResolvedBinding,
+    setThreadsMap,
+    setKnownThreadsList,
+    commitSplitState,
+    handleSplitLeaf,
+  ]);
 
   const lastPersistedThreadsRef = useRef<Record<string, ExtendedChatThread>>({});
   const dirtyThreadIdsRef = useRef<Set<string>>(new Set());
@@ -699,14 +1202,31 @@ export function useChatGridPersistence({
   }, [knownThreadsList, agentId]);
 
   return {
+    splitTree,
+    splitTreeRef,
+    focusedLeafId,
+    focusedLeafIdRef,
+    maximizedLeafId,
     gridThreadIds,
     setGridThreadIds,
     focusedThreadId,
     setFocusedThreadId,
+    commitSplitState,
     persistGrid,
     persistAgentTabOrder,
+    handleFocusLeaf,
+    handleSplitLeaf,
+    handleOpenThreadInSplit,
+    handleAssignThreadToLeaf,
+    handleResizeSplit,
+    handleCommitSplitLayout,
+    handleEqualizePanes,
+    handleSwapPane,
+    handleToggleMaximizePane,
     handleToggleSplit,
+    handleDropThreadOnLeaf,
     handleDropThread,
+    handleCloseLeaf,
     handleClosePane,
   };
 }

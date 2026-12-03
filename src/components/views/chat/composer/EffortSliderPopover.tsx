@@ -13,7 +13,11 @@ import { DEFAULT_EFFORT_CHOICES, EFFORT_LABELS } from '../types';
 import { ChevronRightIcon } from '../ChatIcons';
 import { resolveEffortGlyph } from '../effortGlyph';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
-import { getAnchoredPopoverCoords, PopoverCoords } from './anchoredPosition';
+import {
+  anchoredPopoverPositionStyle,
+  getAnchoredPopoverCoords,
+  PopoverCoords,
+} from './anchoredPosition';
 
 const ResetSvg: React.FC<{ size?: number; className?: string }> = ({ size = 13, className = '' }) => (
   <svg
@@ -108,6 +112,8 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
   useLayoutEffect(() => {
     if (isOpen) {
       updatePosition();
+    } else {
+      setCoords(null);
     }
   }, [isOpen, updatePosition]);
 
@@ -256,10 +262,7 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
             role="dialog"
             aria-label="Reasoning effort slider"
             className="kite-floating-card kite-effort-slider-card"
-            style={composerMenuStyle({
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-            })}
+            style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
             {/* Header Row */}
             <div className="kite-effort-header-row">

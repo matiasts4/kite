@@ -1,5 +1,11 @@
 import type { AgentProfile } from '../../../../types';
-import type { ChatMode, ChatProvider } from '../types';
+import {
+  isChatProvider,
+  type ChatMode,
+  type ChatProvider,
+  type OrchestratorSelection,
+} from '../types';
+import { mergeOrchestratorSelection } from '../driverDeclaration';
 import {
   getSavedSelectedModel,
   saveSelectedModel,
@@ -9,6 +15,8 @@ import {
   getSavedSelectedEffort,
   saveSelectedAgent,
   saveSelectedEffort,
+  getSavedOrchestratorSelection,
+  saveOrchestratorSelection,
 } from '../modelPersistence';
 
 /** Configuration chosen for the Agent surface before the first thread exists. */
@@ -17,6 +25,7 @@ export interface ChatDraftConfig {
   mode: ChatMode;
   model: string | null;
   effort: string | null;
+  orchestrator?: OrchestratorSelection | null;
   agent?: string | null;
   plan?: boolean;
 }
@@ -26,6 +35,7 @@ export interface ChatConfigPatch {
   mode?: ChatMode;
   model?: string | null;
   effort?: string | null;
+  orchestrator?: OrchestratorSelection | null;
   agent?: string | null;
   plan?: boolean;
 }
@@ -37,6 +47,7 @@ export type DraftThreadRequest = {
   mode: ChatMode;
   model: string | null;
   effort: string | null;
+  orchestrator?: OrchestratorSelection | null;
   agent?: string | null;
   plan?: boolean;
   workspaceId?: string | null;
@@ -62,9 +73,9 @@ export function createDraftConfig(
   options?: CreateDraftConfigOptions | Partial<AgentProfile> | null
 ): ChatDraftConfig {
   const savedProvider = getSavedSelectedProvider();
-  const provider = (savedProvider && ['claude', 'codex', 'cursor', 'grok', 'opencode', 'antigravity', 'gemini'].includes(savedProvider)
-    ? (savedProvider as ChatProvider)
-    : defaultProvider);
+  const provider: ChatProvider = isChatProvider(savedProvider)
+    ? savedProvider
+    : defaultProvider;
 
   const candidateModel =
     defaultModel !== null
@@ -98,12 +109,14 @@ export function createDraftConfig(
     null;
 
   const savedEffort = explicitEffort !== null ? explicitEffort : getSavedSelectedEffort(provider, savedModel);
+  const savedOrchestrator = provider === 'antigravity' ? getSavedOrchestratorSelection() : null;
 
   return {
     provider,
     mode,
     model: savedModel,
     effort: savedEffort,
+    ...(savedOrchestrator ? { orchestrator: savedOrchestrator } : {}),
     ...(savedAgent !== null && savedAgent !== undefined ? { agent: savedAgent } : {}),
     ...(plan !== undefined ? { plan } : {}),
   };
@@ -157,6 +170,18 @@ export function applyDraftPatch(
     }
   }
 
+  const nextOrchestrator = (() => {
+    if (patch.orchestrator !== undefined) {
+      const merged = mergeOrchestratorSelection(current.orchestrator, patch.orchestrator);
+      saveOrchestratorSelection(merged);
+      return merged;
+    }
+    if (providerChanged) {
+      return provider === 'antigravity' ? getSavedOrchestratorSelection() : null;
+    }
+    return current.orchestrator ?? null;
+  })();
+
   return {
     provider,
     mode,
@@ -172,6 +197,7 @@ export function applyDraftPatch(
       }
       return current.effort;
     })(),
+    ...(nextOrchestrator ? { orchestrator: nextOrchestrator } : {}),
     ...(agent !== null && agent !== undefined ? { agent } : {}),
     ...(plan !== undefined ? { plan } : {}),
   };
@@ -188,6 +214,7 @@ export function draftThreadRequest(
     mode: draft.mode,
     model: draft.model,
     effort: draft.effort,
+    ...(draft.orchestrator ? { orchestrator: draft.orchestrator } : {}),
     ...(draft.agent ? { agent: draft.agent } : {}),
     ...(draft.plan !== undefined ? { plan: draft.plan } : {}),
   };

@@ -134,11 +134,16 @@ describe('grid sorting and helpers', () => {
     const grid = await loadSavedGrid(null);
 
     expect(summaries).toEqual([]);
-    expect(grid).toEqual({ threadIds: [], focusedThreadId: null });
+    expect(grid).toEqual({
+      threadIds: [],
+      focusedThreadId: null,
+      root: null,
+      focusedLeafId: null,
+    });
     expect(JSON.parse(localStorage.getItem(CHAT_SUMMARIES_STORAGE_KEY) || '[]')).toEqual([
       { id: 't-agent-keep', profileId: 'agent-1' },
     ]);
-    expect(JSON.parse(localStorage.getItem(CHAT_GRID_STORAGE_KEY) || '{}')).toEqual({
+    expect(JSON.parse(localStorage.getItem(CHAT_GRID_STORAGE_KEY) || '{}')).toMatchObject({
       threadIds: [],
       focusedThreadId: null,
     });
@@ -179,7 +184,8 @@ describe('useChatGridPersistence hook', () => {
       await result.current.persistGrid(['t-1'], 't-1');
     });
 
-    expect(JSON.parse(localStorage.getItem(CHAT_GRID_STORAGE_KEY)!)).toEqual({
+    expect(JSON.parse(localStorage.getItem(CHAT_GRID_STORAGE_KEY)!)).toMatchObject({
+      schemaVersion: 2,
       threadIds: ['t-1'],
       focusedThreadId: 't-1',
     });

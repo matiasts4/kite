@@ -1,11 +1,16 @@
 import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { LockOpen, ShieldCheck, Eye } from 'lucide-react';
 import { composerMenuStyle } from './composerMenu';
 import { ChatMode } from '../types';
 import { DriverChoice } from '../../../../lib/session/types';
-import { LockIcon, CheckIcon } from '../ChatIcons';
+import { CheckIcon } from '../ChatIcons';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
-import { getAnchoredPopoverCoords, PopoverCoords } from './anchoredPosition';
+import {
+  anchoredPopoverPositionStyle,
+  getAnchoredPopoverCoords,
+  PopoverCoords,
+} from './anchoredPosition';
 
 export interface PermissionPickerPopoverProps {
   threadMode: ChatMode;
@@ -14,6 +19,26 @@ export interface PermissionPickerPopoverProps {
   permissionReason?: string | null;
   disabled?: boolean;
   onSelectPermission: (mode: ChatMode) => void;
+}
+
+type PermissionModeTone = 'full-access' | 'read-only' | 'default';
+
+export function getPermissionModeTone(mode: string): PermissionModeTone {
+  if (mode === 'fullAccess') return 'full-access';
+  if (mode === 'readOnly') return 'read-only';
+  return 'default';
+}
+
+function renderPermissionIcon(mode: string) {
+  const tone = getPermissionModeTone(mode);
+  const className = `kite-composer-permission-icon kite-composer-permission-icon--${tone} shrink-0`;
+  if (tone === 'full-access') {
+    return <LockOpen size={13} className={className} aria-hidden="true" />;
+  }
+  if (tone === 'read-only') {
+    return <Eye size={13} className={className} aria-hidden="true" />;
+  }
+  return <ShieldCheck size={13} className={className} aria-hidden="true" />;
 }
 
 const PANEL_WIDTH = 240;
@@ -35,6 +60,7 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
 
   const activePermission = permissions.find((p) => p.id === threadMode);
   const permissionLabel = activePermission?.label || threadMode;
+  const modeTone = getPermissionModeTone(threadMode);
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
@@ -44,6 +70,8 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
   useLayoutEffect(() => {
     if (isOpen) {
       updatePosition();
+    } else {
+      setCoords(null);
     }
   }, [isOpen, updatePosition]);
 
@@ -85,13 +113,18 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
         title={permissionReason || `Permission mode: ${permissionLabel}`}
         disabled={disabled || !permissionDeclared}
         data-state={isOpen ? 'open' : 'closed'}
+        data-testid="composer-permission-trigger"
+        data-permission-mode={threadMode}
+        className={`kite-composer-permission-trigger kite-composer-permission-trigger--${modeTone}`}
         onClick={() => {
           if (!disabled && permissionDeclared) setIsOpen((prev) => !prev);
         }}
       >
-        <LockIcon size={13} className="shrink-0 text-muted-foreground" />
-        <span className="kite-composer-control-label font-medium">{permissionLabel}</span>
-        <ComposerControlChevron />
+        {renderPermissionIcon(threadMode)}
+        <span className="kite-composer-control-label kite-composer-permission-label font-medium">
+          {permissionLabel}
+        </span>
+        <ComposerControlChevron className="kite-composer-permission-chevron" />
       </ComposerControl>
 
       {permissionReason && <span className="sr-only">{permissionReason}</span>}
@@ -104,11 +137,7 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
             role="dialog"
             aria-label="Permission mode"
             className="kite-floating-card kite-context-menu"
-            style={composerMenuStyle({
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-              width: `${PANEL_WIDTH}px`,
-            })}
+            style={composerMenuStyle(anchoredPopoverPositionStyle(coords, PANEL_WIDTH))}
           >
             <div
               style={{
@@ -138,6 +167,7 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
                       setIsOpen(false);
                     }}
                   >
+                    {renderPermissionIcon(p.id)}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1, textAlign: 'left' }}>
                       <span style={{ fontSize: '0.75rem', fontWeight: 500, color: 'var(--text-primary)' }}>
                         {p.label}

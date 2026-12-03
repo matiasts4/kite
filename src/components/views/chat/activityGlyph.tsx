@@ -1,6 +1,6 @@
 import React from 'react';
+import { Waypoints } from 'lucide-react';
 import {
-  BotIcon,
   BrainIcon,
   BrowserIcon,
   EyeIcon,
@@ -14,6 +14,10 @@ import {
 } from './ChatIcons';
 import { activityIconKind, type ActivityIconKind, type ActivityItem } from './activityPresentation';
 
+const SubagentGlyph: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <Waypoints size={size} strokeWidth={1.65} aria-hidden="true" />
+);
+
 const GLYPHS: Record<ActivityIconKind, React.FC<{ size?: number }>> = {
   read: EyeIcon,
   edit: SquarePenIcon,
@@ -22,7 +26,7 @@ const GLYPHS: Record<ActivityIconKind, React.FC<{ size?: number }>> = {
   'code-search': SearchIcon,
   browser: BrowserIcon,
   mcp: HammerIcon,
-  subagent: BotIcon,
+  subagent: SubagentGlyph,
   plan: ListChecksIcon,
   reasoning: BrainIcon,
   tool: WrenchIcon,

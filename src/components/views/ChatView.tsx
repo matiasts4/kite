@@ -59,6 +59,7 @@ export interface ChatViewProps {
   workspaceId: string | null;
   agentId?: string | null;
   agentName?: string;
+  agentAvatar?: string | null;
   agentEngine?: string;
   engineLabel?: string;
   /** Optional thread to open when ChatView is embedded in a workspace pane. */
@@ -115,6 +116,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       <AgentChatSurface
         agentId={agentId}
         agentName={agentName || 'Agent'}
+        agentAvatar={props.agentAvatar ?? null}
         engineLabel={engineLabel || 'Agent'}
         workspaceId={workspaceId}
         workspaces={props.workspaces}
@@ -125,6 +127,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         draftMode={session.draftConfig.mode}
         draftModel={session.draftConfig.model}
         draftEffort={session.draftConfig.effort}
+        draftOrchestrator={session.draftConfig.orchestrator ?? null}
         draftAgent={session.draftConfig.agent}
         activeThread={activeThread}
         tabs={session.knownThreadsList.map((t) => ({
@@ -143,6 +146,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         attachments={attachments}
         totalTokens={totalTokens}
         dynamicModels={dynamicModels}
+        orchestratorConfig={effectiveProvider === 'antigravity' ? session.orchestratorConfig : null}
         dynamicAgents={dynamicAgents}
         ensureDynamicAgents={session.ensureDynamicAgents}
         driverDeclaration={
@@ -201,8 +205,8 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
     );
   }
 
-  // When there are no threads in the grid -> Render default empty state
-  if (session.gridThreadIds.length === 0) {
+  // When there are no threads or split panes in the grid -> Render default empty state
+  if (session.gridThreadIds.length === 0 && !session.splitTree) {
     return (
       <section
         aria-label="No thread selected"
@@ -259,6 +263,9 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
     <ThreadGrid
       gridThreadIds={session.gridThreadIds}
       focusedThreadId={session.focusedThreadId}
+      splitTree={session.splitTree}
+      focusedLeafId={session.focusedLeafId}
+      maximizedLeafId={session.maximizedLeafId}
       threadsMap={session.threadsMap}
       isRunning={session.isRunning}
       attachmentsMap={session.attachmentsMap}
@@ -271,6 +278,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       engineLabel={undefined}
       liveRunsCount={session.liveRuns.length}
       dynamicModelsMap={session.dynamicModelsMap}
+      orchestratorConfig={session.orchestratorConfig}
       catalogStateMap={session.catalogStateMap}
       dynamicAgentsMap={session.dynamicAgentsMap}
       ensureDynamicAgents={session.ensureDynamicAgents}
@@ -288,6 +296,16 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         session.setFocusedThreadId(tid);
         void session.persistGrid(session.gridThreadIds, tid);
       }}
+      onFocusLeaf={session.handleFocusLeaf}
+      onSplitLeaf={session.handleSplitLeaf}
+      onCloseLeaf={session.handleCloseLeaf}
+      onAssignThreadToLeaf={session.handleAssignThreadToLeaf}
+      onCreateNewThreadInLeaf={(leafId) => void session.handleCreateNewThreadInLeaf(leafId)}
+      onResizeSplit={session.handleResizeSplit}
+      onCommitSplitLayout={session.handleCommitSplitLayout}
+      onEqualizePanes={session.handleEqualizePanes}
+      onSwapPane={session.handleSwapPane}
+      onToggleMaximizePane={session.handleToggleMaximizePane}
       onClosePane={session.handleClosePane}
       onToggleSplit={session.handleToggleSplit}
       onToggleHistory={() => session.setShowHistoryPopover((v) => !v)}
@@ -324,6 +342,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       onUpdateConfig={(tid, patch) => void session.handleUpdateConfig(tid, patch)}
       onApprovalDecision={(tid, decision, reqId) => void session.handleApproval(tid, decision, reqId)}
       onDropThread={session.handleDropThread}
+      onDropThreadOnLeaf={session.handleDropThreadOnLeaf}
     />
   );
 

@@ -1,4 +1,13 @@
-import type { DriverDeclaration, DriverChoice } from '../../../lib/session/types';
+import type {
+  DriverDeclaration,
+  DriverChoice,
+  DriverModelChoice,
+  DriverOrchestratorConfig,
+  OrchestratorRoleSelection,
+  OrchestratorSelection,
+} from '../../../lib/session/types';
+import { listChatProviders, type ChatProviderDescriptor } from '../../../lib/ipc/chat';
+import { catalogEmptyMessage } from './catalogEmptyState';
 import type { WorkModeOption } from './hooks/useChatAgents';
 import {
   AUTOMATIC_MODEL_ID,
@@ -6,14 +15,155 @@ import {
   EFFORT_DETAILS,
   MODE_LABELS,
   PROVIDER_CATALOG,
+  mergeProviderCatalog,
   type ChatProvider,
   type EffortChoice,
   type ModelOption,
+  type OrchestratorCatalogConfig,
+  type ProviderCatalogEntry,
 } from './types';
 
-function providerRows(): DriverChoice[] {
-  return (Object.keys(PROVIDER_CATALOG) as ChatProvider[]).map((id) => {
-    const meta = PROVIDER_CATALOG[id];
+export const AGY_ORCHESTRATOR_PLANNERS = [
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+  'claude-opus-5-5',
+] as const;
+
+export const AGY_ORCHESTRATOR_EXECUTORS = [
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'claude-sonnet-5-5',
+] as const;
+
+export const DEFAULT_AGY_ORCHESTRATOR: {
+  planner: OrchestratorRoleSelection;
+  executor: OrchestratorRoleSelection;
+} = {
+  planner: { modelId: 'gemini-4-neon', effort: 'xhigh' },
+  executor: { modelId: 'gemini-4-hydrogen', effort: 'xhigh' },
+};
+
+const STATIC_AGY_ROLE_META: Record<
+  string,
+  { name: string; detail: string; effortLevels: string[]; defaultEffort: string }
+> = {
+  'gemini-4-neon': {
+    name: 'Gemini 4 Neon',
+    detail: 'Frontier reasoning & agentic coding (Google DeepMind)',
+    effortLevels: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'medium',
+  },
+  'gemini-4-carbon': {
+    name: 'Gemini 4 Carbon',
+    detail: 'Frontier reasoning & agentic coding (Google DeepMind)',
+    effortLevels: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'medium',
+  },
+  'gemini-4-argon': {
+    name: 'Gemini 4 Argon',
+    detail: 'Frontier reasoning & agentic coding (Google DeepMind)',
+    effortLevels: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'medium',
+  },
+  'gemini-4-hydrogen': {
+    name: 'Gemini 4 Hydrogen',
+    detail: 'Fast, capable execution (Google DeepMind)',
+    effortLevels: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'medium',
+  },
+  'claude-opus-5-5': {
+    name: 'Claude Opus 5.5',
+    detail: 'Frontier reasoning for long-horizon agentic work (Anthropic)',
+    effortLevels: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  },
+  'claude-sonnet-5-5': {
+    name: 'Claude Sonnet 5.5',
+    detail: 'Balanced high-speed coding & design (Anthropic)',
+    effortLevels: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  },
+};
+
+export function isAntigravityOrchestratorModel(modelId?: string | null): boolean {
+  if (!modelId) return false;
+  return modelId.trim().toLowerCase().includes('orchestrator');
+}
+
+let liveProviderDescriptors: ChatProviderDescriptor[] = [];
+let liveProvidersLoaded = false;
+let liveProvidersInFlight: Promise<ChatProviderDescriptor[]> | null = null;
+const liveProviderListeners = new Set<() => void>();
+
+function notifyLiveProviderListeners(): void {
+  for (const listener of liveProviderListeners) {
+    listener();
+  }
+}
+
+export function getLiveChatProviderDescriptors(): readonly ChatProviderDescriptor[] {
+  return liveProviderDescriptors;
+}
+
+export function setLiveChatProviderDescriptors(
+  descriptors: readonly ChatProviderDescriptor[]
+): void {
+  liveProviderDescriptors = [...descriptors];
+  liveProvidersLoaded = true;
+  notifyLiveProviderListeners();
+}
+
+export function resetLiveChatProviderRegistry(): void {
+  liveProviderDescriptors = [];
+  liveProvidersLoaded = false;
+  liveProvidersInFlight = null;
+}
+
+export function subscribeLiveChatProviders(listener: () => void): () => void {
+  liveProviderListeners.add(listener);
+  return () => {
+    liveProviderListeners.delete(listener);
+  };
+}
+
+export async function refreshLiveChatProviders(
+  force = false
+): Promise<ChatProviderDescriptor[]> {
+  if (!force && liveProvidersLoaded && liveProviderDescriptors.length > 0) {
+    return liveProviderDescriptors;
+  }
+  if (!force && liveProvidersInFlight) {
+    return liveProvidersInFlight;
+  }
+  const req = listChatProviders()
+    .then((descriptors) => {
+      if (descriptors.length > 0) {
+        liveProviderDescriptors = descriptors;
+        liveProvidersLoaded = true;
+        notifyLiveProviderListeners();
+      }
+      return liveProviderDescriptors;
+    })
+    .finally(() => {
+      if (liveProvidersInFlight === req) {
+        liveProvidersInFlight = null;
+      }
+    });
+  liveProvidersInFlight = req;
+  return req;
+}
+
+export function getMergedProviderCatalog(
+  descriptors?: readonly ChatProviderDescriptor[]
+): Record<ChatProvider, ProviderCatalogEntry> & Record<string, ProviderCatalogEntry> {
+  return mergeProviderCatalog(descriptors ?? liveProviderDescriptors, PROVIDER_CATALOG);
+}
+
+function providerRows(descriptors?: readonly ChatProviderDescriptor[]): DriverChoice[] {
+  const catalog = getMergedProviderCatalog(descriptors);
+  return Object.keys(catalog).map((id) => {
+    const meta = catalog[id];
     return {
       id,
       label: meta.label,
@@ -28,6 +178,8 @@ export interface CatalogDeclarationInput {
   selectedModel?: string | null;
   dynamicModels?: ModelOption[];
   dynamicAgents?: WorkModeOption[];
+  liveProviders?: readonly ChatProviderDescriptor[];
+  orchestratorConfig?: OrchestratorCatalogConfig | null;
 }
 
 export interface ModelEffortInput {
@@ -172,23 +324,160 @@ export function reconcileEffortForModel(
  * `sessionMode` is `oneShot` because the current runtime starts one command per
  * send. A driver that can hold a process open declares `persistent` instead.
  */
+function toDriverModelChoice(model: ModelOption): DriverModelChoice {
+  return {
+    id: model.id,
+    label: model.name,
+    detail: model.description,
+    supportsEffort: model.supportsEffort,
+    effortLevels: model.effortLevels,
+    defaultEffort: model.defaultEffort,
+  };
+}
+
+function buildRoleChoices(
+  allowlist: readonly string[],
+  configuredRows: ModelOption[] | undefined,
+  sourceModels: ModelOption[]
+): DriverModelChoice[] {
+  if (configuredRows && configuredRows.length > 0) {
+    const ordered = allowlist
+      .map((id) => configuredRows.find((m) => m.id.toLowerCase() === id))
+      .filter((m): m is ModelOption => Boolean(m));
+    if (ordered.length > 0) {
+      return ordered.map(toDriverModelChoice);
+    }
+    return configuredRows.map(toDriverModelChoice);
+  }
+  const matched = allowlist
+    .map((id) => sourceModels.find((m) => m.id.toLowerCase() === id))
+    .filter((m): m is ModelOption => Boolean(m));
+  if (matched.length > 0) {
+    return matched.map(toDriverModelChoice);
+  }
+  return allowlist.map((id) => {
+    const meta = STATIC_AGY_ROLE_META[id];
+    return {
+      id,
+      label: meta?.name ?? id,
+      detail: meta?.detail,
+      supportsEffort: true,
+      effortLevels: meta?.effortLevels ?? ['low', 'medium', 'high', 'xhigh'],
+      defaultEffort: meta?.defaultEffort ?? 'medium',
+    };
+  });
+}
+
+function reconcileRoleSelection(
+  candidate: OrchestratorRoleSelection | null | undefined,
+  choices: DriverModelChoice[],
+  fallback: OrchestratorRoleSelection
+): OrchestratorRoleSelection {
+  const chosenModel =
+    (candidate && choices.find((c) => c.id.toLowerCase() === candidate.modelId.toLowerCase())) ||
+    choices.find((c) => c.id.toLowerCase() === fallback.modelId.toLowerCase()) ||
+    choices[0];
+  if (!chosenModel) {
+    return fallback;
+  }
+  const resolved = resolveEffortChoicesForModel(chosenModel);
+  const requestedEffort = candidate?.effort || fallback.effort;
+  const reconciledEffort =
+    reconcileEffortForModel(chosenModel, requestedEffort) ||
+    resolved?.defaultEffort ||
+    'medium';
+  return {
+    modelId: chosenModel.id,
+    effort: reconciledEffort,
+  };
+}
+
+export function buildDriverOrchestratorConfig(
+  sourceModels: ModelOption[],
+  orchestratorConfig?: OrchestratorCatalogConfig | null
+): DriverOrchestratorConfig {
+  const planners = buildRoleChoices(
+    AGY_ORCHESTRATOR_PLANNERS,
+    orchestratorConfig?.planners,
+    sourceModels
+  );
+  const executors = buildRoleChoices(
+    AGY_ORCHESTRATOR_EXECUTORS,
+    orchestratorConfig?.executors,
+    sourceModels
+  );
+  const defaults: OrchestratorSelection = {
+    planner: reconcileRoleSelection(
+      orchestratorConfig?.defaults?.planner,
+      planners,
+      DEFAULT_AGY_ORCHESTRATOR.planner
+    ),
+    executor: reconcileRoleSelection(
+      orchestratorConfig?.defaults?.executor,
+      executors,
+      DEFAULT_AGY_ORCHESTRATOR.executor
+    ),
+  };
+  const current: OrchestratorSelection = {
+    planner: reconcileRoleSelection(
+      orchestratorConfig?.current?.planner,
+      planners,
+      defaults.planner!
+    ),
+    executor: reconcileRoleSelection(
+      orchestratorConfig?.current?.executor,
+      executors,
+      defaults.executor!
+    ),
+  };
+  return { planners, executors, current, defaults };
+}
+
+export function mergeOrchestratorSelection(
+  current: OrchestratorSelection | null | undefined,
+  patch: OrchestratorSelection | null | undefined
+): OrchestratorSelection | null {
+  if (patch === null) return null;
+  if (!patch) return current ?? null;
+  const planner = patch.planner !== undefined ? patch.planner : current?.planner;
+  const executor = patch.executor !== undefined ? patch.executor : current?.executor;
+  if (!planner && !executor) return null;
+  return {
+    ...(planner ? { planner } : {}),
+    ...(executor ? { executor } : {}),
+  };
+}
+
+export function resolveEffectiveOrchestratorRole(
+  role: 'planner' | 'executor',
+  threadOrchestrator: OrchestratorSelection | null | undefined,
+  config: DriverOrchestratorConfig | null | undefined
+): OrchestratorRoleSelection {
+  const choices = role === 'planner' ? config?.planners ?? [] : config?.executors ?? [];
+  const defaultSel =
+    config?.defaults?.[role] ?? DEFAULT_AGY_ORCHESTRATOR[role];
+  const fallbackSel = config?.current?.[role] ?? defaultSel;
+  const activeSel = threadOrchestrator?.[role] ?? fallbackSel;
+  if (choices.length === 0) {
+    return activeSel ?? DEFAULT_AGY_ORCHESTRATOR[role];
+  }
+  return reconcileRoleSelection(activeSel, choices, fallbackSel ?? DEFAULT_AGY_ORCHESTRATOR[role]);
+}
+
 export function declarationFromCatalog({
   provider,
   selectedModel = null,
   dynamicModels = [],
   dynamicAgents = [],
+  liveProviders,
+  orchestratorConfig = null,
 }: CatalogDeclarationInput): DriverDeclaration {
-  const meta = PROVIDER_CATALOG[provider] ?? PROVIDER_CATALOG.claude;
-  const liveModels = dynamicModels
+  const catalog = getMergedProviderCatalog(liveProviders);
+  const meta = catalog[provider] ?? PROVIDER_CATALOG[provider] ?? PROVIDER_CATALOG.claude;
+  const sourceModels = dynamicModels.length > 0 ? dynamicModels : meta.models;
+  const liveModels = sourceModels
     .filter((model) => model.id && model.id !== AUTOMATIC_MODEL_ID)
-    .map((model) => ({
-      id: model.id,
-      label: model.name,
-      detail: model.description,
-      supportsEffort: model.supportsEffort,
-      effortLevels: model.effortLevels,
-      defaultEffort: model.defaultEffort,
-    }));
+    .map(toDriverModelChoice);
   const models = [
     {
       id: AUTOMATIC_MODEL_ID,
@@ -202,6 +491,10 @@ export function declarationFromCatalog({
   const selectedOption = liveModels.find((model) => model.id === selectedModel);
   const effortResolved = resolveEffortChoicesForModel(selectedOption);
   const supportsEffort = Boolean(selectedOption?.supportsEffort && effortResolved);
+  const orchestrator =
+    provider === 'antigravity' && isAntigravityOrchestratorModel(selectedModel)
+      ? buildDriverOrchestratorConfig(sourceModels, orchestratorConfig)
+      : null;
 
   const permission = meta.modes.map((mode) => ({
     id: mode,
@@ -221,22 +514,31 @@ export function declarationFromCatalog({
         { id: 'plan', label: 'Plan', detail: 'Reads and plans, changes nothing', plan: true },
       ];
 
+  const unavailableReason =
+    meta.status === 'too-old' || meta.status === 'missing-binary' || meta.status === 'signed-out'
+      ? catalogEmptyMessage(meta.status, meta.label, {
+          minVersion: meta.minVersion,
+          detectedVersion: meta.detectedVersion,
+        })
+      : `${meta.label} has not listed its models yet.`;
+
   return {
     driver: provider,
     provider,
     sessionMode: 'oneShot',
     defaultModel: null,
     defaultEffort: effortResolved ? effortResolved.defaultEffort : null,
-    providers: providerRows(),
+    providers: providerRows(liveProviders),
     models,
     effort: effortResolved ? effortResolved.choices : null,
+    orchestrator,
     permission,
     workMode: workModeChoices,
     unlistedReasons: {
       ...(liveModels.length === 0
-        ? { model: `${meta.label} has not listed its models yet.` }
+        ? { model: unavailableReason }
         : {}),
-      ...(supportsEffort
+      ...(supportsEffort || orchestrator
         ? {}
         : {
             effort: `${

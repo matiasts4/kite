@@ -1,7 +1,25 @@
+import type { CSSProperties } from 'react';
+
 export interface PopoverCoords {
   left: number;
-  top: number;
+  top?: number;
+  bottom?: number;
+  maxHeight?: number;
   origin: 'top' | 'bottom';
+}
+
+export function anchoredPopoverPositionStyle(
+  coords: PopoverCoords,
+  width?: number
+): CSSProperties {
+  return {
+    left: `${coords.left}px`,
+    ...(coords.bottom !== undefined
+      ? { bottom: `${coords.bottom}px` }
+      : { top: `${coords.top ?? 0}px` }),
+    ...(coords.maxHeight !== undefined ? { maxHeight: `${coords.maxHeight}px` } : {}),
+    ...(width !== undefined ? { width: `${width}px` } : {}),
+  };
 }
 
 export function getAnchoredPopoverCoords(
@@ -18,51 +36,53 @@ export function getAnchoredPopoverCoords(
     scaledHost ? window.getComputedStyle(scaledHost).getPropertyValue('--ui-scale') : 1
   );
   const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
-  const originX = hostRect?.left ?? 0;
   const originY = hostRect?.top ?? 0;
   const rect = triggerEl.getBoundingClientRect();
 
-  const bounds = {
-    left: (rect.left - originX) / scale,
-    top: (rect.top - originY) / scale,
-    right: (rect.right - originX) / scale,
-    bottom: (rect.bottom - originY) / scale,
-    width: rect.width / scale,
-    height: rect.height / scale,
-  };
-
-  const viewport = {
-    left: -originX / scale,
-    top: -originY / scale,
-    right: (window.innerWidth - originX) / scale,
-    bottom: (window.innerHeight - originY) / scale,
-  };
-
+  // Portals mount in document.body (`position: fixed`), outside any CSS-scaled frame,
+  // so fixed viewport edges map 1:1 to `window.innerWidth` / `window.innerHeight`.
   const targetLeft =
     align === 'center'
-      ? bounds.left + bounds.width / 2 - panelWidth / 2
-      : bounds.left;
+      ? rect.left + rect.width / 2 - panelWidth / 2
+      : rect.left;
 
   const left = Math.max(
-    viewport.left + 12,
-    Math.min(targetLeft, viewport.right - panelWidth - 12)
+    12,
+    Math.min(targetLeft, window.innerWidth - panelWidth - 12)
   );
 
-  const spaceAbove = bounds.top - viewport.top - gap;
-  const spaceBelow = viewport.bottom - bounds.bottom - gap;
+  const TITLEBAR_CLEARANCE = 48;
+  const spaceAbove = rect.top - gap - TITLEBAR_CLEARANCE;
+  const spaceBelow = window.innerHeight - rect.bottom - gap;
 
   const placeAbove =
     prefer === 'top'
       ? spaceAbove >= panelHeight || spaceAbove >= spaceBelow
       : spaceBelow < panelHeight && spaceAbove > spaceBelow;
 
-  const top = placeAbove
-    ? Math.max(viewport.top + 8, bounds.top - panelHeight - gap)
-    : Math.min(viewport.bottom - panelHeight - 8, bounds.bottom + gap);
+  if (placeAbove) {
+    const bottom = Math.max(8, window.innerHeight - rect.top + gap);
+    const maxHeight = Math.max(120, rect.top - gap - TITLEBAR_CLEARANCE);
+    return {
+      left,
+      bottom,
+      maxHeight,
+      origin: 'bottom',
+    };
+  }
+
+  const boundsBottom = (rect.bottom - originY) / scale;
+  const viewportBottom = (window.innerHeight - originY) / scale;
+  const clampedTop = Math.max(
+    8,
+    Math.min(rect.bottom + gap, Math.max(8, window.innerHeight - Math.min(panelHeight, 120) - 8))
+  );
+  const maxHeight = Math.max(120, Math.min(window.innerHeight - clampedTop - 8, viewportBottom - boundsBottom - gap));
 
   return {
     left,
-    top,
-    origin: placeAbove ? 'bottom' : 'top',
+    top: clampedTop,
+    maxHeight,
+    origin: 'top',
   };
 }

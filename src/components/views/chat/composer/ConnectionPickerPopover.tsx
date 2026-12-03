@@ -3,7 +3,11 @@ import { createPortal } from 'react-dom';
 import { composerMenuStyle } from './composerMenu';
 import { CheckIcon } from '../ChatIcons';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
-import { getAnchoredPopoverCoords, PopoverCoords } from './anchoredPosition';
+import {
+  anchoredPopoverPositionStyle,
+  getAnchoredPopoverCoords,
+  PopoverCoords,
+} from './anchoredPosition';
 
 export interface ConnectionCandidate {
   connectionId: string;
@@ -46,6 +50,8 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
   useLayoutEffect(() => {
     if (isOpen) {
       updatePosition();
+    } else {
+      setCoords(null);
     }
   }, [isOpen, updatePosition]);
 
@@ -103,11 +109,7 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
             role="dialog"
             aria-label="Account connection"
             className="kite-floating-card kite-context-menu"
-            style={composerMenuStyle({
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-              width: `${PANEL_WIDTH}px`,
-            })}
+            style={composerMenuStyle(anchoredPopoverPositionStyle(coords, PANEL_WIDTH))}
           >
             <div
               style={{

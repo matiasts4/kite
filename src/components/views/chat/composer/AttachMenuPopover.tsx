@@ -3,7 +3,11 @@ import { createPortal } from 'react-dom';
 import { composerMenuStyle } from './composerMenu';
 import { PaperclipIcon, FileCodeIcon, FolderIcon } from '../ChatIcons';
 import { ComposerControl } from './ComposerControl';
-import { getAnchoredPopoverCoords, PopoverCoords } from './anchoredPosition';
+import {
+  anchoredPopoverPositionStyle,
+  getAnchoredPopoverCoords,
+  PopoverCoords,
+} from './anchoredPosition';
 
 export interface AttachMenuPopoverProps {
   disabled?: boolean;
@@ -31,6 +35,8 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
   useLayoutEffect(() => {
     if (isOpen) {
       updatePosition();
+    } else {
+      setCoords(null);
     }
   }, [isOpen, updatePosition]);
 
@@ -93,10 +99,7 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
             role="dialog"
             aria-label="Attach to message"
             className="kite-floating-card kite-attach-menu"
-            style={composerMenuStyle({
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-            })}
+            style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
             <button
               type="button"

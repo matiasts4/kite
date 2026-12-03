@@ -8,8 +8,46 @@ import { MermaidDiagram } from '../../ui/MermaidDiagram';
 import { toast } from '../../../lib/toast';
 
 const MarkdownWorkspaceContext = React.createContext<string | null>(null);
+const MarkdownInTableContext = React.createContext<boolean>(false);
 const REMARK_PLUGINS = [remarkGfm];
 const identityUrlTransform = (url: string) => url;
+
+const SOFT_BREAK_MIN_LENGTH = 16;
+const SOFT_BREAK_SPLIT_REGEX = /([/\\._:?&=]+)/;
+
+/**
+ * Inserts non-text `<wbr />` soft-break opportunities after path/URL/identifier delimiters
+ * inside long table-cell tokens so CSS table auto-layout wraps cleanly on resize without
+ * inflating `min-content`, splitting short words, or altering copied text.
+ */
+function renderTokenWithSoftBreaks(text: string, keyPrefix: string | number): React.ReactNode {
+  if (text.length <= SOFT_BREAK_MIN_LENGTH || !SOFT_BREAK_SPLIT_REGEX.test(text)) {
+    return text;
+  }
+  const parts = text.split(SOFT_BREAK_SPLIT_REGEX);
+  if (parts.length <= 1) return text;
+  const hasPathSlash = /[/\\]/.test(text);
+  const nodes: React.ReactNode[] = [];
+  for (let idx = 0; idx < parts.length; idx += 1) {
+    const segment = parts[idx];
+    if (!segment) continue;
+    nodes.push(segment);
+    const isDelimiter = idx % 2 === 1;
+    const nextSegment = parts[idx + 1];
+    if (!isDelimiter || !nextSegment) continue;
+    // Keep short trailing file extensions (.tsx, .css, .json) attached to the filename
+    // when earlier path slashes already provide clean wrap points.
+    const isTrailingFileExt =
+      hasPathSlash &&
+      segment === '.' &&
+      idx === parts.length - 2 &&
+      nextSegment.length <= 5;
+    if (!isTrailingFileExt) {
+      nodes.push(<wbr key={`${keyPrefix}-wbr-${idx}`} />);
+    }
+  }
+  return nodes;
+}
 
 function isFilePathCandidate(text: string): boolean {
   let trimmed = text.trim();
@@ -26,7 +64,12 @@ function isFilePathCandidate(text: string): boolean {
 
 const PATH_REGEX = /((?:(?:file|sidecar):\/\/[^\s"'`<>]+|[a-zA-Z]:[\\/][^\s"'`<>()]+|(?:\.{1,2}[\\/]|[a-zA-Z0-9_@.-]+[\\/])[^\s"'`<>()]+|[a-zA-Z0-9_.-]+\.(?:tsx|ts|jsx|json|js|mdx|md|rs|toml|css|scss|html|py|go|ya?ml|sh|bat|cmd|sql|xml|env|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|pdf)(?::\d+(?::\d+)?)?))/gi;
 
-function renderPlainTextWithPaths(text: string, baseKey: string | number, workspaceId?: string | null): React.ReactNode {
+function renderPlainTextWithPaths(
+  text: string,
+  baseKey: string | number,
+  workspaceId?: string | null,
+  inTable = false,
+): React.ReactNode {
   const parts = text.split(PATH_REGEX);
   if (parts.length <= 1) return text;
   return parts.map((part, pIdx) => {
@@ -49,7 +92,7 @@ function renderPlainTextWithPaths(text: string, baseKey: string | number, worksp
             }
           }}
         >
-          {part}
+          {inTable ? renderTokenWithSoftBreaks(part, `${baseKey}-pw-${pIdx}`) : part}
         </span>
       );
     }
@@ -70,14 +113,14 @@ function withTableCellFormatting(children: React.ReactNode, workspaceId?: string
   return React.Children.map(children, (child, i) => {
     if (typeof child === 'string') {
       if (!/<br\s*\/?>/i.test(child)) {
-        return renderPlainTextWithPaths(child, i, workspaceId);
+        return renderPlainTextWithPaths(child, i, workspaceId, true);
       }
       return child.split(TABLE_BR_REGEX).map((part, pIdx) => {
         if (!part) return null;
         if (/^<br\s*\/?>$/i.test(part)) {
           return <br key={`${i}-br-${pIdx}`} />;
         }
-        return renderPlainTextWithPaths(part, `${i}-t-${pIdx}`, workspaceId);
+        return renderPlainTextWithPaths(part, `${i}-t-${pIdx}`, workspaceId, true);
       });
     }
     if (
@@ -177,11 +220,13 @@ const MarkdownBlockquote: React.FC<{ children?: React.ReactNode }> = ({ children
 );
 
 const MarkdownTable: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
-  <div className="md-table-anchor">
-    <div className="md-table-wrap">
-      <table>{children}</table>
+  <MarkdownInTableContext.Provider value={true}>
+    <div className="md-table-anchor">
+      <div className="md-table-wrap">
+        <table>{children}</table>
+      </div>
     </div>
-  </div>
+  </MarkdownInTableContext.Provider>
 );
 
 const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
@@ -189,6 +234,7 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
   children,
 }) => {
   const workspaceId = useContext(MarkdownWorkspaceContext);
+  const inTable = useContext(MarkdownInTableContext);
   const trimmedHref = href.trim();
   if (trimmedHref.toLowerCase().startsWith('sidecar://')) {
     const parsed = parseSidecarUri(trimmedHref);
@@ -221,6 +267,10 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
   }
 
   const isFile = isFileHref(href);
+  const renderedChildren =
+    inTable && typeof children === 'string' && !/\s/.test(children)
+      ? renderTokenWithSoftBreaks(children, 'link')
+      : children;
   return (
     <a
       href={href}
@@ -238,7 +288,7 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
         }
       }}
     >
-      {children}
+      {renderedChildren}
     </a>
   );
 };
@@ -250,6 +300,7 @@ const MarkdownCode: React.FC<{ className?: string; children?: React.ReactNode }>
   children,
 }) => {
   const workspaceId = useContext(MarkdownWorkspaceContext);
+  const inTable = useContext(MarkdownInTableContext);
   const raw = Array.isArray(children)
     ? children.map((part) => String(part ?? '')).join('')
     : String(children ?? '');
@@ -283,7 +334,7 @@ const MarkdownCode: React.FC<{ className?: string; children?: React.ReactNode }>
           : undefined
       }
     >
-      {raw}
+      {inTable ? renderTokenWithSoftBreaks(raw, 'code') : raw}
     </code>
   );
 };

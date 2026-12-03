@@ -6,7 +6,7 @@
  */
 import { invokeCommand, isTauriEnvironment } from './ipc';
 
-export const HEADROOM_OFFLINE_MESSAGE = 'Headroom no responde.';
+export const HEADROOM_OFFLINE_MESSAGE = 'Headroom is not responding.';
 const DEFAULT_BASE = 'http://127.0.0.1:8787';
 
 export interface HeadroomLifetime {

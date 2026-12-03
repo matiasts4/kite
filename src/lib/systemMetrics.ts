@@ -213,7 +213,7 @@ export function evaluateMemoryPressure(
   if (appSharePct < 4.0 && appTotalGb < 0.65) {
     return 'low';
   }
-  // Normal: healthy, smooth operation ("Buen rendimiento")
+  // Normal: healthy, smooth operation
   return 'normal';
 }
 
@@ -229,28 +229,28 @@ export function getPressureColors(pressure: MemoryPressureLevel): {
         color: 'var(--status-failed, #ef4444)',
         tint: 'rgba(239, 68, 68, 0.14)',
         stroke: 'rgba(239, 68, 68, 0.35)',
-        label: 'Crítico',
+        label: 'Critical',
       };
     case 'high':
       return {
         color: 'var(--warning-text, #f59e0b)',
         tint: 'rgba(245, 158, 11, 0.14)',
         stroke: 'rgba(245, 158, 11, 0.35)',
-        label: 'Consumo alto',
+        label: 'High usage',
       };
     case 'moderate':
       return {
         color: 'var(--accent, #5c8fff)',
         tint: 'var(--accent-tint, rgba(92, 143, 255, 0.12))',
         stroke: 'var(--accent-tint-strong, rgba(92, 143, 255, 0.28))',
-        label: 'Uso activo',
+        label: 'Active usage',
       };
     case 'low':
       return {
         color: 'var(--status-running, #34c759)',
         tint: 'rgba(52, 199, 89, 0.12)',
         stroke: 'rgba(52, 199, 89, 0.3)',
-        label: 'Bajo consumo',
+        label: 'Low usage',
       };
     case 'normal':
     default:
@@ -258,7 +258,7 @@ export function getPressureColors(pressure: MemoryPressureLevel): {
         color: 'var(--status-running, #34c759)',
         tint: 'rgba(52, 199, 89, 0.12)',
         stroke: 'rgba(52, 199, 89, 0.3)',
-        label: 'Buen rendimiento',
+        label: 'Healthy',
       };
   }
 }
@@ -310,7 +310,7 @@ function buildFallbackSnapshot(ipcLatencyMs: number): SystemMetricsSnapshot {
     {
       pid: 4120,
       name: 'kite-code.exe',
-      label: 'Núcleo Kite Code (Tauri Host)',
+      label: 'Kite Code Core (Tauri Host)',
       category: 'core',
       memoryBytes: coreBytes,
       privateBytes: Math.round(coreBytes * 0.7),
@@ -318,7 +318,7 @@ function buildFallbackSnapshot(ipcLatencyMs: number): SystemMetricsSnapshot {
     {
       pid: 4124,
       name: 'msedgewebview2.exe',
-      label: 'Motor UI (WebView2 Renderer)',
+      label: 'UI Engine (WebView2 Renderer)',
       category: 'webview',
       memoryBytes: Math.round(webviewBytes * 0.65),
       privateBytes: Math.round(webviewBytes * 0.4),
@@ -326,7 +326,7 @@ function buildFallbackSnapshot(ipcLatencyMs: number): SystemMetricsSnapshot {
     {
       pid: 4128,
       name: 'msedgewebview2.exe',
-      label: 'Motor UI (GPU Process)',
+      label: 'UI Engine (GPU Process)',
       category: 'webview',
       memoryBytes: Math.round(webviewBytes * 0.35),
       privateBytes: Math.round(webviewBytes * 0.12),
@@ -410,21 +410,21 @@ function buildFallbackSnapshot(ipcLatencyMs: number): SystemMetricsSnapshot {
       breakdown: [
         {
           id: 'core',
-          label: 'Núcleo Rust (Tauri Host)',
+          label: 'Rust Core (Tauri Host)',
           memoryBytes: coreBytes,
           privateBytes: Math.round(coreBytes * 0.7),
           processCount: 1,
         },
         {
           id: 'webview',
-          label: 'Motor UI (WebView2 / GPU)',
+          label: 'UI Engine (WebView2 / GPU)',
           memoryBytes: Math.round(webviewBytes),
           privateBytes: Math.round(webviewBytes * 0.52),
           processCount: 2,
         },
         {
           id: 'terminals',
-          label: 'Terminales PTY & Agentes',
+          label: 'PTY Terminals & Agents',
           memoryBytes: terminalsBytes,
           privateBytes: Math.round(terminalsBytes * 0.65),
           processCount: activeTerminals,
@@ -435,6 +435,33 @@ function buildFallbackSnapshot(ipcLatencyMs: number): SystemMetricsSnapshot {
       terminals: fallbackTerminals,
     },
   };
+}
+
+const LEGACY_TELEMETRY_LABELS: Record<string, string> = {
+  'Núcleo Rust (Tauri Host)': 'Rust Core (Tauri Host)',
+  'Motor UI (WebView2 / GPU)': 'UI Engine (WebView2 / GPU)',
+  'Motor UI (WebView / GPU)': 'UI Engine (WebView / GPU)',
+  'Terminales PTY & Agentes': 'PTY Terminals & Agents',
+  'Servidores MCP & Herramientas': 'MCP Servers & Tools',
+  'Núcleo Kite Code (Tauri Host)': 'Kite Code Core (Tauri Host)',
+  'Núcleo Kite Code': 'Kite Code Core',
+  'Motor UI (WebView2)': 'UI Engine (WebView2)',
+  'Motor UI': 'UI Engine',
+  'Host de consola Windows (ConPTY)': 'Windows Console Host (ConPTY)',
+  'Compilador Rust (rustc)': 'Rust Compiler (rustc)',
+  'Compilador Rust': 'Rust Compiler',
+  'Gestor de paquetes Cargo': 'Cargo Package Manager',
+  'CMD Símbolo del Sistema': 'Command Prompt (CMD)',
+  'Herramienta / Servidor MCP (Python)': 'MCP Tool / Server (Python)',
+  'Node.js Runtime / Herramienta MCP': 'Node.js Runtime / MCP Tool',
+  'Control de versiones Git': 'Git Version Control',
+  'Subproceso PTY / Agente': 'PTY / Agent Subprocess',
+  'Servidor MCP (symdex)': 'MCP Server (symdex)',
+  Proceso: 'Process',
+};
+
+export function normalizeTelemetryLabel(rawLabel: string): string {
+  return LEGACY_TELEMETRY_LABELS[rawLabel] ?? rawLabel;
 }
 
 export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapshot> {
@@ -470,7 +497,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
   const breakdown: ProcessGroupBreakdown[] = Array.isArray(runtime.breakdown)
     ? runtime.breakdown.map((item: any) => ({
         id: item.id || 'core',
-        label: String(item.label || 'Proceso'),
+        label: normalizeTelemetryLabel(String(item.label || 'Process')),
         memoryBytes: Number(item.memoryBytes || 0),
         privateBytes: item.privateBytes != null ? Number(item.privateBytes) : undefined,
         processCount: Number(item.processCount || 0),
@@ -511,7 +538,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
         pid: Number(item.pid || 0),
         parentPid: item.parentPid != null ? Number(item.parentPid) : undefined,
         name: String(item.name || 'proc'),
-        label: item.label ? String(item.label) : undefined,
+        label: item.label ? normalizeTelemetryLabel(String(item.label)) : undefined,
         category: (['core', 'webview', 'terminals', 'agent', 'build', 'mcp'].includes(item.category)
           ? item.category
           : 'terminals') as 'core' | 'webview' | 'terminals' | 'agent' | 'build' | 'mcp',

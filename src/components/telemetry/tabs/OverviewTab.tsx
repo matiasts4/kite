@@ -64,7 +64,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
           onClick={() => onSelectTab('cpu')}
         >
           <div className="tm-bento-card__head">
-            <span className="tm-hero-kicker">Procesador (CPU)</span>
+            <span className="tm-hero-kicker">Processor (CPU)</span>
             <span style={{ color: cpuColor }}>
               <ActivityPulseIcon size={13} />
             </span>
@@ -75,7 +75,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
                 {snapshot.cpu.appUsagePercent.toFixed(1)}%
               </div>
               <div className="tm-bento-card__sub">
-                App · Sistema {snapshot.cpu.systemUsagePercent.toFixed(1)}%
+                App · System {snapshot.cpu.systemUsagePercent.toFixed(1)}%
               </div>
             </div>
             <Sparkline values={appCpuHistory} maxVal={100} color={cpuColor} width={66} height={24} />
@@ -98,17 +98,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
           onClick={() => onSelectTab('disk')}
         >
           <div className="tm-bento-card__head">
-            <span className="tm-hero-kicker">Disco ({snapshot.disk.mountPoint})</span>
+            <span className="tm-hero-kicker">Disk ({snapshot.disk.mountPoint})</span>
             <span style={{ color: diskColor }}>
               <HardDriveIcon size={13} />
             </span>
           </div>
           <div>
             <div className="tm-bento-card__val">
-              {formatBytes(snapshot.disk.availableBytes, 0)} libres
+              {formatBytes(snapshot.disk.availableBytes, 0)} free
             </div>
             <div className="tm-bento-card__sub">
-              {snapshot.disk.usagePercent}% usado de {formatBytes(snapshot.disk.totalBytes, 0)}
+              {snapshot.disk.usagePercent}% used of {formatBytes(snapshot.disk.totalBytes, 0)}
             </div>
           </div>
           <div className="tp-meter">
@@ -126,59 +126,59 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
       {/* RUNTIME & UI DIAGNOSTICS STRIP */}
       <div className="tm-diag-strip">
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">Terminales PTY</div>
-          <div className="tm-diag-cell__val">{snapshot.runtime.activeTerminals} activas</div>
+          <div className="tm-diag-cell__label">PTY Terminals</div>
+          <div className="tm-diag-cell__val">{snapshot.runtime.activeTerminals} active</div>
         </div>
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">Agentes AI</div>
+          <div className="tm-diag-cell__label">AI Agents</div>
           <div className="tm-diag-cell__val tm-diag-cell__val--accent">
             {formatBytes(snapshot.memory.appAgentsBytes ?? snapshot.memory.appTerminalsBytes)}
           </div>
         </div>
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">Servidores MCP</div>
+          <div className="tm-diag-cell__label">MCP Servers</div>
           <div className="tm-diag-cell__val tm-diag-cell__val--violet">
             {snapshot.memory.appMcpsBytes ? formatBytes(snapshot.memory.appMcpsBytes) : '0 B'}
           </div>
         </div>
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">Fluidez UI</div>
+          <div className="tm-diag-cell__label">UI Frame Rate</div>
           <div className="tm-diag-cell__val tm-diag-cell__val--success">{uiFps} FPS</div>
         </div>
       </div>
 
       {/* RUNTIME TRANSPORT & GOVERNOR SUMMARY */}
-      <section aria-label="Arquitectura de transporte" className="ctx-card">
-        <div className="tp-eyebrow">Arquitectura de transporte</div>
+      <section aria-label="Transport architecture" className="ctx-card">
+        <div className="tp-eyebrow">Transport architecture</div>
         <div className="ctx-health-grid">
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Daemons multiplexados</span>
+            <span className="ctx-health-tile-label">Multiplexed daemons</span>
             <span className="ctx-health-tile-value">{activeMuxDaemons}</span>
-            <span className="ctx-health-tile-sub">{muxSessionsTotal} sesiones mux</span>
+            <span className="ctx-health-tile-sub">{muxSessionsTotal} mux sessions</span>
           </div>
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Pool MCP</span>
+            <span className="ctx-health-tile-label">MCP Pool</span>
             <span className="ctx-health-tile-value">
-              {pooledStdioServers} servidores · HTTP {mcpHttpRunning ? 'activo' : 'inactivo'}
+              {pooledStdioServers} servers · HTTP {mcpHttpRunning ? 'active' : 'idle'}
             </span>
             <span className="ctx-health-tile-sub">
-              {mcpPort != null ? `Puerto ${mcpPort} · ${mcpRequestCount} req` : `${mcpRequestCount} req`}
+              {mcpPort != null ? `Port ${mcpPort} · ${mcpRequestCount} req` : `${mcpRequestCount} req`}
             </span>
           </div>
           <div className="ctx-health-tile">
             <span className="ctx-health-tile-label">Fast Lane</span>
-            <span className="ctx-health-tile-value">{fastLaneSessions} sesiones</span>
+            <span className="ctx-health-tile-value">{fastLaneSessions} sessions</span>
             <span className="ctx-health-tile-sub">
-              {fastLaneEnabled ? 'Habilitado (API / Go)' : 'En espera / inactivo'}
+              {fastLaneEnabled ? 'Enabled (API / Go)' : 'Standby / idle'}
             </span>
           </div>
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Concurrencia pesada</span>
+            <span className="ctx-health-tile-label">Heavy concurrency</span>
             <span className="ctx-health-tile-value">
               {heavyActive}/{heavyLimit}
             </span>
             <span className="ctx-health-tile-sub">
-              {heavyQueued > 0 ? `${heavyQueued} en cola` : 'Sin procesos en cola'}
+              {heavyQueued > 0 ? `${heavyQueued} queued` : 'No queued processes'}
             </span>
           </div>
         </div>
@@ -191,21 +191,21 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
         onClick={() => onSelectTab('context')}
       >
         <span className="tm-spec-label">
-          Motor de contexto:{' '}
+          Context engine:{' '}
           <strong className="tm-hero-sub--accent">
             {contextSummary && contextSummary.requests > 0
-              ? `${formatTokenCount(contextSummary.tokensSaved)} tokens ahorrados (${formatPercent(contextSummary.savingsPercent)})`
-              : 'Sin actividad aún'}
+              ? `${formatTokenCount(contextSummary.tokensSaved)} tokens saved (${formatPercent(contextSummary.savingsPercent)})`
+              : 'No activity yet'}
           </strong>
           {(contextSummary?.wastedTurn0Tokens ?? 0) > 0 ? (
             <span className="ctx-overview-turn0">
               {' '}
-              · Turn-0: ~{formatTokenCount(contextSummary?.wastedTurn0Tokens ?? 0)} redundantes
+              · Turn-0: ~{formatTokenCount(contextSummary?.wastedTurn0Tokens ?? 0)} redundant
             </span>
           ) : null}
         </span>
         <span className="tm-nav-row__cta">
-          <span>Por funcionalidad</span>
+          <span>By feature</span>
           <ArrowRightIcon size={12} />
         </span>
       </button>

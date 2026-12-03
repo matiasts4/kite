@@ -4,10 +4,15 @@ use std::io::{Read, Write};
 use std::process::Command;
 
 use kite_ctx::{
-    apply_agent_setup, audit_host_prompts, discover_from_host, estimate_tokens,
-    evaluate_hook_input, fix_host_prompts, resolve_home_dir, run_mcp_stdio_proxy,
-    scan_volatile_tokens, AgentTarget, ContentKind, ContextEngine, ContextScope, ReadMode,
-    DEFAULT_MCP_MIN_BYTES,
+    analyze_local_transcripts, analyze_transcript_files, apply_agent_setup, audit_host_prompts,
+    build_workspace_snapshot, compare_benchmarks, discover_from_host, estimate_tokens,
+    evaluate_hook_input, evaluate_session_start_input, execute_batch_search, execute_outline,
+    execute_read_slices, execute_run_checks, fix_host_prompts,
+    format_antigravity_session_start_json, format_benchmark_markdown, format_comparison_markdown,
+    format_doctor_text, resolve_home_dir, run_doctor, run_mcp_stdio_proxy, scan_volatile_tokens,
+    AgentTarget, BatchSearchRequest, BenchmarkOptions, CheckCommandItem, ContentKind,
+    ContextEngine, ContextScope, ModelPricingRow, OutlineRequest, ReadMode, ReadSlicesRequest,
+    RunChecksRequest, SearchQueryItem, SnapshotOptions, DEFAULT_MCP_MIN_BYTES,
 };
 use serde_json::json;
 
@@ -38,12 +43,18 @@ pub fn run_ctx_cli_with_io(args: &[String], stdin_override: Option<&str>) -> i32
         "share" => cmd_share(&args[1..], stdin_override),
         "stats" => cmd_stats(&args[1..]),
         "init" => cmd_init(&args[1..]),
+        "session-start" => cmd_session_start(&args[1..], stdin_override),
         "hook-rewrite" => cmd_hook_rewrite(&args[1..], stdin_override),
         "mcp-proxy" => cmd_mcp_proxy(&args[1..]),
         "discover" => cmd_discover(&args[1..]),
         "audit" => cmd_audit(&args[1..]),
+        "benchmark" => cmd_benchmark(&args[1..]),
+        "doctor" => cmd_doctor(&args[1..]),
+        "tool" => cmd_tool(&args[1..]),
         "kv-check" => cmd_kv_check(&args[1..], stdin_override),
         "browser" => cmd_browser(&args[1..], stdin_override),
+        "android" => cmd_android(&args[1..]),
+        "pricing" => cmd_pricing(&args[1..]),
         other => {
             eprintln!("Unknown `kite ctx` subcommand: {other}");
             print_usage();
@@ -66,14 +77,22 @@ Subcommands:
   share get <key> [--scope user|project|session|agent|turn] [--scope-id <id>] [--full]
   stats [--session <id>] [--json] [--reset]
   init [--agent claude|antigravity|cursor|codex|gemini|opencode|grok|copilot|agents|all] [--check]
+  session-start [--cwd <dir>]
   hook-rewrite [--agent <target>] [--command <cmd>]
   mcp-proxy [--server <name>] [--min-bytes <n>] -- <command...>
   discover [--json]
   audit [--json] [--fix]
+  benchmark [--recent <n>] [--since <iso>] [--before <path> --after <path>] [--json]
+  doctor [--json]
+  tool <search|outline|slice|check> [options...] (direct CLI mode for workers without MCP)
   kv-check [--file <path>]
   browser snapshot --url <url> [--tab <id>] [--session <id>] [--mode auto|diff|full|stub] [--fresh] [--file <json>]
   browser recipes --origin <origin> [--json]
-  browser invalidate --tab <id> [--session <id>]"
+  browser cost [--session <id>] [--limit <n>] [--json]
+  browser invalidate --tab <id> [--session <id>]
+  android cost [--session <id>] [--limit <n>] [--json]
+  pricing list [--json]
+  pricing set --model <pattern> --input <usd_per_1m> [--cached <usd>] [--output <usd>] [--image-tokens <n>] [--json]"
     );
 }
 
@@ -926,6 +945,69 @@ fn emit_ctx_fail_open(agent_hint: Option<AgentTarget>) {
     }
 }
 
+fn read_stdin_json_early_exit(override_input: Option<&str>) -> String {
+    if let Some(s) = override_input {
+        return s.to_string();
+    }
+    let mut stdin = std::io::stdin();
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    const MAX_STDIN_BYTES: usize = 256 * 1024;
+    while buf.len() < MAX_STDIN_BYTES {
+        match stdin.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(MAX_STDIN_BYTES - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+                if let Ok(text) = std::str::from_utf8(&buf) {
+                    let trimmed = text.trim_start_matches('\u{feff}').trim();
+                    if trimmed.starts_with('{')
+                        && trimmed.ends_with('}')
+                        && serde_json::from_str::<serde_json::Value>(trimmed)
+                            .is_ok_and(|v| v.is_object())
+                    {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn cmd_session_start(args: &[String], stdin_override: Option<&str>) -> i32 {
+    if is_ctx_hook_disabled_by_env() {
+        println!("{{}}");
+        let _ = std::io::stdout().flush();
+        return 0;
+    }
+
+    let mut explicit_cwd: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--cwd" {
+            i += 1;
+            if let Some(val) = args.get(i) {
+                explicit_cwd = Some(val.clone());
+            }
+        }
+        i += 1;
+    }
+
+    let opts = SnapshotOptions::default();
+    let output = if let Some(dir) = explicit_cwd {
+        let snap = build_workspace_snapshot(std::path::Path::new(&dir), &opts);
+        format_antigravity_session_start_json(&snap)
+    } else {
+        let raw = read_stdin_json_early_exit(stdin_override);
+        evaluate_session_start_input(&raw, &opts)
+    };
+    println!("{output}");
+    let _ = std::io::stdout().flush();
+    0
+}
+
 fn cmd_hook_rewrite(args: &[String], stdin_override: Option<&str>) -> i32 {
     let mut agent_hint: Option<AgentTarget> = None;
     let mut command_override: Option<String> = None;
@@ -1153,6 +1235,352 @@ fn cmd_audit(args: &[String]) -> i32 {
     0
 }
 
+fn cmd_benchmark(args: &[String]) -> i32 {
+    let mut recent: Option<usize> = None;
+    let mut since_iso: Option<String> = None;
+    let mut before_path: Option<String> = None;
+    let mut after_path: Option<String> = None;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--recent" => {
+                i += 1;
+                if let Some(val) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    recent = Some(val.max(1));
+                }
+            }
+            "--since" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    since_iso = Some(val.clone());
+                }
+            }
+            "--before" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    before_path = Some(val.clone());
+                }
+            }
+            "--after" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    after_path = Some(val.clone());
+                }
+            }
+            "--json" => as_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let opts = BenchmarkOptions { recent, since_iso };
+    if let (Some(b), Some(a)) = (before_path, after_path) {
+        let before = analyze_transcript_files(&[std::path::PathBuf::from(b)], &opts);
+        let after = analyze_transcript_files(&[std::path::PathBuf::from(a)], &opts);
+        let cmp = compare_benchmarks(&before, &after);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&cmp).unwrap_or_default());
+        } else {
+            println!("{}", format_comparison_markdown(&cmp));
+        }
+        let _ = std::io::stdout().flush();
+        return 0;
+    }
+
+    let home = resolve_home_dir();
+    let summary = analyze_local_transcripts(&home, &opts);
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_default()
+        );
+    } else {
+        println!("{}", format_benchmark_markdown(&summary));
+    }
+    let _ = std::io::stdout().flush();
+    0
+}
+
+fn cmd_doctor(args: &[String]) -> i32 {
+    let as_json = args.iter().any(|a| a == "--json");
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            if as_json {
+                println!("{}", json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("{err}");
+            }
+            return 1;
+        }
+    };
+    let home = resolve_home_dir();
+    let ws = std::env::current_dir().unwrap_or_else(|_| home.clone());
+    let report = run_doctor(&engine, &home, &ws);
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        println!("{}", format_doctor_text(&report));
+    }
+    let _ = std::io::stdout().flush();
+    if report.ok { 0 } else { 1 }
+}
+
+fn cmd_tool(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx tool <search|outline|slice|check> [options...]");
+        return 2;
+    };
+    let rest = &args[1..];
+    let session = Some(env_or_default("KITE_SESSION_ID", "default"));
+    let agent = Some(env_or_default("KITE_AGENT_NAME", "cli"));
+    let provider = Some(env_or_default("KITE_PROVIDER", "local"));
+    let model = Some(env_or_default("KITE_MODEL", "unknown"));
+    let engine = open_engine().ok();
+
+    match sub {
+        "search" => {
+            let mut cwd: Option<String> = None;
+            let mut cur_path: Option<String> = None;
+            let mut max_bytes: Option<usize> = None;
+            let mut queries: Vec<SearchQueryItem> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--cwd" => {
+                        i += 1;
+                        cwd = rest.get(i).cloned();
+                    }
+                    "--path" => {
+                        i += 1;
+                        cur_path = rest.get(i).cloned();
+                    }
+                    "--max-bytes" => {
+                        i += 1;
+                        max_bytes = rest.get(i).and_then(|v| v.parse::<usize>().ok());
+                    }
+                    "--text" | "--regex" | "--glob" | "--fuzzy" | "--git" | "--codegraph" => {
+                        let qtype = rest[i].trim_start_matches("--").to_string();
+                        i += 1;
+                        if let Some(pat) = rest.get(i) {
+                            queries.push(SearchQueryItem {
+                                query_type: qtype,
+                                pattern: pat.clone(),
+                                path: cur_path.clone(),
+                                glob: None,
+                                file_type: None,
+                                multiline: None,
+                                output_mode: None,
+                                sort_by: None,
+                                case_sensitive: None,
+                                context_lines: None,
+                                max_results: None,
+                            });
+                        }
+                    }
+                    other => {
+                        queries.push(SearchQueryItem {
+                            query_type: "text".to_string(),
+                            pattern: other.to_string(),
+                            path: cur_path.clone(),
+                            glob: None,
+                            file_type: None,
+                            multiline: None,
+                            output_mode: None,
+                            sort_by: None,
+                            case_sensitive: None,
+                            context_lines: None,
+                            max_results: None,
+                        });
+                    }
+                }
+                i += 1;
+            }
+            if queries.is_empty() {
+                eprintln!("Usage: kite ctx tool search [--cwd <dir>] [--path <subpath>] [--text|--regex|--glob|--fuzzy|--git|--codegraph <pattern>]...");
+                return 2;
+            }
+            let res = execute_batch_search(
+                engine.as_ref(),
+                &BatchSearchRequest {
+                    cwd,
+                    queries,
+                    max_bytes,
+                    session_id: session,
+                    agent,
+                    provider,
+                    model,
+                },
+            );
+            println!("{}", res.text);
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "outline" => {
+            let mut cwd: Option<String> = None;
+            let mut fresh = false;
+            let mut max_bytes: Option<usize> = None;
+            let mut paths = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--cwd" => {
+                        i += 1;
+                        cwd = rest.get(i).cloned();
+                    }
+                    "--fresh" => fresh = true,
+                    "--max-bytes" => {
+                        i += 1;
+                        max_bytes = rest.get(i).and_then(|v| v.parse::<usize>().ok());
+                    }
+                    other => paths.push(other.to_string()),
+                }
+                i += 1;
+            }
+            if paths.is_empty() {
+                eprintln!("Usage: kite ctx tool outline [--cwd <dir>] [--fresh] <file1> [file2...]");
+                return 2;
+            }
+            let res = execute_outline(
+                engine.as_ref(),
+                &OutlineRequest {
+                    cwd,
+                    paths,
+                    max_bytes,
+                    fresh: Some(fresh),
+                    session_id: session,
+                    agent,
+                    provider,
+                    model,
+                },
+            );
+            println!("{}", res.text);
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "slice" => {
+            let mut cwd: Option<String> = None;
+            let mut fresh = false;
+            let mut max_bytes: Option<usize> = None;
+            let mut outlines = Vec::new();
+            let mut line_ranges = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--cwd" => {
+                        i += 1;
+                        cwd = rest.get(i).cloned();
+                    }
+                    "--fresh" => fresh = true,
+                    "--max-bytes" => {
+                        i += 1;
+                        max_bytes = rest.get(i).and_then(|v| v.parse::<usize>().ok());
+                    }
+                    "--outline" => {
+                        i += 1;
+                        if let Some(p) = rest.get(i) {
+                            outlines.push(p.clone());
+                        }
+                    }
+                    other => line_ranges.push(other.to_string()),
+                }
+                i += 1;
+            }
+            if outlines.is_empty() && line_ranges.is_empty() {
+                eprintln!("Usage: kite ctx tool slice [--cwd <dir>] [--outline <file>] <path:start-end>...");
+                return 2;
+            }
+            let res = execute_read_slices(
+                engine.as_ref(),
+                &ReadSlicesRequest {
+                    cwd,
+                    outlines: (!outlines.is_empty()).then_some(outlines),
+                    slices: None,
+                    line_ranges: (!line_ranges.is_empty()).then_some(line_ranges),
+                    max_bytes,
+                    fresh: Some(fresh),
+                    session_id: session,
+                    agent,
+                    provider,
+                    model,
+                },
+            );
+            println!("{}", res.text);
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "check" => {
+            let mut cwd: Option<String> = None;
+            let mut output_mode = "compact".to_string();
+            let mut concurrency: Option<usize> = None;
+            let mut timeout_sec: Option<u64> = None;
+            let mut max_bytes: Option<usize> = None;
+            let mut commands = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--cwd" => {
+                        i += 1;
+                        cwd = rest.get(i).cloned();
+                    }
+                    "--compact" => output_mode = "compact".to_string(),
+                    "--full" => output_mode = "full".to_string(),
+                    "--concurrency" => {
+                        i += 1;
+                        concurrency = rest.get(i).and_then(|v| v.parse::<usize>().ok());
+                    }
+                    "--timeout" => {
+                        i += 1;
+                        timeout_sec = rest.get(i).and_then(|v| v.parse::<u64>().ok());
+                    }
+                    "--max-bytes" => {
+                        i += 1;
+                        max_bytes = rest.get(i).and_then(|v| v.parse::<usize>().ok());
+                    }
+                    other => commands.push(CheckCommandItem {
+                        name: None,
+                        command: other.to_string(),
+                        cwd: None,
+                        timeout_sec: None,
+                    }),
+                }
+                i += 1;
+            }
+            if commands.is_empty() {
+                eprintln!("Usage: kite ctx tool check [--cwd <dir>] [--compact|--full] <cmd1> [cmd2...]");
+                return 2;
+            }
+            let res = execute_run_checks(
+                engine.as_ref(),
+                &RunChecksRequest {
+                    cwd,
+                    commands,
+                    concurrency,
+                    timeout_sec,
+                    output_mode: Some(output_mode),
+                    max_bytes,
+                    session_id: session,
+                    agent,
+                    provider,
+                    model,
+                },
+            );
+            println!("{}", res.text);
+            let _ = std::io::stdout().flush();
+            if res.failed > 0 { 1 } else { 0 }
+        }
+        other => {
+            eprintln!("Unknown `kite ctx tool` target: {other} (expected search|outline|slice|check)");
+            2
+        }
+    }
+}
+
 fn cmd_kv_check(args: &[String], stdin_override: Option<&str>) -> i32 {
     let mut file_path: Option<String> = None;
     let mut i = 0;
@@ -1188,7 +1616,7 @@ fn cmd_kv_check(args: &[String], stdin_override: Option<&str>) -> i32 {
 
 fn cmd_browser(args: &[String], stdin_override: Option<&str>) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("Usage: kite ctx browser <snapshot|recipes|invalidate> [options]");
+        eprintln!("Usage: kite ctx browser <snapshot|recipes|cost|invalidate> [options]");
         return 2;
     };
     let engine = match open_engine() {
@@ -1456,8 +1884,287 @@ fn cmd_browser(args: &[String], stdin_override: Option<&str>) -> i32 {
                 }
             }
         }
+        "cost" => {
+            let mut session: Option<String> = None;
+            let mut limit: usize = 20;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--session" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            session = Some(v.clone());
+                        }
+                    }
+                    "--limit" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Ok(n) = v.parse::<usize>() {
+                                limit = n.clamp(1, 100);
+                            }
+                        }
+                    }
+                    "--json" => as_json = true,
+                    other => {
+                        eprintln!("Unknown option for `kite ctx browser cost`: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            match engine.browser_cost().summary(session.as_deref(), limit) {
+                Ok(summary) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&summary).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Browser Economics — Lifetime: actual ${:.4} vs baseline ${:.4} (saved ${:.4}, {:.1}% | {} runs, {} ops) | Session: ${:.4} vs ${:.4} (saved {:.1}%)",
+                            summary.lifetime.actual_usd,
+                            summary.lifetime.baseline_usd,
+                            summary.lifetime.saved_usd,
+                            summary.lifetime.cost_reduction_pct,
+                            summary.lifetime.runs,
+                            summary.lifetime.action_count,
+                            summary.session.actual_usd,
+                            summary.session.baseline_usd,
+                            summary.session.cost_reduction_pct,
+                        );
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to read browser cost summary: {err}");
+                    1
+                }
+            }
+        }
         other => {
             eprintln!("Unknown `kite ctx browser` subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn cmd_android(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx android cost [--session <id>] [--limit <n>] [--json]");
+        return 2;
+    };
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    match sub {
+        "cost" => {
+            let mut session: Option<String> = None;
+            let mut limit: usize = 20;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--session" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            session = Some(v.clone());
+                        }
+                    }
+                    "--limit" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Ok(n) = v.parse::<usize>() {
+                                limit = n.clamp(1, 100);
+                            }
+                        }
+                    }
+                    "--json" => as_json = true,
+                    other => {
+                        eprintln!("Unknown option for `kite ctx android cost`: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            match engine
+                .browser_cost()
+                .summary_for_origin_prefix("android://", session.as_deref(), limit)
+            {
+                Ok(summary) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&summary).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Android Economics — Lifetime: actual ${:.4} vs baseline ${:.4} (saved ${:.4}, {:.1}% | {} runs, {} ops) | Session: ${:.4} vs ${:.4} (saved {:.1}%)",
+                            summary.lifetime.actual_usd,
+                            summary.lifetime.baseline_usd,
+                            summary.lifetime.saved_usd,
+                            summary.lifetime.cost_reduction_pct,
+                            summary.lifetime.runs,
+                            summary.lifetime.action_count,
+                            summary.session.actual_usd,
+                            summary.session.baseline_usd,
+                            summary.session.cost_reduction_pct,
+                        );
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to read Android cost summary: {err}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown `kite ctx android` subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn cmd_pricing(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx pricing <list|set> [options]");
+        return 2;
+    };
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    match sub {
+        "list" => {
+            let as_json = args.iter().any(|a| a == "--json");
+            match engine.browser_cost().list_pricing() {
+                Ok(rows) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&rows).unwrap_or_default()
+                        );
+                    } else {
+                        for r in &rows {
+                            println!(
+                                "{:<12} in=${:.3}/1M cached=${:.3}/1M out=${:.3}/1M img={}tok",
+                                r.model_pattern,
+                                r.input_usd_per_1m,
+                                r.cached_input_usd_per_1m,
+                                r.output_usd_per_1m,
+                                r.image_tokens_per_shot
+                            );
+                        }
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to list pricing: {err}");
+                    1
+                }
+            }
+        }
+        "set" => {
+            let mut pattern = String::new();
+            let mut input_usd: Option<f64> = None;
+            let mut cached_usd: Option<f64> = None;
+            let mut output_usd: Option<f64> = None;
+            let mut image_tokens: usize = 1300;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--model" | "--pattern" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            pattern = v.clone();
+                        }
+                    }
+                    "--input" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            input_usd = v.parse::<f64>().ok();
+                        }
+                    }
+                    "--cached" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            cached_usd = v.parse::<f64>().ok();
+                        }
+                    }
+                    "--output" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            output_usd = v.parse::<f64>().ok();
+                        }
+                    }
+                    "--image-tokens" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Ok(n) = v.parse::<usize>() {
+                                image_tokens = n;
+                            }
+                        }
+                    }
+                    "--json" => as_json = true,
+                    other => {
+                        eprintln!("Unknown option for `kite ctx pricing set`: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            let Some(inp) = input_usd else {
+                eprintln!("`kite ctx pricing set` requires `--model <pattern>` and `--input <usd_per_1m>`.");
+                return 2;
+            };
+            let row = ModelPricingRow {
+                model_pattern: pattern,
+                input_usd_per_1m: inp,
+                cached_input_usd_per_1m: cached_usd.unwrap_or(inp * 0.25),
+                output_usd_per_1m: output_usd.unwrap_or(inp * 4.0),
+                image_tokens_per_shot: image_tokens,
+                updated_at: 0,
+            };
+            match engine.browser_cost().upsert_pricing(row) {
+                Ok(saved) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&saved).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Updated pricing for `{}`: in=${:.3}/1M cached=${:.3}/1M out=${:.3}/1M img={}tok",
+                            saved.model_pattern,
+                            saved.input_usd_per_1m,
+                            saved.cached_input_usd_per_1m,
+                            saved.output_usd_per_1m,
+                            saved.image_tokens_per_shot
+                        );
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to save pricing: {err}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown `kite ctx pricing` subcommand: {other}");
             2
         }
     }
@@ -1585,11 +2292,71 @@ mod tests {
         ];
         assert_eq!(run_ctx_cli_with_io(&args_browser_inv, None), 0);
 
+        let args_pricing_set: Vec<String> = vec![
+            "pricing".into(),
+            "set".into(),
+            "--model".into(),
+            "flash".into(),
+            "--input".into(),
+            "0.45".into(),
+            "--image-tokens".into(),
+            "850".into(),
+            "--json".into(),
+        ];
+        assert_eq!(run_ctx_cli_with_io(&args_pricing_set, None), 0);
+
+        let args_pricing_list: Vec<String> = vec!["pricing".into(), "list".into(), "--json".into()];
+        assert_eq!(run_ctx_cli_with_io(&args_pricing_list, None), 0);
+
+        let args_browser_cost: Vec<String> =
+            vec!["browser".into(), "cost".into(), "--session".into(), "cli-s1".into(), "--json".into()];
+        assert_eq!(run_ctx_cli_with_io(&args_browser_cost, None), 0);
+
+        let args_android_cost: Vec<String> =
+            vec!["android".into(), "cost".into(), "--session".into(), "cli-a1".into(), "--json".into()];
+        assert_eq!(run_ctx_cli_with_io(&args_android_cost, None), 0);
+
         let args_discover: Vec<String> = vec!["discover".into(), "--json".into()];
         assert_eq!(run_ctx_cli_with_io(&args_discover, None), 0);
 
         let args_audit: Vec<String> = vec!["audit".into(), "--json".into()];
         assert_eq!(run_ctx_cli_with_io(&args_audit, None), 0);
+
+        let args_bench: Vec<String> = vec!["benchmark".into(), "--recent".into(), "2".into(), "--json".into()];
+        assert_eq!(run_ctx_cli_with_io(&args_bench, None), 0);
+
+        let args_doctor: Vec<String> = vec!["doctor".into(), "--json".into()];
+        let doctor_code = run_ctx_cli_with_io(&args_doctor, None);
+        assert!(doctor_code == 0 || doctor_code == 1);
+
+        let args_tool_search: Vec<String> = vec![
+            "tool".into(),
+            "search".into(),
+            "--cwd".into(),
+            dir.path().to_string_lossy().into_owned(),
+            "--text".into(),
+            "hello".into(),
+        ];
+        assert_eq!(run_ctx_cli_with_io(&args_tool_search, None), 0);
+
+        let args_tool_outline: Vec<String> = vec![
+            "tool".into(),
+            "outline".into(),
+            "--cwd".into(),
+            dir.path().to_string_lossy().into_owned(),
+            sample.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(run_ctx_cli_with_io(&args_tool_outline, None), 0);
+
+        let args_session_start: Vec<String> = vec!["session-start".into()];
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &args_session_start,
+                Some(&serde_json::json!({ "cwd": dir.path().to_string_lossy() }).to_string())
+            ),
+            0
+        );
+        assert_eq!(run_ctx_cli_with_io(&args_session_start, Some("{bad json")), 0);
 
         let args_hook_agy: Vec<String> =
             vec!["hook-rewrite".into(), "--agent".into(), "antigravity".into()];

@@ -41,12 +41,12 @@ describe('HeadroomTab', () => {
     const load = vi.fn().mockResolvedValue(online);
     render(<HeadroomTab load={load} intervalMs={0} />);
 
-    expect(await screen.findByText(/Ahorro acumulado/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Cumulative savings/i)).toBeInTheDocument();
     expect(screen.getByText(`${formatTokenCount(2500)} tokens`)).toBeInTheDocument();
     expect(screen.getAllByText(/1,50/).length).toBeGreaterThan(0);
     expect(screen.getByText('Grok Build')).toBeInTheDocument();
     expect(screen.getByText('grok-4.7')).toBeInTheDocument();
-    expect(screen.getByText(/Estimado/i)).toBeInTheDocument();
+    expect(screen.getByText(/Estimated/i)).toBeInTheDocument();
     expect(load).toHaveBeenCalled();
   });
 
@@ -54,24 +54,24 @@ describe('HeadroomTab', () => {
     render(
       <HeadroomTab
         intervalMs={0}
-        load={vi.fn().mockResolvedValue({ status: 'offline', message: 'Headroom no responde.' })}
+        load={vi.fn().mockResolvedValue({ status: 'offline', message: 'Headroom is not responding.' })}
       />
     );
 
-    expect(await screen.findByText('Headroom no responde.')).toBeInTheDocument();
+    expect(await screen.findByText('Headroom is not responding.')).toBeInTheDocument();
   });
 
-  it('reloads savings when Actualizar is pressed', async () => {
+  it('reloads savings when Refresh is pressed', async () => {
     const user = userEvent.setup();
     const load = vi
       .fn()
-      .mockResolvedValueOnce({ status: 'offline', message: 'Headroom no responde.' })
+      .mockResolvedValueOnce({ status: 'offline', message: 'Headroom is not responding.' })
       .mockResolvedValue(online);
     render(<HeadroomTab load={load} intervalMs={0} />);
 
-    expect(await screen.findByText('Headroom no responde.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Actualizar' }));
-    expect(await screen.findByText(/Ahorro acumulado/i)).toBeInTheDocument();
+    expect(await screen.findByText('Headroom is not responding.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(/Cumulative savings/i)).toBeInTheDocument();
     expect(load).toHaveBeenCalledTimes(2);
   });
 });

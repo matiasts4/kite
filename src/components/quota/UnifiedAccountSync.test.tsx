@@ -346,7 +346,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
 
     const quotasWrap = screen.getByTestId('quotas-tab-wrap');
     const accountWrap = screen.getByTestId('account-tab-wrap');
-    const popoverDialog = screen.getByRole('dialog', { name: /Cuotas de suscripción IA/i });
+    const popoverDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
 
     expect(await within(quotasWrap).findByText('Personal')).toBeInTheDocument();
     expect(screen.getByTestId('pane-account-pill')).toHaveTextContent('Personal');
@@ -572,7 +572,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
       residualProcessCount: 0,
     });
 
-    const activateBtn = screen.getByRole('button', { name: /^Activar$/i });
+    const activateBtn = screen.getByRole('button', { name: /^Activate$/i });
     await user.click(activateBtn);
     expect(await screen.findByText(/Antigravity IDE está abierto/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Cerrar procesos Antigravity/i })).not.toBeInTheDocument();
@@ -679,7 +679,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
 
     await screen.findAllByText('Work');
     const vaultWrap = screen.getByTestId('vault-wrap');
-    const popoverDialog = screen.getByRole('dialog', { name: /Cuotas de suscripción IA/i });
+    const popoverDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
 
     vi.mocked(ipc.switchAccountProfile)
       .mockResolvedValueOnce({
@@ -699,9 +699,9 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
         };
       });
 
-    // Popover compact switcher: click "Usar" -> PROVIDER_BUSY -> "Cerrar procesos Antigravity" -> fires onRefresh
-    await user.click(within(popoverDialog).getByRole('button', { name: /^Cambiar cuenta$/i }));
-    await user.click(within(popoverDialog).getByRole('button', { name: /^Usar$/i }));
+    // Popover compact switcher: click "Use" -> PROVIDER_BUSY -> "Cerrar procesos Antigravity" -> fires onRefresh
+    await user.click(within(popoverDialog).getByRole('button', { name: /^Switch account$/i }));
+    await user.click(within(popoverDialog).getByRole('button', { name: /^Use$/i }));
 
     const popCloseBtn = await within(popoverDialog).findByRole('button', {
       name: /Cerrar procesos Antigravity/i,
@@ -790,8 +790,8 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     );
 
     const vaultWrap = screen.getByTestId('vault-auto-wrap');
-    const modalDialog = screen.getByRole('dialog', { name: /Cuentas de Antigravity/i });
-    const popoverDialog = screen.getByRole('dialog', { name: /Cuotas de suscripción IA/i });
+    const modalDialog = screen.getByRole('dialog', { name: /Antigravity Accounts/i });
+    const popoverDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
 
     const vaultSwitch = await within(vaultWrap).findByRole('switch', {
       name: /Cambio automático al 0%/i,
@@ -812,7 +812,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     expect(
       within(modalDialog).getByRole('switch', { name: /Cambio automático al 0%/i })
     ).toHaveAttribute('aria-checked', 'true');
-    expect(within(popoverDialog).getByText(/Auto 0%: Activo/i)).toBeInTheDocument();
+    expect(within(popoverDialog).getByText(/Auto 0%: Active/i)).toBeInTheDocument();
 
     // Configure strategy, mismatch policy, busy terminals policy, and manual order in AccountVault
     await user.selectOptions(
@@ -853,7 +853,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     expect(
       await within(vaultWrap).findByText(/Auto-cambio pausado: todas las cuentas en 0%/i)
     ).toBeInTheDocument();
-    expect(within(popoverDialog).getByText(/Auto 0%: Pausado/i)).toBeInTheDocument();
+    expect(within(popoverDialog).getByText(/Auto 0%: Paused/i)).toBeInTheDocument();
 
     // Expand compact auto-switch drawer in AccountSwitcherModal & resume from modal
     const modalExpandBtn = within(modalDialog).getByRole('button', { name: /Opciones/i });
@@ -864,6 +864,6 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     await waitFor(() => {
       expect(ipc.resumeAutoSwitch).toHaveBeenCalledWith('antigravity');
     });
-    expect(within(popoverDialog).getByText(/Auto 0%: Activo/i)).toBeInTheDocument();
+    expect(within(popoverDialog).getByText(/Auto 0%: Active/i)).toBeInTheDocument();
   });
 });

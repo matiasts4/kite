@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { CirclePlus } from 'lucide-react';
 import { QuotaProgressRing } from './QuotaProgressRing';
 import { SubscriptionQuotaPopover } from './SubscriptionQuotaPopover';
 import {
@@ -18,6 +19,7 @@ import { isWindowExhausted } from '../../lib/quota/modelQuota';
 import { getQuotaRefreshNotice } from '../../lib/quota/providerState';
 import { BrandLogo } from '../views/agents/engineMetadata';
 import { usePresence } from '../../motion/usePresence';
+import { Icon } from '../ui/Icon';
 
 export interface SubscriptionQuotaBadgeProps {
   activeSessionTitle?: string | null;
@@ -98,7 +100,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
 
   const remPct = hasData ? currentQuota?.primaryRemainingPercent ?? 100 : null;
   const usedPct = hasData ? currentQuota?.primaryUsagePercent ?? (100 - (remPct ?? 100)) : null;
-  const label = displayProvider ? PROVIDER_LABELS[displayProvider] || displayProvider : 'Cuotas';
+  const label = displayProvider ? PROVIDER_LABELS[displayProvider] || displayProvider : 'Quotas';
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -116,7 +118,9 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
     setIsOpen((prev) => !prev);
   };
 
-  const windowLabel = currentQuota?.metadata?.primaryWindowLabel || (currentQuota?.metadata?.primaryWindow === '5h' ? '5h' : null);
+  const windowLabel =
+    currentQuota?.metadata?.primaryWindowLabel ||
+    (currentQuota?.metadata?.primaryWindow === '5h' ? '5h' : null);
   const staleNotice = getQuotaRefreshNotice(currentQuota);
   const exhaustedWindows = hasData
     ? (currentQuota?.windows ?? []).filter(isWindowExhausted)
@@ -125,16 +129,16 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
     hasData && remPct !== null && remPct > 0 && exhaustedWindows.length > 0;
   const exhaustedNote =
     exhaustedWindows.length > 0
-      ? ` Cuota agotada en: ${exhaustedWindows.map((w) => w.name).join(', ')}.`
+      ? ` Exhausted quota for: ${exhaustedWindows.map((w) => w.name).join(', ')}.`
       : '';
   const staleNote = staleNotice ? ` ${staleNotice.message}` : '';
   const badgeTitle = !displayProvider
-    ? 'Cuotas de suscripción IA: agregá un proveedor para empezar'
+    ? 'AI subscription quotas: add a provider to get started'
     : hasData
-    ? `${label}${windowLabel ? ` (${windowLabel})` : ''}: ${remPct}% de cuota restante.${exhaustedNote}${staleNote}${currentQuota?.error ? ` (${currentQuota.error})` : ''} Clic para ver detalles y límites.`
+    ? `${label}${windowLabel ? ` (${windowLabel})` : ''}: ${remPct}% quota remaining.${exhaustedNote}${staleNote}${currentQuota?.error ? ` (${currentQuota.error})` : ''} Click for details and limits.`
     : staleNotice
     ? `${label}: ${staleNotice.message}`
-    : currentQuota?.error || 'Comprobando cuota de suscripción IA...';
+    : currentQuota?.error || 'Checking AI subscription quota...';
 
   const isUsedMode = prefs.displayMode === 'percent_used';
 
@@ -176,27 +180,23 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
       >
         {/* Brand Logo Icon */}
         {displayProvider ? (
-          <span style={{ display: 'inline-flex', alignItems: 'center', animation: isRefreshing ? 'spin 1s linear infinite' : 'none' }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              animation: isRefreshing ? 'spin 1s linear infinite' : 'none',
+            }}
+          >
             <BrandLogo engine={displayProvider} size={13} />
           </span>
         ) : (
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <circle cx="12" cy="12" r="9" />
-              <line x1="12" y1="8" x2="12" y2="16" />
-              <line x1="8" y1="12" x2="16" y2="12" />
-            </svg>
-          )}
+          <Icon
+            icon={CirclePlus}
+            size={13}
+            strokeWidth={1.75}
+            style={{ color: 'var(--text-secondary)' }}
+          />
+        )}
 
         {displayProvider ? (
           <QuotaProgressRing
@@ -216,7 +216,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
               whiteSpace: 'nowrap',
             }}
           >
-            Cuotas
+            Quotas
           </span>
         ) : hasData && remPct != null ? (
           <span
@@ -233,7 +233,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
                   : 'var(--accent)',
             }}
           >
-            {isUsedMode ? `${usedPct}% usado` : `${remPct}%`}
+            {isUsedMode ? `${usedPct}% used` : `${remPct}%`}
           </span>
         ) : (
           <span

@@ -119,7 +119,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
     authTelemetry?.cliEmail ||
     authTelemetry?.credEmail ||
     (currentQuota?.metadata?.email ? String(currentQuota.metadata.email) : null) ||
-    'Sesión nativa activa';
+    'Active native session';
 
   const staleNotice = getQuotaRefreshNotice(currentQuota);
 
@@ -141,7 +141,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
       <div className="qt-account-bar__row">
         <div className="qt-account-bar__id">
           <UserVaultIcon size={13} />
-          <span className="qt-account-bar__label">Cuenta activa:</span>
+          <span className="qt-account-bar__label">Active account:</span>
           <span className="qt-account-bar__email" title={resolvedActiveEmail}>
             {resolvedActiveEmail}
           </span>
@@ -186,17 +186,17 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
               }
             >
               {autoSwitchRuntimeStatus?.paused
-                ? 'Auto 0%: Pausado'
+                ? 'Auto 0%: Paused'
                 : pendingAutoSwitchConfirmations.length > 0
-                  ? 'Auto 0%: Confirmar'
-                  : 'Auto 0%: Activo'}
+                  ? 'Auto 0%: Confirm'
+                  : 'Auto 0%: Active'}
             </span>
             <button
               type="button"
               className="qt-text-link"
               onClick={() => onOpenSettings(selectedProvider)}
             >
-              Configurar
+              Configure
             </button>
           </div>
           {autoSwitchRuntimeStatus ? (
@@ -218,7 +218,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
   const showHeroMeta = Boolean(
     currentQuota?.metadata?.planType ||
       currentQuota?.metadata?.email ||
-      resolvedActiveEmail !== 'Sesión nativa activa'
+      resolvedActiveEmail !== 'Active native session'
   );
 
   return (
@@ -228,10 +228,10 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
           <span className="tp-empty__halo" aria-hidden="true">
             <LayersIcon size={18} />
           </span>
-          <strong className="tp-empty__title">No agregaste ningún proveedor</strong>
+          <strong className="tp-empty__title">No providers added yet</strong>
           <p className="tp-empty__desc">
-            Elegí qué cuotas querés monitorear. Tus claves y sesiones existentes siguen
-            guardadas; solo se muestran los proveedores que agregues manualmente.
+            Choose which quotas to monitor. Your existing keys and sessions stay saved; only
+            manually added providers are displayed.
           </p>
           <button
             type="button"
@@ -239,7 +239,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
             onClick={() => onOpenSettings()}
           >
             <PlusIcon size={13} />
-            <span>Agregar proveedor</span>
+            <span>Add provider</span>
           </button>
         </div>
       ) : (
@@ -269,14 +269,14 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                             staleNotice ? 'tp-pill--warning' : 'tp-pill--accent'
                           }`}
                         >
-                          {staleNotice ? 'Sin respuesta' : 'En línea'}
+                          {staleNotice ? 'Unresponsive' : 'Online'}
                         </span>
                       </div>
                       <div className="qt-hero-reset">
                         <ClockIcon size={11} />
                         <span>
                           {resetCountdown
-                            ? `Resetea en ${resetCountdown}`
+                            ? `Resets in ${resetCountdown}`
                             : formatDetailedReset(currentQuota.timeUntilResetMs)}
                         </span>
                       </div>
@@ -289,8 +289,8 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                       {currentQuota.metadata?.primaryWindowLabel
                         ? String(currentQuota.metadata.primaryWindowLabel)
                         : currentQuota.metadata?.primaryWindow === '5h'
-                          ? 'Límite de 5 horas'
-                          : 'Restante'}
+                          ? '5-hour limit'
+                          : 'Remaining'}
                     </div>
                   </div>
                 </div>
@@ -302,9 +302,9 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                         Plan: {currentQuota.metadata.planType}
                       </span>
                     )}
-                    {(currentQuota.metadata?.email || resolvedActiveEmail !== 'Sesión nativa activa') && (
+                    {(currentQuota.metadata?.email || resolvedActiveEmail !== 'Active native session') && (
                       <span className="qt-hero-email">
-                        {resolvedActiveEmail !== 'Sesión nativa activa'
+                        {resolvedActiveEmail !== 'Active native session'
                           ? resolvedActiveEmail
                           : String(currentQuota.metadata?.email)}
                       </span>
@@ -321,7 +321,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
               {/* Individual windows breakdown */}
               {currentQuota.windows && currentQuota.windows.length > 0 && (
                 <div className="qt-windows">
-                  <div className="tp-eyebrow">Ventanas y Límites de Modelos</div>
+                  <div className="tp-eyebrow">Model Windows & Limits</div>
 
                   {currentQuota.windows.map((win, idx) => {
                     const rem = Math.round(win.remainingFraction * 100);
@@ -346,7 +346,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                             {win.name}
                           </span>
                           <span className={statClass}>
-                            {rem}% restante ({used}% usado)
+                            {rem}% remaining ({used}% used)
                           </span>
                         </div>
 
@@ -380,18 +380,18 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                     <span className="qt-hero-name">
                       {PROVIDER_LABELS[selectedProvider] || selectedProvider}
                     </span>
-                    <span className="tp-pill tp-pill--accent">Sesión local activa</span>
+                    <span className="tp-pill tp-pill--accent">Active local session</span>
                   </div>
                   <div className="tp-popover__subtitle">
                     {currentQuota?.metadata?.source
                       ? String(currentQuota.metadata.source)
-                      : 'Herramienta CLI detectada'}
+                      : 'Detected CLI tool'}
                   </div>
                 </div>
               </div>
 
               <div className="qt-diag-card__callout">
-                Este proveedor no expone cuotas ni créditos mediante una API de facturación en vivo. Está listo para ser usado directamente por los agentes de Kite.
+                This provider does not expose quotas or credits via a live billing API. It is ready to be used directly by Kite agents.
               </div>
 
               <QuotaStaleBanner notice={staleNotice} />
@@ -401,7 +401,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                 className="qt-text-link"
                 onClick={() => onOpenSettings(selectedProvider)}
               >
-                <span>Ver detalles de configuración</span>
+                <span>View configuration details</span>
                 <ArrowRightIcon size={12} />
               </button>
             </div>
@@ -455,7 +455,7 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
                   onClick={() => onOpenSettings(selectedProvider)}
                 >
                   <SettingsGearIcon size={12} />
-                  <span>Configurar {PROVIDER_LABELS[selectedProvider] || selectedProvider}</span>
+                  <span>Configure {PROVIDER_LABELS[selectedProvider] || selectedProvider}</span>
                 </button>
               </div>
             </div>

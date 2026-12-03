@@ -205,7 +205,7 @@ describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
     );
 
     // Header
-    expect(screen.getByText('Cuentas de Antigravity')).toBeInTheDocument();
+    expect(screen.getByText('Antigravity Accounts')).toBeInTheDocument();
 
     // Saved accounts
     expect(await screen.findByText('Google Personal')).toBeInTheDocument();
@@ -213,10 +213,10 @@ describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
     expect(screen.getByText('personal@gmail.com')).toBeInTheDocument();
 
     // Active badge for personal
-    expect(screen.getByText('Activa')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
 
     // Activate work account
-    const activateBtn = screen.getByRole('button', { name: /activar/i });
+    const activateBtn = screen.getByRole('button', { name: /activate/i });
     await user.click(activateBtn);
 
     expect(handleSwitched).toHaveBeenCalledWith(
@@ -259,12 +259,12 @@ describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
     );
 
     // Unregistered live session banner is visible
-    expect(await screen.findByText('Sesión activa no guardada:')).toBeInTheDocument();
+    expect(await screen.findByText('Unsaved active session:')).toBeInTheDocument();
     expect(screen.getByText('unregistered-live@gmail.com')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Guardar en bóveda/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save to vault/i })).toBeInTheDocument();
 
     // Connect new account button starts guided flow and spawns interactive login argv cleanly
-    const connectBtn = screen.getByRole('button', { name: /Conectar nueva cuenta/i });
+    const connectBtn = screen.getByRole('button', { name: /connect new account/i });
     expect(connectBtn).toBeInTheDocument();
     await user.click(connectBtn);
     expect(startAccountLoginFlow).toHaveBeenCalledWith('antigravity', { force: undefined });
@@ -274,7 +274,7 @@ describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
       engine: 'agy',
       argv: ['C:\\Tools\\agy.exe', 'acp', '--login'],
     });
-    expect(await screen.findByText(/Esperando inicio de sesión \(agy acp --login\)/i)).toBeInTheDocument();
+    expect(await screen.findByText(/waiting for sign-in \(agy acp --login\)/i)).toBeInTheDocument();
 
     window.removeEventListener('kite:spawn-agent-terminal', onSpawn);
     window.removeEventListener('kite:terminal-command', onLegacy);

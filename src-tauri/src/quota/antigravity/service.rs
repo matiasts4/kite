@@ -368,6 +368,7 @@ pub fn fetch_antigravity_quota() -> ProviderQuotaStatus {
     status.primary_usage_percent = 100.0 - rem_pct;
     status.primary_reset_at = primary_reset_at;
     status.time_until_reset_ms = earliest_reset_ms;
+    status.metadata.insert("source".to_string(), json!("local_rpc"));
 
     status
 }

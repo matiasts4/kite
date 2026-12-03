@@ -201,3 +201,217 @@ export function collectExhaustedModelWindows(
   }
   return hits;
 }
+
+export const QUOTA_ALERTS_STORAGE_KEY = 'kite_quota_alerted_state_v1';
+
+export interface PersistedQuotaAlertState {
+  windows: string[];
+  runtimes: Record<string, number | null>;
+}
+
+const RUNTIME_DURATION_RE =
+  /\b(?:\d+\s*(?:days?|hrs?|hours?|mins?|minutes?|secs?|seconds?)\b|\d+d(?:\s*\d+h)?|\d+h(?:\s*\d+m)?(?:\s*\d+s)?|\d+m(?:\s*\d+s)?|\d+s)\b/gi;
+const RUNTIME_ISO_TS_RE =
+  /\d{4}-\d{2}-\d{2}t\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?/gi;
+
+export function quotaAlertWindowKey(
+  providerId: string | null | undefined,
+  windowName: string
+): string {
+  const canon = canonicalQuotaProviderId(providerId) || (providerId || '').trim().toLowerCase();
+  return `${canon}|${windowName.trim()}`;
+}
+
+export function normalizeUsageLimitMessage(message: string | null | undefined): string {
+  return (message || '')
+    .toLowerCase()
+    .replace(RUNTIME_ISO_TS_RE, '<ts>')
+    .replace(RUNTIME_DURATION_RE, '<duration>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function runtimeLimitAlertKey(
+  providerId: string | null | undefined,
+  message?: string | null
+): string {
+  const canon = canonicalQuotaProviderId(providerId) || 'provider';
+  return `runtime|${canon}|${normalizeUsageLimitMessage(message)}`;
+}
+
+function resolveAlertStorage(storage?: Storage | null): Storage | null {
+  if (storage !== undefined) return storage;
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readQuotaAlertedState(
+  nowMs = Date.now(),
+  storage?: Storage | null
+): PersistedQuotaAlertState {
+  const store = resolveAlertStorage(storage);
+  if (!store) return { windows: [], runtimes: {} };
+  try {
+    const raw = store.getItem(QUOTA_ALERTS_STORAGE_KEY);
+    if (!raw) return { windows: [], runtimes: {} };
+    const parsed = JSON.parse(raw) as Partial<PersistedQuotaAlertState> | null;
+    const windows = Array.isArray(parsed?.windows)
+      ? Array.from(
+          new Set(parsed.windows.filter((k): k is string => typeof k === 'string' && k.length > 0))
+        )
+      : [];
+    const runtimes: Record<string, number | null> = {};
+    if (parsed?.runtimes && typeof parsed.runtimes === 'object') {
+      for (const [k, exp] of Object.entries(parsed.runtimes)) {
+        if (!k) continue;
+        if (typeof exp === 'number' && Number.isFinite(exp)) {
+          if (exp > nowMs) {
+            runtimes[k] = exp;
+          }
+        } else if (exp === null) {
+          runtimes[k] = null;
+        }
+      }
+    }
+    return { windows, runtimes };
+  } catch {
+    return { windows: [], runtimes: {} };
+  }
+}
+
+function writeQuotaAlertedState(
+  state: PersistedQuotaAlertState,
+  storage?: Storage | null
+): void {
+  const store = resolveAlertStorage(storage);
+  if (!store) return;
+  try {
+    store.setItem(QUOTA_ALERTS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota/security errors
+  }
+}
+
+export function tryArmQuotaWindowAlert(
+  providerId: string | null | undefined,
+  windowName: string,
+  nowMs = Date.now(),
+  storage?: Storage | null
+): boolean {
+  const key = quotaAlertWindowKey(providerId, windowName);
+  const state = readQuotaAlertedState(nowMs, storage);
+  if (state.windows.includes(key)) {
+    return false;
+  }
+  state.windows.push(key);
+  writeQuotaAlertedState(state, storage);
+  return true;
+}
+
+export function tryArmRuntimeUsageLimitAlert(
+  providerId: string | null | undefined,
+  message?: string | null,
+  resetAtUnixMs?: number | null,
+  nowMs = Date.now(),
+  storage?: Storage | null
+): boolean {
+  const key = runtimeLimitAlertKey(providerId, message);
+  const state = readQuotaAlertedState(nowMs, storage);
+  if (Object.prototype.hasOwnProperty.call(state.runtimes, key)) {
+    return false;
+  }
+  const expiresAt =
+    typeof resetAtUnixMs === 'number' && Number.isFinite(resetAtUnixMs) && resetAtUnixMs > nowMs
+      ? resetAtUnixMs
+      : null;
+  state.runtimes[key] = expiresAt;
+  writeQuotaAlertedState(state, storage);
+  return true;
+}
+
+/**
+ * Collects window alert keys and provider IDs whose current usable quota status
+ * explicitly shows recovery (`> 0%` and not exhausted). Windows absent from the
+ * payload (such as during a fallback probe) are omitted so they stay armed.
+ */
+export function collectRecoveredQuotaStatus(
+  quotas: Record<string, ProviderQuotaStatus>
+): { recoveredWindowKeys: Set<string>; healthyProviders: Set<string> } {
+  const recoveredWindowKeys = new Set<string>();
+  const healthyProviders = new Set<string>();
+
+  for (const [provKey, status] of Object.entries(quotas)) {
+    if (!status?.isAvailable || !status.isAuth || status.error) continue;
+    const canon = canonicalQuotaProviderId(status.providerId || provKey) || provKey;
+    const windows = status.windows ?? [];
+    if (windows.length === 0) {
+      if (status.primaryRemainingPercent > 0) {
+        recoveredWindowKeys.add(
+          quotaAlertWindowKey(canon, status.displayName || canon || 'Quota')
+        );
+        healthyProviders.add(canon);
+      }
+      continue;
+    }
+
+    let anyExhausted = false;
+    for (const win of windows) {
+      if (isWindowExhausted(win)) {
+        anyExhausted = true;
+      } else {
+        recoveredWindowKeys.add(quotaAlertWindowKey(canon, win.name));
+      }
+    }
+    if (!anyExhausted) {
+      healthyProviders.add(canon);
+    }
+  }
+
+  return { recoveredWindowKeys, healthyProviders };
+}
+
+/**
+ * Clears persisted armed keys only when an exact window is observed recovered
+ * (`> 0%` and `!isExhausted`) in usable quota data. Missing windows (e.g.
+ * fallback probes) stay armed so transient probe changes never re-trigger toasts.
+ */
+export function disarmRecoveredQuotaAlerts(
+  quotas: Record<string, ProviderQuotaStatus>,
+  nowMs = Date.now(),
+  storage?: Storage | null
+): Set<string> {
+  const { recoveredWindowKeys, healthyProviders } = collectRecoveredQuotaStatus(quotas);
+  const state = readQuotaAlertedState(nowMs, storage);
+  if (state.windows.length === 0 && Object.keys(state.runtimes).length === 0) {
+    return recoveredWindowKeys;
+  }
+
+  let changed = false;
+  const nextWindows = state.windows.filter((key) => {
+    if (recoveredWindowKeys.has(key)) {
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+
+  const nextRuntimes: Record<string, number | null> = {};
+  for (const [key, exp] of Object.entries(state.runtimes)) {
+    const parts = key.split('|');
+    const prov = parts[1] || '';
+    if (prov && healthyProviders.has(prov)) {
+      changed = true;
+      continue;
+    }
+    nextRuntimes[key] = exp;
+  }
+
+  if (changed) {
+    writeQuotaAlertedState({ windows: nextWindows, runtimes: nextRuntimes }, storage);
+  }
+  return recoveredWindowKeys;
+}

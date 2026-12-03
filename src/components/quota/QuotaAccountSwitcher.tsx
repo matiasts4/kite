@@ -118,9 +118,9 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
           isAccountsExpanded ? 'tp-btn--accent' : 'tp-btn--secondary'
         }`}
         onClick={onToggleAccounts}
-        title={isAccountsExpanded ? 'Ocultar cuentas' : 'Ver cuentas para cambiar'}
+        title={isAccountsExpanded ? 'Hide accounts' : 'View accounts to switch'}
       >
-        <span>{isAccountsExpanded ? 'Cerrar' : 'Cambiar cuenta'}</span>
+        <span>{isAccountsExpanded ? 'Close' : 'Switch account'}</span>
         <ChevronDownIcon
           size={11}
           className={`qt-chevron${isAccountsExpanded ? ' qt-chevron--open' : ''}`}
@@ -134,7 +134,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
             <div className="qt-vault-banner qt-vault-banner--warn">
               <div className="qt-account-bar__id">
                 <AlertTriangleIcon size={13} />
-                <span>IDE desincronizada: {splitBrainDetail}</span>
+                <span>IDE out of sync: {splitBrainDetail}</span>
               </div>
               {onAlignIde && (
                 <button
@@ -143,7 +143,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                   disabled={Boolean(switchingAccountId)}
                   onClick={() => void onAlignIde()}
                 >
-                  Alinear IDE
+                  Align IDE
                 </button>
               )}
             </div>
@@ -152,14 +152,14 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
           {unregisteredLiveSession && (
             <div className="qt-vault-unreg">
               <div className="qt-vault-unreg__head">
-                <strong>Sesión no guardada:</strong>
+                <strong>Unsaved session:</strong>
                 <button
                   type="button"
                   className="tp-btn tp-btn--sm tp-btn--primary"
                   disabled={saving}
                   onClick={() => void handleSaveUnregistered()}
                 >
-                  {saving ? 'Guardando...' : 'Guardar'}
+                  {saving ? 'Saving...' : 'Save'}
                 </button>
               </div>
               <code className="qt-vault-unreg__code">{unregisteredLiveSession.email}</code>
@@ -170,7 +170,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
             <div
               role={isErrorFeedback ? 'alert' : undefined}
               className={`qt-vault-banner ${
-                isErrorFeedback || switchFeedback.includes('Error')
+                isErrorFeedback || /error/i.test(switchFeedback)
                   ? 'qt-vault-banner--danger'
                   : 'qt-vault-banner--info'
               }`}
@@ -190,17 +190,17 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
           )}
 
           {loadingAccounts && savedAccounts.length === 0 ? (
-            <div className="qt-vault-empty">Cargando cuentas guardadas...</div>
+            <div className="qt-vault-empty">Loading saved accounts...</div>
           ) : savedAccounts.length === 0 ? (
             <div className="qt-vault-empty">
-              <span>No hay otras cuentas guardadas para este proveedor.</span>
+              <span>No other saved accounts for this provider.</span>
               {onSaveCurrent && (
                 <form onSubmit={(e) => void handleManualSave(e)} className="qt-vault-form">
                   <div className="tp-field tp-field--md">
                     <input
                       type="text"
                       className="tp-field__input"
-                      placeholder="Nombre del perfil..."
+                      placeholder="Profile name..."
                       value={saveLabel}
                       onChange={(e) => setSaveLabel(e.target.value)}
                     />
@@ -210,7 +210,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                     className="tp-btn tp-btn--md tp-btn--primary"
                     disabled={saving}
                   >
-                    {saving ? 'Guardando...' : 'Guardar sesión'}
+                    {saving ? 'Saving...' : 'Save session'}
                   </button>
                 </form>
               )}
@@ -219,7 +219,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                 className="qt-text-link"
                 onClick={() => onOpenSettings(selectedProvider)}
               >
-                <span>Administrar bóveda en Configuración</span>
+                <span>Manage vault in Settings</span>
                 <ArrowRightIcon size={11} />
               </button>
             </div>
@@ -246,7 +246,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                             <input
                               type="text"
                               className="tp-field__input"
-                              aria-label={`Nuevo nombre para ${acc.label}`}
+                              aria-label={`New name for ${acc.label}`}
                               value={editingLabel}
                               autoFocus
                               onChange={(e) => setEditingLabel(e.target.value)}
@@ -263,14 +263,14 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                             className="tp-btn tp-btn--sm tp-btn--primary"
                             disabled={renamingId === acc.id}
                           >
-                            Guardar
+                            Save
                           </button>
                         </form>
                       ) : (
                         <div className="qt-vault-row__head">
                           <span className="qt-vault-row__name">{acc.label || acc.email}</span>
                           {isCurrentActive && (
-                            <span className="tp-pill tp-pill--chip tp-pill--accent">Activa</span>
+                            <span className="tp-pill tp-pill--chip tp-pill--accent">Active</span>
                           )}
                           {health && (
                             <span
@@ -296,8 +296,8 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                         <button
                           type="button"
                           className="tp-icon-btn"
-                          aria-label={`Renombrar perfil ${acc.label}`}
-                          title="Renombrar perfil"
+                          aria-label={`Rename profile ${acc.label}`}
+                          title="Rename profile"
                           onClick={() => {
                             setEditingId(acc.id);
                             setEditingLabel(acc.label);
@@ -314,7 +314,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                         disabled={isCurrentActive || isSwitching || Boolean(switchingAccountId)}
                         onClick={() => void onSwitchAccount(acc.id)}
                       >
-                        {isSwitching ? 'Cambiando y verificando...' : isCurrentActive ? 'En uso' : 'Usar'}
+                        {isSwitching ? 'Switching & verifying...' : isCurrentActive ? 'In use' : 'Use'}
                       </button>
                     </div>
                   </div>
@@ -327,7 +327,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                     <input
                       type="text"
                       className="tp-field__input"
-                      placeholder="Nombre del perfil..."
+                      placeholder="Profile name..."
                       value={saveLabel}
                       onChange={(e) => setSaveLabel(e.target.value)}
                       autoFocus
@@ -338,7 +338,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                     className="tp-btn tp-btn--md tp-btn--primary"
                     disabled={saving}
                   >
-                    {saving ? 'Guardando...' : 'Guardar'}
+                    {saving ? 'Saving...' : 'Save'}
                   </button>
                 </form>
               )}
@@ -350,7 +350,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                     className="qt-text-link"
                     onClick={() => setShowSaveRow((prev) => !prev)}
                   >
-                    {showSaveRow ? 'Cancelar' : '+ Guardar sesión actual'}
+                    {showSaveRow ? 'Cancel' : 'Save current session'}
                   </button>
                 ) : (
                   <span />
@@ -360,7 +360,7 @@ export const QuotaAccountSwitcher: React.FC<QuotaAccountSwitcherProps> = ({
                   className="qt-text-link qt-text-link--muted"
                   onClick={() => onOpenSettings(selectedProvider)}
                 >
-                  <span>Bóveda completa en Ajustes</span>
+                  <span>Full vault in Settings</span>
                   <ChevronRightIcon size={11} />
                 </button>
               </div>

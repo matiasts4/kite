@@ -103,12 +103,12 @@ describe('Subscription Quota UI', () => {
 
   it('renders the quota badge with default provider and percentage', async () => {
     render(<SubscriptionQuotaBadge />);
-    expect(screen.getByRole('button', { name: /cuota/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /quota/i })).toBeInTheDocument();
   });
 
   it('renders minified top bar quota badge with logo, ring and percentage but no reset clock', async () => {
     const { container } = render(<SubscriptionQuotaBadge />);
-    const button = screen.getByRole('button', { name: /cuota/i });
+    const button = screen.getByRole('button', { name: /quota/i });
     expect(button).toBeInTheDocument();
 
     // Provider text is omitted from visible badge body (kept in accessible title/tooltip)
@@ -129,13 +129,13 @@ describe('Subscription Quota UI', () => {
     const user = userEvent.setup();
     render(<SubscriptionQuotaBadge />);
 
-    const button = screen.getByRole('button', { name: /cuotas/i });
+    const button = screen.getByRole('button', { name: /quotas/i });
     expect(button).toBeInTheDocument();
-    expect(button.textContent).toContain('Cuotas');
+    expect(button.textContent).toContain('Quotas');
 
     await user.click(button);
-    expect(screen.getByText('No agregaste ningún proveedor')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /agregar proveedor/i })).toBeInTheDocument();
+    expect(screen.getByText('No providers added yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add provider/i })).toBeInTheDocument();
   });
 
   it('opens SubscriptionQuotaPopover on click and displays usage windows', async () => {
@@ -195,7 +195,7 @@ describe('Subscription Quota UI', () => {
     expect(screen.getByText('Gemini 3.8 Flash (High)')).toBeInTheDocument();
 
     // Token heatmap button
-    const heatmapBtn = screen.getByRole('button', { name: /mapa de tokens/i });
+    const heatmapBtn = screen.getByRole('button', { name: /token heatmap/i });
     await user.click(heatmapBtn);
     expect(onOpenTokenUsage).toHaveBeenCalledTimes(1);
   });
@@ -234,8 +234,8 @@ describe('Subscription Quota UI', () => {
       />
     );
 
-    expect(screen.getByText('No agregaste ningún proveedor')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /agregar proveedor/i })).toBeInTheDocument();
+    expect(screen.getByText('No providers added yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add provider/i })).toBeInTheDocument();
   });
 
   it('renders brand logos with valid /assets/logos/ image sources', () => {
@@ -356,14 +356,14 @@ describe('Subscription Quota UI', () => {
       />
     );
 
-    // Proactively loaded without needing to click "Cambiar cuenta"
+    // Proactively loaded without needing to click "Switch account"
     expect(ipc.listSavedAccountsFull).toHaveBeenCalledWith('antigravity');
     expect((await screen.findAllByText('personal@kite.local')).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('stale@kite.local')).toBeNull();
 
     // Expanding switcher lets the user save directly in 1 click instead of navigating to Settings
-    await user.click(screen.getByRole('button', { name: /^cambiar cuenta$/i }));
-    const saveBtn = await screen.findByRole('button', { name: /^Guardar$/i });
+    await user.click(screen.getByRole('button', { name: /^switch account$/i }));
+    const saveBtn = await screen.findByRole('button', { name: /^Save$/i });
     await user.click(saveBtn);
     expect(ipc.saveCurrentAccountProfile).toHaveBeenCalledWith(
       'antigravity',

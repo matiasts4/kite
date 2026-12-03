@@ -19,7 +19,7 @@ This document explains why Kite startup slowed down after the large modularizati
 
 A detached baseline comparison worktree is kept at:
 
-- `C:\Users\PC\Desktop\Proyectos\kite-worktrees\pre-modularization` (`ec710bc`, `2026-11-11`)
+- `<worktree>/pre-modularization` (`ec710bc`, `2026-11-11`)
 
 Across `ec710bc..4105f00`, **440 files** changed and source granularity expanded rapidly before adding uncommitted diff-viewer dependencies:
 

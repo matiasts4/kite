@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import { Cpu } from 'lucide-react';
 import {
   type SystemMetricsSnapshot,
   type SystemMetricsHistoryPoint,
@@ -9,6 +10,8 @@ import {
   SYSTEM_METRICS_PREFS_EVENT,
 } from '../../lib/systemMetrics';
 import { usePresence } from '../../motion/usePresence';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
+import { Icon } from '../ui/Icon';
 
 const SystemResourcePopover = lazy(() =>
   import('./SystemResourcePopover').then((m) => ({ default: m.SystemResourcePopover }))
@@ -26,6 +29,7 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
   const [prefs, setPrefs] = useState(() => readSystemMetricsPreferences());
   const [isOpen, setIsOpen] = useState(false);
   const popoverPresence = usePresence(isOpen);
+  useBrowserOverlayOcclusion(popoverPresence.mounted, 'resource-monitor');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -126,8 +130,8 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
   const dashOffset = circumference - (clampedPct / 100) * circumference;
 
   const tooltipText = snapshot
-    ? `Consumo RAM App (Privada): ${appRamFormatted} (Kite UI + Core: ${formatBytes(snapshot.memory.appCoreBytes)} · Terminales/Agentes: ${formatBytes(snapshot.memory.appTerminalsBytes)} · ${snapshot.memory.appShareOfSystemPercent}% del equipo · Estado: ${pressureTheme.label}) · CPU: ${snapshot.cpu.appUsagePercent.toFixed(1)}% · Disco libre: ${formatBytes(snapshot.disk.availableBytes, 0)}. Clic para abrir el monitor de recursos.`
-    : 'Cargando consumo de memoria RAM y recursos del sistema...';
+    ? `App RAM Usage (Private): ${appRamFormatted} (Kite UI + Core: ${formatBytes(snapshot.memory.appCoreBytes)} · Terminals/Agents: ${formatBytes(snapshot.memory.appTerminalsBytes)} · ${snapshot.memory.appShareOfSystemPercent}% of system · Status: ${pressureTheme.label}) · CPU: ${snapshot.cpu.appUsagePercent.toFixed(1)}% · Free disk: ${formatBytes(snapshot.disk.availableBytes, 0)}. Click to open resource monitor.`
+    : 'Loading RAM usage and system resources...';
 
   return (
     <div
@@ -167,34 +171,18 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
           lineHeight: 1,
         }}
       >
-        {/* Micro RAM Chip SVG */}
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke={pressureTheme.color}
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+        {/* Micro RAM Chip Icon */}
+        <Icon
+          icon={Cpu}
+          size={12}
+          strokeWidth={2}
+          color={pressureTheme.color}
           style={{
             flexShrink: 0,
             opacity: 0.92,
             animation: isRefreshing ? 'spin 1s linear infinite' : 'none',
           }}
-        >
-          <rect x="4" y="4" width="16" height="16" rx="2" />
-          <rect x="9" y="9" width="6" height="6" />
-          <path d="M9 1v3" />
-          <path d="M15 1v3" />
-          <path d="M9 20v3" />
-          <path d="M15 20v3" />
-          <path d="M20 9h3" />
-          <path d="M20 14h3" />
-          <path d="M1 9h3" />
-          <path d="M1 14h3" />
-        </svg>
+        />
 
         {/* Micro Progress Ring */}
         <svg

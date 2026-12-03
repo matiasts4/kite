@@ -1,10 +1,13 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 const MAX_URL_LENGTH: usize = 2048;
 
@@ -127,6 +130,8 @@ pub struct BrowserActuationPolicy {
     #[serde(default)]
     pub js_eval_policy: JsEvalPolicy,
     #[serde(default)]
+    pub js_eval_allowed_domains: Vec<String>,
+    #[serde(default)]
     pub allow_cross_origin_iframes: bool,
 }
 
@@ -136,9 +141,49 @@ impl Default for BrowserActuationPolicy {
             rules: Vec::new(),
             auto_allow_discovered_loopback: true,
             js_eval_policy: JsEvalPolicy::Ask,
+            js_eval_allowed_domains: Vec::new(),
             allow_cross_origin_iframes: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    Navigation,
+    JsEval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalResolution {
+    AllowOnce,
+    AllowDomain,
+    Deny,
+}
+
+impl ApprovalResolution {
+    pub fn parse_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "allow_once" | "allowonce" | "once" => Some(Self::AllowOnce),
+            "allow_domain" | "allowdomain" | "domain" | "always" => Some(Self::AllowDomain),
+            "deny" | "reject" | "block" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingBrowserApproval {
+    pub id: String,
+    pub kind: ApprovalKind,
+    pub url: String,
+    pub rule_hint: String,
+    pub reason: String,
+    pub surface_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub created_at_ms: u64,
 }
 
 /// Parses an HTTP/HTTPS URL into `(scheme, normalized_host, port)`.
@@ -729,10 +774,29 @@ pub fn evaluate_js_eval(url: &str, policy: &BrowserActuationPolicy) -> PolicyDec
         JsEvalPolicy::Deny => PolicyDecision::Deny {
             reason: "JavaScript evaluation is denied by browser policy".to_string(),
         },
-        JsEvalPolicy::Ask => PolicyDecision::Ask {
-            reason: format!("JavaScript evaluation on {rule_hint} requires user approval"),
-            rule_hint,
-        },
+        JsEvalPolicy::Ask => {
+            let domain_allowed = policy
+                .js_eval_allowed_domains
+                .iter()
+                .any(|pattern| rule_matches(pattern, &scheme, &host, port));
+            if domain_allowed {
+                if let Some(PolicyDecision::Ask { reason, rule_hint }) =
+                    find_highest_priority_rule(&policy.rules, &scheme, &host, port)
+                {
+                    PolicyDecision::Ask {
+                        reason: reason.clone(),
+                        rule_hint: rule_hint.clone(),
+                    }
+                } else {
+                    PolicyDecision::Allow
+                }
+            } else {
+                PolicyDecision::Ask {
+                    reason: format!("JavaScript evaluation on {rule_hint} requires user approval"),
+                    rule_hint,
+                }
+            }
+        }
         JsEvalPolicy::Allow => {
             if let Some(PolicyDecision::Ask { reason, rule_hint }) =
                 find_highest_priority_rule(&policy.rules, &scheme, &host, port)
@@ -938,6 +1002,185 @@ pub fn add_or_update_rule(
             pattern: normalized,
             decision,
         });
+    }
+}
+
+pub fn allow_js_eval_for_domain(policy: &mut BrowserActuationPolicy, pattern: &str) {
+    let normalized = normalize_rule_pattern(pattern);
+    if normalized.is_empty() {
+        return;
+    }
+    if !policy
+        .js_eval_allowed_domains
+        .iter()
+        .any(|p| normalize_rule_pattern(p) == normalized)
+    {
+        policy.js_eval_allowed_domains.push(normalized);
+    }
+}
+
+pub fn remove_rule(policy: &mut BrowserActuationPolicy, pattern: &str) {
+    let normalized = normalize_rule_pattern(pattern);
+    policy
+        .rules
+        .retain(|r| normalize_rule_pattern(&r.pattern) != normalized);
+    policy
+        .js_eval_allowed_domains
+        .retain(|p| normalize_rule_pattern(p) != normalized);
+}
+
+struct PendingApprovalEntry {
+    meta: PendingBrowserApproval,
+    sender: Option<tokio::sync::oneshot::Sender<ApprovalResolution>>,
+}
+
+#[derive(Default)]
+struct BrowserApprovalRegistry {
+    pending: HashMap<String, PendingApprovalEntry>,
+    allow_once_keys: HashSet<(ApprovalKind, String)>,
+}
+
+fn approval_registry() -> &'static Mutex<BrowserApprovalRegistry> {
+    static CELL: OnceLock<Mutex<BrowserApprovalRegistry>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(BrowserApprovalRegistry::default()))
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Checks if a single-session approval was already granted via `AllowOnce`.
+pub fn is_session_approved(kind: ApprovalKind, rule_hint: &str) -> bool {
+    let normalized = normalize_rule_pattern(rule_hint);
+    let Ok(guard) = approval_registry().lock() else {
+        return false;
+    };
+    guard.allow_once_keys.contains(&(kind, normalized))
+}
+
+/// Registers a pending interactive browser approval and returns a `oneshot::Receiver`
+/// notified when the user clicks Allow Once, Allow Domain, or Deny.
+pub fn enqueue_approval(
+    kind: ApprovalKind,
+    url: &str,
+    rule_hint: &str,
+    reason: &str,
+    surface_id: Option<&str>,
+    thread_id: Option<&str>,
+) -> (
+    PendingBrowserApproval,
+    tokio::sync::oneshot::Receiver<ApprovalResolution>,
+) {
+    let id = format!("bapr-{}", Uuid::new_v4());
+    let meta = PendingBrowserApproval {
+        id: id.clone(),
+        kind,
+        url: url.to_string(),
+        rule_hint: normalize_rule_pattern(rule_hint),
+        reason: reason.to_string(),
+        surface_id: surface_id.map(str::to_string),
+        thread_id: thread_id.map(str::to_string),
+        created_at_ms: now_epoch_ms(),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Ok(mut guard) = approval_registry().lock() {
+        guard.pending.insert(
+            id,
+            PendingApprovalEntry {
+                meta: meta.clone(),
+                sender: Some(tx),
+            },
+        );
+    }
+    (meta, rx)
+}
+
+/// Lists currently pending browser approvals ordered oldest-first.
+pub fn list_pending_approvals() -> Vec<PendingBrowserApproval> {
+    let Ok(guard) = approval_registry().lock() else {
+        return Vec::new();
+    };
+    let mut items: Vec<PendingBrowserApproval> =
+        guard.pending.values().map(|e| e.meta.clone()).collect();
+    items.sort_by_key(|a| a.created_at_ms);
+    items
+}
+
+/// Removes an unresolved approval (for example after timeout).
+pub fn cancel_pending_approval(id: &str) -> Option<PendingBrowserApproval> {
+    let Ok(mut guard) = approval_registry().lock() else {
+        return None;
+    };
+    guard.pending.remove(id).map(|e| e.meta)
+}
+
+/// Resolves a pending browser approval (`AllowOnce`, `AllowDomain`, or `Deny`),
+/// updating in-memory session keys or persistent `~/.kite/browser_policy.json`
+/// and notifying any waiting tool invocation.
+pub fn resolve_pending_approval(
+    id: &str,
+    decision: ApprovalResolution,
+    persist_deny: bool,
+) -> Result<(PendingBrowserApproval, BrowserActuationPolicy), String> {
+    let entry = {
+        let mut guard = approval_registry()
+            .lock()
+            .map_err(|_| "browser approval registry poisoned".to_string())?;
+        let removed = guard
+            .pending
+            .remove(id)
+            .ok_or_else(|| format!("browser approval `{id}` not found or already resolved"))?;
+        if decision == ApprovalResolution::AllowOnce {
+            guard
+                .allow_once_keys
+                .insert((removed.meta.kind, removed.meta.rule_hint.clone()));
+        }
+        removed
+    };
+
+    let mut policy = load_policy_from_disk().unwrap_or_default();
+    match decision {
+        ApprovalResolution::AllowOnce => {}
+        ApprovalResolution::AllowDomain => {
+            match entry.meta.kind {
+                ApprovalKind::Navigation => {
+                    add_or_update_rule(&mut policy, &entry.meta.rule_hint, PolicyDecision::Allow);
+                }
+                ApprovalKind::JsEval => {
+                    allow_js_eval_for_domain(&mut policy, &entry.meta.rule_hint);
+                }
+            }
+            save_policy_to_disk(&policy)?;
+        }
+        ApprovalResolution::Deny => {
+            if persist_deny && entry.meta.kind == ApprovalKind::Navigation {
+                add_or_update_rule(
+                    &mut policy,
+                    &entry.meta.rule_hint,
+                    PolicyDecision::Deny {
+                        reason: "Denied by user".to_string(),
+                    },
+                );
+                save_policy_to_disk(&policy)?;
+            }
+        }
+    }
+
+    if let Some(sender) = entry.sender {
+        let _ = sender.send(decision);
+    }
+
+    Ok((entry.meta, policy))
+}
+
+#[cfg(test)]
+pub fn clear_approval_registry_for_tests() {
+    if let Ok(mut guard) = approval_registry().lock() {
+        guard.pending.clear();
+        guard.allow_once_keys.clear();
     }
 }
 
@@ -1263,6 +1506,106 @@ mod tests {
         let reloaded = load_policy_from_disk().expect("reload policy");
         assert_eq!(reloaded, updated);
 
+        std::env::remove_var("KITE_BROWSER_POLICY_PATH");
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn approval_registry_scopes_allow_once_persists_allow_domain_and_handles_deny() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        clear_approval_registry_for_tests();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "kite_browser_approval_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let policy_path = temp_dir.join("browser_policy.json");
+        std::env::set_var("KITE_BROWSER_POLICY_PATH", &policy_path);
+
+        // 1. AllowOnce is scoped strictly to (kind, rule_hint) and never bleeds to another port or JsEval
+        let (pending1, mut rx1) = enqueue_approval(
+            ApprovalKind::Navigation,
+            "http://localhost:5173/app",
+            "localhost:5173",
+            "Approve localhost:5173",
+            Some("tab-1"),
+            Some("t-1"),
+        );
+        assert_eq!(list_pending_approvals().len(), 1);
+        let (_, _) = resolve_pending_approval(&pending1.id, ApprovalResolution::AllowOnce, false)
+            .expect("resolve allow once");
+        assert_eq!(rx1.try_recv().unwrap(), ApprovalResolution::AllowOnce);
+        assert!(is_session_approved(ApprovalKind::Navigation, "localhost:5173"));
+        assert!(!is_session_approved(ApprovalKind::Navigation, "localhost:8080"));
+        assert!(!is_session_approved(ApprovalKind::JsEval, "localhost:5173"));
+
+        // 2. AllowDomain persists Navigation rule and JsEval per-domain rule without global JsEval::Allow
+        let (pending_nav, _) = enqueue_approval(
+            ApprovalKind::Navigation,
+            "https://staging.example.com/",
+            "staging.example.com",
+            "Approve staging",
+            None,
+            None,
+        );
+        let (_, policy_after_nav) =
+            resolve_pending_approval(&pending_nav.id, ApprovalResolution::AllowDomain, false)
+                .expect("allow domain nav");
+        assert_eq!(
+            evaluate_navigation_url("https://staging.example.com/dash", &policy_after_nav, &[]),
+            PolicyDecision::Allow
+        );
+
+        let (pending_eval, _) = enqueue_approval(
+            ApprovalKind::JsEval,
+            "https://staging.example.com/dash",
+            "staging.example.com",
+            "Approve JS eval",
+            None,
+            None,
+        );
+        let (_, policy_after_eval) =
+            resolve_pending_approval(&pending_eval.id, ApprovalResolution::AllowDomain, false)
+                .expect("allow domain eval");
+        assert_eq!(
+            evaluate_js_eval("https://staging.example.com/dash", &policy_after_eval),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            evaluate_js_eval("https://other.example.com/", &policy_after_eval),
+            PolicyDecision::Ask { .. }
+        ));
+
+        // 3. Cancel / timeout cleanup and Deny notification
+        let (pending_timeout, _) = enqueue_approval(
+            ApprovalKind::Navigation,
+            "https://timeout.example.com/",
+            "timeout.example.com",
+            "Approve timeout",
+            None,
+            None,
+        );
+        assert!(cancel_pending_approval(&pending_timeout.id).is_some());
+        assert!(list_pending_approvals().is_empty());
+
+        let (pending_deny, mut rx_deny) = enqueue_approval(
+            ApprovalKind::Navigation,
+            "https://blocked.example.com/",
+            "blocked.example.com",
+            "Approve blocked",
+            None,
+            None,
+        );
+        let (_, policy_after_deny) =
+            resolve_pending_approval(&pending_deny.id, ApprovalResolution::Deny, true)
+                .expect("deny persisted");
+        assert_eq!(rx_deny.try_recv().unwrap(), ApprovalResolution::Deny);
+        assert!(matches!(
+            evaluate_navigation_url("https://blocked.example.com/", &policy_after_deny, &[]),
+            PolicyDecision::Deny { .. }
+        ));
+
+        clear_approval_registry_for_tests();
         std::env::remove_var("KITE_BROWSER_POLICY_PATH");
         let _ = fs::remove_dir_all(&temp_dir);
     }

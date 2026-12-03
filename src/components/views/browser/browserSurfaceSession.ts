@@ -91,6 +91,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function sameEmulatedViewport(
+  left: BrowserSurfaceView['emulatedViewport'],
+  right: BrowserSurfaceView['emulatedViewport']
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return left.width === right.width && left.height === right.height && left.mobile === right.mobile;
+}
+
 function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean {
   return (
     left.schemaVersion === right.schemaVersion &&
@@ -111,7 +120,8 @@ function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean 
     left.pausedForAuth === right.pausedForAuth &&
     left.pauseReason === right.pauseReason &&
     left.takeoverRequested === right.takeoverRequested &&
-    left.isolated === right.isolated
+    left.isolated === right.isolated &&
+    sameEmulatedViewport(left.emulatedViewport, right.emulatedViewport)
   );
 }
 

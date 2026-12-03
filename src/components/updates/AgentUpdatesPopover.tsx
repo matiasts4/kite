@@ -5,6 +5,7 @@ import { BrandLogo } from '../views/agents/engineMetadata';
 import { openSettingsTab } from '../../lib/settingsNav';
 import type { AgentUpdatesSummary, ToolJobProgress } from '../../types/agentUpdates';
 import { triggerAgentToolJob } from '../../lib/agentUpdates';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import {
   ArrowRightIcon,
   ArrowUpIcon,
@@ -37,6 +38,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
   const popoverRef = useRef<HTMLDivElement>(null);
   const [updatingEngines, setUpdatingEngines] = useState<Record<string, boolean>>({});
   const [startErrors, setStartErrors] = useState<Record<string, string>>({});
+  useBrowserOverlayOcclusion(true, 'agent-updates');
 
   // Compute fixed position anchored directly under the badge
   const [position, setPosition] = useState<{ top: number; right: number }>({ top: 44, right: 16 });

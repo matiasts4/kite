@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
+import { Plus, Trash2 } from 'lucide-react';
 import '../views/settings/quotas-tab.css';
 import type { SavedAccountProfile } from '../../types';
 import {
@@ -30,7 +31,9 @@ import { AutoSwitchSettingsPanel } from '../accounts/AutoSwitchSettingsPanel';
 import { surfaceMotion } from '../../motion/standard/surfaces';
 import { springs, tweens } from '../../motion/standard/tokens';
 import { BrandLogo } from '../ui/BrandLogo';
+import { Icon } from '../ui/Icon';
 import { XIcon } from '../views/settings/icons';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 
 export interface AccountSwitcherModalProps {
   provider: string;
@@ -49,6 +52,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
 }) => {
   const [newLabel, setNewLabel] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
+  useBrowserOverlayOcclusion(isOpen, 'account-switcher');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState('');
   const [refreshingQuota, setRefreshingQuota] = useState(false);
@@ -209,10 +213,10 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
             </span>
             <div>
               <h2 id={titleId} className="qt-modal-title">
-                Cuentas de {providerLabel}
+                {providerLabel} Accounts
               </h2>
               <p id={descId} className="qt-modal-desc">
-                Cambia rápidamente de cuenta sin cerrar sesión ni volver al navegador.
+                Quickly switch accounts without signing out or returning to the browser.
               </p>
             </div>
           </div>
@@ -220,7 +224,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
             type="button"
             className="qt-modal-close"
             onClick={onClose}
-            aria-label="Cerrar"
+            aria-label="Close"
           >
             <XIcon size={14} />
           </button>
@@ -254,7 +258,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
 
           {splitBrain ? (
             <div className="qt-account__split-box">
-              <span>{splitBrainDetail || 'El IDE apunta a otra cuenta.'}</span>
+              <span>{splitBrainDetail || 'IDE points to a different account.'}</span>
               <button
                 type="button"
                 className="qt-button"
@@ -265,7 +269,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                   if (nextActive) onAccountSwitched?.(nextActive);
                 }}
               >
-                Alinear IDE
+                Align IDE
               </button>
             </div>
           ) : null}
@@ -280,7 +284,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                 <div>
                   {loginState.timedOut
                     ? loginState.notice
-                    : `Esperando inicio de sesión (${loginState.loginCommand || 'agy acp --login'})...`}
+                    : `Waiting for sign-in (${loginState.loginCommand || 'agy acp --login'})...`}
                 </div>
                 {!loginState.timedOut && loginState.notice ? (
                   <div style={{ fontSize: '11px', opacity: 0.85, marginTop: '2px' }}>{loginState.notice}</div>
@@ -293,7 +297,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                     className="qt-button qt-button--primary"
                     onClick={() => void guidedLoginCoordinator.retryWaiting()}
                   >
-                    Reintentar
+                    Retry
                   </button>
                 ) : null}
                 <button
@@ -301,7 +305,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                   className="qt-button"
                   onClick={() => void guidedLoginCoordinator.cancelAndRestore()}
                 >
-                  Cancelar y restaurar
+                  Cancel and restore
                 </button>
               </div>
             </div>
@@ -345,10 +349,10 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
               }}
             >
               <div>
-                <strong style={{ fontSize: '12px' }}>Sesión activa no guardada:</strong>{' '}
+                <strong style={{ fontSize: '12px' }}>Unsaved active session:</strong>{' '}
                 <code style={{ fontSize: '12px' }}>{vault.unregisteredLiveSession.email}</code>
                 <div style={{ fontSize: '11px', opacity: 0.85, marginTop: '2px' }}>
-                  Esta cuenta está en uso en tu sistema pero aún no está registrada en la bóveda.
+                  This account is active on your system but not yet registered in the vault.
                 </div>
               </div>
               <button
@@ -358,7 +362,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                 disabled={vault.saving}
                 onClick={() => void handleSaveCurrent(vault.unregisteredLiveSession!.email)}
               >
-                Guardar en bóveda
+                Save to vault
               </button>
             </div>
           ) : null}
@@ -367,13 +371,13 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
           <div className="qt-accounts-modal-list">
             {vault.loading && vault.profiles.length === 0 ? (
               <div className="qt-empty" style={{ padding: '24px 0' }}>
-                Cargando perfiles guardados…
+                Loading saved profiles…
               </div>
             ) : vault.profiles.length === 0 ? (
               <div className="qt-empty">
-                <strong>No tienes cuentas guardadas en la bóveda todavía</strong>
+                <strong>No saved accounts in the vault yet</strong>
                 <span>
-                  Guarda la sesión con la que estás trabajando en tu equipo para alternar cuentas en 1 clic.
+                  Save the session you are working with on this machine to switch accounts in 1 click.
                 </span>
               </div>
             ) : (
@@ -423,7 +427,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                             <input
                               type="text"
                               className="qt-input qt-input--md"
-                              aria-label={`Nuevo nombre para ${prof.label}`}
+                              aria-label={`New name for ${prof.label}`}
                               value={editingLabel}
                               autoFocus
                               onChange={(e) => setEditingLabel(e.target.value)}
@@ -439,14 +443,14 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                               className="qt-button qt-button--primary"
                               disabled={vault.renamingId === prof.id}
                             >
-                              Guardar
+                              Save
                             </button>
                             <button
                               type="button"
                               className="qt-button"
                               onClick={() => setEditingId(null)}
                             >
-                              Cancelar
+                              Cancel
                             </button>
                           </form>
                         ) : (
@@ -454,7 +458,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                             <span className="qt-account-row__label">{prof.label}</span>
                             {isCurrent ? (
                               <span className="qt-chip" data-tone="ok">
-                                Activa
+                                Active
                               </span>
                             ) : null}
                             {health ? (
@@ -469,13 +473,13 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                             ) : null}
                             {isCurrent && splitBrain ? (
                               <span className="qt-chip" data-tone="warn">
-                                IDE desincronizada
+                                IDE out of sync
                               </span>
                             ) : null}
                           </div>
                         )}
                         <div className="qt-account-row__sub-line">
-                          {prof.email ? <span>{prof.email}</span> : <span>Sin correo detectado</span>}
+                          {prof.email ? <span>{prof.email}</span> : <span>No email detected</span>}
                           {prof.planName ? <span>· {prof.planName}</span> : null}
                         </div>
                       </div>
@@ -490,7 +494,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                           >
                             {remPct}%
                           </span>
-                          <span className="qt-hint">disponible</span>
+                          <span className="qt-hint">available</span>
                         </div>
                       ) : null}
 
@@ -500,8 +504,8 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                           className="qt-icon-button"
                           disabled={refreshingQuota}
                           onClick={(e) => void handleRefreshActiveQuota(e)}
-                          title="Actualizar cuota en vivo"
-                          aria-label="Actualizar cuota"
+                          title="Refresh live quota"
+                          aria-label="Refresh quota"
                         >
                           <RefreshSmallIcon size={12} />
                         </button>
@@ -515,7 +519,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                             void handleSwitch(prof.id);
                           }}
                         >
-                          {isSwitching ? 'Cambiando y verificando...' : 'Activar'}
+                          {isSwitching ? 'Switching & verifying...' : 'Activate'}
                         </button>
                       )}
 
@@ -523,8 +527,8 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                         type="button"
                         className="qt-icon-button"
                         onClick={(e) => handleStartRename(prof, e)}
-                        title="Renombrar perfil"
-                        aria-label={`Renombrar perfil ${prof.label}`}
+                        title="Rename profile"
+                        aria-label={`Rename profile ${prof.label}`}
                       >
                         <PencilIcon size={12} />
                       </button>
@@ -536,13 +540,10 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                           e.stopPropagation();
                           vault.requestDeleteProfile(prof);
                         }}
-                        title="Eliminar de la bóveda"
-                        aria-label="Eliminar cuenta"
+                        title="Remove from vault"
+                        aria-label="Delete account"
                       >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="3 6 5 6 21 6" />
-                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                        </svg>
+                        <Icon icon={Trash2} size={13} strokeWidth={2} />
                       </button>
                     </div>
                   </div>
@@ -587,15 +588,15 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
           {showAddForm ? (
             <div className="qt-save-card">
               <div className="qt-save-card__copy">
-                <h4>Guardar sesión actual de {providerLabel}</h4>
+                <h4>Save current {providerLabel} session</h4>
                 <p>
-                  Captura las credenciales de la cuenta que está actualmente activa en tu equipo y la guarda en la bóveda local.
+                  Captures the credentials of the account currently active on your machine and stores them in the local vault.
                 </p>
               </div>
               <input
                 type="text"
                 className="qt-input qt-input--md"
-                placeholder="Nombre o etiqueta (ej. Google Pro Personal, Claude Team)..."
+                placeholder="Name or label (e.g., Personal Google Pro, Claude Team)..."
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
                 onKeyDown={(e) => {
@@ -609,7 +610,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                   className="qt-button qt-button--md"
                   onClick={() => setShowAddForm(false)}
                 >
-                  Cancelar
+                  Cancel
                 </button>
                 <button
                   type="button"
@@ -617,7 +618,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                   disabled={vault.saving}
                   onClick={() => void handleSaveCurrent()}
                 >
-                  {vault.saving ? 'Guardando…' : 'Guardar sesión actual'}
+                  {vault.saving ? 'Saving…' : 'Save current session'}
                 </button>
               </div>
             </div>
@@ -630,7 +631,8 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                 disabled={isConnectingNew}
                 onClick={() => void handleConnectNewAccount()}
               >
-                {isConnectingNew ? 'Preparando...' : '+ Conectar nueva cuenta'}
+                {!isConnectingNew && <Icon icon={Plus} size={13} strokeWidth={2} />}
+                <span>{isConnectingNew ? 'Preparing...' : 'Connect new account'}</span>
               </button>
               <button
                 type="button"
@@ -638,11 +640,8 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
                 style={{ flex: 1, margin: 0, height: '32px', padding: '0 12px', borderRadius: 'var(--control-radius, 8px)' }}
                 onClick={() => setShowAddForm(true)}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <line x1="12" y1="5" x2="12" y2="19" />
-                  <line x1="5" y1="12" x2="19" y2="12" />
-                </svg>
-                <span>Guardar sesión actual</span>
+                <Icon icon={Plus} size={14} strokeWidth={2} />
+                <span>Save current session</span>
               </button>
             </div>
           )}
@@ -652,12 +651,12 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
         <footer className="qt-modal-footer">
           <div className="qt-modal-footer__count">
             <span className="qt-hint">
-              {vault.profiles.length} cuenta{vault.profiles.length === 1 ? '' : 's'} guardada{vault.profiles.length === 1 ? '' : 's'} en este equipo
+              {vault.profiles.length} saved account{vault.profiles.length === 1 ? '' : 's'} on this machine
             </span>
           </div>
           <div className="qt-modal-footer__actions">
             <button type="button" className="qt-button qt-button--md" onClick={onClose}>
-              Cerrar
+              Close
             </button>
           </div>
         </footer>

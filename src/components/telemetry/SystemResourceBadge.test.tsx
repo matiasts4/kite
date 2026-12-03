@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SystemResourceBadge } from './SystemResourceBadge';
+import {
+  isBrowserGloballyOccluded,
+  resetBrowserOcclusionForTests,
+} from '../../lib/browserOcclusion';
 
 const { mockCoreInvoke } = vi.hoisted(() => ({
   mockCoreInvoke: vi.fn(),
@@ -60,6 +64,7 @@ vi.mock('../../lib/ipc', () => ({
     },
   }),
   isTauriEnvironment: vi.fn().mockReturnValue(true),
+  saveModelPricing: vi.fn().mockResolvedValue({ ok: true }),
   invokeCommand: vi.fn().mockResolvedValue({
     ok: true,
     engine_version: '0.1.0',
@@ -103,6 +108,7 @@ vi.mock('../../lib/ipc', () => ({
 describe('SystemResourceBadge & SystemResourcePopover', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetBrowserOcclusionForTests();
     mockCoreInvoke.mockReset();
     mockCoreInvoke.mockResolvedValue(undefined);
     localStorage.clear();
@@ -130,32 +136,32 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     expect(
       await screen.findByRole(
         'dialog',
-        { name: /monitor de recursos del sistema y de la aplicación/i },
+        { name: /system and application resource monitor/i },
         { timeout: 5000 }
       )
     ).toBeInTheDocument();
 
     // Verifies process tree breakdown & system cards are shown
-    expect(screen.getByText(/RAM Total de la Aplicación/i)).toBeInTheDocument();
-    expect(screen.getByText(/Núcleo Rust \(Tauri Host\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Motor UI \(WebView2 \/ GPU\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Terminales PTY & Agentes/i)).toBeInTheDocument();
-    expect(screen.getByText(/Procesador \(CPU\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Disco \(E:\\\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/App Total RAM/i)).toBeInTheDocument();
+    expect(screen.getByText(/Rust Core \(Tauri Host\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/UI Engine \(WebView2 \/ GPU\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/PTY Terminals & Agents/i)).toBeInTheDocument();
+    expect(screen.getByText(/Processor \(CPU\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Disk \(E:\\\)/i)).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Headroom' })).not.toBeInTheDocument();
 
     // Switch to CPU tab
     await user.click(screen.getByRole('tab', { name: 'CPU' }));
-    expect(screen.getByText(/Carga de Procesador \(CPU\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Processor Load \(CPU\)/i)).toBeInTheDocument();
     expect(screen.getByText(/AMD Ryzen 9 16-Core Processor/i)).toBeInTheDocument();
 
     // Switch to Disk tab
-    await user.click(screen.getByRole('tab', { name: 'Disco' }));
-    expect(screen.getByText(/Almacenamiento Local \(E:\\\)/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Disk' }));
+    expect(screen.getByText(/Local Storage \(E:\\\)/i)).toBeInTheDocument();
 
-    // Switch to Contexto tab
-    await user.click(screen.getByRole('tab', { name: 'Contexto' }));
-    expect(await screen.findByText(/Ahorro acumulado/i)).toBeInTheDocument();
+    // Switch to Context tab
+    await user.click(screen.getByRole('tab', { name: 'Context' }));
+    expect(await screen.findByText(/Net Savings/i)).toBeInTheDocument();
 
     // Toggle badge display mode to RAM + CPU
     await user.click(screen.getByRole('button', { name: 'RAM + CPU' }));
@@ -177,8 +183,8 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     await user.click(await screen.findByRole('tab', { name: 'RAM' }, { timeout: 5000 }));
 
     // Verifies explanatory note is displayed
-    expect(screen.getByText(/¿Por qué varía el consumo\?/i)).toBeInTheDocument();
-    expect(screen.getByText(/Subprocesos Activos/i)).toBeInTheDocument();
+    expect(screen.getByText(/Why does usage vary\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/Active Subprocesses/i)).toBeInTheDocument();
 
     // Verifies individual processes are listed
     expect(screen.getByText('PID 6100')).toBeInTheDocument();
@@ -189,7 +195,7 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
   it('evaluates memory state relative to the machine capacity', async () => {
     const { evaluateMemoryPressure, getPressureColors } = await import('../../lib/systemMetrics');
 
-    // 1. Light usage (<4% and <650MB) -> Bajo consumo
+    // 1. Light usage (<4% and <650MB) -> Low usage
     const lowState = evaluateMemoryPressure(
       400 * 1024 * 1024,
       32 * 1024 * 1024 * 1024,
@@ -197,9 +203,9 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       37.5
     );
     expect(lowState).toBe('low');
-    expect(getPressureColors(lowState).label).toBe('Bajo consumo');
+    expect(getPressureColors(lowState).label).toBe('Low usage');
 
-    // 2. Healthy normal work (1.8 GB on 32GB machine = 5.6%) -> Buen rendimiento
+    // 2. Healthy normal work (1.8 GB on 32GB machine = 5.6%) -> Healthy
     const normalState = evaluateMemoryPressure(
       1800 * 1024 * 1024,
       32 * 1024 * 1024 * 1024,
@@ -207,9 +213,9 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       62.5
     );
     expect(normalState).toBe('normal');
-    expect(getPressureColors(normalState).label).toBe('Buen rendimiento');
+    expect(getPressureColors(normalState).label).toBe('Healthy');
 
-    // 3. Intensive multi-process workload (>14% or >4GB) -> Uso activo
+    // 3. Intensive multi-process workload (>14% or >4GB) -> Active usage
     const moderateState = evaluateMemoryPressure(
       4500 * 1024 * 1024,
       32 * 1024 * 1024 * 1024,
@@ -217,9 +223,9 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       75.0
     );
     expect(moderateState).toBe('moderate');
-    expect(getPressureColors(moderateState).label).toBe('Uso activo');
+    expect(getPressureColors(moderateState).label).toBe('Active usage');
 
-    // 4. Truly exhausted system (<900MB free and 95% full) -> Crítico
+    // 4. Truly exhausted system (<900MB free and 95% full) -> Critical
     const criticalState = evaluateMemoryPressure(
       6000 * 1024 * 1024,
       32 * 1024 * 1024 * 1024,
@@ -227,7 +233,7 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       98.4
     );
     expect(criticalState).toBe('critical');
-    expect(getPressureColors(criticalState).label).toBe('Crítico');
+    expect(getPressureColors(criticalState).label).toBe('Critical');
   });
 
   it('supports grouping by project and by terminal with granular breakdown in RAM tab', async () => {
@@ -316,18 +322,18 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     expect(screen.getByText('PID 6250')).toBeInTheDocument();
     expect(screen.getByText('Build')).toBeInTheDocument();
 
-    // Switch to "Por Terminal" view
-    await user.click(screen.getByRole('button', { name: /Por Terminal/i }));
-    expect(screen.getByText(/Agente AI/i)).toBeInTheDocument();
+    // Switch to "By Terminal" view
+    await user.click(screen.getByRole('button', { name: /By Terminal/i }));
+    expect(screen.getByText(/AI Agent/i)).toBeInTheDocument();
     expect(screen.getByText(/Agente Antigravity/i)).toBeInTheDocument();
 
-    // Switch to "Lista Completa" flat view
-    await user.click(screen.getByRole('button', { name: /Lista Completa/i }));
+    // Switch to "Full List" flat view
+    await user.click(screen.getByRole('button', { name: /Full List/i }));
     expect(screen.getByText('PID 6200')).toBeInTheDocument();
 
     // Native SVG iconography only — zero emojis across RAM tab views
     const dialog = screen.getByRole('dialog', {
-      name: /monitor de recursos del sistema y de la aplicación/i,
+      name: /system and application resource monitor/i,
     });
     expect(dialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
     expect(dialog.querySelector('.tm-alloc-bar')).not.toBeNull();
@@ -346,7 +352,7 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     const dialog = await screen.findByRole(
       'dialog',
       {
-        name: /monitor de recursos del sistema y de la aplicación/i,
+        name: /system and application resource monitor/i,
       },
       { timeout: 5000 }
     );
@@ -423,7 +429,7 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     await user.click(screen.getByTestId('system-resource-badge'));
     await screen.findByRole(
       'dialog',
-      { name: /monitor de recursos del sistema y de la aplicación/i },
+      { name: /system and application resource monitor/i },
       { timeout: 5000 }
     );
 
@@ -431,14 +437,14 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       expect(mockCoreInvoke).toHaveBeenCalledWith('get_runtime_transport_metrics');
     });
 
-    expect(await screen.findByText('Daemons multiplexados')).toBeInTheDocument();
+    expect(await screen.findByText('Multiplexed daemons')).toBeInTheDocument();
     expect(screen.getByText('3')).toBeInTheDocument();
-    expect(screen.getByText('7 sesiones mux')).toBeInTheDocument();
-    expect(screen.getByText('Pool MCP')).toBeInTheDocument();
-    expect(screen.getByText('2 servidores · HTTP activo')).toBeInTheDocument();
+    expect(screen.getByText('7 mux sessions')).toBeInTheDocument();
+    expect(screen.getByText('MCP Pool')).toBeInTheDocument();
+    expect(screen.getByText('2 servers · HTTP active')).toBeInTheDocument();
     expect(screen.getByText('Fast Lane')).toBeInTheDocument();
-    expect(screen.getByText('5 sesiones')).toBeInTheDocument();
-    expect(screen.getByText('Concurrencia pesada')).toBeInTheDocument();
+    expect(screen.getByText('5 sessions')).toBeInTheDocument();
+    expect(screen.getByText('Heavy concurrency')).toBeInTheDocument();
     expect(screen.getByText('2/4')).toBeInTheDocument();
   });
 
@@ -456,15 +462,39 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     await user.click(screen.getByTestId('system-resource-badge'));
     await screen.findByRole(
       'dialog',
-      { name: /monitor de recursos del sistema y de la aplicación/i },
+      { name: /system and application resource monitor/i },
       { timeout: 5000 }
     );
 
-    expect(await screen.findByText('Daemons multiplexados')).toBeInTheDocument();
-    expect(screen.getByText('0 sesiones mux')).toBeInTheDocument();
-    expect(screen.getByText('0 servidores · HTTP inactivo')).toBeInTheDocument();
-    expect(screen.getByText('0 sesiones')).toBeInTheDocument();
+    expect(await screen.findByText('Multiplexed daemons')).toBeInTheDocument();
+    expect(screen.getByText('0 mux sessions')).toBeInTheDocument();
+    expect(screen.getByText('0 servers · HTTP idle')).toBeInTheDocument();
+    expect(screen.getByText('0 sessions')).toBeInTheDocument();
     expect(screen.getByText('0/0')).toBeInTheDocument();
     warnSpy.mockRestore();
+  });
+
+  it('acquires global browser occlusion while the resource popover is open and releases it on close', async () => {
+    const user = userEvent.setup();
+    render(<SystemResourceBadge />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+    });
+
+    expect(isBrowserGloballyOccluded()).toBe(false);
+    await user.click(screen.getByTestId('system-resource-badge'));
+
+    await screen.findByRole(
+      'dialog',
+      { name: /system and application resource monitor/i },
+      { timeout: 5000 }
+    );
+    expect(isBrowserGloballyOccluded()).toBe(true);
+
+    await user.click(screen.getByTestId('system-resource-badge'));
+    await waitFor(() => {
+      expect(isBrowserGloballyOccluded()).toBe(false);
+    });
   });
 });

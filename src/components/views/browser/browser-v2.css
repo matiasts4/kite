@@ -1,0 +1,293 @@
+/* Agentic Browser v2 banners, approval workflow, responsive toolbar, and live cost telemetry */
+
+.browser-pane-host .app-browser-toolbar {
+  height: auto;
+  min-height: var(--vl-control-lg, 38px);
+  padding: 5px 8px;
+  row-gap: 5px;
+  flex-wrap: wrap;
+}
+
+.browser-pane-host .app-browser-toolbar .browser-pane-address {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
+
+.browser-pane-host .browser-capture-feedback {
+  flex: none;
+}
+
+.browser-approval-banner {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  min-height: var(--control-row, 28px);
+  border-bottom: 1px solid color-mix(in srgb, var(--warning-text, var(--accent)) 40%, transparent);
+  background: color-mix(in srgb, var(--warning-text, var(--accent)) 11%, var(--background));
+  font-size: var(--text-caption, 11px);
+  color: var(--text-primary);
+}
+
+.browser-approval-banner__info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.browser-approval-banner__badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--warning-text, var(--accent)) 18%, transparent);
+  color: var(--warning-text, var(--accent));
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.browser-approval-banner__target {
+  font-family: var(--font-mono, monospace);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-approval-banner__reason {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-approval-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.browser-approval-banner__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browser-approval-banner__btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.browser-approval-banner__btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.browser-approval-banner__btn--primary {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.browser-approval-banner__btn--deny {
+  border-color: color-mix(in srgb, var(--danger-text, var(--accent)) 45%, transparent);
+  color: var(--danger-text, var(--accent));
+}
+
+.browser-cost-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--control-row, 28px);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--panel-stroke);
+  background: color-mix(in srgb, var(--background) 84%, transparent);
+  font-size: var(--text-micro, 10px);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.browser-cost-strip__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.browser-cost-strip__primary {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.browser-cost-strip__saved {
+  color: var(--success-text, var(--accent));
+  font-weight: var(--weight-semibold, 600);
+}
+
+.browser-cost-strip__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  white-space: nowrap;
+}
+
+.browser-cost-strip__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.browser-cost-strip__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-micro, 10px);
+  cursor: pointer;
+}
+
+.browser-cost-strip__btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.browser-freeze-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.browser-freeze-backdrop__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  display: block;
+}
+
+/* Toolbar telemetry button indicator when cost data is present */
+.browser-toolbar-action {
+  position: relative;
+}
+
+.browser-toolbar-action--active {
+  background: var(--accent-tint, rgba(92, 143, 255, 0.16));
+  color: var(--accent, #5c8fff);
+}
+
+.browser-toolbar-action--has-data::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--success-text, var(--accent, #5c8fff));
+}
+
+/* Soft perimeter glow aura on host container while an agent controls the tab */
+.browser-pane-content--agent-controlled {
+  position: relative;
+}
+
+.browser-pane-content--agent-controlled::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent, #5c8fff) 18%, transparent) 0%, transparent 9%),
+    linear-gradient(0deg, color-mix(in srgb, var(--accent, #5c8fff) 20%, transparent) 0%, transparent 11%),
+    linear-gradient(90deg, color-mix(in srgb, var(--accent, #5c8fff) 14%, transparent) 0%, transparent 7%),
+    linear-gradient(270deg, color-mix(in srgb, var(--accent, #5c8fff) 14%, transparent) 0%, transparent 7%);
+  box-shadow:
+    inset 0 0 42px 8px color-mix(in srgb, var(--accent, #5c8fff) 34%, transparent),
+    inset 0 0 0 2px color-mix(in srgb, var(--accent, #5c8fff) 75%, transparent);
+}
+
+/* Inline compact toolbar Stop / Resume pills (zero extra vertical chrome height) */
+.browser-toolbar-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-semibold, 600);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink, 0.12s) var(--ease-ink, ease),
+    border-color var(--duration-ink, 0.12s) var(--ease-ink, ease);
+}
+
+.browser-toolbar-pill:hover:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.browser-toolbar-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.browser-toolbar-action--stop {
+  color: var(--text-secondary);
+}
+
+.browser-toolbar-action--stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-failed, #ef4444) 16%, transparent);
+  color: var(--status-failed, #ef4444);
+}
+
+.browser-toolbar-pill--resume {
+  border-color: color-mix(in srgb, var(--accent, #5c8fff) 65%, transparent);
+  background: color-mix(in srgb, var(--accent, #5c8fff) 16%, transparent);
+  color: var(--accent, #5c8fff);
+}
+
+.browser-toolbar-pill--resume:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #5c8fff) 24%, transparent);
+}
+
+.browser-toolbar-pill--paused {
+  border-color: color-mix(in srgb, var(--warning, #fbbf24) 65%, transparent);
+  background: color-mix(in srgb, var(--warning, #fbbf24) 16%, transparent);
+  color: var(--warning, #fbbf24);
+}

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { surfaceMotion } from '../../motion/standard/surfaces';
 import { springs } from '../../motion/standard/tokens';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 
 export interface SheetButtonProps {
   label: string;
@@ -56,6 +57,7 @@ export const Sheet: React.FC<SheetProps> = ({
   const [scale, setScale] = useState(1);
   const titleId = useId();
   const descId = useId();
+  useBrowserOverlayOcclusion(open, 'sheet');
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
 

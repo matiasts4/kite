@@ -1,7 +1,33 @@
+import type { BrowserSurfaceView } from '../../../types';
 import { isTauriEnvironment, randomUuid } from '../../../lib/ipc';
 import { browserSurfaceApi } from './browserSurfaceIpc';
 import { measureBrowserAnchor } from './browserGeometry';
 import { BrowserSurfaceSession } from './browserSurfaceSession';
+
+export const ATTACH_BROWSER_SURFACE_EVENT = 'kite:browser-attach-surface';
+
+export interface AttachBrowserSurfaceRequest {
+  surfaceId?: string;
+  surface?: BrowserSurfaceView;
+}
+
+let pendingAttachSurface: AttachBrowserSurfaceRequest | null = null;
+
+export function requestAttachBrowserSurface(req: AttachBrowserSurfaceRequest): void {
+  if (typeof window === 'undefined') return;
+  pendingAttachSurface = req;
+  window.dispatchEvent(
+    new CustomEvent<AttachBrowserSurfaceRequest>(ATTACH_BROWSER_SURFACE_EVENT, {
+      detail: req,
+    })
+  );
+}
+
+export function consumePendingAttachSurface(): AttachBrowserSurfaceRequest | null {
+  const next = pendingAttachSurface;
+  pendingAttachSurface = null;
+  return next;
+}
 
 const NO_WORKSPACE_KEY = '__no-workspace__';
 /** Owner placeholder used only without a selected workspace; the native side does not read it. */

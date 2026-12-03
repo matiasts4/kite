@@ -17,6 +17,43 @@ const MAX_BOUNDS_VALUE: f64 = 32768.0;
 /// Parked position for a hidden child webview (matches the UI's hide contract).
 const OFFSCREEN: (f64, f64, f64, f64) = (-10000.0, -10000.0, 1.0, 1.0);
 
+static GLOBAL_BROWSER_OCCLUDED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_browser_globally_occluded() -> bool {
+    GLOBAL_BROWSER_OCCLUDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn is_surface_visible(surface_id: &str) -> bool {
+    if is_browser_globally_occluded() {
+        return false;
+    }
+    surfaces()
+        .lock()
+        .unwrap()
+        .get(surface_id)
+        .is_some_and(|record| record.visible)
+}
+
+/// Returns whether a surface is currently attached and visible in RightDock,
+/// ignoring temporary global popover occlusion.
+pub fn is_surface_attached_visible(surface_id: &str) -> bool {
+    surfaces()
+        .lock()
+        .unwrap()
+        .get(surface_id)
+        .is_some_and(|record| record.visible)
+}
+
+fn offscreen_bounds_for(width: f64, height: f64) -> (f64, f64, f64, f64) {
+    (
+        OFFSCREEN.0,
+        OFFSCREEN.1,
+        width.clamp(1.0, 3840.0),
+        height.clamp(1.0, 2160.0),
+    )
+}
+
 #[derive(Clone)]
 pub struct SurfacePlacement {
     pub surface_id: String,
@@ -28,6 +65,7 @@ pub struct SurfacePlacement {
     pub width: f64,
     pub height: f64,
     pub visible: bool,
+    pub isolated: bool,
     pub view: Value,
 }
 
@@ -42,6 +80,7 @@ pub struct SurfaceRecord {
     pub label: String,
     pub design_mode: bool,
     pub loading: bool,
+    pub load_seq: u64,
     pub history: Vec<String>,
     pub history_index: usize,
     pub x: f64,
@@ -56,6 +95,8 @@ pub struct SurfaceRecord {
     pub pause_reason: Option<String>,
     pub takeover_requested: bool,
     pub isolated: bool,
+    pub emulated_viewport: Option<(u32, u32, bool)>,
+    pub applied_size: Option<(f64, f64)>,
 }
 
 pub fn surfaces() -> &'static Mutex<HashMap<String, SurfaceRecord>> {
@@ -149,7 +190,12 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
         "pausedForAuth": record.paused_for_auth,
         "pauseReason": record.pause_reason,
         "takeoverRequested": record.takeover_requested,
-        "isolated": record.isolated
+        "isolated": record.isolated,
+        "emulatedViewport": record.emulated_viewport.map(|(w, h, mobile)| json!({
+            "width": w,
+            "height": h,
+            "mobile": mobile
+        }))
     })
 }
 
@@ -164,6 +210,7 @@ pub fn placement_of(record: &SurfaceRecord) -> SurfacePlacement {
         width: record.width,
         height: record.height,
         visible: record.visible,
+        isolated: record.isolated,
         view: surface_view(record),
     }
 }
@@ -292,6 +339,7 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         label: label_for(&surface_id),
         design_mode: false,
         loading: false,
+        load_seq: 0,
         history: vec![url],
         history_index: 0,
         x,
@@ -306,6 +354,8 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         pause_reason: None,
         takeover_requested: false,
         isolated,
+        emulated_viewport: None,
+        applied_size: None,
     };
     let placement = placement_of(&record);
     surfaces().lock().unwrap().insert(surface_id, record);
@@ -352,7 +402,14 @@ pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, boo
     let action = required_str(request, "action")?.to_string();
     if !matches!(
         action.as_str(),
-        "back" | "forward" | "reload" | "stop" | "openExternal" | "startDesignMode" | "stopDesignMode"
+        "back"
+            | "forward"
+            | "reload"
+            | "stop"
+            | "openExternal"
+            | "startDesignMode"
+            | "stopDesignMode"
+            | "resetViewport"
     ) {
         return Err(ERR_INVALID.to_string());
     }
@@ -469,11 +526,22 @@ fn record_child_navigation(label: &str, raw: &str) -> bool {
 fn record_child_loading(label: &str, loading: bool) {
     let mut map = surfaces().lock().unwrap();
     if let Some(record) = map.values_mut().find(|record| record.label == label) {
+        if !loading {
+            record.load_seq = record.load_seq.saturating_add(1);
+        }
         if record.loading != loading {
             record.loading = loading;
             record.revision = record.revision.saturating_add(1);
         }
     }
+}
+
+pub fn surface_loading_state(surface_id: &str) -> Option<(bool, u64, String)> {
+    surfaces()
+        .lock()
+        .unwrap()
+        .get(surface_id)
+        .map(|r| (r.loading, r.load_seq, r.url.clone()))
 }
 
 pub fn close_surface(request: &Value) -> Result<Option<String>, String> {
@@ -549,6 +617,36 @@ pub fn close_inactive_browser_surfaces(
     close_inactive_browser_surfaces_except(app, active_workspace_id, None)
 }
 
+fn apply_webview_bounds(
+    surface_id: &str,
+    webview: &tauri::Webview,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    let needs_resize = {
+        let mut map = surfaces().lock().unwrap();
+        match map.get_mut(surface_id) {
+            Some(record) => {
+                let changed = match record.applied_size {
+                    Some((aw, ah)) => (aw - width).abs() >= 0.5 || (ah - height).abs() >= 0.5,
+                    None => true,
+                };
+                if changed {
+                    record.applied_size = Some((width, height));
+                }
+                changed
+            }
+            None => true,
+        }
+    };
+    let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+    if needs_resize {
+        let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+    }
+}
+
 pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement) -> Result<(), String> {
     close_inactive_browser_surfaces_except(
         app,
@@ -566,15 +664,21 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
         .url
         .parse()
         .map_err(|_| ERR_INVALID.to_string())?;
-    let (x, y, width, height) = if placement.visible {
+    let (x, y, width, height) = if placement.visible && !is_browser_globally_occluded() {
         (placement.x, placement.y, placement.width.max(1.0), placement.height.max(1.0))
     } else {
-        OFFSCREEN
+        offscreen_bounds_for(placement.width, placement.height)
     };
     if let Some(existing) = app.get_webview(&placement.label) {
         let _ = existing.navigate(url);
-        let _ = existing.set_position(tauri::LogicalPosition::new(x, y));
-        let _ = existing.set_size(tauri::LogicalSize::new(width, height));
+        apply_webview_bounds(&placement.surface_id, &existing, x, y, width, height);
+        if placement.visible && !is_browser_globally_occluded() {
+            let sid = placement.surface_id.clone();
+            let wv = existing.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::browser_cdp::clear_auto_background_viewport_emulation(&sid, &wv).await;
+            });
+        }
         return Ok(());
     }
     // `on_navigation` and `on_page_load` are the Tauri 2 hooks enabled with the
@@ -584,7 +688,7 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
     // back/forward moves the stack first, then navigates to that entry, so the
     // following event does not push a duplicate.
     let label = placement.label.clone();
-    let builder = tauri::webview::WebviewBuilder::new(
+    let mut builder = tauri::webview::WebviewBuilder::new(
         placement.label.clone(),
         tauri::WebviewUrl::External(url),
     )
@@ -602,13 +706,21 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
             let _ = record_child_navigation(webview.label(), payload.url().as_str());
         }
     });
+    if placement.isolated {
+        builder = builder.incognito(true);
+    }
     window
         .add_child(
             builder,
             tauri::LogicalPosition::new(x, y),
             tauri::LogicalSize::new(width, height),
         )
-        .map(|_| ())
+        .map(|_| {
+            let mut map = surfaces().lock().unwrap();
+            if let Some(record) = map.get_mut(&placement.surface_id) {
+                record.applied_size = Some((width, height));
+            }
+        })
         .map_err(|err| {
             log_trace(&format!("browser webview {} failed: {err}", placement.label));
             ERR_UNAVAILABLE.to_string()
@@ -663,13 +775,19 @@ pub async fn update_browser_surface_presentation(
     }
     match app.get_webview(&placement.label) {
         Some(webview) => {
-            let (x, y, width, height) = if placement.visible {
-                (placement.x, placement.y, placement.width, placement.height)
+            let (x, y, width, height) = if placement.visible && !is_browser_globally_occluded() {
+                (placement.x, placement.y, placement.width.max(1.0), placement.height.max(1.0))
             } else {
-                OFFSCREEN
+                offscreen_bounds_for(placement.width, placement.height)
             };
-            let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
-            let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+            apply_webview_bounds(&placement.surface_id, &webview, x, y, width, height);
+            if placement.visible && !is_browser_globally_occluded() {
+                let sid = placement.surface_id.clone();
+                let wv = webview.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::browser_cdp::clear_auto_background_viewport_emulation(&sid, &wv).await;
+                });
+            }
         }
         None if placement.visible => mount_browser(&app, &placement).await?,
         None => {}
@@ -685,6 +803,21 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
     if action == "openExternal" {
         let _ = app.opener().open_url(&placement.url, None::<&str>);
         return Ok(placement.view);
+    }
+    if action == "resetViewport" {
+        if let Some(webview) = app.get_webview(&placement.label) {
+            crate::browser_cdp::clear_viewport_emulation(&placement.surface_id, &webview, Some(&app))
+                .await;
+        } else {
+            set_surface_emulated_viewport(Some(&app), &placement.surface_id, None);
+        }
+        let fresh_view = surfaces()
+            .lock()
+            .unwrap()
+            .get(&placement.surface_id)
+            .map(surface_view)
+            .unwrap_or(placement.view);
+        return Ok(fresh_view);
     }
     match app.get_webview(&placement.label) {
         Some(webview) => match action.as_str() {
@@ -808,6 +941,27 @@ pub fn is_agent_takeover_requested(surface_id: &str) -> bool {
         .is_some_and(|r| r.takeover_requested)
 }
 
+pub fn set_surface_emulated_viewport(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    viewport: Option<(u32, u32, bool)>,
+) {
+    let mut updated_view: Option<Value> = None;
+    {
+        let mut map = surfaces().lock().unwrap();
+        if let Some(record) = map.get_mut(surface_id) {
+            if record.emulated_viewport != viewport {
+                record.emulated_viewport = viewport;
+                record.revision = record.revision.saturating_add(1);
+                updated_view = Some(surface_view(record));
+            }
+        }
+    }
+    if let (Some(handle), Some(view)) = (app.or_else(|| crate::get_app_handle()), updated_view) {
+        let _ = handle.emit("browser:surface-updated", view);
+    }
+}
+
 pub fn set_browser_surface_agent_state(
     surface_id: &str,
     active: bool,
@@ -830,6 +984,7 @@ pub fn set_browser_surface_agent_state(
 
 pub fn set_browser_surface_paused(surface_id: &str, paused: bool, reason: Option<&str>) {
     let mut updated_view: Option<Value> = None;
+    let mut should_lock = false;
     {
         let mut map = surfaces().lock().unwrap();
         if let Some(record) = map.get_mut(surface_id) {
@@ -838,6 +993,8 @@ pub fn set_browser_surface_paused(surface_id: &str, paused: bool, reason: Option
             if paused {
                 record.agent_active = false;
                 record.status_pill = Some("Sign in required".to_string());
+            } else {
+                should_lock = record.owner_kind == "agent" && !record.takeover_requested;
             }
             record.revision = record.revision.saturating_add(1);
             updated_view = Some(surface_view(record));
@@ -845,6 +1002,17 @@ pub fn set_browser_surface_paused(surface_id: &str, paused: bool, reason: Option
     }
     if let (Some(app), Some(view)) = (crate::get_app_handle(), updated_view) {
         let _ = app.emit("browser:surface-updated", view);
+        let h_clone = app.clone();
+        let sid = surface_id.to_string();
+        if paused {
+            tauri::async_runtime::spawn(async move {
+                crate::browser_cdp::clear_live_agent_overlay(&h_clone, &sid).await;
+            });
+        } else if should_lock {
+            tauri::async_runtime::spawn(async move {
+                crate::browser_cdp::ensure_live_agent_lock_overlay(&h_clone, &sid, None).await;
+            });
+        }
     }
 }
 
@@ -868,6 +1036,11 @@ pub fn request_agent_takeover(
     };
     if let Some(handle) = app.or_else(|| crate::get_app_handle()) {
         let _ = handle.emit("browser:surface-updated", view.clone());
+        let h_clone = handle.clone();
+        let sid = surface_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            crate::browser_cdp::clear_live_agent_overlay(&h_clone, &sid).await;
+        });
     }
     Ok(view)
 }
@@ -896,11 +1069,17 @@ pub fn resume_agent_control(
     };
     if let Some(handle) = app.or_else(|| crate::get_app_handle()) {
         let _ = handle.emit("browser:surface-updated", view.clone());
+        let h_clone = handle.clone();
+        let sid = surface_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            crate::browser_cdp::ensure_live_agent_lock_overlay(&h_clone, &sid, None).await;
+        });
     }
     Ok(view)
 }
 
 pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<bool, String> {
+    crate::browser_cdp::clear_surface_cdp_state(surface_id);
     let removed = surfaces().lock().unwrap().remove(surface_id);
     if let Some(record) = removed {
         if let Some(webview) = app.get_webview(&record.label) {
@@ -916,14 +1095,19 @@ pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<b
     }
 }
 
-/// Opens a new agent-owned tab or navigates an existing tab without stealing UI focus.
+/// Opens a new agent-owned tab or navigates an existing tab safely offscreen.
+///
+/// Agent-opened tabs ALWAYS mount hidden (`visible: false`) and never steal whole-window
+/// coordinates. When `reveal` is `true` (`background: false`), this emits
+/// `browser:reveal-surface` so RightDock reveals the Browser tab, auto-attaches, and
+/// positions the child WebView inside measured pane bounds.
 pub async fn open_or_navigate_agent_surface(
     app: &tauri::AppHandle,
     requested_surface_id: Option<&str>,
     url: &str,
     workspace_id: Option<&str>,
     thread_id: Option<&str>,
-    visible: bool,
+    reveal: bool,
     isolated: bool,
 ) -> Result<(SurfacePlacement, tauri::Webview), String> {
     let (stored_url, _) = browser_urls(url).ok_or_else(|| ERR_INVALID.to_string())?;
@@ -937,6 +1121,7 @@ pub async fn open_or_navigate_agent_surface(
                     record.history_index = record.history.len() - 1;
                 }
                 record.url = stored_url.clone();
+                record.owner_kind = "agent".to_string();
                 record.agent_active = true;
                 record.takeover_requested = false;
                 record.paused_for_auth = false;
@@ -951,6 +1136,16 @@ pub async fn open_or_navigate_agent_surface(
                 let parsed: tauri::Url = placement.url.parse().map_err(|_| ERR_INVALID.to_string())?;
                 wv.navigate(parsed).map_err(|_| ERR_UNAVAILABLE.to_string())?;
                 let _ = app.emit("browser:surface-updated", placement.view.clone());
+                if reveal {
+                    let _ = app.emit(
+                        "browser:reveal-surface",
+                        json!({
+                            "surfaceId": placement.surface_id,
+                            "workspaceId": placement.workspace_id,
+                            "view": placement.view,
+                        }),
+                    );
+                }
                 return Ok((placement, wv));
             }
             mount_browser(app, &placement).await?;
@@ -958,6 +1153,16 @@ pub async fn open_or_navigate_agent_surface(
                 .get_webview(&placement.label)
                 .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
             let _ = app.emit("browser:surface-updated", placement.view.clone());
+            if reveal {
+                let _ = app.emit(
+                    "browser:reveal-surface",
+                    json!({
+                        "surfaceId": placement.surface_id,
+                        "workspaceId": placement.workspace_id,
+                        "view": placement.view,
+                    }),
+                );
+            }
             return Ok((placement, wv));
         }
     }
@@ -965,16 +1170,30 @@ pub async fn open_or_navigate_agent_surface(
     let surface_id = requested_surface_id
         .map(str::to_string)
         .unwrap_or_else(|| format!("agent-tab-{}", Uuid::new_v4()));
+    let (seed_width, seed_height) = if reveal {
+        let map = surfaces().lock().unwrap();
+        map.values()
+            .filter(|r| r.visible && r.width > 100.0 && r.height > 100.0)
+            .find(|r| workspace_id.is_none() || r.workspace_id.as_deref() == workspace_id)
+            .or_else(|| {
+                map.values()
+                    .find(|r| r.visible && r.width > 100.0 && r.height > 100.0)
+            })
+            .map(|r| (r.width, r.height))
+            .unwrap_or((1280.0, 800.0))
+    } else {
+        (1280.0, 800.0)
+    };
     let open_req = json!({
         "surfaceId": surface_id,
         "descriptorId": format!("agent-desc-{}", thread_id.unwrap_or("default")),
         "workspaceId": workspace_id,
         "url": stored_url,
-        "visible": visible,
+        "visible": false,
         "ownerKind": "agent",
         "ownerThreadId": thread_id,
         "isolated": isolated,
-        "bounds": { "x": 0.0, "y": 40.0, "width": 1280.0, "height": 800.0 }
+        "bounds": { "x": 0.0, "y": 40.0, "width": seed_width, "height": seed_height }
     });
     let placement = open_surface(&open_req)?;
     if let Err(err) = mount_browser(app, &placement).await {
@@ -985,6 +1204,16 @@ pub async fn open_or_navigate_agent_surface(
         .get_webview(&placement.label)
         .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
     let _ = app.emit("browser:surface-updated", placement.view.clone());
+    if reveal {
+        let _ = app.emit(
+            "browser:reveal-surface",
+            json!({
+                "surfaceId": placement.surface_id,
+                "workspaceId": placement.workspace_id,
+                "view": placement.view,
+            }),
+        );
+    }
     Ok((placement, wv))
 }
 
@@ -1048,8 +1277,91 @@ pub async fn capture_browser_surface_screenshot(
     let wv = webview_for_surface(&app, surface_id).ok_or_else(|| ERR_NOT_FOUND.to_string())?;
     let format = req.get("format").and_then(Value::as_str).unwrap_or("png");
     let quality = req.get("quality").and_then(Value::as_u64).unwrap_or(82) as u8;
-    crate::browser_cdp::capture_screenshot(&wv, surface_id, "ui-capture", format, quality, false, false)
-        .await
+    let record_cost = req
+        .get("recordCost")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let max_edge = req
+        .get("maxEdge")
+        .and_then(Value::as_f64)
+        .unwrap_or(1024.0);
+    let preserve_overlay = req
+        .get("preserveOverlay")
+        .and_then(Value::as_bool)
+        .unwrap_or(!record_cost);
+    crate::browser_cdp::capture_screenshot_with_options(
+        &wv,
+        surface_id,
+        "ui-capture",
+        crate::browser_cdp::ScreenshotOptions {
+            format,
+            quality,
+            full_page: false,
+            dedup: false,
+            annotate: false,
+            max_edge,
+            full_resolution: false,
+            record_cost,
+            hide_agent_overlay: !preserve_overlay,
+            agent: "ui",
+            provider: "local",
+            model: "webview2-cdp",
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn set_browser_global_occlusion(
+    app: tauri::AppHandle,
+    request: Option<Value>,
+) -> Result<Value, String> {
+    let occluded = body(&request)
+        .and_then(|req| req.get("occluded").and_then(Value::as_bool))
+        .unwrap_or(false);
+    GLOBAL_BROWSER_OCCLUDED.store(occluded, std::sync::atomic::Ordering::Relaxed);
+
+    let targets: Vec<(String, String, f64, f64, f64, f64)> = {
+        let map = surfaces().lock().unwrap();
+        map.values()
+            .filter(|record| record.visible)
+            .map(|record| {
+                (
+                    record.surface_id.clone(),
+                    record.label.clone(),
+                    record.x,
+                    record.y,
+                    record.width,
+                    record.height,
+                )
+            })
+            .collect()
+    };
+
+    let mut affected = 0usize;
+    for (sid, label, rx, ry, rw, rh) in targets {
+        if let Some(webview) = app.get_webview(&label) {
+            let (px, py, pw, ph) = if occluded {
+                offscreen_bounds_for(rw, rh)
+            } else {
+                (rx, ry, rw.max(1.0), rh.max(1.0))
+            };
+            apply_webview_bounds(&sid, &webview, px, py, pw, ph);
+            affected += 1;
+            if !occluded {
+                let wv = webview.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::browser_cdp::clear_auto_background_viewport_emulation(&sid, &wv).await;
+                });
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "occluded": occluded,
+        "affected": affected
+    }))
 }
 
 #[tauri::command]
@@ -1059,6 +1371,103 @@ pub async fn browser_agent_action(
 ) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     Ok(crate::browser_cdp::execute_browser_action(Some(&app), req).await)
+}
+
+#[tauri::command]
+pub fn list_browser_approvals(_request: Option<Value>) -> Result<Value, String> {
+    let pending = crate::browser_policy::list_pending_approvals();
+    let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "pending": pending,
+        "policy": policy
+    }))
+}
+
+#[tauri::command]
+pub fn resolve_browser_approval(
+    app: tauri::AppHandle,
+    request: Option<Value>,
+) -> Result<Value, String> {
+    let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
+    let approval_id = req
+        .get("approvalId")
+        .or_else(|| req.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ERR_INVALID.to_string())?;
+    let decision_raw = required_str(req, "decision")?;
+    let decision = crate::browser_policy::ApprovalResolution::parse_lossy(decision_raw)
+        .ok_or_else(|| ERR_INVALID.to_string())?;
+    let persist_deny = req
+        .get("persistDeny")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (approval, policy) =
+        crate::browser_policy::resolve_pending_approval(approval_id, decision, persist_deny)?;
+    let payload = json!({
+        "ok": true,
+        "decision": decision,
+        "approval": approval,
+        "policy": policy
+    });
+    let _ = app.emit("browser:approval-resolved", payload.clone());
+    Ok(payload)
+}
+
+#[tauri::command]
+pub fn update_browser_policy(
+    app: tauri::AppHandle,
+    request: Option<Value>,
+) -> Result<Value, String> {
+    let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
+    let mut policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+
+    if let Some(auto_loopback) = req
+        .get("autoAllowDiscoveredLoopback")
+        .and_then(Value::as_bool)
+    {
+        policy.auto_allow_discovered_loopback = auto_loopback;
+    }
+    if let Some(cross_iframes) = req.get("allowCrossOriginIframes").and_then(Value::as_bool) {
+        policy.allow_cross_origin_iframes = cross_iframes;
+    }
+    if let Some(js_eval) = req.get("jsEvalPolicy").and_then(Value::as_str) {
+        policy.js_eval_policy = match js_eval.trim().to_ascii_lowercase().as_str() {
+            "allow" => crate::browser_policy::JsEvalPolicy::Allow,
+            "deny" => crate::browser_policy::JsEvalPolicy::Deny,
+            "ask" => crate::browser_policy::JsEvalPolicy::Ask,
+            _ => return Err(ERR_INVALID.to_string()),
+        };
+    }
+    if let Some(allow_pattern) = req.get("addAllowRule").and_then(Value::as_str) {
+        crate::browser_policy::add_or_update_rule(
+            &mut policy,
+            allow_pattern,
+            crate::browser_policy::PolicyDecision::Allow,
+        );
+    }
+    if let Some(deny_pattern) = req.get("addDenyRule").and_then(Value::as_str) {
+        crate::browser_policy::add_or_update_rule(
+            &mut policy,
+            deny_pattern,
+            crate::browser_policy::PolicyDecision::Deny {
+                reason: "Blocked by browser policy".to_string(),
+            },
+        );
+    }
+    if let Some(eval_domain) = req.get("allowJsEvalDomain").and_then(Value::as_str) {
+        crate::browser_policy::allow_js_eval_for_domain(&mut policy, eval_domain);
+    }
+    if let Some(rm_pattern) = req.get("removeRule").and_then(Value::as_str) {
+        crate::browser_policy::remove_rule(&mut policy, rm_pattern);
+    }
+
+    crate::browser_policy::save_policy_to_disk(&policy)?;
+    let _ = app.emit("browser:policy-updated", policy.clone());
+    Ok(json!({ "ok": true, "policy": policy }))
 }
 
 #[cfg(test)]
@@ -1521,5 +1930,130 @@ mod tests {
 
         surfaces().lock().unwrap().remove(sid_agent);
         surfaces().lock().unwrap().remove(sid_user);
+    }
+
+    #[test]
+    fn surface_tracks_isolation_and_load_sequence_updates() {
+        let _guard = browser_test_lock();
+        let sid = "test-surface-iso-seq";
+        let placement = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-iso",
+            "url": "http://localhost:5173/",
+            "isolated": true,
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        assert!(placement.isolated);
+        assert_eq!(placement.view["isolated"], true);
+
+        let label = placement.label.clone();
+        assert_eq!(surface_loading_state(sid).map(|(_, seq, _)| seq), Some(0));
+        record_child_loading(&label, true);
+        assert_eq!(surface_loading_state(sid).map(|(loading, seq, _)| (loading, seq)), Some((true, 0)));
+        record_child_loading(&label, false);
+        assert_eq!(surface_loading_state(sid).map(|(loading, seq, _)| (loading, seq)), Some((false, 1)));
+
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn agent_surface_spawns_offscreen_and_respects_global_occlusion() {
+        let _guard = browser_test_lock();
+        GLOBAL_BROWSER_OCCLUDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let sid = "test-agent-safe-bounds";
+        let placement = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "agent-desc-safe",
+            "ownerKind": "agent",
+            "url": "http://localhost:3000/",
+            "visible": false,
+            "bounds": { "x": 0.0, "y": 40.0, "width": 1280.0, "height": 800.0 }
+        }))
+        .unwrap();
+        assert!(!placement.visible);
+        assert_eq!(placement.view["visible"], false);
+        assert!(!is_surface_visible(sid));
+
+        // Attaching into measured RightDock bounds makes it visible until globally occluded.
+        let attached = present_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "agent-desc-safe",
+            "visible": true,
+            "bounds": { "x": 860.0, "y": 110.0, "width": 480.0, "height": 680.0 }
+        }))
+        .unwrap();
+        assert!(attached.visible);
+        assert!(is_surface_visible(sid));
+
+        GLOBAL_BROWSER_OCCLUDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(is_browser_globally_occluded());
+        assert!(!is_surface_visible(sid));
+
+        GLOBAL_BROWSER_OCCLUDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(is_surface_visible(sid));
+        let off = offscreen_bounds_for(480.0, 680.0);
+        assert_eq!(off, (-10000.0, -10000.0, 480.0, 680.0));
+
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn is_surface_attached_visible_ignores_global_occlusion() {
+        let _guard = browser_test_lock();
+        GLOBAL_BROWSER_OCCLUDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let sid = "test-attached-visible-occlusion";
+        let _ = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-attached",
+            "url": "http://localhost:3000/",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        assert!(is_surface_visible(sid));
+        assert!(is_surface_attached_visible(sid));
+
+        GLOBAL_BROWSER_OCCLUDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!is_surface_visible(sid));
+        assert!(is_surface_attached_visible(sid));
+
+        GLOBAL_BROWSER_OCCLUDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn emulated_viewport_serializes_in_surface_view_and_clears() {
+        let _guard = browser_test_lock();
+        let sid = "test-emulated-viewport-state";
+        let opened = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-emu",
+            "url": "http://localhost:3000/",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        assert!(opened.view["emulatedViewport"].is_null());
+
+        set_surface_emulated_viewport(None, sid, Some((390, 844, true)));
+        let updated = read_surface(&json!({
+            "target": { "surfaceId": sid, "descriptorId": "desc-emu" }
+        }))
+        .unwrap();
+        assert_eq!(updated.view["emulatedViewport"]["width"], 390);
+        assert_eq!(updated.view["emulatedViewport"]["height"], 844);
+        assert_eq!(updated.view["emulatedViewport"]["mobile"], true);
+
+        set_surface_emulated_viewport(None, sid, None);
+        let cleared = read_surface(&json!({
+            "target": { "surfaceId": sid, "descriptorId": "desc-emu" }
+        }))
+        .unwrap();
+        assert!(cleared.view["emulatedViewport"].is_null());
+
+        surfaces().lock().unwrap().remove(sid);
     }
 }

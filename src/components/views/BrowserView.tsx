@@ -15,7 +15,6 @@ import { openExternalLink } from '../../lib/terminalLinkNav';
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  BotIcon,
   CameraIcon,
   EarthIcon,
   ExternalLinkIcon,
@@ -40,8 +39,14 @@ import {
 } from './browser/browserAddress';
 import { fitDeviceBounds, getDeviceDimensions } from './browser/browserGeometry';
 import { getBrowserSurfaceSession } from './browser/browserSurfaceRegistry';
+import { useBrowserAttachAndBackdrop } from './browser/useBrowserAttachAndBackdrop';
 import { BrowserTabBar } from './browser/BrowserTabBar';
+import { BrowserApprovalBanner } from './browser/BrowserApprovalBanner';
+import { BrowserCostStrip } from './browser/BrowserCostStrip';
+import { useBrowserApprovalsAndCost } from './browser/useBrowserApprovalsAndCost';
+import { useIsBrowserOccluded } from '../../lib/browserOcclusion';
 import './browser.css';
+import './browser/browser-v2.css';
 
 export const ATTACH_BROWSER_SCREENSHOT_EVENT = 'kite:attach-browser-screenshot';
 
@@ -109,6 +114,28 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
     }, 3000);
   }, []);
 
+  const {
+    approvals,
+    approvalBusy,
+    costSummary,
+    costStripVisible,
+    toggleCostStrip,
+    refreshCostSummary,
+    handleResolveApproval,
+  } = useBrowserApprovalsAndCost(surfaces, flashNotice);
+
+  const globalOccluded = useIsBrowserOccluded();
+  const localOccluded = isOccluded || serversOpen;
+  const effectiveOccluded = localOccluded || globalOccluded;
+  const { freezeFrameSrc, onMouseLeavePane, invalidateFreezeFrame } = useBrowserAttachAndBackdrop({
+    session,
+    view,
+    phase,
+    surfaces,
+    workspaceId,
+    effectiveOccluded,
+  });
+
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -165,6 +192,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
       void listen<{ surfaceId?: string }>('browser:surface-closed', (event) => {
         if (!active || !event.payload?.surfaceId) return;
         const closedId = event.payload.surfaceId;
+        invalidateFreezeFrame(closedId);
         session.handleExternalClose(closedId);
         setSurfaces((prev) => prev.filter((item) => item.surfaceId !== closedId));
       })
@@ -182,7 +210,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
       unlistenUpdated?.();
       unlistenClosed?.();
     };
-  }, [workspaceId, session]);
+  }, [workspaceId, session, invalidateFreezeFrame]);
 
   const refreshLocalServers = useCallback(async () => {
     setDiscoveringServers(true);
@@ -204,16 +232,19 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
     }
   }, [phase, refreshLocalServers]);
 
-  // The surface lives outside the DOM: anchor it to the pane and keep occlusion in sync.
-  useEffect(() => {
-    const element = anchorRef.current;
-    session.setAnchor(element, !isOccluded && !serversOpen);
-    return () => session.setAnchor(null, false);
-  }, [session, isOccluded, serversOpen]);
+  // Keep anchor mounted permanently while attached; only local pane occlusion alters session visibility.
+  const localOccludedRef = useRef<boolean>(localOccluded);
+  localOccludedRef.current = localOccluded;
 
   useEffect(() => {
-    void session.setOccluded(isOccluded || serversOpen);
-  }, [session, isOccluded, serversOpen]);
+    const element = anchorRef.current;
+    session.setAnchor(element, !localOccludedRef.current);
+    return () => session.setAnchor(null, false);
+  }, [session]);
+
+  useEffect(() => {
+    void session.setOccluded(localOccluded);
+  }, [session, localOccluded]);
 
   // Keep native WebView2 presentation strictly synchronized whenever the anchor element or window resizes.
   useEffect(() => {
@@ -262,9 +293,13 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   const showDevicePreview = deviceDim !== null && view !== null && phase === 'ready';
 
   const currentSecurity = view?.transportSecurity ?? (addressInput ? transportOf(addressInput) : null);
-  const showAgentBanner = Boolean(
-    view && (view.ownerKind === 'agent' || view.agentActive || view.pausedForAuth || view.takeoverRequested)
+  const isAgentControlled = Boolean(
+    view && view.ownerKind === 'agent' && !view.takeoverRequested && !view.pausedForAuth
   );
+  const hasCostData = Boolean(costSummary && costSummary.session.actionCount > 0);
+  const costToggleTitle = hasCostData
+    ? `Browser telemetry: $${costSummary!.session.actualUsd.toFixed(4)} (${Math.round(costSummary!.session.costReductionPct)}% saved) — click to ${costStripVisible ? 'hide' : 'show'}`
+    : 'Show browser token & USD savings';
 
   const openAddress = (raw: string): void => {
     setServersOpen(false);
@@ -281,6 +316,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   };
 
   const handleCloseTab = async (surface: BrowserSurfaceView): Promise<void> => {
+    invalidateFreezeFrame(surface.surfaceId);
     const remaining = surfaces.filter((item) => item.surfaceId !== surface.surfaceId);
     setSurfaces(remaining);
     if (view?.surfaceId === surface.surfaceId) {
@@ -362,7 +398,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   };
 
   return (
-    <div className="browser-pane-host" data-testid="app-browser-pane">
+    <div
+      className="browser-pane-host"
+      data-testid="app-browser-pane"
+      onMouseLeave={onMouseLeavePane}
+    >
       {/* Multi-tab strip showing user tabs and parallel agent tabs */}
       <BrowserTabBar
         surfaces={surfaces}
@@ -520,6 +560,62 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
           <CameraIcon size={12} />
         </button>
 
+        {/* Toggle Browser Cost Telemetry Strip */}
+        <button
+          aria-label="Toggle browser cost metrics"
+          aria-expanded={costStripVisible}
+          aria-pressed={costStripVisible}
+          className={`browser-toolbar-action${costStripVisible ? ' browser-toolbar-action--active' : ''}${hasCostData ? ' browser-toolbar-action--has-data' : ''}`}
+          data-testid="browser-cost-toggle-btn"
+          onClick={toggleCostStrip}
+          title={costToggleTitle}
+          type="button"
+        >
+          <span aria-hidden="true">$</span>
+        </button>
+
+        {/* Inline Agent Control Fallback / Auth Resume (zero extra vertical rows) */}
+        {isAgentControlled && (
+          <button
+            type="button"
+            aria-label="Stop agent control"
+            className="browser-toolbar-action browser-toolbar-action--stop"
+            data-testid="browser-takeover-btn"
+            disabled={actionBusy}
+            onClick={() => void handleTakeover()}
+            title="Stop agent control and take over manually"
+          >
+            <HandIcon size={12} />
+          </button>
+        )}
+        {view && (view.pausedForAuth || view.takeoverRequested) && (
+          <button
+            type="button"
+            className={`browser-toolbar-pill browser-toolbar-pill--resume${view.pausedForAuth ? ' browser-toolbar-pill--paused' : ''}`}
+            data-testid="browser-resume-btn"
+            disabled={actionBusy}
+            onClick={() => void handleResumeAgent()}
+            title={view.pauseReason || 'Resume agent control'}
+          >
+            {view.pausedForAuth ? <ShieldAlertIcon size={12} /> : <PlayIcon size={12} />}
+            <span>{view.pausedForAuth ? 'Resume (Auth)' : 'Resume'}</span>
+          </button>
+        )}
+        {view?.emulatedViewport && (
+          <button
+            type="button"
+            className="browser-toolbar-pill"
+            data-testid="browser-emulated-viewport-btn"
+            disabled={busy}
+            onClick={() => control('resetViewport')}
+            title={`Agent emulated viewport (${view.emulatedViewport.width}×${view.emulatedViewport.height}) — click to fit pane`}
+          >
+            <span>
+              {view.emulatedViewport.width}×{view.emulatedViewport.height}
+            </span>
+          </button>
+        )}
+
         {/* Toggle Design Mode (Element Picker) */}
         <button
           aria-label="Select element"
@@ -557,7 +653,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
           <button
             aria-label="Desktop preview"
             aria-pressed={viewport.mode === 'desktop'}
-            onClick={() => session.setViewport({ mode: 'desktop', landscape: false })}
+            onClick={() => {
+              session.setViewport({ mode: 'desktop', landscape: false });
+              if (view?.emulatedViewport) {
+                control('resetViewport');
+              }
+            }}
             title="Desktop viewport"
             type="button"
           >
@@ -596,62 +697,26 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
         </fieldset>
       </div>
 
-      {/* Live Agent Control & Auth Handoff Banner */}
-      {showAgentBanner && view && (
-        <div
-          className={`browser-agent-banner${view.pausedForAuth ? ' browser-agent-banner--paused' : ''}${view.takeoverRequested ? ' browser-agent-banner--manual' : ''}`}
-          data-testid="browser-agent-banner"
-          role="status"
-        >
-          <div className="browser-agent-banner__info">
-            {view.pausedForAuth ? <ShieldAlertIcon size={13} /> : <BotIcon size={13} />}
-            <span className="browser-agent-banner__pill">
-              {view.statusPill ||
-                (view.pausedForAuth
-                  ? 'Paused for sign-in'
-                  : view.takeoverRequested
-                    ? 'Manual control'
-                    : 'Agent active')}
-            </span>
-            {view.pauseReason && (
-              <span className="browser-agent-banner__reason">{view.pauseReason}</span>
-            )}
-          </div>
-          <div className="browser-agent-banner__actions">
-            {view.agentActive && !view.pausedForAuth && (
-              <button
-                type="button"
-                className="browser-agent-banner__btn browser-agent-banner__btn--stop"
-                data-testid="browser-takeover-btn"
-                disabled={actionBusy}
-                onClick={() => void handleTakeover()}
-              >
-                <HandIcon size={12} />
-                <span>Stop / Take Over</span>
-              </button>
-            )}
-            {(view.pausedForAuth || view.takeoverRequested || !view.agentActive) && (
-              <button
-                type="button"
-                className="browser-agent-banner__btn browser-agent-banner__btn--resume"
-                data-testid="browser-resume-btn"
-                disabled={actionBusy}
-                onClick={() => void handleResumeAgent()}
-              >
-                <PlayIcon size={12} />
-                <span>Resume Agent</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Transient status feedback banner */}
       {actionNotice && (
         <div className="browser-capture-feedback" role="status" data-testid="browser-action-notice">
           {actionNotice}
         </div>
       )}
+
+      {/* Interactive Domain / JS Eval Approval Banner */}
+      <BrowserApprovalBanner
+        approvals={approvals}
+        busy={approvalBusy}
+        onResolve={(id, decision) => void handleResolveApproval(id, decision)}
+      />
+
+      {/* Live Parameterized Browser Cost & Optimization Strip */}
+      <BrowserCostStrip
+        summary={costSummary}
+        visible={costStripVisible}
+        onRefresh={() => void refreshCostSummary()}
+      />
 
       {/* Local Servers Quick-Picker Popover */}
       {serversOpen && (
@@ -700,8 +765,38 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
       )}
 
       {/* Main Page Area */}
-      <div className="browser-pane-content">
+      <div
+        className={`browser-pane-content${isAgentControlled ? ' browser-pane-content--agent-controlled' : ''}`}
+      >
         <div className="browser-runtime">
+          {/* Decoded underlay behind native WebView2 HWND to prevent flicker on popover occlusion */}
+          {phase === 'ready' && freezeFrameSrc && (
+            <div
+              className={`browser-freeze-backdrop${effectiveOccluded ? ' browser-freeze-backdrop--occluded' : ''}`}
+              data-testid={effectiveOccluded ? 'browser-freeze-backdrop' : 'browser-freeze-underlay'}
+              aria-hidden="true"
+              style={
+                showDevicePreview && localFittedBounds
+                  ? {
+                      left: localFittedBounds.x,
+                      top: localFittedBounds.y,
+                      width: localFittedBounds.width,
+                      height: localFittedBounds.height,
+                      right: 'auto',
+                      bottom: 'auto',
+                    }
+                  : undefined
+              }
+            >
+              <img
+                src={freezeFrameSrc}
+                alt=""
+                decoding="sync"
+                className="browser-freeze-backdrop__img"
+              />
+            </div>
+          )}
+
           {/* Native WebView2 Mounting Anchor (Bounds Reference & Device Frame Overlay) */}
           <div className="browser-runtime__anchor" ref={anchorRef}>
             {showDevicePreview && localFittedBounds !== null && (

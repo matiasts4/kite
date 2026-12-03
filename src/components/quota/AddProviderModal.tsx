@@ -14,6 +14,7 @@ import { PROVIDER_CONFIGS_ES } from '../../config/quotaProviderMetadata';
 import { type ProviderDetectedSession } from '../../lib/quota/sessionDetection';
 import { getProviderConnectionMeta } from '../../lib/quota/connectionMethods';
 import { XIcon } from '../views/settings/icons';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 
 export interface AddProviderModalProps {
   isOpen: boolean;
@@ -34,6 +35,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  useBrowserOverlayOcclusion(isOpen, 'add-provider');
   const titleId = useId();
   const descId = useId();
 

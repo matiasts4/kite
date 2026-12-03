@@ -15,6 +15,7 @@ import { useAccountVault } from '../../lib/accounts/useAccountVault';
 import { AccountConfirmDialogs } from '../accounts/AccountVaultUI';
 import { MOTION_EXIT_MS } from '../../motion/contract';
 import { surfaceMotion } from '../../motion/standard/surfaces';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { ArrowRightIcon } from '../titlebar/TopbarPopoverIcons';
 import { QuotaPopoverHeader } from './popover/QuotaPopoverHeader';
 import { QuotaPopoverContent } from './popover/QuotaPopoverContent';
@@ -49,6 +50,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
   const popoverRef = useRef<HTMLDivElement>(null);
   const accountsDropdownRef = useRef<HTMLDivElement>(null);
   const [isAccountsExpanded, setIsAccountsExpanded] = useState(false);
+  useBrowserOverlayOcclusion(true, 'quota-popover');
 
   const vault = useAccountVault(selectedProvider, { autoLoad: phase === 'in' });
   const hasSubDialogOpen = Boolean(
@@ -199,7 +201,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
       {...surfaceMotion('popover', { exitMs: MOTION_EXIT_MS })}
       ref={popoverRef}
       role="dialog"
-      aria-label="Cuotas de suscripción IA"
+      aria-label="AI subscription quotas"
       className="tp-popover subscription-quota-popover"
       style={{
         top: `${position.top}px`,
@@ -270,7 +272,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
             type="button"
             role="switch"
             aria-checked={prefs.autoDetectActive}
-            aria-label="Detección automática del agente activo"
+            aria-label="Auto-detect active agent"
             className="ui-switch"
             onClick={() => {
               saveQuotaPreferences({ autoDetectActive: !prefs.autoDetectActive });
@@ -278,7 +280,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
           >
             <span aria-hidden="true" className="ui-switch__knob" />
           </button>
-          <span>Detección auto</span>
+          <span>Auto-detect</span>
         </div>
 
         {onOpenTokenUsage && (
@@ -290,7 +292,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
               onOpenTokenUsage();
             }}
           >
-            <span>Mapa de tokens</span>
+            <span>Token heatmap</span>
             <ArrowRightIcon size={11} />
           </button>
         )}

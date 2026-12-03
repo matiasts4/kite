@@ -12,6 +12,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { BrandLogo } from '../views/agents/engineMetadata';
 import { surfaceMotion, surfaceOrigin } from '../../motion/standard/surfaces';
 import { springs } from '../../motion/standard/tokens';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import './selectMenuMotion.css';
 
 export interface SelectMenuRow {
@@ -269,6 +270,7 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
+  useBrowserOverlayOcclusion(isOpen, 'select-menu');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [coords, setCoords] = useState<CoordsState | null>(null);
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);

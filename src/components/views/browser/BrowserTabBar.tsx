@@ -41,8 +41,11 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
       <div className="browser-tabbar__list">
         {surfaces.map((surface) => {
           const isActive = surface.surfaceId === activeSurfaceId;
-          const isAgent = surface.ownerKind === 'agent' || Boolean(surface.agentActive);
           const isPaused = Boolean(surface.pausedForAuth);
+          const isAgentControlled =
+            surface.ownerKind === 'agent' && !surface.takeoverRequested && !isPaused;
+          const isAgent = surface.ownerKind === 'agent' || Boolean(surface.agentActive) || isPaused;
+          const showBadge = isPaused || isAgentControlled || Boolean(surface.takeoverRequested);
           const label = tabDisplayLabel(surface);
 
           return (
@@ -67,18 +70,18 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
                 <span className="browser-tabbar__icon" aria-hidden="true">
                   {isPaused ? (
                     <ShieldAlertIcon size={11} />
-                  ) : isAgent ? (
+                  ) : isAgentControlled || isAgent ? (
                     <BotIcon size={11} />
                   ) : (
                     <EarthIcon size={11} />
                   )}
                 </span>
                 <span className="browser-tabbar__label">{label}</span>
-                {isAgent && (
+                {showBadge && (
                   <span
-                    className={`browser-tabbar__badge${surface.agentActive ? ' browser-tabbar__badge--live' : ''}${isPaused ? ' browser-tabbar__badge--paused' : ''}`}
+                    className={`browser-tabbar__badge${isAgentControlled ? ' browser-tabbar__badge--live' : ''}${isPaused ? ' browser-tabbar__badge--paused' : ''}`}
                   >
-                    {isPaused ? 'Auth' : surface.agentActive ? 'Agent' : 'Idle'}
+                    {isPaused ? 'Auth' : isAgentControlled ? 'Agent' : 'Manual'}
                   </span>
                 )}
               </button>

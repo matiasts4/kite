@@ -12,21 +12,36 @@ use std::time::{Duration, Instant};
 
 use kite_ctx::browser_cache::{
     canonicalize_route, extract_origin, redact_sensitive_browser_text, AxNode, BrowserReadMode,
-    BrowserSnapshotInput,
+    BrowserSnapshotInput, BrowserSnapshotOutcome,
 };
 use kite_ctx::browser_recipes::{
-    BrowserActionStep, BrowserRecipe, BrowserRecipeStore, LocatorSpec, RecipeLookupResult,
+    derive_param_slot_name, is_secret_locator, BrowserActionStep, BrowserRecipe,
+    BrowserRecipeStore, LocatorSpec, RecipeLookupResult,
 };
-use kite_ctx::{ContextEngine, ContextScope, LedgerEventInput, SmartCrusher};
+use kite_ctx::{
+    compact_lossless, estimate_tokens, BrowserCostOpInput, ContentKind, ContextEngine,
+    ContextScope, LedgerEventInput, SmartCrusher,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::browser;
+use crate::browser_cdp_dom::{
+    build_host_facts_receipt, build_live_agent_cursor_script, build_live_agent_lock_script,
+    build_live_agent_persistence_script, build_live_agent_shield_passthrough_script,
+    build_som_overlay_script, compute_downscale_factor, deep_query_center_script,
+    deep_select_script, parse_key_combo, reconcile_ax_with_dom_geometry, structured_extract_script,
+    DomInteractiveRect, JsDialogState, SomBox, TabHostFacts,
+    HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS, REACT_SAFE_CLEAR_AND_FOCUS_JS,
+    REMOVE_LIVE_AGENT_OVERLAY_JS, REMOVE_SOM_OVERLAY_JS, SCAN_INTERACTIVE_GEOMETRY_JS,
+    SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS,
+};
 use crate::browser_discovery::{self, DiscoveredServer};
 use crate::browser_policy::{
-    self, evaluate_js_eval, evaluate_navigation_url, load_policy_from_disk, scrub_headers,
-    scrub_text_secrets, PolicyDecision,
+    self, cancel_pending_approval, enqueue_approval, evaluate_js_eval, evaluate_navigation_url,
+    is_session_approved, load_policy_from_disk, scrub_headers, scrub_text_secrets, ApprovalKind,
+    ApprovalResolution, PolicyDecision,
 };
 
 const DEFAULT_CDP_TIMEOUT_MS: u64 = 10_000;
@@ -72,6 +87,10 @@ pub struct TabTelemetryState {
     pub last_screenshot_hash: Option<String>,
     pub last_screenshot_turn: usize,
     pub screenshot_turn_counter: usize,
+    pub active_dialog: Option<JsDialogState>,
+    pub last_auto_dismissed_dialog: Option<String>,
+    pub visited_origins: Vec<String>,
+    pub blocked_origins: Vec<String>,
 }
 
 impl TabTelemetryState {
@@ -147,6 +166,54 @@ impl TabTelemetryState {
             .collect();
         (console_errors, network_errors)
     }
+
+    pub fn record_visited_origin(&mut self, url: &str) {
+        let origin = extract_origin(url);
+        if origin != "local" && !origin.is_empty() && !self.visited_origins.contains(&origin) {
+            if self.visited_origins.len() >= 32 {
+                self.visited_origins.remove(0);
+            }
+            self.visited_origins.push(origin);
+        }
+    }
+
+    pub fn record_blocked_origin(&mut self, target: &str) {
+        let trimmed = target.trim();
+        if !trimmed.is_empty() && !self.blocked_origins.contains(&trimmed.to_string()) {
+            if self.blocked_origins.len() >= 32 {
+                self.blocked_origins.remove(0);
+            }
+            self.blocked_origins.push(trimmed.to_string());
+        }
+    }
+
+    pub fn to_host_facts(&self, surface_id: &str) -> TabHostFacts {
+        let (console_errs, net_errs) = self.errors_only();
+        let hard_console = console_errs
+            .iter()
+            .filter(|c| matches!(c.level.as_str(), "error" | "exception"))
+            .count();
+        let paused_for_auth = browser::list_surface_views(None)
+            .into_iter()
+            .find(|v| v.get("surfaceId").and_then(Value::as_str) == Some(surface_id))
+            .and_then(|v| v.get("pausedForAuth").and_then(Value::as_bool))
+            .unwrap_or(false);
+        let pending_approvals = browser_policy::list_pending_approvals()
+            .into_iter()
+            .filter(|a| a.surface_id.as_deref() == Some(surface_id) || a.surface_id.is_none())
+            .count();
+        TabHostFacts {
+            visited_origins: self.visited_origins.clone(),
+            blocked_origins: self.blocked_origins.clone(),
+            pending_approvals,
+            paused_for_auth,
+            console_error_count: hard_console,
+            network_error_count: net_errs.len(),
+            last_screenshot_sha256: self.last_screenshot_hash.clone(),
+            active_dialog: self.active_dialog.clone(),
+            last_auto_dismissed_dialog: self.last_auto_dismissed_dialog.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +228,79 @@ pub struct IndexedAxRef {
     pub stable_key: String,
     pub interactive: bool,
     pub disabled: bool,
+    #[serde(default)]
+    pub in_viewport: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css_fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<(f64, f64, f64, f64)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotFilterOptions {
+    pub scope: Option<String>,
+    pub viewport_only: bool,
+    pub query: Option<String>,
+    pub max_nodes: Option<usize>,
+}
+
+impl SnapshotFilterOptions {
+    pub fn from_request(req: &Value) -> Self {
+        let scope = req
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let viewport_only = req
+            .get("viewportOnly")
+            .or_else(|| req.get("viewport_only"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let query = req
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let max_nodes = req
+            .get("maxNodes")
+            .or_else(|| req.get("max_nodes"))
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(10, 500));
+        Self {
+            scope,
+            viewport_only,
+            query,
+            max_nodes,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.scope.is_some()
+            || self.viewport_only
+            || self.query.is_some()
+            || self.max_nodes.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct OriginAtlasState {
+    origin: String,
+    routes: Vec<String>,
+    chrome_hashes: Vec<String>,
+    error_endpoints: Vec<String>,
+}
+
+fn origin_atlas_cache() -> &'static Mutex<HashMap<String, OriginAtlasState>> {
+    static CELL: OnceLock<Mutex<HashMap<String, OriginAtlasState>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn batch_flow_freq_map() -> &'static Mutex<HashMap<String, usize>> {
+    static CELL: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -183,12 +323,278 @@ fn ax_index_map() -> &'static Mutex<HashMap<String, AxSnapshotIndex>> {
     CELL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn overlay_doc_script_map() -> &'static Mutex<HashMap<String, String>> {
+    static CELL: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn overlay_stop_nonce_map() -> &'static Mutex<HashMap<String, String>> {
+    static CELL: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_or_create_overlay_stop_nonce(surface_id: &str) -> String {
+    let mut map = overlay_stop_nonce_map().lock().unwrap();
+    map.entry(surface_id.to_string())
+        .or_insert_with(|| uuid::Uuid::new_v4().to_string())
+        .clone()
+}
+
+fn auto_emulated_surfaces() -> &'static Mutex<HashSet<String>> {
+    static CELL: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 pub fn clear_surface_cdp_state(surface_id: &str) {
     if let Ok(mut map) = telemetry_map().lock() {
         map.remove(surface_id);
     }
     if let Ok(mut map) = ax_index_map().lock() {
         map.remove(surface_id);
+    }
+    if let Ok(mut map) = overlay_doc_script_map().lock() {
+        map.remove(surface_id);
+    }
+    if let Ok(mut map) = overlay_stop_nonce_map().lock() {
+        map.remove(surface_id);
+    }
+    if let Ok(mut set) = auto_emulated_surfaces().lock() {
+        set.remove(surface_id);
+    }
+}
+
+/// Clears temporary background viewport emulation once an agent surface attaches to real pane bounds.
+pub async fn clear_auto_background_viewport_emulation(
+    surface_id: &str,
+    webview: &tauri::Webview,
+) {
+    let should_clear = auto_emulated_surfaces()
+        .lock()
+        .ok()
+        .is_some_and(|mut set| set.remove(surface_id));
+    if should_clear {
+        let _ = call_cdp(
+            webview,
+            "Emulation.clearDeviceMetricsOverride",
+            json!({}),
+            2500,
+        )
+        .await;
+    }
+}
+
+/// Explicitly clears any CDP device metrics emulation on `webview` and updates surface metadata.
+pub async fn clear_viewport_emulation(
+    surface_id: &str,
+    webview: &tauri::Webview,
+    app: Option<&tauri::AppHandle>,
+) {
+    if let Ok(mut set) = auto_emulated_surfaces().lock() {
+        set.remove(surface_id);
+    }
+    let _ = call_cdp(
+        webview,
+        "Emulation.clearDeviceMetricsOverride",
+        json!({}),
+        2500,
+    )
+    .await;
+    browser::set_surface_emulated_viewport(app, surface_id, None);
+}
+
+async fn ensure_live_overlay_navigation_persistence(webview: &tauri::Webview, surface_id: &str) {
+    let already_registered = overlay_doc_script_map()
+        .lock()
+        .ok()
+        .is_some_and(|m| m.contains_key(surface_id));
+    if already_registered {
+        return;
+    }
+    let nonce = get_or_create_overlay_stop_nonce(surface_id);
+    if let Ok(res) = call_cdp(
+        webview,
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": build_live_agent_persistence_script(&nonce) }),
+        2000,
+    )
+    .await
+    {
+        if let Some(id) = res.get("identifier").and_then(Value::as_str) {
+            if let Ok(mut m) = overlay_doc_script_map().lock() {
+                m.insert(surface_id.to_string(), id.to_string());
+            }
+        }
+    }
+}
+
+/// Mounts the soft perimeter glow aura + user input lock shield on an agent-controlled surface.
+pub async fn ensure_live_agent_lock_overlay_for_webview(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    label: Option<&str>,
+) {
+    let _ = ensure_telemetry_attached(surface_id, webview).await;
+    ensure_live_overlay_navigation_persistence(webview, surface_id).await;
+    let nonce = get_or_create_overlay_stop_nonce(surface_id);
+    let lock_js = build_live_agent_lock_script(label, &nonce);
+    let _ = call_cdp(
+        webview,
+        "Runtime.evaluate",
+        json!({ "expression": lock_js }),
+        1500,
+    )
+    .await;
+}
+
+/// Mounts the soft perimeter glow aura + user input lock shield on a surface resolved via AppHandle.
+pub async fn ensure_live_agent_lock_overlay(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    label: Option<&str>,
+) {
+    if let Some(webview) = browser::webview_for_surface(app, surface_id) {
+        ensure_live_agent_lock_overlay_for_webview(&webview, surface_id, label).await;
+    }
+}
+
+async fn set_agent_shield_passthrough(webview: &tauri::Webview, enabled: bool) {
+    let expr = build_live_agent_shield_passthrough_script(enabled);
+    let _ = call_cdp(
+        webview,
+        "Runtime.evaluate",
+        json!({ "expression": expr }),
+        1200,
+    )
+    .await;
+}
+
+async fn with_agent_shield_passthrough<F, T>(webview: &tauri::Webview, fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    set_agent_shield_passthrough(webview, true).await;
+    let res = fut.await;
+    set_agent_shield_passthrough(webview, false).await;
+    res
+}
+
+/// Immediately clears the in-page cursor/activity overlay and removes document persistence.
+pub async fn clear_live_agent_overlay(app: &tauri::AppHandle, surface_id: &str) {
+    let script_id = overlay_doc_script_map()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(surface_id));
+    if let Ok(mut m) = overlay_stop_nonce_map().lock() {
+        m.remove(surface_id);
+    }
+    if let Some(webview) = browser::webview_for_surface(app, surface_id) {
+        let _ = call_cdp(
+            &webview,
+            "Runtime.evaluate",
+            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+            1500,
+        )
+        .await;
+        if let Some(id) = script_id {
+            let _ = call_cdp(
+                &webview,
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({ "identifier": id }),
+                1500,
+            )
+            .await;
+        }
+    }
+}
+
+fn resolve_step_target_display_name(surface_id: &str, step: &Value) -> Option<String> {
+    let from_locator = step
+        .get("locator")
+        .and_then(|l| l.get("name"))
+        .and_then(Value::as_str)
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty());
+    if from_locator.is_some() {
+        return from_locator;
+    }
+
+    let ref_str = step
+        .get("ref")
+        .or_else(|| step.get("refId"))
+        .and_then(Value::as_str);
+    ref_str.and_then(|rs| {
+        ax_index_map().lock().ok().and_then(|map| {
+            map.get(surface_id)
+                .and_then(|idx| resolve_locator_in_index(idx, Some(rs), None))
+                .map(|r| r.name.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty())
+        })
+    })
+}
+
+fn format_step_overlay_label(surface_id: &str, op: &str, step: &Value) -> String {
+    let clean_op = op.trim().to_ascii_lowercase();
+    let target_name = resolve_step_target_display_name(surface_id, step);
+    match clean_op.as_str() {
+        "click" | "double_click" | "right_click" => match target_name {
+            Some(name) => format!("Clicking \"{}\"", truncate_chars(&name, 22)),
+            None => "Clicking…".to_string(),
+        },
+        "fill" | "type" => match target_name {
+            Some(name) => format!("Typing in \"{}\"", truncate_chars(&name, 20)),
+            None => "Typing…".to_string(),
+        },
+        "hover" => match target_name {
+            Some(name) => format!("Inspecting \"{}\"", truncate_chars(&name, 20)),
+            None => "Inspecting…".to_string(),
+        },
+        "select" => "Selecting option…".to_string(),
+        "scroll" => "Scrolling…".to_string(),
+        "press" => "Pressing key…".to_string(),
+        "drag" => "Dragging…".to_string(),
+        "upload" => "Uploading file…".to_string(),
+        "dialog" => "Handling dialog…".to_string(),
+        "wait_for" | "assert_text" | "assert_url" | "assert_no_errors" | "extract" => {
+            "Checking page…".to_string()
+        }
+        "resize" => "Resizing view…".to_string(),
+        _ => "Agent active".to_string(),
+    }
+}
+
+async fn animate_agent_cursor_for_step(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    action_kind: &str,
+    label: &str,
+    target_point: Option<(f64, f64)>,
+    target_rect: Option<(f64, f64, f64, f64)>,
+    trigger_ripple: bool,
+    quiet_overlay: bool,
+) {
+    if quiet_overlay {
+        return;
+    }
+    let _ = ensure_telemetry_attached(surface_id, webview).await;
+    ensure_live_overlay_navigation_persistence(webview, surface_id).await;
+    let nonce = get_or_create_overlay_stop_nonce(surface_id);
+    let overlay_js = build_live_agent_cursor_script(
+        action_kind,
+        label,
+        target_point,
+        target_rect,
+        trigger_ripple,
+        &nonce,
+    );
+    let _ = call_cdp(
+        webview,
+        "Runtime.evaluate",
+        json!({ "expression": overlay_js }),
+        1500,
+    )
+    .await;
+    if target_point.is_some() && browser::is_surface_visible(surface_id) {
+        tokio::time::sleep(Duration::from_millis(140)).await;
     }
 }
 
@@ -339,9 +745,12 @@ pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webvie
         let events = [
             "Runtime.consoleAPICalled",
             "Runtime.exceptionThrown",
+            "Runtime.bindingCalled",
             "Network.requestWillBeSent",
             "Network.responseReceived",
             "Network.loadingFailed",
+            "Page.javascriptDialogOpening",
+            "Page.javascriptDialogClosed",
         ];
 
         for evt_name in events {
@@ -396,6 +805,13 @@ pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webvie
     let _ = call_cdp(webview, "Runtime.enable", json!({}), 3000).await;
     let _ = call_cdp(
         webview,
+        "Runtime.addBinding",
+        json!({ "name": "__kiteAgentControl" }),
+        3000,
+    )
+    .await;
+    let _ = call_cdp(
+        webview,
         "Network.enable",
         json!({ "maxTotalBufferSize": 4_194_304, "maxResourceBufferSize": 262_144 }),
         3000,
@@ -415,8 +831,26 @@ pub async fn ensure_telemetry_attached(
     Ok(())
 }
 
-/// Processes raw CDP console/network events into bounded scrubbed ring buffers.
+/// Processes raw CDP console/network events into bounded scrubbed ring buffers, and handles
+/// authenticated in-page overlay bindings (`Runtime.bindingCalled`).
 pub fn ingest_cdp_event(surface_id: &str, event_name: &str, payload: &Value) {
+    if event_name == "Runtime.bindingCalled" {
+        if payload.get("name").and_then(Value::as_str) == Some("__kiteAgentControl") {
+            let raw_arg = payload.get("payload").and_then(Value::as_str).unwrap_or("");
+            let expected = overlay_stop_nonce_map()
+                .lock()
+                .ok()
+                .and_then(|m| m.get(surface_id).cloned());
+            if expected
+                .as_deref()
+                .is_some_and(|nonce| !nonce.is_empty() && raw_arg == format!("stop:{nonce}"))
+            {
+                let _ = browser::request_agent_takeover(surface_id, None);
+            }
+        }
+        return;
+    }
+
     let Ok(mut map) = telemetry_map().lock() else {
         return;
     };
@@ -587,7 +1021,86 @@ pub fn ingest_cdp_event(surface_id: &str, event_name: &str, payload: &Value) {
                 Some(err_text),
             );
         }
+        "Page.javascriptDialogOpening" => {
+            let dialog_type = payload
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("alert")
+                .to_string();
+            let message = payload
+                .get("message")
+                .and_then(Value::as_str)
+                .map(|m| truncate_chars(&scrub_text_secrets(m), 300))
+                .unwrap_or_default();
+            let default_prompt = payload
+                .get("defaultPrompt")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let url = payload
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            state.active_dialog = Some(JsDialogState {
+                dialog_type,
+                message,
+                default_prompt,
+                url,
+                opened_at_ms: now_ms(),
+            });
+        }
+        "Page.javascriptDialogClosed" => {
+            state.active_dialog = None;
+        }
         _ => {}
+    }
+}
+
+fn build_tab_host_facts(surface_id: &str, url: &str) -> Value {
+    let facts = telemetry_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(surface_id).map(|st| st.to_host_facts(surface_id)))
+        .unwrap_or_default();
+    build_host_facts_receipt(surface_id, url, &facts)
+}
+
+fn record_tab_visited_origin(surface_id: &str, url: &str) {
+    if let Ok(mut map) = telemetry_map().lock() {
+        map.entry(surface_id.to_string())
+            .or_default()
+            .record_visited_origin(url);
+    }
+}
+
+fn record_tab_blocked_origin(surface_id: &str, origin_or_rule: &str) {
+    if let Ok(mut map) = telemetry_map().lock() {
+        map.entry(surface_id.to_string())
+            .or_default()
+            .record_blocked_origin(origin_or_rule);
+    }
+}
+
+async fn auto_dismiss_dialog_if_present(webview: &tauri::Webview, surface_id: &str) {
+    let active = telemetry_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(surface_id).and_then(|s| s.active_dialog.clone()));
+    if let Some(dlg) = active {
+        let _ = call_cdp(
+            webview,
+            "Page.handleJavaScriptDialog",
+            json!({ "accept": false }),
+            2000,
+        )
+        .await;
+        if let Ok(mut map) = telemetry_map().lock() {
+            if let Some(st) = map.get_mut(surface_id) {
+                st.active_dialog = None;
+                st.last_auto_dismissed_dialog =
+                    Some(format!("{}: {}", dlg.dialog_type, dlg.message));
+            }
+        }
     }
 }
 
@@ -835,6 +1348,9 @@ pub fn parse_cdp_ax_tree(
                         stable_key: stable_key.clone(),
                         interactive,
                         disabled,
+                        in_viewport: true,
+                        css_fallback: None,
+                        rect: None,
                     },
                 );
             }
@@ -947,6 +1463,163 @@ pub fn parse_cdp_ax_tree(
     (ax_nodes, index, full_text)
 }
 
+/// Applies visibility/occlusion culling and appends discovered non-ARIA clickable widgets,
+/// re-assigning clean `@e1..@eN` refs and rebuilding the indented ARIA text + `AxSnapshotIndex`.
+pub fn finalize_ax_with_dom_geometry(
+    ax_nodes: Vec<AxNode>,
+    prior_index: &AxSnapshotIndex,
+    rects: &[DomInteractiveRect],
+) -> (Vec<AxNode>, AxSnapshotIndex, String) {
+    let (mut kept_nodes, rect_by_stable_key, extra_non_aria) =
+        reconcile_ax_with_dom_geometry(ax_nodes, rects);
+
+    let backend_by_stable: HashMap<String, Option<i64>> = prior_index
+        .refs
+        .values()
+        .map(|r| (r.stable_key.clone(), r.backend_dom_node_id))
+        .collect();
+
+    let mut refs_map: HashMap<String, IndexedAxRef> = HashMap::new();
+    let mut lines: Vec<String> = Vec::with_capacity(kept_nodes.len() + extra_non_aria.len());
+    let mut ref_counter: usize = 0;
+
+    for node in &mut kept_nodes {
+        let dom_rect = rect_by_stable_key.get(&node.stable_key);
+        let assign_ref = node.interactive || is_landmark_role(&node.role);
+        node.ref_id = if assign_ref {
+            ref_counter += 1;
+            Some(format!("e{ref_counter}"))
+        } else {
+            None
+        };
+
+        if let Some(ref rid) = node.ref_id {
+            let backend_dom_node_id = backend_by_stable
+                .get(&node.stable_key)
+                .copied()
+                .flatten();
+            refs_map.insert(
+                rid.clone(),
+                IndexedAxRef {
+                    ref_id: rid.clone(),
+                    backend_dom_node_id,
+                    role: node.role.clone(),
+                    name: node.name.clone(),
+                    landmark: node.landmark.clone(),
+                    value: node.value.clone(),
+                    stable_key: node.stable_key.clone(),
+                    interactive: node.interactive,
+                    disabled: node.disabled,
+                    in_viewport: dom_rect.map(|r| r.in_viewport).unwrap_or(true),
+                    css_fallback: dom_rect.map(|r| r.css_selector.clone()),
+                    rect: dom_rect.map(|r| (r.x, r.y, r.width, r.height)),
+                },
+            );
+        }
+
+        let indent = "  ".repeat(node.depth.min(8));
+        let mut line = format!("{indent}- {}", node.role);
+        if !node.name.is_empty() {
+            line.push_str(&format!(" \"{}\"", truncate_chars(&node.name, 120)));
+        }
+        if let Some(ref rid) = node.ref_id {
+            line.push_str(&format!(" [ref={rid}]"));
+        }
+        if let Some(ref val) = node.value {
+            line.push_str(&format!(" val=\"{}\"", truncate_chars(val, 80)));
+        }
+        if node.disabled {
+            line.push_str(" [disabled]");
+        }
+        if let Some(c) = node.checked {
+            line.push_str(if c { " [checked]" } else { " [unchecked]" });
+        }
+        if let Some(e) = node.expanded {
+            line.push_str(if e { " [expanded]" } else { " [collapsed]" });
+        }
+        lines.push(line);
+    }
+
+    for (ord, extra) in extra_non_aria.into_iter().enumerate() {
+        ref_counter += 1;
+        let rid = format!("e{ref_counter}");
+        let clean_name = redact_sensitive_browser_text(&extra.name);
+        let lm = extra.landmark.clone();
+        let stable_key = AxNode::compute_stable_key(
+            "top",
+            lm.as_deref(),
+            &extra.role,
+            &clean_name,
+            ord,
+        );
+        refs_map.insert(
+            rid.clone(),
+            IndexedAxRef {
+                ref_id: rid.clone(),
+                backend_dom_node_id: None,
+                role: extra.role.clone(),
+                name: clean_name.clone(),
+                landmark: lm.clone(),
+                value: None,
+                stable_key: stable_key.clone(),
+                interactive: true,
+                disabled: false,
+                in_viewport: extra.in_viewport,
+                css_fallback: Some(extra.css_selector.clone()),
+                rect: Some((extra.x, extra.y, extra.width, extra.height)),
+            },
+        );
+        lines.push(format!(
+            "  - {} \"{}\" [ref={rid}]",
+            extra.role,
+            truncate_chars(&clean_name, 120)
+        ));
+        kept_nodes.push(AxNode {
+            ref_id: Some(rid),
+            role: extra.role,
+            name: clean_name,
+            value: None,
+            landmark: lm,
+            frame_id: "top".to_string(),
+            depth: 1,
+            sibling_ordinal: ord,
+            interactive: true,
+            disabled: false,
+            checked: None,
+            expanded: None,
+            stable_key,
+        });
+    }
+
+    let (_, structure_hash) = kite_ctx::browser_cache::compute_ax_hashes(&kept_nodes);
+    let header = if prior_index.title.trim().is_empty() {
+        format!("RootWebArea \"{}\"", prior_index.url)
+    } else {
+        format!(
+            "RootWebArea \"{}\" ({})",
+            truncate_chars(&prior_index.title, 120),
+            prior_index.url
+        )
+    };
+    let mut full_text = String::with_capacity(header.len() + lines.len() * 48);
+    full_text.push_str(&header);
+    for l in &lines {
+        full_text.push('\n');
+        full_text.push_str(l);
+    }
+
+    let index = AxSnapshotIndex {
+        url: prior_index.url.clone(),
+        title: prior_index.title.clone(),
+        structure_hash,
+        landmark_keys: prior_index.landmark_keys.clone(),
+        refs: refs_map,
+        nodes: kept_nodes.clone(),
+    };
+
+    (kept_nodes, index, full_text)
+}
+
 /// Resolves a `@eN` ref, role+name, or locator spec against an `AxSnapshotIndex`.
 pub fn resolve_locator_in_index<'a>(
     index: &'a AxSnapshotIndex,
@@ -1008,13 +1681,165 @@ pub async fn set_viewport_emulation(
         json!({
             "width": width.clamp(320, 3840),
             "height": height.clamp(320, 2160),
-            "deviceScaleFactor": 1.0,
+            "deviceScaleFactor": 0,
             "mobile": mobile,
         }),
         4000,
     )
     .await
     .map(|_| ())
+}
+
+async fn await_policy_approval(
+    app: Option<&tauri::AppHandle>,
+    kind: ApprovalKind,
+    url: &str,
+    rule_hint: &str,
+    reason: &str,
+    surface_id: Option<&str>,
+    thread_id: Option<&str>,
+    request: &Value,
+) -> Result<(), Value> {
+    if is_session_approved(kind, rule_hint) {
+        return Ok(());
+    }
+
+    let wait_for_approval = request
+        .get("waitForApproval")
+        .or_else(|| request.get("wait_for_approval"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let (meta, rx) = enqueue_approval(kind, url, rule_hint, reason, surface_id, thread_id);
+    if let Some(app_handle) = app {
+        let _ = tauri::Emitter::emit(app_handle, "browser:approval-requested", &meta);
+    }
+
+    if app.is_none() || !wait_for_approval {
+        if app.is_none() {
+            cancel_pending_approval(&meta.id);
+        }
+        return Err(json!({
+            "ok": false,
+            "requiresApproval": true,
+            "decision": "ask",
+            "approvalId": meta.id,
+            "kind": kind,
+            "reason": reason,
+            "ruleHint": rule_hint
+        }));
+    }
+
+    let timeout_ms = request
+        .get("approvalTimeoutMs")
+        .or_else(|| request.get("approval_timeout_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(120_000)
+        .clamp(100, 300_000);
+
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+        Ok(Ok(ApprovalResolution::AllowOnce)) | Ok(Ok(ApprovalResolution::AllowDomain)) => Ok(()),
+        Ok(Ok(ApprovalResolution::Deny)) => Err(json!({
+            "ok": false,
+            "blocked": true,
+            "decision": "deny",
+            "reason": format!("User denied browser action on {rule_hint}")
+        })),
+        Ok(Err(_)) | Err(_) => {
+            cancel_pending_approval(&meta.id);
+            Err(json!({
+                "ok": false,
+                "requiresApproval": true,
+                "timedOut": true,
+                "decision": "ask",
+                "approvalId": meta.id,
+                "reason": reason,
+                "ruleHint": rule_hint
+            }))
+        }
+    }
+}
+
+pub async fn wait_for_navigation_ready(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    target_url: &str,
+    wait_until: &str,
+    timeout_ms: u64,
+) -> bool {
+    let mode = wait_until.trim().to_ascii_lowercase();
+    if mode == "none" {
+        return true;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(200, 30_000));
+    let target_is_blank = target_url.trim().eq_ignore_ascii_case("about:blank");
+    let mut idle_since: Option<Instant> = None;
+
+    while Instant::now() < deadline {
+        if browser::is_agent_takeover_requested(surface_id) {
+            return false;
+        }
+        let eval = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({
+                "expression": "JSON.stringify({ ready: document.readyState || '', href: location.href || '' })",
+                "returnByValue": true
+            }),
+            2000,
+        )
+        .await;
+        if let Ok(val) = eval {
+            if let Some(raw) = val
+                .get("result")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+            {
+                if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                    let ready = parsed
+                        .get("ready")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let href = parsed
+                        .get("href")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let loading_flag = browser::surface_loading_state(surface_id)
+                        .map(|(loading, _, _)| loading)
+                        .unwrap_or(false);
+                    let url_ready = target_is_blank || (!href.is_empty() && href != "about:blank");
+                    if url_ready {
+                        if mode == "domcontentloaded"
+                            && (ready == "interactive" || ready == "complete")
+                        {
+                            return true;
+                        }
+                        let doc_loaded = ready == "complete" && !loading_flag;
+                        if doc_loaded && mode != "networkidle" {
+                            return true;
+                        }
+                        if doc_loaded && mode == "networkidle" {
+                            let inflight_empty = telemetry_map()
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(surface_id).map(|st| st.in_flight.is_empty()))
+                                .unwrap_or(true);
+                            if inflight_empty {
+                                let start = idle_since.get_or_insert_with(Instant::now);
+                                if start.elapsed() >= Duration::from_millis(350) {
+                                    return true;
+                                }
+                            } else {
+                                idle_since = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 async fn read_page_meta(webview: &tauri::Webview) -> (String, String) {
@@ -1052,31 +1877,42 @@ async fn read_page_meta(webview: &tauri::Webview) -> (String, String) {
     (String::new(), String::new())
 }
 
-async fn resolve_center_point(
+async fn resolve_target_box(
     webview: &tauri::Webview,
     surface_id: &str,
     step: &Value,
-) -> Result<(f64, f64), String> {
+    prefix: &str,
+) -> Result<(f64, f64, Option<(f64, f64, f64, f64)>), String> {
+    let x_key = if prefix.is_empty() { "x".to_string() } else { format!("{prefix}X") };
+    let y_key = if prefix.is_empty() { "y".to_string() } else { format!("{prefix}Y") };
     if let (Some(x), Some(y)) = (
-        step.get("x").and_then(Value::as_f64),
-        step.get("y").and_then(Value::as_f64),
+        step.get(&x_key).and_then(Value::as_f64),
+        step.get(&y_key).and_then(Value::as_f64),
     ) {
-        return Ok((x, y));
+        return Ok((x, y, None));
     }
 
-    let ref_str = step
-        .get("ref")
-        .or_else(|| step.get("refId"))
-        .and_then(Value::as_str);
-    let locator: Option<LocatorSpec> = step
-        .get("locator")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let ref_key = if prefix.is_empty() { "ref".to_string() } else { format!("{prefix}Ref") };
+    let ref_id_key = if prefix.is_empty() { "refId".to_string() } else { format!("{prefix}RefId") };
+    let sel_key = if prefix.is_empty() { "selector".to_string() } else { format!("{prefix}Selector") };
 
-    let backend_node_id = {
+    let ref_str = step
+        .get(&ref_key)
+        .or_else(|| step.get(&ref_id_key))
+        .and_then(Value::as_str);
+    let locator: Option<LocatorSpec> = if prefix.is_empty() {
+        step.get("locator")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+    } else {
+        None
+    };
+
+    let (backend_node_id, ref_css_fallback, ref_rect) = {
         let map = ax_index_map().lock().unwrap();
         map.get(surface_id)
             .and_then(|idx| resolve_locator_in_index(idx, ref_str, locator.as_ref()))
-            .and_then(|r| r.backend_dom_node_id)
+            .map(|r| (r.backend_dom_node_id, r.css_fallback.clone(), r.rect))
+            .unwrap_or((None, None, None))
     };
 
     if let Some(backend_id) = backend_node_id {
@@ -1105,22 +1941,23 @@ async fn resolve_center_point(
                     let y0 = quad[1].as_f64().unwrap_or(0.0);
                     let x2 = quad[4].as_f64().unwrap_or(x0);
                     let y2 = quad[5].as_f64().unwrap_or(y0);
-                    return Ok(((x0 + x2) / 2.0, (y0 + y2) / 2.0));
+                    let w = (x2 - x0).abs();
+                    let h = (y2 - y0).abs();
+                    return Ok(((x0 + x2) / 2.0, (y0 + y2) / 2.0, Some((x0, y0, w, h))));
                 }
             }
         }
     }
 
     let selector = step
-        .get("selector")
+        .get(&sel_key)
         .and_then(Value::as_str)
-        .or_else(|| locator.as_ref().and_then(|l| l.css_fallback.as_deref()));
+        .map(str::to_string)
+        .or(ref_css_fallback)
+        .or_else(|| locator.as_ref().and_then(|l| l.css_fallback.clone()));
 
     if let Some(sel) = selector {
-        let sel_json = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
-        let expr = format!(
-            "(() => {{ const el = document.querySelector({sel_json}); if (!el) return null; el.scrollIntoView({{ block: 'center', inline: 'center' }}); const r = el.getBoundingClientRect(); return {{ x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }}; }})()"
-        );
+        let expr = deep_query_center_script(&sel);
         let res = call_cdp(
             webview,
             "Runtime.evaluate",
@@ -1134,16 +1971,44 @@ async fn resolve_center_point(
                 obj.get("x").and_then(Value::as_f64),
                 obj.get("y").and_then(Value::as_f64),
             ) {
-                return Ok((x, y));
+                let w = obj.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                let h = obj.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                let rbox = if w > 0.0 && h > 0.0 {
+                    Some((x - w / 2.0, y - h / 2.0, w, h))
+                } else {
+                    ref_rect
+                };
+                return Ok((x, y, rbox));
             }
         }
         return Err(format!("Element not found for selector `{sel}`"));
     }
 
+    if let Some((rx, ry, rw, rh)) = ref_rect {
+        if rw > 0.0 && rh > 0.0 {
+            return Ok((rx + rw / 2.0, ry + rh / 2.0, Some((rx, ry, rw, rh))));
+        }
+    }
+
     Err("Target element not resolved: provide `ref`, `selector`, `locator`, or `(x, y)` coordinates.".to_string())
 }
 
-async fn dispatch_mouse_click(webview: &tauri::Webview, x: f64, y: f64, click_count: u32) -> Result<(), String> {
+async fn resolve_center_point(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    step: &Value,
+) -> Result<(f64, f64), String> {
+    let (x, y, _) = resolve_target_box(webview, surface_id, step, "").await?;
+    Ok((x, y))
+}
+
+async fn dispatch_mouse_click_button(
+    webview: &tauri::Webview,
+    x: f64,
+    y: f64,
+    button: &str,
+    click_count: u32,
+) -> Result<(), String> {
     call_cdp(
         webview,
         "Input.dispatchMouseEvent",
@@ -1154,42 +2019,35 @@ async fn dispatch_mouse_click(webview: &tauri::Webview, x: f64, y: f64, click_co
     call_cdp(
         webview,
         "Input.dispatchMouseEvent",
-        json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": click_count }),
+        json!({ "type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count }),
         3000,
     )
     .await?;
     call_cdp(
         webview,
         "Input.dispatchMouseEvent",
-        json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": click_count }),
+        json!({ "type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count }),
         3000,
     )
     .await?;
     Ok(())
 }
 
+async fn dispatch_mouse_click(webview: &tauri::Webview, x: f64, y: f64, click_count: u32) -> Result<(), String> {
+    dispatch_mouse_click_button(webview, x, y, "left", click_count).await
+}
+
 async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> Result<(), String> {
-    let (code, vk) = match key {
-        "Enter" => ("Enter", 13),
-        "Escape" => ("Escape", 27),
-        "Tab" => ("Tab", 9),
-        "Backspace" => ("Backspace", 8),
-        "Delete" => ("Delete", 46),
-        "ArrowUp" => ("ArrowUp", 38),
-        "ArrowDown" => ("ArrowDown", 40),
-        "ArrowLeft" => ("ArrowLeft", 37),
-        "ArrowRight" => ("ArrowRight", 39),
-        "Space" | " " => ("Space", 32),
-        other => (other, 0),
-    };
+    let combo = parse_key_combo(key);
     call_cdp(
         webview,
         "Input.dispatchKeyEvent",
         json!({
             "type": "keyDown",
-            "key": key,
-            "code": code,
-            "windowsVirtualKeyCode": vk
+            "key": combo.key,
+            "code": combo.code,
+            "windowsVirtualKeyCode": combo.windows_virtual_key_code,
+            "modifiers": combo.modifiers
         }),
         3000,
     )
@@ -1199,9 +2057,10 @@ async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> Result<(), S
         "Input.dispatchKeyEvent",
         json!({
             "type": "keyUp",
-            "key": key,
-            "code": code,
-            "windowsVirtualKeyCode": vk
+            "key": combo.key,
+            "code": combo.code,
+            "windowsVirtualKeyCode": combo.windows_virtual_key_code,
+            "modifiers": combo.modifiers
         }),
         3000,
     )
@@ -1209,7 +2068,697 @@ async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> Result<(), S
     Ok(())
 }
 
+async fn fetch_merged_ax_tree(
+    webview: &tauri::Webview,
+    top_origin: &str,
+    allow_cross_origin_iframes: bool,
+) -> Result<Value, String> {
+    let mut raw_ax = call_cdp(
+        webview,
+        "Accessibility.getFullAXTree",
+        json!({ "depth": 18 }),
+        DEFAULT_CDP_TIMEOUT_MS,
+    )
+    .await?;
+
+    let Ok(frame_tree) = call_cdp(webview, "Page.getFrameTree", json!({}), 3000).await else {
+        return Ok(raw_ax);
+    };
+
+    let mut child_frames: Vec<(String, String)> = Vec::new();
+    fn collect_child_frames(node: &Value, is_root: bool, out: &mut Vec<(String, String)>) {
+        if !is_root {
+            if let Some(frame) = node.get("frame") {
+                if let (Some(fid), Some(furl)) = (
+                    frame.get("id").and_then(Value::as_str),
+                    frame.get("url").and_then(Value::as_str),
+                ) {
+                    if !fid.is_empty() && !furl.starts_with("about:") {
+                        out.push((fid.to_string(), furl.to_string()));
+                    }
+                }
+            }
+        }
+        if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
+            for child in children {
+                if out.len() >= 8 {
+                    break;
+                }
+                collect_child_frames(child, false, out);
+            }
+        }
+    }
+    if let Some(ft) = frame_tree.get("frameTree") {
+        collect_child_frames(ft, true, &mut child_frames);
+    }
+    if child_frames.is_empty() {
+        return Ok(raw_ax);
+    }
+
+    let mut merged_nodes = raw_ax
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut extra_root_children: Vec<Value> = Vec::new();
+
+    for (idx, (fid, furl)) in child_frames.into_iter().enumerate() {
+        let same_origin = extract_origin(&furl) == top_origin;
+        if !same_origin && !allow_cross_origin_iframes {
+            continue;
+        }
+        let Ok(child_ax) = call_cdp(
+            webview,
+            "Accessibility.getFullAXTree",
+            json!({ "frameId": fid, "depth": 14 }),
+            3500,
+        )
+        .await
+        else {
+            continue;
+        };
+        let Some(nodes) = child_ax.get("nodes").and_then(Value::as_array) else {
+            continue;
+        };
+        let prefix = format!("f{idx}:");
+        for (nidx, node) in nodes.iter().enumerate() {
+            let mut cloned = node.clone();
+            if let Some(obj) = cloned.as_object_mut() {
+                let nid = obj
+                    .get("nodeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let new_nid = format!("{prefix}{nid}");
+                if nidx == 0 {
+                    extra_root_children.push(json!(new_nid.clone()));
+                }
+                obj.insert("nodeId".to_string(), json!(new_nid));
+                obj.insert("frameId".to_string(), json!(fid.clone()));
+                if let Some(cids) = obj.get("childIds").and_then(Value::as_array) {
+                    let mapped_cids: Vec<Value> = cids
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|c| json!(format!("{prefix}{c}")))
+                        .collect();
+                    obj.insert("childIds".to_string(), Value::Array(mapped_cids));
+                }
+            }
+            merged_nodes.push(cloned);
+        }
+    }
+
+    if !extra_root_children.is_empty() {
+        if let Some(root_obj) = merged_nodes.first_mut().and_then(Value::as_object_mut) {
+            let mut cids = root_obj
+                .get("childIds")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            cids.extend(extra_root_children);
+            root_obj.insert("childIds".to_string(), Value::Array(cids));
+        }
+    }
+    raw_ax["nodes"] = Value::Array(merged_nodes);
+    Ok(raw_ax)
+}
+
+async fn scan_dom_interactive_geometry(webview: &tauri::Webview) -> Vec<DomInteractiveRect> {
+    let Ok(eval) = call_cdp(
+        webview,
+        "Runtime.evaluate",
+        json!({
+            "expression": SCAN_INTERACTIVE_GEOMETRY_JS,
+            "returnByValue": true
+        }),
+        4000,
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    let Some(raw) = eval
+        .get("result")
+        .and_then(|r| r.get("value"))
+        .and_then(Value::as_str)
+    else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("elements").cloned())
+        .and_then(|elems| serde_json::from_value::<Vec<DomInteractiveRect>>(elems).ok())
+        .unwrap_or_default()
+}
+
+fn format_ax_node_compact_line(n: &AxNode) -> String {
+    let indent = "  ".repeat(n.depth.min(8));
+    let mut line = format!("{indent}- {}", n.role);
+    if !n.name.is_empty() {
+        line.push_str(&format!(" \"{}\"", truncate_chars(&n.name, 120)));
+    }
+    if let Some(ref rid) = n.ref_id {
+        line.push_str(&format!(" [ref={rid}]"));
+    }
+    if let Some(ref val) = n.value {
+        if !val.is_empty() {
+            line.push_str(&format!(" val=\"{}\"", truncate_chars(val, 80)));
+        }
+    }
+    if n.disabled {
+        line.push_str(" [disabled]");
+    }
+    if let Some(c) = n.checked {
+        line.push_str(if c { " [checked]" } else { " [unchecked]" });
+    }
+    if let Some(e) = n.expanded {
+        line.push_str(if e { " [expanded]" } else { " [collapsed]" });
+    }
+    line
+}
+
+fn filter_snapshot_nodes(
+    nodes: &[AxNode],
+    index: &AxSnapshotIndex,
+    opts: &SnapshotFilterOptions,
+) -> (Vec<AxNode>, usize) {
+    let mut selected: Vec<AxNode> = nodes.to_vec();
+
+    if let Some(ref raw_scope) = opts.scope {
+        let trimmed = raw_scope.trim();
+        let ref_candidate = trimmed.trim_start_matches('@').trim_start_matches("ref=");
+        if ref_candidate.starts_with('e') && ref_candidate[1..].chars().all(|c| c.is_ascii_digit()) {
+            if let Some(pos) = selected
+                .iter()
+                .position(|n| n.ref_id.as_deref() == Some(ref_candidate))
+            {
+                let base_depth = selected[pos].depth;
+                let mut scoped = vec![selected[pos].clone()];
+                for node in &selected[pos + 1..] {
+                    if node.depth <= base_depth {
+                        break;
+                    }
+                    scoped.push(node.clone());
+                }
+                selected = scoped;
+            }
+        } else {
+            let scope_lc = trimmed.to_ascii_lowercase();
+            let mut scoped = Vec::new();
+            let mut in_role_subtree_depth: Option<usize> = None;
+            for node in &selected {
+                let role_lc = node.role.to_ascii_lowercase();
+                let lm_matches = node
+                    .landmark
+                    .as_deref()
+                    .is_some_and(|lm| lm.eq_ignore_ascii_case(&scope_lc));
+                if let Some(d) = in_role_subtree_depth {
+                    if node.depth > d {
+                        scoped.push(node.clone());
+                        continue;
+                    }
+                    in_role_subtree_depth = None;
+                }
+                if role_lc == scope_lc {
+                    in_role_subtree_depth = Some(node.depth);
+                    scoped.push(node.clone());
+                } else if lm_matches {
+                    scoped.push(node.clone());
+                }
+            }
+            if !scoped.is_empty() {
+                selected = scoped;
+            }
+        }
+    }
+
+    if opts.viewport_only {
+        selected.retain(|n| {
+            if let Some(ref rid) = n.ref_id {
+                if let Some(ir) = index.refs.get(rid) {
+                    return ir.in_viewport || is_landmark_role(&n.role);
+                }
+            }
+            !n.interactive
+                && (is_landmark_role(&n.role)
+                    || matches!(
+                        n.role.to_ascii_lowercase().as_str(),
+                        "heading" | "alert" | "status"
+                    ))
+        });
+    }
+
+    if let Some(ref q) = opts.query {
+        let q_lc = q.to_ascii_lowercase();
+        selected.retain(|n| {
+            n.name.to_ascii_lowercase().contains(&q_lc)
+                || n.value
+                    .as_deref()
+                    .is_some_and(|v| v.to_ascii_lowercase().contains(&q_lc))
+                || n.role.to_ascii_lowercase().contains(&q_lc)
+        });
+    }
+
+    let mut omitted = 0usize;
+    if let Some(max_n) = opts.max_nodes {
+        if selected.len() > max_n {
+            omitted = selected.len() - max_n;
+            selected.truncate(max_n);
+        }
+    }
+
+    (selected, omitted)
+}
+
+fn push_bounded_unique(vec: &mut Vec<String>, item: String, max_len: usize) {
+    let trimmed = item.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !vec.iter().any(|existing| existing == trimmed) {
+        if vec.len() >= max_len {
+            vec.remove(0);
+        }
+        vec.push(trimmed.to_string());
+    }
+}
+
+fn read_origin_atlas(engine: &ContextEngine, origin: &str) -> Option<Value> {
+    if origin.trim().is_empty() || origin == "local" {
+        return None;
+    }
+    if let Ok(cache) = origin_atlas_cache().lock() {
+        if let Some(state) = cache.get(origin) {
+            return serde_json::to_value(state).ok();
+        }
+    }
+    let key = format!("browser:origin:{origin}:atlas");
+    let raw = engine
+        .shared()
+        .get(ContextScope::Project, "browser-atlas", &key, true)
+        .ok()
+        .flatten()?;
+    let state = serde_json::from_str::<OriginAtlasState>(&raw).ok()?;
+    if let Ok(mut cache) = origin_atlas_cache().lock() {
+        cache.insert(origin.to_string(), state.clone());
+    }
+    serde_json::to_value(state).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_origin_atlas(
+    engine: &ContextEngine,
+    origin: &str,
+    canonical_route: &str,
+    chrome_hash: Option<&str>,
+    surface_id: &str,
+    agent: &str,
+    provider: &str,
+    model: &str,
+) {
+    if origin.trim().is_empty() || origin == "local" {
+        return;
+    }
+    let route_path = canonical_route
+        .strip_prefix(origin)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(canonical_route)
+        .to_string();
+
+    let net_errors: Vec<String> = telemetry_map()
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(surface_id).map(|st| {
+                st.network
+                    .iter()
+                    .filter(|n| n.failed || n.status.is_some_and(|s| s >= 400))
+                    .map(|n| format!("{} {} ({})", n.method, n.url.strip_prefix(origin).unwrap_or(&n.url), n.status.unwrap_or(0)))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+
+    let key = format!("browser:origin:{origin}:atlas");
+    let mut state = origin_atlas_cache()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(origin).cloned())
+        .or_else(|| {
+            engine
+                .shared()
+                .get(ContextScope::Project, "browser-atlas", &key, true)
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<OriginAtlasState>(&raw).ok())
+        })
+        .unwrap_or_else(|| OriginAtlasState {
+            origin: origin.to_string(),
+            ..Default::default()
+        });
+
+    let before = state.clone();
+    push_bounded_unique(&mut state.routes, route_path, 20);
+    if let Some(ch) = chrome_hash {
+        push_bounded_unique(&mut state.chrome_hashes, ch.to_string(), 8);
+    }
+    for ep in net_errors {
+        push_bounded_unique(&mut state.error_endpoints, ep, 10);
+    }
+    if state == before {
+        return;
+    }
+
+    if let Ok(mut cache) = origin_atlas_cache().lock() {
+        cache.insert(origin.to_string(), state.clone());
+    }
+    if let Ok(serialized) = serde_json::to_string(&state) {
+        let _ = engine.share_put_with_telemetry(
+            ContextScope::Project,
+            "browser-atlas",
+            &key,
+            &serialized,
+            agent,
+            provider,
+            None,
+            "browser-atlas",
+            model,
+        );
+    }
+}
+
+fn strip_nested_host_facts(snap: Option<Value>) -> Option<Value> {
+    snap.map(|mut v| {
+        if let Some(obj) = v.as_object_mut() {
+            obj.remove("hostFacts");
+        }
+        v
+    })
+}
+
+fn compress_browser_value_payload(
+    val: Value,
+    kind_label: &str,
+    session_id: &str,
+    agent: &str,
+    provider: &str,
+    model: &str,
+    origin: &str,
+) -> (Value, Option<String>) {
+    let serialized = match &val {
+        Value::String(s) => s.clone(),
+        _ => serde_json::to_string(&val).unwrap_or_default(),
+    };
+    if serialized.len() <= 1500 {
+        return (val, None);
+    }
+    let Ok(engine) = ContextEngine::open_default() else {
+        return (val, None);
+    };
+    let raw_tokens = estimate_tokens(&serialized);
+    let preview: String = serialized.chars().take(240).collect();
+    let ccr_hash = engine
+        .ccr()
+        .put(&serialized, &preview, &format!("browser_{kind_label}"), origin)
+        .ok();
+
+    let compressed_str = if !matches!(val, Value::String(_)) {
+        SmartCrusher::default()
+            .crush(&serialized, Some(engine.ccr()))
+            .map(|c| c.output)
+            .unwrap_or_else(|_| compact_lossless(&serialized, ContentKind::Json))
+    } else {
+        let folded = compact_lossless(&serialized, ContentKind::Text);
+        if folded.chars().count() > 1200 {
+            let head: String = folded.chars().take(750).collect();
+            let tail: String = folded
+                .chars()
+                .rev()
+                .take(250)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let ccr_tag = ccr_hash
+                .as_deref()
+                .map(|h| format!("<<ccr:{h}>>"))
+                .unwrap_or_default();
+            format!("{head}\n... [truncated {} chars {ccr_tag}] ...\n{tail}", folded.chars().count().saturating_sub(1000))
+        } else {
+            folded
+        }
+    };
+
+    let comp_tokens = estimate_tokens(&compressed_str);
+    if comp_tokens >= raw_tokens && compressed_str.len() >= serialized.len() {
+        return (val, ccr_hash);
+    }
+
+    let _ = engine.ledger().record(&LedgerEventInput {
+        session_id: session_id.to_string(),
+        agent: agent.to_string(),
+        provider: provider.to_string(),
+        model: model.to_string(),
+        category: "browser".to_string(),
+        command_or_tool: format!("browser:{kind_label}_crush"),
+        raw_tokens,
+        compressed_tokens: comp_tokens,
+        cache_hit: false,
+        overhead_ms: 1,
+    });
+    let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+        session_id: session_id.to_string(),
+        thread_id: None,
+        agent: agent.to_string(),
+        provider: provider.to_string(),
+        model: model.to_string(),
+        origin: origin.to_string(),
+        op_kind: format!("{kind_label}_crush"),
+        raw_tokens,
+        delivered_tokens: comp_tokens,
+        ..Default::default()
+    });
+
+    (Value::String(compressed_str), ccr_hash)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeanNetworkItem {
+    method: String,
+    status: Option<u16>,
+    url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_type: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_text: Option<String>,
+}
+
+fn is_static_asset_type(resource_type: Option<&str>) -> bool {
+    resource_type.is_some_and(|rt| {
+        matches!(
+            rt.to_ascii_lowercase().as_str(),
+            "script" | "stylesheet" | "font" | "image" | "media" | "manifest" | "other"
+        )
+    })
+}
+
+fn build_lean_network_payload(
+    entries: &[NetworkEntry],
+    include_headers: bool,
+    only_errors: bool,
+) -> Value {
+    let filtered: Vec<&NetworkEntry> = if only_errors {
+        entries
+            .iter()
+            .filter(|n| n.failed || n.status.is_some_and(|s| s >= 400))
+            .collect()
+    } else {
+        entries.iter().collect()
+    };
+
+    if include_headers {
+        return json!(filtered);
+    }
+
+    let mut items = Vec::new();
+    let mut omitted_static = 0usize;
+    for entry in filtered {
+        let is_err = entry.failed || entry.status.is_some_and(|s| s >= 400);
+        if !only_errors && !is_err && is_static_asset_type(entry.resource_type.as_deref()) {
+            omitted_static += 1;
+            continue;
+        }
+        items.push(LeanNetworkItem {
+            method: entry.method.clone(),
+            status: entry.status,
+            url: entry.url.clone(),
+            resource_type: entry.resource_type.clone(),
+            failed: entry.failed,
+            error_text: entry.error_text.clone(),
+        });
+    }
+    json!({
+        "entries": items,
+        "omittedStaticAssets": omitted_static,
+    })
+}
+
+fn dedup_console_entries(entries: &[ConsoleEntry]) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let mut index_by_key: HashMap<(String, String, Option<String>), usize> = HashMap::new();
+    for entry in entries {
+        let key = (
+            entry.level.clone(),
+            entry.text.clone(),
+            entry.source.clone(),
+        );
+        if let Some(&idx) = index_by_key.get(&key) {
+            if let Some(obj) = out[idx].as_object_mut() {
+                let prev = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
+                obj.insert("count".to_string(), json!(prev + 1));
+            }
+        } else {
+            index_by_key.insert(key, out.len());
+            out.push(json!({
+                "level": entry.level,
+                "text": entry.text,
+                "source": entry.source,
+                "line": entry.line,
+                "count": 1
+            }));
+        }
+    }
+    Value::Array(out)
+}
+
 /// Captures a snapshot via in-process CDP and compresses/diffs it through `kite-ctx`.
+fn record_telemetry_compression(
+    kind: &str,
+    session_id: &str,
+    thread_id: Option<&str>,
+    agent: &str,
+    provider: &str,
+    model: &str,
+    origin: &str,
+    raw_tokens: usize,
+    delivered_tokens: usize,
+) {
+    if let Ok(engine) = ContextEngine::open_default() {
+        if raw_tokens > 0 && delivered_tokens < raw_tokens {
+            let _ = engine.ledger().record(&LedgerEventInput {
+                session_id: session_id.to_string(),
+                agent: agent.to_string(),
+                provider: provider.to_string(),
+                model: model.to_string(),
+                category: "browser".to_string(),
+                command_or_tool: format!("browser:{kind}_crush"),
+                raw_tokens,
+                compressed_tokens: delivered_tokens,
+                cache_hit: false,
+                overhead_ms: 1,
+            });
+        }
+        let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+            session_id: session_id.to_string(),
+            thread_id: thread_id.map(str::to_string),
+            agent: agent.to_string(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+            origin: origin.to_string(),
+            op_kind: kind.to_string(),
+            raw_tokens,
+            delivered_tokens,
+            ..Default::default()
+        });
+    }
+}
+
+fn format_telemetry_action_response(
+    action: &str,
+    surface_id: &str,
+    raw_entries_json: &str,
+    lean_payload: Value,
+    origin: &str,
+    deduplicated: bool,
+    session_id: &str,
+    thread_id: Option<&str>,
+    agent: &str,
+    provider: &str,
+    model: &str,
+) -> Value {
+    let raw_tokens = estimate_tokens(raw_entries_json);
+    let lean_json = serde_json::to_string(&lean_payload).unwrap_or_default();
+    let lean_tokens = estimate_tokens(&lean_json);
+    let engine_opt = ContextEngine::open_default().ok();
+
+    let raw_ccr_hash = if raw_entries_json.len() >= 512 && lean_json.len() < raw_entries_json.len() {
+        engine_opt.as_ref().and_then(|eng| {
+            let preview: String = raw_entries_json.chars().take(240).collect();
+            eng.ccr()
+                .put(raw_entries_json, &preview, &format!("browser_{action}_raw"), origin)
+                .ok()
+        })
+    } else {
+        None
+    };
+
+    if lean_json.len() >= 1024 {
+        if let Some(ref eng) = engine_opt {
+            if let Ok(crushed) = SmartCrusher::default().crush(&lean_json, Some(eng.ccr())) {
+                if crushed.compressed_tokens < lean_tokens {
+                    record_telemetry_compression(
+                        action,
+                        session_id,
+                        thread_id,
+                        agent,
+                        provider,
+                        model,
+                        origin,
+                        raw_tokens,
+                        crushed.compressed_tokens,
+                    );
+                    return json!({
+                        "ok": true,
+                        "action": action,
+                        "surfaceId": surface_id,
+                        "compressed": true,
+                        "stage": crushed.stage,
+                        "ccrHash": crushed.ccr_hash.or(raw_ccr_hash),
+                        "output": crushed.output
+                    });
+                }
+            }
+        }
+    }
+
+    record_telemetry_compression(
+        action,
+        session_id,
+        thread_id,
+        agent,
+        provider,
+        model,
+        origin,
+        raw_tokens,
+        lean_tokens,
+    );
+    let mut resp = json!({
+        "ok": true,
+        "action": action,
+        "surfaceId": surface_id,
+        "compressed": lean_tokens < raw_tokens,
+        "deduplicated": deduplicated,
+        "data": lean_payload
+    });
+    if let (Some(h), Some(obj)) = (raw_ccr_hash, resp.as_object_mut()) {
+        obj.insert("ccrHash".to_string(), json!(h));
+    }
+    resp
+}
+
 pub async fn capture_ax_snapshot(
     webview: &tauri::Webview,
     surface_id: &str,
@@ -1220,7 +2769,34 @@ pub async fn capture_ax_snapshot(
     provider: &str,
     model: &str,
 ) -> Result<Value, String> {
+    capture_ax_snapshot_with_options(
+        webview,
+        surface_id,
+        session_id,
+        mode,
+        fresh,
+        SnapshotFilterOptions::default(),
+        agent,
+        provider,
+        model,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn capture_ax_snapshot_with_options(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    session_id: &str,
+    mode: BrowserReadMode,
+    fresh: bool,
+    filter_opts: SnapshotFilterOptions,
+    agent: &str,
+    provider: &str,
+    model: &str,
+) -> Result<Value, String> {
     ensure_telemetry_attached(surface_id, webview).await?;
+    auto_dismiss_dialog_if_present(webview, surface_id).await;
     let (live_url, title) = read_page_meta(webview).await;
     if !title.is_empty() {
         browser::update_surface_title(surface_id, &title);
@@ -1232,6 +2808,8 @@ pub async fn capture_ax_snapshot(
     } else {
         live_url.clone()
     };
+    record_tab_visited_origin(surface_id, &effective_url);
+
     if let Some(sensitive) =
         browser_policy::detect_sensitive_page(&effective_url, Some(&title), None)
     {
@@ -1247,24 +2825,120 @@ pub async fn capture_ax_snapshot(
             "surfaceId": surface_id,
             "url": effective_url,
             "title": title,
-            "reason": reason
+            "reason": reason,
+            "hostFacts": build_tab_host_facts(surface_id, &effective_url)
         }));
     }
 
-    let raw_ax = call_cdp(
-        webview,
-        "Accessibility.getFullAXTree",
-        json!({ "depth": 18 }),
-        DEFAULT_CDP_TIMEOUT_MS,
-    )
-    .await?;
+    let policy = load_policy_from_disk().unwrap_or_default();
+    let origin = extract_origin(&effective_url);
+    let canonical_route = canonicalize_route(&effective_url);
+    let raw_ax = fetch_merged_ax_tree(webview, &origin, policy.allow_cross_origin_iframes).await?;
 
     let interactive_only = matches!(mode, BrowserReadMode::InteractiveOnly);
-    let (ax_nodes, index, raw_text) =
+    let (parsed_nodes, parsed_index, parsed_text) =
         parse_cdp_ax_tree(&raw_ax, &effective_url, &title, interactive_only);
+
+    let dom_rects = scan_dom_interactive_geometry(webview).await;
+    let (ax_nodes, index, raw_text) = if dom_rects.is_empty() {
+        (parsed_nodes, parsed_index, parsed_text)
+    } else {
+        finalize_ax_with_dom_geometry(parsed_nodes, &parsed_index, &dom_rects)
+    };
 
     let ref_count = index.refs.len();
     let structure_hash = index.structure_hash.clone();
+
+    if filter_opts.is_active() {
+        let (filtered_nodes, omitted) = filter_snapshot_nodes(&ax_nodes, &index, &filter_opts);
+        if let Ok(mut map) = ax_index_map().lock() {
+            map.insert(surface_id.to_string(), index);
+        }
+        let raw_tokens = estimate_tokens(&raw_text);
+        let engine_opt = ContextEngine::open_default().ok();
+        let ccr_hash = engine_opt.as_ref().and_then(|eng| {
+            let preview: String = raw_text.chars().take(240).collect();
+            eng.ccr()
+                .put(&raw_text, &preview, "browser_snapshot", &canonical_route)
+                .ok()
+        });
+
+        let mut lines = Vec::with_capacity(filtered_nodes.len() + 2);
+        let header = if title.trim().is_empty() {
+            format!("RootWebArea \"{effective_url}\" [scoped]")
+        } else {
+            format!("RootWebArea \"{}\" ({effective_url}) [scoped]", truncate_chars(&title, 120))
+        };
+        lines.push(header);
+        for node in &filtered_nodes {
+            lines.push(format_ax_node_compact_line(node));
+        }
+        if omitted > 0 {
+            let ccr_tag = ccr_hash
+                .as_deref()
+                .map(|h| format!(" — <<ccr:{h}>>"))
+                .unwrap_or_default();
+            lines.push(format!("... [+{omitted} omitted nodes{ccr_tag}]"));
+        }
+        let scoped_text = lines.join("\n");
+        let delivered_tokens = estimate_tokens(&scoped_text);
+        let tokens_saved = raw_tokens.saturating_sub(delivered_tokens);
+
+        if let Some(ref engine) = engine_opt {
+            update_origin_atlas(
+                engine,
+                &origin,
+                &canonical_route,
+                None,
+                surface_id,
+                agent,
+                provider,
+                model,
+            );
+            let _ = engine.ledger().record(&LedgerEventInput {
+                session_id: session_id.to_string(),
+                agent: agent.to_string(),
+                provider: provider.to_string(),
+                model: model.to_string(),
+                category: "browser".to_string(),
+                command_or_tool: "browser:snapshot_scoped".to_string(),
+                raw_tokens,
+                compressed_tokens: delivered_tokens,
+                cache_hit: false,
+                overhead_ms: 1,
+            });
+            let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+                session_id: session_id.to_string(),
+                thread_id: None,
+                agent: agent.to_string(),
+                provider: provider.to_string(),
+                model: model.to_string(),
+                origin: origin.clone(),
+                op_kind: "snapshot_scoped".to_string(),
+                raw_tokens,
+                delivered_tokens,
+                ..Default::default()
+            });
+        }
+
+        return Ok(json!({
+            "ok": true,
+            "surfaceId": surface_id,
+            "url": effective_url,
+            "title": title,
+            "outcome": "scoped",
+            "snapshot": scoped_text,
+            "structureHash": structure_hash,
+            "ccrHash": ccr_hash,
+            "rawTokens": raw_tokens,
+            "deliveredTokens": delivered_tokens,
+            "tokensSaved": tokens_saved,
+            "nodeCount": filtered_nodes.len(),
+            "refCount": ref_count,
+            "hostFacts": build_tab_host_facts(surface_id, &effective_url)
+        }));
+    }
+
     if let Ok(mut map) = ax_index_map().lock() {
         map.insert(surface_id.to_string(), index);
     }
@@ -1291,6 +2965,31 @@ pub async fn capture_ax_snapshot(
             .browser_cache()
             .ingest_snapshot(&input, &engine.ccr(), &engine.ledger())
         {
+            update_origin_atlas(
+                &engine,
+                &origin,
+                &canonical_route,
+                res.chrome_hash.as_deref(),
+                surface_id,
+                agent,
+                provider,
+                model,
+            );
+            let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+                session_id: session_id.to_string(),
+                thread_id: None,
+                agent: agent.to_string(),
+                provider: provider.to_string(),
+                model: model.to_string(),
+                origin: origin.clone(),
+                op_kind: "snapshot".to_string(),
+                raw_tokens: res.raw_tokens,
+                delivered_tokens: res.delivered_tokens,
+                is_ax_stub: res.outcome == BrowserSnapshotOutcome::UnchangedStub,
+                is_ax_diff: res.outcome == BrowserSnapshotOutcome::SemanticDelta,
+                is_chrome_strip: res.outcome == BrowserSnapshotOutcome::ChromeStrippedFull,
+                ..Default::default()
+            });
             return Ok(json!({
                 "ok": true,
                 "surfaceId": surface_id,
@@ -1306,7 +3005,8 @@ pub async fn capture_ax_snapshot(
                 "deliveredTokens": res.delivered_tokens,
                 "tokensSaved": res.tokens_saved,
                 "nodeCount": res.node_count,
-                "refCount": ref_count
+                "refCount": ref_count,
+                "hostFacts": build_tab_host_facts(surface_id, &effective_url)
             }));
         }
     }
@@ -1319,8 +3019,25 @@ pub async fn capture_ax_snapshot(
         "outcome": "full",
         "snapshot": raw_text,
         "structureHash": structure_hash,
-        "refCount": ref_count
+        "refCount": ref_count,
+        "hostFacts": build_tab_host_facts(surface_id, &effective_url)
     }))
+}
+
+#[derive(Debug, Clone)]
+pub struct ScreenshotOptions<'a> {
+    pub format: &'a str,
+    pub quality: u8,
+    pub full_page: bool,
+    pub dedup: bool,
+    pub annotate: bool,
+    pub max_edge: f64,
+    pub full_resolution: bool,
+    pub record_cost: bool,
+    pub hide_agent_overlay: bool,
+    pub agent: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
 }
 
 /// Captures an on-demand screenshot via CDP with SHA-256 deduplication and telemetry logging.
@@ -1333,22 +3050,173 @@ pub async fn capture_screenshot(
     full_page: bool,
     dedup: bool,
 ) -> Result<Value, String> {
+    capture_screenshot_with_options(
+        webview,
+        surface_id,
+        session_id,
+        ScreenshotOptions {
+            format,
+            quality,
+            full_page,
+            dedup,
+            annotate: false,
+            max_edge: 1024.0,
+            full_resolution: false,
+            record_cost: true,
+            hide_agent_overlay: true,
+            agent: "browser",
+            provider: "local",
+            model: "webview2-cdp",
+        },
+    )
+    .await
+}
+
+pub async fn capture_screenshot_with_options(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    session_id: &str,
+    opts: ScreenshotOptions<'_>,
+) -> Result<Value, String> {
     ensure_telemetry_attached(surface_id, webview).await?;
-    let fmt = if format.eq_ignore_ascii_case("png") {
+    let fmt = if opts.format.eq_ignore_ascii_case("png") {
         "png"
     } else {
         "jpeg"
     };
+
+    let mut som_count = 0usize;
+    if opts.annotate {
+        let mut boxes: Vec<SomBox> = ax_index_map()
+            .lock()
+            .ok()
+            .and_then(|m| {
+                m.get(surface_id).map(|idx| {
+                    idx.refs
+                        .values()
+                        .filter_map(|r| {
+                            let (x, y, width, height) = r.rect?;
+                            if r.interactive && width > 1.0 && height > 1.0 {
+                                Some(SomBox {
+                                    ref_id: r.ref_id.clone(),
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                    label: r.name.clone(),
+                                })
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        if boxes.is_empty() {
+            let rects = scan_dom_interactive_geometry(webview).await;
+            boxes = rects
+                .into_iter()
+                .filter(|r| !r.occluded && r.in_viewport)
+                .enumerate()
+                .map(|(i, r)| SomBox {
+                    ref_id: format!("e{}", i + 1),
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                    label: r.name,
+                })
+                .collect();
+        }
+        if !boxes.is_empty() {
+            som_count = boxes.len();
+            let inject_js = build_som_overlay_script(&boxes);
+            let _ = call_cdp(
+                webview,
+                "Runtime.evaluate",
+                json!({ "expression": inject_js, "returnByValue": true }),
+                3000,
+            )
+            .await;
+        }
+    }
+
     let mut params = json!({
         "format": fmt,
         "fromSurface": true,
-        "captureBeyondViewport": full_page,
+        "captureBeyondViewport": opts.full_page,
     });
     if fmt == "jpeg" {
-        params["quality"] = json!(quality.clamp(35, 95));
+        params["quality"] = json!(opts.quality.clamp(35, 95));
     }
 
-    let res = call_cdp(webview, "Page.captureScreenshot", params, DEFAULT_CDP_TIMEOUT_MS).await?;
+    let mut applied_scale = 1.0;
+    let mut used_clip = false;
+    if !opts.full_resolution && !opts.full_page {
+        if let Ok(metrics) = call_cdp(webview, "Page.getLayoutMetrics", json!({}), 2500).await {
+            let vp = metrics
+                .get("cssLayoutViewport")
+                .or_else(|| metrics.get("layoutViewport"));
+            if let Some(vp_obj) = vp {
+                let vw = vp_obj.get("clientWidth").and_then(Value::as_f64).unwrap_or(0.0);
+                let vh = vp_obj.get("clientHeight").and_then(Value::as_f64).unwrap_or(0.0);
+                let scale = compute_downscale_factor(vw, vh, opts.max_edge);
+                if scale < 0.999 && vw > 0.0 && vh > 0.0 {
+                    applied_scale = scale;
+                    used_clip = true;
+                    params["clip"] = json!({
+                        "x": 0,
+                        "y": 0,
+                        "width": vw,
+                        "height": vh,
+                        "scale": scale
+                    });
+                }
+            }
+        }
+    }
+
+    if opts.hide_agent_overlay {
+        let _ = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({ "expression": HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS }),
+            1000,
+        )
+        .await;
+    }
+
+    let mut shot_res = call_cdp(webview, "Page.captureScreenshot", params.clone(), DEFAULT_CDP_TIMEOUT_MS).await;
+    if shot_res.is_err() && used_clip {
+        if let Some(obj) = params.as_object_mut() {
+            obj.remove("clip");
+        }
+        applied_scale = 1.0;
+        shot_res = call_cdp(webview, "Page.captureScreenshot", params, DEFAULT_CDP_TIMEOUT_MS).await;
+    }
+
+    if opts.hide_agent_overlay {
+        let _ = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({ "expression": SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS }),
+            1000,
+        )
+        .await;
+    }
+
+    if opts.annotate && som_count > 0 {
+        let _ = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({ "expression": REMOVE_SOM_OVERLAY_JS }),
+            2000,
+        )
+        .await;
+    }
+
+    let res = shot_res?;
     let data = res
         .get("data")
         .and_then(Value::as_str)
@@ -1357,51 +3225,118 @@ pub async fn capture_screenshot(
     let mime = if fmt == "png" { "image/png" } else { "image/jpeg" };
 
     let mut duplicate_turn: Option<usize> = None;
-    if let Ok(mut map) = telemetry_map().lock() {
-        let st = map.entry(surface_id.to_string()).or_default();
-        st.screenshot_turn_counter += 1;
-        if dedup && st.last_screenshot_hash.as_deref() == Some(hash.as_str()) {
-            duplicate_turn = Some(st.last_screenshot_turn);
-        } else {
-            st.last_screenshot_hash = Some(hash.clone());
-            st.last_screenshot_turn = st.screenshot_turn_counter;
+    if opts.record_cost {
+        if let Ok(mut map) = telemetry_map().lock() {
+            let st = map.entry(surface_id.to_string()).or_default();
+            st.screenshot_turn_counter += 1;
+            if opts.dedup && st.last_screenshot_hash.as_deref() == Some(hash.as_str()) {
+                duplicate_turn = Some(st.last_screenshot_turn);
+            } else {
+                st.last_screenshot_hash = Some(hash.clone());
+                st.last_screenshot_turn = st.screenshot_turn_counter;
+            }
         }
     }
 
-    if let Some(prev_turn) = duplicate_turn {
+    let current_url = browser::surface_url_of(surface_id).unwrap_or_default();
+    let origin = extract_origin(&current_url);
+
+    if opts.record_cost {
+        if let Some(prev_turn) = duplicate_turn {
+            if let Ok(engine) = ContextEngine::open_default() {
+                let shot_tokens = engine
+                    .browser_cost()
+                    .resolve_pricing_for_model(opts.model)
+                    .map(|p| p.image_tokens_per_shot)
+                    .unwrap_or(1300);
+                let _ = engine.ledger().record(&LedgerEventInput {
+                    session_id: session_id.to_string(),
+                    agent: opts.agent.to_string(),
+                    provider: opts.provider.to_string(),
+                    model: opts.model.to_string(),
+                    category: "browser".to_string(),
+                    command_or_tool: "browser:screenshot_dedup".to_string(),
+                    raw_tokens: shot_tokens,
+                    compressed_tokens: 15,
+                    cache_hit: true,
+                    overhead_ms: 1,
+                });
+                let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+                    session_id: session_id.to_string(),
+                    thread_id: None,
+                    agent: opts.agent.to_string(),
+                    provider: opts.provider.to_string(),
+                    model: opts.model.to_string(),
+                    origin,
+                    op_kind: "screenshot_dedup".to_string(),
+                    raw_tokens: shot_tokens,
+                    delivered_tokens: 15,
+                    is_screenshot: true,
+                    is_screenshot_dedup: true,
+                    ..Default::default()
+                });
+            }
+            return Ok(json!({
+                "ok": true,
+                "surfaceId": surface_id,
+                "unchanged": true,
+                "deduplicated": true,
+                "annotated": opts.annotate && som_count > 0,
+                "somCount": som_count,
+                "scale": applied_scale,
+                "sha256": hash,
+                "mimeType": mime,
+                "summary": format!("[Screenshot unchanged since capture #{prev_turn} — sha256:{hash}]"),
+                "hostFacts": build_tab_host_facts(surface_id, &current_url)
+            }));
+        }
+
         if let Ok(engine) = ContextEngine::open_default() {
-            let _ = engine.ledger().record(&LedgerEventInput {
+            let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
                 session_id: session_id.to_string(),
-                agent: "browser".to_string(),
-                provider: "local".to_string(),
-                model: "webview2-cdp".to_string(),
-                category: "browser".to_string(),
-                command_or_tool: "browser:screenshot_dedup".to_string(),
-                raw_tokens: 1300,
-                compressed_tokens: 15,
-                cache_hit: true,
-                overhead_ms: 1,
+                thread_id: None,
+                agent: opts.agent.to_string(),
+                provider: opts.provider.to_string(),
+                model: opts.model.to_string(),
+                origin,
+                op_kind: "screenshot".to_string(),
+                raw_tokens: 0,
+                delivered_tokens: 0,
+                is_screenshot: true,
+                is_screenshot_dedup: false,
+                ..Default::default()
             });
         }
-        return Ok(json!({
-            "ok": true,
-            "surfaceId": surface_id,
-            "unchanged": true,
-            "sha256": hash,
-            "mimeType": mime,
-            "summary": format!("[Screenshot unchanged since capture #{prev_turn} — sha256:{hash}]")
-        }));
     }
 
     Ok(json!({
         "ok": true,
         "surfaceId": surface_id,
         "unchanged": false,
+        "deduplicated": false,
+        "annotated": opts.annotate && som_count > 0,
+        "somCount": som_count,
+        "scale": applied_scale,
         "sha256": hash,
         "mimeType": mime,
         "byteLength": data.len(),
-        "dataBase64": data
+        "dataBase64": data,
+        "hostFacts": build_tab_host_facts(surface_id, &current_url)
     }))
+}
+
+fn is_resize_reset(step: &Value) -> bool {
+    if step.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+        return true;
+    }
+    if step.get("width").and_then(Value::as_u64) == Some(0) {
+        return true;
+    }
+    let reset_mode = step
+        .get("mode")
+        .and_then(Value::as_str)
+        .is_some_and(|m| matches!(m.trim().to_ascii_lowercase().as_str(), "reset" | "native" | "desktop"));
+    reset_mode && step.get("width").is_none()
 }
 
 /// Executes a single structured browser action or assertion step.
@@ -1409,6 +3344,17 @@ pub async fn execute_single_step(
     webview: &tauri::Webview,
     surface_id: &str,
     step: &Value,
+) -> Result<Value, String> {
+    execute_single_step_with_overlay(webview, surface_id, step, None, false, None).await
+}
+
+pub async fn execute_single_step_with_overlay(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    step: &Value,
+    label_override: Option<&str>,
+    quiet_overlay: bool,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<Value, String> {
     if browser::is_agent_takeover_requested(surface_id) {
         return Err("agent_takeover_requested: user stopped agent control on this tab.".to_string());
@@ -1422,21 +3368,83 @@ pub async fn execute_single_step(
         .trim()
         .to_ascii_lowercase();
 
+    let step_label = label_override
+        .map(str::to_string)
+        .unwrap_or_else(|| format_step_overlay_label(surface_id, &op, step));
+
+    let auto_dismiss = step
+        .get("autoDismissDialogs")
+        .or_else(|| step.get("auto_dismiss_dialogs"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if op != "dialog" && auto_dismiss {
+        auto_dismiss_dialog_if_present(webview, surface_id).await;
+    }
+
+    if !quiet_overlay
+        && !matches!(
+            op.as_str(),
+            "click" | "double_click" | "right_click" | "hover" | "fill" | "type" | "drag"
+        )
+    {
+        animate_agent_cursor_for_step(
+            webview,
+            surface_id,
+            &op,
+            &step_label,
+            None,
+            None,
+            false,
+            quiet_overlay,
+        )
+        .await;
+    }
+
     match op.as_str() {
-        "click" | "double_click" => {
-            let (x, y) = resolve_center_point(webview, surface_id, step).await?;
-            let count = if op == "double_click" { 2 } else { 1 };
-            dispatch_mouse_click(webview, x, y, count).await?;
+        "click" | "double_click" | "right_click" => {
+            let (x, y, rect) = resolve_target_box(webview, surface_id, step, "").await?;
+            animate_agent_cursor_for_step(
+                webview,
+                surface_id,
+                &op,
+                &step_label,
+                Some((x, y)),
+                rect,
+                true,
+                quiet_overlay,
+            )
+            .await;
+            let (btn, count) = match op.as_str() {
+                "double_click" => ("left", 2),
+                "right_click" => ("right", 1),
+                _ => ("left", 1),
+            };
+            with_agent_shield_passthrough(webview, dispatch_mouse_click_button(webview, x, y, btn, count)).await?;
             Ok(json!({ "op": op, "ok": true, "x": x, "y": y }))
         }
         "hover" => {
-            let (x, y) = resolve_center_point(webview, surface_id, step).await?;
-            call_cdp(
+            let (x, y, rect) = resolve_target_box(webview, surface_id, step, "").await?;
+            animate_agent_cursor_for_step(
                 webview,
-                "Input.dispatchMouseEvent",
-                json!({ "type": "mouseMoved", "x": x, "y": y }),
-                3000,
+                surface_id,
+                &op,
+                &step_label,
+                Some((x, y)),
+                rect,
+                false,
+                quiet_overlay,
             )
+            .await;
+            with_agent_shield_passthrough(webview, async {
+                call_cdp(
+                    webview,
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseMoved", "x": x, "y": y }),
+                    3000,
+                )
+                .await
+                .map(|_| ())
+            })
             .await?;
             Ok(json!({ "op": "hover", "ok": true, "x": x, "y": y }))
         }
@@ -1446,20 +3454,34 @@ pub async fn execute_single_step(
                 .or_else(|| step.get("text"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("`{op}` requires `value` or `text`"))?;
-            let (x, y) = resolve_center_point(webview, surface_id, step).await?;
-            dispatch_mouse_click(webview, x, y, 1).await?;
-            if op == "fill" {
-                let _ = call_cdp(
-                    webview,
-                    "Runtime.evaluate",
-                    json!({
-                        "expression": "(() => { const el = document.activeElement; if (el && 'value' in el) { el.select?.(); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); } })()"
-                    }),
-                    2000,
-                )
-                .await;
-            }
-            call_cdp(webview, "Input.insertText", json!({ "text": text }), 3000).await?;
+            let (x, y, rect) = resolve_target_box(webview, surface_id, step, "").await?;
+            animate_agent_cursor_for_step(
+                webview,
+                surface_id,
+                &op,
+                &step_label,
+                Some((x, y)),
+                rect,
+                true,
+                quiet_overlay,
+            )
+            .await;
+            with_agent_shield_passthrough(webview, async {
+                dispatch_mouse_click(webview, x, y, 1).await?;
+                if op == "fill" {
+                    let _ = call_cdp(
+                        webview,
+                        "Runtime.evaluate",
+                        json!({ "expression": REACT_SAFE_CLEAR_AND_FOCUS_JS }),
+                        2000,
+                    )
+                    .await;
+                }
+                call_cdp(webview, "Input.insertText", json!({ "text": text }), 3000)
+                    .await
+                    .map(|_| ())
+            })
+            .await?;
             Ok(json!({ "op": op, "ok": true, "chars": text.len() }))
         }
         "press" => {
@@ -1468,43 +3490,66 @@ pub async fn execute_single_step(
                 .or_else(|| step.get("value"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| "`press` requires `key`".to_string())?;
-            dispatch_key_press(webview, key).await?;
+            with_agent_shield_passthrough(webview, dispatch_key_press(webview, key)).await?;
             Ok(json!({ "op": "press", "ok": true, "key": key }))
         }
         "scroll" => {
             let delta_x = step.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
             let delta_y = step.get("deltaY").and_then(Value::as_f64).unwrap_or(400.0);
-            let x = step.get("x").and_then(Value::as_f64).unwrap_or(640.0);
-            let y = step.get("y").and_then(Value::as_f64).unwrap_or(400.0);
-            call_cdp(
-                webview,
-                "Input.dispatchMouseEvent",
-                json!({
-                    "type": "mouseWheel",
-                    "x": x,
-                    "y": y,
-                    "deltaX": delta_x,
-                    "deltaY": delta_y
-                }),
-                3000,
-            )
+            let (x, y) = if step.get("ref").is_some() || step.get("selector").is_some() {
+                resolve_center_point(webview, surface_id, step)
+                    .await
+                    .unwrap_or((640.0, 400.0))
+            } else {
+                (
+                    step.get("x").and_then(Value::as_f64).unwrap_or(640.0),
+                    step.get("y").and_then(Value::as_f64).unwrap_or(400.0),
+                )
+            };
+            with_agent_shield_passthrough(webview, async {
+                call_cdp(
+                    webview,
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mouseWheel",
+                        "x": x,
+                        "y": y,
+                        "deltaX": delta_x,
+                        "deltaY": delta_y
+                    }),
+                    3000,
+                )
+                .await
+                .map(|_| ())
+            })
             .await?;
             Ok(json!({ "op": "scroll", "ok": true, "deltaX": delta_x, "deltaY": delta_y }))
         }
         "select" => {
-            let selector = step
-                .get("selector")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "`select` requires `selector`".to_string())?;
             let value = step
                 .get("value")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "`select` requires `value`".to_string())?;
-            let sel_j = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
-            let val_j = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
-            let expr = format!(
-                "(() => {{ const el = document.querySelector({sel_j}); if (!el) return false; el.value = {val_j}; el.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()"
-            );
+            let ref_str = step
+                .get("ref")
+                .or_else(|| step.get("refId"))
+                .and_then(Value::as_str);
+            let selector = step
+                .get("selector")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    ax_index_map()
+                        .lock()
+                        .ok()
+                        .and_then(|m| {
+                            m.get(surface_id)
+                                .and_then(|idx| resolve_locator_in_index(idx, ref_str, None))
+                                .and_then(|r| r.css_fallback.clone())
+                        })
+                })
+                .ok_or_else(|| "`select` requires `selector` or indexed `ref`".to_string())?;
+            let expr = deep_select_script(&selector, value);
             let res = call_cdp(
                 webview,
                 "Runtime.evaluate",
@@ -1522,6 +3567,205 @@ pub async fn execute_single_step(
             }
             Ok(json!({ "op": "select", "ok": true, "selector": selector, "value": value }))
         }
+        "drag" => {
+            let (x1, y1, r1) = match resolve_target_box(webview, surface_id, step, "from").await {
+                Ok(v) => v,
+                Err(_) => resolve_target_box(webview, surface_id, step, "").await?,
+            };
+            let (x2, y2, r2) = resolve_target_box(webview, surface_id, step, "to").await?;
+            animate_agent_cursor_for_step(
+                webview,
+                surface_id,
+                &op,
+                &step_label,
+                Some((x1, y1)),
+                r1,
+                true,
+                quiet_overlay,
+            )
+            .await;
+            with_agent_shield_passthrough(webview, async {
+                call_cdp(
+                    webview,
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseMoved", "x": x1, "y": y1 }),
+                    3000,
+                )
+                .await?;
+                call_cdp(
+                    webview,
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mousePressed", "x": x1, "y": y1, "button": "left", "clickCount": 1 }),
+                    3000,
+                )
+                .await?;
+                for i in 1..=4 {
+                    let t = f64::from(i) / 4.0;
+                    let mx = x1 + (x2 - x1) * t;
+                    let my = y1 + (y2 - y1) * t;
+                    call_cdp(
+                        webview,
+                        "Input.dispatchMouseEvent",
+                        json!({ "type": "mouseMoved", "x": mx, "y": my, "button": "left" }),
+                        2000,
+                    )
+                    .await?;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                animate_agent_cursor_for_step(
+                    webview,
+                    surface_id,
+                    &op,
+                    &step_label,
+                    Some((x2, y2)),
+                    r2,
+                    false,
+                    quiet_overlay,
+                )
+                .await;
+                call_cdp(
+                    webview,
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1 }),
+                    3000,
+                )
+                .await
+                .map(|_| ())
+            })
+            .await?;
+            Ok(json!({ "op": "drag", "ok": true, "fromX": x1, "fromY": y1, "toX": x2, "toY": y2 }))
+        }
+        "upload" => {
+            let mut files: Vec<String> = step
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if files.is_empty() {
+                if let Some(single) = step.get("file").or_else(|| step.get("path")).and_then(Value::as_str) {
+                    files.push(single.to_string());
+                }
+            }
+            if files.is_empty() {
+                return Err("`upload` requires `files` or `file`".to_string());
+            }
+            for f in &files {
+                if !std::path::Path::new(f).is_file() {
+                    return Err(format!("Upload file not found: `{f}`"));
+                }
+            }
+
+            let ref_str = step
+                .get("ref")
+                .or_else(|| step.get("refId"))
+                .and_then(Value::as_str);
+            let (backend_id, ref_css) = {
+                let map = ax_index_map().lock().unwrap();
+                map.get(surface_id)
+                    .and_then(|idx| resolve_locator_in_index(idx, ref_str, None))
+                    .map(|r| (r.backend_dom_node_id, r.css_fallback.clone()))
+                    .unwrap_or((None, None))
+            };
+            if let Some(bid) = backend_id {
+                call_cdp(
+                    webview,
+                    "DOM.setFileInputFiles",
+                    json!({ "files": files, "backendNodeId": bid }),
+                    4000,
+                )
+                .await?;
+                return Ok(json!({ "op": "upload", "ok": true, "files": files.len() }));
+            }
+            let selector = step
+                .get("selector")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(ref_css)
+                .unwrap_or_else(|| "input[type=\"file\"]".to_string());
+            let doc = call_cdp(webview, "DOM.getDocument", json!({ "depth": 1 }), 3000).await?;
+            let root_id = doc
+                .get("root")
+                .and_then(|r| r.get("nodeId"))
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "DOM.getDocument missing root nodeId".to_string())?;
+            let q = call_cdp(
+                webview,
+                "DOM.querySelector",
+                json!({ "nodeId": root_id, "selector": selector }),
+                3000,
+            )
+            .await?;
+            let target_node_id = q
+                .get("nodeId")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+                .ok_or_else(|| format!("File input not found for `{selector}`"))?;
+            call_cdp(
+                webview,
+                "DOM.setFileInputFiles",
+                json!({ "files": files, "nodeId": target_node_id }),
+                4000,
+            )
+            .await?;
+            Ok(json!({ "op": "upload", "ok": true, "files": files.len() }))
+        }
+        "dialog" => {
+            let accept = step.get("accept").and_then(Value::as_bool).unwrap_or(true);
+            let mut params = json!({ "accept": accept });
+            if let Some(prompt_text) = step.get("promptText").or_else(|| step.get("text")).and_then(Value::as_str) {
+                params["promptText"] = json!(prompt_text);
+            }
+            call_cdp(webview, "Page.handleJavaScriptDialog", params, 3000).await?;
+            if let Ok(mut map) = telemetry_map().lock() {
+                if let Some(st) = map.get_mut(surface_id) {
+                    st.active_dialog = None;
+                }
+            }
+            Ok(json!({ "op": "dialog", "ok": true, "accept": accept }))
+        }
+        "extract" => {
+            let ref_str = step
+                .get("ref")
+                .or_else(|| step.get("refId"))
+                .and_then(Value::as_str);
+            let selector = step
+                .get("selector")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    ref_str.and_then(|rs| {
+                        ax_index_map().lock().ok().and_then(|m| {
+                            m.get(surface_id)
+                                .and_then(|idx| resolve_locator_in_index(idx, Some(rs), None))
+                                .and_then(|r| r.css_fallback.clone())
+                        })
+                    })
+                });
+            let mode = step.get("mode").and_then(Value::as_str).unwrap_or("text");
+            let attr = step.get("attr").and_then(Value::as_str);
+            let expr = structured_extract_script(selector.as_deref(), mode, attr);
+            let res = call_cdp(
+                webview,
+                "Runtime.evaluate",
+                json!({ "expression": expr, "returnByValue": true }),
+                4000,
+            )
+            .await?;
+            let mut val = res
+                .get("result")
+                .and_then(|r| r.get("value"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if let Some(s) = val.as_str() {
+                val = Value::String(scrub_text_secrets(s));
+            }
+            Ok(json!({ "op": "extract", "ok": true, "mode": mode, "value": val }))
+        }
         "wait_for" => {
             let timeout_ms = step
                 .get("timeoutMs")
@@ -1531,34 +3775,63 @@ pub async fn execute_single_step(
             let target_text = step.get("text").and_then(Value::as_str);
             let target_sel = step.get("selector").and_then(Value::as_str);
             let target_url = step.get("urlContains").and_then(Value::as_str);
+            let wait_hidden = step.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            let network_idle_ms = step.get("networkIdleMs").and_then(Value::as_u64);
+            let load_state = step.get("loadState").and_then(Value::as_str);
+
+            if let Some(state) = load_state {
+                let url = browser::surface_url_of(surface_id).unwrap_or_default();
+                let ready = wait_for_navigation_ready(webview, surface_id, &url, state, timeout_ms).await;
+                if !ready {
+                    return Err(format!("wait_for loadState `{state}` timed out after {timeout_ms}ms"));
+                }
+                return Ok(json!({ "op": "wait_for", "ok": true, "loadState": state }));
+            }
+
             let started = Instant::now();
+            let mut idle_since: Option<Instant> = None;
             while started.elapsed() < Duration::from_millis(timeout_ms) {
                 if browser::is_agent_takeover_requested(surface_id) {
                     return Err("agent_takeover_requested".to_string());
                 }
-                if let Some(sub) = target_url {
+                if let Some(idle_req_ms) = network_idle_ms {
+                    let inflight_empty = telemetry_map()
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(surface_id).map(|st| st.in_flight.is_empty()))
+                        .unwrap_or(true);
+                    if inflight_empty {
+                        let start = idle_since.get_or_insert_with(Instant::now);
+                        if start.elapsed() >= Duration::from_millis(idle_req_ms.clamp(100, 5000)) {
+                            return Ok(json!({ "op": "wait_for", "ok": true, "networkIdleMs": idle_req_ms }));
+                        }
+                    } else {
+                        idle_since = None;
+                    }
+                } else if let Some(sub) = target_url {
                     let (url, _) = read_page_meta(webview).await;
                     if url.contains(sub) {
                         return Ok(json!({ "op": "wait_for", "ok": true, "url": url }));
                     }
                 } else if let Some(sel) = target_sel {
-                    let sel_j = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
+                    let expr = format!("Boolean(({})({}))", "s => Boolean(document.querySelector(s))", serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string()));
+                    let deep_expr = deep_query_center_script(sel);
                     let res = call_cdp(
                         webview,
                         "Runtime.evaluate",
                         json!({
-                            "expression": format!("Boolean(document.querySelector({sel_j}))"),
+                            "expression": format!("Boolean(({deep_expr}) || ({expr}))"),
                             "returnByValue": true
                         }),
                         2000,
                     )
                     .await;
-                    if res
+                    let present = res
                         .ok()
                         .and_then(|v| v.get("result")?.get("value")?.as_bool())
-                        .unwrap_or(false)
-                    {
-                        return Ok(json!({ "op": "wait_for", "ok": true, "selector": sel }));
+                        .unwrap_or(false);
+                    if (wait_hidden && !present) || (!wait_hidden && present) {
+                        return Ok(json!({ "op": "wait_for", "ok": true, "selector": sel, "hidden": wait_hidden }));
                     }
                 } else if let Some(txt) = target_text {
                     let txt_j = serde_json::to_string(txt).unwrap_or_else(|_| "\"\"".to_string());
@@ -1572,12 +3845,12 @@ pub async fn execute_single_step(
                         2000,
                     )
                     .await;
-                    if res
+                    let present = res
                         .ok()
                         .and_then(|v| v.get("result")?.get("value")?.as_bool())
-                        .unwrap_or(false)
-                    {
-                        return Ok(json!({ "op": "wait_for", "ok": true, "text": txt }));
+                        .unwrap_or(false);
+                    if (wait_hidden && !present) || (!wait_hidden && present) {
+                        return Ok(json!({ "op": "wait_for", "ok": true, "text": txt, "hidden": wait_hidden }));
                     }
                 } else {
                     tokio::time::sleep(Duration::from_millis(timeout_ms.min(500))).await;
@@ -1591,6 +3864,7 @@ pub async fn execute_single_step(
             let expected = step
                 .get("expected")
                 .or_else(|| step.get("text"))
+                .or_else(|| step.get("value"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| "`assert_text` requires `expected` or `text`".to_string())?;
             let exp_j = serde_json::to_string(expected).unwrap_or_else(|_| "\"\"".to_string());
@@ -1618,6 +3892,7 @@ pub async fn execute_single_step(
             let expected = step
                 .get("expected")
                 .or_else(|| step.get("urlContains"))
+                .or_else(|| step.get("value"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| "`assert_url` requires `expected`".to_string())?;
             let (url, _) = read_page_meta(webview).await;
@@ -1648,6 +3923,10 @@ pub async fn execute_single_step(
             Ok(json!({ "op": "assert_no_errors", "ok": true, "passed": true }))
         }
         "resize" => {
+            if is_resize_reset(step) {
+                clear_viewport_emulation(surface_id, webview, app).await;
+                return Ok(json!({ "op": "resize", "ok": true, "reset": true }));
+            }
             let width = step
                 .get("width")
                 .and_then(Value::as_u64)
@@ -1658,56 +3937,363 @@ pub async fn execute_single_step(
                 .unwrap_or(DEFAULT_EMULATED_HEIGHT as u64) as u32;
             let mobile = step.get("mobile").and_then(Value::as_bool).unwrap_or(width <= 500);
             set_viewport_emulation(webview, width, height, mobile).await?;
+            browser::set_surface_emulated_viewport(app, surface_id, Some((width, height, mobile)));
             Ok(json!({ "op": "resize", "ok": true, "width": width, "height": height, "mobile": mobile }))
         }
         other => Err(format!("Unsupported browser action `{other}`")),
     }
 }
 
+fn step_to_recipe_action(
+    idx: usize,
+    surface_id: &str,
+    step: &Value,
+    used_slots: &mut HashSet<String>,
+    auto_parameterize: bool,
+) -> Option<BrowserActionStep> {
+    let op = step
+        .get("op")
+        .or_else(|| step.get("action"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_ascii_lowercase();
+    let ref_str = step
+        .get("ref")
+        .or_else(|| step.get("refId"))
+        .and_then(Value::as_str);
+    let selector = step.get("selector").and_then(Value::as_str).map(str::to_string);
+    let hint_locator: Option<LocatorSpec> = step
+        .get("locator")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    let indexed = {
+        let map = ax_index_map().lock().ok()?;
+        map.get(surface_id).and_then(|idx_map| {
+            resolve_locator_in_index(idx_map, ref_str, hint_locator.as_ref())
+                .cloned()
+                .or_else(|| {
+                    selector.as_deref().and_then(|sel| {
+                        idx_map
+                            .refs
+                            .values()
+                            .find(|r| r.css_fallback.as_deref() == Some(sel))
+                            .cloned()
+                    })
+                })
+        })
+    };
+
+    let primary_locator = match indexed {
+        Some(r) => LocatorSpec {
+            role: r.role,
+            name: r.name,
+            landmark: r.landmark,
+            stable_key: Some(r.stable_key),
+            css_fallback: r.css_fallback.or(selector),
+        },
+        None => hint_locator.unwrap_or_else(|| LocatorSpec {
+            role: if op == "fill" || op == "type" {
+                "textbox".to_string()
+            } else if op == "select" {
+                "combobox".to_string()
+            } else {
+                "button".to_string()
+            },
+            name: String::new(),
+            landmark: None,
+            stable_key: None,
+            css_fallback: selector,
+        }),
+    };
+
+    if primary_locator.stable_key.is_none()
+        && primary_locator.css_fallback.is_none()
+        && !matches!(
+            op.as_str(),
+            "assert_text" | "assert_url" | "assert_no_errors" | "wait_for" | "press" | "scroll"
+        )
+    {
+        return None;
+    }
+
+    let raw_val = step
+        .get("value")
+        .or_else(|| step.get("text"))
+        .or_else(|| step.get("expected"))
+        .or_else(|| step.get("urlContains"))
+        .or_else(|| step.get("key"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let (value_or_param, param_slot, default_value) = if auto_parameterize
+        && matches!(op.as_str(), "fill" | "type" | "select")
+    {
+        if let Some(val) = raw_val {
+            let trimmed = val.trim();
+            if trimmed.starts_with("{{") && trimmed.ends_with("}}") {
+                (Some(val), None, None)
+            } else {
+                let base_slot = derive_param_slot_name(&primary_locator.role, &primary_locator.name, idx);
+                let mut slot = base_slot.clone();
+                let mut suffix = 2usize;
+                while !used_slots.insert(slot.clone()) {
+                    slot = format!("{base_slot}_{suffix}");
+                    suffix += 1;
+                }
+                let is_secret = is_secret_locator(&primary_locator.role, &primary_locator.name)
+                    || redact_sensitive_browser_text(trimmed) != trimmed;
+                let placeholder = format!("{{{{{slot}}}}}");
+                if is_secret {
+                    (Some(placeholder), Some(slot), None)
+                } else {
+                    (Some(placeholder), Some(slot), Some(val))
+                }
+            }
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (raw_val, None, None)
+    };
+
+    Some(BrowserActionStep {
+        step_index: idx,
+        action: op,
+        primary_locator,
+        fallback_locators: Vec::new(),
+        value_or_param,
+        param_slot,
+        default_value,
+        expected_landmark_hash: None,
+    })
+}
+
+fn route_slug_for_intent(route: &str) -> String {
+    let path = route
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or(route);
+    let slug: String = path
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    let trimmed = slug.trim_matches('_');
+    if trimmed.is_empty() {
+        "root".to_string()
+    } else {
+        trimmed.chars().take(28).collect()
+    }
+}
+
+fn maybe_mine_implicit_recipe(surface_id: &str, steps: &[BrowserActionStep]) -> Option<String> {
+    if steps.len() < 2 {
+        return None;
+    }
+    let url = browser::surface_url_of(surface_id).unwrap_or_default();
+    let origin = extract_origin(&url);
+    let route = canonicalize_route(&url);
+    let has_assert = steps.iter().any(|s| s.action.starts_with("assert_"));
+    let sig_parts: Vec<String> = steps
+        .iter()
+        .map(|s| {
+            format!(
+                "{}:{}:{}",
+                s.action,
+                s.primary_locator.role,
+                s.primary_locator.name
+            )
+        })
+        .collect();
+    let sig = format!("{origin}|{route}|{}", sig_parts.join(">"));
+
+    let count = if let Ok(mut map) = batch_flow_freq_map().lock() {
+        if map.len() > 256 {
+            map.clear();
+        }
+        let entry = map.entry(sig).or_insert(0);
+        *entry += 1;
+        *entry
+    } else {
+        1
+    };
+
+    if count < 2 && !(steps.len() >= 3 && has_assert) {
+        return None;
+    }
+
+    let first_op = steps.first().map(|s| s.action.as_str()).unwrap_or("flow");
+    let last_op = steps.last().map(|s| s.action.as_str()).unwrap_or("done");
+    let intent = format!("auto:{}:{}_{}", route_slug_for_intent(&route), first_op, last_op);
+    let saved = save_recipe_for_surface(surface_id, &intent, None, steps.to_vec());
+    if saved.get("ok").and_then(Value::as_bool) == Some(true) {
+        saved
+            .get("recipeKey")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    } else {
+        None
+    }
+}
+
+fn is_recoverable_locator_err(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("not found") || lower.contains("not resolved") || lower.contains("boxmodel")
+}
+
 /// Runs a batched multi-step action sequence in one round-trip, stopping immediately
-/// on user takeover, sensitive page transition, or first failure.
+/// on user takeover, sensitive page transition, or unrecoverable failure.
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_batch(
     webview: &tauri::Webview,
     surface_id: &str,
     session_id: &str,
     steps: &[Value],
     include_final_snapshot: bool,
+    auto_save_intent: Option<&str>,
+    quiet_overlay: bool,
     agent: &str,
     provider: &str,
     model: &str,
+    app: Option<&tauri::AppHandle>,
 ) -> Value {
     let mut results: Vec<Value> = Vec::with_capacity(steps.len());
+    let mut captured_recipe_steps: Vec<BrowserActionStep> = Vec::with_capacity(steps.len());
+    let mut healed_steps: Vec<usize> = Vec::new();
+    let mut used_slots: HashSet<String> = HashSet::new();
+
     for (idx, step) in steps.iter().enumerate() {
         let label = step
             .get("op")
             .or_else(|| step.get("action"))
             .and_then(Value::as_str)
             .unwrap_or("step");
-        browser::set_browser_surface_agent_state(
+        let banner_text = format_step_overlay_label(surface_id, label, step);
+        browser::set_browser_surface_agent_state(surface_id, true, Some(&banner_text));
+
+        if quiet_overlay {
+            let _ = call_cdp(
+                webview,
+                "Runtime.evaluate",
+                json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+                1500,
+            )
+            .await;
+        } else {
+            ensure_live_overlay_navigation_persistence(webview, surface_id).await;
+        }
+
+        let mut rec_step_opt =
+            step_to_recipe_action(idx, surface_id, step, &mut used_slots, true);
+
+        let mut step_result = execute_single_step_with_overlay(
+            webview,
             surface_id,
-            true,
-            Some(&format!("Step {}/{}: {label}", idx + 1, steps.len())),
-        );
-        match execute_single_step(webview, surface_id, step).await {
-            Ok(res) => results.push(json!({ "index": idx, "result": res })),
+            step,
+            Some(&banner_text),
+            quiet_overlay,
+            app,
+        )
+        .await;
+        if let Err(ref err) = step_result {
+            if idx > 0 && is_recoverable_locator_err(err) {
+                let _ = capture_ax_snapshot(
+                    webview,
+                    surface_id,
+                    session_id,
+                    BrowserReadMode::Diff,
+                    false,
+                    agent,
+                    provider,
+                    model,
+                )
+                .await;
+                let mut retry_payload = step.clone();
+                if let Some(ref mut rec_step) = rec_step_opt {
+                    if let Some(obj) = retry_payload.as_object_mut() {
+                        obj.entry("locator".to_string()).or_insert_with(|| {
+                            serde_json::to_value(&rec_step.primary_locator).unwrap_or(Value::Null)
+                        });
+                    }
+                } else if let Some(refreshed) =
+                    step_to_recipe_action(idx, surface_id, step, &mut used_slots, true)
+                {
+                    rec_step_opt = Some(refreshed);
+                }
+                let retried = execute_single_step_with_overlay(
+                    webview,
+                    surface_id,
+                    &retry_payload,
+                    Some(&banner_text),
+                    quiet_overlay,
+                    app,
+                )
+                .await;
+                if retried.is_ok() {
+                    healed_steps.push(idx);
+                }
+                step_result = retried;
+            }
+        }
+
+        if let Some(rec_step) = rec_step_opt.or_else(|| {
+            step_to_recipe_action(idx, surface_id, step, &mut used_slots, true)
+        }) {
+            captured_recipe_steps.push(rec_step);
+        }
+
+        match step_result {
+            Ok(mut res) => {
+                if res.get("op").and_then(Value::as_str) == Some("extract") {
+                    if let Some(val) = res.get("value").cloned() {
+                        let url_now = browser::surface_url_of(surface_id).unwrap_or_default();
+                        let (comp_val, ccr_h) = compress_browser_value_payload(
+                            val,
+                            "extract",
+                            session_id,
+                            agent,
+                            provider,
+                            model,
+                            &extract_origin(&url_now),
+                        );
+                        if let Some(obj) = res.as_object_mut() {
+                            obj.insert("value".to_string(), comp_val);
+                            if let Some(h) = ccr_h {
+                                obj.insert("ccrHash".to_string(), json!(h));
+                            }
+                        }
+                    }
+                }
+                results.push(json!({ "index": idx, "result": res }));
+            }
             Err(err) => {
+                let _ = call_cdp(
+                    webview,
+                    "Runtime.evaluate",
+                    json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+                    1500,
+                )
+                .await;
                 browser::set_browser_surface_agent_state(surface_id, false, None);
                 let snap = if include_final_snapshot {
-                    capture_ax_snapshot(
-                        webview,
-                        surface_id,
-                        session_id,
-                        BrowserReadMode::Diff,
-                        false,
-                        agent,
-                        provider,
-                        model,
+                    strip_nested_host_facts(
+                        capture_ax_snapshot(
+                            webview,
+                            surface_id,
+                            session_id,
+                            BrowserReadMode::Diff,
+                            false,
+                            agent,
+                            provider,
+                            model,
+                        )
+                        .await
+                        .ok(),
                     )
-                    .await
-                    .ok()
                 } else {
                     None
                 };
+                let current_url = browser::surface_url_of(surface_id).unwrap_or_default();
                 return json!({
                     "ok": false,
                     "surfaceId": surface_id,
@@ -1716,29 +4302,74 @@ pub async fn execute_batch(
                     "failedStepIndex": idx,
                     "error": err,
                     "steps": results,
-                    "snapshot": snap
+                    "healedSteps": healed_steps,
+                    "snapshot": snap,
+                    "hostFacts": build_tab_host_facts(surface_id, &current_url)
                 });
             }
         }
     }
 
-    browser::set_browser_surface_agent_state(surface_id, false, None);
-    let snap = if include_final_snapshot {
-        capture_ax_snapshot(
+    if quiet_overlay {
+        let _ = call_cdp(
             webview,
-            surface_id,
-            session_id,
-            BrowserReadMode::Diff,
-            false,
-            agent,
-            provider,
-            model,
+            "Runtime.evaluate",
+            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+            1500,
         )
-        .await
-        .ok()
+        .await;
+    }
+    browser::set_browser_surface_agent_state(surface_id, false, None);
+
+    let mut saved_recipe_key: Option<String> = None;
+    if let Some(intent) = auto_save_intent.map(str::trim).filter(|s| !s.is_empty()) {
+        if captured_recipe_steps.len() >= 2 {
+            let saved = save_recipe_for_surface(surface_id, intent, None, captured_recipe_steps);
+            if saved.get("ok").and_then(Value::as_bool) == Some(true) {
+                saved_recipe_key = saved
+                    .get("recipeKey")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+        }
+    } else {
+        saved_recipe_key = maybe_mine_implicit_recipe(surface_id, &captured_recipe_steps);
+    }
+
+    let snap = if include_final_snapshot {
+        strip_nested_host_facts(
+            capture_ax_snapshot(
+                webview,
+                surface_id,
+                session_id,
+                BrowserReadMode::Diff,
+                false,
+                agent,
+                provider,
+                model,
+            )
+            .await
+            .ok(),
+        )
     } else {
         None
     };
+
+    let current_url = browser::surface_url_of(surface_id).unwrap_or_default();
+    if let Ok(engine) = ContextEngine::open_default() {
+        let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+            session_id: session_id.to_string(),
+            thread_id: None,
+            agent: agent.to_string(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+            origin: extract_origin(&current_url),
+            op_kind: "batch".to_string(),
+            raw_tokens: 0,
+            delivered_tokens: 0,
+            ..Default::default()
+        });
+    }
 
     json!({
         "ok": true,
@@ -1746,21 +4377,27 @@ pub async fn execute_batch(
         "completedSteps": steps.len(),
         "totalSteps": steps.len(),
         "steps": results,
-        "snapshot": snap
+        "healedSteps": healed_steps,
+        "savedRecipeKey": saved_recipe_key,
+        "snapshot": snap,
+        "hostFacts": build_tab_host_facts(surface_id, &current_url)
     })
 }
 
 /// Executes a verified `BrowserRecipe` deterministically at ~0 LLM tokens with 2-strike
 /// quarantine and structured self-healing diagnostics if a step fails.
+#[allow(clippy::too_many_arguments)]
 pub async fn replay_recipe_on_surface(
     webview: &tauri::Webview,
     surface_id: &str,
     session_id: &str,
     intent: &str,
     params: &HashMap<String, String>,
+    quiet_overlay: bool,
     agent: &str,
     provider: &str,
     model: &str,
+    app: Option<&tauri::AppHandle>,
 ) -> Value {
     let Ok(engine) = ContextEngine::open_default() else {
         return json!({ "ok": false, "error": "kite-ctx store unavailable for recipe replay" });
@@ -1842,12 +4479,52 @@ pub async fn replay_recipe_on_surface(
         }
     };
     let step_count = resolved_steps.len();
+    let mut healed_steps: Vec<usize> = Vec::new();
+
+    let build_step_payload = |step: &BrowserActionStep, loc: &LocatorSpec| -> Value {
+        let mut payload = json!({
+            "op": step.action,
+            "locator": loc,
+        });
+        if let Some(ref val) = step.value_or_param {
+            payload["value"] = json!(val);
+            match step.action.as_str() {
+                "type" => {
+                    payload["text"] = json!(val);
+                }
+                "assert_text" => {
+                    payload["text"] = json!(val);
+                    payload["expected"] = json!(val);
+                }
+                "assert_url" => {
+                    payload["expected"] = json!(val);
+                    payload["urlContains"] = json!(val);
+                }
+                "press" => {
+                    payload["key"] = json!(val);
+                }
+                "wait_for" => {
+                    payload["text"] = json!(val);
+                }
+                _ => {}
+            }
+        }
+        if let Some(ref css) = loc.css_fallback {
+            payload["selector"] = json!(css);
+        }
+        payload
+    };
 
     for (idx, step) in resolved_steps.iter().enumerate() {
+        let replay_label = format_step_overlay_label(
+            surface_id,
+            &step.action,
+            &json!({ "locator": &step.primary_locator }),
+        );
         browser::set_browser_surface_agent_state(
             surface_id,
             true,
-            Some(&format!("Replay {}/{}: {}", idx + 1, step_count, step.action)),
+            Some(&replay_label),
         );
         let mut candidates: Vec<&LocatorSpec> = Vec::with_capacity(1 + step.fallback_locators.len());
         candidates.push(&step.primary_locator);
@@ -1857,33 +4534,32 @@ pub async fn replay_recipe_on_surface(
 
         let mut last_err = String::new();
         let mut step_ok = false;
-        for loc in candidates {
-            let mut payload = json!({
-                "op": step.action,
-                "locator": loc,
-            });
-            if let Some(ref val) = step.value_or_param {
-                payload["value"] = json!(val);
-            }
-            if let Some(ref css) = loc.css_fallback {
-                payload["selector"] = json!(css);
-            }
-            match execute_single_step(webview, surface_id, &payload).await {
+        let mut healed_loc: Option<LocatorSpec> = None;
+        for (cand_idx, loc) in candidates.into_iter().enumerate() {
+            let payload = build_step_payload(step, loc);
+            match execute_single_step_with_overlay(
+                webview,
+                surface_id,
+                &payload,
+                Some(&replay_label),
+                quiet_overlay,
+                app,
+            )
+            .await
+            {
                 Ok(_) => {
                     step_ok = true;
+                    if cand_idx > 0 {
+                        healed_loc = Some(loc.clone());
+                    }
                     break;
                 }
                 Err(err) => last_err = err,
             }
         }
 
-        if !step_ok {
-            browser::set_browser_surface_agent_state(surface_id, false, None);
-            let quarantined = engine
-                .browser_recipes()
-                .record_failure(&recipe.recipe_key)
-                .unwrap_or(false);
-            let delta = capture_ax_snapshot(
+        if !step_ok && is_recoverable_locator_err(&last_err) {
+            let _ = capture_ax_snapshot(
                 webview,
                 surface_id,
                 session_id,
@@ -1893,8 +4569,82 @@ pub async fn replay_recipe_on_surface(
                 provider,
                 model,
             )
-            .await
-            .ok();
+            .await;
+            let refreshed = {
+                ax_index_map().lock().ok().and_then(|map| {
+                    map.get(surface_id).and_then(|idx_map| {
+                        resolve_locator_in_index(idx_map, None, Some(&step.primary_locator)).map(|r| {
+                            LocatorSpec {
+                                role: r.role.clone(),
+                                name: r.name.clone(),
+                                landmark: r.landmark.clone(),
+                                stable_key: Some(r.stable_key.clone()),
+                                css_fallback: r.css_fallback.clone(),
+                            }
+                        })
+                    })
+                })
+            };
+            if let Some(new_loc) = refreshed {
+                let payload = build_step_payload(step, &new_loc);
+                if execute_single_step_with_overlay(
+                    webview,
+                    surface_id,
+                    &payload,
+                    Some(&replay_label),
+                    quiet_overlay,
+                    app,
+                )
+                .await
+                .is_ok()
+                {
+                    step_ok = true;
+                    healed_loc = Some(new_loc);
+                }
+            }
+        }
+
+        if let Some(new_loc) = healed_loc {
+            let (cur_sh, cur_lm) = {
+                ax_index_map()
+                    .lock()
+                    .ok()
+                    .and_then(|m| {
+                        m.get(surface_id)
+                            .map(|i| (i.structure_hash.clone(), i.landmark_keys.clone()))
+                    })
+                    .unwrap_or_default()
+            };
+            let _ = engine.browser_recipes().patch_step_and_heal(
+                &recipe.recipe_key,
+                step.step_index,
+                new_loc,
+                Some(cur_sh.as_str()).filter(|s| !s.is_empty()),
+                if cur_lm.is_empty() { None } else { Some(&cur_lm) },
+            );
+            healed_steps.push(idx);
+        }
+
+        if !step_ok {
+            browser::set_browser_surface_agent_state(surface_id, false, None);
+            let quarantined = engine
+                .browser_recipes()
+                .record_failure(&recipe.recipe_key)
+                .unwrap_or(false);
+            let delta = strip_nested_host_facts(
+                capture_ax_snapshot(
+                    webview,
+                    surface_id,
+                    session_id,
+                    BrowserReadMode::Diff,
+                    false,
+                    agent,
+                    provider,
+                    model,
+                )
+                .await
+                .ok(),
+            );
             return json!({
                 "ok": false,
                 "status": "needs_self_heal",
@@ -1903,6 +4653,7 @@ pub async fn replay_recipe_on_surface(
                 "failedStep": step,
                 "error": last_err,
                 "quarantined": quarantined,
+                "healedSteps": healed_steps,
                 "snapshot": delta
             });
         }
@@ -1923,6 +4674,19 @@ pub async fn replay_recipe_on_surface(
         cache_hit: true,
         overhead_ms: 1,
     });
+    let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+        session_id: session_id.to_string(),
+        thread_id: None,
+        agent: agent.to_string(),
+        provider: provider.to_string(),
+        model: model.to_string(),
+        origin: origin.clone(),
+        op_kind: "replay".to_string(),
+        raw_tokens: estimated_saved,
+        delivered_tokens: 0,
+        is_recipe_replay: true,
+        ..Default::default()
+    });
 
     json!({
         "ok": true,
@@ -1930,7 +4694,9 @@ pub async fn replay_recipe_on_surface(
         "recipeKey": recipe.recipe_key,
         "intent": intent,
         "stepsExecuted": step_count,
-        "tokensSaved": estimated_saved
+        "healedSteps": healed_steps,
+        "tokensSaved": estimated_saved,
+        "hostFacts": build_tab_host_facts(surface_id, &effective_url)
     })
 }
 
@@ -2054,6 +4820,27 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             let open_urls = browser::all_open_surface_urls();
             let servers: Vec<DiscoveredServer> =
                 browser_discovery::discover_local_servers(&extra_ports, &snippets, &open_urls);
+            let engine_opt = ContextEngine::open_default().ok();
+            let enriched_servers: Vec<Value> = servers
+                .into_iter()
+                .map(|srv| {
+                    let origin = extract_origin(&srv.url);
+                    let mut obj = serde_json::to_value(&srv).unwrap_or_else(|_| json!({}));
+                    if let (Some(map), Some(ref eng)) = (obj.as_object_mut(), engine_opt.as_ref()) {
+                        let known_routes = read_origin_atlas(eng, &origin)
+                            .and_then(|v| v.get("routes").cloned())
+                            .unwrap_or_else(|| json!([]));
+                        let recipe_count = eng
+                            .browser_recipes()
+                            .list_for_origin(&origin)
+                            .map(|r| r.len())
+                            .unwrap_or(0);
+                        map.insert("knownRoutes".to_string(), known_routes);
+                        map.insert("recipeCount".to_string(), json!(recipe_count));
+                    }
+                    obj
+                })
+                .collect();
             let tabs = browser::list_surface_views(
                 request
                     .get("workspaceId")
@@ -2063,7 +4850,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             json!({
                 "ok": true,
                 "action": "discover",
-                "servers": servers,
+                "servers": enriched_servers,
                 "openTabs": tabs
             })
         }
@@ -2110,16 +4897,30 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             match evaluate_navigation_url(url, &policy, &discovered_ports) {
                 PolicyDecision::Allow => {}
                 PolicyDecision::Deny { reason } => {
+                    if let Some(sid) = explicit_surface_id(request) {
+                        record_tab_blocked_origin(&sid, url);
+                    }
                     return json!({ "ok": false, "blocked": true, "decision": "deny", "reason": reason });
                 }
                 PolicyDecision::Ask { reason, rule_hint } => {
-                    return json!({
-                        "ok": false,
-                        "requiresApproval": true,
-                        "decision": "ask",
-                        "reason": reason,
-                        "ruleHint": rule_hint
-                    });
+                    let req_sid = explicit_surface_id(request);
+                    if let Err(err_json) = await_policy_approval(
+                        app,
+                        ApprovalKind::Navigation,
+                        url,
+                        &rule_hint,
+                        &reason,
+                        req_sid.as_deref(),
+                        thread_id,
+                        request,
+                    )
+                    .await
+                    {
+                        if let Some(ref sid) = req_sid {
+                            record_tab_blocked_origin(sid, &rule_hint);
+                        }
+                        return err_json;
+                    }
                 }
                 PolicyDecision::PauseForUser { kind, reason } => {
                     return json!({
@@ -2148,15 +4949,32 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             let background = request
                 .get("background")
                 .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let requested_sid = explicit_surface_id(request);
+            let wait_until = request
+                .get("waitUntil")
+                .or_else(|| request.get("wait_until"))
+                .and_then(Value::as_str)
+                .unwrap_or("load");
+            let wait_timeout_ms = request
+                .get("timeoutMs")
+                .or_else(|| request.get("timeout_ms"))
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_CDP_TIMEOUT_MS);
+            let include_snapshot = request
+                .get("includeSnapshot")
+                .or_else(|| request.get("include_snapshot"))
+                .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let requested_sid = request
-                .get("surfaceId")
-                .or_else(|| request.get("tab_id"))
-                .and_then(Value::as_str);
+            let quiet_overlay = request
+                .get("quietOverlay")
+                .or_else(|| request.get("quiet_overlay"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
 
             match browser::open_or_navigate_agent_surface(
                 app_handle,
-                requested_sid,
+                requested_sid.as_deref(),
                 url,
                 ws_id,
                 thread_id,
@@ -2167,7 +4985,12 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             {
                 Ok((placement, webview)) => {
                     let _ = ensure_telemetry_attached(&placement.surface_id, &webview).await;
-                    if background {
+                    let explicit_viewport =
+                        request.get("width").is_some() || request.get("height").is_some();
+                    if background
+                        || explicit_viewport
+                        || !browser::is_surface_attached_visible(&placement.surface_id)
+                    {
                         let w = request
                             .get("width")
                             .and_then(Value::as_u64)
@@ -2178,14 +5001,130 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                             .and_then(Value::as_u64)
                             .unwrap_or(DEFAULT_EMULATED_HEIGHT as u64)
                             as u32;
-                        let _ = set_viewport_emulation(&webview, w, h, w <= 500).await;
+                        let mobile = request
+                            .get("mobile")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(w <= 500);
+                        let is_auto_bg = !background
+                            && !explicit_viewport
+                            && !browser::is_surface_attached_visible(&placement.surface_id);
+                        if is_auto_bg {
+                            if let Ok(mut set) = auto_emulated_surfaces().lock() {
+                                set.insert(placement.surface_id.clone());
+                            }
+                        }
+                        let _ = set_viewport_emulation(&webview, w, h, mobile).await;
+                        if is_auto_bg {
+                            let still_tracked = auto_emulated_surfaces()
+                                .lock()
+                                .ok()
+                                .is_some_and(|s| s.contains(&placement.surface_id));
+                            if browser::is_surface_attached_visible(&placement.surface_id)
+                                || !still_tracked
+                            {
+                                clear_viewport_emulation(
+                                    &placement.surface_id,
+                                    &webview,
+                                    Some(app_handle),
+                                )
+                                .await;
+                            }
+                        } else if explicit_viewport {
+                            browser::set_surface_emulated_viewport(
+                                Some(app_handle),
+                                &placement.surface_id,
+                                Some((w, h, mobile)),
+                            );
+                        }
                     }
-                    json!({
+                    let navigated_ready = wait_for_navigation_ready(
+                        &webview,
+                        &placement.surface_id,
+                        url,
+                        wait_until,
+                        wait_timeout_ms,
+                    )
+                    .await;
+                    if quiet_overlay {
+                        let _ = call_cdp(
+                            &webview,
+                            "Runtime.evaluate",
+                            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+                            1500,
+                        )
+                        .await;
+                    } else if !browser::is_agent_takeover_requested(&placement.surface_id) {
+                        ensure_live_agent_lock_overlay_for_webview(
+                            &webview,
+                            &placement.surface_id,
+                            None,
+                        )
+                        .await;
+                    }
+                    let (live_url, _) = read_page_meta(&webview).await;
+                    let effective_url = if live_url.is_empty() {
+                        placement.url.clone()
+                    } else {
+                        live_url
+                    };
+                    let origin = extract_origin(&effective_url);
+                    let route = canonicalize_route(&effective_url);
+                    let engine_opt = ContextEngine::open_default().ok();
+                    let available_recipes = engine_opt
+                        .as_ref()
+                        .and_then(|engine| {
+                            engine
+                                .browser_recipes()
+                                .list_matching_recipes(&origin, &route)
+                                .ok()
+                        })
+                        .unwrap_or_default();
+                    let origin_atlas = engine_opt
+                        .as_ref()
+                        .and_then(|engine| read_origin_atlas(engine, &origin));
+                    let snapshot = if include_snapshot {
+                        let mode_raw = request
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("auto");
+                        let filter_opts = SnapshotFilterOptions::from_request(request);
+                        strip_nested_host_facts(
+                            capture_ax_snapshot_with_options(
+                                &webview,
+                                &placement.surface_id,
+                                session_id,
+                                BrowserReadMode::from_str_lossy(mode_raw),
+                                false,
+                                filter_opts,
+                                agent,
+                                provider,
+                                model,
+                            )
+                            .await
+                            .ok(),
+                        )
+                    } else {
+                        None
+                    };
+                    let refreshed_view = browser::list_surface_views(ws_id)
+                        .into_iter()
+                        .find(|v| v.get("surfaceId").and_then(Value::as_str) == Some(placement.surface_id.as_str()))
+                        .unwrap_or(placement.view);
+                    let mut open_resp = json!({
                         "ok": true,
                         "action": "open",
                         "surfaceId": placement.surface_id,
-                        "surface": placement.view
-                    })
+                        "isolated": placement.isolated,
+                        "navigatedReady": navigated_ready,
+                        "surface": refreshed_view,
+                        "availableRecipes": available_recipes,
+                        "snapshot": snapshot,
+                        "hostFacts": build_tab_host_facts(&placement.surface_id, &effective_url)
+                    });
+                    if let (Some(atlas), Some(obj)) = (origin_atlas, open_resp.as_object_mut()) {
+                        obj.insert("originAtlas".to_string(), atlas);
+                    }
+                    open_resp
                 }
                 Err(err) => json!({ "ok": false, "error": err }),
             }
@@ -2207,7 +5146,24 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             let Some(sid) = resolve_surface_id(request) else {
                 return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
             };
-            let raw_payload = {
+            let include_headers = request
+                .get("includeHeaders")
+                .or_else(|| request.get("include_headers"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let only_errors = request
+                .get("onlyErrors")
+                .or_else(|| request.get("only_errors"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            enum TelemetrySlice {
+                Console(Vec<ConsoleEntry>),
+                Network(Vec<NetworkEntry>),
+                Errors(Vec<ConsoleEntry>, Vec<NetworkEntry>),
+            }
+
+            let slice = {
                 let map = telemetry_map().lock().unwrap();
                 let Some(st) = map.get(&sid) else {
                     return json!({
@@ -2219,48 +5175,92 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     });
                 };
                 match action.as_str() {
-                    "console" => json!(st.console.iter().collect::<Vec<_>>()),
-                    "network" => json!(st.network.iter().collect::<Vec<_>>()),
+                    "console" => TelemetrySlice::Console(st.console.iter().cloned().collect()),
+                    "network" => TelemetrySlice::Network(st.network.iter().cloned().collect()),
                     _ => {
                         let (c_err, n_err) = st.errors_only();
-                        json!({ "consoleErrors": c_err, "networkErrors": n_err })
+                        TelemetrySlice::Errors(c_err, n_err)
                     }
                 }
             };
-            let raw_json = serde_json::to_string(&raw_payload).unwrap_or_default();
-            if action == "network" && raw_json.len() >= 1024 {
-                if let Ok(engine) = ContextEngine::open_default() {
-                    let crusher = SmartCrusher::default();
-                    if let Ok(crushed) = crusher.crush(&raw_json, Some(&engine.ccr())) {
-                        let _ = engine.ledger().record(&LedgerEventInput {
-                            session_id: session_id.to_string(),
-                            agent: agent.to_string(),
-                            provider: provider.to_string(),
-                            model: model.to_string(),
-                            category: "browser".to_string(),
-                            command_or_tool: "browser:network_crush".to_string(),
-                            raw_tokens: crushed.raw_tokens,
-                            compressed_tokens: crushed.compressed_tokens,
-                            cache_hit: false,
-                            overhead_ms: 1,
-                        });
-                        return json!({
-                            "ok": true,
-                            "action": "network",
-                            "surfaceId": sid,
-                            "compressed": true,
-                            "stage": crushed.stage,
-                            "ccrHash": crushed.ccr_hash,
-                            "output": crushed.output
-                        });
-                    }
+
+            let current_url = browser::surface_url_of(&sid).unwrap_or_default();
+            let origin = extract_origin(&current_url);
+            match slice {
+                TelemetrySlice::Console(entries) => {
+                    let raw_json = serde_json::to_string(&entries).unwrap_or_default();
+                    let deduped = dedup_console_entries(&entries);
+                    let dedup_count_changed = deduped
+                        .as_array()
+                        .is_some_and(|arr| arr.len() < entries.len());
+                    format_telemetry_action_response(
+                        "console",
+                        &sid,
+                        &raw_json,
+                        deduped,
+                        &origin,
+                        dedup_count_changed,
+                        session_id,
+                        thread_id,
+                        agent,
+                        provider,
+                        model,
+                    )
+                }
+                TelemetrySlice::Network(entries) => {
+                    let raw_json = serde_json::to_string(&entries).unwrap_or_default();
+                    let lean_payload =
+                        build_lean_network_payload(&entries, include_headers, only_errors);
+                    format_telemetry_action_response(
+                        "network",
+                        &sid,
+                        &raw_json,
+                        lean_payload,
+                        &origin,
+                        false,
+                        session_id,
+                        thread_id,
+                        agent,
+                        provider,
+                        model,
+                    )
+                }
+                TelemetrySlice::Errors(c_err, n_err) => {
+                    let deduped_console = dedup_console_entries(&c_err);
+                    let net_errors = if include_headers {
+                        json!(n_err)
+                    } else {
+                        build_lean_network_payload(&n_err, false, true)
+                            .get("entries")
+                            .cloned()
+                            .unwrap_or_else(|| json!([]))
+                    };
+                    json!({
+                        "ok": true,
+                        "action": "errors",
+                        "surfaceId": sid,
+                        "data": {
+                            "consoleErrors": deduped_console,
+                            "networkErrors": net_errors
+                        }
+                    })
                 }
             }
+        }
+        "receipt" => {
+            let Some(sid) = resolve_surface_id(request) else {
+                return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
+            };
+            let current_url = browser::surface_url_of(&sid).unwrap_or_default();
+            let cost_summary = ContextEngine::open_default()
+                .ok()
+                .and_then(|e| e.browser_cost().summary(Some(session_id), 10).ok());
             json!({
                 "ok": true,
-                "action": action,
+                "action": "receipt",
                 "surfaceId": sid,
-                "data": raw_payload
+                "hostFacts": build_tab_host_facts(&sid, &current_url),
+                "sessionCost": cost_summary.map(|c| c.session)
             })
         }
         "snapshot" | "act" | "batch" | "replay" | "save_recipe" | "screenshot" | "eval" => {
@@ -2297,47 +5297,113 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         .and_then(Value::as_str)
                         .unwrap_or("auto");
                     let fresh = request.get("fresh").and_then(Value::as_bool).unwrap_or(false);
-                    match capture_ax_snapshot(
+                    let filter_opts = SnapshotFilterOptions::from_request(request);
+                    match capture_ax_snapshot_with_options(
                         &webview,
                         &sid,
                         session_id,
                         BrowserReadMode::from_str_lossy(mode_raw),
                         fresh,
+                        filter_opts,
                         agent,
                         provider,
                         model,
                     )
                     .await
                     {
-                        Ok(val) => {
-                            // Mirror compressed page state in SharedContextStore for parent/subagent handoff.
-                            if let (Ok(engine), Some(snap_txt)) = (
-                                ContextEngine::open_default(),
-                                val.get("snapshot").and_then(Value::as_str),
-                            ) {
-                                let key = format!("browser:tab:{sid}:state");
-                                let _ = engine.share_put_with_telemetry(
-                                    ContextScope::Session,
-                                    session_id,
-                                    &key,
-                                    snap_txt,
-                                    agent,
-                                    provider,
-                                    None,
-                                    session_id,
-                                    model,
-                                );
-                            }
-                            val
-                        }
+                        Ok(val) => val,
                         Err(err) => json!({ "ok": false, "error": err }),
                     }
                 }
                 "act" => {
                     let step = request.get("step").unwrap_or(request);
-                    match execute_single_step(&webview, &sid, step).await {
-                        Ok(res) => json!({ "ok": true, "action": "act", "surfaceId": sid, "result": res }),
-                        Err(err) => json!({ "ok": false, "action": "act", "surfaceId": sid, "error": err }),
+                    let current_url = browser::surface_url_of(&sid).unwrap_or_default();
+                    let quiet_overlay = request
+                        .get("quietOverlay")
+                        .or_else(|| request.get("quiet_overlay"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let op_name = step
+                        .get("op")
+                        .or_else(|| step.get("action"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("act");
+                    let banner_label = format_step_overlay_label(&sid, op_name, step);
+                    browser::set_browser_surface_agent_state(&sid, true, Some(&banner_label));
+                    if quiet_overlay {
+                        let _ = call_cdp(
+                            &webview,
+                            "Runtime.evaluate",
+                            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+                            1500,
+                        )
+                        .await;
+                    }
+                    let act_res = execute_single_step_with_overlay(
+                        &webview,
+                        &sid,
+                        step,
+                        Some(&banner_label),
+                        quiet_overlay,
+                        app,
+                    )
+                    .await;
+                    browser::set_browser_surface_agent_state(&sid, false, None);
+                    match act_res {
+                        Ok(mut res) => {
+                            let origin = extract_origin(&current_url);
+                            let mut extract_compressed = false;
+                            if res.get("op").and_then(Value::as_str) == Some("extract") {
+                                if let Some(val) = res.get("value").cloned() {
+                                    let (comp_val, ccr_h) = compress_browser_value_payload(
+                                        val.clone(),
+                                        "extract",
+                                        session_id,
+                                        agent,
+                                        provider,
+                                        model,
+                                        &origin,
+                                    );
+                                    extract_compressed = comp_val != val;
+                                    if let Some(obj) = res.as_object_mut() {
+                                        obj.insert("value".to_string(), comp_val);
+                                        if let Some(h) = ccr_h {
+                                            obj.insert("ccrHash".to_string(), json!(h));
+                                        }
+                                    }
+                                }
+                            }
+                            if !extract_compressed {
+                                if let Ok(engine) = ContextEngine::open_default() {
+                                    let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
+                                        session_id: session_id.to_string(),
+                                        thread_id: thread_id.map(str::to_string),
+                                        agent: agent.to_string(),
+                                        provider: provider.to_string(),
+                                        model: model.to_string(),
+                                        origin,
+                                        op_kind: "act".to_string(),
+                                        raw_tokens: 0,
+                                        delivered_tokens: 0,
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                            json!({
+                                "ok": true,
+                                "action": "act",
+                                "surfaceId": sid,
+                                "result": res,
+                                "hostFacts": build_tab_host_facts(&sid, &current_url)
+                            })
+                        }
+                        Err(err) => json!({
+                            "ok": false,
+                            "action": "act",
+                            "surfaceId": sid,
+                            "error": err,
+                            "hostFacts": build_tab_host_facts(&sid, &current_url)
+                        }),
                     }
                 }
                 "batch" => {
@@ -2351,15 +5417,28 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         .or_else(|| request.get("include_snapshot"))
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
+                    let auto_save_intent = request
+                        .get("autoSaveIntent")
+                        .or_else(|| request.get("auto_save_intent"))
+                        .or_else(|| request.get("intent"))
+                        .and_then(Value::as_str);
+                    let quiet_overlay = request
+                        .get("quietOverlay")
+                        .or_else(|| request.get("quiet_overlay"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     execute_batch(
                         &webview,
                         &sid,
                         session_id,
                         &steps,
                         include_snap,
+                        auto_save_intent,
+                        quiet_overlay,
                         agent,
                         provider,
                         model,
+                        app,
                     )
                     .await
                 }
@@ -2368,6 +5447,11 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         .get("intent")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let quiet_overlay = request
+                        .get("quietOverlay")
+                        .or_else(|| request.get("quiet_overlay"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let params: HashMap<String, String> = request
                         .get("params")
                         .and_then(Value::as_object)
@@ -2378,7 +5462,16 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         })
                         .unwrap_or_default();
                     replay_recipe_on_surface(
-                        &webview, &sid, session_id, intent, &params, agent, provider, model,
+                        &webview,
+                        &sid,
+                        session_id,
+                        intent,
+                        &params,
+                        quiet_overlay,
+                        agent,
+                        provider,
+                        model,
+                        app,
                     )
                     .await
                 }
@@ -2394,8 +5487,41 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let dedup = request.get("dedup").and_then(Value::as_bool).unwrap_or(true);
-                    match capture_screenshot(&webview, &sid, session_id, fmt, quality, full_page, dedup)
-                        .await
+                    let annotate = request.get("annotate").and_then(Value::as_bool).unwrap_or(false);
+                    let max_edge = request
+                        .get("maxEdge")
+                        .or_else(|| request.get("max_edge"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1024.0);
+                    let full_resolution = request
+                        .get("fullResolution")
+                        .or_else(|| request.get("full_resolution"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let hide_agent_overlay = !request
+                        .get("preserveOverlay")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    match capture_screenshot_with_options(
+                        &webview,
+                        &sid,
+                        session_id,
+                        ScreenshotOptions {
+                            format: fmt,
+                            quality,
+                            full_page,
+                            dedup,
+                            annotate,
+                            max_edge,
+                            full_resolution,
+                            record_cost: true,
+                            hide_agent_overlay,
+                            agent,
+                            provider,
+                            model,
+                        },
+                    )
+                    .await
                     {
                         Ok(val) => val,
                         Err(err) => json!({ "ok": false, "error": err }),
@@ -2414,16 +5540,25 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     match evaluate_js_eval(&url, &policy) {
                         PolicyDecision::Allow => {}
                         PolicyDecision::Deny { reason } => {
+                            record_tab_blocked_origin(&sid, &url);
                             return json!({ "ok": false, "blocked": true, "decision": "deny", "reason": reason });
                         }
                         PolicyDecision::Ask { reason, rule_hint } => {
-                            return json!({
-                                "ok": false,
-                                "requiresApproval": true,
-                                "decision": "ask",
-                                "reason": reason,
-                                "ruleHint": rule_hint
-                            });
+                            if let Err(err_json) = await_policy_approval(
+                                app,
+                                ApprovalKind::JsEval,
+                                &url,
+                                &rule_hint,
+                                &reason,
+                                Some(&sid),
+                                thread_id,
+                                request,
+                            )
+                            .await
+                            {
+                                record_tab_blocked_origin(&sid, &rule_hint);
+                                return err_json;
+                            }
                         }
                         PolicyDecision::PauseForUser { kind, reason } => {
                             return json!({
@@ -2448,7 +5583,27 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                                 .and_then(|r| r.get("value"))
                                 .cloned()
                                 .unwrap_or(Value::Null);
-                            json!({ "ok": true, "action": "eval", "surfaceId": sid, "value": val })
+                            let origin = extract_origin(&url);
+                            let (comp_val, ccr_hash) = compress_browser_value_payload(
+                                val,
+                                "eval",
+                                session_id,
+                                agent,
+                                provider,
+                                model,
+                                &origin,
+                            );
+                            let mut resp = json!({
+                                "ok": true,
+                                "action": "eval",
+                                "surfaceId": sid,
+                                "value": comp_val,
+                                "hostFacts": build_tab_host_facts(&sid, &url)
+                            });
+                            if let (Some(h), Some(obj)) = (ccr_hash, resp.as_object_mut()) {
+                                obj.insert("ccrHash".to_string(), json!(h));
+                            }
+                            resp
                         }
                         Err(err) => json!({ "ok": false, "error": err }),
                     }
@@ -2458,21 +5613,25 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
         }
         other => json!({
             "ok": false,
-            "error": format!("Unknown kite_browser action `{other}`. Valid actions: discover, tabs, open, close, snapshot, act, batch, replay, save_recipe, console, network, errors, screenshot, eval, takeover, resume.")
+            "error": format!("Unknown kite_browser action `{other}`. Valid actions: discover, tabs, open, close, snapshot, act, batch, replay, save_recipe, console, network, errors, screenshot, eval, takeover, resume, receipt.")
         }),
     }
 }
 
-fn resolve_surface_id(request: &Value) -> Option<String> {
+fn explicit_surface_id(request: &Value) -> Option<String> {
     request
         .get("surfaceId")
+        .or_else(|| request.get("surface_id"))
         .or_else(|| request.get("tab_id"))
         .or_else(|| request.get("tabId"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(browser::most_recent_surface_id)
+}
+
+fn resolve_surface_id(request: &Value) -> Option<String> {
+    explicit_surface_id(request).or_else(browser::most_recent_surface_id)
 }
 
 #[cfg(test)]
@@ -2620,6 +5779,497 @@ mod tests {
             Some("[REDACTED]")
         );
 
+        ingest_cdp_event(
+            sid,
+            "Page.javascriptDialogOpening",
+            &json!({
+                "type": "confirm",
+                "message": "Delete Bearer secret-token-value?",
+                "url": "http://localhost:5173/admin"
+            }),
+        );
+        let facts_open = build_tab_host_facts(sid, "http://localhost:5173/admin");
+        assert_eq!(facts_open["activeDialog"]["dialogType"], "confirm");
+        assert!(facts_open["activeDialog"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED]"));
+
+        ingest_cdp_event(sid, "Page.javascriptDialogClosed", &json!({}));
+        let facts_closed = build_tab_host_facts(sid, "http://localhost:5173/admin");
+        assert!(facts_closed["activeDialog"].is_null());
+
         clear_surface_cdp_state(sid);
+    }
+
+    #[test]
+    fn finalizes_ax_tree_by_culling_occluded_widgets_and_merging_non_aria_clickables() {
+        let sample = json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "ignored": false,
+                    "role": { "value": "RootWebArea" },
+                    "name": { "value": "App" },
+                    "childIds": ["2"]
+                },
+                {
+                    "nodeId": "2",
+                    "ignored": false,
+                    "role": { "value": "main" },
+                    "name": { "value": "" },
+                    "childIds": ["3", "4"]
+                },
+                {
+                    "nodeId": "3",
+                    "ignored": false,
+                    "backendDOMNodeId": 201,
+                    "role": { "value": "button" },
+                    "name": { "value": "Primary CTA" },
+                    "childIds": []
+                },
+                {
+                    "nodeId": "4",
+                    "ignored": false,
+                    "backendDOMNodeId": 202,
+                    "role": { "value": "button" },
+                    "name": { "value": "Covered CTA" },
+                    "childIds": []
+                }
+            ]
+        });
+        let (nodes, idx, _) = parse_cdp_ax_tree(&sample, "http://localhost:5173/", "App", false);
+        let rects = vec![
+            DomInteractiveRect {
+                role: "button".to_string(),
+                name: "Primary CTA".to_string(),
+                tag: "button".to_string(),
+                css_selector: "#primary-cta".to_string(),
+                x: 10.0,
+                y: 10.0,
+                width: 120.0,
+                height: 32.0,
+                in_viewport: true,
+                occluded: false,
+                clickable_non_aria: false,
+                landmark: None,
+            },
+            DomInteractiveRect {
+                role: "button".to_string(),
+                name: "Covered CTA".to_string(),
+                tag: "button".to_string(),
+                css_selector: "#covered-cta".to_string(),
+                x: 10.0,
+                y: 60.0,
+                width: 120.0,
+                height: 32.0,
+                in_viewport: true,
+                occluded: true,
+                clickable_non_aria: false,
+                landmark: None,
+            },
+            DomInteractiveRect {
+                role: "clickable".to_string(),
+                name: "Widget Card".to_string(),
+                tag: "div".to_string(),
+                css_selector: "[data-testid=\"widget-card\"]".to_string(),
+                x: 160.0,
+                y: 10.0,
+                width: 200.0,
+                height: 80.0,
+                in_viewport: true,
+                occluded: false,
+                clickable_non_aria: true,
+                landmark: None,
+            },
+        ];
+
+        let (final_nodes, final_idx, final_text) =
+            finalize_ax_with_dom_geometry(nodes, &idx, &rects);
+        assert!(!final_text.contains("Covered CTA"));
+        assert!(final_text.contains("Primary CTA"));
+        assert!(final_text.contains("clickable \"Widget Card\""));
+        let widget_ref = resolve_locator_in_index(
+            &final_idx,
+            None,
+            Some(&LocatorSpec {
+                role: "clickable".to_string(),
+                name: "Widget Card".to_string(),
+                landmark: None,
+                stable_key: None,
+                css_fallback: None,
+            }),
+        )
+        .expect("widget clickable indexed");
+        assert_eq!(
+            widget_ref.css_fallback.as_deref(),
+            Some("[data-testid=\"widget-card\"]")
+        );
+        assert!(final_nodes.iter().any(|n| n.name == "Widget Card"));
+    }
+
+    #[test]
+    fn verifies_runtime_binding_stop_nonce_triggers_takeover_only_on_match() {
+        let sid = "agent-binding-stop-test";
+        let _ = browser::open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "agent-desc-binding",
+            "url": "http://localhost:3000/",
+            "visible": false,
+            "ownerKind": "agent",
+            "bounds": { "x": 0.0, "y": 40.0, "width": 800.0, "height": 600.0 }
+        }))
+        .unwrap();
+        let nonce = get_or_create_overlay_stop_nonce(sid);
+        assert!(!browser::is_agent_takeover_requested(sid));
+
+        // Mismatched nonce or wrong binding name must be ignored.
+        ingest_cdp_event(
+            sid,
+            "Runtime.bindingCalled",
+            &json!({ "name": "__kiteAgentControl", "payload": "stop:wrong-nonce" }),
+        );
+        assert!(!browser::is_agent_takeover_requested(sid));
+
+        // Exact nonce triggers native agent takeover immediately.
+        ingest_cdp_event(
+            sid,
+            "Runtime.bindingCalled",
+            &json!({ "name": "__kiteAgentControl", "payload": format!("stop:{nonce}") }),
+        );
+        assert!(browser::is_agent_takeover_requested(sid));
+
+        clear_surface_cdp_state(sid);
+    }
+
+    #[test]
+    fn formats_human_friendly_overlay_labels_without_raw_technical_ids() {
+        let sid = "overlay-label-test";
+        let click_named = format_step_overlay_label(
+            sid,
+            "click",
+            &json!({ "locator": { "name": "Opportunities" }, "selector": "#nav-opps" }),
+        );
+        assert_eq!(click_named, "Clicking \"Opportunities\"");
+        assert!(!click_named.contains("#nav-opps"));
+
+        let click_ref_only = format_step_overlay_label(
+            sid,
+            "click",
+            &json!({ "ref": "e10", "selector": "#inc-btn" }),
+        );
+        assert_eq!(click_ref_only, "Clicking…");
+        assert!(!click_ref_only.contains("e10"));
+        assert!(!click_ref_only.contains("#inc-btn"));
+
+        let wait_lbl = format_step_overlay_label(sid, "wait_for", &json!({ "text": "Done" }));
+        assert_eq!(wait_lbl, "Checking page…");
+        assert!(!wait_lbl.contains("wait_for"));
+
+        let fill_lbl = format_step_overlay_label(sid, "fill", &json!({ "value": "secret" }));
+        assert_eq!(fill_lbl, "Typing…");
+        assert!(!fill_lbl.contains("secret"));
+    }
+
+    #[test]
+    fn detects_resize_reset_variants_cleanly() {
+        assert!(is_resize_reset(&json!({ "op": "resize", "reset": true })));
+        assert!(is_resize_reset(&json!({ "op": "resize", "width": 0 })));
+        assert!(is_resize_reset(&json!({ "op": "resize", "mode": "desktop" })));
+        assert!(is_resize_reset(&json!({ "op": "resize", "mode": "reset" })));
+        assert!(is_resize_reset(&json!({ "op": "resize", "mode": "native" })));
+        assert!(!is_resize_reset(&json!({ "op": "resize", "width": 390, "height": 844 })));
+        assert!(!is_resize_reset(&json!({ "op": "resize", "mode": "desktop", "width": 1280 })));
+    }
+
+    #[test]
+    fn explicit_surface_id_handles_camel_and_snake_case_aliases() {
+        assert_eq!(
+            explicit_surface_id(&json!({ "surfaceId": "tab-1" })).as_deref(),
+            Some("tab-1")
+        );
+        assert_eq!(
+            explicit_surface_id(&json!({ "surface_id": "tab-snake" })).as_deref(),
+            Some("tab-snake")
+        );
+        assert_eq!(
+            explicit_surface_id(&json!({ "tab_id": "tab-legacy" })).as_deref(),
+            Some("tab-legacy")
+        );
+        assert_eq!(
+            explicit_surface_id(&json!({ "tabId": "tab-camel" })).as_deref(),
+            Some("tab-camel")
+        );
+        assert_eq!(explicit_surface_id(&json!({ "surface_id": "   " })), None);
+        assert_eq!(explicit_surface_id(&json!({ "url": "http://localhost:3000" })), None);
+    }
+
+    #[test]
+    fn filter_snapshot_nodes_applies_scope_viewport_query_and_max_nodes() {
+        let sample = json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "role": { "value": "RootWebArea" },
+                    "name": { "value": "CRM App" },
+                    "childIds": ["2", "3"]
+                },
+                {
+                    "nodeId": "2",
+                    "role": { "value": "navigation" },
+                    "name": { "value": "Sidebar" },
+                    "childIds": ["4"]
+                },
+                {
+                    "nodeId": "4",
+                    "role": { "value": "link" },
+                    "name": { "value": "Settings" },
+                    "childIds": []
+                },
+                {
+                    "nodeId": "3",
+                    "role": { "value": "main" },
+                    "name": { "value": "Workspace" },
+                    "childIds": ["5", "6", "7"]
+                },
+                {
+                    "nodeId": "5",
+                    "role": { "value": "button" },
+                    "name": { "value": "Create Lead" },
+                    "childIds": []
+                },
+                {
+                    "nodeId": "6",
+                    "role": { "value": "button" },
+                    "name": { "value": "Create Deal" },
+                    "childIds": []
+                },
+                {
+                    "nodeId": "7",
+                    "role": { "value": "button" },
+                    "name": { "value": "Footer Archive" },
+                    "childIds": []
+                }
+            ]
+        });
+        let (nodes, idx, _) = parse_cdp_ax_tree(&sample, "http://localhost:5173/crm", "CRM", false);
+        let rects = vec![
+            DomInteractiveRect {
+                role: "button".to_string(),
+                name: "Create Lead".to_string(),
+                tag: "button".to_string(),
+                css_selector: "#create-lead".to_string(),
+                x: 100.0,
+                y: 80.0,
+                width: 110.0,
+                height: 32.0,
+                in_viewport: true,
+                occluded: false,
+                clickable_non_aria: false,
+                landmark: Some("main".to_string()),
+            },
+            DomInteractiveRect {
+                role: "button".to_string(),
+                name: "Create Deal".to_string(),
+                tag: "button".to_string(),
+                css_selector: "#create-deal".to_string(),
+                x: 240.0,
+                y: 80.0,
+                width: 110.0,
+                height: 32.0,
+                in_viewport: true,
+                occluded: false,
+                clickable_non_aria: false,
+                landmark: Some("main".to_string()),
+            },
+            DomInteractiveRect {
+                role: "button".to_string(),
+                name: "Footer Archive".to_string(),
+                tag: "button".to_string(),
+                css_selector: "#footer-archive".to_string(),
+                x: 100.0,
+                y: 1900.0,
+                width: 110.0,
+                height: 32.0,
+                in_viewport: false,
+                occluded: false,
+                clickable_non_aria: false,
+                landmark: Some("main".to_string()),
+            },
+        ];
+        let (final_nodes, final_idx, _) = finalize_ax_with_dom_geometry(nodes, &idx, &rects);
+
+        let (scoped, omitted) = filter_snapshot_nodes(
+            &final_nodes,
+            &final_idx,
+            &SnapshotFilterOptions {
+                scope: Some("main".to_string()),
+                viewport_only: true,
+                query: Some("create".to_string()),
+                max_nodes: Some(1),
+            },
+        );
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].name, "Create Lead");
+        assert_eq!(omitted, 1);
+    }
+
+    #[test]
+    fn build_lean_network_and_dedup_console_strip_noise() {
+        let mut headers = serde_json::Map::new();
+        headers.insert("Authorization".to_string(), json!("Bearer secret"));
+        headers.insert("X-Large-Padding".to_string(), json!("x".repeat(400)));
+
+        let net = vec![
+            NetworkEntry {
+                request_id: "1".to_string(),
+                url: "http://localhost:5173/assets/main.js".to_string(),
+                method: "GET".to_string(),
+                status: Some(200),
+                status_text: Some("OK".to_string()),
+                resource_type: Some("Script".to_string()),
+                mime_type: Some("application/javascript".to_string()),
+                failed: false,
+                error_text: None,
+                request_headers: headers.clone(),
+                response_headers: headers.clone(),
+                timestamp_ms: 1,
+            },
+            NetworkEntry {
+                request_id: "2".to_string(),
+                url: "http://localhost:5173/api/leads".to_string(),
+                method: "GET".to_string(),
+                status: Some(200),
+                status_text: Some("OK".to_string()),
+                resource_type: Some("XHR".to_string()),
+                mime_type: Some("application/json".to_string()),
+                failed: false,
+                error_text: None,
+                request_headers: headers.clone(),
+                response_headers: headers.clone(),
+                timestamp_ms: 2,
+            },
+            NetworkEntry {
+                request_id: "3".to_string(),
+                url: "http://localhost:5173/assets/broken.js".to_string(),
+                method: "GET".to_string(),
+                status: Some(500),
+                status_text: Some("Err".to_string()),
+                resource_type: Some("Script".to_string()),
+                mime_type: Some("text/plain".to_string()),
+                failed: true,
+                error_text: Some("500".to_string()),
+                request_headers: headers.clone(),
+                response_headers: headers,
+                timestamp_ms: 3,
+            },
+        ];
+
+        let lean = build_lean_network_payload(&net, false, false);
+        assert_eq!(lean["omittedStaticAssets"], 1);
+        let entries = lean["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].get("requestHeaders").is_none());
+        assert_eq!(entries[1]["status"], 500);
+
+        let err_only = build_lean_network_payload(&net, false, true);
+        assert_eq!(err_only["entries"].as_array().unwrap().len(), 1);
+
+        let console_entries = vec![
+            ConsoleEntry {
+                level: "warn".to_string(),
+                text: "Deprecation notice".to_string(),
+                source: Some("app.js".to_string()),
+                line: Some(12),
+                timestamp_ms: 1,
+            },
+            ConsoleEntry {
+                level: "warn".to_string(),
+                text: "Deprecation notice".to_string(),
+                source: Some("app.js".to_string()),
+                line: Some(12),
+                timestamp_ms: 2,
+            },
+            ConsoleEntry {
+                level: "error".to_string(),
+                text: "Unhandled rejection".to_string(),
+                source: None,
+                line: None,
+                timestamp_ms: 3,
+            },
+        ];
+        let deduped = dedup_console_entries(&console_entries);
+        let arr = deduped.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["count"], 2);
+        assert_eq!(arr[1]["count"], 1);
+    }
+
+    #[test]
+    fn step_to_recipe_action_auto_parameterizes_safely() {
+        let sid = "recipe-auto-param-test";
+        let sample = json!({
+            "nodes": [
+                { "nodeId": "1", "role": { "value": "RootWebArea" }, "name": { "value": "Login" }, "childIds": ["2", "3"] },
+                { "nodeId": "2", "role": { "value": "textbox" }, "name": { "value": "Work Email" }, "childIds": [] },
+                { "nodeId": "3", "role": { "value": "textbox" }, "name": { "value": "Password" }, "childIds": [] }
+            ]
+        });
+        let (_, idx, _) = parse_cdp_ax_tree(&sample, "http://localhost:3000/login", "Login", false);
+        ax_index_map().lock().unwrap().insert(sid.to_string(), idx);
+
+        let mut used = HashSet::new();
+        let email_step = step_to_recipe_action(
+            0,
+            sid,
+            &json!({ "op": "fill", "ref": "e1", "value": "alice@example.com" }),
+            &mut used,
+            true,
+        )
+        .expect("email step built");
+        assert_eq!(email_step.primary_locator.name, "Work Email");
+        assert_eq!(email_step.value_or_param.as_deref(), Some("{{work_email}}"));
+        assert_eq!(email_step.default_value.as_deref(), Some("alice@example.com"));
+
+        let pass_step = step_to_recipe_action(
+            1,
+            sid,
+            &json!({ "op": "fill", "ref": "e2", "value": "super-secret-123" }),
+            &mut used,
+            true,
+        )
+        .expect("password step built");
+        assert_eq!(pass_step.value_or_param.as_deref(), Some("{{password}}"));
+        assert_eq!(pass_step.default_value, None);
+
+        clear_surface_cdp_state(sid);
+    }
+
+    #[test]
+    fn origin_atlas_updates_and_reads_via_project_shared_store() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let origin = "http://atlas-unit-test.local:49152";
+        let surface = "surface-atlas-test";
+        update_origin_atlas(
+            &engine,
+            origin,
+            "http://atlas-unit-test.local:49152/deals/:id",
+            Some("chrome_hash_1"),
+            surface,
+            "browser",
+            "local",
+            "webview2-cdp",
+        );
+
+        // Verify persistence in SharedContextStore even after clearing in-memory cache.
+        if let Ok(mut cache) = origin_atlas_cache().lock() {
+            cache.remove(origin);
+        }
+        let atlas = read_origin_atlas(&engine, origin).expect("atlas persisted in sqlite");
+        assert_eq!(atlas["routes"][0], "/deals/:id");
+        assert_eq!(atlas["chromeHashes"][0], "chrome_hash_1");
+        if let Ok(mut cache) = origin_atlas_cache().lock() {
+            cache.remove(origin);
+        }
     }
 }

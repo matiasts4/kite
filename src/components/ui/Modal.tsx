@@ -1,5 +1,6 @@
 import React, { useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
+import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import './primitives.css';
 
 export type ModalSize = 'sm' | 'md' | 'lg';
@@ -48,6 +49,7 @@ export const Modal: React.FC<ModalProps> = ({
 }) => {
   const titleId = useId();
   const descriptionId = useId();
+  useBrowserOverlayOcclusion(open, 'modal');
 
   useEffect(() => {
     if (!open) return undefined;

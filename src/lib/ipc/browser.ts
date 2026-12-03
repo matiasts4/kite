@@ -1,5 +1,11 @@
-import type { BrowserSurfaceView } from '../../types';
-import { invokeCommand } from './core';
+import type {
+  BrowserActuationPolicy,
+  BrowserApprovalDecision,
+  BrowserCostSummaryView,
+  BrowserSurfaceView,
+  PendingBrowserApproval,
+} from '../../types';
+import { invokeCommand, isTauriEnvironment } from './core';
 
 export interface BrowserOwnerRef {
   workspaceId: string;
@@ -25,7 +31,8 @@ export type BrowserControlAction =
   | 'stop'
   | 'openExternal'
   | 'startDesignMode'
-  | 'stopDesignMode';
+  | 'stopDesignMode'
+  | 'resetViewport';
 
 export async function createBrowserSurface(
   url: string,
@@ -178,14 +185,32 @@ export async function discoverBrowserServers(
 export async function captureBrowserSurfaceScreenshot(
   surfaceId: string,
   format: 'png' | 'jpeg' = 'png',
-  quality = 85
+  quality = 85,
+  options?: { recordCost?: boolean; maxEdge?: number }
 ): Promise<BrowserScreenshotCaptureResult> {
   return invokeCommand<BrowserScreenshotCaptureResult>('capture_browser_surface_screenshot', {
     supportedSchemaVersion: 1,
     surfaceId,
     format,
     quality,
+    ...(options?.recordCost !== undefined ? { recordCost: options.recordCost } : {}),
+    ...(options?.maxEdge !== undefined ? { maxEdge: options.maxEdge } : {}),
   });
+}
+
+export async function setBrowserGlobalOcclusion(
+  occluded: boolean
+): Promise<{ ok: boolean; occluded: boolean; affected: number }> {
+  if (!isTauriEnvironment()) {
+    return { ok: true, occluded, affected: 0 };
+  }
+  return invokeCommand<{ ok: boolean; occluded: boolean; affected: number }>(
+    'set_browser_global_occlusion',
+    {
+      supportedSchemaVersion: 1,
+      occluded,
+    }
+  );
 }
 
 export async function browserAgentAction(
@@ -195,4 +220,73 @@ export async function browserAgentAction(
     supportedSchemaVersion: 1,
     ...payload,
   });
+}
+
+export async function listBrowserApprovals(): Promise<{
+  ok?: boolean;
+  pending: PendingBrowserApproval[];
+  policy?: BrowserActuationPolicy;
+}> {
+  return invokeCommand<{
+    ok?: boolean;
+    pending: PendingBrowserApproval[];
+    policy?: BrowserActuationPolicy;
+  }>('list_browser_approvals');
+}
+
+export async function resolveBrowserApproval(params: {
+  approvalId: string;
+  decision: BrowserApprovalDecision;
+  persistDeny?: boolean;
+}): Promise<{
+  ok: boolean;
+  decision?: BrowserApprovalDecision;
+  approval?: PendingBrowserApproval;
+  policy?: BrowserActuationPolicy;
+  error?: string;
+}> {
+  return invokeCommand('resolve_browser_approval', {
+    approvalId: params.approvalId,
+    decision: params.decision,
+    persistDeny: params.persistDeny ?? false,
+  });
+}
+
+export async function updateBrowserPolicy(
+  policy: BrowserActuationPolicy
+): Promise<{ ok: boolean; policy?: BrowserActuationPolicy; error?: string }> {
+  return invokeCommand('update_browser_policy', { policy });
+}
+
+export async function getBrowserCostMetrics(params?: {
+  sessionId?: string | null;
+  limit?: number;
+}): Promise<BrowserCostSummaryView & { ok?: boolean; error?: string }> {
+  if (params?.sessionId || params?.limit !== undefined) {
+    return invokeCommand<BrowserCostSummaryView & { ok?: boolean; error?: string }>(
+      'get_browser_cost_metrics',
+      {
+        sessionId: params.sessionId ?? null,
+        limit: params.limit ?? 20,
+      }
+    );
+  }
+  return invokeCommand<BrowserCostSummaryView & { ok?: boolean; error?: string }>(
+    'get_browser_cost_metrics'
+  );
+}
+
+export async function saveModelPricing(input: {
+  modelPattern: string;
+  inputUsdPer1m: number;
+  cachedInputUsdPer1m: number;
+  outputUsdPer1m: number;
+  imageTokensPerShot: number;
+}): Promise<{
+  ok: boolean;
+  saved?: unknown;
+  summary?: BrowserCostSummaryView;
+  error?: string;
+}> {
+  return invokeCommand('save_model_pricing', input);
 }

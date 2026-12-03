@@ -1,10 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { BrowserSurfaceView } from '../../types';
-import { formatContextCategoryLabel, formatContextFeatureLabel } from '../../lib/contextMonitor';
+import {
+  acquireBrowserOcclusion,
+  resetBrowserOcclusionForTests,
+} from '../../lib/browserOcclusion';
+import { requestAttachBrowserSurface } from './browser/browserSurfaceRegistry';
+import {
+  formatContextCategoryLabel,
+  formatContextFeatureLabel,
+  formatPercent,
+} from '../../lib/contextMonitor';
 
 const ipcMocks = vi.hoisted(() => ({
   listBrowserSurfaces: vi.fn(),
+  listBrowserApprovals: vi.fn(),
+  resolveBrowserApproval: vi.fn(),
+  getBrowserCostMetrics: vi.fn(),
   takeoverBrowserSurface: vi.fn(),
   resumeBrowserSurface: vi.fn(),
   discoverBrowserServers: vi.fn(),
@@ -15,6 +27,7 @@ const ipcMocks = vi.hoisted(() => ({
   controlBrowserSurface: vi.fn(),
   readBrowserSurface: vi.fn(),
   updateBrowserSurfacePresentation: vi.fn(),
+  setBrowserGlobalOcclusion: vi.fn(async () => ({ ok: true, occluded: false, affected: 0 })),
   isTauriEnvironment: vi.fn(() => false),
   randomUuid: vi.fn(() => 'uuid-test-1'),
 }));
@@ -59,8 +72,52 @@ function makeSurface(overrides: Partial<BrowserSurfaceView> = {}): BrowserSurfac
 describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Screenshot Capture)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetBrowserOcclusionForTests();
     ipcMocks.isTauriEnvironment.mockReturnValue(false);
     ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [] });
+    ipcMocks.listBrowserApprovals.mockResolvedValue({ ok: true, pending: [] });
+    ipcMocks.resolveBrowserApproval.mockResolvedValue({ ok: true });
+    ipcMocks.getBrowserCostMetrics.mockResolvedValue({
+      ok: true,
+      lifetime: {
+        runs: 0,
+        actionCount: 0,
+        rawTokens: 0,
+        deliveredTokens: 0,
+        tokensSaved: 0,
+        savingsPercent: 0,
+        screenshotCount: 0,
+        screenshotDedupHits: 0,
+        recipeReplays: 0,
+        axStubs: 0,
+        axDiffs: 0,
+        chromeStrips: 0,
+        baselineUsd: 0,
+        actualUsd: 0,
+        savedUsd: 0,
+        costReductionPct: 0,
+      },
+      session: {
+        runs: 0,
+        actionCount: 0,
+        rawTokens: 0,
+        deliveredTokens: 0,
+        tokensSaved: 0,
+        savingsPercent: 0,
+        screenshotCount: 0,
+        screenshotDedupHits: 0,
+        recipeReplays: 0,
+        axStubs: 0,
+        axDiffs: 0,
+        chromeStrips: 0,
+        baselineUsd: 0,
+        actualUsd: 0,
+        savedUsd: 0,
+        costReductionPct: 0,
+      },
+      recentRuns: [],
+      pricing: [],
+    });
     ipcMocks.discoverBrowserServers.mockResolvedValue({
       servers: [
         {
@@ -139,14 +196,20 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
     expect(screen.getByTestId('browser-tab-tab-a1')).toBeInTheDocument();
     expect(screen.getByText('Agent')).toBeInTheDocument();
 
-    // Switch to the parallel agent tab
+    // Switch to the parallel agent tab — zero extra top or bottom bars; edge glow + icon fallback Stop
     fireEvent.click(screen.getByTestId('browser-tab-tab-a1'));
     await waitFor(() => {
-      expect(screen.getByTestId('browser-agent-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('browser-takeover-btn')).toBeInTheDocument();
     });
-    expect(screen.getByText('Step 2/4: fill')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-takeover-btn')).toHaveAttribute(
+      'aria-label',
+      'Stop agent control'
+    );
+    expect(screen.queryByTestId('browser-agent-banner')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-control-dock')).toBeNull();
+    expect(document.querySelector('.browser-pane-content--agent-controlled')).not.toBeNull();
 
-    // Stop / Take Over
+    // Stop (Take Over)
     fireEvent.click(screen.getByTestId('browser-takeover-btn'));
     await waitFor(() => {
       expect(ipcMocks.takeoverBrowserSurface).toHaveBeenCalledWith('tab-a1');
@@ -209,12 +272,250 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
   });
 
   it('formats browser:* telemetry categories and features cleanly for ContextTab', () => {
-    expect(formatContextCategoryLabel('browser')).toBe('Navegador');
-    expect(formatContextFeatureLabel('browser:snapshot_stub')).toContain('Snapshot');
-    expect(formatContextFeatureLabel('browser:ax_diff')).toContain('Delta AX');
-    expect(formatContextFeatureLabel('browser:chrome_strip')).toContain('Chrome');
-    expect(formatContextFeatureLabel('browser:network_crush')).toContain('Red');
-    expect(formatContextFeatureLabel('browser:screenshot_dedup')).toContain('Deduplicación');
+    expect(formatContextCategoryLabel('browser')).toBe('Browser');
+    expect(formatContextFeatureLabel('browser:snapshot_stub')).toContain('snapshot');
+    expect(formatContextFeatureLabel('browser:ax_diff')).toContain('AX delta');
+    expect(formatContextFeatureLabel('browser:chrome_strip')).toContain('chrome');
+    expect(formatContextFeatureLabel('browser:network_crush')).toContain('network');
+    expect(formatContextFeatureLabel('browser:screenshot_dedup')).toContain('dedup');
     expect(formatContextFeatureLabel('browser:recipe_replay')).toContain('0 tokens');
+  });
+
+  it('renders pending approval banner, resolves Allow Once / Allow Domain / Deny, and toggles live cost strip', async () => {
+    ipcMocks.listBrowserApprovals.mockResolvedValue({
+      ok: true,
+      pending: [
+        {
+          id: 'apr-1',
+          kind: 'navigation',
+          url: 'https://staging.example.com/app',
+          ruleHint: 'https://staging.example.com',
+          reason: 'Navigation to staging requires approval',
+          surfaceId: 'tab-u1',
+          threadId: 'thread-1',
+          createdAtMs: 1000,
+        },
+        {
+          id: 'apr-2',
+          kind: 'js_eval',
+          url: 'http://localhost:5173/',
+          ruleHint: 'http://localhost:5173',
+          reason: 'JavaScript evaluation requires approval',
+          surfaceId: 'tab-u1',
+          threadId: 'thread-1',
+          createdAtMs: 2000,
+        },
+      ],
+    });
+    ipcMocks.getBrowserCostMetrics.mockResolvedValue({
+      ok: true,
+      lifetime: {
+        runs: 1,
+        actionCount: 5,
+        rawTokens: 15000,
+        deliveredTokens: 2100,
+        tokensSaved: 12900,
+        savingsPercent: 86,
+        screenshotCount: 1,
+        screenshotDedupHits: 1,
+        recipeReplays: 1,
+        axStubs: 1,
+        axDiffs: 2,
+        chromeStrips: 2,
+        baselineUsd: 0.05,
+        actualUsd: 0.006,
+        savedUsd: 0.044,
+        costReductionPct: 88,
+      },
+      session: {
+        runs: 1,
+        actionCount: 5,
+        rawTokens: 15000,
+        deliveredTokens: 2100,
+        tokensSaved: 12900,
+        savingsPercent: 86,
+        screenshotCount: 1,
+        screenshotDedupHits: 1,
+        recipeReplays: 1,
+        axStubs: 1,
+        axDiffs: 2,
+        chromeStrips: 2,
+        baselineUsd: 0.05,
+        actualUsd: 0.006,
+        savedUsd: 0.044,
+        costReductionPct: 88,
+      },
+      recentRuns: [
+        {
+          sessionId: 'sess-e2e',
+          agent: 'browser-agent',
+          provider: 'antigravity',
+          model: 'gemini-3-flash',
+          lastOrigin: 'http://localhost:5173',
+          actionCount: 5,
+          rawTokens: 15000,
+          deliveredTokens: 2100,
+          tokensSaved: 12900,
+          screenshotCount: 1,
+          screenshotDedupHits: 1,
+          recipeReplays: 1,
+          axStubs: 1,
+          axDiffs: 2,
+          chromeStrips: 2,
+          baselineUsd: 0.05,
+          actualUsd: 0.006,
+          savedUsd: 0.044,
+          costReductionPct: 88,
+          startedAt: 100,
+          updatedAt: 200,
+        },
+      ],
+      pricing: [],
+    });
+
+    render(<BrowserView workspaceId="ws-v2-test" />);
+
+    expect(await screen.findByTestId('browser-approval-banner')).toBeInTheDocument();
+    expect(screen.getByText('Domain Approval (+1)')).toBeInTheDocument();
+
+    // BrowserCostStrip is collapsed by default to preserve vertical viewport height
+    expect(screen.queryByTestId('browser-cost-strip')).toBeNull();
+    const costToggle = screen.getByTestId('browser-cost-toggle-btn');
+    expect(costToggle).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(screen.getByTestId('browser-approval-allow-once'));
+    await waitFor(() => {
+      expect(ipcMocks.resolveBrowserApproval).toHaveBeenCalledWith({
+        approvalId: 'apr-1',
+        decision: 'allow_once',
+      });
+    });
+
+    expect(await screen.findByText('JS Eval Approval')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('browser-approval-deny'));
+    await waitFor(() => {
+      expect(ipcMocks.resolveBrowserApproval).toHaveBeenCalledWith({
+        approvalId: 'apr-2',
+        decision: 'deny',
+      });
+    });
+
+    fireEvent.click(costToggle);
+    expect(await screen.findByTestId('browser-cost-strip')).toBeInTheDocument();
+    expect(screen.getByText(/gemini-3-flash/)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`${formatPercent(88)} saved`))).toBeInTheDocument();
+    expect(costToggle).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(costToggle);
+    expect(screen.queryByTestId('browser-cost-strip')).toBeNull();
+  });
+
+  it('auto-attaches revealed agent surfaces and shows zero-cost freeze-frame backdrop under global occlusion', async () => {
+    const revealedTab = makeSurface({
+      surfaceId: 'tab-bg-1',
+      descriptorId: 'agent-desc-bg-1',
+      title: 'CRM App',
+      displayUrl: 'http://localhost:3000/dashboard',
+      ownerKind: 'agent',
+      agentActive: false,
+      statusPill: 'Revealed live',
+      visible: false,
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [revealedTab] });
+    ipcMocks.captureBrowserSurfaceScreenshot.mockResolvedValue({
+      ok: true,
+      surfaceId: 'tab-bg-1',
+      mimeType: 'image/jpeg',
+      format: 'jpeg',
+      sha256: 'bg123',
+      dataBase64: 'ZmFrZWpwZWc=',
+    });
+
+    render(<BrowserView workspaceId="ws-reveal-test" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-bg-1')).toBeInTheDocument();
+    });
+
+    act(() => {
+      requestAttachBrowserSurface({ surface: revealedTab });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-takeover-btn')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('browser-agent-banner')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-control-dock')).toBeNull();
+    expect(document.querySelector('.browser-pane-content--agent-controlled')).not.toBeNull();
+
+    let release: () => void = () => {};
+    act(() => {
+      release = acquireBrowserOcclusion('test-resource-monitor');
+    });
+
+    await waitFor(() => {
+      expect(ipcMocks.captureBrowserSurfaceScreenshot).toHaveBeenCalledWith(
+        'tab-bg-1',
+        'jpeg',
+        68,
+        { recordCost: false, maxEdge: 1024 }
+      );
+      expect(screen.getByTestId('browser-freeze-backdrop')).toBeInTheDocument();
+    });
+
+    const hiddenPresentationCalls = ipcMocks.updateBrowserSurfacePresentation.mock.calls.filter(
+      ([, , , visible]) => visible === false
+    );
+    expect(hiddenPresentationCalls).toHaveLength(0);
+
+    act(() => {
+      release();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('browser-freeze-backdrop')).toBeNull();
+      expect(screen.getByTestId('browser-freeze-underlay')).toBeInTheDocument();
+    });
+  });
+
+  it('shows agent emulatedViewport pill and dispatches resetViewport on click', async () => {
+    const emulatedTab = makeSurface({
+      surfaceId: 'tab-emu-1',
+      descriptorId: 'desc-emu-1',
+      ownerKind: 'agent',
+      agentActive: true,
+      emulatedViewport: { width: 390, height: 844, mobile: true },
+    });
+    const clearedTab = makeSurface({
+      ...emulatedTab,
+      revision: 2,
+      emulatedViewport: null,
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [emulatedTab] });
+    ipcMocks.controlBrowserSurface.mockResolvedValue(clearedTab);
+
+    render(<BrowserView workspaceId="ws-emu-test" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-emu-1')).toBeInTheDocument();
+    });
+    act(() => {
+      requestAttachBrowserSurface({ surface: emulatedTab });
+    });
+
+    const chip = await screen.findByTestId('browser-emulated-viewport-btn');
+    expect(chip).toHaveTextContent('390×844');
+
+    fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(ipcMocks.controlBrowserSurface).toHaveBeenCalledWith(
+        'tab-emu-1',
+        'desc-emu-1',
+        'resetViewport'
+      );
+    });
   });
 });

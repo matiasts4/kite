@@ -198,6 +198,43 @@ pub fn get_browser_cost_metrics(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
+pub fn get_android_cost_metrics(request: Option<Value>) -> Value {
+    let req = crate::persist::body(&request);
+    let session_id = req
+        .and_then(|r| r.get("sessionId").or_else(|| r.get("session_id")))
+        .and_then(Value::as_str);
+    let limit = req
+        .and_then(|r| r.get("limit"))
+        .and_then(Value::as_u64)
+        .unwrap_or(20) as usize;
+    let engine = match shared_context_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            return json!({
+                "ok": false,
+                "error": format!("store_unavailable: {err}")
+            });
+        }
+    };
+    match engine
+        .browser_cost()
+        .summary_for_origin_prefix("android://", session_id, limit)
+    {
+        Ok(summary) => {
+            let mut val = serde_json::to_value(&summary).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".to_string(), json!(true));
+            }
+            val
+        }
+        Err(err) => json!({
+            "ok": false,
+            "error": format!("android_cost_failed: {err}")
+        }),
+    }
+}
+
+#[tauri::command]
 pub fn save_model_pricing(request: Option<Value>) -> Value {
     let Some(req) = crate::persist::body(&request) else {
         return json!({ "ok": false, "error": "missing pricing payload" });

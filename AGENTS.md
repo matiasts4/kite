@@ -59,7 +59,7 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
 ## 3. Protected Zones (Do Not Alter)
 
 - **TitleBar Mode Switcher**:
-  The stadium pill toggle in `src/components/TitleBar.tsx` (`mode-toggle--stadium` for `Agent | Code | Thread`) and its sliding motion indicator (`layoutId="titlebar-mode-toggle-indicator"`) is a signature brand element. **Do not modify its geometry, padding, or motion behavior.**
+  The stadium pill toggle in `src/components/TitleBar.tsx` (`mode-toggle--stadium mode-toggle--dual` for `Code | Thread` with kinetic `Terminal` (`Code`) and 4-dot `matrix-grid` (`Thread`) SVG iconography, distinct per-mode accent tinting, pixel-centered dual-column alignment, directional sheen sweep, and its sliding motion indicator `layoutId="titlebar-mode-toggle-indicator"`) is a signature brand element. **Do not modify its core geometry (`32px` track, `26px` item, `9999px` radius), padding, or theme adaptations without explicit authorization.**
 
 ---
 
@@ -123,4 +123,8 @@ Before executing matching work, read the full `SKILL.md` file rather than guessi
 | `kite-delivery-loop` | Feature proposals, UI slices, `verify:gate`, Tier 1/2/3 verification, release separation | [`.agents/skills/kite-delivery-loop/SKILL.md`](.agents/skills/kite-delivery-loop/SKILL.md) |
 | `kite-desktop-qa` | Desktop E2E, Tauri CDP verification, layout matrix, and sabotage fault checks | [`.agents/skills/kite-desktop-qa/SKILL.md`](.agents/skills/kite-desktop-qa/SKILL.md) |
 | `qa-task-handoff` | QA task, manual test, testeo pendiente, crear en Tasks for Voice Mode, Zed/SETH, and Agent | [`.agents/skills/qa-task-handoff/SKILL.md`](.agents/skills/qa-task-handoff/SKILL.md) |
+| `blast-radius` | Side-effect analysis beyond the diff (`Risk: item 3/4`), safety-fact proof ladder | [`.agents/skills/blast-radius/SKILL.md`](.agents/skills/blast-radius/SKILL.md) |
+| `correct` | Escalating recurring agent mistakes into types, `scripts/quality/` lints, or tests | [`.agents/skills/correct/SKILL.md`](.agents/skills/correct/SKILL.md) |
+| `benchmark-checklist` | Vetting performance numbers (limiter, tuning, errors, alternating A/B runs) | [`.agents/skills/benchmark-checklist/SKILL.md`](.agents/skills/benchmark-checklist/SKILL.md) |
+| `reflect` | Auditing active session transcripts for durable skill edits or structural backlog items | [`.agents/skills/reflect/SKILL.md`](.agents/skills/reflect/SKILL.md) |
 | `skill-creator` | Creating or updating skills inside `.agents/skills/` | [`.agents/skills/skill-creator/SKILL.md`](.agents/skills/skill-creator/SKILL.md) |

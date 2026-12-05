@@ -4,6 +4,7 @@ src-tauri/target/
 crates/**/target/
 target/
 dist/
+template-packs/dist/
 feed/
 releases/
 

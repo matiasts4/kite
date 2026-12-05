@@ -19,6 +19,8 @@ Load this skill before running, extending, or debugging desktop UI, IPC streamin
 - On Windows, inject scripted providers via native executable shims (`win-shim-v1.exe`), never `.cmd` wrappers that truncate multiline prompts at newlines.
 - Visually inspect every captured milestone PNG and `FAILURE-state.png` via file read before reporting a pass or diagnosing a failure.
 - Confirm any newly added assertion catches real faults via `--sabotage=overlay` or `--sabotage=ipc-drop`.
+- **Live-pass health & residue invariants**: health-check app readiness before the first drive and again after any failed drive (relaunch/reset wedged UI state rather than retrying blind); preserve captured evidence across cleanup; remove failed-iteration residue before exiting.
+- **Strict drift triage & sync tracking**: classify discrepancies as *catalog drift* (update `docs/qa/catalog.md`), *harness gap* (fix `scripts/e2e/` and re-run live), or *product bug* (report/fix product code—never weaken assertions or catalog docs to hide a broken app). Keep covered paths and last-verified commit sync noted when auditing `docs/qa/catalog.md`.
 
 ## Decision Gates
 

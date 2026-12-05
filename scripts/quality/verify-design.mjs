@@ -9,13 +9,109 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_CONFIG_PATH = path.join(__dirname, 'gate.config.json');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-function hasEscapeHatch(lines, zeroBasedIdx, marker) {
-  if (!marker) return false;
-  const current = lines[zeroBasedIdx] || '';
-  const prev = zeroBasedIdx > 0 ? lines[zeroBasedIdx - 1] || '' : '';
+function todayIsoUtc() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function isValidIsoDate(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || '');
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+export function parseEscapeHatch(lines, zeroBasedIdx, marker, nowDate = todayIsoUtc()) {
+  if (!marker) return { status: 'none' };
+  const candidates = [lines[zeroBasedIdx] || ''];
+  if (zeroBasedIdx > 0) candidates.push(lines[zeroBasedIdx - 1] || '');
   const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`${escaped}\\s*\\S+`);
-  return re.test(current) || re.test(prev);
+  const markerRe = new RegExp(`${escaped}(.*)$`);
+
+  for (const text of candidates) {
+    const match = markerRe.exec(text);
+    if (!match) continue;
+    const rawPayload = match[1]
+      .replace(/(?:\*\/\}?|\s*-->).*$/, '')
+      .trim();
+
+    let expires = null;
+    const expMatch = /\bexpires\s*[:=]\s*([^\s,;)*/]+)/i.exec(rawPayload);
+    let reason = rawPayload;
+    if (expMatch) {
+      const rawDate = expMatch[1].trim();
+      reason = rawPayload.replace(expMatch[0], '').replace(/^[\s,;:-]+|[\s,;:-]+$/g, '').trim();
+      if (!isValidIsoDate(rawDate)) {
+        return { status: 'invalid-expiry', rawDate, reason };
+      }
+      expires = rawDate;
+      if (expires < nowDate) {
+        return { status: 'expired', expires, reason };
+      }
+    }
+
+    const cleanReason = reason.replace(/^[\s,;:-]+|[\s,;:-]+$/g, '').trim();
+    if (cleanReason.length < 4 || !/[a-z0-9]{3,}/i.test(cleanReason)) {
+      return { status: 'missing-reason', expires };
+    }
+    return { status: 'valid', reason: cleanReason, expires };
+  }
+
+  return { status: 'none' };
+}
+
+function resolveEscapeHatch({
+  findings,
+  escapeHatches,
+  lines,
+  zeroBasedIdx,
+  marker,
+  nowDate,
+  file,
+  ruleId,
+}) {
+  const parsed = parseEscapeHatch(lines, zeroBasedIdx, marker, nowDate);
+  if (parsed.status === 'valid') {
+    if (Array.isArray(escapeHatches)) {
+      escapeHatches.push({
+        file,
+        line: zeroBasedIdx + 1,
+        ruleId,
+        reason: parsed.reason,
+        expires: parsed.expires,
+      });
+    }
+    return true;
+  }
+  if (parsed.status === 'expired') {
+    findings.push({
+      ruleId: 'expired-design-escape',
+      severity: 'error',
+      file,
+      line: zeroBasedIdx + 1,
+      message: `Inline design escape for '${ruleId}' expired on ${parsed.expires}.`,
+      fixHint: `Resolve the '${ruleId}' violation or renew with an explicit reason and future expires=YYYY-MM-DD.`,
+    });
+    return true;
+  }
+  if (parsed.status === 'invalid-expiry') {
+    findings.push({
+      ruleId: 'invalid-design-escape',
+      severity: 'error',
+      file,
+      line: zeroBasedIdx + 1,
+      message: `Inline design escape for '${ruleId}' has invalid date '${parsed.rawDate}'.`,
+      fixHint: `Use ISO format expires=YYYY-MM-DD with a concise reason (e.g. /* ${marker} <reason> expires=2027-06-01 */).`,
+    });
+    return true;
+  }
+  return false;
 }
 
 function lineNumberAt(text, index) {
@@ -26,7 +122,7 @@ function lineNumberAt(text, index) {
   return line;
 }
 
-function findSilentIpcCatches(rawSource, lines, marker) {
+function findSilentIpcCatches(rawSource, lines) {
   const findings = [];
   const clean = stripCommentsPreservingLines(rawSource);
   const tryRe = /\btry\s*\{/g;
@@ -62,19 +158,17 @@ function findSilentIpcCatches(rawSource, lines, marker) {
     const catchBody = clean.slice(catchOpen + 1, cIdx - 1).trim();
     if (catchBody.length === 0) {
       const lineNum = lineNumberAt(clean, idx + catchMatch.index);
-      if (!hasEscapeHatch(lines, lineNum - 1, marker)) {
-        findings.push({
-          line: lineNum,
-          snippet: (lines[lineNum - 1] || '').trim(),
-        });
-      }
+      findings.push({
+        line: lineNum,
+        snippet: (lines[lineNum - 1] || '').trim(),
+      });
     }
   }
 
   return findings;
 }
 
-function findStaticInlineStyles(rawSource, lines, forbiddenProps, marker) {
+function findStaticInlineStyles(rawSource, forbiddenProps) {
   const findings = [];
   const clean = stripCommentsPreservingLines(rawSource);
   const styleRe = /style=\{\{/g;
@@ -105,12 +199,10 @@ function findStaticInlineStyles(rawSource, lines, forbiddenProps, marker) {
 
     if (matchedProps.length > 0) {
       const lineNum = lineNumberAt(clean, match.index);
-      if (!hasEscapeHatch(lines, lineNum - 1, marker)) {
-        findings.push({
-          line: lineNum,
-          snippet: `style={{ ${Array.from(new Set(matchedProps)).join(', ')} }}`,
-        });
-      }
+      findings.push({
+        line: lineNum,
+        snippet: `style={{ ${Array.from(new Set(matchedProps)).join(', ')} }}`,
+      });
     }
   }
 
@@ -121,7 +213,7 @@ function findStaticInlineStyles(rawSource, lines, forbiddenProps, marker) {
  * Lint a single file's content against declarative design rules.
  */
 export function lintFileContent(relPath, content, designConfig, ctx = {}) {
-  const { isAdded = false } = ctx;
+  const { isAdded = false, now = todayIsoUtc(), escapeHatches = null } = ctx;
   const normalized = relPath.replace(/\\/g, '/');
 
   if (matchesAnyGlob(normalized, designConfig.excludePaths || [])) {
@@ -132,6 +224,17 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
   const cleanLines = stripCommentsPreservingLines(content).split(/\r?\n/);
   const marker = designConfig.inlineEscapeMarker || 'kite-design-ok:';
   const findings = [];
+  const checkEscape = (zeroBasedIdx, ruleId) =>
+    resolveEscapeHatch({
+      findings,
+      escapeHatches,
+      lines,
+      zeroBasedIdx,
+      marker,
+      nowDate: now,
+      file: normalized,
+      ruleId,
+    });
 
   for (const rule of designConfig.rules || []) {
     if (!rule.enabled) continue;
@@ -149,7 +252,7 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
         if (/\b(?:var|calc)\s*\(/i.test(val)) continue;
         const pxMatches = [...val.matchAll(/\b(\d+)px\b/gi)];
         const badPx = pxMatches.map((x) => Number(x[1])).filter((n) => forbiddenSet.has(n));
-        if (badPx.length > 0 && !hasEscapeHatch(lines, i, marker)) {
+        if (badPx.length > 0 && !checkEscape(i, rule.id)) {
           findings.push({
             ruleId: rule.id,
             severity: rule.severity,
@@ -166,7 +269,7 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
     if (rule.id === 'no-tailwind-arbitrary-radius') {
       for (let i = 0; i < cleanLines.length; i += 1) {
         const m = cleanLines[i].match(/\brounded-\[\d+px\]/);
-        if (m && !hasEscapeHatch(lines, i, marker)) {
+        if (m && !checkEscape(i, rule.id)) {
           findings.push({
             ruleId: rule.id,
             severity: rule.severity,
@@ -192,7 +295,7 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
         const m = line.match(/(?:^|[;\s{])height\s*:\s*(\d+)px\b/i);
         if (m && forbiddenSet.has(Number(m[1]))) {
           const isControl = keywords.some((kw) => currentSelector.includes(kw));
-          if (isControl && !hasEscapeHatch(lines, i, marker)) {
+          if (isControl && !checkEscape(i, rule.id)) {
             findings.push({
               ruleId: rule.id,
               severity: rule.severity,
@@ -216,10 +319,10 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
         // Ignore data URLs or SVG fragment refs inside url(...)
         const withoutUrl = line.replace(/url\([^)]*\)/gi, '');
         const hexMatch = withoutUrl.match(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/);
-        if (hexMatch && !hasEscapeHatch(lines, i, marker)) {
+        if (hexMatch) {
           // Ensure it is a property value (after `:`) rather than an ID selector like `#root`
           const colonIdx = withoutUrl.indexOf(':');
-          if (colonIdx !== -1 && hexMatch.index > colonIdx) {
+          if (colonIdx !== -1 && hexMatch.index > colonIdx && !checkEscape(i, rule.id)) {
             findings.push({
               ruleId: rule.id,
               severity: rule.severity,
@@ -236,7 +339,7 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
 
     if (rule.id === 'no-raw-html-select') {
       for (let i = 0; i < cleanLines.length; i += 1) {
-        if (/<select(?:\s|>|$)/.test(cleanLines[i]) && !hasEscapeHatch(lines, i, marker)) {
+        if (/<select(?:\s|>|$)/.test(cleanLines[i]) && !checkEscape(i, rule.id)) {
           findings.push({
             ruleId: rule.id,
             severity: rule.severity,
@@ -251,8 +354,9 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
     }
 
     if (rule.id === 'no-silent-ipc-catch') {
-      const hits = findSilentIpcCatches(content, lines, marker);
+      const hits = findSilentIpcCatches(content, lines);
       for (const hit of hits) {
+        if (checkEscape(hit.line - 1, rule.id)) continue;
         findings.push({
           ruleId: rule.id,
           severity: rule.severity,
@@ -266,8 +370,9 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
     }
 
     if (rule.id === 'no-static-inline-style') {
-      const hits = findStaticInlineStyles(content, lines, rule.forbiddenProps || [], marker);
+      const hits = findStaticInlineStyles(content, rule.forbiddenProps || []);
       for (const hit of hits) {
+        if (checkEscape(hit.line - 1, rule.id)) continue;
         findings.push({
           ruleId: rule.id,
           severity: rule.severity,
@@ -318,6 +423,7 @@ export function verifyDesignWorkspace(repoRoot, designConfig, options = {}) {
 
   const errors = [];
   const warnings = [];
+  const escapeHatches = [];
   const byRule = {};
 
   for (const rel of files) {
@@ -326,6 +432,8 @@ export function verifyDesignWorkspace(repoRoot, designConfig, options = {}) {
     const content = fs.readFileSync(abs, 'utf8');
     const findings = lintFileContent(rel, content, designConfig, {
       isAdded: addedFiles.has(rel),
+      now: options.now,
+      escapeHatches,
     });
     for (const f of findings) {
       byRule[f.ruleId] = (byRule[f.ruleId] || 0) + 1;
@@ -339,6 +447,7 @@ export function verifyDesignWorkspace(repoRoot, designConfig, options = {}) {
     scannedFiles: files.length,
     errors,
     warnings,
+    escapeHatches,
     byRule,
   };
 }
@@ -387,8 +496,10 @@ function runCli() {
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
+    const escapeNote =
+      result.escapeHatches.length > 0 ? ` | Escapes: ${result.escapeHatches.length}` : '';
     console.log(
-      `[verify:design] Scope: ${result.scope} | Scanned: ${result.scannedFiles} file(s) | Errors: ${result.errors.length} | Warnings: ${result.warnings.length}`,
+      `[verify:design] Scope: ${result.scope} | Scanned: ${result.scannedFiles} file(s) | Errors: ${result.errors.length} | Warnings: ${result.warnings.length}${escapeNote}`,
     );
     if (Object.keys(result.byRule).length > 0) {
       console.log('  Breakdown by rule:');

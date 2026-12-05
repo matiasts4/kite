@@ -119,6 +119,8 @@ export async function prepareFakeDriverSandbox(sandbox, scenarioConfig = {}) {
   sandbox.env.KITE_E2E_SCENARIO_FILE = scenarioPath;
   sandbox.env.KITE_E2E_NODE_BIN = process.execPath;
   sandbox.env.KITE_E2E_DRIVER_ENTRY = DRIVER_ENTRY;
+  sandbox.env.KITE_DISABLE_LLM_TITLES = scenarioConfig.enableLlmTitles ? '0' : '1';
+  sandbox.env.KITE_DISABLE_HTTP_TITLES = scenarioConfig.enableHttpTitles ? '0' : '1';
 
   const isWin = process.platform === 'win32';
   const winNativeShimExe = isWin ? await ensureWindowsNativeShimExe() : null;

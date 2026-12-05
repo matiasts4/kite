@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   FolderIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ChevronDownIcon,
   RefreshIcon,
   PanelLeftIcon,
@@ -21,12 +23,18 @@ export interface FilesToolbarProps {
   mode: 'files' | 'changes';
   showTree: boolean;
   canToggleTree: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  backLabel?: string | null;
+  forwardLabel?: string | null;
   gitChanges: WorkspaceChanges | null;
   gitBusy: string | null;
   loading: boolean;
   statusMessage: string | null;
   errorMessage: string | null;
   onToggleTree: () => void;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
   onModeChange: (mode: 'files' | 'changes') => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onPull: () => void;
@@ -41,12 +49,18 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
   mode,
   showTree,
   canToggleTree,
+  canGoBack = false,
+  canGoForward = false,
+  backLabel = null,
+  forwardLabel = null,
   gitChanges,
   gitBusy,
   loading,
   statusMessage,
   errorMessage,
   onToggleTree,
+  onGoBack,
+  onGoForward,
   onModeChange,
   onSelectWorkspace,
   onPull,
@@ -73,6 +87,30 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
       >
         <PanelLeftIcon size={13} />
       </button>
+
+      {/* 1b. Back / Forward History Controls */}
+      <div className="files-nav-history" role="group" aria-label="File history navigation">
+        <button
+          type="button"
+          className="_toolbarButton"
+          aria-label="Back"
+          disabled={!canGoBack}
+          onClick={onGoBack}
+          title={backLabel ? `Back to ${backLabel} (Alt+Left)` : 'Back (Alt+Left)'}
+        >
+          <ChevronLeftIcon size={13} />
+        </button>
+        <button
+          type="button"
+          className="_toolbarButton"
+          aria-label="Forward"
+          disabled={!canGoForward}
+          onClick={onGoForward}
+          title={forwardLabel ? `Forward to ${forwardLabel} (Alt+Right)` : 'Forward (Alt+Right)'}
+        >
+          <ChevronRightIcon size={13} />
+        </button>
+      </div>
 
       {/* 2. Mode Switcher (_t) */}
       <fieldset aria-label="Files or changes" className="_modeSwitch">

@@ -1,0 +1,327 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { FilesView } from '../FilesView';
+import { openFileInRightDock, consumePendingFilePreview } from '../../../lib/filePreviewNav';
+import * as ipc from '../../../lib/ipc';
+
+vi.mock('../../../lib/ipc', () => ({
+  invokeCommand: vi.fn(),
+  revealFile: vi.fn(),
+  openFileDefault: vi.fn(),
+  readFilesMediaInfo: vi.fn(),
+  buildMediaProtocolUrl: vi.fn((p: string) => `http://kite-media.localhost/${encodeURIComponent(p)}`),
+  createFilesEntry: vi.fn(),
+  renameFilesEntry: vi.fn(),
+  deleteFilesEntry: vi.fn(),
+  addWorkspace: vi.fn(),
+}));
+
+vi.mock('./gitTypes', () => ({
+  createWorkspaceGitService: () => ({
+    readWorkspaceChanges: vi.fn().mockResolvedValue({ isRepo: false, files: [] }),
+    readWorkspaceDiff: vi.fn().mockResolvedValue(null),
+    clearCache: vi.fn(),
+  }),
+  getWorkspaceChangesSignature: () => '',
+  formatUpstreamDistance: () => '',
+}));
+
+describe('FilesView folder navigation and tree visibility preservation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    consumePendingFilePreview();
+    localStorage.clear();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  function setupMockFileSystem() {
+    const dirMap: Record<string, Array<{ entryId: string; displayName: string; kind: 'file' | 'directory' }>> = {
+      'root-id': [
+        { entryId: 'dir-assets', displayName: 'assets', kind: 'directory' },
+        { entryId: 'dir-docs', displayName: 'docs', kind: 'directory' },
+        { entryId: 'dir-src', displayName: 'src', kind: 'directory' },
+      ],
+      'dir-assets': [
+        { entryId: 'file-hero', displayName: 'hero.png', kind: 'file' },
+      ],
+      'dir-docs': [
+        { entryId: 'file-guide', displayName: 'guide.md', kind: 'file' },
+      ],
+      'dir-src': [
+        { entryId: 'dir-views', displayName: 'views', kind: 'directory' },
+      ],
+      'dir-views': [
+        { entryId: 'file-view', displayName: 'FilesView.tsx', kind: 'file' },
+      ],
+    };
+
+    const invokeMock = vi.mocked(ipc.invokeCommand);
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'ensure_files_resource') {
+        return {
+          schemaVersion: 1,
+          resourceId: 'res-1',
+          root: { entryId: 'root-id', displayName: 'kite', kind: 'directory' },
+        };
+      }
+      if (command === 'list_files_directory') {
+        const parentId = String(args?.parentEntryId ?? args?.entryId ?? 'root-id');
+        return {
+          schemaVersion: 1,
+          resourceId: 'res-1',
+          entries: dirMap[parentId] ?? [],
+        };
+      }
+      if (command === 'resolve_file_link') {
+        const candidate = String(args?.candidate ?? '');
+        if (candidate === 'src/views' || candidate === 'src/views/') {
+          return {
+            schemaVersion: 1,
+            workspaceId: 'ws-1',
+            resourceId: 'res-1',
+            entryId: 'dir-views',
+            kind: 'directory',
+            relativePath: 'src/views',
+            displayName: 'views',
+          };
+        }
+        if (candidate === 'docs/guide.md') {
+          return {
+            schemaVersion: 1,
+            workspaceId: 'ws-1',
+            resourceId: 'res-1',
+            entryId: 'file-guide',
+            kind: 'file',
+            relativePath: 'docs/guide.md',
+            displayName: 'guide.md',
+            byteSize: 64,
+          };
+        }
+        if (candidate === 'assets/hero.png') {
+          return {
+            schemaVersion: 1,
+            workspaceId: 'ws-1',
+            resourceId: 'res-1',
+            entryId: 'file-hero',
+            kind: 'file',
+            relativePath: 'assets/hero.png',
+            displayName: 'hero.png',
+            byteSize: 1024,
+          };
+        }
+        throw new Error(`Unresolved candidate in test: ${candidate}`);
+      }
+      if (command === 'read_files_text') {
+        return {
+          schemaVersion: 1,
+          resourceId: 'res-1',
+          entryId: 'file-guide',
+          revision: 'a'.repeat(64),
+          encoding: 'utf8',
+          lineEnding: 'lf',
+          editable: true,
+          text: '# Guide\n\nInspect ![Hero Image](../assets/hero.png) right here.',
+        };
+      }
+      if (command === 'set_app_menu_state') {
+        return undefined;
+      }
+      return {};
+    });
+
+    vi.mocked(ipc.readFilesMediaInfo).mockResolvedValue({
+      schemaVersion: 1,
+      resourceId: 'res-1',
+      entryId: 'file-hero',
+      displayName: 'hero.png',
+      kind: 'image',
+      mime: 'image/png',
+      byteSize: 1024,
+      protocolPath: 'res-1/file-hero/hero.png',
+    });
+  }
+
+  it('keeps the left file tree visible when clicking a relative image link inside a markdown preview', async () => {
+    setupMockFileSystem();
+
+    const { container } = render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    const docsRow = await screen.findByText('docs');
+    fireEvent.click(docsRow);
+
+    const guideRow = await screen.findByText('guide.md');
+    fireEvent.click(guideRow);
+
+    const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
+    expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+
+    fireEvent.click(imgLink);
+
+    await screen.findByTestId('files-image-preview');
+    // Left file tree must remain visible (never auto-collapsed)
+    expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+  });
+
+  it('reveals, expands, and focuses a nested folder in Files when navigating from chat even if tree was hidden', async () => {
+    setupMockFileSystem();
+
+    const { container } = render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    // Open a file first, then manually hide the tree
+    const docsRow = await screen.findByText('docs');
+    fireEvent.click(docsRow);
+    const guideRow = await screen.findByText('guide.md');
+    fireEvent.click(guideRow);
+    await screen.findByRole('link', { name: 'Hero Image' });
+
+    const toggleTreeBtn = screen.getByRole('button', { name: 'Hide file tree' });
+    fireEvent.click(toggleTreeBtn);
+    expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
+
+    // Trigger folder link navigation from chat
+    act(() => {
+      openFileInRightDock({
+        candidate: 'src/views',
+        workspaceId: 'ws-1',
+      });
+    });
+
+    // Tree reopens, expands src -> views, reveals FilesView.tsx inside views, and highlights views
+    await waitFor(() => {
+      expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+      expect(screen.getByText('FilesView.tsx')).toBeInTheDocument();
+    });
+    const viewsBtn = screen.getByText('views').closest('button')!;
+    expect(viewsBtn).toHaveClass('files-tree-row--folder-focused');
+    // Open file tab stays intact
+    expect(screen.getByTestId('files-unified-header')).toHaveTextContent('guide.md');
+  });
+
+  it('coordinates pending mount-time folder navigation with delayed initWorkspaceFiles without wiping expansion', async () => {
+    setupMockFileSystem();
+    const baseImpl = vi.mocked(ipc.invokeCommand).getMockImplementation()!;
+    let firstRootList = true;
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'list_files_directory' && firstRootList && (args?.parentEntryId === 'root-id' || args?.entryId === 'root-id')) {
+        firstRootList = false;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      return baseImpl(command, args);
+    });
+
+    // Queue folder navigation BEFORE FilesView mounts (simulates clicking folder in Chat when RightDock Files wasn't mounted yet)
+    openFileInRightDock({
+      candidate: 'src/views/',
+      workspaceId: 'ws-1',
+    });
+
+    const { container } = render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+      expect(screen.getByText('FilesView.tsx')).toBeInTheDocument();
+    });
+    const viewsTreeRow = container.querySelector('.files-tree-row[data-relative-path="src/views"]');
+    expect(viewsTreeRow).toHaveClass('files-tree-row--folder-focused');
+    expect(screen.getByRole('navigation', { name: 'Breadcrumbs' })).toHaveTextContent('views');
+  });
+
+  it('restores the left file tree when closing the last open file tab after manual collapse', async () => {
+    setupMockFileSystem();
+
+    const { container } = render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    const docsRow = await screen.findByText('docs');
+    fireEvent.click(docsRow);
+    const guideRow = await screen.findByText('guide.md');
+    fireEvent.click(guideRow);
+    await screen.findByRole('link', { name: 'Hero Image' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide file tree' }));
+    expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close guide.md' }));
+    await waitFor(() => {
+      expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+    });
+  });
+
+  it('supports Back and Forward navigation between a markdown file opened from chat and an image clicked inside it', async () => {
+    setupMockFileSystem();
+
+    const { container } = render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    // Wait for workspace init
+    await screen.findByText('docs');
+
+    // Simulate clicking a .md link in Chat -> focused mode (tree collapses for file links)
+    act(() => {
+      openFileInRightDock({
+        candidate: 'docs/guide.md',
+        workspaceId: 'ws-1',
+      });
+    });
+
+    const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
+    expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
+
+    const backBtn = screen.getByRole('button', { name: 'Back' });
+    const forwardBtn = screen.getByRole('button', { name: 'Forward' });
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).toBeDisabled();
+
+    // Click image link inside .md -> opens image in focused mode and enables Back
+    fireEvent.click(imgLink);
+    await screen.findByTestId('files-image-preview');
+    expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
+    expect(backBtn).not.toBeDisabled();
+    expect(backBtn).toHaveAttribute('title', 'Back to guide.md (Alt+Left)');
+    expect(forwardBtn).toBeDisabled();
+
+    // Click Back -> returns immediately to guide.md and enables Forward
+    fireEvent.click(backBtn);
+    await screen.findByRole('link', { name: 'Hero Image' });
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).not.toBeDisabled();
+    expect(forwardBtn).toHaveAttribute('title', 'Forward to hero.png (Alt+Right)');
+
+    // Click Forward -> returns to hero.png
+    fireEvent.click(forwardBtn);
+    await screen.findByTestId('files-image-preview');
+    expect(backBtn).not.toBeDisabled();
+
+    // Alt+ArrowLeft keyboard shortcut also navigates back to guide.md
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    await screen.findByRole('link', { name: 'Hero Image' });
+  });
+});

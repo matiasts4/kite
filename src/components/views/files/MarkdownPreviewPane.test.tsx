@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { MarkdownPreviewPane } from './MarkdownPreviewPane';
+import { MarkdownPreviewPane, resolveMarkdownRelativeCandidate } from './MarkdownPreviewPane';
 
 describe('MarkdownPreviewPane', () => {
   it('renders headers, paragraphs, and lists correctly', () => {
@@ -59,6 +59,37 @@ This is a test paragraph with **bold** and \`inline code\`.
     expect(link).toBeInTheDocument();
     fireEvent.click(link);
     expect(onNavigate).toHaveBeenCalledWith('./docs/guide.md');
+  });
+
+  it('handles inline markdown image links cleanly without a dangling exclamation mark', () => {
+    const onNavigate = vi.fn();
+    const md = `See diagram ![Architecture](../assets/kite-symbol.png) below.`;
+    render(
+      <MarkdownPreviewPane
+        text={md}
+        relativePath="docs/guide.md"
+        onNavigateInternalFile={onNavigate}
+      />
+    );
+
+    const imgLink = screen.getByRole('link', { name: 'Architecture' });
+    expect(imgLink).toBeInTheDocument();
+    expect(imgLink.parentElement?.textContent).not.toContain('!Architecture');
+    fireEvent.click(imgLink);
+    expect(onNavigate).toHaveBeenCalledWith('../assets/kite-symbol.png');
+  });
+
+  it('resolves file-relative markdown links against the current markdown directory', () => {
+    expect(resolveMarkdownRelativeCandidate('docs/guides/intro.md', '../assets/hero.png')).toBe(
+      'docs/assets/hero.png'
+    );
+    expect(resolveMarkdownRelativeCandidate('docs/guide.md', '../assets/hero.png')).toBe(
+      'assets/hero.png'
+    );
+    expect(resolveMarkdownRelativeCandidate('docs/guide.md', './diagram.png')).toBe(
+      'docs/diagram.png'
+    );
+    expect(resolveMarkdownRelativeCandidate('docs/guide.md', 'src/App.tsx')).toBe('src/App.tsx');
   });
 
   it('renders document outline sidebar and navigates to headings', () => {

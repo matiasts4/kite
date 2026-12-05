@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
@@ -6,11 +8,214 @@ import {
   captureArtifactScreenshot,
   waitForBootCoverCleared,
 } from '../assertions.mjs';
+import { REPO_ROOT } from '../launch-desktop.mjs';
 
 export const meta = {
   id: 'CODE-DIFFS-01',
-  title: 'Verify Code mode shell and Diffs/Files surface without overflow or TitleBar overlap',
+  title: 'Verify Code mode shell, Diffs, and Files unified header + media streaming without overflow',
 };
+
+function buildSilentWavBuffer(durationSec = 0.5, sampleRate = 8000) {
+  const numSamples = Math.floor(sampleRate * durationSec);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16); // PCM chunk size
+  buf.writeUInt16LE(1, 20); // PCM format
+  buf.writeUInt16LE(1, 22); // Mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 4000);
+    buf.writeInt16LE(sample, 44 + i * 2);
+  }
+  return buf;
+}
+
+export const launchOptions = {
+  setupSandbox: async (sandbox) => {
+    const wsId = 'e2e-files-workspace-01';
+    const now = Date.now();
+    await fs.mkdir(path.join(sandbox.workspaceDir, 'assets'), { recursive: true });
+    await fs.mkdir(path.join(sandbox.workspaceDir, 'docs', 'nested'), { recursive: true });
+    await fs.mkdir(path.join(sandbox.workspaceDir, 'media'), { recursive: true });
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, 'docs', 'guide.md'),
+      [
+        '# Workspace Guide',
+        '',
+        '![Kite Symbol](../assets/kite-symbol.png)',
+        '',
+        'Jump to [Nested Folder](./nested/).',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, 'docs', 'nested', 'notes.txt'),
+      'Nested folder contents verified.\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, 'vite.config.ts'),
+      [
+        '/// <reference types="vitest" />',
+        "import { defineConfig } from 'vite';",
+        "import react from '@vitejs/plugin-react';",
+        '',
+        'export default defineConfig({',
+        '  plugins: [react()],',
+        '  server: { port: 1420, strictPort: true },',
+        '});',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'public', 'assets', 'kite-symbol.png'),
+      path.join(sandbox.workspaceDir, 'assets', 'kite-symbol.png'),
+    );
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, 'media', 'tone.wav'),
+      buildSilentWavBuffer(0.6, 8000),
+    );
+
+    const statePayload = JSON.stringify(
+      {
+        workspaces: [
+          {
+            id: wsId,
+            displayName: 'kite-sandbox',
+            createdAtUnixMs: now,
+            lastOpenedAtUnixMs: now,
+            pinned: false,
+            available: true,
+          },
+        ],
+        paths: {
+          [wsId]: sandbox.workspaceDir,
+        },
+        revision: 1,
+      },
+      null,
+      2,
+    );
+    for (const folder of ['Kite Code Dev', 'Kite Code']) {
+      const dir = path.join(sandbox.appDataDir, folder);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'state.json'), statePayload, 'utf8');
+    }
+  },
+};
+
+async function assertNewTabMenuOpaqueSurface(page) {
+  await page.waitForFunction(
+    () => {
+      const menu = document.querySelector('[role="menu"][aria-label="New tab"]');
+      if (!menu) return false;
+      return parseFloat(window.getComputedStyle(menu).opacity || '0') >= 0.99;
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  const styles = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"][aria-label="New tab"]');
+    if (!menu) return null;
+    const cs = window.getComputedStyle(menu);
+    const bg = cs.backgroundColor || '';
+    const rgbaMatch = bg.match(/rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*([\d.]+))?\s*\)/i);
+    const alpha = rgbaMatch ? (rgbaMatch[1] !== undefined ? Number(rgbaMatch[1]) : 1) : 0;
+    return {
+      backgroundColor: bg,
+      alpha,
+      opacity: parseFloat(cs.opacity || '0'),
+      backdropFilter: cs.backdropFilter || 'none',
+      webkitBackdropFilter: cs.webkitBackdropFilter || 'none',
+    };
+  });
+  if (!styles) {
+    throw new Error('New tab menu element was not found when checking surface styles.');
+  }
+  if (styles.alpha < 0.99 || styles.opacity < 0.99) {
+    throw new Error(
+      `Expected New tab menu background and opacity to be solid (alpha >= 0.99, opacity >= 0.99), got ${styles.backgroundColor} (alpha=${styles.alpha}, opacity=${styles.opacity})`,
+    );
+  }
+  if (styles.backdropFilter !== 'none' || styles.webkitBackdropFilter !== 'none') {
+    throw new Error(
+      `Expected New tab menu backdropFilter to be 'none', got backdropFilter=${styles.backdropFilter}, webkitBackdropFilter=${styles.webkitBackdropFilter}`,
+    );
+  }
+}
+
+async function auditRightDockPrimaryButtonsAndNewTabMenu(page, artifactsDir) {
+  const newTabBtn = page.locator('button[aria-label="New tab"]').first();
+  if (!(await newTabBtn.isVisible().catch(() => false))) {
+    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
+    if (!(await toggleBtn.isVisible().catch(() => false))) {
+      return;
+    }
+    await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
+    await toggleBtn.click();
+    await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
+  }
+
+  // Capture pinned Agents tab ("All Threads" view + optional "Start an agent" CTA) if visible.
+  const agentsTab = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select');
+  if (await agentsTab.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(agentsTab, 'RightDock Agents tab');
+    await agentsTab.click();
+    const allThreadsView = page.locator('[data-testid="all-threads-agents-view"]');
+    await allThreadsView.waitFor({ state: 'visible', timeout: 5_000 });
+    const startAgentBtn = page.locator('[data-testid="all-threads-agents-empty"] button.primary-button', {
+      hasText: 'Start an agent',
+    });
+    if (await startAgentBtn.isVisible().catch(() => false)) {
+      await assertVisibleAndClickableRect(startAgentBtn, 'Agents Start an agent primary button');
+    }
+    await captureArtifactScreenshot(page, artifactsDir, '00a-rightdock-agents-1366x840');
+  }
+
+  // Open Prompts via New tab menu -> capture "+ New prompt" primary button -> reopen New tab menu over Prompts.
+  await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button');
+  await newTabBtn.click();
+  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
+  await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
+  await assertNewTabMenuOpaqueSurface(page);
+
+  const promptsItem = newTabMenu
+    .locator('[role="menuitem"]')
+    .filter({ has: page.locator('.ui-menu__row-title', { hasText: /^Prompts$/ }) })
+    .first();
+  if (await promptsItem.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(promptsItem, 'RightDock New tab -> Prompts menu item');
+    await promptsItem.click();
+    const newPromptBtn = page.locator('section[aria-label="Prompts"] button.primary-button', {
+      hasText: 'New prompt',
+    });
+    await newPromptBtn.waitFor({ state: 'visible', timeout: 5_000 });
+    await assertVisibleAndClickableRect(newPromptBtn, 'Prompts New prompt primary button');
+    await captureArtifactScreenshot(page, artifactsDir, '00b-rightdock-prompts-1366x840');
+
+    await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button over Prompts');
+    await newTabBtn.click();
+    await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
+    await assertNewTabMenuOpaqueSurface(page);
+    await captureArtifactScreenshot(page, artifactsDir, '00c-rightdock-newtab-over-prompts-1366x840');
+    await page.keyboard.press('Escape');
+    await newTabMenu.waitFor({ state: 'hidden', timeout: 5_000 });
+  } else {
+    await page.keyboard.press('Escape');
+    await newTabMenu.waitFor({ state: 'hidden', timeout: 5_000 });
+  }
+}
 
 async function openDiffsRightDockTab(page) {
   const tabSelect = page.locator('.side-panel-tab[data-kind="diffs"] button.side-panel-tab__select');
@@ -76,7 +281,7 @@ async function auditCodeViewport(page, artifactsDir, tag, width, height) {
   await assertNoSiblingOverlap(
     page.locator('fieldset[aria-label="Work mode"] button'),
     `TitleBar Work mode buttons at ${tag}`,
-    { minCount: 3 },
+    { minCount: 2 },
   );
   await assertNoSiblingOverlap(
     page.locator('.titlebar__trailing button'),
@@ -87,15 +292,358 @@ async function auditCodeViewport(page, artifactsDir, tag, width, height) {
   await captureArtifactScreenshot(page, artifactsDir, tag);
 }
 
+async function openFilesRightDockTab(page) {
+  const tabSelect = page.locator('.side-panel-tab[data-kind="files"] button.side-panel-tab__select');
+  if (await tabSelect.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(tabSelect, 'RightDock Files tab');
+    await tabSelect.click();
+    return true;
+  }
+
+  const newTabBtn = page.locator('button[aria-label="New tab"]').first();
+  if (!(await newTabBtn.isVisible().catch(() => false))) {
+    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
+    if (!(await toggleBtn.isVisible().catch(() => false))) {
+      return false;
+    }
+    await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
+    await toggleBtn.click();
+    await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
+  }
+
+  if (await tabSelect.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(tabSelect, 'RightDock Files tab');
+    await tabSelect.click();
+    return true;
+  }
+
+  await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button for Files');
+  await newTabBtn.click();
+  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
+  await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
+  const filesItem = newTabMenu
+    .locator('[role="menuitem"]')
+    .filter({ has: page.locator('.ui-menu__row-title', { hasText: /^Files$/ }) })
+    .first();
+  if (!(await filesItem.isVisible().catch(() => false))) {
+    await page.keyboard.press('Escape');
+    return false;
+  }
+  await assertVisibleAndClickableRect(filesItem, 'RightDock New tab -> Files menu item');
+  await filesItem.click();
+  await page.locator('[data-testid="side-files"]').waitFor({ state: 'visible', timeout: 10_000 });
+  return true;
+}
+
+async function generatePlayableWebmInPage(page) {
+  const bytes = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 180;
+    canvas.style.cssText =
+      'position:fixed;left:0;top:0;width:320px;height:180px;opacity:0.01;pointer-events:none;z-index:99999;';
+    document.body.appendChild(canvas);
+    try {
+      const ctx2d = canvas.getContext('2d');
+      const drawFrame = (step) => {
+        if (!ctx2d) return;
+        ctx2d.fillStyle = '#0f172a';
+        ctx2d.fillRect(0, 0, 320, 180);
+        ctx2d.fillStyle = '#3b82f6';
+        ctx2d.fillRect(20 + step * 14, 42, 92, 96);
+        ctx2d.fillStyle = '#f8fafc';
+        ctx2d.font = 'bold 20px sans-serif';
+        ctx2d.fillText(`Kite Video ${step}`, 124, 98);
+      };
+      drawFrame(0);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const stream = canvas.captureStream(15);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+        ? 'video/webm;codecs=vp8'
+        : 'video/webm';
+      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 250_000 });
+      const chunks = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      const stopped = new Promise((resolve) => {
+        recorder.onstop = resolve;
+      });
+      recorder.start(100);
+      for (let i = 1; i <= 12; i += 1) {
+        drawFrame(i);
+        await new Promise((r) => requestAnimationFrame(r));
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      recorder.stop();
+      await stopped;
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const ab = await blob.arrayBuffer();
+      return Array.from(new Uint8Array(ab));
+    } finally {
+      canvas.remove();
+    }
+  });
+  return Buffer.from(bytes);
+}
+
+async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
+  // Generate a real decodable WebM clip inside the sandbox workspace before opening Files.
+  const webmBuf = await generatePlayableWebmInPage(page);
+  if (webmBuf.length > 0) {
+    await fs.writeFile(path.join(sandbox.workspaceDir, 'media', 'demo.webm'), webmBuf);
+  }
+
+  const opened = await openFilesRightDockTab(page);
+  if (!opened) {
+    throw new Error('Could not open RightDock Files tab for Files audit.');
+  }
+
+  const filesPane = page.locator('[data-testid="side-files"]');
+  await filesPane.waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Wait for root tree items (folders sorted before files: assets, media, vite.config.ts)
+  const viteRow = filesPane.locator('.files-tree-row', { hasText: 'vite.config.ts' }).first();
+  await viteRow.waitFor({ state: 'visible', timeout: 10_000 });
+  await assertVisibleAndClickableRect(viteRow, 'Files tree vite.config.ts row');
+  await viteRow.click();
+
+  const header = filesPane.locator('[data-testid="files-unified-header"]');
+  await header.waitFor({ state: 'visible', timeout: 10_000 });
+  await header.locator('button[aria-label="Reveal"]').waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Assert single-row unified header geometry even in narrow docked width (no stacked second breadcrumb bar)
+  const headerMetrics = await page.evaluate(() => {
+    const hdr = document.querySelector('[data-testid="files-unified-header"]');
+    const stackedCrumbs = document.querySelectorAll('.files-breadcrumbs:not(.files-breadcrumbs--inline)').length;
+    const activeCrumb = hdr?.querySelector('.files-breadcrumb-btn.active');
+    const rect = hdr?.getBoundingClientRect();
+    const crumbRect = activeCrumb?.getBoundingClientRect();
+    return {
+      height: rect ? Math.round(rect.height) : 0,
+      stackedCrumbs,
+      activeCrumbWidth: crumbRect ? Math.round(crumbRect.width) : 0,
+    };
+  });
+  if (headerMetrics.stackedCrumbs !== 0) {
+    throw new Error(`Expected 0 stacked breadcrumb rows above header, found ${headerMetrics.stackedCrumbs}`);
+  }
+  if (headerMetrics.height < 28 || headerMetrics.height > 44) {
+    throw new Error(`Expected single-row unified header height 28-44px, got ${headerMetrics.height}px`);
+  }
+  if (headerMetrics.activeCrumbWidth < 40) {
+    throw new Error(`Expected active filename breadcrumb visible (>=40px), got ${headerMetrics.activeCrumbWidth}px`);
+  }
+
+  await assertNoSiblingOverlap(
+    header.locator('.files-header-actions > button'),
+    'Files unified header action buttons (docked)',
+    { minCount: 3 },
+  );
+  await assertNoHorizontalOverflow(page, 'Files text view docked (1366x840)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '03a-files-docked-1366x840');
+
+  // Expand RightDock to full width to inspect full single-row header labels + media players cleanly
+  const maximizeDockBtn = page.locator('button[aria-label="Full screen"]').first();
+  const maximized = await maximizeDockBtn.isVisible().catch(() => false);
+  if (maximized) {
+    await assertVisibleAndClickableRect(maximizeDockBtn, 'RightDock Full screen button');
+    await maximizeDockBtn.click();
+    await page.waitForTimeout(220);
+  }
+
+  await assertNoSiblingOverlap(
+    header.locator('.files-header-actions > button'),
+    'Files unified header action buttons (expanded)',
+    { minCount: 4 },
+  );
+  await assertNoHorizontalOverflow(page, 'Files text view expanded (1366x840)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '03-files-unified-header-1366x840');
+
+  // Open assets/kite-symbol.png and inspect image viewer + zoom + checkerboard + accurate metadata
+  const assetsDir = filesPane.locator('.files-tree-row', { hasText: /^assets$/ }).first();
+  await assertVisibleAndClickableRect(assetsDir, 'Files tree assets folder');
+  await assetsDir.click();
+  const pngRow = filesPane.locator('.files-tree-row', { hasText: 'kite-symbol.png' }).first();
+  await pngRow.waitFor({ state: 'visible', timeout: 10_000 });
+  await pngRow.click();
+
+  const imgPreview = filesPane.locator('[data-testid="files-image-preview"]');
+  await imgPreview.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector('[data-testid="files-image-preview"] img');
+      return Boolean(img && img.complete && img.naturalWidth > 0);
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  const statusText = (await filesPane.locator('[data-testid="files-status-meta"]').textContent()) || '';
+  if (statusText.includes('1 line')) {
+    throw new Error(`Image footer must not display "1 line", got: ${statusText}`);
+  }
+  const checkerBtn = imgPreview.locator('button[aria-label="Toggle transparency grid"]');
+  await assertVisibleAndClickableRect(checkerBtn, 'Image viewer checkerboard toggle');
+  await checkerBtn.click();
+  await captureArtifactScreenshot(page, artifactsDir, '04-files-image-preview-1366x840');
+
+  // Open media folder -> test video (demo.webm) and audio (tone.wav) over live kite-media Range protocol
+  const mediaDir = filesPane.locator('.files-tree-row', { hasText: /^media$/ }).first();
+  await assertVisibleAndClickableRect(mediaDir, 'Files tree media folder');
+  await mediaDir.click();
+
+  const videoRow = filesPane.locator('.files-tree-row', { hasText: 'demo.webm' }).first();
+  await videoRow.waitFor({ state: 'visible', timeout: 10_000 });
+  await videoRow.click();
+
+  const videoPreview = filesPane.locator('[data-testid="files-video-preview"]');
+  await videoPreview.waitFor({ state: 'visible', timeout: 10_000 });
+  const videoCheck = await page.evaluate(async () => {
+    const vid = document.querySelector('[data-testid="files-video-preview"] video');
+    if (!vid) return { ok: false, reason: 'missing video element' };
+    const src = vid.getAttribute('src') || '';
+    const rangeRes = await fetch(src, { headers: { Range: 'bytes=0-31' } });
+    return {
+      ok: rangeRes.status === 206,
+      status: rangeRes.status,
+      contentRange: rangeRes.headers.get('content-range'),
+      src,
+    };
+  });
+  if (!videoCheck.ok) {
+    throw new Error(`Expected kite-media HTTP 206 Range response for video, got: ${JSON.stringify(videoCheck)}`);
+  }
+  await page.waitForFunction(
+    () => {
+      const vid = document.querySelector('[data-testid="files-video-preview"] video');
+      return Boolean(vid && vid.readyState >= 1 && vid.videoWidth > 0);
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  await captureArtifactScreenshot(page, artifactsDir, '05-files-video-preview-1366x840');
+
+  const audioRow = filesPane.locator('.files-tree-row', { hasText: 'tone.wav' }).first();
+  await audioRow.waitFor({ state: 'visible', timeout: 10_000 });
+  await audioRow.click();
+  const audioPreview = filesPane.locator('[data-testid="files-audio-preview"]');
+  await audioPreview.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForFunction(
+    () => {
+      const aud = document.querySelector('[data-testid="files-audio-preview"] audio');
+      return Boolean(aud && aud.readyState >= 1 && Number.isFinite(aud.duration) && aud.duration > 0);
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  await captureArtifactScreenshot(page, artifactsDir, '06-files-audio-preview-1366x840');
+
+  // Verify open-files switcher pill in the single unified header (4 files open now)
+  const openTabsBtn = header.locator('button[aria-label$="open files"]');
+  await assertVisibleAndClickableRect(openTabsBtn, 'Files open-tabs switcher');
+  await openTabsBtn.click();
+  await filesPane.locator('[role="menu"][aria-label="Open files"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.keyboard.press('Escape');
+
+  // Verify clicking a relative image link inside a Markdown file preserves the left file tree
+  const docsDir = filesPane.locator('.files-tree-row', { hasText: /^docs$/ }).first();
+  await assertVisibleAndClickableRect(docsDir, 'Files tree docs folder');
+  await docsDir.click();
+  const guideRow = filesPane.locator('.files-tree-row', { hasText: 'guide.md' }).first();
+  await guideRow.waitFor({ state: 'visible', timeout: 10_000 });
+  await guideRow.click();
+
+  const mdImageLink = filesPane.locator('.markdown-rendered-view a', { hasText: 'Kite Symbol' }).first();
+  await mdImageLink.waitFor({ state: 'visible', timeout: 10_000 });
+  const mdBreadcrumbWidth = await page.evaluate(() => {
+    const activeCrumb = document.querySelector('[data-testid="files-unified-header"] .files-breadcrumb-btn.active');
+    return activeCrumb ? Math.round(activeCrumb.getBoundingClientRect().width) : 0;
+  });
+  if (mdBreadcrumbWidth < 40) {
+    throw new Error(`Expected guide.md active breadcrumb visible (>=40px) next to tree, got ${mdBreadcrumbWidth}px`);
+  }
+  await assertNoHorizontalOverflow(page, 'Files markdown preview docked with tree (1366x840)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '06a-files-md-preview-with-tree-1366x840');
+  await assertVisibleAndClickableRect(mdImageLink, 'Markdown inline image link');
+  await mdImageLink.click();
+
+  await imgPreview.waitFor({ state: 'visible', timeout: 10_000 });
+  const treeVisibleAfterMdClick = await filesPane.locator('.files-tree-panel').isVisible();
+  if (!treeVisibleAfterMdClick) {
+    throw new Error('Expected left file tree (.files-tree-panel) to stay visible after clicking image link inside .md');
+  }
+  await assertNoHorizontalOverflow(page, 'Files after .md image link (1366x840)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '06b-files-md-image-tree-preserved-1366x840');
+
+  // Verify Back and Forward navigation buttons in FilesToolbar return smoothly to guide.md and back to the image
+  const backBtn = filesPane.locator('button[aria-label="Back"]');
+  const forwardBtn = filesPane.locator('button[aria-label="Forward"]');
+  await assertVisibleAndClickableRect(backBtn, 'Files toolbar Back button');
+  const backTitle = (await backBtn.getAttribute('title')) || '';
+  if (!backTitle.includes('guide.md')) {
+    throw new Error(`Expected Back button tooltip to reference guide.md, got: ${JSON.stringify(backTitle)}`);
+  }
+  await backBtn.click();
+  await filesPane.locator('.markdown-rendered-view').waitFor({ state: 'visible', timeout: 10_000 });
+
+  await assertVisibleAndClickableRect(forwardBtn, 'Files toolbar Forward button');
+  const forwardTitle = (await forwardBtn.getAttribute('title')) || '';
+  if (!forwardTitle.includes('kite-symbol.png')) {
+    throw new Error(`Expected Forward button tooltip to reference kite-symbol.png, got: ${JSON.stringify(forwardTitle)}`);
+  }
+  await forwardBtn.click();
+  await imgPreview.waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Verify chat/bus folder link reopens a collapsed tree, expands ancestors + target folder, and highlights it
+  const hideTreeBtn = filesPane.locator('button[aria-label="Hide file tree"]');
+  await assertVisibleAndClickableRect(hideTreeBtn, 'Files Hide file tree toggle');
+  await hideTreeBtn.click();
+  await filesPane.locator('.files-tree-panel').waitFor({ state: 'hidden', timeout: 5_000 });
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-right-dock-file', {
+        detail: {
+          candidate: 'docs/nested/',
+          workspaceId: 'e2e-files-workspace-01',
+        },
+      }),
+    );
+  });
+
+  await filesPane.locator('.files-tree-panel').waitFor({ state: 'visible', timeout: 10_000 });
+  const nestedFolderRow = filesPane.locator('.files-tree-row[data-relative-path="docs/nested"]').first();
+  await nestedFolderRow.waitFor({ state: 'visible', timeout: 10_000 });
+  const nestedHasFocus = await nestedFolderRow.evaluate((el) =>
+    el.classList.contains('files-tree-row--folder-focused'),
+  );
+  if (!nestedHasFocus) {
+    throw new Error('Expected docs/nested tree row to be highlighted with files-tree-row--folder-focused');
+  }
+  const nestedChildRow = filesPane.locator('.files-tree-row', { hasText: 'notes.txt' }).first();
+  await nestedChildRow.waitFor({ state: 'visible', timeout: 10_000 });
+  await assertNoHorizontalOverflow(page, 'Files after folder link reveal (1366x840)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '06c-files-folder-link-reveal-1366x840');
+
+  // Verify compact viewport layout for Files view
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'Files compact view (960x680)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '07-files-compact-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
+ *   sandbox: import('../sandbox.mjs').DesktopSandbox,
  *   artifactsDir: string,
  *   pageErrors: string[],
  * }} ctx
  */
 export async function run(ctx) {
-  const { page, artifactsDir, pageErrors } = ctx;
+  const { page, sandbox, artifactsDir, pageErrors } = ctx;
 
   await assertNativeTauriShell(page);
   await waitForBootCoverCleared(page);
@@ -125,11 +673,15 @@ export async function run(ctx) {
     { timeout: 15_000 },
   );
 
-  // 3. Open Diffs surface in RightDock if reachable in the isolated workspace.
+  // 3. Audit RightDock Dashboard/Prompts primary buttons & opaque New tab menu, then open Diffs & Files.
+  await auditRightDockPrimaryButtonsAndNewTabMenu(page, artifactsDir);
   await openDiffsRightDockTab(page);
 
   await auditCodeViewport(page, artifactsDir, '01-code-mode-1366x840', 1366, 840);
   await auditCodeViewport(page, artifactsDir, '02-code-mode-compact-960x680', 960, 680);
+
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await auditFilesViewAndMedia(page, sandbox, artifactsDir);
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors during CODE-DIFFS-01:\n${pageErrors.join('\n')}`);

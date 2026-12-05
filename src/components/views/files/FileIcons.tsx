@@ -132,6 +132,14 @@ export const FileAudioIcon = createIcon(
   </>
 );
 
+export const FileVideoIcon = createIcon(
+  <>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <polygon points="10 11 16 14.5 10 18 10 11" />
+  </>
+);
+
 export const FileStyleIcon = createIcon(
   <>
     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -316,12 +324,13 @@ export function getFileIcon(name: string, size = 13): React.ReactElement {
     return <FileAssetIcon size={size} />;
   }
 
-  // Audio & Video media
-  if (
-    ['mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'wma', 'opus', 'mp4', 'webm', 'mkv', 'mov', 'avi', 'flv'].includes(
-      ext || ''
-    )
-  ) {
+  // Video media
+  if (['mp4', 'm4v', 'webm', 'mkv', 'mov', 'avi', 'ogv', 'flv', 'wmv', '3gp'].includes(ext || '')) {
+    return <FileVideoIcon size={size} />;
+  }
+
+  // Audio media
+  if (['mp3', 'wav', 'ogg', 'oga', 'flac', 'aac', 'm4a', 'wma', 'opus'].includes(ext || '')) {
     return <FileAudioIcon size={size} />;
   }
 
@@ -473,6 +482,91 @@ export const FolderSearchIcon = createIcon(
     <circle cx="17" cy="17" r="3" />
     <path d="m21 21-1.9-1.9" />
   </>, { size: 12 }
+);
+
+export const TrashIcon = createIcon(
+  <>
+    <path d="M3 6h18" />
+    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+    <line x1="10" y1="11" x2="10" y2="17" />
+    <line x1="14" y1="11" x2="14" y2="17" />
+  </>, { size: 12 }
+);
+
+export const SearchIcon = createIcon(
+  <>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m20 20-3.5-3.5" />
+  </>, { size: 12 }
+);
+
+export const FilePlusIcon = createIcon(
+  <>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <line x1="12" y1="18" x2="12" y2="12" />
+    <line x1="9" y1="15" x2="15" y2="15" />
+  </>, { size: 12 }
+);
+
+export const FolderPlusIcon = createIcon(
+  <>
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+    <line x1="12" y1="11" x2="12" y2="17" />
+    <line x1="9" y1="14" x2="15" y2="14" />
+  </>, { size: 12 }
+);
+
+export const LayersIcon = createIcon(
+  <>
+    <polygon points="12 2 2 7 12 12 22 7 12 2" />
+    <polyline points="2 12 12 17 22 12" />
+    <polyline points="2 17 12 22 22 17" />
+  </>, { size: 12 }
+);
+
+export const ZoomInIcon = createIcon(
+  <>
+    <circle cx="11" cy="11" r="7" />
+    <line x1="20" y1="20" x2="16.5" y2="16.5" />
+    <line x1="11" y1="8" x2="11" y2="14" />
+    <line x1="8" y1="11" x2="14" y2="11" />
+  </>, { size: 12 }
+);
+
+export const ZoomOutIcon = createIcon(
+  <>
+    <circle cx="11" cy="11" r="7" />
+    <line x1="20" y1="20" x2="16.5" y2="16.5" />
+    <line x1="8" y1="11" x2="14" y2="11" />
+  </>, { size: 12 }
+);
+
+export const MaximizeIcon = createIcon(
+  <>
+    <polyline points="15 3 21 3 21 9" />
+    <polyline points="9 21 3 21 3 15" />
+    <line x1="21" y1="3" x2="14" y2="10" />
+    <line x1="3" y1="21" x2="10" y2="14" />
+  </>, { size: 12 }
+);
+
+export const GridIcon = createIcon(
+  <>
+    <rect x="3" y="3" width="7" height="7" />
+    <rect x="14" y="3" width="7" height="7" />
+    <rect x="14" y="14" width="7" height="7" />
+    <rect x="3" y="14" width="7" height="7" />
+  </>, { size: 12 }
+);
+
+export const MusicIcon = createIcon(
+  <>
+    <path d="M9 18V5l12-2v13" />
+    <circle cx="6" cy="18" r="3" />
+    <circle cx="18" cy="16" r="3" />
+  </>, { size: 28 }
 );
 
 

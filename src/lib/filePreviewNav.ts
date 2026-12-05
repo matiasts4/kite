@@ -1,3 +1,5 @@
+import { dispatchPanelCommand, runWithLegacyShimEvent } from './panels/panelCommands';
+
 export interface FilePreviewRequest {
   candidate: string;
   workspaceId?: string | null;
@@ -5,6 +7,7 @@ export interface FilePreviewRequest {
   column?: number | null;
   preferRendered?: boolean;
   collapseTree?: boolean;
+  baseRelativePath?: string | null;
 }
 
 export const OPEN_RIGHT_DOCK_FILE_EVENT = 'kite:open-right-dock-file';
@@ -19,11 +22,22 @@ export function openFileInRightDock(req: FilePreviewRequest) {
     ...req,
   };
 
-  window.dispatchEvent(
-    new CustomEvent<FilePreviewRequest>(OPEN_RIGHT_DOCK_FILE_EVENT, {
-      detail: pendingPreviewRequest,
-    })
-  );
+  dispatchPanelCommand({
+    type: 'panel.open',
+    panelId: 'files',
+    region: 'right-dock',
+    source: 'legacy-nav',
+    payload: pendingPreviewRequest as unknown as Record<string, unknown>,
+  });
+
+  if (typeof window === 'undefined') return;
+  runWithLegacyShimEvent(OPEN_RIGHT_DOCK_FILE_EVENT, () => {
+    window.dispatchEvent(
+      new CustomEvent<FilePreviewRequest>(OPEN_RIGHT_DOCK_FILE_EVENT, {
+        detail: pendingPreviewRequest ?? undefined,
+      })
+    );
+  });
 }
 
 export function consumePendingFilePreview(): FilePreviewRequest | null {

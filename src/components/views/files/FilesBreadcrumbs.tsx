@@ -12,23 +12,27 @@ export interface BreadcrumbSegment {
 
 export interface FilesBreadcrumbsProps {
   workspaceName?: string;
-  rootEntry: FilesEntry | null;
+  rootEntry?: FilesEntry | null;
   activeTab: OpenFileTab | null;
-  activeFolderPath: string;
-  pathToEntryId: Map<string, string>;
-  expandedFolders: Set<string>;
-  onSelectActiveFile: (entryId: string) => void;
-  onSetActiveFolderPath: (path: string) => void;
-  onToggleFolder: (folderEntryId: string, folderRelativePath: string) => void;
+  activeFolderPath?: string;
+  pathToEntryId?: Map<string, string>;
+  expandedFolders?: Set<string>;
+  inline?: boolean;
+  isModified?: boolean;
+  onSelectActiveFile?: (entryId: string) => void;
+  onSetActiveFolderPath?: (path: string) => void;
+  onToggleFolder?: (folderEntryId: string, folderRelativePath: string) => void;
 }
 
 export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
   workspaceName,
-  rootEntry,
+  rootEntry = null,
   activeTab,
-  activeFolderPath,
+  activeFolderPath = '',
   pathToEntryId,
   expandedFolders,
+  inline = false,
+  isModified = false,
   onSelectActiveFile,
   onSetActiveFolderPath,
   onToggleFolder,
@@ -55,7 +59,7 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
       accumulated = accumulated ? `${accumulated}/${part}` : part;
       const isLast = i === parts.length - 1;
       const isFile = isLast && activeTab !== null && activeTab.relativePath === targetPath;
-      const segEntryId = pathToEntryId.get(accumulated);
+      const segEntryId = pathToEntryId?.get(accumulated);
 
       segs.push({
         name: part,
@@ -71,36 +75,50 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
 
   const handleBreadcrumbClick = (seg: BreadcrumbSegment) => {
     if (seg.isFile && activeTab) {
-      onSelectActiveFile(activeTab.entryId);
+      onSelectActiveFile?.(activeTab.entryId);
       return;
     }
     if (seg.path === '') {
-      onSetActiveFolderPath('');
-      if (rootEntry && !expandedFolders.has(rootEntry.entryId)) {
-        onToggleFolder(rootEntry.entryId, '');
+      onSetActiveFolderPath?.('');
+      if (rootEntry && expandedFolders && !expandedFolders.has(rootEntry.entryId)) {
+        onToggleFolder?.(rootEntry.entryId, '');
       }
       return;
     }
-    const folderEntryId = seg.entryId || pathToEntryId.get(seg.path);
+    const folderEntryId = seg.entryId || pathToEntryId?.get(seg.path);
     if (folderEntryId) {
-      onToggleFolder(folderEntryId, seg.path);
+      onToggleFolder?.(folderEntryId, seg.path);
+    } else {
+      onSetActiveFolderPath?.(seg.path);
     }
   };
 
   return (
-    <nav aria-label="Breadcrumbs" className="files-breadcrumbs">
+    <nav
+      aria-label="Breadcrumbs"
+      className={inline ? 'files-breadcrumbs files-breadcrumbs--inline' : 'files-breadcrumbs'}
+    >
       {breadcrumbSegments.map((seg, idx) => {
         const isLast = idx === breadcrumbSegments.length - 1;
         return (
           <React.Fragment key={seg.path || 'root'}>
-            {idx > 0 && <span className="files-breadcrumb-sep">/</span>}
+            {idx > 0 && (
+              <span className="files-breadcrumb-sep" aria-hidden="true">
+                /
+              </span>
+            )}
             <button
               type="button"
-              className={`files-breadcrumb-btn${isLast ? ' active' : ''}`}
+              className={`files-breadcrumb-btn${isLast ? ' active' : ''}${
+                seg.isFile && activeTab?.isPreview ? ' files-breadcrumb-btn--preview' : ''
+              }`}
               onClick={() => handleBreadcrumbClick(seg)}
               title={seg.path || seg.name}
             >
-              {seg.name}
+              {seg.isFile && isModified && (
+                <span className="files-tab-dot" title="Modified" />
+              )}
+              <span className="files-breadcrumb-label">{seg.name}</span>
             </button>
           </React.Fragment>
         );

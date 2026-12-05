@@ -1,3 +1,5 @@
+import { dispatchPanelCommand, runWithLegacyShimEvent } from './panels/panelCommands';
+
 export interface DiffPreviewRequest {
   workspaceId?: string | null;
   workspaceName?: string | null;
@@ -13,17 +15,27 @@ let pendingDiffRequest: DiffPreviewRequest | null = null;
 
 export function openDiffsInRightDock(req: DiffPreviewRequest = {}) {
   pendingDiffRequest = { ...req };
+  dispatchPanelCommand({
+    type: 'panel.open',
+    panelId: 'diffs',
+    region: 'right-dock',
+    source: 'legacy-nav',
+    payload: pendingDiffRequest as Record<string, unknown>,
+  });
 
-  window.dispatchEvent(
-    new CustomEvent<DiffPreviewRequest>(OPEN_RIGHT_DOCK_DIFFS_EVENT, {
-      detail: pendingDiffRequest,
-    })
-  );
-  window.dispatchEvent(
-    new CustomEvent<DiffPreviewRequest>(OPEN_DIFFS_EVENT, {
-      detail: pendingDiffRequest,
-    })
-  );
+  if (typeof window === 'undefined') return;
+  runWithLegacyShimEvent(OPEN_RIGHT_DOCK_DIFFS_EVENT, () => {
+    window.dispatchEvent(
+      new CustomEvent<DiffPreviewRequest>(OPEN_RIGHT_DOCK_DIFFS_EVENT, {
+        detail: pendingDiffRequest ?? undefined,
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent<DiffPreviewRequest>(OPEN_DIFFS_EVENT, {
+        detail: pendingDiffRequest ?? undefined,
+      })
+    );
+  });
 }
 
 export function consumePendingDiffPreview(): DiffPreviewRequest | null {

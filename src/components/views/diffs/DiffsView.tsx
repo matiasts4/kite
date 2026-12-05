@@ -26,10 +26,16 @@ import {
   type DiffLineStat,
 } from '../../../lib/diffs/diffRendering';
 import { createDiffFileContentsLoader } from '../../../lib/diffs/diffFileContents';
+import {
+  type DockScopeKey,
+  getDockScopeState,
+  updateDockScopeDiffs,
+} from '../../dock/dockScopeStore';
 import './diffs.css';
 
 export interface DiffsViewProps {
   workspaceId: string | null;
+  scopeKey?: DockScopeKey;
   workspaces?: Array<{ id: string; name?: string; displayName?: string }>;
   onSelectWorkspace?: (id: string) => void;
   onOpenFileInEditor?: (filePath: string) => void;
@@ -37,22 +43,33 @@ export interface DiffsViewProps {
 
 export const DiffsView: React.FC<DiffsViewProps> = ({
   workspaceId,
+  scopeKey,
   workspaces = [],
   onSelectWorkspace,
   onOpenFileInEditor,
 }) => {
+  const initialPersistedDiffs = useMemo(
+    () => (scopeKey ? getDockScopeState(scopeKey).diffs ?? null : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scopeKey]
+  );
+
   const [currentWsId, setCurrentWsId] = useState<string | null>(() => {
     return (
+      initialPersistedDiffs?.workspaceId ||
       workspaceId ||
       (typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null)
     );
   });
 
   useEffect(() => {
-    if (workspaceId) {
-      setCurrentWsId(workspaceId);
+    if (!workspaceId) return;
+    if (scopeKey && scopeKey !== 'code') {
+      setCurrentWsId((prev) => prev ?? workspaceId);
+      return;
     }
-  }, [workspaceId]);
+    setCurrentWsId(workspaceId);
+  }, [workspaceId, scopeKey]);
 
   // Auto-select workspace if none is selected
   useEffect(() => {
@@ -64,14 +81,14 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     }
   }, [currentWsId, workspaces, onSelectWorkspace]);
 
-  // Persist selected workspace
+  // Persist global selected workspace only in Code/unscoped mode
   useEffect(() => {
-    if (currentWsId) {
+    if (currentWsId && (!scopeKey || scopeKey === 'code')) {
       try {
         localStorage.setItem('kite.selectedWorkspaceId', currentWsId);
       } catch {}
     }
-  }, [currentWsId]);
+  }, [currentWsId, scopeKey]);
 
   const activeWorkspaceName = useMemo(() => {
     if (!currentWsId) return null;
@@ -149,9 +166,13 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     return false;
   });
 
-  const [filter, setFilter] = useState<'all' | 'staged' | 'unstaged'>('all');
+  const [filter, setFilter] = useState<'all' | 'staged' | 'unstaged'>(
+    () => initialPersistedDiffs?.filter ?? 'all'
+  );
   const [turnFocusPaths, setTurnFocusPaths] = useState<string[] | null>(null);
-  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(new Set());
+  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(
+    () => new Set(initialPersistedDiffs?.expandedFiles ?? [])
+  );
   const [fileStatsMap, setFileStatsMap] = useState<Map<string, DiffLineStat>>(() => new Map());
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
   const [focusTick, setFocusTick] = useState<number>(0);
@@ -242,6 +263,36 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
 
   // Staged / Unstaged grouping
   const allFiles = gitChanges?.files || [];
+
+  // Restore persisted selected diff path once git changes arrive for this scope
+  const restoredSelectedDiffRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (restoredSelectedDiffRef.current) return;
+    if (!scopeKey || !initialPersistedDiffs?.selectedDiffPath || allFiles.length === 0) return;
+    restoredSelectedDiffRef.current = true;
+    const savedPath = initialPersistedDiffs.selectedDiffPath;
+    if (allFiles.some((f) => f.path === savedPath)) {
+      setSelectedDiffPath(savedPath);
+    }
+  }, [scopeKey, initialPersistedDiffs, allFiles, setSelectedDiffPath]);
+
+  // Persist per-scope Diffs context whenever filter, selection, or expanded files change
+  const hasPersistedDiffsScopeRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!scopeKey) return;
+    if (!hasPersistedDiffsScopeRef.current) {
+      hasPersistedDiffsScopeRef.current = true;
+      if (!selectedDiffPath && filter === 'all' && expandedFiles.size === 0) {
+        return;
+      }
+    }
+    updateDockScopeDiffs(scopeKey, {
+      workspaceId: currentWsId,
+      selectedDiffPath: selectedDiffPath ?? null,
+      filter,
+      expandedFiles: Array.from(expandedFiles),
+    });
+  }, [scopeKey, currentWsId, selectedDiffPath, filter, expandedFiles]);
   const stagedFiles = useMemo(() => allFiles.filter((f) => f.staged), [allFiles]);
   const unstagedFiles = useMemo(() => allFiles.filter((f) => f.unstaged), [allFiles]);
   const hasNoStaged = stagedFiles.length === 0;

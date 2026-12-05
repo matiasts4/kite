@@ -1,8 +1,12 @@
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import type {
   FilesResourceResponse,
   FilesDirectoryResponse,
   FilesTextResponse,
   FilesPreviewResponse,
+  FilesMediaInfoResponse,
+  FilesEntryMutationResponse,
+  FilesEntryDeleteResponse,
 } from '../../types';
 import { invokeCommand } from './core';
 
@@ -66,6 +70,76 @@ export async function readFilesPreview(
   entryId: string
 ): Promise<FilesPreviewResponse> {
   return invokeCommand<FilesPreviewResponse>('read_files_preview', {
+    supportedSchemaVersion: 1,
+    workspaceId,
+    resourceId,
+    entryId,
+  });
+}
+
+export async function readFilesMediaInfo(
+  workspaceId: string,
+  resourceId: string,
+  entryId: string
+): Promise<FilesMediaInfoResponse> {
+  return invokeCommand<FilesMediaInfoResponse>('read_files_media_info', {
+    supportedSchemaVersion: 1,
+    workspaceId,
+    resourceId,
+    entryId,
+  });
+}
+
+export function buildMediaProtocolUrl(protocolPath: string): string {
+  const normalized = protocolPath.replace(/^\/+/, '');
+  try {
+    if (isTauri()) {
+      return convertFileSrc(normalized, 'kite-media');
+    }
+  } catch (err) {
+    console.warn('[files] convertFileSrc failed, falling back to kite-media URL:', err);
+  }
+  return `http://kite-media.localhost/${encodeURIComponent(normalized)}`;
+}
+
+export async function createFilesEntry(
+  workspaceId: string,
+  resourceId: string,
+  parentEntryId: string | null,
+  name: string,
+  kind: 'file' | 'directory'
+): Promise<FilesEntryMutationResponse> {
+  return invokeCommand<FilesEntryMutationResponse>('create_files_entry', {
+    supportedSchemaVersion: 1,
+    workspaceId,
+    resourceId,
+    parentEntryId,
+    name,
+    kind,
+  });
+}
+
+export async function renameFilesEntry(
+  workspaceId: string,
+  resourceId: string,
+  entryId: string,
+  newName: string
+): Promise<FilesEntryMutationResponse> {
+  return invokeCommand<FilesEntryMutationResponse>('rename_files_entry', {
+    supportedSchemaVersion: 1,
+    workspaceId,
+    resourceId,
+    entryId,
+    newName,
+  });
+}
+
+export async function deleteFilesEntry(
+  workspaceId: string,
+  resourceId: string,
+  entryId: string
+): Promise<FilesEntryDeleteResponse> {
+  return invokeCommand<FilesEntryDeleteResponse>('delete_files_entry', {
     supportedSchemaVersion: 1,
     workspaceId,
     resourceId,

@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react';
 import type { OpenFileTab } from './CodeEditorPane';
 import type { FilePreviewRequest } from '../../../lib/filePreviewNav';
+import type { DockScopeKey } from '../../dock/dockScopeStore';
 
 export interface UseFilesTabsPersistenceOptions {
   currentWsId: string | null;
+  scopeKey?: DockScopeKey;
+  skipRestore?: boolean;
   resourceId: string | null;
   openFiles: OpenFileTab[];
   activeFileId: string | null;
@@ -14,8 +17,17 @@ export interface UseFilesTabsPersistenceOptions {
   openCandidate: (req: FilePreviewRequest) => Promise<void>;
 }
 
+function filesViewStateStorageKey(currentWsId: string, scopeKey?: DockScopeKey): string {
+  if (scopeKey && scopeKey !== 'code') {
+    return `kite.files.viewState.${scopeKey}.${currentWsId}`;
+  }
+  return `kite.files.viewState.${currentWsId}`;
+}
+
 export function useFilesTabsPersistence({
   currentWsId,
+  scopeKey,
+  skipRestore = false,
   resourceId,
   openFiles,
   activeFileId,
@@ -26,15 +38,18 @@ export function useFilesTabsPersistence({
   openCandidate,
 }: UseFilesTabsPersistenceOptions) {
   const isRestoringTabsRef = useRef(false);
-  const restoredWorkspaceRef = useRef<string | null>(null);
+  const restoredStorageKeyRef = useRef<string | null>(null);
 
   // 1. Restore tabs when workspace resource is ready
   useEffect(() => {
-    if (!currentWsId || !resourceId || restoredWorkspaceRef.current === currentWsId) return;
-    restoredWorkspaceRef.current = currentWsId;
+    if (!currentWsId || !resourceId) return;
+    const storageKey = filesViewStateStorageKey(currentWsId, scopeKey);
+    if (restoredStorageKeyRef.current === storageKey) return;
+    restoredStorageKeyRef.current = storageKey;
+    if (skipRestore) return;
 
     try {
-      const raw = localStorage.getItem(`kite.files.viewState.${currentWsId}`);
+      const raw = localStorage.getItem(storageKey);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (!parsed || !Array.isArray(parsed.openRelativePaths) || parsed.openRelativePaths.length === 0) return;
@@ -67,11 +82,21 @@ export function useFilesTabsPersistence({
         }
       })();
     } catch {}
-  }, [currentWsId, resourceId, openCandidate, setIsEditMode, setOpenFiles, setActiveFileId]);
+  }, [
+    currentWsId,
+    scopeKey,
+    skipRestore,
+    resourceId,
+    openCandidate,
+    setIsEditMode,
+    setOpenFiles,
+    setActiveFileId,
+  ]);
 
   // 2. Persist tabs & active file whenever they change
   useEffect(() => {
     if (!currentWsId || isRestoringTabsRef.current) return;
+    const storageKey = filesViewStateStorageKey(currentWsId, scopeKey);
     try {
       const active = openFiles.find((f) => f.entryId === activeFileId);
       const stateToStore = {
@@ -79,7 +104,7 @@ export function useFilesTabsPersistence({
         openRelativePaths: openFiles.map((f) => f.relativePath),
         isEditMode,
       };
-      localStorage.setItem(`kite.files.viewState.${currentWsId}`, JSON.stringify(stateToStore));
+      localStorage.setItem(storageKey, JSON.stringify(stateToStore));
     } catch {}
-  }, [currentWsId, openFiles, activeFileId, isEditMode]);
+  }, [currentWsId, scopeKey, openFiles, activeFileId, isEditMode]);
 }

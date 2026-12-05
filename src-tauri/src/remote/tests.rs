@@ -763,6 +763,11 @@ async fn http_mobile_update_auth_streaming_and_rpc() {
         "attachment; filename=\"kite-mobile-1.2.0.apk\""
     );
     assert_eq!(apk_resp.headers().get("x-kite-apk-sha256").unwrap(), &apk_sha);
+    assert_eq!(apk_resp.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(
+        apk_resp.headers().get("etag").unwrap().to_str().unwrap(),
+        format!("\"{apk_sha}\"")
+    );
     assert_eq!(apk_resp.headers().get("cache-control").unwrap(), "no-store");
     assert_eq!(apk_resp.headers().get("access-control-allow-origin").unwrap(), "*");
     let downloaded = apk_resp.bytes().await.unwrap();
@@ -1543,6 +1548,7 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
         .unwrap();
     assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
     assert_eq!(ok_resp.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(ok_resp.headers().get("accept-ranges").unwrap(), "bytes");
     assert_eq!(
         ok_resp.headers().get("content-length").unwrap().to_str().unwrap(),
         png_bytes.len().to_string()
@@ -1562,6 +1568,52 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
     );
     let body = ok_resp.bytes().await.unwrap();
     assert_eq!(body.as_ref(), png_bytes.as_slice());
+
+    // HEAD /api/v1/workspace/file/raw returns metadata without body bytes.
+    let head_raw = client
+        .head(format!("{base}{raw_path}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head_raw.status(), reqwest::StatusCode::OK);
+    assert_eq!(head_raw.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(
+        head_raw.headers().get("content-length").unwrap().to_str().unwrap(),
+        png_bytes.len().to_string()
+    );
+    assert!(head_raw.bytes().await.unwrap().is_empty());
+
+    // HTTP /api/v1/workspace/file/preview fallback returns same image/markdown metadata behind Bearer auth.
+    let unauth_preview = client
+        .get(format!("{base}/api/v1/workspace/file/preview?path=assets/chart%2B1.png"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_preview.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let missing_path_param = client
+        .get(format!("{base}/api/v1/workspace/file/preview"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_path_param.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let http_preview = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/preview?workspaceId={}&path=assets%2Fchart%2B1.png",
+            ws_guard.0
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(http_preview.status(), reqwest::StatusCode::OK);
+    let preview_json: Value = http_preview.json().await.unwrap();
+    assert_eq!(preview_json["kind"], "image");
+    assert_eq!(preview_json["rawPath"], raw_path);
+    assert_eq!(preview_json["sizeBytes"], png_bytes.len());
 
     // Query token auth + JPG mime type.
     let jpg_rpc = ws_rpc_call(
@@ -1607,6 +1659,29 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
     assert_eq!(roaming_http.status(), reqwest::StatusCode::OK);
     assert_eq!(roaming_http.headers().get("content-type").unwrap(), "image/webp");
     assert_eq!(roaming_http.bytes().await.unwrap().as_ref(), b"RIFFwebpbytes");
+
+    // Non-workspace `.gemini/antigravity-cli/brain` root (e.g. CLI screenshots) resolves cleanly when present.
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let cli_brain = std::path::PathBuf::from(home.trim())
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain");
+        if cli_brain.is_dir() {
+            let cli_sub = cli_brain.join(format!("preview-test-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&cli_sub).unwrap();
+            let _cli_cleanup = RemovePathGuard(cli_sub.clone());
+            let shot = cli_sub.join("shot.png");
+            std::fs::write(&shot, b"PNG_CLI_SHOT").unwrap();
+            let cli_res = super::file_preview::build_preview_payload_for_http(
+                None,
+                &shot.to_string_lossy(),
+                None,
+            )
+            .expect("antigravity-cli brain artifact should resolve");
+            assert_eq!(cli_res["kind"], "image");
+            assert_eq!(cli_res["displayName"], "shot.png");
+        }
+    }
 }
 
 #[tokio::test]
@@ -2021,4 +2096,853 @@ async fn rpc_bootstrap_includes_provider_models_and_provider_models_rpc_validate
     assert_eq!(claude["result"]["provider"], "claude");
     assert!(claude["result"]["models"].is_array());
     assert!(claude["result"]["catalogState"].is_string());
+}
+
+#[tokio::test]
+async fn http_mobile_update_head_and_range_resumable() {
+    let _env_lock = REMOTE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDirGuard::new();
+    let feed_dir = dir.0.join("mobile-feed-range");
+    std::fs::create_dir_all(&feed_dir).unwrap();
+    let _feed_env = EnvVarRestore::set("KITE_MOBILE_UPDATE_DIR", feed_dir.as_os_str());
+
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
+        .unwrap();
+
+    let apk_payload: Vec<u8> = (0..(150 * 1024 + 91)).map(|i| (i % 241) as u8).collect();
+    let apk_sha = sha256_hex(&apk_payload);
+    let apk_name = "KiteRemote-v0.2.9-b11.apk";
+    std::fs::write(feed_dir.join(apk_name), &apk_payload).unwrap();
+    std::fs::write(
+        feed_dir.join("manifest.json"),
+        json!({
+            "versionName": "0.2.9",
+            "versionCode": 11,
+            "filename": apk_name,
+            "sha256": apk_sha,
+            "sizeBytes": apk_payload.len(),
+            "releaseNotes": "Range test build",
+            "publishedAtUnixMs": 1791770200000i64
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}/api/v1/mobile/update/apk");
+
+    let head_resp = client.head(&base).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(head_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(head_resp.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(
+        head_resp.headers().get("content-length").unwrap().to_str().unwrap(),
+        apk_payload.len().to_string()
+    );
+    assert_eq!(
+        head_resp.headers().get("etag").unwrap().to_str().unwrap(),
+        format!("\"{apk_sha}\"")
+    );
+    assert!(head_resp.bytes().await.unwrap().is_empty());
+
+    let head_range = client
+        .head(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-15")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head_range.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        head_range.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 0-15/{}", apk_payload.len())
+    );
+    assert_eq!(head_range.headers().get("content-length").unwrap().to_str().unwrap(), "16");
+    assert!(head_range.bytes().await.unwrap().is_empty());
+
+    let first_chunk = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-1023")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first_chunk.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        first_chunk.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 0-1023/{}", apk_payload.len())
+    );
+    assert_eq!(first_chunk.headers().get("content-length").unwrap().to_str().unwrap(), "1024");
+    let first_bytes = first_chunk.bytes().await.unwrap();
+    assert_eq!(first_bytes.as_ref(), &apk_payload[..1024]);
+
+    let rest_chunk = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=1024-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rest_chunk.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        rest_chunk.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 1024-{}/{}", apk_payload.len() - 1, apk_payload.len())
+    );
+    let rest_bytes = rest_chunk.bytes().await.unwrap();
+    assert_eq!(rest_bytes.as_ref(), &apk_payload[1024..]);
+
+    let suffix_chunk = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=-256")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(suffix_chunk.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let suffix_bytes = suffix_chunk.bytes().await.unwrap();
+    assert_eq!(suffix_bytes.as_ref(), &apk_payload[apk_payload.len() - 256..]);
+
+    let oob_resp = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", format!("bytes={}-", apk_payload.len() + 50))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oob_resp.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        oob_resp.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes */{}", apk_payload.len())
+    );
+}
+
+#[tokio::test]
+async fn endpoint_watcher_publishes_changes_only_when_clients_connected() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let events = RemoteEventBus::new();
+    let mut rx = events.subscribe_events();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let flipped = Arc::new(AtomicBool::new(false));
+    let flipped_c = Arc::clone(&flipped);
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls_c = Arc::clone(&probe_calls);
+
+    let handle = super::server::spawn_endpoint_watcher_with(
+        Arc::clone(&events),
+        shutdown_rx,
+        Duration::from_millis(25),
+        move || {
+            probe_calls_c.fetch_add(1, Ordering::SeqCst);
+            if flipped_c.load(Ordering::SeqCst) {
+                vec![
+                    "http://192.168.1.19:17420".to_string(),
+                    "https://desktop.tailnet.ts.net".to_string(),
+                ]
+            } else {
+                vec![
+                    "http://192.168.1.17:17420".to_string(),
+                    "https://desktop.tailnet.ts.net".to_string(),
+                ]
+            }
+        },
+    );
+
+    // Wait for the watcher's initial seed probe so .17 is recorded before flipping to .19.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while probe_calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("initial probe ran");
+
+    // Change while no client is connected -> watcher skips probing and does not emit
+    flipped.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(75)).await;
+    assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
+    assert!(rx.try_recv().is_err());
+
+    // Connect a dummy client -> watcher detects changed candidateUrls and publishes gateway.endpoints_changed
+    let (conn_id, _kill) = events.register_connection("dev-1");
+    let ev = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match rx.recv().await {
+                Ok(push) if push.event == "gateway.endpoints_changed" => return push,
+                Ok(_) => continue,
+                Err(e) => panic!("event bus closed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("gateway.endpoints_changed published");
+    assert_eq!(
+        ev.payload["candidateUrls"],
+        json!([
+            "http://192.168.1.19:17420",
+            "https://desktop.tailnet.ts.net"
+        ])
+    );
+
+    events.unregister_connection("dev-1", conn_id);
+    let _ = shutdown_tx.send(true);
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn remote_thread_list_and_bootstrap_exclude_child_subagents_while_keeping_approvals() {
+    use crate::chat::runtime::state::{live_turns, TurnRun};
+    use std::collections::HashMap;
+
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Android Subagent Test", "android")
+        .unwrap();
+
+    let parent_id = format!("thr-rem-parent-{}", Uuid::new_v4());
+    let child_running_id = format!("thr-rem-child-run-{}", Uuid::new_v4());
+    let child_archived_id = format!("thr-rem-child-arch-{}", Uuid::new_v4());
+    let child_approval_id = format!("thr-rem-child-appr-{}", Uuid::new_v4());
+    let run_id = format!("run-rem-child-{}", Uuid::new_v4());
+
+    let _g_parent = RemoveThreadGuard(Some(parent_id.clone()));
+    let _g_run = RemoveThreadGuard(Some(child_running_id.clone()));
+    let _g_arch = RemoveThreadGuard(Some(child_archived_id.clone()));
+    let _g_appr = RemoveThreadGuard(Some(child_approval_id.clone()));
+
+    struct LiveRunGuard(String, String);
+    impl Drop for LiveRunGuard {
+        fn drop(&mut self) {
+            if let Ok(mut live) = live_turns().lock() {
+                live.by_thread.remove(&self.0);
+                live.runs.remove(&self.1);
+            }
+        }
+    }
+    let _g_live = LiveRunGuard(child_running_id.clone(), run_id.clone());
+
+    {
+        let mut parent = crate::chat::threads::blank_thread(&parent_id, None, "Main Feature", "antigravity", None);
+        parent["status"] = json!("running");
+
+        let mut child_run = crate::chat::threads::blank_thread(
+            &child_running_id,
+            None,
+            "Onboarding Codebase Explorer",
+            "antigravity",
+            None,
+        );
+        child_run["parentThreadId"] = json!(parent_id);
+        child_run["startedByAgent"] = json!(true);
+        child_run["sideChat"] = json!(true);
+        child_run["status"] = json!("running");
+
+        let mut child_arch = crate::chat::threads::blank_thread(
+            &child_archived_id,
+            None,
+            "Archived Subagent",
+            "antigravity",
+            None,
+        );
+        child_arch["parentThreadId"] = json!(parent_id);
+        child_arch["startedByAgent"] = json!(true);
+        child_arch["archivedAtUnixMs"] = json!(1_700_000_000_000i64);
+
+        let mut child_appr = crate::chat::threads::blank_thread(
+            &child_approval_id,
+            None,
+            "Approval Subagent",
+            "antigravity",
+            None,
+        );
+        child_appr["parentThreadId"] = json!(parent_id);
+        child_appr["startedByAgent"] = json!(true);
+        child_appr["sideChat"] = json!(true);
+        child_appr["status"] = json!("waiting");
+        child_appr["pendingApproval"] = json!({
+            "requestId": "req-child-1",
+            "toolName": "run_command",
+            "command": "npm test"
+        });
+
+        let mut all = crate::persist::threads().lock().unwrap();
+        all.push(parent);
+        all.push(child_run);
+        all.push(child_arch);
+        all.push(child_appr);
+    }
+
+    {
+        let mut live = live_turns().lock().unwrap();
+        live.by_thread.insert(child_running_id.clone(), run_id.clone());
+        live.runs.insert(
+            run_id.clone(),
+            TurnRun {
+                revision: "rev1".to_string(),
+                events: Vec::new(),
+                next_sequence: 0,
+                assistant_id: "a1".to_string(),
+                assistant_text: String::new(),
+                child: None,
+                stdin: None,
+                closing: false,
+                finished: false,
+                started_at_ms: 1_700_000_000_000,
+                finished_at_ms: None,
+                routine_id: None,
+                delivered_through: 0,
+                file_baselines: HashMap::new(),
+            },
+        );
+    }
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    let listed = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "sub-list-1",
+        "thread.list",
+        json!({ "includeArchived": true }),
+    )
+    .await;
+    assert_eq!(listed["ok"], true);
+    let summary_ids: Vec<&str> = listed["result"]["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.get("id").and_then(Value::as_str))
+        .collect();
+    assert!(summary_ids.contains(&parent_id.as_str()), "parent thread must be present");
+    assert!(!summary_ids.contains(&child_running_id.as_str()), "running child subagent must not appear in mobile thread.list");
+    assert!(!summary_ids.contains(&child_archived_id.as_str()), "archived child subagent must not appear in mobile thread.list");
+    assert!(!summary_ids.contains(&child_approval_id.as_str()), "approval-waiting child subagent must not appear as top-level mobile thread");
+
+    let list_live_ids: Vec<&str> = listed["result"]["liveRuns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.get("threadId").and_then(Value::as_str))
+        .collect();
+    assert!(!list_live_ids.contains(&child_running_id.as_str()), "child subagent live run must be excluded from thread.list liveRuns");
+
+    let boot = ws_rpc_call(&mut ws_tx, &mut ws_rx, "sub-boot-1", "system.bootstrap", json!({})).await;
+    assert_eq!(boot["ok"], true);
+    let boot_live_ids: Vec<&str> = boot["result"]["liveRuns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.get("threadId").and_then(Value::as_str))
+        .collect();
+    assert!(!boot_live_ids.contains(&child_running_id.as_str()), "child subagent live run must be excluded from system.bootstrap liveRuns");
+
+    let boot_approval_ids: Vec<&str> = boot["result"]["pendingApprovals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.get("threadId").and_then(Value::as_str))
+        .collect();
+    assert!(boot_approval_ids.contains(&child_approval_id.as_str()), "child subagent pending approvals must remain actionable in system.bootstrap");
+}
+
+#[tokio::test]
+async fn http_mobile_update_conditional_if_range_if_match_416_and_cors() {
+    let _env_lock = REMOTE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDirGuard::new();
+    let feed_dir = dir.0.join("mobile-feed-conditional");
+    std::fs::create_dir_all(&feed_dir).unwrap();
+    let _feed_env = EnvVarRestore::set("KITE_MOBILE_UPDATE_DIR", feed_dir.as_os_str());
+
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
+        .unwrap();
+
+    let apk_payload: Vec<u8> = (0..(16 * 1024 + 37)).map(|i| (i % 239) as u8).collect();
+    let apk_sha = sha256_hex(&apk_payload);
+    let apk_name = "KiteRemote-v0.3.0-b13.apk";
+    std::fs::write(feed_dir.join(apk_name), &apk_payload).unwrap();
+    std::fs::write(
+        feed_dir.join("manifest.json"),
+        json!({
+            "versionName": "0.3.0",
+            "versionCode": 13,
+            "filename": apk_name,
+            "sha256": apk_sha,
+            "sizeBytes": apk_payload.len(),
+            "releaseNotes": "Conditional range test build",
+            "publishedAtUnixMs": 1791770300000i64
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}/api/v1/mobile/update/apk");
+
+    // CORS preflight advertises If-Range and If-Match
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), reqwest::StatusCode::NO_CONTENT);
+    let allow_headers = preflight
+        .headers()
+        .get("access-control-allow-headers")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(allow_headers.contains("if-range"), "CORS must allow If-Range: {allow_headers}");
+    assert!(allow_headers.contains("if-match"), "CORS must allow If-Match: {allow_headers}");
+
+    // If-Range quoted ETag match -> 206 Partial Content
+    let quoted_match = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-1023")
+        .header("If-Range", format!("\"{apk_sha}\""))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(quoted_match.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        quoted_match.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 0-1023/{}", apk_payload.len())
+    );
+    assert_eq!(quoted_match.headers().get("x-kite-apk-sha256").unwrap(), &apk_sha);
+    assert_eq!(quoted_match.bytes().await.unwrap().as_ref(), &apk_payload[..1024]);
+
+    // If-Range unquoted sha256 match -> 206 Partial Content
+    let unquoted_match = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=1024-2047")
+        .header("If-Range", &apk_sha)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unquoted_match.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(unquoted_match.bytes().await.unwrap().as_ref(), &apk_payload[1024..2048]);
+
+    // If-Range mismatch -> ignore Range and serve full 200 OK with fresh ETag & X-Kite-Apk-Sha256
+    let if_range_mismatch = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=1024-")
+        .header("If-Range", "\"deadbeef0000\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(if_range_mismatch.status(), reqwest::StatusCode::OK);
+    assert!(if_range_mismatch.headers().get("content-range").is_none());
+    assert_eq!(
+        if_range_mismatch.headers().get("etag").unwrap().to_str().unwrap(),
+        format!("\"{apk_sha}\"")
+    );
+    assert_eq!(if_range_mismatch.headers().get("x-kite-apk-sha256").unwrap(), &apk_sha);
+    assert_eq!(if_range_mismatch.bytes().await.unwrap().as_ref(), apk_payload.as_slice());
+
+    // If-Range mismatch with out-of-bounds Range -> still 200 OK (RFC 9110 ignores Range before range validation)
+    let if_range_oob_mismatch = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", format!("bytes={}-", apk_payload.len() + 5000))
+        .header("If-Range", "\"old-bigger-apk-sha\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(if_range_oob_mismatch.status(), reqwest::StatusCode::OK);
+    assert_eq!(if_range_oob_mismatch.bytes().await.unwrap().as_ref(), apk_payload.as_slice());
+
+    // Weak ETag in If-Range must NOT match strong comparison -> full 200 OK
+    let weak_if_range = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-127")
+        .header("If-Range", format!("W/\"{apk_sha}\""))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(weak_if_range.status(), reqwest::StatusCode::OK);
+    assert_eq!(weak_if_range.bytes().await.unwrap().as_ref(), apk_payload.as_slice());
+
+    // If-Match mismatch -> 412 Precondition Failed with ETag and X-Kite-Apk-Sha256
+    let if_match_fail = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-1023")
+        .header("If-Match", "\"stale-etag-value\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(if_match_fail.status(), reqwest::StatusCode::PRECONDITION_FAILED);
+    assert_eq!(
+        if_match_fail.headers().get("etag").unwrap().to_str().unwrap(),
+        format!("\"{apk_sha}\"")
+    );
+    assert_eq!(if_match_fail.headers().get("x-kite-apk-sha256").unwrap(), &apk_sha);
+    assert!(if_match_fail.bytes().await.unwrap().is_empty());
+
+    // HEAD with If-Match mismatch -> 412 Precondition Failed with headers
+    let head_if_match_fail = client
+        .head(&base)
+        .bearer_auth(&token)
+        .header("If-Match", "stale-unquoted")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head_if_match_fail.status(), reqwest::StatusCode::PRECONDITION_FAILED);
+    assert_eq!(head_if_match_fail.headers().get("x-kite-apk-sha256").unwrap(), &apk_sha);
+
+    // If-Match matching current ETag or '*' allows 206 Partial Content
+    let if_match_ok = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-511")
+        .header("If-Match", format!("\"other\", \"{apk_sha}\""))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(if_match_ok.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(if_match_ok.bytes().await.unwrap().as_ref(), &apk_payload[..512]);
+
+    let if_match_star = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", "bytes=0-511")
+        .header("If-Match", "*")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(if_match_star.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(if_match_star.bytes().await.unwrap().as_ref(), &apk_payload[..512]);
+
+    // 416 Range Not Satisfiable includes ETag and X-Kite-Apk-Sha256
+    let oob_resp = client
+        .get(&base)
+        .bearer_auth(&token)
+        .header("Range", format!("bytes={}-", apk_payload.len() + 50))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oob_resp.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        oob_resp.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes */{}", apk_payload.len())
+    );
+    assert_eq!(
+        oob_resp.headers().get("etag").unwrap().to_str().unwrap(),
+        format!("\"{apk_sha}\"")
+    );
+    assert_eq!(oob_resp.headers().get("x-kite-apk-sha256").unwrap(), &apk_sha);
+}
+
+#[test]
+fn summary_of_exposes_revision_and_item_count_for_full_and_stub_threads() {
+    let tid = format!("thr-sum-rev-{}", Uuid::new_v4());
+    let mut full = crate::chat::threads::blank_thread(&tid, None, "Revision Probe", "antigravity", None);
+    let initial_rev = full["revision"].as_str().expect("blank_thread revision").to_string();
+    full["items"] = json!([
+        crate::chat::threads::chat_item("u1", "user", "hello", false),
+        crate::chat::threads::chat_item("a1", "assistant", "world", false)
+    ]);
+
+    let summary = crate::chat::threads::summary_of(&full).expect("full summary");
+    assert_eq!(summary["revision"], json!(initial_rev));
+    assert_eq!(summary["itemCount"], json!(2));
+    assert_eq!(summary["hasContent"], json!(true));
+
+    let stub = json!({
+        "id": format!("thr-stub-rev-{}", Uuid::new_v4()),
+        "revision": "000000000000000000000000000000000000000000000000000000000000002a",
+        "title": "Stubbed Thread",
+        "provider": "claude",
+        "status": "idle",
+        "items": [],
+        "_kiteStub": true,
+        "itemCount": 7,
+        "createdAtUnixMs": 1_000,
+        "updatedAtUnixMs": 2_000
+    });
+    let stub_summary = crate::chat::threads::summary_of(&stub).expect("stub summary");
+    assert_eq!(
+        stub_summary["revision"],
+        json!("000000000000000000000000000000000000000000000000000000000000002a")
+    );
+    assert_eq!(stub_summary["itemCount"], json!(7));
+    assert_eq!(stub_summary["hasContent"], json!(true));
+}
+
+#[tokio::test]
+async fn rpc_thread_list_all_agents_and_thread_load_known_revision() {
+    use crate::chat::runtime::state::{live_turns, TurnRun};
+    use std::collections::HashMap;
+
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Android Sync Test", "android")
+        .unwrap();
+
+    let ws_a = format!("ws-a-{}", Uuid::new_v4());
+    let ws_b = format!("ws-b-{}", Uuid::new_v4());
+    let agent_a = format!("agent-a-{}", Uuid::new_v4());
+    let agent_b = format!("agent-b-{}", Uuid::new_v4());
+
+    let gen_id = format!("thr-gen-sync-{}", Uuid::new_v4());
+    let ag_a_id = format!("thr-aga-sync-{}", Uuid::new_v4());
+    let ag_b_id = format!("thr-agb-sync-{}", Uuid::new_v4());
+    let ag_b_arch_id = format!("thr-agb-arch-{}", Uuid::new_v4());
+    let ag_child_id = format!("thr-aga-child-{}", Uuid::new_v4());
+    let ag_a_run_id = format!("run-aga-{}", Uuid::new_v4());
+    let gen_run_id = format!("run-gen-{}", Uuid::new_v4());
+
+    let _g_gen = RemoveThreadGuard(Some(gen_id.clone()));
+    let _g_aga = RemoveThreadGuard(Some(ag_a_id.clone()));
+    let _g_agb = RemoveThreadGuard(Some(ag_b_id.clone()));
+    let _g_agb_arch = RemoveThreadGuard(Some(ag_b_arch_id.clone()));
+    let _g_child = RemoveThreadGuard(Some(ag_child_id.clone()));
+
+    struct LiveRunGuard(Vec<(String, String)>);
+    impl Drop for LiveRunGuard {
+        fn drop(&mut self) {
+            if let Ok(mut live) = live_turns().lock() {
+                for (tid, rid) in &self.0 {
+                    live.by_thread.remove(tid);
+                    live.runs.remove(rid);
+                }
+            }
+        }
+    }
+    let _g_live = LiveRunGuard(vec![
+        (ag_a_id.clone(), ag_a_run_id.clone()),
+        (gen_id.clone(), gen_run_id.clone()),
+    ]);
+
+    let gen_initial_rev: String;
+    {
+        let mut gen = crate::chat::threads::blank_thread(&gen_id, None, "General Thread", "claude", Some(&ws_a));
+        gen["items"] = json!([crate::chat::threads::chat_item("u1", "user", "General hello", false)]);
+        gen["status"] = json!("running");
+        gen_initial_rev = gen["revision"].as_str().unwrap().to_string();
+
+        let mut ag_a = crate::chat::threads::blank_thread(&ag_a_id, Some(&agent_a), "Agent A Session", "claude", Some(&ws_a));
+        ag_a["status"] = json!("running");
+        ag_a["items"] = json!([
+            crate::chat::threads::chat_item("ua1", "user", "Audit code", false),
+            crate::chat::threads::chat_item("aa1", "assistant", "Auditing", false)
+        ]);
+
+        let ag_b = crate::chat::threads::blank_thread(&ag_b_id, Some(&agent_b), "Agent B Session", "codex", Some(&ws_b));
+
+        let mut ag_b_arch = crate::chat::threads::blank_thread(&ag_b_arch_id, Some(&agent_b), "Agent B Archived", "codex", Some(&ws_b));
+        ag_b_arch["archivedAtUnixMs"] = json!(1_700_000_000_000i64);
+
+        let mut ag_child = crate::chat::threads::blank_thread(&ag_child_id, Some(&agent_a), "Subagent Child", "claude", Some(&ws_a));
+        ag_child["parentThreadId"] = json!(ag_a_id);
+        ag_child["startedByAgent"] = json!(true);
+        ag_child["sideChat"] = json!(true);
+
+        let mut all = crate::persist::threads().lock().unwrap();
+        all.push(gen);
+        all.push(ag_a);
+        all.push(ag_b);
+        all.push(ag_b_arch);
+        all.push(ag_child);
+    }
+
+    {
+        let mut live = live_turns().lock().unwrap();
+        for (tid, rid) in [(&ag_a_id, &ag_a_run_id), (&gen_id, &gen_run_id)] {
+            live.by_thread.insert(tid.clone(), rid.clone());
+            live.runs.insert(
+                rid.clone(),
+                TurnRun {
+                    revision: "rev1".to_string(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: "a1".to_string(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: 1_700_000_000_000,
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: HashMap::new(),
+                },
+            );
+        }
+    }
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    // 1. Default thread.list returns general threads only (with revision & itemCount)
+    let default_list = ws_rpc_call(&mut ws_tx, &mut ws_rx, "tl-1", "thread.list", json!({})).await;
+    assert_eq!(default_list["ok"], true);
+    let default_summaries = default_list["result"]["summaries"].as_array().unwrap();
+    let gen_summary = default_summaries
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(gen_id.as_str()))
+        .expect("general thread in default thread.list");
+    assert_eq!(gen_summary["revision"], json!(gen_initial_rev));
+    assert_eq!(gen_summary["itemCount"], json!(1));
+    assert!(default_summaries.iter().all(|s| s.get("id").and_then(Value::as_str) != Some(ag_a_id.as_str())));
+    assert!(default_summaries.iter().all(|s| s.get("id").and_then(Value::as_str) != Some(ag_b_id.as_str())));
+
+    // 2. thread.list { allAgents: true } batches all agent profile threads in one RPC
+    let all_agents_list = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "tl-2",
+        "thread.list",
+        json!({ "allAgents": true }),
+    )
+    .await;
+    assert_eq!(all_agents_list["ok"], true);
+    let all_agent_summaries = all_agents_list["result"]["summaries"].as_array().unwrap();
+    let all_agent_ids: Vec<&str> = all_agent_summaries
+        .iter()
+        .filter_map(|s| s.get("id").and_then(Value::as_str))
+        .collect();
+    assert!(all_agent_ids.contains(&ag_a_id.as_str()), "agent A thread must be included");
+    assert!(all_agent_ids.contains(&ag_b_id.as_str()), "agent B thread must be included");
+    assert!(!all_agent_ids.contains(&gen_id.as_str()), "general thread must be excluded from allAgents");
+    assert!(!all_agent_ids.contains(&ag_b_arch_id.as_str()), "archived agent thread excluded without includeArchived");
+    assert!(!all_agent_ids.contains(&ag_child_id.as_str()), "child subagent excluded from allAgents");
+
+    let ag_a_summary = all_agent_summaries
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(ag_a_id.as_str()))
+        .unwrap();
+    assert_eq!(ag_a_summary["itemCount"], json!(2));
+    assert!(ag_a_summary["revision"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let all_agent_live_ids: Vec<&str> = all_agents_list["result"]["liveRuns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.get("threadId").and_then(Value::as_str))
+        .collect();
+    assert!(all_agent_live_ids.contains(&ag_a_id.as_str()), "agent live run must be included in allAgents");
+    assert!(!all_agent_live_ids.contains(&gen_id.as_str()), "general live run must be excluded from allAgents");
+
+    // 3. thread.list { allAgents: true, workspaceId: ws_b } scopes to ws_b
+    let all_agents_ws_b = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "tl-3",
+        "thread.list",
+        json!({ "allAgents": true, "workspaceId": ws_b }),
+    )
+    .await;
+    assert_eq!(all_agents_ws_b["ok"], true);
+    let ws_b_ids: Vec<&str> = all_agents_ws_b["result"]["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.get("id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(ws_b_ids, vec![ag_b_id.as_str()]);
+
+    // 4. thread.list { allAgents: true, includeArchived: true } includes archived agent threads only
+    let all_agents_arch = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "tl-4",
+        "thread.list",
+        json!({ "allAgents": true, "includeArchived": true }),
+    )
+    .await;
+    assert_eq!(all_agents_arch["ok"], true);
+    let arch_ids: Vec<&str> = all_agents_arch["result"]["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.get("id").and_then(Value::as_str))
+        .collect();
+    assert!(arch_ids.contains(&ag_b_arch_id.as_str()));
+    assert!(!arch_ids.contains(&gen_id.as_str()));
+
+    // 5. thread.load without knownRevision returns full transcript
+    let full_load = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "ld-1",
+        "thread.load",
+        json!({ "threadId": gen_id }),
+    )
+    .await;
+    assert_eq!(full_load["ok"], true);
+    assert_eq!(full_load["result"]["id"], json!(gen_id));
+    assert!(full_load["result"]["items"].as_array().is_some_and(|arr| arr.len() == 1));
+    let loaded_rev = full_load["result"]["revision"].as_str().unwrap().to_string();
+
+    // 6. thread.load with matching knownRevision (string) returns compact notModified response
+    let not_mod_str = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "ld-2",
+        "thread.load",
+        json!({ "threadId": gen_id, "knownRevision": loaded_rev, "subscribe": true }),
+    )
+    .await;
+    assert_eq!(not_mod_str["ok"], true);
+    assert_eq!(not_mod_str["result"]["notModified"], json!(true));
+    assert_eq!(not_mod_str["result"]["threadId"], json!(gen_id));
+    assert_eq!(not_mod_str["result"]["revision"], json!(loaded_rev));
+    assert!(not_mod_str["result"].get("items").is_none());
+
+    // 7. thread.load with matching knownRevision (u64 numeric equivalent of 64-char hex revision) returns notModified
+    let loaded_rev_num = u64::from_str_radix(&loaded_rev, 16).expect("hex revision parses as u64");
+    let not_mod_num = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "ld-3",
+        "thread.load",
+        json!({ "threadId": gen_id, "knownRevision": loaded_rev_num }),
+    )
+    .await;
+    assert_eq!(not_mod_num["ok"], true);
+    assert_eq!(not_mod_num["result"]["notModified"], json!(true));
+    assert_eq!(not_mod_num["result"]["threadId"], json!(gen_id));
+    assert_eq!(not_mod_num["result"]["revision"], json!(loaded_rev));
+
+    // 8. thread.load after revision changes returns full updated thread
+    let _updated = crate::chat::threads::configure_thread(&gen_id, &json!({ "plan": true }));
+    let changed_load = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "ld-4",
+        "thread.load",
+        json!({ "threadId": gen_id, "knownRevision": loaded_rev }),
+    )
+    .await;
+    assert_eq!(changed_load["ok"], true);
+    assert!(changed_load["result"].get("notModified").is_none());
+    assert_eq!(changed_load["result"]["id"], json!(gen_id));
+    assert_eq!(changed_load["result"]["plan"], json!(true));
+    assert!(changed_load["result"]["items"].as_array().is_some_and(|arr| arr.len() == 1));
+    assert_ne!(changed_load["result"]["revision"].as_str(), Some(loaded_rev.as_str()));
 }

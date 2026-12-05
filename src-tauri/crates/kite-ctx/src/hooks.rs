@@ -71,7 +71,7 @@ function rewriteCommand(raw: unknown): string | null {
     const out = execFileSync(
       "kite",
       ["ctx", "hook-rewrite", "--agent", "opencode", "--command", raw],
-      { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }
+      { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
     );
     const parsed = JSON.parse(out.trim() || "{}");
     if (typeof parsed.command === "string" && parsed.command.trim() && parsed.command !== raw) {
@@ -1750,5 +1750,13 @@ mod tests {
         assert!(rules_body.contains("Tier-1 native reads first"));
         assert!(rules_body.contains("Tiered multimodal hygiene"));
         assert!(rules_body.contains("AGENTS.local.md"));
+    }
+
+    #[test]
+    fn opencode_plugin_hides_windows_console_on_hook_exec() {
+        assert!(
+            OPENCODE_PLUGIN_TS.contains("windowsHide: true"),
+            "OpenCode kite-ctx plugin must pass windowsHide: true to execFileSync on Windows"
+        );
     }
 }

@@ -348,18 +348,32 @@ fn cmd_exec(args: &[String]) -> i32 {
     exit_code
 }
 
+#[cfg(windows)]
+fn ctx_exec_creation_flags() -> u32 {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    CREATE_NO_WINDOW
+}
+
+fn configure_hidden_window(_cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        _cmd.creation_flags(ctx_exec_creation_flags());
+    }
+}
+
 fn spawn_child_command(
     program: &str,
     rest: &[String],
 ) -> std::io::Result<std::process::Output> {
-    match Command::new(program).args(rest).output() {
+    let mut primary = Command::new(program);
+    configure_hidden_window(&mut primary);
+    match primary.args(rest).output() {
         Ok(out) => Ok(out),
         Err(err) if cfg!(windows) && err.kind() == std::io::ErrorKind::NotFound => {
-            Command::new("cmd")
-                .arg("/C")
-                .arg(program)
-                .args(rest)
-                .output()
+            let mut fallback = Command::new("cmd");
+            configure_hidden_window(&mut fallback);
+            fallback.arg("/C").arg(program).args(rest).output()
         }
         Err(err) => Err(err),
     }
@@ -2408,5 +2422,23 @@ mod tests {
         } else {
             std::env::remove_var(kite_ctx::ENV_DB_PATH);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ctx_exec_spawn_uses_create_no_window_without_detached_process() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let flags = ctx_exec_creation_flags();
+        assert_ne!(flags & CREATE_NO_WINDOW, 0);
+        assert_eq!(flags & DETACHED_PROCESS, 0);
+
+        let out = spawn_child_command(
+            "cmd",
+            &["/C".to_string(), "echo ctx-hidden-ok".to_string()],
+        )
+        .expect("ctx exec child should run");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("ctx-hidden-ok"));
     }
 }

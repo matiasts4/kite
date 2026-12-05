@@ -630,8 +630,24 @@ pub fn run_mcp_stdio_proxy(
     Ok(status.code().unwrap_or(1))
 }
 
+#[cfg(windows)]
+fn mcp_child_creation_flags() -> u32 {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    CREATE_NO_WINDOW
+}
+
+fn configure_hidden_window(_cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        _cmd.creation_flags(mcp_child_creation_flags());
+    }
+}
+
 fn spawn_mcp_child(program: &str, rest: &[String]) -> std::io::Result<std::process::Child> {
-    match Command::new(program)
+    let mut primary = Command::new(program);
+    configure_hidden_window(&mut primary);
+    match primary
         .args(rest)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -640,7 +656,9 @@ fn spawn_mcp_child(program: &str, rest: &[String]) -> std::io::Result<std::proce
     {
         Ok(child) => Ok(child),
         Err(err) if cfg!(windows) && err.kind() == std::io::ErrorKind::NotFound => {
-            Command::new("cmd")
+            let mut fallback = Command::new("cmd");
+            configure_hidden_window(&mut fallback);
+            fallback
                 .arg("/C")
                 .arg(program)
                 .args(rest)
@@ -863,5 +881,29 @@ mod tests {
         assert!(snap.features.iter().any(|f| f.feature == "browser:snapshot_stub"));
         assert!(snap.features.iter().any(|f| f.feature == "browser:screenshot_dedup"));
         assert!(snap.features.iter().any(|f| f.feature == "browser:network_crush"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_mcp_child_uses_create_no_window_without_detached_process() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let flags = mcp_child_creation_flags();
+        assert_ne!(flags & CREATE_NO_WINDOW, 0);
+        assert_eq!(flags & DETACHED_PROCESS, 0);
+
+        let mut child = spawn_mcp_child(
+            "cmd",
+            &["/C".to_string(), "echo mcp-hidden-ok".to_string()],
+        )
+        .expect("hidden mcp child should spawn");
+        let mut out = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            use std::io::Read;
+            stdout.read_to_string(&mut out).unwrap();
+        }
+        let status = child.wait().expect("child should exit");
+        assert!(status.success());
+        assert!(out.contains("mcp-hidden-ok"));
     }
 }

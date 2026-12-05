@@ -84,6 +84,14 @@ struct TelemetryMeta<'a> {
     fresh: bool,
 }
 
+#[derive(Debug, Clone)]
+struct FreshReadRecord {
+    canonical_path: String,
+    mode: String,
+    line_start: usize,
+    line_end: usize,
+}
+
 /// Parse shorthand `"path:start-end,start2-end2"` (supporting Windows `C:\...` drive prefixes).
 pub fn parse_line_range_spec(spec: &str) -> Option<FileSliceSpec> {
     let trimmed = spec.trim();
@@ -151,6 +159,7 @@ pub fn execute_outline(
     };
 
     let mut sections: Vec<(String, String)> = Vec::new();
+    let mut pending_records: Vec<Option<FreshReadRecord>> = Vec::new();
     let mut counters = ExecutionCounters::default();
 
     for raw_path in req.paths.iter().take(MAX_OUTLINE_PATHS) {
@@ -164,11 +173,20 @@ pub fn execute_outline(
             trimmed,
             &meta,
             &mut sections,
+            &mut pending_records,
             &mut counters,
         );
     }
 
-    finalize_response(sections, max_bytes, counters, start)
+    finalize_response(
+        engine,
+        meta.session_id,
+        sections,
+        pending_records,
+        max_bytes,
+        counters,
+        start,
+    )
 }
 
 /// Execute batched outlines + targeted file slices backed by session `ReadCache`.
@@ -187,6 +205,7 @@ pub fn execute_read_slices(
     };
 
     let mut sections: Vec<(String, String)> = Vec::new();
+    let mut pending_records: Vec<Option<FreshReadRecord>> = Vec::new();
     let mut counters = ExecutionCounters::default();
 
     if let Some(outlines) = req.outlines.as_ref() {
@@ -201,6 +220,7 @@ pub fn execute_read_slices(
                 trimmed,
                 &meta,
                 &mut sections,
+                &mut pending_records,
                 &mut counters,
             );
         }
@@ -225,6 +245,7 @@ pub fn execute_read_slices(
                     format!("## {trimmed}\n"),
                     "[error: invalid line range spec]".to_string(),
                 ));
+                pending_records.push(None);
             }
         }
     }
@@ -236,11 +257,20 @@ pub fn execute_read_slices(
             spec,
             &meta,
             &mut sections,
+            &mut pending_records,
             &mut counters,
         );
     }
 
-    finalize_response(sections, max_bytes, counters, start)
+    finalize_response(
+        engine,
+        meta.session_id,
+        sections,
+        pending_records,
+        max_bytes,
+        counters,
+        start,
+    )
 }
 
 fn clamp_max_bytes(requested: Option<usize>) -> usize {
@@ -397,6 +427,7 @@ fn process_outline_path(
     display_path: &str,
     meta: &TelemetryMeta<'_>,
     sections: &mut Vec<(String, String)>,
+    pending_records: &mut Vec<Option<FreshReadRecord>>,
     counters: &mut ExecutionCounters,
 ) {
     let resolved = resolve_path(cwd, display_path);
@@ -407,6 +438,7 @@ fn process_outline_path(
                 format!("## {display_path}\n"),
                 format!("[error: {err}]"),
             ));
+            pending_records.push(None);
             return;
         }
     };
@@ -422,6 +454,7 @@ fn process_outline_path(
     let Some(eng) = engine else {
         let outline = extract_file_outline(display_path, &full_text);
         sections.push((header, outline));
+        pending_records.push(None);
         return;
     };
 
@@ -443,6 +476,7 @@ fn process_outline_path(
                 op_start.elapsed().as_millis() as u64,
             );
             sections.push((header, stub));
+            pending_records.push(None);
             return;
         }
     }
@@ -450,9 +484,17 @@ fn process_outline_path(
     let outline = extract_file_outline(display_path, &full_text);
     // Persist as `ReadMode::Signatures` (`line_start = 0, line_end = 0`) so outline reads
     // never falsely satisfy future `Lines`/`Full` body-coverage checks in `ReadCache`.
-    let _ = eng
+    let recorded = eng
         .reads()
-        .read_file(meta.session_id, &resolved, ReadMode::Signatures, meta.fresh);
+        .read_file(meta.session_id, &resolved, ReadMode::Signatures, meta.fresh)
+        .ok()
+        .filter(|res| !res.deduplicated && !res.delta_diff)
+        .map(|res| FreshReadRecord {
+            canonical_path: res.path,
+            mode: res.mode,
+            line_start: 0,
+            line_end: 0,
+        });
     record_outline_ledger(
         eng,
         meta,
@@ -463,6 +505,7 @@ fn process_outline_path(
         op_start.elapsed().as_millis() as u64,
     );
     sections.push((header, outline));
+    pending_records.push(recorded);
 }
 
 fn process_slice_spec(
@@ -471,6 +514,7 @@ fn process_slice_spec(
     spec: &FileSliceSpec,
     meta: &TelemetryMeta<'_>,
     sections: &mut Vec<(String, String)>,
+    pending_records: &mut Vec<Option<FreshReadRecord>>,
     counters: &mut ExecutionCounters,
 ) {
     let display_path = spec.path.trim();
@@ -486,6 +530,7 @@ fn process_slice_spec(
                 format!("## {display_path}\n"),
                 format!("[error: {err}]"),
             ));
+            pending_records.push(None);
             return;
         }
     };
@@ -505,9 +550,11 @@ fn process_slice_spec(
 
         let Some(eng) = engine else {
             sections.push((header, slice_text));
+            pending_records.push(None);
             continue;
         };
 
+        let mut fresh_rec: Option<FreshReadRecord> = None;
         let body = if !meta.fresh && has_modified_prior_read(eng, meta.session_id, &canonical, &file_sha) {
             match eng.read_file_with_telemetry(
                 meta.session_id,
@@ -520,13 +567,32 @@ fn process_slice_spec(
             ) {
                 Ok(res) if res.delta_diff => {
                     counters.diff_deltas += 1;
+                    fresh_rec = Some(FreshReadRecord {
+                        canonical_path: res.path,
+                        mode: res.mode,
+                        line_start: 1,
+                        line_end: total_lines,
+                    });
                     res.content
                 }
                 Ok(res) if res.deduplicated => {
                     counters.cache_hits += 1;
                     res.content
                 }
-                Ok(_) => slice_text,
+                Ok(res) => {
+                    let full_rec = FreshReadRecord {
+                        canonical_path: res.path,
+                        mode: res.mode,
+                        line_start: 1,
+                        line_end: total_lines,
+                    };
+                    if start_line == 1 && end_line == total_lines {
+                        fresh_rec = Some(full_rec);
+                    } else {
+                        demote_truncated_fresh_read(eng, meta.session_id, &full_rec);
+                    }
+                    slice_text
+                }
                 Err(err) => format!("[error: {err}]"),
             }
         } else {
@@ -542,9 +608,26 @@ fn process_slice_spec(
                 Ok(res) => {
                     if res.deduplicated {
                         counters.cache_hits += 1;
-                    }
-                    if res.delta_diff {
+                    } else if res.delta_diff {
                         counters.diff_deltas += 1;
+                        fresh_rec = Some(FreshReadRecord {
+                            canonical_path: res.path,
+                            mode: res.mode,
+                            line_start: 1,
+                            line_end: total_lines,
+                        });
+                    } else {
+                        let (rec_start, rec_end) = if res.mode == "full" {
+                            (1, total_lines)
+                        } else {
+                            (start_line, end_line)
+                        };
+                        fresh_rec = Some(FreshReadRecord {
+                            canonical_path: res.path,
+                            mode: res.mode,
+                            line_start: rec_start,
+                            line_end: rec_end,
+                        });
                     }
                     res.content
                 }
@@ -553,11 +636,43 @@ fn process_slice_spec(
         };
 
         sections.push((header, body));
+        pending_records.push(fresh_rec);
     }
 }
 
+fn demote_truncated_fresh_read(engine: &ContextEngine, session_id: &str, rec: &FreshReadRecord) {
+    let _ = engine.store().with_conn(|conn| {
+        conn.execute(
+            "UPDATE read_records
+             SET status = 'truncated'
+             WHERE id = (
+                 SELECT id FROM read_records
+                 WHERE session_id = ?1
+                   AND canonical_path = ?2
+                   AND mode = ?3
+                   AND line_start = ?4
+                   AND line_end = ?5
+                   AND status = 'fresh'
+                 ORDER BY id DESC
+                 LIMIT 1
+             )",
+            params![
+                session_id,
+                rec.canonical_path,
+                rec.mode,
+                rec.line_start as i64,
+                rec.line_end as i64
+            ],
+        )?;
+        Ok(())
+    });
+}
+
 fn finalize_response(
+    engine: Option<&ContextEngine>,
+    session_id: &str,
     sections: Vec<(String, String)>,
+    pending_records: Vec<Option<FreshReadRecord>>,
     max_bytes: usize,
     counters: ExecutionCounters,
     start: Instant,
@@ -568,6 +683,11 @@ fn finalize_response(
         let sep_bytes = sections.len().saturating_sub(1) * 2;
         let budget = max_bytes.saturating_sub(sep_bytes);
         let fitted = fit_sections_to_byte_budget(&sections, budget, GENERAL_HEAD_RATIO);
+        let section_truncated: Vec<bool> = sections
+            .iter()
+            .zip(fitted.iter())
+            .map(|(orig, fit)| fit.1 != orig.1)
+            .collect();
         let mut joined = fitted
             .into_iter()
             .map(|(label, body)| {
@@ -579,8 +699,21 @@ fn finalize_response(
             })
             .collect::<Vec<_>>()
             .join("\n\n");
+        let mut overall_truncated = false;
         if joined.len() > max_bytes {
             joined = truncate_utf8_head_tail(&joined, max_bytes, GENERAL_HEAD_RATIO, None);
+            overall_truncated = true;
+        }
+        if let Some(eng) = engine {
+            for (idx, rec_opt) in pending_records.iter().enumerate() {
+                let was_truncated =
+                    overall_truncated || section_truncated.get(idx).copied().unwrap_or(false);
+                if was_truncated {
+                    if let Some(rec) = rec_opt {
+                        demote_truncated_fresh_read(eng, session_id, rec);
+                    }
+                }
+            }
         }
         joined
     };
@@ -883,6 +1016,81 @@ mod tests {
         assert!(combined.text.contains("pub fn alpha_5()"));
         assert!(combined.text.contains("pub fn alpha_10()"));
         assert!(combined.text.len() <= DEFAULT_INLINE_MAX_BYTES);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_slice_does_not_cause_false_unchanged_hit_for_omitted_interior_lines() {
+        let dir = temp_workspace("truncated_demote");
+        let file_path = dir.join("big.rs");
+        let content = (1..=300)
+            .map(|i| {
+                format!(
+                    "pub fn marker_line_{i:03}(value: usize) -> usize {{ value.saturating_add({i}) }} // padding text for budget truncation test"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file_path, &content).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let cwd = Some(dir.to_string_lossy().into_owned());
+        let sess = Some("sess-trunc".to_string());
+
+        // 1. Oversized slice exceeds budget and omits interior lines around line 150
+        let r1 = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd: cwd.clone(),
+                line_ranges: Some(vec!["big.rs:1-300".to_string()]),
+                max_bytes: Some(2_000),
+                session_id: sess.clone(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            r1.text.contains("omitted"),
+            "expected budget truncation notice, got: {}",
+            r1.text
+        );
+        assert!(
+            !r1.text.contains("marker_line_150"),
+            "interior line 150 should have been omitted in truncated read"
+        );
+
+        // 2. Follow-up read of omitted interior lines MUST return real code, not [Unchanged]
+        let r2 = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd: cwd.clone(),
+                line_ranges: Some(vec!["big.rs:148-152".to_string()]),
+                max_bytes: Some(4_000),
+                session_id: sess.clone(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r2.cache_hits, 0);
+        assert!(
+            r2.text.contains("marker_line_150"),
+            "expected omitted interior line 150 on follow-up slice, got: {}",
+            r2.text
+        );
+        assert!(!r2.text.contains("Unchanged"));
+
+        // 3. Repeating the untruncated slice 148-152 now hits the session cache cleanly
+        let r3 = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd,
+                line_ranges: Some(vec!["big.rs:148-152".to_string()]),
+                max_bytes: Some(4_000),
+                session_id: sess,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r3.cache_hits, 1);
+        assert!(r3.text.contains("Unchanged"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

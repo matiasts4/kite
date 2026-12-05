@@ -42,6 +42,8 @@ import {
   renameChatThread,
 } from '../../../lib/ipc';
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
+import { isDefaultDraftTitle, isEphemeralDraftId } from '../chat/ephemeralDraft';
+import { compactSendText } from '../chat/threadInteraction';
 import { liveVoiceStageItem, mergeTimeline, voiceTurnsToChatItems } from '../chat/voiceTranscript';
 import { subscribeTrace } from '../../../lib/operator/trace/trace';
 import { runOperatorTurn } from '../../../lib/operator';
@@ -152,7 +154,8 @@ export interface AgentChatSurfaceProps {
   onOpenArchived?: () => void;
   onReorder?: (draggedId: string, targetId: string, insertAfter: boolean) => void;
   onChangePrompt: (val: string) => void;
-  onSend: () => void;
+  onSend: (overridePrompt?: string) => void;
+  onEnsurePersistedThread?: (threadId: string) => Promise<string | null>;
   onSendInitial?: (text: string) => void;
   onQueuePrompt?: (text: string, attachments?: ChatAttachment[]) => void;
   onUpdateQueuedRuns?: (nextQueue: QueuedRunRow[], removedAttachments?: ChatAttachment[]) => void;
@@ -480,6 +483,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onSteerPrompt,
   onSetAttachments,
   onStop,
+  onEnsurePersistedThread,
   onPickAttachments,
   onStageFiles,
   onStagePaths,
@@ -855,6 +859,20 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       if (!isBound) return;
 
       if (event.ev === 'turn.start') {
+        if (isEphemeralDraftId(effectiveThreadId) && onEnsurePersistedThread) {
+          const draftId = effectiveThreadId;
+          const shouldApplyDefaultVoiceTitle = isDefaultDraftTitle(activeThread?.title);
+          void onEnsurePersistedThread(draftId).then((persistedId) => {
+            if (persistedId && persistedId !== draftId) {
+              voiceSessionStore.rebindThread(draftId, persistedId);
+              if (shouldApplyDefaultVoiceTitle) {
+                void renameChatThread(persistedId, 'Sesión de voz', 'provisional')
+                  .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
+                  .catch((err) => console.warn('[AgentChatShell] Voice rename failed:', err));
+              }
+            }
+          });
+        }
         setLiveVoiceTurn({
           turnId: event.turnId,
           stage: 'planning',
@@ -884,12 +902,19 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         setVoiceTurns(voice.getThreadVoiceTurns(effectiveThreadId));
       }
     });
-  }, [effectiveThreadId, voice.boundThreadId, voice.activeSurface]);
+  }, [effectiveThreadId, voice.boundThreadId, voice.activeSurface, onEnsurePersistedThread]);
 
   const handleSendVoiceTurn = useCallback(
     async (text: string) => {
       const clean = text.trim();
       if (!clean) return;
+      let targetThreadId = effectiveThreadId;
+      if (isEphemeralDraftId(targetThreadId) && onEnsurePersistedThread) {
+        const persistedId = await onEnsurePersistedThread(targetThreadId);
+        if (!persistedId) return;
+        voiceSessionStore.rebindThread(targetThreadId, persistedId);
+        targetThreadId = persistedId;
+      }
       try {
         setLiveVoiceTurn({
           turnId: `turn-${Date.now()}`,
@@ -897,12 +922,12 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
           detail: 'Pensando…',
         });
         if (voiceSessionStore.hasTextTurnExecutor()) {
-          await voiceSessionStore.submitTextTurn(clean, effectiveThreadId, effectiveWsId ?? undefined);
+          await voiceSessionStore.submitTextTurn(clean, targetThreadId, effectiveWsId ?? undefined);
           return;
         }
         const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const startedAt = Date.now();
-        voiceSessionStore.addThreadVoiceTurn(effectiveThreadId, {
+        voiceSessionStore.addThreadVoiceTurn(targetThreadId, {
           turnId,
           userPrompt: clean,
           source: 'texto',
@@ -915,10 +940,10 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
           source: 'texto',
           ttsEnabled: !voice.speakerMuted,
           muted: voice.speakerMuted,
-          history: voiceSessionStore.getConversationHistory(effectiveThreadId),
+          history: voiceSessionStore.getConversationHistory(targetThreadId),
         });
         if (res) {
-          voiceSessionStore.addThreadVoiceTurn(effectiveThreadId, {
+          voiceSessionStore.addThreadVoiceTurn(targetThreadId, {
             turnId: res.turnId,
             userPrompt: clean,
             source: 'texto',
@@ -938,7 +963,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         setLiveVoiceTurn(null);
       }
     },
-    [effectiveThreadId, effectiveWsId, voice.speakerMuted]
+    [effectiveThreadId, effectiveWsId, voice.speakerMuted, onEnsurePersistedThread]
   );
 
   const timelineItems = React.useMemo(() => {
@@ -961,10 +986,10 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       console.warn('[AgentChatShell] Could not open a new voice thread:', err);
     }
     voiceSessionStore.startSession(targetId, 'thread');
-    if (targetId && targetId !== 'draft' && targetId !== activeThread?.id) {
-      void renameChatThread(targetId, 'Sesión de voz')
+    if (targetId && targetId !== 'draft' && targetId !== activeThread?.id && !isEphemeralDraftId(targetId)) {
+      void renameChatThread(targetId, 'Sesión de voz', 'provisional')
         .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
-        .catch(() => undefined);
+        .catch((err) => console.warn('[AgentChatShell] Voice rename failed:', err));
     }
   }, [activeThread?.id, activeItems.length, voiceTurns.length, running, onNew]);
   const enterFor = useTranscriptMotion(
@@ -1509,6 +1534,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               threadWorkspaceName={effectiveWorkspaceName || 'Local'}
               workspaces={composerWorkspaces}
               agents={agents}
+              availableCommands={activeThread?.availableCommands}
               onSwitchBranch={handleSwitchBranch}
               onCreateBranch={handleCreateBranch}
               onSelectWorkspace={handleSelectWorkspace}
@@ -1543,6 +1569,21 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 } else {
                   onSend();
                 }
+              }}
+              onFreshContext={() => {
+                if (!activeThread?.id) return;
+                return invokeCommand('update_chat_configuration', {
+                  threadId: activeThread.id,
+                  freshContext: true,
+                }).catch((err) => {
+                  console.warn('[AgentChatShell] Failed to apply freshContext:', err);
+                });
+              }}
+              onCompact={() => {
+                if (!activeThread) return;
+                const text = compactSendText(effectiveProvider);
+                if (!text) return;
+                onSend(text);
               }}
               onStop={onStop}
               onSendVoiceTurn={handleSendVoiceTurn}

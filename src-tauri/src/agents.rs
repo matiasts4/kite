@@ -16,6 +16,7 @@ pub const CANONICAL_TOOL_FAMILIES: &[&str] = &[
     "ctx",
     "diff",
     "browser",
+    "android",
     "filesystem_write",
     "shell",
 ];
@@ -401,12 +402,26 @@ const TEAMMATE_ENGINES: &[&str] = &[
     "github-copilot",
     "droid",
     "open-code",
+    "opencode2",
     "deep-seek",
     "grok",
     "kimi",
+    "kiro",
+    "cline",
+    "goose",
+    "qwen-code",
+    "hermes",
+    "aug",
+    "devin",
+    "omp",
+    "kilo",
+    "mimo-code",
+    "codebuddy",
+    "pi",
     "amp",
     "antigravity",
     "gentle-shell",
+    "qoder",
     "aider",
     "muse",
 ];
@@ -494,7 +509,7 @@ fn teammate_engine(value: Option<&str>) -> String {
         .to_string()
 }
 
-fn availability_snapshot() -> Value {
+pub(crate) fn availability_snapshot() -> Value {
     let teammates: Vec<Value> = TEAMMATE_ENGINES
         .iter()
         .map(|engine| {
@@ -523,11 +538,13 @@ pub fn get_agent_availability(_request: Option<Value>) -> Value {
 
 #[tauri::command]
 pub fn probe_agent_availability(_request: Option<Value>) -> Value {
+    crate::terminal::refresh_process_path_from_registry();
     availability_snapshot()
 }
 
 #[tauri::command]
 pub fn reprobe_agent_availability(_request: Option<Value>) -> Value {
+    crate::terminal::refresh_process_path_from_registry();
     availability_snapshot()
 }
 
@@ -1465,12 +1482,68 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                     line = Some("Playbook stage running".to_string());
                 }
             }
+            let items_summary = crate::agent_items::agent_items_rail_summary(&agent.id);
+            let pending_suggestions = crate::agent_suggestions::pending_suggestions_count(&agent.id);
+            if items_summary.needs_you_count > 0 {
+                needs_you = true;
+            }
+            let runtime_quota = crate::account_switcher::get_auto_switch_runtime_status(&agent.engine);
+            let mut usage_limited = runtime_quota.paused;
+            let mut usage_limit_reason = runtime_quota.pause_reason.clone();
+            let mut child_runs: Vec<Value> = Vec::new();
+            let mut unread_count: usize = 0;
+            for thread in &mine {
+                let tid = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let t_status = thread.get("status").and_then(Value::as_str).unwrap_or("idle");
+                let is_child = thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+                    || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+                    || thread.get("parentThreadId").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+                if !is_child
+                    && thread.get("unread").and_then(Value::as_bool) == Some(true)
+                    && !matches!(t_status, "running" | "waiting" | "error")
+                {
+                    unread_count += 1;
+                }
+                if !usage_limited
+                    && thread
+                        .get("turnFailure")
+                        .and_then(|f| f.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some("usageLimit")
+                {
+                    usage_limited = true;
+                    usage_limit_reason = thread
+                        .get("turnFailure")
+                        .and_then(|f| f.get("message"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(160).collect());
+                }
+                if running.iter().any(|(id, _, _)| id == tid) && child_runs.len() < 4 {
+                    let title = thread
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Active thread");
+                    child_runs.push(json!({
+                        "id": tid,
+                        "title": title,
+                        "status": "working",
+                        "threadId": tid
+                    }));
+                }
+            }
             json!({
                 "agentId": agent.id,
                 "line": line,
                 "atUnixMs": at_unix_ms,
                 "needsYou": needs_you,
+                "needsYouCount": items_summary.needs_you_count,
+                "activeItemCount": items_summary.active_item_count,
+                "pendingSuggestionsCount": pending_suggestions,
+                "usageLimited": usage_limited,
+                "usageLimitReason": usage_limit_reason,
+                "childRuns": child_runs,
                 "runningCount": running_count,
+                "unreadCount": unread_count,
                 "runningSources": running_sources
             })
         })
@@ -2387,124 +2460,7 @@ pub fn import_agent_bundle(request: Option<Value>) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn list_curated_agent_templates() -> Value {
-    json!({
-        "templates": [
-            {
-                "id": "odd-architect",
-                "name": "ODD Architect",
-                "engine": "antigravity",
-                "roleBadge": "Architecture & ODDs",
-                "summary": "Writes clean-room ODD specs, maps dependencies, and plans reviewable slices.",
-                "brief": "Author concise Organic Driven Development specifications, enforce clean module boundaries, and keep Risk assessments explicit.",
-                "toolPolicies": { "ctx": "allow", "diff": "allow", "tasks": "allow", "filesystem_write": "ask", "shell": "ask" },
-                "knowledgePackGlobs": ["odd/tasks/*.md", "docs/**/*.md"]
-            },
-            {
-                "id": "security-policy-auditor",
-                "name": "Security & Policy Auditor",
-                "engine": "claude-code",
-                "roleBadge": "Security Auditor",
-                "summary": "Audits diffs, tool permissions, credential handling, and Places sandboxes.",
-                "brief": "Inspect diffs and permission boundaries for privilege escalation, secret leaks, path traversal, and missing input validation.",
-                "toolPolicies": { "ctx": "allow", "diff": "allow", "tasks": "ask", "filesystem_write": "deny", "shell": "deny" },
-                "knowledgePackGlobs": ["src-tauri/src/**/*.rs", "odd/tasks/*.md"]
-            },
-            {
-                "id": "test-regression-runner",
-                "name": "Test & Regression Runner",
-                "engine": "codex",
-                "roleBadge": "Test & QA Engineer",
-                "summary": "Reproduces failures RED-first and runs focused Cargo/Vitest/TSC verification suites.",
-                "brief": "Verify changes through RED->GREEN tests across Rust Cargo suites, Vitest specs, and TypeScript checks without mocking away assertions.",
-                "toolPolicies": { "ctx": "allow", "diff": "allow", "tasks": "allow", "filesystem_write": "allow", "shell": "ask" },
-                "knowledgePackGlobs": ["src/**/*.test.ts*", "scripts/e2e/**/*.mjs"]
-            },
-            {
-                "id": "pr-diff-reviewer",
-                "name": "PR Diff Reviewer",
-                "engine": "claude-code",
-                "roleBadge": "PR Reviewer",
-                "summary": "Reviews slices for correctness, edge cases, UI token adherence, and clean-room hygiene.",
-                "brief": "Perform adversarial read-only diff reviews highlighting concrete bugs, contract breaks, and design token drift.",
-                "toolPolicies": { "ctx": "allow", "diff": "allow", "tasks": "ask", "filesystem_write": "deny", "shell": "deny" },
-                "knowledgePackGlobs": ["AGENTS.md", "docs/**/*.md"]
-            },
-            {
-                "id": "research-librarian",
-                "name": "Research Librarian",
-                "engine": "grok",
-                "roleBadge": "Codebase Librarian",
-                "summary": "Indexes documentation and ODD specs into concise SharedContext handoffs.",
-                "brief": "Use Knowledge Packs and compact kite_ctx reads to synthesize grounded architecture maps without mutating repository files.",
-                "toolPolicies": { "ctx": "allow", "diff": "allow", "memory": "allow", "filesystem_write": "deny", "shell": "deny" },
-                "knowledgePackGlobs": ["docs/**/*.md", "odd/tasks/*.md", "README.md"]
-            },
-            {
-                "id": "ship-guard",
-                "name": "Ship Guard",
-                "engine": "antigravity",
-                "roleBadge": "Release & Clean-Room Gate",
-                "summary": "Slices dirty trees into Conventional Commits, verifies quality gates, and blocks clean-room leaks before push.",
-                "brief": "## Job\nPrepare safe, reviewable Conventional Commit slices, run proportional Tier 1/2/3 verification gates, and enforce clean-room hygiene before any commit or push.\n\n## Sources\n- AGENTS.md, odd/tasks/*.md, docs/qa/*.md, CHANGELOG.md\n- git status / kite_diff / node .kite/sanitizer/audit-references.mjs --check\n\n## Never-List\n- Never run git commit or git push without running `node .kite/sanitizer/audit-references.mjs --check` and confirming `[AUDIT CLEAN]`.\n- Never include Co-Authored-By trailers, AI attribution, external reference names, or `.kite/` internal files in public commits.\n- Never run git push without explicit user approval after presenting the commit slice plan and test output.\n- Never mark an ODD verification task complete when verify:gate fails or is incomplete.\n\n## Deliverable\nClean commit slice ledger (`git diff --stat`), observed verification gate outputs (`verify:ipc`, `verify:design`, `tsc`, Vitest, Cargo), `[AUDIT CLEAN]` proof, and push approval request.\n\n## First Task\nInspect `git status --short`, run `node .kite/sanitizer/audit-references.mjs --check`, group unstaged work into self-contained slices (~400 lines max), and report passing vs pending checks before committing.\n\n## Autonomy\nmaxTurnsPerRun: 16 | maxDurationSecs: 900 | reflectionMode: ask | shell: ask | filesystem_write: ask",
-                "defaultMode": "acceptEdits",
-                "memoryBudget": 2800,
-                "reflectionMode": "ask",
-                "maxTurnsPerRun": 16,
-                "maxDurationSecs": 900,
-                "failoverEngines": [],
-                "places": ["Current Workspace"],
-                "linkedSkillRefs": [
-                    "workspace:work-unit-commits",
-                    "workspace:kite-delivery-loop",
-                    "workspace:pre-push-cleanroom-gate"
-                ],
-                "toolPolicies": {
-                    "ctx": "allow",
-                    "diff": "allow",
-                    "tasks": "allow",
-                    "memory": "allow",
-                    "thread": "allow",
-                    "routine": "allow",
-                    "teammate": "allow",
-                    "filesystem_write": "ask",
-                    "shell": "ask"
-                },
-                "knowledgePackGlobs": ["AGENTS.md", "odd/tasks/*.md", "docs/qa/*.md", "CHANGELOG.md"]
-            },
-            {
-                "id": "discovery-architect",
-                "name": "Discovery Architect",
-                "engine": "antigravity",
-                "roleBadge": "Discovery & ODD Architect",
-                "summary": "Researches features and architecture, drafts clean-room ODD specs, and launches orchestrator threads.",
-                "brief": "## Job\nInvestigate product capabilities, codebase architecture, and docs; produce clean-room Organic Driven Development (`odd/tasks/<slug>.md`) specifications; and launch top-level orchestrator threads via `kite_thread launch` when ready.\n\n## Sources\n- AGENTS.md, odd/tasks/*.md, docs/**/*.md\n- kite_ctx compact reads/searches and linked discovery/ODD skills\n\n## Never-List\n- Never write external reference names into public `odd/tasks/*.md`, `docs/`, UI copy, or source code (keep reference notes strictly inside gitignored `.kite/tasks/`).\n- Never implement a single partial slice as the entire feature without inventorying all user-visible behaviors first.\n- Never execute unrequested destructive mutations or skip `Risk:` classification.\n- Never dump raw file trees when compact `kite_ctx` reads and concise ODD specs suffice.\n\n## Deliverable\nClean-room ODD spec (`## Specs` with verbatim quotes, `## Tasks` with `S#` & `Risk:` lines, `## Log`) and optional launched orchestrator thread (`kite_thread launch` receipt).\n\n## First Task\nInventory the requested capability across existing codebase files and docs, ask at most one clarifying product question if a real fork exists, draft `odd/tasks/<slug>.md`, and offer to launch it in a new orchestrator thread.\n\n## Autonomy\nmaxTurnsPerRun: 20 | maxDurationSecs: 1200 | reflectionMode: ask | shell: ask | filesystem_write: ask",
-                "defaultMode": "acceptEdits",
-                "memoryBudget": 3200,
-                "reflectionMode": "ask",
-                "maxTurnsPerRun": 20,
-                "maxDurationSecs": 1200,
-                "failoverEngines": [],
-                "places": ["Current Workspace"],
-                "linkedSkillRefs": [
-                    "workspace:port-from-product",
-                    "workspace:odd-workflow",
-                    "workspace:cognitive-doc-design"
-                ],
-                "toolPolicies": {
-                    "ctx": "allow",
-                    "diff": "allow",
-                    "tasks": "allow",
-                    "memory": "allow",
-                    "thread": "allow",
-                    "routine": "allow",
-                    "teammate": "allow",
-                    "filesystem_write": "ask",
-                    "shell": "ask"
-                },
-                "knowledgePackGlobs": ["odd/tasks/*.md", "docs/**/*.md", "AGENTS.md"]
-            }
-        ]
-    })
+    crate::agent_templates::curated_templates_json()
 }
 
 pub fn install_curated_agent_template_core(
@@ -2512,255 +2468,11 @@ pub fn install_curated_agent_template_core(
     workspace_path: Option<&str>,
     extra_places: &[String],
 ) -> Result<Value, String> {
-    let clean_tpl_id = template_id.trim();
-    let templates_val = list_curated_agent_templates();
-    let tpl = templates_val
-        .get("templates")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter().find(|t| {
-                t.get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| id.eq_ignore_ascii_case(clean_tpl_id))
-            })
-        })
-        .cloned()
-        .ok_or_else(|| format!("Unknown curated agent template '{clean_tpl_id}'."))?;
-
-    let tpl_id = tpl.get("id").and_then(Value::as_str).unwrap_or(clean_tpl_id);
-    let tpl_name = tpl.get("name").and_then(Value::as_str).unwrap_or("Specialist");
-    let tpl_engine = tpl.get("engine").and_then(Value::as_str).unwrap_or("antigravity");
-    let tpl_brief = tpl.get("brief").and_then(Value::as_str).unwrap_or("");
-    let tpl_default_mode = tpl
-        .get("defaultMode")
-        .and_then(Value::as_str)
-        .unwrap_or("fullAccess");
-    let tpl_memory_budget = tpl
-        .get("memoryBudget")
-        .and_then(Value::as_i64)
-        .unwrap_or(2800);
-    let tpl_reflection_mode = tpl
-        .get("reflectionMode")
-        .and_then(Value::as_str)
-        .unwrap_or("ask");
-    let tpl_max_turns = tpl
-        .get("maxTurnsPerRun")
-        .and_then(Value::as_u64)
-        .map(|n| n.clamp(1, 100) as u32)
-        .or(Some(16));
-    let tpl_max_duration = tpl
-        .get("maxDurationSecs")
-        .and_then(Value::as_u64)
-        .map(|n| n.clamp(30, 7200))
-        .or(Some(900));
-
-    let linked_refs = filter_valid_linked_skill_refs(
-        &parse_string_list(Some(&tpl), &["linkedSkillRefs"]).unwrap_or_default(),
-    );
-    let pack_globs = parse_string_list(Some(&tpl), &["knowledgePackGlobs"]).unwrap_or_default();
-
-    let mut places: Vec<String> = Vec::new();
-    let mut resolved_ws_root: Option<PathBuf> = None;
-
-    let workspaces = crate::persist::workspaces()
-        .lock()
-        .map(|w| w.clone())
-        .unwrap_or_default();
-
-    for ep in extra_places {
-        let clean = ep.trim();
-        if clean.is_empty() {
-            continue;
-        }
-        if !places.iter().any(|p| p.eq_ignore_ascii_case(clean)) {
-            places.push(clean.to_string());
-        }
-        if resolved_ws_root.is_none() {
-            if let Some(ws) = workspaces
-                .iter()
-                .find(|w| w.id == clean || w.display_name.eq_ignore_ascii_case(clean))
-            {
-                if let Some(p) = crate::persist::workspace_path(&ws.id) {
-                    let pb = PathBuf::from(p);
-                    if pb.is_dir() {
-                        resolved_ws_root = Some(pb);
-                    }
-                }
-            } else {
-                let pb = PathBuf::from(clean);
-                if pb.is_dir() {
-                    resolved_ws_root = Some(pb);
-                }
-            }
-        }
-    }
-
-    if let Some(ws_arg) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(ws) = workspaces.iter().find(|w| {
-            w.id == ws_arg
-                || w.display_name.eq_ignore_ascii_case(ws_arg)
-                || crate::persist::workspace_path(&w.id)
-                    .is_some_and(|p| PathBuf::from(&p) == PathBuf::from(ws_arg))
-        }) {
-            if !places.iter().any(|p| p.eq_ignore_ascii_case(&ws.display_name)) {
-                places.push(ws.display_name.clone());
-            }
-            if let Some(p) = crate::persist::workspace_path(&ws.id) {
-                let pb = PathBuf::from(p);
-                if pb.is_dir() {
-                    resolved_ws_root = Some(pb);
-                }
-            }
-        } else {
-            if !places.iter().any(|p| p.eq_ignore_ascii_case(ws_arg)) {
-                places.push(ws_arg.to_string());
-            }
-            let pb = PathBuf::from(ws_arg);
-            if pb.is_dir() {
-                resolved_ws_root = Some(pb);
-            }
-        }
-    } else if places.is_empty() {
-        let mut sorted_ws = workspaces;
-        sorted_ws.sort_by(|a, b| b.last_opened_at_unix_ms.cmp(&a.last_opened_at_unix_ms));
-        for ws in sorted_ws {
-            if let Some(p) = crate::persist::workspace_path(&ws.id) {
-                let pb = PathBuf::from(p);
-                if pb.is_dir() {
-                    places.push(ws.display_name);
-                    resolved_ws_root = Some(pb);
-                    break;
-                }
-            }
-        }
-    }
-
-    let existing_id = {
-        let list = agents().lock().unwrap();
-        list.iter()
-            .find(|a| a.name.eq_ignore_ascii_case(tpl_name) || a.id == tpl_id)
-            .map(|a| a.id.clone())
-    };
-
-    let (agent_id, created) = if let Some(aid) = existing_id {
-        let mut merged_places = {
-            let mut list = agents().lock().unwrap();
-            if let Some(a) = list.iter_mut().find(|a| a.id == aid) {
-                a.engine = teammate_engine(Some(tpl_engine));
-                a.purpose = tpl_brief.to_string();
-                a.brief = tpl_brief.to_string();
-                a.memory_budget = Some(tpl_memory_budget);
-                a.reflection_mode = Some(tpl_reflection_mode.to_string());
-                a.default_mode = Some(tpl_default_mode.to_string());
-                a.allow_agent_scheduling = Some(true);
-                a.allow_agent_messaging = Some(true);
-                for p in &places {
-                    if !a.place_display_names.iter().any(|e| e.eq_ignore_ascii_case(p)) {
-                        a.place_display_names.push(p.clone());
-                    }
-                }
-                a.place_display_names.clone()
-            } else {
-                places.clone()
-            }
-        };
-        if merged_places.is_empty() && !places.is_empty() {
-            merged_places = places.clone();
-        }
-        let _ = merged_places;
-        persist();
-        (aid, false)
-    } else {
-        let created_val = create_agent(Some(json!({
-            "name": tpl_name,
-            "engine": tpl_engine,
-            "brief": tpl_brief,
-            "defaultMode": tpl_default_mode,
-            "memoryBudget": tpl_memory_budget,
-            "reflectionMode": tpl_reflection_mode,
-            "allowAgentScheduling": true,
-            "allowAgentMessaging": true,
-            "placeDisplayNames": places,
-            "linkedSkillRefs": linked_refs,
-        })));
-        let new_id = created_val
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Failed to allocate curated agent id.".to_string())?
-            .to_string();
-        (new_id, true)
-    };
-
-    if !linked_refs.is_empty() {
-        crate::persist::set_agent_linked_skill_refs(&agent_id, &linked_refs)?;
-    }
-
-    let mut cfg = load_agent_autonomy_config(&agent_id);
-    sanitize_autonomy_config_patch(&tpl, &mut cfg);
-    cfg.max_turns_per_run = tpl_max_turns;
-    cfg.max_duration_secs = tpl_max_duration;
-
-    let authorized_roots = resolve_agent_authorized_roots(Some(&agent_id), resolved_ws_root.as_deref());
-    let pack_root = resolved_ws_root
-        .clone()
-        .or_else(|| {
-            authorized_roots
-                .iter()
-                .find(|p| p != &&crate::agent_mind::get_agent_home_dir(&agent_id) && p.is_dir())
-                .cloned()
-        });
-
-    let mind_root = crate::agent_mind::agents_root();
-    if let Some(ref kp_dir) = pack_root {
-        let kp_id = format!("kp-{tpl_id}-workspace");
-        let kp_name = format!("{tpl_name} Context");
-        let kp_root_str = kp_dir.to_string_lossy().to_string();
-        if let Some(existing_kp) = cfg.knowledge_packs.iter_mut().find(|p| p.id == kp_id) {
-            existing_kp.name = kp_name.clone();
-            existing_kp.root_path = kp_root_str.clone();
-            existing_kp.globs = pack_globs.clone();
-            existing_kp.enabled = true;
-        } else {
-            cfg.knowledge_packs.push(KnowledgePackConfig {
-                id: kp_id.clone(),
-                name: kp_name.clone(),
-                root_path: kp_root_str.clone(),
-                globs: pack_globs.clone(),
-                enabled: true,
-            });
-        }
-        save_agent_autonomy_config(&agent_id, &cfg)?;
-        crate::agent_mind::knowledge::save_knowledge_pack_at(
-            &mind_root,
-            &agent_id,
-            &authorized_roots,
-            Some(&kp_id),
-            &kp_name,
-            &kp_root_str,
-            pack_globs,
-            true,
-        )
-        .map_err(|e| format!("{}: {}", e.code, e.message))?;
-    } else {
-        save_agent_autonomy_config(&agent_id, &cfg)?;
-    }
-
-    let _ = crate::agent_mind::sync_agent_instructions(&mind_root, &agent_id);
-    let eval = eval_agent_prompts_at(
-        &mind_root,
-        &agent_id,
-        &["Verify status and check documentation".to_string()],
-    );
-
-    Ok(json!({
-        "installed": true,
-        "created": created,
-        "templateId": tpl_id,
-        "agentId": agent_id,
-        "agent": agent_profile_json(&agent_id),
-        "readinessScore": eval["readinessScore"],
-        "readinessPillars": eval["readinessPillars"],
-    }))
+    crate::agent_templates::install_curated_template_legacy(
+        template_id,
+        workspace_path,
+        extra_places,
+    )
 }
 
 #[tauri::command]
@@ -2801,34 +2513,37 @@ fn display_line(action: &str, engine: &str) -> String {
 }
 
 #[tauri::command]
-pub fn start_agent_install(request: Option<Value>) -> Value {
+pub fn start_agent_install(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
     let req = request_body(&request);
-    let engine = teammate_engine(req.and_then(|r| r.get("engine")).and_then(|v| v.as_str()));
+    let raw_engine = req
+        .and_then(|r| r.get("engine"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Engine ID is required".to_string())?;
     let session_id = req
         .and_then(|r| r.get("sessionId"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let install_id = Uuid::new_v4().to_string();
     let action = install_action(req.and_then(|r| r.get("action")).and_then(|v| v.as_str()));
-    let mut jobs = read_json_array(&installs_path());
-    jobs.retain(|job| job.get("sessionId").and_then(|v| v.as_str()) != Some(session_id.as_str()));
-    jobs.push(json!({
-        "installId": install_id,
-        "sessionId": session_id,
-        "engine": engine,
-        "action": action
-    }));
-    write_json_array(&installs_path(), &jobs);
-    json!({
+    let job = crate::agent_maintenance::start_agent_tool_job_direct(
+        app,
+        Some(json!({
+            "engine": raw_engine,
+            "action": "install"
+        })),
+    )?;
+    Ok(json!({
         "schemaVersion": 1,
-        "installId": install_id,
+        "installId": job.job_id,
         "sessionId": session_id,
-        "engine": engine,
+        "engine": job.engine,
         "action": action,
-        "displayLine": display_line(&action, &engine)
-    })
+        "displayLine": display_line(&action, &job.engine),
+        "job": job
+    }))
 }
 
 #[tauri::command]
@@ -3192,7 +2907,7 @@ mod tests {
         assert_eq!(res["results"][0]["passed"], true);
         assert_eq!(res["results"][1]["passed"], false);
 
-        // 3. Bundle secret & path stripping + curated 5 templates
+        // 3. Bundle secret & path stripping + curated 19 templates
         let raw_secret = "Use key sk-testsecret12345 and Bearer abcdef99 in C:\\Users\\Dev\\secret\\repo or /home/dev/project.";
         let sanitized = strip_bundle_secrets_and_paths(raw_secret);
         assert!(!sanitized.contains("sk-testsecret12345"));
@@ -3204,7 +2919,8 @@ mod tests {
 
         let templates = list_curated_agent_templates();
         let tpl_arr = templates["templates"].as_array().unwrap();
-        assert_eq!(tpl_arr.len(), 7);
+        assert_eq!(tpl_arr.len(), 19);
+        assert!(tpl_arr.iter().any(|t| t["id"] == "project-guardian" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "ship-guard" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "discovery-architect" && t["engine"] == "antigravity"));
         assert!(!tpl_arr.iter().any(|t| {
@@ -3339,8 +3055,8 @@ mod tests {
             second_sg["agent"]["linkedSkillRefs"],
             json!([
                 "workspace:work-unit-commits",
-                "workspace:kite-delivery-loop",
-                "workspace:pre-push-cleanroom-gate"
+                "workspace:pre-push-cleanroom-gate",
+                "workspace:judgment-day"
             ])
         );
 
@@ -3373,5 +3089,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws_dir);
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&sg_id));
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&da_id));
+    }
+
+    #[test]
+    fn availability_snapshot_covers_all_29_teammate_engines() {
+        let snap = availability_snapshot();
+        let rows = snap["teammates"].as_array().expect("teammates array");
+        let engines: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row.get("engine").and_then(|v| v.as_str()))
+            .collect();
+        for expected in [
+            "claude-code",
+            "codex",
+            "cursor",
+            "gemini",
+            "github-copilot",
+            "droid",
+            "open-code",
+            "opencode2",
+            "deep-seek",
+            "grok",
+            "kimi",
+            "kiro",
+            "cline",
+            "goose",
+            "qwen-code",
+            "hermes",
+            "aug",
+            "devin",
+            "omp",
+            "kilo",
+            "mimo-code",
+            "codebuddy",
+            "pi",
+            "amp",
+            "antigravity",
+            "gentle-shell",
+            "qoder",
+            "aider",
+            "muse",
+        ] {
+            assert!(
+                engines.contains(&expected),
+                "availability_snapshot missing engine {expected}"
+            );
+        }
+        assert_eq!(engines.len(), 29);
     }
 }

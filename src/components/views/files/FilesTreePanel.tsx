@@ -1,18 +1,25 @@
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { FilesEntry } from '../../../types';
 import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  FilePlusIcon,
   FolderIcon,
   FolderOpenIcon,
-  ChevronRightIcon,
-  ChevronDownIcon,
-  getFileIcon,
+  FolderPlusIcon,
   FolderSearchIcon,
-  ExternalLinkIcon,
-  CopyIcon,
+  PencilIcon,
+  SearchIcon,
+  TrashIcon,
+  getFileIcon,
 } from './FileIcons';
 import { SidebarContextMenu } from '../../sidebar/SidebarFooter';
 import type { ContextMenuState, MenuItem } from '../../sidebar/types';
 import { getRevealTitle } from './CodeEditorPane';
+import { formatByteSize } from './MediaPreviewPane';
 
 export interface FlatTreeItem {
   entry: FilesEntry;
@@ -22,11 +29,65 @@ export interface FlatTreeItem {
   isExpanded: boolean;
 }
 
-function formatBytes(bytes?: number): string {
-  if (bytes === undefined || bytes === null) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+export function sortFilesEntries(entries: FilesEntry[]): FilesEntry[] {
+  return [...entries].sort((a, b) => {
+    const aDir = a.kind === 'directory' ? 1 : 0;
+    const bDir = b.kind === 'directory' ? 1 : 0;
+    if (aDir !== bDir) return bDir - aDir;
+    const lowerCmp = a.displayName.toLowerCase().localeCompare(b.displayName.toLowerCase());
+    if (lowerCmp !== 0) return lowerCmp;
+    return a.displayName.localeCompare(b.displayName);
+  });
+}
+
+function collectFilterMatches(
+  parentId: string,
+  folderChildren: Map<string, FilesEntry[]>,
+  queryLower: string,
+  ancestors = new Set<string>()
+): Set<string> {
+  const matched = new Set<string>();
+  if (ancestors.has(parentId)) return matched;
+  const nextAncestors = new Set(ancestors).add(parentId);
+  const children = folderChildren.get(parentId);
+  if (!children) return matched;
+
+  for (const child of children) {
+    if (child.entryId === parentId) continue;
+    const nameMatch = child.displayName.toLowerCase().includes(queryLower);
+    if (child.kind === 'directory') {
+      const childMatches = collectFilterMatches(
+        child.entryId,
+        folderChildren,
+        queryLower,
+        nextAncestors
+      );
+      if (nameMatch || childMatches.size > 0) {
+        matched.add(child.entryId);
+        for (const id of childMatches) matched.add(id);
+      }
+    } else if (nameMatch) {
+      matched.add(child.entryId);
+    }
+  }
+  return matched;
+}
+
+interface PendingCreate {
+  parentEntryId: string;
+  parentPath: string;
+  kind: 'file' | 'directory';
+  depth: number;
+}
+
+interface PendingRename {
+  entry: FilesEntry;
+  relativePath: string;
+}
+
+interface PendingDelete {
+  entry: FilesEntry;
+  relativePath: string;
 }
 
 export interface FilesTreePanelProps {
@@ -35,15 +96,35 @@ export interface FilesTreePanelProps {
   expandedFolders: Set<string>;
   loadingFolders: Set<string>;
   activeFileId: string | null;
+  activeFolderEntryId?: string | null;
+  activeFolderPath?: string;
+  folderRevealTarget?: { entryId: string; nonce: number } | null;
   currentWsId: string | null;
   resourceId: string | null;
   loading: boolean;
   treeWidth: number;
+  canMutate?: boolean;
   onToggleFolder: (folderEntryId: string, folderRelativePath: string) => void;
   onOpenFile: (entry: FilesEntry, parentPath?: string) => void;
   onSplitterPointerDown: (e: React.PointerEvent) => void;
   onRevealFile?: (relativePath: string) => void;
   onOpenDefaultApp?: (relativePath: string) => void;
+  onCreateEntry?: (
+    parentEntryId: string,
+    parentPath: string,
+    name: string,
+    kind: 'file' | 'directory'
+  ) => Promise<void> | void;
+  onRenameEntry?: (
+    entry: FilesEntry,
+    relativePath: string,
+    newName: string
+  ) => Promise<void> | void;
+  onDeleteEntry?: (
+    entryId: string,
+    relativePath: string,
+    displayName: string
+  ) => Promise<void> | void;
 }
 
 export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
@@ -52,18 +133,68 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
   expandedFolders,
   loadingFolders,
   activeFileId,
+  activeFolderEntryId,
+  activeFolderPath = '',
+  folderRevealTarget = null,
   currentWsId,
   resourceId,
   loading,
   treeWidth,
+  canMutate = true,
   onToggleFolder,
   onOpenFile,
   onSplitterPointerDown,
   onRevealFile,
   onOpenDefaultApp,
+  onCreateEntry,
+  onRenameEntry,
+  onDeleteEntry,
 }) => {
   const treeButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const inlineInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScrolledRevealNonceRef = useRef<number>(0);
+
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [filterQuery, setFilterQuery] = useState<string>('');
+  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
+  const [pendingRename, setPendingRename] = useState<PendingRename | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [inlineDraft, setInlineDraft] = useState<string>('');
+  const [mutating, setMutating] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const queryLower = filterQuery.trim().toLowerCase();
+  const mutationsAllowed = Boolean(canMutate && currentWsId && currentWsId !== 'global-files');
+
+  useEffect(() => {
+    setFilterQuery('');
+    setPendingCreate(null);
+    setPendingRename(null);
+    setPendingDelete(null);
+    setActionError(null);
+  }, [currentWsId]);
+
+  useEffect(() => {
+    if (!folderRevealTarget) return;
+    setFilterQuery('');
+  }, [folderRevealTarget]);
+
+  useEffect(() => {
+    if (!folderRevealTarget) return;
+    if (lastScrolledRevealNonceRef.current === folderRevealTarget.nonce) return;
+    const targetEl = treeButtonRefs.current.get(folderRevealTarget.entryId);
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      lastScrolledRevealNonceRef.current = folderRevealTarget.nonce;
+      targetEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [folderRevealTarget, queryLower, expandedFolders, folderChildren]);
+
+  useEffect(() => {
+    if (pendingCreate || pendingRename) {
+      inlineInputRef.current?.focus();
+      inlineInputRef.current?.select();
+    }
+  }, [pendingCreate, pendingRename]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -94,7 +225,107 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     };
   }, [contextMenu]);
 
-  const handleContextMenu = (e: React.MouseEvent, entry: FilesEntry, relativePath: string) => {
+  const matchedIds = useMemo(() => {
+    if (!rootEntry || !queryLower) return null;
+    return collectFilterMatches(rootEntry.entryId, folderChildren, queryLower);
+  }, [rootEntry, folderChildren, queryLower]);
+
+  const startCreate = (
+    parentEntryId: string,
+    parentPath: string,
+    kind: 'file' | 'directory',
+    depth: number
+  ) => {
+    setActionError(null);
+    setPendingRename(null);
+    setPendingDelete(null);
+    if (!expandedFolders.has(parentEntryId)) {
+      onToggleFolder(parentEntryId, parentPath);
+    }
+    setInlineDraft('');
+    setPendingCreate({ parentEntryId, parentPath, kind, depth });
+  };
+
+  const startRename = (entry: FilesEntry, relativePath: string) => {
+    setActionError(null);
+    setPendingCreate(null);
+    setPendingDelete(null);
+    setInlineDraft(entry.displayName);
+    setPendingRename({ entry, relativePath });
+  };
+
+  const submitCreate = async () => {
+    if (!pendingCreate || !onCreateEntry || mutating) return;
+    const trimmed = inlineDraft.trim();
+    if (!trimmed) {
+      setPendingCreate(null);
+      return;
+    }
+    setMutating(true);
+    setActionError(null);
+    try {
+      await onCreateEntry(
+        pendingCreate.parentEntryId,
+        pendingCreate.parentPath,
+        trimmed,
+        pendingCreate.kind
+      );
+      setPendingCreate(null);
+      setInlineDraft('');
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
+      setActionError(errObj?.message || 'Could not create entry');
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const submitRename = async () => {
+    if (!pendingRename || !onRenameEntry || mutating) return;
+    const trimmed = inlineDraft.trim();
+    if (!trimmed || trimmed === pendingRename.entry.displayName) {
+      setPendingRename(null);
+      return;
+    }
+    setMutating(true);
+    setActionError(null);
+    try {
+      await onRenameEntry(pendingRename.entry, pendingRename.relativePath, trimmed);
+      setPendingRename(null);
+      setInlineDraft('');
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
+      setActionError(errObj?.message || 'Could not rename entry');
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!pendingDelete || !onDeleteEntry || mutating) return;
+    setMutating(true);
+    setActionError(null);
+    try {
+      await onDeleteEntry(
+        pendingDelete.entry.entryId,
+        pendingDelete.relativePath,
+        pendingDelete.entry.displayName
+      );
+      setPendingDelete(null);
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
+      setActionError(errObj?.message || 'Could not delete entry');
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleContextMenu = (
+    e: React.MouseEvent,
+    entry: FilesEntry,
+    relativePath: string,
+    depth: number
+  ) => {
     const isDir = entry.kind === 'directory';
     const revealTitle = getRevealTitle();
 
@@ -120,16 +351,62 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       });
     }
 
+    const editActions: MenuItem[] = [];
+    if (mutationsAllowed && isDir && onCreateEntry) {
+      editActions.push(
+        {
+          id: 'new-file',
+          title: 'New File',
+          icon: <FilePlusIcon size={14} />,
+          action: () => startCreate(entry.entryId, relativePath, 'file', depth + 1),
+        },
+        {
+          id: 'new-folder',
+          title: 'New Folder',
+          icon: <FolderPlusIcon size={14} />,
+          action: () => startCreate(entry.entryId, relativePath, 'directory', depth + 1),
+        }
+      );
+    }
+    if (mutationsAllowed && onRenameEntry) {
+      editActions.push({
+        id: 'rename-entry',
+        title: 'Rename',
+        icon: <PencilIcon size={14} />,
+        action: () => startRename(entry, relativePath),
+      });
+    }
+    if (mutationsAllowed && onDeleteEntry) {
+      editActions.push({
+        id: 'delete-entry',
+        title: 'Delete',
+        icon: <TrashIcon size={14} />,
+        action: () => {
+          setActionError(null);
+          setPendingCreate(null);
+          setPendingRename(null);
+          setPendingDelete({ entry, relativePath });
+        },
+      });
+    }
+
     const secondaryActions: MenuItem[] = [
       {
         id: 'copy-relative-path',
         title: 'Copy Relative Path',
         icon: <CopyIcon size={14} />,
         action: () => {
-          void navigator.clipboard?.writeText(relativePath);
+          void navigator.clipboard?.writeText(relativePath).catch((err) => {
+            console.warn('[FilesTreePanel] Clipboard copy failed:', err);
+          });
         },
       },
     ];
+
+    const sections =
+      editActions.length > 0
+        ? [primaryActions, editActions, secondaryActions]
+        : [primaryActions, secondaryActions];
 
     setContextMenu({
       x: e.clientX,
@@ -138,7 +415,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
         title: entry.displayName,
         subtitle: relativePath,
       },
-      sections: [primaryActions, secondaryActions],
+      sections,
       targetId: entry.entryId,
     });
   };
@@ -152,13 +429,15 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     const traverse = (parentId: string, depth: number, currentPath: string) => {
       if (visited.has(parentId) || depth > 40) return;
       visited.add(parentId);
-      const children = folderChildren.get(parentId);
-      if (!children) return;
+      const rawChildren = folderChildren.get(parentId);
+      if (!rawChildren) return;
+      const children = sortFilesEntries(rawChildren);
 
       for (const child of children) {
         if (child.entryId === parentId) continue;
+        if (matchedIds && !matchedIds.has(child.entryId)) continue;
         const isDir = child.kind === 'directory';
-        const isExpanded = expandedFolders.has(child.entryId);
+        const isExpanded = Boolean(queryLower) || expandedFolders.has(child.entryId);
         const childPath = currentPath ? `${currentPath}/${child.displayName}` : child.displayName;
 
         items.push({
@@ -177,79 +456,111 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
 
     traverse(rootEntry.entryId, 0, '');
     return items;
-  }, [rootEntry, folderChildren, expandedFolders]);
+  }, [rootEntry, folderChildren, expandedFolders, matchedIds, queryLower]);
 
   const handleTreeKeyDown = (e: React.KeyboardEvent, item: FlatTreeItem) => {
     const idx = flatVisibleItems.findIndex((x) => x.entry.entryId === item.entry.entryId);
-    if (idx < 0) return;
-    const isDir = item.entry.kind === 'directory';
+    if (idx === -1) return;
 
     switch (e.key) {
       case 'ArrowDown': {
         e.preventDefault();
-        const nextItem = flatVisibleItems[Math.min(idx + 1, flatVisibleItems.length - 1)];
-        if (nextItem) {
-          treeButtonRefs.current.get(nextItem.entry.entryId)?.focus();
+        const next = flatVisibleItems[idx + 1];
+        if (next) {
+          treeButtonRefs.current.get(next.entry.entryId)?.focus();
         }
         break;
       }
       case 'ArrowUp': {
         e.preventDefault();
-        const prevItem = flatVisibleItems[Math.max(idx - 1, 0)];
-        if (prevItem) {
-          treeButtonRefs.current.get(prevItem.entry.entryId)?.focus();
+        const prev = flatVisibleItems[idx - 1];
+        if (prev) {
+          treeButtonRefs.current.get(prev.entry.entryId)?.focus();
         }
         break;
       }
       case 'ArrowRight': {
-        if (!isDir) return;
         e.preventDefault();
-        if (!item.isExpanded) {
-          onToggleFolder(item.entry.entryId, item.currentPath);
-        } else {
-          const nextItem = flatVisibleItems[idx + 1];
-          if (nextItem && nextItem.parentId === item.entry.entryId) {
-            treeButtonRefs.current.get(nextItem.entry.entryId)?.focus();
+        if (item.entry.kind === 'directory') {
+          if (!item.isExpanded) {
+            onToggleFolder(item.entry.entryId, item.currentPath);
+          } else {
+            const next = flatVisibleItems[idx + 1];
+            if (next && next.parentId === item.entry.entryId) {
+              treeButtonRefs.current.get(next.entry.entryId)?.focus();
+            }
           }
         }
         break;
       }
       case 'ArrowLeft': {
         e.preventDefault();
-        if (isDir && item.isExpanded) {
+        if (item.entry.kind === 'directory' && item.isExpanded) {
           onToggleFolder(item.entry.entryId, item.currentPath);
-        } else if (item.parentId) {
+        } else if (item.parentId && item.parentId !== rootEntry?.entryId) {
           treeButtonRefs.current.get(item.parentId)?.focus();
         }
         break;
       }
-      case 'Enter':
-      case ' ': {
+      case 'F2': {
+        if (mutationsAllowed && onRenameEntry) {
+          e.preventDefault();
+          startRename(item.entry, item.currentPath);
+        }
+        break;
+      }
+      case 'Enter': {
         e.preventDefault();
-        if (isDir) {
+        if (item.entry.kind === 'directory') {
           onToggleFolder(item.entry.entryId, item.currentPath);
         } else {
-          onOpenFile(item.entry, item.currentPath);
-        }
-        break;
-      }
-      case 'Home': {
-        e.preventDefault();
-        const first = flatVisibleItems[0];
-        if (first) {
-          treeButtonRefs.current.get(first.entry.entryId)?.focus();
-        }
-        break;
-      }
-      case 'End': {
-        e.preventDefault();
-        const last = flatVisibleItems[flatVisibleItems.length - 1];
-        if (last) {
-          treeButtonRefs.current.get(last.entry.entryId)?.focus();
+          const parentPath = item.currentPath.includes('/')
+            ? item.currentPath.slice(0, item.currentPath.lastIndexOf('/'))
+            : '';
+          onOpenFile(item.entry, parentPath);
         }
         break;
       }
     }
+  };
+
+  const renderInlineCreateRow = (parentId: string, depth: number) => {
+    if (!pendingCreate || pendingCreate.parentEntryId !== parentId) return null;
+    return (
+      <form
+        className="files-tree-inline-form"
+        style={{ paddingLeft: `${depth * 14 + 22}px` }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submitCreate();
+        }}
+      >
+        <span className="files-tree-icon" aria-hidden="true">
+          {pendingCreate.kind === 'directory' ? (
+            <FolderIcon size={13} className="files-tree-icon-folder" />
+          ) : (
+            <FilePlusIcon size={13} />
+          )}
+        </span>
+        <input
+          ref={inlineInputRef}
+          type="text"
+          className="files-tree-inline-input"
+          aria-label={pendingCreate.kind === 'directory' ? 'New folder name' : 'New file name'}
+          placeholder={pendingCreate.kind === 'directory' ? 'folder-name' : 'filename.ts'}
+          value={inlineDraft}
+          disabled={mutating}
+          onChange={(e) => setInlineDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setPendingCreate(null);
+              setActionError(null);
+            }
+          }}
+        />
+      </form>
+    );
   };
 
   const renderTreeEntries = (
@@ -262,9 +573,9 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       return null;
     }
     const currentAncestors = new Set(ancestors).add(parentId);
-    const entries = folderChildren.get(parentId);
+    const rawEntries = folderChildren.get(parentId);
 
-    if (!entries) {
+    if (!rawEntries) {
       if (loadingFolders.has(parentId)) {
         return (
           <div
@@ -275,10 +586,18 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
           </div>
         );
       }
-      return null;
+      return renderInlineCreateRow(parentId, depth);
     }
 
-    if (entries.length === 0) {
+    const sortedEntries = sortFilesEntries(rawEntries);
+    const visibleEntries = matchedIds
+      ? sortedEntries.filter((entry) => matchedIds.has(entry.entryId))
+      : sortedEntries;
+
+    if (visibleEntries.length === 0 && (!pendingCreate || pendingCreate.parentEntryId !== parentId)) {
+      if (depth === 0 && queryLower) {
+        return <div className="files-tree-notice">No matching files</div>;
+      }
       return (
         <div
           className="files-tree-notice"
@@ -289,108 +608,266 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       );
     }
 
-    return entries.map((entry) => {
-      const isDir = entry.kind === 'directory';
-      const isExpanded = expandedFolders.has(entry.entryId);
-      const isSelected = activeFileId === entry.entryId;
-      const pathForEntry = currentPath ? `${currentPath}/${entry.displayName}` : entry.displayName;
+    return (
+      <>
+        {renderInlineCreateRow(parentId, depth)}
+        {visibleEntries.map((entry) => {
+          const isDir = entry.kind === 'directory';
+          const isExpanded = Boolean(queryLower) || expandedFolders.has(entry.entryId);
+          const isSelected = activeFileId === entry.entryId;
+          const isFocusedFolder =
+            isDir &&
+            entry.entryId === activeFolderEntryId &&
+            (!activeFileId || folderRevealTarget?.entryId === entry.entryId);
+          const pathForEntry = currentPath
+            ? `${currentPath}/${entry.displayName}`
+            : entry.displayName;
+          const isRenaming = pendingRename?.entry.entryId === entry.entryId;
 
-      const flatItem: FlatTreeItem = {
-        entry,
-        depth,
-        currentPath: pathForEntry,
-        parentId,
-        isExpanded,
-      };
+          const flatItem: FlatTreeItem = {
+            entry,
+            depth,
+            currentPath: pathForEntry,
+            parentId,
+            isExpanded,
+          };
 
-      return (
-        <React.Fragment key={entry.entryId}>
-          <button
-            type="button"
-            ref={(el) => {
-              if (el) treeButtonRefs.current.set(entry.entryId, el);
-              else treeButtonRefs.current.delete(entry.entryId);
-            }}
-            draggable={!isDir}
-            className={`files-tree-row${isSelected ? ' active' : ''}`}
-            style={{ paddingLeft: `${depth * 14 + 8}px` }}
-            onKeyDown={(e) => handleTreeKeyDown(e, flatItem)}
-            onDragStart={(event) => {
-              if (isDir || !currentWsId || !resourceId) return;
-              event.dataTransfer.setData(
-                'application/x-kite-files-entry',
-                JSON.stringify({ workspaceId: currentWsId, resourceId, entryId: entry.entryId })
-              );
-              event.dataTransfer.effectAllowed = 'copy';
-            }}
-            onClick={() => {
-              if (isDir) {
-                onToggleFolder(entry.entryId, pathForEntry);
-              } else {
-                onOpenFile(entry, currentPath);
-              }
-            }}
-            onDoubleClick={(e) => {
-              e.preventDefault();
-              if (!isDir && onOpenDefaultApp) {
-                onOpenDefaultApp(pathForEntry);
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              handleContextMenu(e, entry, pathForEntry);
-            }}
-            title={
-              entry.byteSize !== undefined
-                ? `${entry.displayName} · ${formatBytes(entry.byteSize)}`
-                : entry.displayName
-            }
-          >
-            <span aria-hidden="true" className="files-tree-chevron">
-              {isDir ? (
-                isExpanded ? (
-                  <ChevronDownIcon size={11} />
-                ) : (
-                  <ChevronRightIcon size={11} />
-                )
-              ) : null}
-            </span>
-            <span aria-hidden="true" className="files-tree-icon">
-              {isDir ? (
-                isExpanded ? (
-                  <FolderOpenIcon size={13} className="files-tree-icon-folder" />
-                ) : (
-                  <FolderIcon size={13} className="files-tree-icon-folder" />
-                )
+          return (
+            <React.Fragment key={entry.entryId}>
+              {isRenaming ? (
+                <form
+                  className="files-tree-inline-form"
+                  style={{ paddingLeft: `${depth * 14 + 22}px` }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void submitRename();
+                  }}
+                >
+                  <span className="files-tree-icon" aria-hidden="true">
+                    {isDir ? (
+                      <FolderIcon size={13} className="files-tree-icon-folder" />
+                    ) : (
+                      getFileIcon(entry.displayName, 13)
+                    )}
+                  </span>
+                  <input
+                    ref={inlineInputRef}
+                    type="text"
+                    className="files-tree-inline-input"
+                    aria-label={`Rename ${entry.displayName}`}
+                    value={inlineDraft}
+                    disabled={mutating}
+                    onChange={(e) => setInlineDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setPendingRename(null);
+                        setActionError(null);
+                      }
+                    }}
+                  />
+                </form>
               ) : (
-                getFileIcon(entry.displayName, 13)
+                <button
+                  type="button"
+                  ref={(el) => {
+                    if (el) treeButtonRefs.current.set(entry.entryId, el);
+                    else treeButtonRefs.current.delete(entry.entryId);
+                  }}
+                  draggable={!isDir}
+                  data-entry-kind={entry.kind}
+                  data-relative-path={pathForEntry}
+                  aria-current={isSelected || isFocusedFolder ? 'true' : undefined}
+                  className={`files-tree-row${isSelected ? ' active' : ''}${
+                    isFocusedFolder ? ' files-tree-row--folder-focused' : ''
+                  }`}
+                  style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                  onKeyDown={(e) => handleTreeKeyDown(e, flatItem)}
+                  onDragStart={(event) => {
+                    if (isDir || !currentWsId || !resourceId) return;
+                    event.dataTransfer.setData(
+                      'application/x-kite-files-entry',
+                      JSON.stringify({ workspaceId: currentWsId, resourceId, entryId: entry.entryId })
+                    );
+                    event.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onClick={() => {
+                    if (isDir) {
+                      onToggleFolder(entry.entryId, pathForEntry);
+                    } else {
+                      onOpenFile(entry, currentPath);
+                    }
+                  }}
+                  onDoubleClick={(e) => {
+                    e.preventDefault();
+                    if (!isDir && onOpenDefaultApp) {
+                      onOpenDefaultApp(pathForEntry);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleContextMenu(e, entry, pathForEntry, depth);
+                  }}
+                  title={
+                    entry.byteSize !== undefined
+                      ? `${entry.displayName} · ${formatByteSize(entry.byteSize)}`
+                      : entry.displayName
+                  }
+                >
+                  <span aria-hidden="true" className="files-tree-chevron">
+                    {isDir ? (
+                      isExpanded ? (
+                        <ChevronDownIcon size={11} />
+                      ) : (
+                        <ChevronRightIcon size={11} />
+                      )
+                    ) : null}
+                  </span>
+                  <span aria-hidden="true" className="files-tree-icon">
+                    {isDir ? (
+                      isExpanded ? (
+                        <FolderOpenIcon size={13} className="files-tree-icon-folder" />
+                      ) : (
+                        <FolderIcon size={13} className="files-tree-icon-folder" />
+                      )
+                    ) : (
+                      getFileIcon(entry.displayName, 13)
+                    )}
+                  </span>
+                  <span className="files-tree-name">{entry.displayName}</span>
+                  {entry.byteSize !== undefined && (
+                    <span className="files-tree-size">
+                      {formatByteSize(entry.byteSize)}
+                    </span>
+                  )}
+                </button>
               )}
-            </span>
-            <span className="files-tree-name">{entry.displayName}</span>
-            {entry.byteSize !== undefined && (
-              <span className="files-tree-size">
-                {formatBytes(entry.byteSize)}
-              </span>
-            )}
-          </button>
-          {isDir && isExpanded && entry.entryId !== parentId && !currentAncestors.has(entry.entryId) && (
-            renderTreeEntries(entry.entryId, depth + 1, pathForEntry, currentAncestors)
-          )}
-        </React.Fragment>
-      );
-    });
+              {isDir &&
+                isExpanded &&
+                entry.entryId !== parentId &&
+                !currentAncestors.has(entry.entryId) &&
+                renderTreeEntries(entry.entryId, depth + 1, pathForEntry, currentAncestors)}
+            </React.Fragment>
+          );
+        })}
+      </>
+    );
   };
+
+  const targetCreateParentId = activeFolderEntryId || rootEntry?.entryId || null;
+  const targetCreateDepth = activeFolderPath
+    ? activeFolderPath.split('/').filter(Boolean).length
+    : 0;
 
   return (
     <>
       <section
         aria-label={`${rootEntry?.displayName || 'Workspace'} files`}
-        className="files-tree-panel scroll-quiet"
+        className="files-tree-panel"
         style={{ width: `${treeWidth}px`, minWidth: '150px' }}
       >
+        {rootEntry && (
+          <div className="files-tree-header">
+            <div className="files-tree-search">
+              <SearchIcon size={12} className="files-tree-search-icon" />
+              <input
+                type="text"
+                className="files-tree-search-input"
+                aria-label="Filter files"
+                placeholder="Filter files…"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && filterQuery) {
+                    e.preventDefault();
+                    setFilterQuery('');
+                  }
+                }}
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  className="files-tree-search-clear"
+                  aria-label="Clear filter"
+                  onClick={() => setFilterQuery('')}
+                >
+                  <CloseIcon size={9} />
+                </button>
+              )}
+            </div>
+            {mutationsAllowed && onCreateEntry && targetCreateParentId && (
+              <>
+                <button
+                  type="button"
+                  className="files-tree-action-btn"
+                  aria-label="New file"
+                  title="New file"
+                  onClick={() =>
+                    startCreate(targetCreateParentId, activeFolderPath, 'file', targetCreateDepth)
+                  }
+                >
+                  <FilePlusIcon size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="files-tree-action-btn"
+                  aria-label="New folder"
+                  title="New folder"
+                  onClick={() =>
+                    startCreate(
+                      targetCreateParentId,
+                      activeFolderPath,
+                      'directory',
+                      targetCreateDepth
+                    )
+                  }
+                >
+                  <FolderPlusIcon size={13} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {actionError && (
+          <div className="files-tree-inline-error" role="alert">
+            {actionError}
+          </div>
+        )}
+
+        {pendingDelete && (
+          <div
+            className="files-tree-confirm-bar"
+            role="alertdialog"
+            aria-label={`Confirm delete ${pendingDelete.entry.displayName}`}
+          >
+            <span>
+              Delete <strong>{pendingDelete.entry.displayName}</strong> permanently?
+            </span>
+            <div className="files-tree-confirm-actions">
+              <button
+                type="button"
+                className="files-toolbar-btn"
+                onClick={() => setPendingDelete(null)}
+                disabled={mutating}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="files-toolbar-btn files-toolbar-btn--danger-solid"
+                onClick={() => void confirmDelete()}
+                disabled={mutating}
+              >
+                {mutating ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div
-          className="files-tree"
+          className="files-tree scroll-quiet"
           role="tree"
           aria-label="Files and folders"
           tabIndex={0}

@@ -37,4 +37,31 @@ describe('filePreviewNav', () => {
     // Second consume returns null (queue cleared)
     expect(consumePendingFilePreview()).toBeNull();
   });
+
+  it('defaults collapseTree to true for focused file previews from chat while allowing explicit override', () => {
+    openFileInRightDock({
+      candidate: 'assets/hero.png',
+      workspaceId: 'ws-456',
+    });
+
+    expect(consumePendingFilePreview()).toEqual({
+      candidate: 'assets/hero.png',
+      workspaceId: 'ws-456',
+      collapseTree: true,
+      preferRendered: true,
+    });
+
+    openFileInRightDock({
+      candidate: 'src/components/views',
+      workspaceId: 'ws-456',
+      collapseTree: false,
+    });
+
+    expect(consumePendingFilePreview()).toEqual({
+      candidate: 'src/components/views',
+      workspaceId: 'ws-456',
+      collapseTree: false,
+      preferRendered: true,
+    });
+  });
 });

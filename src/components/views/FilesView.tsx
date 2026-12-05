@@ -7,9 +7,32 @@ import type {
   FilesPreviewResponse,
   BootstrapResponse,
 } from '../../types';
-import { invokeCommand, revealFile, openFileDefault } from '../../lib/ipc';
+import {
+  invokeCommand,
+  revealFile,
+  openFileDefault,
+  readFilesMediaInfo,
+  buildMediaProtocolUrl,
+  createFilesEntry,
+  renameFilesEntry,
+  deleteFilesEntry,
+} from '../../lib/ipc';
 import { toHex64String, isValidRevision64 } from './files/syntax';
 import { CodeEditorPane, OpenFileTab } from './files/CodeEditorPane';
+import { resolveMarkdownRelativeCandidate } from './files/MarkdownPreviewPane';
+import {
+  EMPTY_FILES_NAV_HISTORY,
+  type FilesNavHistoryEntry,
+  type FilesNavHistoryState,
+  canGoBack as canGoBackHistory,
+  canGoForward as canGoForwardHistory,
+  peekBackTarget,
+  peekForwardTarget,
+  pruneDeletedFromNavHistory,
+  pushNavHistory,
+  rebindRenamedInNavHistory,
+  stepNavHistory,
+} from './files/filesNavHistory';
 import { ChangesView } from './files/ChangesView';
 import { createWorkspaceGitService, getWorkspaceChangesSignature } from './files/gitTypes';
 import { FilesToolbar } from './files/FilesToolbar';
@@ -23,8 +46,14 @@ import {
   FilePreviewRequest,
 } from '../../lib/filePreviewNav';
 import { externalUrlFromToken, pathCandidateFromToken } from './files/filesLinkUtils';
-import { FilesBreadcrumbs } from './files/FilesBreadcrumbs';
 import { useFilesTabsPersistence } from './files/useFilesTabsPersistence';
+import {
+  type DockScopeKey,
+  getDockScopeState,
+  getFilesRuntimeSnapshot,
+  setFilesRuntimeSnapshot,
+  updateDockScopeFiles,
+} from '../dock/dockScopeStore';
 import { FilesEmptyState } from './files/FilesEmptyState';
 import './files.css';
 
@@ -32,11 +61,19 @@ interface ResolvedFileLink {
   workspaceId: string;
   resourceId: string;
   entryId: string;
+  kind?: 'file' | 'directory';
   relativePath: string;
   displayName: string;
+  byteSize?: number;
   line?: number | null;
   column?: number | null;
 }
+
+const STREAMABLE_MEDIA_RE =
+  /\.(mp4|m4v|webm|mov|ogv|mkv|avi|mp3|wav|ogg|oga|opus|m4a|aac|flac|png|jpe?g|gif|webp|svg|ico|bmp|pdf|tiff?|avif)$/i;
+const LEGACY_BASE64_PREVIEW_RE = /\.(png|jpe?g|gif|webp|svg|ico|bmp|pdf|tiff?|avif)$/i;
+const UNSUPPORTED_BINARY_RE =
+  /\.(flv|wmv|3gp|wma|zip|tar|gz|bz2|xz|7z|rar|iso|dmg|exe|dll|so|dylib|bin|wasm|docx?|xlsx?|pptx?)$/i;
 
 export const MAX_OPEN_FILE_TABS = 12;
 export const MAX_FOLDER_CHILDREN_CACHE = 120;
@@ -57,6 +94,27 @@ export function pruneMapLru<K, V>(map: Map<K, V>, maxEntries: number, protectedK
     next.delete(oldest);
   }
   return next;
+}
+
+export function rebindOpenFileTabAfterRename(
+  tab: OpenFileTab,
+  resourceId: string,
+  newEntryId: string,
+  newName: string,
+  newRelativePath: string
+): OpenFileTab {
+  return {
+    ...tab,
+    entryId: newEntryId,
+    name: newName,
+    relativePath: newRelativePath,
+    mediaInfo: tab.mediaInfo
+      ? {
+          ...tab.mediaInfo,
+          src: buildMediaProtocolUrl(`${resourceId}/${newEntryId}/${newName}`),
+        }
+      : tab.mediaInfo,
+  };
 }
 
 export function appendOpenFileTabLru(
@@ -81,32 +139,67 @@ export function appendOpenFileTabLru(
 
 export interface FilesViewProps {
   workspaceId: string | null;
+  scopeKey?: DockScopeKey;
   workspaceName?: string;
   workspaces?: Array<{ id: string; name?: string; displayName?: string }>;
   onSelectWorkspace?: (workspaceId: string) => void;
   initialMode?: 'files' | 'changes';
 }
 
+interface FilesRuntimeSnapshot {
+  workspaceId: string | null;
+  mode: 'files' | 'changes';
+  openFiles: OpenFileTab[];
+  activeFileId: string | null;
+  showTree: boolean;
+  treeWidth: number;
+  resourceId?: string | null;
+  rootEntry?: FilesEntry | null;
+  folderChildren?: Map<string, FilesEntry[]>;
+  expandedFolders?: Set<string>;
+  pathToEntryId?: Map<string, string>;
+  activeFolderPath?: string;
+  navHistory?: FilesNavHistoryState;
+}
+
 export const FilesView: React.FC<FilesViewProps> = ({
   workspaceId,
+  scopeKey,
   workspaceName,
   workspaces,
   onSelectWorkspace,
   initialMode = 'files',
 }) => {
-  const [currentWsId, setCurrentWsId] = useState<string | null>(() => {
-    return (
-      workspaceId ||
-      (typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null)
-    );
-  });
-  const [mode, setMode] = useState<'files' | 'changes'>(initialMode);
+  const initialRuntime = useMemo(
+    () => (scopeKey ? getFilesRuntimeSnapshot<FilesRuntimeSnapshot>(scopeKey) : null),
+    // Computed once per mounted scope instance (RightDock keys FilesView by scopeKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scopeKey]
+  );
+  const initialPersisted = useMemo(
+    () => (scopeKey ? getDockScopeState(scopeKey).files ?? null : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scopeKey]
+  );
+  const resolvedInitialWsId =
+    initialRuntime?.workspaceId ??
+    initialPersisted?.workspaceId ??
+    workspaceId ??
+    (typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null);
+
+  const [currentWsId, setCurrentWsId] = useState<string | null>(() => resolvedInitialWsId);
+  const [mode, setMode] = useState<'files' | 'changes'>(
+    () => initialRuntime?.mode ?? initialPersisted?.mode ?? initialMode
+  );
 
   useEffect(() => {
-    if (workspaceId) {
-      setCurrentWsId(workspaceId);
+    if (!workspaceId) return;
+    if (scopeKey && scopeKey !== 'code') {
+      setCurrentWsId((prev) => prev ?? workspaceId);
+      return;
     }
-  }, [workspaceId]);
+    setCurrentWsId(workspaceId);
+  }, [workspaceId, scopeKey]);
 
   const [workspacesList, setWorkspacesList] = useState<Array<{ id: string; name: string }>>(() =>
     (workspaces || []).map((w) => ({ id: w.id, name: w.name ?? w.displayName ?? 'Workspace' }))
@@ -136,14 +229,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
     }
   }, [currentWsId, workspacesList, onSelectWorkspace]);
 
-  // Persist selected workspace
+  // Persist global selected workspace only in Code/unscoped mode so thread Files stay isolated
   useEffect(() => {
-    if (currentWsId) {
+    if (currentWsId && (!scopeKey || scopeKey === 'code')) {
       try {
         localStorage.setItem('kite.selectedWorkspaceId', currentWsId);
       } catch {}
     }
-  }, [currentWsId]);
+  }, [currentWsId, scopeKey]);
 
   const activeWorkspace = useMemo(() => {
     if (!currentWsId) return null;
@@ -151,25 +244,79 @@ export const FilesView: React.FC<FilesViewProps> = ({
     return found || { id: currentWsId, name: workspaceName || 'Workspace' };
   }, [currentWsId, workspacesList, workspaceName]);
 
-  // Tree & Editor State
-  const [resourceId, setResourceId] = useState<string | null>(null);
-  const [rootEntry, setRootEntry] = useState<FilesEntry | null>(null);
-  const [folderChildren, setFolderChildren] = useState<Map<string, FilesEntry[]>>(new Map());
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+  // Tree & Editor State (hydrated immediately from per-scope runtime snapshot when returning to a thread)
+  const runtimeMatchesInitialWs = Boolean(
+    initialRuntime && initialRuntime.workspaceId === resolvedInitialWsId
+  );
+  const [resourceId, setResourceId] = useState<string | null>(() =>
+    runtimeMatchesInitialWs ? (initialRuntime?.resourceId ?? null) : null
+  );
+  const [rootEntry, setRootEntry] = useState<FilesEntry | null>(() =>
+    runtimeMatchesInitialWs ? (initialRuntime?.rootEntry ?? null) : null
+  );
+  const [folderChildren, setFolderChildren] = useState<Map<string, FilesEntry[]>>(() =>
+    runtimeMatchesInitialWs && initialRuntime?.folderChildren
+      ? new Map(initialRuntime.folderChildren)
+      : new Map()
+  );
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() =>
+    runtimeMatchesInitialWs && initialRuntime?.expandedFolders
+      ? new Set(initialRuntime.expandedFolders)
+      : new Set()
+  );
   const [loadingFolders, setLoadingFolders] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const [pathToEntryId, setPathToEntryId] = useState<Map<string, string>>(new Map());
-  const [activeFolderPath, setActiveFolderPath] = useState<string>('');
+  const [pathToEntryId, setPathToEntryId] = useState<Map<string, string>>(() =>
+    runtimeMatchesInitialWs && initialRuntime?.pathToEntryId
+      ? new Map(initialRuntime.pathToEntryId)
+      : new Map()
+  );
+  const [activeFolderPath, setActiveFolderPath] = useState<string>(() =>
+    runtimeMatchesInitialWs ? (initialRuntime?.activeFolderPath ?? '') : ''
+  );
+  const [folderRevealTarget, setFolderRevealTarget] = useState<{
+    entryId: string;
+    nonce: number;
+  } | null>(null);
+  const folderRevealNonceRef = useRef<number>(0);
+  const initWorkspacePromiseRef = useRef<{ wsId: string; promise: Promise<void> } | null>(null);
 
-  const [openFiles, setOpenFiles] = useState<OpenFileTab[]>([]);
-  const [activeFileId, setActiveFileId] = useState<string | null>(null);
+  const [openFiles, setOpenFiles] = useState<OpenFileTab[]>(() =>
+    initialRuntime && initialRuntime.workspaceId === resolvedInitialWsId
+      ? initialRuntime.openFiles
+      : []
+  );
+  const [activeFileId, setActiveFileId] = useState<string | null>(() =>
+    initialRuntime && initialRuntime.workspaceId === resolvedInitialWsId
+      ? initialRuntime.activeFileId
+      : null
+  );
+  const [navHistory, setNavHistory] = useState<FilesNavHistoryState>(() =>
+    runtimeMatchesInitialWs && initialRuntime?.navHistory
+      ? initialRuntime.navHistory
+      : EMPTY_FILES_NAV_HISTORY
+  );
+  const navHistoryRef = useRef<FilesNavHistoryState>(navHistory);
+  navHistoryRef.current = navHistory;
+
+  const recordNavEntry = useCallback((entry: FilesNavHistoryEntry) => {
+    setNavHistory((prev) => {
+      const next = pushNavHistory(prev, entry);
+      navHistoryRef.current = next;
+      return next;
+    });
+  }, []);
   const [targetLine, setTargetLine] = useState<number | null>(null);
 
-  const [showTree, setShowTree] = useState<boolean>(true);
-  const [treeWidth, setTreeWidth] = useState<number>(240);
+  const [showTree, setShowTree] = useState<boolean>(
+    () => initialRuntime?.showTree ?? initialPersisted?.showTree ?? true
+  );
+  const [treeWidth, setTreeWidth] = useState<number>(
+    () => initialRuntime?.treeWidth ?? initialPersisted?.treeWidth ?? 210
+  );
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [autoSave, setAutoSave] = useFilesAutoSavePreference();
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -241,48 +388,68 @@ export const FilesView: React.FC<FilesViewProps> = ({
 
   // Initialize workspace files
   const initWorkspaceFiles = useCallback(async (wsId: string) => {
-    setLoading(true);
-    setErrorMessage(null);
-    setFolderChildren(new Map());
-    setExpandedFolders(new Set());
-    setPathToEntryId(new Map());
-    setActiveFolderPath('');
-    try {
-      const res = await invokeCommand<FilesResourceResponse>('ensure_files_resource', {
-        supportedSchemaVersion: 1,
-        workspaceId: wsId,
-      });
-      setResourceId(res.resourceId);
-      setRootEntry(res.root);
-
-      if (res.root && res.root.kind === 'directory') {
-        const rootPathMap = new Map<string, string>([['', res.root.entryId]]);
-        const dir = await invokeCommand<FilesDirectoryResponse>('list_files_directory', {
+    const task = (async () => {
+      setLoading(true);
+      setErrorMessage(null);
+      setFolderChildren(new Map());
+      setExpandedFolders(new Set());
+      setPathToEntryId(new Map());
+      setActiveFolderPath('');
+      try {
+        const res = await invokeCommand<FilesResourceResponse>('ensure_files_resource', {
           supportedSchemaVersion: 1,
           workspaceId: wsId,
-          resourceId: res.resourceId,
-          parentEntryId: res.root.entryId,
-          entryId: res.root.entryId,
         });
+        setResourceId(res.resourceId);
+        setRootEntry(res.root);
 
-        for (const entry of dir.entries) {
-          rootPathMap.set(entry.displayName, entry.entryId);
+        if (res.root && res.root.kind === 'directory') {
+          const rootPathMap = new Map<string, string>([['', res.root.entryId]]);
+          const dir = await invokeCommand<FilesDirectoryResponse>('list_files_directory', {
+            supportedSchemaVersion: 1,
+            workspaceId: wsId,
+            resourceId: res.resourceId,
+            parentEntryId: res.root.entryId,
+            entryId: res.root.entryId,
+          });
+
+          for (const entry of dir.entries) {
+            rootPathMap.set(entry.displayName, entry.entryId);
+          }
+
+          setPathToEntryId(rootPathMap);
+          setFolderChildren(new Map([[res.root.entryId, dir.entries]]));
+          setExpandedFolders(new Set([res.root.entryId]));
         }
-
-        setPathToEntryId(rootPathMap);
-        setFolderChildren(new Map([[res.root.entryId, dir.entries]]));
-        setExpandedFolders(new Set([res.root.entryId]));
+      } catch (err: unknown) {
+        const errObj = err as { message?: string };
+        setErrorMessage(errObj?.message || 'Failed to initialize workspace files');
+      } finally {
+        setLoading(false);
       }
-    } catch (err: unknown) {
-      const errObj = err as { message?: string };
-      setErrorMessage(errObj?.message || 'Failed to initialize workspace files');
+    })();
+    initWorkspacePromiseRef.current = { wsId, promise: task };
+    try {
+      await task;
     } finally {
-      setLoading(false);
+      if (initWorkspacePromiseRef.current?.promise === task) {
+        initWorkspacePromiseRef.current = null;
+      }
     }
   }, []);
 
+  const hydratedTreeWsRef = useRef<string | null>(
+    runtimeMatchesInitialWs && initialRuntime?.resourceId && initialRuntime?.rootEntry
+      ? resolvedInitialWsId
+      : null
+  );
+
   useEffect(() => {
     if (currentWsId) {
+      if (hydratedTreeWsRef.current === currentWsId) {
+        hydratedTreeWsRef.current = null;
+        return;
+      }
       void initWorkspaceFiles(currentWsId);
     } else {
       setResourceId(null);
@@ -399,13 +566,133 @@ export const FilesView: React.FC<FilesViewProps> = ({
     [currentWsId, resourceId, expandedFolders, folderChildren]
   );
 
-  // Open File Candidate
-  const openCandidate = useCallback(
-    async (req: FilePreviewRequest) => {
+  // Reveal and expand a target folder inside the Files tree (used by chat/doc folder links)
+  const revealFolderInTree = useCallback(
+    async (
+      wsId: string,
+      resolvedResourceId: string,
+      targetRelativePath: string,
+      switchedWorkspace: boolean
+    ) => {
       setMode('files');
-      if (req.collapseTree) {
-        setShowTree(false);
+      setShowTree(true);
+
+      if (!switchedWorkspace && initWorkspacePromiseRef.current?.wsId === wsId) {
+        await initWorkspacePromiseRef.current.promise;
       }
+
+      const ensured = await invokeCommand<FilesResourceResponse>('ensure_files_resource', {
+        supportedSchemaVersion: 1,
+        workspaceId: wsId,
+        resourceId: resolvedResourceId,
+      });
+      const effectiveResourceId = ensured.resourceId || resolvedResourceId;
+      const root = ensured.root;
+      if (!root) {
+        return;
+      }
+
+      const loadedChildren = new Map<string, FilesEntry[]>();
+      const loadedPaths = new Map<string, string>([['', root.entryId]]);
+      const expandedToAdd = new Set<string>([root.entryId]);
+
+      const segments = targetRelativePath
+        .replace(/\\/g, '/')
+        .split('/')
+        .filter((seg) => Boolean(seg) && seg !== '.');
+
+      let currentParentId = root.entryId;
+      let accumulatedPath = '';
+
+      for (const segment of segments) {
+        const dir = await invokeCommand<FilesDirectoryResponse>('list_files_directory', {
+          supportedSchemaVersion: 1,
+          workspaceId: wsId,
+          resourceId: effectiveResourceId,
+          parentEntryId: currentParentId,
+          entryId: currentParentId,
+        });
+        loadedChildren.set(currentParentId, dir.entries);
+        for (const item of dir.entries) {
+          const itemPath = accumulatedPath
+            ? `${accumulatedPath}/${item.displayName}`
+            : item.displayName;
+          loadedPaths.set(itemPath, item.entryId);
+        }
+
+        const matched =
+          dir.entries.find((e) => e.kind === 'directory' && e.displayName === segment) ??
+          dir.entries.find(
+            (e) =>
+              e.kind === 'directory' &&
+              e.displayName.toLowerCase() === segment.toLowerCase()
+          );
+        if (!matched) {
+          break;
+        }
+        currentParentId = matched.entryId;
+        accumulatedPath = accumulatedPath
+          ? `${accumulatedPath}/${matched.displayName}`
+          : matched.displayName;
+        expandedToAdd.add(matched.entryId);
+      }
+
+      // List the destination folder itself so its immediate contents are visible right away
+      const targetDir = await invokeCommand<FilesDirectoryResponse>('list_files_directory', {
+        supportedSchemaVersion: 1,
+        workspaceId: wsId,
+        resourceId: effectiveResourceId,
+        parentEntryId: currentParentId,
+        entryId: currentParentId,
+      });
+      loadedChildren.set(currentParentId, targetDir.entries);
+      for (const item of targetDir.entries) {
+        const itemPath = accumulatedPath
+          ? `${accumulatedPath}/${item.displayName}`
+          : item.displayName;
+        loadedPaths.set(itemPath, item.entryId);
+      }
+
+      setResourceId(effectiveResourceId);
+      setRootEntry(root);
+      setFolderChildren((prev) => {
+        const next = switchedWorkspace ? new Map<string, FilesEntry[]>() : new Map(prev);
+        for (const [k, v] of loadedChildren.entries()) {
+          next.delete(k);
+          next.set(k, v);
+        }
+        return pruneMapLru(next, MAX_FOLDER_CHILDREN_CACHE, expandedToAdd);
+      });
+      setPathToEntryId((prev) => {
+        const next = switchedWorkspace ? new Map<string, string>() : new Map(prev);
+        for (const [k, v] of loadedPaths.entries()) {
+          next.delete(k);
+          next.set(k, v);
+        }
+        return pruneMapLru(next, MAX_PATH_TO_ENTRY_CACHE);
+      });
+      setExpandedFolders((prev) => {
+        const next = switchedWorkspace ? new Set<string>() : new Set(prev);
+        for (const id of expandedToAdd) {
+          next.add(id);
+        }
+        return next;
+      });
+      setActiveFolderPath(accumulatedPath);
+      folderRevealNonceRef.current += 1;
+      setFolderRevealTarget({
+        entryId: currentParentId,
+        nonce: folderRevealNonceRef.current,
+      });
+    },
+    []
+  );
+
+  // Open File or Folder Candidate
+  const openCandidate = useCallback(
+    async (req: FilePreviewRequest, options?: { recordHistory?: boolean }) => {
+      const shouldRecordHistory = options?.recordHistory !== false;
+      setMode('files');
       const origin = req.workspaceId || currentWsId
         ? { kind: 'workspace', workspaceId: req.workspaceId || currentWsId }
         : { kind: 'global' };
@@ -414,20 +701,88 @@ export const FilesView: React.FC<FilesViewProps> = ({
       setFileError(null);
 
       try {
-        const link = await invokeCommand<ResolvedFileLink>('resolve_file_link', {
-          supportedSchemaVersion: 1,
-          origin,
-          candidate: req.candidate,
-        });
+        const primaryCandidate = req.baseRelativePath
+          ? resolveMarkdownRelativeCandidate(req.baseRelativePath, req.candidate)
+          : req.candidate;
 
-        if (!link?.entryId || !link.resourceId || !link.workspaceId) {
+        let link: ResolvedFileLink | null = null;
+        const candidatesToTry: string[] = [primaryCandidate];
+        if (
+          req.baseRelativePath &&
+          primaryCandidate === req.candidate &&
+          !/^(?:https?|mailto|file|sidecar):/i.test(req.candidate.trim()) &&
+          !/^[a-zA-Z]:[\\/]/.test(req.candidate.trim()) &&
+          !req.candidate.trim().startsWith('/') &&
+          !req.candidate.trim().startsWith('\\')
+        ) {
+          const normalizedBase = req.baseRelativePath.replace(/\\/g, '/');
+          const lastSlash = normalizedBase.lastIndexOf('/');
+          if (lastSlash > 0) {
+            const siblingCandidate = `${normalizedBase.slice(0, lastSlash)}/${req.candidate.trim()}`;
+            candidatesToTry.unshift(siblingCandidate);
+          }
+        }
+
+        let lastResolveErr: unknown = null;
+        for (const cand of candidatesToTry) {
+          try {
+            const resolved = await invokeCommand<ResolvedFileLink>('resolve_file_link', {
+              supportedSchemaVersion: 1,
+              origin,
+              candidate: cand,
+            });
+            if (resolved?.entryId && resolved.resourceId && resolved.workspaceId) {
+              link = resolved;
+              break;
+            }
+          } catch (resolveErr) {
+            lastResolveErr = resolveErr;
+          }
+        }
+
+        if (!link) {
+          if (lastResolveErr) throw lastResolveErr;
           throw new Error(`Could not resolve file: ${req.candidate}`);
+        }
+
+        const switchedWorkspace =
+          link.workspaceId !== currentWsId && link.workspaceId !== 'global-files';
+
+        if (link.kind === 'directory') {
+          if (switchedWorkspace) {
+            hydratedTreeWsRef.current = link.workspaceId;
+            if (onSelectWorkspace) {
+              onSelectWorkspace(link.workspaceId);
+            }
+            setCurrentWsId(link.workspaceId);
+          }
+          await revealFolderInTree(
+            link.workspaceId,
+            link.resourceId,
+            link.relativePath,
+            switchedWorkspace
+          );
+          if (shouldRecordHistory) {
+            recordNavEntry({
+              kind: 'folder',
+              workspaceId: link.workspaceId,
+              entryId: link.entryId,
+              relativePath: link.relativePath,
+              displayName: link.displayName || 'Workspace',
+            });
+          }
+          setLoadingContent(false);
+          return;
+        }
+
+        if (req.collapseTree) {
+          setShowTree(false);
         }
 
         const effectiveLine = link.line ?? req.line ?? null;
         setTargetLine(effectiveLine);
 
-        if (link.workspaceId !== currentWsId && link.workspaceId !== 'global-files') {
+        if (switchedWorkspace) {
           if (onSelectWorkspace) {
             onSelectWorkspace(link.workspaceId);
           }
@@ -435,28 +790,38 @@ export const FilesView: React.FC<FilesViewProps> = ({
         }
         setResourceId(link.resourceId);
 
+        const recordOpenedFile = (entryIdVal: string, relativePathVal: string, displayNameVal: string) => {
+          if (!shouldRecordHistory) return;
+          recordNavEntry({
+            kind: 'file',
+            workspaceId: link.workspaceId,
+            entryId: entryIdVal,
+            relativePath: relativePathVal,
+            displayName: displayNameVal,
+          });
+        };
+
         const existing = openFiles.find(
           (f) => f.entryId === link.entryId || f.relativePath === link.relativePath
         );
         if (existing) {
+          if (existing.mediaInfo || existing.previewData || existing.isUnsupportedBinary) {
+            setIsEditMode(false);
+          }
           setActiveFileId(existing.entryId);
+          recordOpenedFile(existing.entryId, existing.relativePath, existing.name);
           setLoadingContent(false);
           return;
         }
 
-        const isBinaryPreviewable = /\.(png|jpe?g|gif|webp|svg|ico|bmp|pdf|tiff|avif)$/i.test(
-          link.displayName
-        );
-
-        if (isBinaryPreviewable) {
+        if (STREAMABLE_MEDIA_RE.test(link.displayName)) {
           try {
-            const preview = await invokeCommand<FilesPreviewResponse>('read_files_preview', {
-              supportedSchemaVersion: 1,
-              workspaceId: link.workspaceId,
-              resourceId: link.resourceId,
-              entryId: link.entryId,
-            });
-
+            const mediaInfo = await readFilesMediaInfo(
+              link.workspaceId,
+              link.resourceId,
+              link.entryId
+            );
+            const src = buildMediaProtocolUrl(mediaInfo.protocolPath);
             const newTab: OpenFileTab = {
               entryId: link.entryId,
               name: link.displayName,
@@ -464,23 +829,82 @@ export const FilesView: React.FC<FilesViewProps> = ({
               revision: '',
               draftText: '',
               initialText: '',
-              previewData: { mime: preview.mime, base64: preview.base64 },
+              byteSize: mediaInfo.byteSize,
+              mediaInfo: {
+                kind: mediaInfo.kind,
+                mime: mediaInfo.mime,
+                src,
+                byteSize: mediaInfo.byteSize,
+              },
+              previewData: null,
             };
 
+            setIsEditMode(false);
             setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
             setActiveFileId(link.entryId);
+            recordOpenedFile(link.entryId, link.relativePath, link.displayName);
             setLoadingContent(false);
             return;
           } catch (err) {
-            console.warn('[FilesView] File preview IPC failed, falling back:', err);
+            console.warn('[FilesView] Media info IPC failed, trying legacy preview fallback:', err);
           }
+
+          if (LEGACY_BASE64_PREVIEW_RE.test(link.displayName)) {
+            try {
+              const preview = await invokeCommand<FilesPreviewResponse>('read_files_preview', {
+                supportedSchemaVersion: 1,
+                workspaceId: link.workspaceId,
+                resourceId: link.resourceId,
+                entryId: link.entryId,
+              });
+
+              const newTab: OpenFileTab = {
+                entryId: link.entryId,
+                name: link.displayName,
+                relativePath: link.relativePath,
+                revision: '',
+                draftText: '',
+                initialText: '',
+                byteSize: preview.byteSize ?? link.byteSize,
+                previewData: {
+                  mime: preview.mime,
+                  base64: preview.base64,
+                  byteSize: preview.byteSize ?? link.byteSize,
+                },
+              };
+
+              setIsEditMode(false);
+              setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
+              setActiveFileId(link.entryId);
+              recordOpenedFile(link.entryId, link.relativePath, link.displayName);
+              setLoadingContent(false);
+              return;
+            } catch (err) {
+              console.warn('[FilesView] Legacy base64 preview IPC failed:', err);
+            }
+          }
+
+          const fallbackTab: OpenFileTab = {
+            entryId: link.entryId,
+            name: link.displayName,
+            relativePath: link.relativePath,
+            revision: '',
+            draftText: '',
+            initialText: '',
+            byteSize: link.byteSize,
+            previewData: null,
+            mediaInfo: null,
+            isUnsupportedBinary: true,
+          };
+          setIsEditMode(false);
+          setOpenFiles((prev) => appendOpenFileTabLru(prev, fallbackTab));
+          setActiveFileId(link.entryId);
+          recordOpenedFile(link.entryId, link.relativePath, link.displayName);
+          setLoadingContent(false);
+          return;
         }
 
-        const isNonTextMediaOrBinary = /\.(mp4|mkv|avi|mov|webm|flv|wmv|m4v|3gp|mp3|wav|ogg|flac|aac|m4a|wma|opus|zip|tar|gz|bz2|xz|7z|rar|iso|dmg|exe|dll|so|dylib|bin|wasm|docx?|xlsx?|pptx?)$/i.test(
-          link.displayName
-        );
-
-        if (isNonTextMediaOrBinary) {
+        if (UNSUPPORTED_BINARY_RE.test(link.displayName)) {
           const newTab: OpenFileTab = {
             entryId: link.entryId,
             name: link.displayName,
@@ -488,12 +912,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
             revision: '',
             draftText: '',
             initialText: '',
+            byteSize: link.byteSize,
             previewData: null,
+            mediaInfo: null,
             isUnsupportedBinary: true,
           };
 
+          setIsEditMode(false);
           setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
           setActiveFileId(link.entryId);
+          recordOpenedFile(link.entryId, link.relativePath, link.displayName);
           setLoadingContent(false);
           return;
         }
@@ -515,12 +943,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
             initialText: textRes.text,
             encoding: textRes.encoding,
             lineEnding: textRes.lineEnding,
+            byteSize: link.byteSize,
             previewData: null,
+            mediaInfo: null,
           };
 
           setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
           setActiveFileId(link.entryId);
-        } catch {
+          recordOpenedFile(link.entryId, link.relativePath, link.displayName);
+        } catch (textErr) {
+          console.warn('[FilesView] Text read failed, trying preview fallback:', textErr);
           try {
             const preview = await invokeCommand<FilesPreviewResponse>('read_files_preview', {
               supportedSchemaVersion: 1,
@@ -536,13 +968,20 @@ export const FilesView: React.FC<FilesViewProps> = ({
               revision: '',
               draftText: '',
               initialText: '',
-              previewData: { mime: preview.mime, base64: preview.base64 },
+              byteSize: preview.byteSize ?? link.byteSize,
+              previewData: {
+                mime: preview.mime,
+                base64: preview.base64,
+                byteSize: preview.byteSize ?? link.byteSize,
+              },
             };
 
+            setIsEditMode(false);
             setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
             setActiveFileId(link.entryId);
-          } catch {
-            // If neither text nor preview worked, open as unsupported binary card with quick actions
+            recordOpenedFile(link.entryId, link.relativePath, link.displayName);
+          } catch (previewErr) {
+            console.warn('[FilesView] Binary fallback opened for non-previewable file:', previewErr);
             const newTab: OpenFileTab = {
               entryId: link.entryId,
               name: link.displayName,
@@ -550,12 +989,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
               revision: '',
               draftText: '',
               initialText: '',
+              byteSize: link.byteSize,
               previewData: null,
+              mediaInfo: null,
               isUnsupportedBinary: true,
             };
 
+            setIsEditMode(false);
             setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
             setActiveFileId(link.entryId);
+            recordOpenedFile(link.entryId, link.relativePath, link.displayName);
           }
         }
       } catch (err: unknown) {
@@ -565,7 +1008,54 @@ export const FilesView: React.FC<FilesViewProps> = ({
         setLoadingContent(false);
       }
     },
-    [currentWsId, onSelectWorkspace, openFiles]
+    [currentWsId, onSelectWorkspace, openFiles, revealFolderInTree, recordNavEntry]
+  );
+
+  const handleNavigateHistory = useCallback(
+    async (delta: -1 | 1) => {
+      const { state: nextState, target } = stepNavHistory(navHistoryRef.current, delta);
+      if (!target) return;
+      navHistoryRef.current = nextState;
+      setNavHistory(nextState);
+      setMode('files');
+
+      if (target.kind === 'folder') {
+        await openCandidate(
+          {
+            candidate: target.relativePath || '.',
+            workspaceId: target.workspaceId,
+            collapseTree: false,
+          },
+          { recordHistory: false }
+        );
+        return;
+      }
+
+      const existing =
+        target.workspaceId === currentWsId
+          ? openFiles.find(
+              (f) => f.entryId === target.entryId || f.relativePath === target.relativePath
+            )
+          : undefined;
+      if (existing) {
+        if (existing.mediaInfo || existing.previewData || existing.isUnsupportedBinary) {
+          setIsEditMode(false);
+        }
+        setActiveFileId(existing.entryId);
+        setTargetLine(null);
+        return;
+      }
+
+      await openCandidate(
+        {
+          candidate: target.relativePath,
+          workspaceId: target.workspaceId,
+          collapseTree: false,
+        },
+        { recordHistory: false }
+      );
+    },
+    [currentWsId, openFiles, openCandidate]
   );
 
   const handleOpenFile = useCallback(
@@ -596,6 +1086,234 @@ export const FilesView: React.FC<FilesViewProps> = ({
     [currentWsId]
   );
 
+  const refreshDirectory = useCallback(
+    async (parentEntryId: string, parentRelativePath: string) => {
+      if (!currentWsId || !resourceId) return;
+      try {
+        const dir = await invokeCommand<FilesDirectoryResponse>('list_files_directory', {
+          supportedSchemaVersion: 1,
+          workspaceId: currentWsId,
+          resourceId,
+          parentEntryId,
+          entryId: parentEntryId,
+        });
+        setFolderChildren((prev) => {
+          const next = new Map(prev);
+          next.set(parentEntryId, dir.entries);
+          return pruneMapLru(next, MAX_FOLDER_CHILDREN_CACHE, expandedFolders);
+        });
+        setPathToEntryId((prevPath) => {
+          const next = new Map(prevPath);
+          for (const item of dir.entries) {
+            const fullPath = parentRelativePath
+              ? `${parentRelativePath}/${item.displayName}`
+              : item.displayName;
+            next.set(fullPath, item.entryId);
+          }
+          return pruneMapLru(next, MAX_PATH_TO_ENTRY_CACHE);
+        });
+      } catch (err) {
+        console.warn('[FilesView] Directory refresh failed:', err);
+      }
+    },
+    [currentWsId, resourceId, expandedFolders]
+  );
+
+  const handleCreateEntry = useCallback(
+    async (
+      parentEntryId: string,
+      parentPath: string,
+      name: string,
+      kind: 'file' | 'directory'
+    ) => {
+      if (!currentWsId || !resourceId) return;
+      const res = await createFilesEntry(currentWsId, resourceId, parentEntryId, name, kind);
+      setExpandedFolders((prev) => new Set(prev).add(parentEntryId));
+      await refreshDirectory(parentEntryId, parentPath);
+      setStatusMessage(kind === 'directory' ? `Created folder ${name}` : `Created ${name}`);
+      setTimeout(() => setStatusMessage(null), 2500);
+      void refreshGit(currentWsId);
+      if (kind === 'file') {
+        await openCandidate({
+          candidate: res.relativePath,
+          workspaceId: currentWsId,
+          collapseTree: false,
+        });
+      }
+    },
+    [currentWsId, resourceId, refreshDirectory, refreshGit, openCandidate]
+  );
+
+  const handleRenameEntry = useCallback(
+    async (entry: FilesEntry, oldRelativePath: string, newName: string) => {
+      if (!currentWsId || !resourceId) return;
+      const res = await renameFilesEntry(currentWsId, resourceId, entry.entryId, newName);
+      const parentPath = oldRelativePath.includes('/')
+        ? oldRelativePath.slice(0, oldRelativePath.lastIndexOf('/'))
+        : '';
+      const parentId = pathToEntryId.get(parentPath) ?? rootEntry?.entryId ?? null;
+
+      setOpenFiles((prev) =>
+        prev.map((tab) => {
+          if (tab.entryId === entry.entryId || tab.relativePath === oldRelativePath) {
+            return rebindOpenFileTabAfterRename(
+              tab,
+              resourceId,
+              res.entry.entryId,
+              res.entry.displayName,
+              res.relativePath
+            );
+          }
+          if (entry.kind === 'directory' && tab.relativePath.startsWith(`${oldRelativePath}/`)) {
+            const suffix = tab.relativePath.slice(oldRelativePath.length + 1);
+            return {
+              ...tab,
+              relativePath: `${res.relativePath}/${suffix}`,
+            };
+          }
+          return tab;
+        })
+      );
+
+      if (activeFileId === entry.entryId) {
+        setActiveFileId(res.entry.entryId);
+      }
+
+      setNavHistory((prev) => {
+        const next = rebindRenamedInNavHistory(
+          prev,
+          oldRelativePath,
+          res.relativePath,
+          res.entry.entryId,
+          res.entry.displayName
+        );
+        navHistoryRef.current = next;
+        return next;
+      });
+
+      if (entry.kind === 'directory') {
+        const affectedPaths = openFiles
+          .filter((tab) => tab.relativePath.startsWith(`${oldRelativePath}/`))
+          .map((tab) => ({
+            oldEntryId: tab.entryId,
+            newRelativePath: `${res.relativePath}/${tab.relativePath.slice(oldRelativePath.length + 1)}`,
+          }));
+        for (const item of affectedPaths) {
+          try {
+            const relink = await invokeCommand<ResolvedFileLink>('resolve_file_link', {
+              supportedSchemaVersion: 1,
+              origin: { kind: 'workspace', workspaceId: currentWsId },
+              candidate: item.newRelativePath,
+            });
+            if (relink?.entryId) {
+              const targetResId = relink.resourceId || resourceId;
+              setOpenFiles((prev) =>
+                prev.map((tab) =>
+                  tab.entryId === item.oldEntryId
+                    ? rebindOpenFileTabAfterRename(
+                        tab,
+                        targetResId,
+                        relink.entryId,
+                        relink.displayName || tab.name,
+                        relink.relativePath
+                      )
+                    : tab
+                )
+              );
+              if (activeFileId === item.oldEntryId) {
+                setActiveFileId(relink.entryId);
+              }
+            }
+          } catch (err) {
+            console.warn('[FilesView] Could not re-link tab after folder rename:', err);
+          }
+        }
+      }
+
+      if (parentId) {
+        await refreshDirectory(parentId, parentPath);
+      } else {
+        await initWorkspaceFiles(currentWsId);
+      }
+      setStatusMessage(`Renamed to ${res.entry.displayName}`);
+      setTimeout(() => setStatusMessage(null), 2500);
+      void refreshGit(currentWsId);
+    },
+    [
+      currentWsId,
+      resourceId,
+      openFiles,
+      pathToEntryId,
+      rootEntry?.entryId,
+      activeFileId,
+      refreshDirectory,
+      initWorkspaceFiles,
+      refreshGit,
+    ]
+  );
+
+  const handleDeleteEntry = useCallback(
+    async (entryIdToDelete: string, relativePathToDelete: string, displayName: string) => {
+      if (!currentWsId || !resourceId) return;
+      try {
+        await deleteFilesEntry(currentWsId, resourceId, entryIdToDelete);
+      } catch (err: unknown) {
+        const errObj = err as { message?: string };
+        setFileError(errObj?.message || `Could not delete ${displayName}`);
+        throw err;
+      }
+
+      setOpenFiles((prev) => {
+        const filtered = prev.filter(
+          (tab) =>
+            tab.entryId !== entryIdToDelete &&
+            tab.relativePath !== relativePathToDelete &&
+            !tab.relativePath.startsWith(`${relativePathToDelete}/`)
+        );
+        if (
+          activeFileId === entryIdToDelete ||
+          (activeTab &&
+            (activeTab.relativePath === relativePathToDelete ||
+              activeTab.relativePath.startsWith(`${relativePathToDelete}/`)))
+        ) {
+          const nextActive = filtered.length > 0 ? filtered[filtered.length - 1].entryId : null;
+          setActiveFileId(nextActive);
+        }
+        return filtered;
+      });
+
+      setNavHistory((prev) => {
+        const next = pruneDeletedFromNavHistory(prev, entryIdToDelete, relativePathToDelete);
+        navHistoryRef.current = next;
+        return next;
+      });
+
+      const parentPath = relativePathToDelete.includes('/')
+        ? relativePathToDelete.slice(0, relativePathToDelete.lastIndexOf('/'))
+        : '';
+      const parentId = pathToEntryId.get(parentPath) ?? rootEntry?.entryId ?? null;
+      if (parentId) {
+        await refreshDirectory(parentId, parentPath);
+      } else {
+        await initWorkspaceFiles(currentWsId);
+      }
+      setStatusMessage(`Deleted ${displayName}`);
+      setTimeout(() => setStatusMessage(null), 2500);
+      void refreshGit(currentWsId);
+    },
+    [
+      currentWsId,
+      resourceId,
+      activeFileId,
+      activeTab,
+      pathToEntryId,
+      rootEntry?.entryId,
+      refreshDirectory,
+      initWorkspaceFiles,
+      refreshGit,
+    ]
+  );
+
   // Listen to navigation bus for file preview requests (from terminal, chat, etc.)
   useEffect(() => {
     const pending = consumePendingFilePreview();
@@ -616,9 +1334,81 @@ export const FilesView: React.FC<FilesViewProps> = ({
     };
   }, [openCandidate]);
 
-  // Hook for restoring & persisting tabs & active file across sessions
+  // Sync per-scope runtime snapshot & lightweight dock metadata
+  const hasPersistedFilesScopeRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!scopeKey) return;
+    if (resourceId || rootEntry || openFiles.length > 0 || mode !== initialMode || !showTree || treeWidth !== 210) {
+      setFilesRuntimeSnapshot<FilesRuntimeSnapshot>(scopeKey, {
+        workspaceId: currentWsId,
+        mode,
+        openFiles,
+        activeFileId,
+        showTree,
+        treeWidth,
+        resourceId,
+        rootEntry,
+        folderChildren,
+        expandedFolders,
+        pathToEntryId,
+        activeFolderPath,
+        navHistory,
+      });
+    }
+    if (!hasPersistedFilesScopeRef.current) {
+      hasPersistedFilesScopeRef.current = true;
+      if (openFiles.length === 0 && mode === initialMode && showTree && treeWidth === 210) {
+        return;
+      }
+    }
+    if (
+      !initialPersisted &&
+      openFiles.length === 0 &&
+      mode === initialMode &&
+      showTree &&
+      treeWidth === 210
+    ) {
+      return;
+    }
+    const activeRelPath =
+      openFiles.find((f) => f.entryId === activeFileId)?.relativePath ?? null;
+    updateDockScopeFiles(scopeKey, {
+      workspaceId: currentWsId,
+      mode,
+      openPaths: openFiles.map((f) => f.relativePath),
+      activePath: activeRelPath,
+      showTree,
+      treeWidth,
+    });
+  }, [
+    scopeKey,
+    initialPersisted,
+    currentWsId,
+    mode,
+    initialMode,
+    openFiles,
+    activeFileId,
+    showTree,
+    treeWidth,
+    resourceId,
+    rootEntry,
+    folderChildren,
+    expandedFolders,
+    pathToEntryId,
+    activeFolderPath,
+    navHistory,
+  ]);
+
+  // Hook for restoring & persisting tabs & active file across sessions (scoped per thread)
+  const hadRuntimeFiles = Boolean(
+    initialRuntime &&
+      initialRuntime.workspaceId === resolvedInitialWsId &&
+      initialRuntime.openFiles.length > 0
+  );
   useFilesTabsPersistence({
     currentWsId,
+    scopeKey,
+    skipRestore: hadRuntimeFiles,
     resourceId,
     openFiles,
     activeFileId,
@@ -635,6 +1425,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
       if (activeFileId === entryIdToClose) {
         const nextActive = filtered.length > 0 ? filtered[filtered.length - 1].entryId : null;
         setActiveFileId(nextActive);
+      }
+      if (filtered.length === 0) {
+        setShowTree(true);
       }
       return filtered;
     });
@@ -695,6 +1488,28 @@ export const FilesView: React.FC<FilesViewProps> = ({
           e.preventDefault();
           void handleSave();
         }
+        return;
+      }
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        const targetEl = e.target as HTMLElement | null;
+        const tag = targetEl?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || targetEl?.isContentEditable) {
+          return;
+        }
+        const delta = e.key === 'ArrowLeft' ? -1 : 1;
+        if (
+          (delta === -1 && canGoBackHistory(navHistoryRef.current)) ||
+          (delta === 1 && canGoForwardHistory(navHistoryRef.current))
+        ) {
+          e.preventDefault();
+          void handleNavigateHistory(delta);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -708,7 +1523,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('kite:save-file', handleSaveFileEvent);
     };
-  }, [activeTab, isModified, isSaving, handleSave]);
+  }, [activeTab, isModified, isSaving, handleSave, handleNavigateHistory]);
 
   useEffect(() => {
     if (!autoSave || !isModified || isSaving || !activeTab) return;
@@ -751,10 +1566,22 @@ export const FilesView: React.FC<FilesViewProps> = ({
     );
   }
 
+  const backTarget = peekBackTarget(navHistory);
+  const forwardTarget = peekForwardTarget(navHistory);
+
   return (
     <div
       className="_panel files-pane"
       data-testid="side-files"
+      onMouseUp={(e) => {
+        if (e.button === 3 && canGoBackHistory(navHistoryRef.current)) {
+          e.preventDefault();
+          void handleNavigateHistory(-1);
+        } else if (e.button === 4 && canGoForwardHistory(navHistoryRef.current)) {
+          e.preventDefault();
+          void handleNavigateHistory(1);
+        }
+      }}
     >
       {/* Authentic Toolbar (_toolbar) */}
       <FilesToolbar
@@ -763,13 +1590,19 @@ export const FilesView: React.FC<FilesViewProps> = ({
         workspacesList={workspacesList}
         mode={mode}
         showTree={showTree}
-        canToggleTree={mode === 'files' && openFiles.length > 0}
+        canToggleTree={mode === 'files' && (openFiles.length > 0 || !showTree)}
+        canGoBack={canGoBackHistory(navHistory)}
+        canGoForward={canGoForwardHistory(navHistory)}
+        backLabel={backTarget?.displayName ?? null}
+        forwardLabel={forwardTarget?.displayName ?? null}
         gitChanges={gitChanges}
         gitBusy={gitBusy}
         loading={loading || gitLoading}
         statusMessage={statusMessage}
         errorMessage={errorMessage}
         onToggleTree={() => setShowTree((prev) => !prev)}
+        onGoBack={() => void handleNavigateHistory(-1)}
+        onGoForward={() => void handleNavigateHistory(1)}
         onModeChange={setMode}
         onSelectWorkspace={(wsId) => {
           try {
@@ -859,37 +1692,27 @@ export const FilesView: React.FC<FilesViewProps> = ({
               expandedFolders={expandedFolders}
               loadingFolders={loadingFolders}
               activeFileId={activeFileId}
+              activeFolderEntryId={pathToEntryId.get(activeFolderPath) ?? rootEntry?.entryId ?? null}
+              activeFolderPath={activeFolderPath}
+              folderRevealTarget={folderRevealTarget}
               currentWsId={currentWsId}
               resourceId={resourceId}
               loading={loading}
               treeWidth={treeWidth}
+              canMutate={Boolean(currentWsId && currentWsId !== 'global-files')}
               onToggleFolder={handleToggleFolder}
               onOpenFile={handleOpenFile}
               onSplitterPointerDown={handleSplitterPointerDown}
               onRevealFile={handleRevealFile}
               onOpenDefaultApp={handleOpenDefaultApp}
+              onCreateEntry={handleCreateEntry}
+              onRenameEntry={handleRenameEntry}
+              onDeleteEntry={handleDeleteEntry}
             />
           )}
 
-          {/* Code Editor and Viewer Pane */}
+          {/* Code Editor and Media Viewer Pane (Unified Single-Row Header) */}
           <div className="files-main">
-            {/* Hierarchical Breadcrumbs (visible when tree navigation is active) */}
-            {showTree && (
-              <FilesBreadcrumbs
-                workspaceName={activeWorkspace?.name}
-                rootEntry={rootEntry}
-                activeTab={activeTab}
-                activeFolderPath={activeFolderPath}
-                pathToEntryId={pathToEntryId}
-                expandedFolders={expandedFolders}
-                onSelectActiveFile={(entryId) => setActiveFileId(entryId)}
-                onSetActiveFolderPath={setActiveFolderPath}
-                onToggleFolder={(folderId, folderPath) => {
-                  void handleToggleFolder(folderId, folderPath);
-                }}
-              />
-            )}
-
             <CodeEditorPane
               openFiles={openFiles}
               activeFileId={activeFileId}
@@ -902,9 +1725,28 @@ export const FilesView: React.FC<FilesViewProps> = ({
               loadingContent={loadingContent}
               targetLine={targetLine}
               workspaceId={currentWsId}
+              workspaceName={activeWorkspace?.name}
+              rootEntry={rootEntry}
+              activeFolderPath={activeFolderPath}
+              pathToEntryId={pathToEntryId}
+              expandedFolders={expandedFolders}
+              canDeleteActive={Boolean(currentWsId && currentWsId !== 'global-files')}
               onSelectTab={(id) => {
+                const target = openFiles.find((t) => t.entryId === id);
+                if (target && (target.mediaInfo || target.previewData || target.isUnsupportedBinary)) {
+                  setIsEditMode(false);
+                }
                 setActiveFileId(id);
                 setTargetLine(null);
+                if (target && currentWsId) {
+                  recordNavEntry({
+                    kind: 'file',
+                    workspaceId: currentWsId,
+                    entryId: target.entryId,
+                    relativePath: target.relativePath,
+                    displayName: target.name,
+                  });
+                }
               }}
               onCloseTab={handleCloseTab}
               onSave={() => void handleSave()}
@@ -914,7 +1756,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 void openCandidate({
                   candidate: internalPath,
                   workspaceId: currentWsId,
-                  collapseTree: true,
+                  collapseTree: false,
+                  baseRelativePath: activeTab?.relativePath ?? null,
                 });
               }}
               onDiscardAndReload={() => {
@@ -946,6 +1789,15 @@ export const FilesView: React.FC<FilesViewProps> = ({
               }}
               onRevealInExplorer={handleRevealFile}
               onOpenInDefaultApp={handleOpenDefaultApp}
+              onDeleteEntry={handleDeleteEntry}
+              onSetActiveFolderPath={(folderPath) => {
+                setShowTree(true);
+                setActiveFolderPath(folderPath);
+              }}
+              onToggleFolder={(folderId, folderPath) => {
+                setShowTree(true);
+                void handleToggleFolder(folderId, folderPath);
+              }}
             />
           </div>
         </div>

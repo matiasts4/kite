@@ -4,6 +4,54 @@ import { CopyIcon, CheckIcon } from '../chat/ChatIcons';
 import { ListTreeIcon } from './FileIcons';
 import { MermaidDiagram } from '../../ui/MermaidDiagram';
 
+export function resolveMarkdownRelativeCandidate(
+  currentRelativePath: string | null | undefined,
+  href: string
+): string {
+  const trimmed = href.trim();
+  if (!trimmed) return trimmed;
+  if (
+    /^(?:https?|mailto|file|sidecar):/i.test(trimmed) ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\') ||
+    trimmed.startsWith('#')
+  ) {
+    return trimmed;
+  }
+
+  const normalizedCurrent = (currentRelativePath || '').replace(/\\/g, '/');
+  const lastSlash = normalizedCurrent.lastIndexOf('/');
+  const baseSegments =
+    lastSlash > 0 ? normalizedCurrent.slice(0, lastSlash).split('/').filter(Boolean) : [];
+
+  if (baseSegments.length === 0) {
+    return trimmed;
+  }
+
+  // Only rewrite explicit relative segments (./ or ../) unconditionally;
+  // bare workspace-relative links like "src/App.tsx" stay intact for fallback probing.
+  if (!trimmed.startsWith('./') && !trimmed.startsWith('../') && !trimmed.startsWith('.\\') && !trimmed.startsWith('..\\')) {
+    return trimmed;
+  }
+
+  const hashIdx = trimmed.indexOf('#');
+  const pathPart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const hashSuffix = hashIdx >= 0 ? trimmed.slice(hashIdx) : '';
+
+  const resolved = [...baseSegments];
+  for (const seg of pathPart.replace(/\\/g, '/').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (resolved.length > 0) resolved.pop();
+    } else {
+      resolved.push(seg);
+    }
+  }
+  const trailingSlash = /[\\/]$/.test(pathPart) && resolved.length > 0 ? '/' : '';
+  return `${resolved.join('/')}${trailingSlash}${hashSuffix}`;
+}
+
 export interface MarkdownPreviewPaneProps {
   text: string;
   relativePath: string;
@@ -33,22 +81,26 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
 
   // Simple token parser for inline Markdown
   const renderInline = (line: string): React.ReactNode => {
-    // Matches links [label](href), inline code `code`, bold **bold**, italic *italic*
-    const regex = /(\[.*?\]\(.*?\)|\`[^\`]+\`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+    // Matches image links ![alt](href), links [label](href), inline code `code`, bold **bold**, italic *italic*
+    const regex = /(!?\[[^\]]*?\]\([^)]+?\)|\`[^\`]+\`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     const tokens = line.split(regex);
 
     return tokens.map((token, i) => {
-      if (token.startsWith('[') && token.includes('](') && token.endsWith(')')) {
-        const match = token.match(/^\[(.*?)\]\((.*?)\)$/);
+      if ((token.startsWith('![') || token.startsWith('[')) && token.includes('](') && token.endsWith(')')) {
+        const match = token.match(/^(!?)\[(.*?)\]\((.*?)\)$/);
         if (match) {
-          const label = match[1];
-          const href = match[2];
+          const isImageSyntax = match[1] === '!';
+          const rawLabel = match[2].trim();
+          const href = match[3].trim();
+          const fallbackName = href.replace(/\\/g, '/').split('/').filter(Boolean).pop() || href;
+          const label = rawLabel || fallbackName;
           const isExternal = /^https?:\/\//i.test(href) || /^mailto:/i.test(href);
 
           return (
             <a
               key={i}
               href={href}
+              data-markdown-image-link={isImageSyntax ? 'true' : undefined}
               onClick={(e) => {
                 if (!isExternal && onNavigateInternalFile) {
                   e.preventDefault();

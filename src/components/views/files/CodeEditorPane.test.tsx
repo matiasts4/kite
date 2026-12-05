@@ -1,31 +1,100 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { CodeEditorPane, OpenFileTab } from './CodeEditorPane';
+import { CodeEditorPane, type OpenFileTab } from './CodeEditorPane';
+import { rebindOpenFileTabAfterRename } from '../FilesView';
 
-describe('CodeEditorPane', () => {
-  const dummyFile: OpenFileTab = {
-    entryId: 'test.md',
-    name: '03_ARQUITECTURA_AGENTES_Y_PATRONES.md',
-    relativePath: 'documentacion_oficial/03_ARQUITECTURA_AGENTES_Y_PATRONES.md',
-    revision: 'abc1234',
-    draftText: '# Arquitectura de Agentes\n\nEste es un documento de prueba.\n\n## 1. El Mandato Fundamental\nContenido de la seccion.',
-    initialText: '# Arquitectura de Agentes\n\nEste es un documento de prueba.\n\n## 1. El Mandato Fundamental\nContenido de la seccion.',
+function makeTextTab(overrides: Partial<OpenFileTab> = {}): OpenFileTab {
+  return {
+    entryId: 'ent-1',
+    name: 'vite.config.ts',
+    relativePath: 'src/vite.config.ts',
+    revision: 'abcdef1234567890',
+    draftText: 'line 1\nline 2\nline 3',
+    initialText: 'line 1\nline 2\nline 3',
+    encoding: 'utf8',
+    lineEnding: 'lf',
+    ...overrides,
   };
+}
 
-  it('renders markdown file with Rendered/Source and Outline toolbar controls', () => {
-    const onCloseTab = vi.fn();
+describe('CodeEditorPane unified header & media integration', () => {
+  it('renders a single unified header row with breadcrumbs, metadata, and actions', () => {
+    const onReveal = vi.fn();
+    const onOpenDefault = vi.fn();
+    const onToggleEdit = vi.fn();
+    const onDelete = vi.fn();
+    const tab = makeTextTab();
+
     render(
       <CodeEditorPane
-        openFiles={[dummyFile]}
-        activeFileId="test.md"
-        activeTab={dummyFile}
+        openFiles={[tab]}
+        activeFileId={tab.entryId}
+        activeTab={tab}
         isModified={false}
         isSaving={false}
         autoSave={false}
         isEditMode={false}
         fileError={null}
         loadingContent={false}
+        workspaceName="kite"
         onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={onToggleEdit}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+        onRevealInExplorer={onReveal}
+        onOpenInDefaultApp={onOpenDefault}
+        onDeleteEntry={onDelete}
+      />
+    );
+
+    const header = screen.getByTestId('files-unified-header');
+    expect(header).toBeInTheDocument();
+    // Filename appears once inside the unified header breadcrumbs (not duplicated across two header rows)
+    expect(screen.getAllByText('vite.config.ts').length).toBe(1);
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('3 lines');
+    expect(screen.getByTestId('files-status-meta')).toHaveTextContent('3 lines · UTF8 · LF');
+
+    fireEvent.click(screen.getByRole('button', { name: /reveal/i }));
+    expect(onReveal).toHaveBeenCalledWith('src/vite.config.ts');
+
+    fireEvent.click(screen.getByRole('button', { name: /^open$/i }));
+    expect(onOpenDefault).toHaveBeenCalledWith('src/vite.config.ts');
+
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    expect(onToggleEdit).toHaveBeenCalled();
+
+    // Delete requires inline confirmation first
+    fireEvent.click(screen.getByRole('button', { name: 'Delete vite.config.ts' }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^delete$/i }));
+    expect(onDelete).toHaveBeenCalledWith('ent-1', 'src/vite.config.ts', 'vite.config.ts');
+  });
+
+  it('provides an open-files switcher inside the unified header when multiple tabs are open', () => {
+    const tab1 = makeTextTab({ entryId: 'e1', name: 'first.ts', relativePath: 'first.ts' });
+    const tab2 = makeTextTab({ entryId: 'e2', name: 'second.ts', relativePath: 'second.ts' });
+    const onSelectTab = vi.fn();
+    const onCloseTab = vi.fn();
+
+    render(
+      <CodeEditorPane
+        openFiles={[tab1, tab2]}
+        activeFileId="e1"
+        activeTab={tab1}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
         onSave={vi.fn()}
         onToggleAutoSave={vi.fn()}
@@ -36,154 +105,43 @@ describe('CodeEditorPane', () => {
       />
     );
 
-    // Toolbar controls
-    expect(screen.getByText('03_ARQUITECTURA_AGENTES_Y_PATRONES.md')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /rendered/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /source/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /outline/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /edit/i })).toBeInTheDocument();
+    const switcher = screen.getByRole('button', { name: '2 open files' });
+    fireEvent.click(switcher);
 
-    // Outline is not visible initially
-    expect(screen.queryByRole('complementary', { name: /table of contents/i })).not.toBeInTheDocument();
-
-    // Click Outline button to open it
-    const outlineBtn = screen.getByRole('button', { name: /outline/i });
-    fireEvent.click(outlineBtn);
-
-    // Now Outline panel is rendered with the headings from markdown
-    expect(screen.getByRole('complementary', { name: /table of contents/i })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /Arquitectura de Agentes/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /1\. El Mandato Fundamental/i }).length).toBeGreaterThanOrEqual(1);
-
-    // Clicking Outline button again toggles it off
-    fireEvent.click(outlineBtn);
-    expect(screen.queryByRole('complementary', { name: /table of contents/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('menu', { name: 'Open files' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'second.ts' }));
+    expect(onSelectTab).toHaveBeenCalledWith('e2');
   });
 
-  it('switches between Rendered preview and Source code view', () => {
-    render(
-      <CodeEditorPane
-        openFiles={[dummyFile]}
-        activeFileId="test.md"
-        activeTab={dummyFile}
-        isModified={false}
-        isSaving={false}
-        autoSave={false}
-        isEditMode={false}
-        fileError={null}
-        loadingContent={false}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onSave={vi.fn()}
-        onToggleAutoSave={vi.fn()}
-        onToggleEditMode={vi.fn()}
-        onDiscardAndReload={vi.fn()}
-        onReloadFromDisk={vi.fn()}
-        onDraftChange={vi.fn()}
-      />
-    );
-
-    // In preview mode initially
-    expect(screen.getByText('Arquitectura de Agentes')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /outline/i })).toBeInTheDocument();
-
-    // Switch to Source mode
-    const sourceBtn = screen.getByRole('button', { name: /source/i });
-    fireEvent.click(sourceBtn);
-
-    // In Source mode, raw tokens / lines are displayed and Outline button is hidden
-    expect(screen.queryByRole('button', { name: /outline/i })).not.toBeInTheDocument();
-    expect(screen.getByText('Markdown Source')).toBeInTheDocument();
-
-    // Switch back to Rendered mode
-    const renderedBtn = screen.getByRole('button', { name: /rendered/i });
-    fireEvent.click(renderedBtn);
-    expect(screen.getByRole('button', { name: /outline/i })).toBeInTheDocument();
-  });
-
-  it('automatically opens in Source mode if targetLine > 0 is provided, and in Preview mode if targetLine is null', () => {
-    // 1. With targetLine = 2 (e.g. from chat link with line number)
-    const { rerender } = render(
-      <CodeEditorPane
-        openFiles={[dummyFile]}
-        activeFileId="test.md"
-        activeTab={dummyFile}
-        targetLine={2}
-        isModified={false}
-        isSaving={false}
-        autoSave={false}
-        isEditMode={false}
-        fileError={null}
-        loadingContent={false}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onSave={vi.fn()}
-        onToggleAutoSave={vi.fn()}
-        onToggleEditMode={vi.fn()}
-        onDiscardAndReload={vi.fn()}
-        onReloadFromDisk={vi.fn()}
-        onDraftChange={vi.fn()}
-      />
-    );
-
-    // In source mode, Outline button is hidden and Markdown Source indicator is shown
-    expect(screen.queryByRole('button', { name: /outline/i })).not.toBeInTheDocument();
-    expect(screen.getByText('Markdown Source')).toBeInTheDocument();
-
-    // 2. User clicks on a whole document link (targetLine becomes null)
-    rerender(
-      <CodeEditorPane
-        openFiles={[dummyFile]}
-        activeFileId="test.md"
-        activeTab={dummyFile}
-        targetLine={null}
-        isModified={false}
-        isSaving={false}
-        autoSave={false}
-        isEditMode={false}
-        fileError={null}
-        loadingContent={false}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onSave={vi.fn()}
-        onToggleAutoSave={vi.fn()}
-        onToggleEditMode={vi.fn()}
-        onDiscardAndReload={vi.fn()}
-        onReloadFromDisk={vi.fn()}
-        onDraftChange={vi.fn()}
-      />
-    );
-
-    // Now it automatically reverts to Preview mode!
-    expect(screen.getByRole('button', { name: /outline/i })).toBeInTheDocument();
-    expect(screen.getByText('Preview')).toBeInTheDocument();
-  });
-
-  it('renders unsupported card for binary/media files with Reveal and Open Default App actions', () => {
-    const mediaFile: OpenFileTab = {
-      entryId: 'video.mp4',
-      name: 'demo-walkthrough.mp4',
-      relativePath: 'media/demo-walkthrough.mp4',
+  it('displays accurate media metadata instead of 1 line for images and hides Edit button', () => {
+    const imgTab: OpenFileTab = {
+      entryId: 'img-1',
+      name: 'hero.png',
+      relativePath: 'public/hero.png',
       revision: '',
       draftText: '',
       initialText: '',
-      isUnsupportedBinary: true,
+      byteSize: 2048,
+      mediaInfo: {
+        kind: 'image',
+        mime: 'image/png',
+        src: 'http://kite-media.localhost/res-1%2Fimg-1%2Fhero.png',
+        byteSize: 2048,
+      },
     };
-
-    const onRevealInExplorer = vi.fn();
-    const onOpenInDefaultApp = vi.fn();
 
     render(
       <CodeEditorPane
-        openFiles={[mediaFile]}
-        activeFileId="video.mp4"
-        activeTab={mediaFile}
+        openFiles={[imgTab]}
+        activeFileId="img-1"
+        activeTab={imgTab}
         isModified={false}
         isSaving={false}
         autoSave={false}
         isEditMode={false}
         fileError={null}
         loadingContent={false}
+        workspaceName="kite"
         onSelectTab={vi.fn()}
         onCloseTab={vi.fn()}
         onSave={vi.fn()}
@@ -192,28 +150,91 @@ describe('CodeEditorPane', () => {
         onDiscardAndReload={vi.fn()}
         onReloadFromDisk={vi.fn()}
         onDraftChange={vi.fn()}
-        onRevealInExplorer={onRevealInExplorer}
-        onOpenInDefaultApp={onOpenInDefaultApp}
       />
     );
 
-    expect(screen.getAllByText('demo-walkthrough.mp4').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('media/demo-walkthrough.mp4').length).toBeGreaterThanOrEqual(1);
-    expect(
-      screen.getByText(/This binary or media file cannot be previewed directly in Kite/i)
-    ).toBeInTheDocument();
+    expect(screen.getByTestId('files-image-preview')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('PNG · 2.0 KB');
+    expect(screen.getByTestId('files-status-meta')).toHaveTextContent('PNG · 2.0 KB');
+    expect(screen.getByTestId('files-status-meta').textContent).not.toContain('1 line');
+  });
 
-    // Action buttons in unsupported card
-    const revealBtns = screen.getAllByRole('button', { name: /reveal/i });
-    expect(revealBtns.length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(revealBtns[revealBtns.length - 1]);
-    expect(onRevealInExplorer).toHaveBeenCalledWith('media/demo-walkthrough.mp4');
+  it('renders video preview surface for video media tabs', () => {
+    const vidTab: OpenFileTab = {
+      entryId: 'vid-1',
+      name: 'walkthrough.mp4',
+      relativePath: 'video/walkthrough.mp4',
+      revision: '',
+      draftText: '',
+      initialText: '',
+      byteSize: 10 * 1024 * 1024,
+      mediaInfo: {
+        kind: 'video',
+        mime: 'video/mp4',
+        src: 'http://kite-media.localhost/res-1%2Fvid-1%2Fwalkthrough.mp4',
+        byteSize: 10 * 1024 * 1024,
+      },
+    };
 
-    const openBtns = screen.getAllByRole('button', { name: /open/i });
-    expect(openBtns.length).toBeGreaterThanOrEqual(1);
-    // Find the one that specifically opens default app
-    const openDefaultAppBtn = screen.getByRole('button', { name: /open in default app/i });
-    fireEvent.click(openDefaultAppBtn);
-    expect(onOpenInDefaultApp).toHaveBeenCalledWith('media/demo-walkthrough.mp4');
+    render(
+      <CodeEditorPane
+        openFiles={[vidTab]}
+        activeFileId="vid-1"
+        activeTab={vidTab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('files-video-preview')).toBeInTheDocument();
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('MP4 · 10.0 MB');
+    expect(screen.getByTestId('files-status-meta')).toHaveTextContent('MP4 · 10.0 MB');
+  });
+
+  it('rebinds kite-media src URL when renaming an open media tab or its parent folder', () => {
+    const vidTab: OpenFileTab = {
+      entryId: 'old-entry',
+      name: 'demo.mp4',
+      relativePath: 'media/demo.mp4',
+      revision: '',
+      draftText: '',
+      initialText: '',
+      byteSize: 4096,
+      mediaInfo: {
+        kind: 'video',
+        mime: 'video/mp4',
+        src: 'http://kite-media.localhost/res-1%2Fold-entry%2Fdemo.mp4',
+        byteSize: 4096,
+      },
+    };
+
+    const rebound = rebindOpenFileTabAfterRename(
+      vidTab,
+      'res-1',
+      'new-entry',
+      'intro.mp4',
+      'clips/intro.mp4'
+    );
+
+    expect(rebound.entryId).toBe('new-entry');
+    expect(rebound.name).toBe('intro.mp4');
+    expect(rebound.relativePath).toBe('clips/intro.mp4');
+    expect(rebound.mediaInfo?.src).toContain('new-entry');
+    expect(rebound.mediaInfo?.src).toContain('intro.mp4');
+    expect(rebound.mediaInfo?.src).not.toContain('old-entry');
   });
 });

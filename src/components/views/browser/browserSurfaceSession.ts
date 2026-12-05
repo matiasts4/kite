@@ -100,6 +100,19 @@ function sameEmulatedViewport(
   return left.width === right.width && left.height === right.height && left.mobile === right.mobile;
 }
 
+function sameNavigationError(
+  left: BrowserSurfaceView['navigationError'],
+  right: BrowserSurfaceView['navigationError']
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return (
+    left.code === right.code &&
+    left.url === right.url &&
+    left.occurredAtMs === right.occurredAtMs
+  );
+}
+
 function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean {
   return (
     left.schemaVersion === right.schemaVersion &&
@@ -121,6 +134,8 @@ function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean 
     left.pauseReason === right.pauseReason &&
     left.takeoverRequested === right.takeoverRequested &&
     left.isolated === right.isolated &&
+    (left.zoomFactor ?? 1) === (right.zoomFactor ?? 1) &&
+    sameNavigationError(left.navigationError, right.navigationError) &&
     sameEmulatedViewport(left.emulatedViewport, right.emulatedViewport)
   );
 }

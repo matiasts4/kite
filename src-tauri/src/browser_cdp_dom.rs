@@ -1187,6 +1187,279 @@ pub const REMOVE_LIVE_AGENT_OVERLAY_JS: &str = r#"(() => {
   return true;
 })()"#;
 
+pub const REMOVE_ELEMENT_PICKER_JS: &str = r#"(() => {
+  if (window.__kiteElementPickerCleanup) {
+    try { window.__kiteElementPickerCleanup(); } catch {}
+    try { delete window.__kiteElementPickerCleanup; } catch {}
+  }
+  const host = document.getElementById('kite-element-picker-overlay');
+  if (host) host.remove();
+  return true;
+})()"#;
+
+/// Builds a Shadow-DOM Element Picker overlay that highlights hovered elements,
+/// intercepts click to capture selector/HTML/styles/rect, and reports back via
+/// the nonce-verified `__kiteElementPicker` CDP binding.
+pub fn build_element_picker_script(nonce: &str) -> String {
+    let nonce_j = serde_json::to_string(nonce).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(() => {{
+  if (window.__kiteElementPickerCleanup) {{
+    try {{ window.__kiteElementPickerCleanup(); }} catch {{}}
+  }}
+  const host = document.createElement('div');
+  host.id = 'kite-element-picker-overlay';
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+  const root = host.attachShadow({{ mode: 'open' }});
+  const style = document.createElement('style');
+  style.textContent = `
+    #box {{
+      position: fixed;
+      box-sizing: border-box;
+      border: 2px solid #5c8fff;
+      background: rgba(92, 143, 255, 0.14);
+      border-radius: 4px;
+      pointer-events: none;
+      display: none;
+      transition: left 40ms ease, top 40ms ease, width 40ms ease, height 40ms ease;
+    }}
+    #tag {{
+      position: fixed;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(16, 20, 30, 0.94);
+      color: #eef3ff;
+      border: 1px solid rgba(92, 143, 255, 0.65);
+      font: 600 11px/14px ui-monospace, SFMono-Regular, Menlo, monospace;
+      pointer-events: none;
+      white-space: nowrap;
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: none;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    }}
+    #banner {{
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      border-radius: 9999px;
+      background: rgba(16, 20, 30, 0.94);
+      color: #eef3ff;
+      border: 1px solid rgba(92, 143, 255, 0.7);
+      font: 600 11px/14px system-ui, -apple-system, sans-serif;
+      pointer-events: none;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+      white-space: nowrap;
+    }}
+  `;
+  root.appendChild(style);
+  const box = document.createElement('div');
+  box.id = 'box';
+  const tag = document.createElement('div');
+  tag.id = 'tag';
+  const banner = document.createElement('div');
+  banner.id = 'banner';
+  banner.textContent = 'Select an element to attach to chat — Esc to cancel';
+  root.appendChild(box);
+  root.appendChild(tag);
+  root.appendChild(banner);
+  (document.documentElement || document.body).appendChild(host);
+
+  const cssEscape = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1'));
+  const buildSelector = (el) => {{
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) return '#' + cssEscape(el.id);
+    const tid = el.getAttribute && (el.getAttribute('data-testid') || el.getAttribute('data-test-id'));
+    if (tid) return '[data-testid="' + tid.replace(/"/g, '\\"') + '"]';
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && parts.length < 5) {{
+      let part = cur.tagName.toLowerCase();
+      if (cur.id) {{
+        parts.unshift('#' + cssEscape(cur.id));
+        break;
+      }}
+      const cls = typeof cur.className === 'string'
+        ? cur.className.trim().split(/\s+/).filter((c) => c && c.length <= 28 && !/:/.test(c)).slice(0, 2)
+        : [];
+      if (cls.length) part += '.' + cls.map(cssEscape).join('.');
+      const parent = cur.parentElement;
+      if (parent) {{
+        const same = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (same.length > 1) {{
+          part += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+        }}
+      }}
+      parts.unshift(part);
+      cur = parent;
+    }}
+    return parts.join(' > ');
+  }};
+
+  let currentEl = null;
+  const onMove = (e) => {{
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    if (!target || target === host || host.contains(target)) return;
+    currentEl = target;
+    const r = target.getBoundingClientRect();
+    box.style.display = 'block';
+    box.style.left = r.left + 'px';
+    box.style.top = r.top + 'px';
+    box.style.width = Math.max(2, r.width) + 'px';
+    box.style.height = Math.max(2, r.height) + 'px';
+    const idPart = target.id ? '#' + target.id : '';
+    const clsPart = typeof target.className === 'string' && target.className.trim()
+      ? '.' + target.className.trim().split(/\s+/).slice(0, 2).join('.')
+      : '';
+    tag.textContent = target.tagName.toLowerCase() + idPart + clsPart + ' · ' + Math.round(r.width) + '×' + Math.round(r.height);
+    tag.style.display = 'block';
+    const topPos = r.top >= 28 ? r.top - 24 : Math.min(window.innerHeight - 26, r.bottom + 6);
+    tag.style.left = Math.max(6, Math.min(window.innerWidth - 260, r.left)) + 'px';
+    tag.style.top = Math.max(6, topPos) + 'px';
+  }};
+
+  const cleanup = () => {{
+    window.removeEventListener('mousemove', onMove, true);
+    window.removeEventListener('mousedown', onMouseDown, true);
+    window.removeEventListener('click', onClick, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    const existing = document.getElementById('kite-element-picker-overlay');
+    if (existing) existing.remove();
+    try {{ delete window.__kiteElementPickerCleanup; }} catch {{}}
+  }};
+
+  const emitBinding = (obj) => {{
+    try {{
+      if (typeof window.__kiteElementPicker === 'function') {{
+        window.__kiteElementPicker(JSON.stringify(obj));
+      }}
+    }} catch {{}}
+  }};
+
+  const onMouseDown = (e) => {{
+    e.preventDefault();
+    e.stopPropagation();
+  }};
+
+  const onClick = (e) => {{
+    e.preventDefault();
+    e.stopPropagation();
+    const target = currentEl || document.elementFromPoint(e.clientX, e.clientY);
+    cleanup();
+    if (!target || target === host) {{
+      emitBinding({{ nonce: {nonce_j}, action: 'cancel' }});
+      return;
+    }}
+    const r = target.getBoundingClientRect();
+    const cs = window.getComputedStyle(target);
+    const outer = String(target.outerHTML || '').replace(/\s+/g, ' ').trim();
+    const text = String(target.innerText || target.textContent || '').replace(/\s+/g, ' ').trim();
+    emitBinding({{
+      nonce: {nonce_j},
+      action: 'pick',
+      url: location.href,
+      title: document.title || '',
+      tag: target.tagName.toLowerCase(),
+      selector: buildSelector(target),
+      text: text.slice(0, 240),
+      outerHtml: outer.slice(0, 900),
+      rect: {{
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height)
+      }},
+      styles: {{
+        display: cs.display,
+        color: cs.color,
+        backgroundColor: cs.backgroundColor,
+        fontSize: cs.fontSize,
+        fontFamily: cs.fontFamily,
+        padding: cs.padding,
+        margin: cs.margin,
+        borderRadius: cs.borderRadius
+      }}
+    }});
+  }};
+
+  const onKeyDown = (e) => {{
+    if (e.key === 'Escape') {{
+      e.preventDefault();
+      e.stopPropagation();
+      cleanup();
+      emitBinding({{ nonce: {nonce_j}, action: 'cancel' }});
+    }}
+  }};
+
+  window.__kiteElementPickerCleanup = cleanup;
+  window.addEventListener('mousemove', onMove, true);
+  window.addEventListener('mousedown', onMouseDown, true);
+  window.addEventListener('click', onClick, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  return true;
+}})()"#
+    )
+}
+
+pub const READ_PAGE_SELECTION_JS: &str = r#"(() => {
+  const sel = window.getSelection ? String(window.getSelection().toString() || '').trim() : '';
+  return JSON.stringify({
+    text: sel.slice(0, 2000),
+    url: location.href || '',
+    title: document.title || ''
+  });
+})()"#;
+
+pub const READ_WEB_STORAGE_JS: &str = r#"(() => {
+  const readStore = (store) => {
+    const out = [];
+    try {
+      const len = Math.min(store.length, 60);
+      for (let i = 0; i < len; i++) {
+        const key = store.key(i);
+        if (key !== null) {
+          const val = String(store.getItem(key) || '');
+          out.push({ key, value: val.slice(0, 300), truncated: val.length > 300 });
+        }
+      }
+    } catch {}
+    return out;
+  };
+  return JSON.stringify({
+    origin: location.origin || '',
+    localStorage: readStore(window.localStorage),
+    sessionStorage: readStore(window.sessionStorage)
+  });
+})()"#;
+
+pub const CLEAR_WEB_STORAGE_JS: &str = r#"(() => {
+  let clearedLocal = false;
+  let clearedSession = false;
+  try { window.localStorage.clear(); clearedLocal = true; } catch {}
+  try { window.sessionStorage.clear(); clearedSession = true; } catch {}
+  return JSON.stringify({ clearedLocal, clearedSession });
+})()"#;
+
+pub const READ_PERFORMANCE_TIMING_JS: &str = r#"(() => {
+  const nav = performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+  const paints = performance.getEntriesByType ? performance.getEntriesByType('paint') : [];
+  const fcp = paints.find((p) => p.name === 'first-contentful-paint');
+  const lcpEntries = performance.getEntriesByType ? performance.getEntriesByType('largest-contentful-paint') : [];
+  const lcp = lcpEntries && lcpEntries.length ? lcpEntries[lcpEntries.length - 1] : null;
+  return JSON.stringify({
+    url: location.href || '',
+    domNodes: document.getElementsByTagName('*').length,
+    ttfbMs: nav ? Math.round(nav.responseStart - nav.requestStart) : null,
+    domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : null,
+    loadEventMs: nav ? Math.round(nav.loadEventEnd) : null,
+    fcpMs: fcp ? Math.round(fcp.startTime) : null,
+    lcpMs: lcp ? Math.round(lcp.startTime) : null
+  });
+})()"#;
+
 pub fn build_host_facts_receipt(surface_id: &str, url: &str, facts: &TabHostFacts) -> Value {
     json!({
         "surfaceId": surface_id,
@@ -1480,5 +1753,18 @@ mod tests {
         assert!(SCAN_INTERACTIVE_GEOMETRY_JS.contains("kite-input-shield"));
         assert!(SCAN_INTERACTIVE_GEOMETRY_JS.contains("kite-stop-pill"));
         assert!(SCAN_INTERACTIVE_GEOMETRY_JS.contains("prevStopPe"));
+    }
+
+    #[test]
+    fn builds_element_picker_script_with_nonce_and_shadow_dom() {
+        let script = build_element_picker_script("picker-nonce-42");
+        assert!(script.contains("kite-element-picker-overlay"));
+        assert!(script.contains("attachShadow"));
+        assert!(script.contains("__kiteElementPicker"));
+        assert!(script.contains("picker-nonce-42"));
+        assert!(REMOVE_ELEMENT_PICKER_JS.contains("__kiteElementPickerCleanup"));
+        assert!(READ_PAGE_SELECTION_JS.contains("getSelection"));
+        assert!(READ_WEB_STORAGE_JS.contains("localStorage"));
+        assert!(READ_PERFORMANCE_TIMING_JS.contains("domContentLoadedEventEnd"));
     }
 }

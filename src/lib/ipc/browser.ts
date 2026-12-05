@@ -11,6 +11,7 @@ export interface BrowserOwnerRef {
   workspaceId: string;
   paneId: string;
   descriptorId: string;
+  ownerThreadId?: string | null;
 }
 
 export interface BrowserTargetRef extends BrowserOwnerRef {
@@ -32,7 +33,12 @@ export type BrowserControlAction =
   | 'openExternal'
   | 'startDesignMode'
   | 'stopDesignMode'
-  | 'resetViewport';
+  | 'resetViewport'
+  | 'openDevTools'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'zoomReset'
+  | 'quoteSelection';
 
 export async function createBrowserSurface(
   url: string,
@@ -40,16 +46,22 @@ export async function createBrowserSurface(
   visible = true,
   workspaceId: string | null = null,
   surfaceId = 'b0000000-0000-4000-8000-000000000001',
-  descriptorId = 'browser-main'
+  descriptorId = 'browser-main',
+  ownerThreadId: string | null = null
 ): Promise<BrowserSurfaceView> {
+  const normalizedThreadId =
+    typeof ownerThreadId === 'string' && ownerThreadId.trim().length > 0
+      ? ownerThreadId.trim()
+      : null;
   return invokeCommand<BrowserSurfaceView>('create_browser_surface', {
     supportedSchemaVersion: 1,
     owner: {
-      scope: 'workspace',
+      scope: normalizedThreadId ? 'thread' : 'workspace',
       workspaceId,
       windowLabel: 'main',
       descriptorId,
       surfaceId,
+      ...(normalizedThreadId ? { ownerThreadId: normalizedThreadId } : {}),
     },
     target: {
       surfaceId,
@@ -57,6 +69,7 @@ export async function createBrowserSurface(
     },
     surfaceId,
     descriptorId,
+    ...(normalizedThreadId ? { ownerThreadId: normalizedThreadId } : {}),
     url,
     bounds,
     visible,
@@ -145,12 +158,20 @@ export interface BrowserScreenshotCaptureResult {
 }
 
 export async function listBrowserSurfaces(
-  workspaceId?: string | null
+  workspaceId?: string | null,
+  options?: { ownerThreadId?: string | null; scope?: 'code' | 'thread' }
 ): Promise<{ surfaces: BrowserSurfaceView[] }> {
-  return invokeCommand<{ surfaces: BrowserSurfaceView[] }>('list_browser_surfaces', {
+  const payload: Record<string, unknown> = {
     supportedSchemaVersion: 1,
     workspaceId: workspaceId ?? null,
-  });
+  };
+  if (options?.ownerThreadId !== undefined) {
+    payload.ownerThreadId = options.ownerThreadId;
+  }
+  if (options?.scope !== undefined) {
+    payload.scope = options.scope;
+  }
+  return invokeCommand<{ surfaces: BrowserSurfaceView[] }>('list_browser_surfaces', payload);
 }
 
 export async function takeoverBrowserSurface(
@@ -252,10 +273,42 @@ export async function resolveBrowserApproval(params: {
   });
 }
 
+export interface BrowserPolicyUpdatePatch {
+  autoAllowDiscoveredLoopback?: boolean;
+  allowCrossOriginIframes?: boolean;
+  jsEvalPolicy?: 'ask' | 'allow' | 'deny';
+  addAllowRule?: string;
+  addDenyRule?: string;
+  removeRule?: string;
+  allowJsEvalDomain?: string;
+  removeJsEvalDomain?: string;
+  addDownloadAllowRule?: string;
+  addDownloadDenyRule?: string;
+  removeDownloadRule?: string;
+  downloadDir?: string | null;
+}
+
+export async function getBrowserPolicy(): Promise<{
+  ok: boolean;
+  policy?: BrowserActuationPolicy;
+  error?: string;
+}> {
+  return invokeCommand('get_browser_policy');
+}
+
 export async function updateBrowserPolicy(
-  policy: BrowserActuationPolicy
+  patch: BrowserPolicyUpdatePatch
 ): Promise<{ ok: boolean; policy?: BrowserActuationPolicy; error?: string }> {
-  return invokeCommand('update_browser_policy', { policy });
+  return invokeCommand('update_browser_policy', { ...patch });
+}
+
+export async function clearBrowserSessionData(): Promise<{
+  ok: boolean;
+  clearedSurfaces?: number;
+  clearedProfile?: boolean;
+  error?: string;
+}> {
+  return invokeCommand('clear_browser_session_data');
 }
 
 export async function getBrowserCostMetrics(params?: {

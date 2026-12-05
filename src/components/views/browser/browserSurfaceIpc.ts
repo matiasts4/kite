@@ -14,7 +14,15 @@ import type { BrowserSurfaceApi } from './browserSurfaceSession';
 
 export const browserSurfaceApi: BrowserSurfaceApi = {
   create: ({ owner, url, bounds, visible }) =>
-    createBrowserSurface(url, bounds, visible, owner.workspaceId, owner.paneId, owner.descriptorId),
+    createBrowserSurface(
+      url,
+      bounds,
+      visible,
+      owner.workspaceId,
+      owner.paneId,
+      owner.descriptorId,
+      owner.ownerThreadId ?? null
+    ),
   navigate: ({ target, url }) => navigateBrowserSurface(target.surfaceId, target.descriptorId, url),
   control: ({ target, action }) => controlBrowserSurface(target.surfaceId, target.descriptorId, action),
   read: ({ target }) => readBrowserSurface(target.surfaceId, target.descriptorId),

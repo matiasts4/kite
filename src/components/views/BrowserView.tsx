@@ -16,12 +16,14 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   CameraIcon,
+  CodeIcon,
   EarthIcon,
   ExternalLinkIcon,
   HandIcon,
   LockKeyholeIcon,
   MonitorIcon,
   PlayIcon,
+  QuoteIcon,
   RotateCcwIcon,
   RotateCwIcon,
   ServerIcon,
@@ -34,15 +36,24 @@ import {
 } from './browser/browserIcons';
 import {
   BROWSER_ADDRESS_MAX_LENGTH,
-  BROWSER_QUICK_DESTINATIONS,
   browserAddressLabel,
 } from './browser/browserAddress';
 import { fitDeviceBounds, getDeviceDimensions } from './browser/browserGeometry';
-import { getBrowserSurfaceSession } from './browser/browserSurfaceRegistry';
+import {
+  getBrowserSurfaceSession,
+  getCachedScopeSurfaces,
+  setCachedScopeSurfaces,
+  surfaceMatchesBrowserScope,
+} from './browser/browserSurfaceRegistry';
+import { threadIdFromDockScopeKey, type DockScopeKey } from '../dock/dockScopeStore';
 import { useBrowserAttachAndBackdrop } from './browser/useBrowserAttachAndBackdrop';
+import { useBrowserContextActions } from './browser/useBrowserContextActions';
 import { BrowserTabBar } from './browser/BrowserTabBar';
 import { BrowserApprovalBanner } from './browser/BrowserApprovalBanner';
 import { BrowserCostStrip } from './browser/BrowserCostStrip';
+import { BrowserNavigationError } from './browser/BrowserNavigationError';
+import { BrowserServersPopover } from './browser/BrowserServersPopover';
+import { BrowserStartScreen } from './browser/BrowserStartScreen';
 import { useBrowserApprovalsAndCost } from './browser/useBrowserApprovalsAndCost';
 import { useIsBrowserOccluded } from '../../lib/browserOcclusion';
 import './browser.css';
@@ -60,6 +71,7 @@ export interface BrowserScreenshotEventDetail {
 
 export interface BrowserViewProps {
   workspaceId: string | null;
+  scopeKey?: DockScopeKey | null;
   isOccluded?: boolean;
 }
 
@@ -85,8 +97,15 @@ function upsertSurfaceList(
   return next;
 }
 
-export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOccluded = false }) => {
-  const session = useMemo(() => getBrowserSurfaceSession(workspaceId), [workspaceId]);
+export const BrowserView: React.FC<BrowserViewProps> = ({
+  workspaceId,
+  scopeKey = null,
+  isOccluded = false,
+}) => {
+  const session = useMemo(
+    () => getBrowserSurfaceSession(workspaceId, scopeKey),
+    [workspaceId, scopeKey]
+  );
   const { viewport, phase, view, busy, error } = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot
@@ -94,7 +113,9 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   const [addressInput, setAddressInput] = useState<string>('');
   const [startInput, setStartInput] = useState<string>('');
   const [isEditingAddress, setIsEditingAddress] = useState<boolean>(false);
-  const [surfaces, setSurfaces] = useState<BrowserSurfaceView[]>([]);
+  const [surfaces, setSurfaces] = useState<BrowserSurfaceView[]>(() =>
+    getCachedScopeSurfaces(workspaceId, scopeKey)
+  );
   const [discoveredServers, setDiscoveredServers] = useState<DiscoveredBrowserServer[]>([]);
   const [serversOpen, setServersOpen] = useState<boolean>(false);
   const [discoveringServers, setDiscoveringServers] = useState<boolean>(false);
@@ -125,16 +146,20 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   } = useBrowserApprovalsAndCost(surfaces, flashNotice);
 
   const globalOccluded = useIsBrowserOccluded();
-  const localOccluded = isOccluded || serversOpen;
+  const hasNavError = Boolean(view?.navigationError);
+  const localOccluded = isOccluded || serversOpen || hasNavError;
   const effectiveOccluded = localOccluded || globalOccluded;
-  const { freezeFrameSrc, onMouseLeavePane, invalidateFreezeFrame } = useBrowserAttachAndBackdrop({
-    session,
-    view,
-    phase,
-    surfaces,
-    workspaceId,
-    effectiveOccluded,
-  });
+  const { freezeFrameSrc, freezeFrame, onMouseLeavePane, invalidateFreezeFrame } =
+    useBrowserAttachAndBackdrop({
+      session,
+      view,
+      phase,
+      surfaces,
+      workspaceId,
+      scopeKey,
+      effectiveOccluded,
+      anchorRef,
+    });
 
   useEffect(() => {
     return () => {
@@ -145,17 +170,45 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   // Keep active view synced into our multi-tab list without stealing focus from user tabs.
   useEffect(() => {
     if (!view) return;
-    setSurfaces((prev) => upsertSurfaceList(prev, view));
-  }, [view]);
+    setSurfaces((prev) => {
+      const next = upsertSurfaceList(prev, view);
+      setCachedScopeSurfaces(workspaceId, scopeKey, next);
+      return next;
+    });
+  }, [view, workspaceId, scopeKey]);
 
-  // Hydrate open user + parallel agent surfaces and listen for native live status updates.
+  // Hydrate open user + parallel agent surfaces for this scope and listen for native live status updates.
   useEffect(() => {
     let active = true;
+    setIsEditingAddress(false);
+    setServersOpen(false);
+    setActionNotice(null);
+    setSurfaces(getCachedScopeSurfaces(workspaceId, scopeKey));
+    const ownerThreadId = scopeKey ? threadIdFromDockScopeKey(scopeKey) : null;
+    const browserScope: 'code' | 'thread' | undefined = scopeKey
+      ? scopeKey === 'code'
+        ? 'code'
+        : 'thread'
+      : undefined;
+
     const loadSurfaces = async () => {
       try {
-        const res = await listBrowserSurfaces(workspaceId);
+        const res =
+          scopeKey !== null
+            ? await listBrowserSurfaces(workspaceId, {
+                ownerThreadId,
+                scope: browserScope,
+              })
+            : await listBrowserSurfaces(workspaceId);
         if (!active) return;
-        const incoming = Array.isArray(res?.surfaces) ? res.surfaces : [];
+        const rawIncoming = Array.isArray(res?.surfaces) ? res.surfaces : [];
+        const incoming =
+          scopeKey !== null
+            ? rawIncoming.filter((item) =>
+                surfaceMatchesBrowserScope(item, workspaceId, scopeKey)
+              )
+            : rawIncoming;
+        setCachedScopeSurfaces(workspaceId, scopeKey, incoming);
         setSurfaces(incoming);
         const currentView = session.getSnapshot().view;
         if (currentView) {
@@ -175,10 +228,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
       void listen<BrowserSurfaceView>('browser:surface-updated', (event) => {
         if (!active || !event.payload?.surfaceId) return;
         const updated = event.payload;
-        if (workspaceId && updated.workspaceId && updated.workspaceId !== workspaceId) {
+        if (!surfaceMatchesBrowserScope(updated, workspaceId, scopeKey)) {
           return;
         }
-        setSurfaces((prev) => upsertSurfaceList(prev, updated));
+        setSurfaces((prev) => {
+          const next = upsertSurfaceList(prev, updated);
+          setCachedScopeSurfaces(workspaceId, scopeKey, next);
+          return next;
+        });
         session.syncView(updated);
       })
         .then((fn) => {
@@ -194,7 +251,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
         const closedId = event.payload.surfaceId;
         invalidateFreezeFrame(closedId);
         session.handleExternalClose(closedId);
-        setSurfaces((prev) => prev.filter((item) => item.surfaceId !== closedId));
+        setSurfaces((prev) => {
+          const next = prev.filter((item) => item.surfaceId !== closedId);
+          setCachedScopeSurfaces(workspaceId, scopeKey, next);
+          return next;
+        });
       })
         .then((fn) => {
           if (active) unlistenClosed = fn;
@@ -210,7 +271,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
       unlistenUpdated?.();
       unlistenClosed?.();
     };
-  }, [workspaceId, session, invalidateFreezeFrame]);
+  }, [workspaceId, scopeKey, session, invalidateFreezeFrame]);
 
   const refreshLocalServers = useCallback(async () => {
     setDiscoveringServers(true);
@@ -225,12 +286,13 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
     }
   }, [flashNotice]);
 
-  // Auto-discover local dev servers when viewing the start screen.
+  // Auto-discover local dev servers when viewing the start screen or a localhost connection error.
+  const navErrorIsLocalhost = Boolean(view?.navigationError?.isLocalhost);
   useEffect(() => {
-    if (phase === 'blank') {
+    if (phase === 'blank' || navErrorIsLocalhost) {
       void refreshLocalServers();
     }
-  }, [phase, refreshLocalServers]);
+  }, [phase, navErrorIsLocalhost, refreshLocalServers]);
 
   // Keep anchor mounted permanently while attached; only local pane occlusion alters session visibility.
   const localOccludedRef = useRef<boolean>(localOccluded);
@@ -318,6 +380,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
   const handleCloseTab = async (surface: BrowserSurfaceView): Promise<void> => {
     invalidateFreezeFrame(surface.surfaceId);
     const remaining = surfaces.filter((item) => item.surfaceId !== surface.surfaceId);
+    setCachedScopeSurfaces(workspaceId, scopeKey, remaining);
     setSurfaces(remaining);
     if (view?.surfaceId === surface.surfaceId) {
       if (remaining.length > 0) {
@@ -397,11 +460,27 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
     }
   };
 
+  const { onPaneKeyDown } = useBrowserContextActions({
+    activeSurface: view,
+    busy,
+    onControl: control,
+    onFocusAddress: () => setIsEditingAddress(true),
+    onNewTab: handleNewTab,
+    onCloseActiveTab: () => {
+      if (view) void handleCloseTab(view);
+    },
+    onFlashNotice: flashNotice,
+  });
+
+  const zoomFactor = view?.zoomFactor ?? 1;
+  const showZoomPill = Boolean(view && Math.abs(zoomFactor - 1) > 0.01);
+
   return (
     <div
       className="browser-pane-host"
       data-testid="app-browser-pane"
       onMouseLeave={onMouseLeavePane}
+      onKeyDown={onPaneKeyDown}
     >
       {/* Multi-tab strip showing user tabs and parallel agent tabs */}
       <BrowserTabBar
@@ -616,18 +695,59 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
           </button>
         )}
 
-        {/* Toggle Design Mode (Element Picker) */}
+        {/* Toggle Element Picker (Select Element -> Chat) */}
         <button
           aria-label="Select element"
           aria-pressed={designMode}
           className="browser-design-mode"
+          data-testid="browser-element-picker-btn"
           data-variant="toolbar"
           disabled={!view || busy}
           onClick={() => void session.setDesignMode(!designMode)}
-          title={designMode ? 'Stop selecting elements' : 'Select element — copy it for your agent'}
+          title={designMode ? 'Stop selecting elements (Esc)' : 'Select element — attach to active chat'}
           type="button"
         >
           <SquareMousePointerIcon size={12} />
+        </button>
+
+        {/* Quote Selected Text to Active Thread */}
+        <button
+          aria-label="Quote selected text to chat"
+          className="browser-toolbar-action"
+          data-testid="browser-quote-selection-btn"
+          disabled={!view || busy}
+          onClick={() => control('quoteSelection')}
+          title="Quote selected text to active chat (Ctrl+Shift+L)"
+          type="button"
+        >
+          <QuoteIcon size={12} />
+        </button>
+
+        {/* Zoom Indicator / Reset Pill (visible only when zoomed) */}
+        {showZoomPill && (
+          <button
+            type="button"
+            className="browser-toolbar-pill"
+            data-testid="browser-zoom-reset-btn"
+            disabled={busy}
+            onClick={() => control('zoomReset')}
+            title="Reset page zoom to 100% (Ctrl+0)"
+          >
+            <span>{Math.round(zoomFactor * 100)}%</span>
+          </button>
+        )}
+
+        {/* Open Page DevTools */}
+        <button
+          aria-label="Open DevTools"
+          className="browser-toolbar-action"
+          data-testid="browser-devtools-btn"
+          disabled={!view || busy}
+          onClick={() => control('openDevTools')}
+          title="Open DevTools (F12)"
+          type="button"
+        >
+          <CodeIcon size={12} />
         </button>
 
         {/* Open in external browser */}
@@ -720,48 +840,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
 
       {/* Local Servers Quick-Picker Popover */}
       {serversOpen && (
-        <div
-          className="browser-servers-popover"
-          role="dialog"
-          aria-label="Local dev servers"
-          data-testid="browser-servers-popover"
-        >
-          <div className="browser-servers-popover__header">
-            <span>Local Dev Servers</span>
-            <button
-              type="button"
-              className="browser-servers-popover__refresh"
-              disabled={discoveringServers}
-              onClick={() => void refreshLocalServers()}
-            >
-              {discoveringServers ? 'Scanning…' : 'Rescan'}
-            </button>
-          </div>
-          {discoveredServers.length === 0 ? (
-            <p className="browser-servers-popover__empty">
-              {discoveringServers
-                ? 'Probing local loopback dev ports…'
-                : 'No local dev servers detected on common ports.'}
-            </p>
-          ) : (
-            <ul className="browser-servers-popover__list">
-              {discoveredServers.map((srv) => (
-                <li key={srv.url}>
-                  <button
-                    type="button"
-                    className="browser-servers-popover__item"
-                    onClick={() => openAddress(srv.url)}
-                  >
-                    <span className="browser-servers-popover__url">{srv.url}</span>
-                    <span className="browser-servers-popover__meta">
-                      {srv.titleHint || srv.frameworkHint || 'Local server'} · :{srv.port}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <BrowserServersPopover
+          servers={discoveredServers}
+          discovering={discoveringServers}
+          onRescan={() => void refreshLocalServers()}
+          onSelect={openAddress}
+        />
       )}
 
       {/* Main Page Area */}
@@ -770,7 +854,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
       >
         <div className="browser-runtime">
           {/* Decoded underlay behind native WebView2 HWND to prevent flicker on popover occlusion */}
-          {phase === 'ready' && freezeFrameSrc && (
+          {phase === 'ready' && !hasNavError && freezeFrameSrc && (
             <div
               className={`browser-freeze-backdrop${effectiveOccluded ? ' browser-freeze-backdrop--occluded' : ''}`}
               data-testid={effectiveOccluded ? 'browser-freeze-backdrop' : 'browser-freeze-underlay'}
@@ -792,9 +876,34 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
                 src={freezeFrameSrc}
                 alt=""
                 decoding="sync"
-                className="browser-freeze-backdrop__img"
+                className={`browser-freeze-backdrop__img${
+                  freezeFrame?.width && freezeFrame?.height && !showDevicePreview
+                    ? ' browser-freeze-backdrop__img--sized'
+                    : ''
+                }`}
+                style={
+                  freezeFrame?.width && freezeFrame?.height && !showDevicePreview
+                    ? { width: freezeFrame.width, height: freezeFrame.height }
+                    : undefined
+                }
               />
             </div>
+          )}
+
+          {/* Native Kite-themed error screen when page fails to reach host/server */}
+          {phase === 'ready' && view?.navigationError && (
+            <BrowserNavigationError
+              error={view.navigationError}
+              canGoBack={Boolean(view.canGoBack)}
+              busy={busy}
+              discoveredServers={discoveredServers}
+              discoveringServers={discoveringServers}
+              onRetry={() => control('reload')}
+              onBack={() => control('back')}
+              onOpenExternal={(url) => openExternalLink(url)}
+              onRescanServers={() => void refreshLocalServers()}
+              onOpenServer={(url) => openAddress(url)}
+            />
           )}
 
           {/* Native WebView2 Mounting Anchor (Bounds Reference & Device Frame Overlay) */}
@@ -832,70 +941,15 @@ export const BrowserView: React.FC<BrowserViewProps> = ({ workspaceId, isOcclude
 
           {/* Initial Blank Start Screen */}
           {phase === 'blank' && (
-            <div className="browser-start">
-              <EarthIcon size={32} className="browser-start__icon" />
-              <div>
-                <h2>Browser</h2>
-                <p>One browser for every mode. It keeps its page when you switch between Agent, Code and Thread.</p>
-              </div>
-              <form
-                className="browser-start__form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  openAddress(startInput);
-                }}
-              >
-                <label className="sr-only" htmlFor="browser-address-app-browser">
-                  Address or search
-                </label>
-                <input
-                  id="browser-address-app-browser"
-                  maxLength={BROWSER_ADDRESS_MAX_LENGTH}
-                  onChange={(e) => setStartInput(e.target.value)}
-                  placeholder="Address or search"
-                  spellCheck={false}
-                  value={startInput}
-                />
-                <button aria-label="Open address" disabled={busy} type="submit">
-                  <ArrowRightIcon size={14} />
-                </button>
-              </form>
-              {discoveredServers.length > 0 && (
-                <fieldset className="browser-start__servers" data-testid="browser-start-servers">
-                  <legend className="browser-start__servers-label">Detected local servers</legend>
-                  <div className="browser-start__quick">
-                    {discoveredServers.map((srv) => (
-                      <button
-                        key={srv.url}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => openAddress(srv.url)}
-                      >
-                        {srv.frameworkHint || 'Local'} :{srv.port}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-              )}
-              <fieldset className="browser-start__quick">
-                <legend className="sr-only">Quick destinations</legend>
-                {BROWSER_QUICK_DESTINATIONS.map((destination) => (
-                  <button
-                    key={destination.target}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => openAddress(destination.target)}
-                  >
-                    {destination.label}
-                  </button>
-                ))}
-              </fieldset>
-              {error && (
-                <p className="browser-start__error" role="alert">
-                  {error}
-                </p>
-              )}
-            </div>
+            <BrowserStartScreen
+              scopeKey={scopeKey}
+              startInput={startInput}
+              busy={busy}
+              error={error}
+              discoveredServers={discoveredServers}
+              onChangeInput={setStartInput}
+              onOpenAddress={openAddress}
+            />
           )}
 
           {/* Preparing / Creating Loading Screen */}

@@ -26,6 +26,14 @@ import { ArchivedChatsModal } from '../modals/ArchivedChatsModal';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { ActiveChildRows } from '../../sidebar/ActiveChildRows';
+import {
+  matchesThreadSearch,
+  normalizeThreadSearchText,
+  requestScrollToThreadItem,
+  searchChatThreads,
+  splitSearchSnippetSegments,
+  type ThreadContentSearchMatch,
+} from '../../../lib/ipc/chat';
 
 export interface ChatRailProps {
   threads: ExtendedChatThread[];
@@ -37,6 +45,8 @@ export interface ChatRailProps {
   onRenameThread: (threadId: string, newTitle: string) => void;
   onRestoredThread?: (threadId: string) => void;
   onRegenerateTitle?: (threadId: string) => void;
+  regeneratingThreadIds?: ReadonlySet<string>;
+  recentlyUpdatedTitleIds?: ReadonlySet<string>;
   titlePending?: boolean;
   disabled?: boolean;
 }
@@ -81,10 +91,16 @@ export const ChatRail: React.FC<ChatRailProps> = ({
   onRenameThread,
   onRestoredThread,
   onRegenerateTitle,
+  regeneratingThreadIds,
+  recentlyUpdatedTitleIds,
   titlePending = false,
   disabled = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [contentMatchesByThreadId, setContentMatchesByThreadId] = useState<
+    Record<string, ThreadContentSearchMatch>
+  >({});
+  const searchSeqRef = useRef(0);
   const [shelfUndo, setShelfUndo] = useState<ShelfUndo | null>(null);
   const undoRef = useRef<ShelfUndo | null>(null);
   const listedThreads = useMemo(() => sidebarThreads(threads), [threads]);
@@ -94,16 +110,48 @@ export const ChatRail: React.FC<ChatRailProps> = ({
   const [renameInput, setRenameInput] = useState('');
   const [showArchivedModal, setShowArchivedModal] = useState(false);
 
+  const trimmedSearchQuery = searchQuery.trim();
+  const normalizedQuery = normalizeThreadSearchText(trimmedSearchQuery);
+
+  useEffect(() => {
+    const seq = ++searchSeqRef.current;
+    if (trimmedSearchQuery.length < 2) {
+      setContentMatchesByThreadId((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void searchChatThreads({ query: trimmedSearchQuery, limit: 50 })
+        .then((res) => {
+          if (cancelled || seq !== searchSeqRef.current) return;
+          const nextMap: Record<string, ThreadContentSearchMatch> = {};
+          for (const match of res?.matches ?? []) {
+            if (match?.threadId && !nextMap[match.threadId]) {
+              nextMap[match.threadId] = match;
+            }
+          }
+          setContentMatchesByThreadId(nextMap);
+        })
+        .catch((err) => {
+          if (cancelled || seq !== searchSeqRef.current) return;
+          console.warn('[ChatRail] search_chat_threads failed:', err);
+          setContentMatchesByThreadId((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+        });
+    }, 140);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [trimmedSearchQuery]);
+
   const filteredThreads = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return listedThreads;
+    if (!normalizedQuery) return listedThreads;
     return listedThreads.filter(
       (t) =>
-        t.title?.toLowerCase().includes(q) ||
-        t.provider?.toLowerCase().includes(q) ||
-        t.model?.toLowerCase().includes(q)
+        matchesThreadSearch(t, trimmedSearchQuery) ||
+        Boolean(contentMatchesByThreadId[t.id])
     );
-  }, [listedThreads, searchQuery]);
+  }, [listedThreads, normalizedQuery, trimmedSearchQuery, contentMatchesByThreadId]);
 
   const effectiveThreads = useMemo(
     () =>
@@ -161,9 +209,10 @@ export const ChatRail: React.FC<ChatRailProps> = ({
     ? settledThreads.some((t) => t.id === selectedThreadId)
     : false;
   const isSettledExpanded =
-    settledOpen !== null
+    Boolean(normalizedQuery) ||
+    (settledOpen !== null
       ? settledOpen
-      : activeRecentThreads.length === 0 || isSelectedInSettled;
+      : activeRecentThreads.length === 0 || isSelectedInSettled);
 
   const rememberUndo = (action: ShelfAction, thread: ExtendedChatThread) => {
     const placement = shelfPlacement(listedThreads.map(asShelfThread), thread.id, Date.now());
@@ -285,11 +334,47 @@ export const ChatRail: React.FC<ChatRailProps> = ({
         : 'chat-thread-row__trailing';
 
     const settled = activeChildren.length > 0 ? false : isThreadSettled(thread);
+    const isRowRegenerating = regeneratingThreadIds
+      ? regeneratingThreadIds.has(thread.id)
+      : Boolean(titlePending);
+    const isTitleRecentlyUpdated = Boolean(recentlyUpdatedTitleIds?.has(thread.id));
+    const contentMatch = normalizedQuery ? contentMatchesByThreadId[thread.id] : undefined;
+    const snippetText =
+      contentMatch?.matchSource === 'content' && contentMatch.snippet?.trim()
+        ? contentMatch.snippet.trim()
+        : null;
+    const rowHeadline = (
+      <>
+        {effectiveStatus === 'running' ? (
+          <AgentStatusIndicator status="running" size={12} />
+        ) : (
+          <i aria-hidden="true" className={dotClass} />
+        )}
+        <BrandLogo engine={thread.provider || 'antigravity'} size={14} className="chat-thread-row__logo" />
+        <span
+          className={`chat-thread-row__title${
+            isTitleRecentlyUpdated ? ' chat-thread-row__title--updated' : ''
+          }`}
+        >
+          {thread.title || 'Untitled'}
+        </span>
+        {(rollup.rollupBadge || effectiveStatus !== 'running') && (
+          <span
+            aria-hidden="true"
+            className={`${trailingClass}${effectiveStatus === 'running' ? ' chat-working-live' : ''}`}
+          >
+            {trailingLabel}
+          </span>
+        )}
+      </>
+    );
 
     return (
       <div key={thread.id} className="chat-thread-item">
         <div
-          className={`chat-thread-row ${isSelected ? 'chat-thread-row--selected' : ''}${settled ? ' chat-thread-row--settled' : ''}`}
+          className={`chat-thread-row ${isSelected ? 'chat-thread-row--selected' : ''}${
+            settled ? ' chat-thread-row--settled' : ''
+          }${snippetText ? ' chat-thread-row--has-snippet' : ''}`}
           data-thread-id={thread.id}
         >
           <button
@@ -297,24 +382,36 @@ export const ChatRail: React.FC<ChatRailProps> = ({
             aria-current={isSelected ? 'page' : undefined}
             aria-label={`${thread.title || 'Untitled'}, ${trailingLabel}`}
             className="chat-thread-row__select"
-            onClick={() => onSelectThread(thread.id)}
+            onClick={() => {
+              onSelectThread(thread.id);
+              if (contentMatch?.matchedItemId) {
+                requestScrollToThreadItem({
+                  threadId: thread.id,
+                  itemId: contentMatch.matchedItemId,
+                  query: trimmedSearchQuery,
+                });
+              }
+            }}
             onDoubleClick={(e) => startRename(thread, e)}
             title={`${thread.title} (${thread.provider})`}
           >
-            {effectiveStatus === 'running' ? (
-              <AgentStatusIndicator status="running" size={12} />
-            ) : (
-              <i aria-hidden="true" className={dotClass} />
-            )}
-            <BrandLogo engine={thread.provider || 'antigravity'} size={14} className="chat-thread-row__logo" />
-            <span className="chat-thread-row__title">{thread.title || 'Untitled'}</span>
-            {(rollup.rollupBadge || effectiveStatus !== 'running') && (
-              <span
-                aria-hidden="true"
-                className={`${trailingClass}${effectiveStatus === 'running' ? ' chat-working-live' : ''}`}
-              >
-                {trailingLabel}
+            {snippetText ? (
+              <span className="chat-thread-row__copy">
+                <span className="chat-thread-row__headline">{rowHeadline}</span>
+                <span className="chat-thread-row__snippet" title={snippetText}>
+                  {splitSearchSnippetSegments(snippetText, trimmedSearchQuery).map((seg, idx) =>
+                    seg.highlighted ? (
+                      <mark key={`m-${idx}`} className="chat-thread-row__match-mark">
+                        {seg.text}
+                      </mark>
+                    ) : (
+                      <React.Fragment key={`t-${idx}`}>{seg.text}</React.Fragment>
+                    )
+                  )}
+                </span>
               </span>
+            ) : (
+              rowHeadline
             )}
           </button>
 
@@ -354,15 +451,19 @@ export const ChatRail: React.FC<ChatRailProps> = ({
               <button
                 type="button"
                 aria-label="Regenerate title"
-                title="Regenerate title"
-                disabled={disabled || titlePending}
+                title={
+                  thread.titleOrigin === 'user'
+                    ? 'Regenerate title (manual title is pinned)'
+                    : 'Regenerate title'
+                }
+                disabled={disabled || isRowRegenerating}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (disabled || titlePending) return;
+                  if (disabled || isRowRegenerating) return;
                   onRegenerateTitle(thread.id);
                 }}
               >
-                <RefreshIcon size={11} />
+                <RefreshIcon size={11} className={isRowRegenerating ? 'animate-spin' : undefined} />
               </button>
             ) : null}
             <button
@@ -415,6 +516,8 @@ export const ChatRail: React.FC<ChatRailProps> = ({
           <SearchIcon size={12} style={{ color: 'var(--text-secondary)', flex: 'none' }} />
           <input
             type="text"
+            aria-label="Search threads"
+            title="Search threads and message content"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search threads…"

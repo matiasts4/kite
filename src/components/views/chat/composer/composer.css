@@ -2192,3 +2192,148 @@ html[data-motion='reduce'] .kite-composer-main--voice-active::before {
     display: none;
   }
 }
+
+/* 10. Composer Slash Command & Mention Autocomplete Menu */
+.composer-command-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 12px;
+  z-index: 30;
+  min-width: 260px;
+  max-width: min(420px, calc(100% - 24px));
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--card-radius, 12px);
+  background: var(--glass-overlay-bg, var(--menu-plate, var(--pane)));
+  border: 1px solid var(--glass-border, var(--separator));
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  animation-name: kiteComposerMenu;
+  animation-duration: var(--composer-menu-ms, 80ms);
+  animation-timing-function: var(--composer-menu-ease, cubic-bezier(0.32, 0.72, 0, 1));
+  animation-fill-mode: both;
+  box-sizing: border-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-command-menu {
+    animation-name: kiteComposerMenuFade;
+  }
+}
+
+.composer-command-menu__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.composer-command-menu__section {
+  padding: 4px 8px 2px;
+  color: var(--text-faint, var(--text-secondary));
+  font-size: var(--text-meta, 11px);
+  font-weight: var(--weight-semibold, 600);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.composer-command-menu__option {
+  width: 100%;
+  min-height: var(--control-row, 28px);
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-row, 13px);
+  line-height: var(--leading-row, 18px);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+  box-sizing: border-box;
+}
+
+.composer-command-menu__option:hover:not(.composer-command-menu__option--active) {
+  background: var(--hover-fill);
+}
+
+.composer-command-menu__option--active {
+  background: var(--accent-tint, var(--selected-fill));
+  border-color: var(--accent-tint-strong, var(--glass-border, var(--separator)));
+  color: var(--text-primary);
+}
+
+.composer-command-menu__row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.composer-command-menu__name {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.composer-command-menu__option--active .composer-command-menu__name {
+  color: var(--accent);
+}
+
+.composer-command-menu__hint {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11px);
+  color: var(--text-faint, var(--text-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-command-menu__badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-meta, 11px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.composer-command-menu__desc {
+  width: 100%;
+  font-size: var(--text-caption, 12px);
+  line-height: var(--leading-caption, 16px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-command-menu__footer {
+  margin-top: 2px;
+  padding: 5px 8px 2px;
+  border-top: 1px solid var(--separator);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--text-meta, 11px);
+  color: var(--text-faint, var(--text-secondary));
+  user-select: none;
+}

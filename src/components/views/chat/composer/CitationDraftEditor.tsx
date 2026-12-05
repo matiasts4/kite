@@ -23,6 +23,9 @@ export interface CitationDraftEditorProps {
   onDraftCaret: (caret: number) => void;
   caretRef: React.MutableRefObject<{ start: number; end: number }>;
   testId?: string;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
 }
 
 export function CitationDraftEditor({
@@ -37,6 +40,9 @@ export function CitationDraftEditor({
   onDraftCaret,
   caretRef,
   testId,
+  ariaExpanded,
+  ariaControls,
+  ariaActiveDescendant,
 }: CitationDraftEditorProps) {
   const parts = splitComposerDraft(prompt);
   const fields = useRef<Array<HTMLTextAreaElement | null>>([]);
@@ -107,6 +113,10 @@ export function CitationDraftEditor({
             className="kite-composer-textarea kite-composer-draft__text"
             value={part.text}
             rows={1}
+            aria-autocomplete="list"
+            aria-expanded={ariaExpanded}
+            aria-controls={ariaControls}
+            aria-activedescendant={ariaActiveDescendant}
             onSelect={(event) => {
               const start = offset + (event.currentTarget.selectionStart ?? 0);
               const end = offset + (event.currentTarget.selectionEnd ?? start);

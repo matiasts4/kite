@@ -143,10 +143,10 @@ Every user-facing notification (`NotificationRecord`, in-app toast, Notification
 - **Terminal Agent (`terminal` / `codeTerminal`)**: Displays the terminal agent identity (`actorName`, e.g. `Orion · Codex` or engine display name) and summary.
 - **Routines & AutoPilot**: Carry real `actorName`, `profileId`, `threadTitle`, `workspaceId`, and `module`, deduplicated against `kite:agent-announce` so only one record and one delivery decision occur per completion.
 
-### S8. Module-Aware & App-Focus Delivery Policy
-Notification delivery on newly arrived unread notifications obeys the user's current context (active Kite module and window focus):
-- **Same active module inside focused Kite** (no `Settings` or `Routines` overlay covering it): Play the audio cue only (`finishSoundEnabled`), with **no** in-app toast and **no** OS notification.
-- **Different module inside focused Kite** (or when `Settings` / `Routines` overlay is open): Play the audio cue (`finishSoundEnabled`) **and** show an interactive in-app toast (`Sileo`) naming the characteristic actor with a click action that navigates directly to that agent/thread/terminal.
+### S8. Target-Aware & App-Focus Delivery Policy
+Notification delivery on newly arrived unread notifications obeys the user's exact viewing context (updated via `odd/tasks/agent-completion-signals-and-unified-agents-dock.md` `S2`):
+- **Viewing the exact originating thread, agent chat, or terminal inside focused Kite** (no `Settings` or `Routines` overlay covering it): Play the audio cue only (`finishSoundEnabled`), with **no** in-app toast and **no** OS notification.
+- **Viewing any different thread, agent chat, terminal, module, or when `Settings` / `Routines` overlay is open inside focused Kite**: Play the audio cue (`finishSoundEnabled`) **and** show an interactive in-app toast (`Sileo`) naming the characteristic actor with a click action that navigates directly to that agent/thread/terminal.
 - **Outside Kite (another application; window unfocused or minimized)**: Play the audio cue (deferring to OS toast audio when minimized to avoid WebView suspension and double chimes) **and** dispatch a Windows native OS Toast notification (when `osNotificationsEnabled` is enabled; for `needsInput`, also retain an in-app approval card if needed).
 - Subagent and swarm worker child threads remain silent (`S1` invariant preserved).
 

@@ -787,3 +787,75 @@ fn load_agent_chat_thread_does_not_hijack_general_or_other_agent_threads() {
         Some("agent-a")
     );
 }
+
+#[test]
+fn rename_chat_thread_commands_respect_optional_origin_and_expose_in_summaries() {
+    let tid = format!("rename-origin-gen-{}", uuid::Uuid::new_v4().simple());
+    let agent_id = format!("rename-origin-ag-{}", uuid::Uuid::new_v4().simple());
+    let agent_tid = format!("rename-origin-ag-th-{}", uuid::Uuid::new_v4().simple());
+    let _cleanup1 = RemoveThread(tid.clone());
+    let _cleanup2 = RemoveThread(agent_tid.clone());
+
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(blank_thread(&tid, None, "New Chat", "antigravity", None));
+        all.push(blank_thread(
+            &agent_tid,
+            Some(&agent_id),
+            "New Agent Chat",
+            "claude",
+            None,
+        ));
+    }
+
+    // Provisional rename (e.g. Voice Mode / automated launch) does not lock titleOrigin as "user".
+    let prov = threads_cmd::rename_chat_thread(Some(json!({
+        "request": {
+            "threadId": tid,
+            "title": "Sesión de voz",
+            "origin": "provisional"
+        }
+    })));
+    assert_eq!(prov["title"], json!("Sesión de voz"));
+    assert_eq!(prov["titleOrigin"], json!("provisional"));
+
+    let gen_summaries = threads_cmd::list_chat_summaries(None);
+    let found_gen = gen_summaries["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == tid)
+        .expect("general summary present");
+    assert_eq!(found_gen["titleOrigin"], json!("provisional"));
+
+    // Omitting origin defaults to "user" manual lock.
+    let manual = threads_cmd::rename_chat_thread(Some(json!({
+        "request": {
+            "threadId": tid,
+            "title": "User Locked Title"
+        }
+    })));
+    assert_eq!(manual["title"], json!("User Locked Title"));
+    assert_eq!(manual["titleOrigin"], json!("user"));
+
+    // Agent thread rename with provisional origin + summary exposure.
+    let ag_prov = threads_cmd::rename_agent_chat_thread(Some(json!({
+        "request": {
+            "agentId": agent_id,
+            "threadId": agent_tid,
+            "title": "Draft Voice Prompt",
+            "origin": "provisional"
+        }
+    })));
+    assert_eq!(ag_prov["title"], json!("Draft Voice Prompt"));
+    assert_eq!(ag_prov["titleOrigin"], json!("provisional"));
+
+    let ag_summaries = threads_cmd::list_agent_chat_summaries(Some(json!({ "agentId": agent_id })));
+    let found_ag = ag_summaries["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == agent_tid)
+        .expect("agent summary present");
+    assert_eq!(found_ag["titleOrigin"], json!("provisional"));
+}

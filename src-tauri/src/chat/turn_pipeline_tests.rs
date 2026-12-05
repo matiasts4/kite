@@ -681,3 +681,39 @@ fn codex_and_claude_streaming_frames_project_without_unknown_frame_notices() {
         "method": "unknown/future_method"
     })));
 }
+
+#[test]
+fn available_commands_update_emits_commands_only_when_non_empty() {
+    let mut tracker = ToolCallTracker::default();
+    let empty = tracker.ingest(&json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-1",
+            "update": { "sessionUpdate": "available_commands_update" }
+        }
+    }));
+    assert!(empty.is_empty());
+
+    let populated = tracker.ingest(&json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    { "name": "review", "description": "Code review", "input": { "hint": "branch" } }
+                ]
+            }
+        }
+    }));
+    assert_eq!(
+        populated,
+        vec![ProviderTurnEvent::AvailableCommands {
+            commands: vec![crate::chat::session::SlashCommandInfo {
+                name: "/review".to_string(),
+                description: Some("Code review".to_string()),
+                input_hint: Some("branch".to_string()),
+            }]
+        }]
+    );
+}

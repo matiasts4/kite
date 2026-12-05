@@ -79,6 +79,79 @@ export function goalSupported(provider: string): boolean {
   return provider === 'codex' || provider === 'claude';
 }
 
+export type AntigravitySwarmEngine = 'native' | 'kite';
+
+const ANTIGRAVITY_SWARM_ENGINE_KEY = 'kite.swarm.antigravity.engine';
+
+export function getAntigravitySwarmEnginePreference(): AntigravitySwarmEngine {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(ANTIGRAVITY_SWARM_ENGINE_KEY);
+      if (raw === 'kite' || raw === 'native') return raw;
+    }
+  } catch (err) {
+    console.warn('[threadInteraction] Failed reading Antigravity swarm engine preference:', err);
+  }
+  return 'native';
+}
+
+export function setAntigravitySwarmEnginePreference(engine: AntigravitySwarmEngine): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ANTIGRAVITY_SWARM_ENGINE_KEY, engine);
+    }
+  } catch (err) {
+    console.warn('[threadInteraction] Failed persisting Antigravity swarm engine preference:', err);
+  }
+}
+
+export function isNativeSwarmCommand(
+  text: string,
+  provider: string,
+  preference?: AntigravitySwarmEngine,
+): boolean {
+  const effectivePref = preference ?? getAntigravitySwarmEnginePreference();
+  return (
+    provider === 'antigravity' &&
+    effectivePref !== 'kite' &&
+    /^\/swarm(?=\s|$)/i.test(text.trim())
+  );
+}
+
+export function isCrossProviderSwarmCommand(
+  text: string,
+  provider: string,
+  preference?: AntigravitySwarmEngine,
+): boolean {
+  const trimmed = text.trim();
+  if (/^\/kite-swarm(?=\s|$)/i.test(trimmed)) return true;
+  if (!/^\/swarm(?=\s|$)/i.test(trimmed)) return false;
+  const effectivePref = preference ?? getAntigravitySwarmEnginePreference();
+  return provider !== 'antigravity' || effectivePref === 'kite';
+}
+
+export function expandCrossProviderSwarmPrompt(
+  text: string,
+  provider: string,
+  preference?: AntigravitySwarmEngine,
+): string {
+  if (!isCrossProviderSwarmCommand(text, provider, preference)) {
+    return text;
+  }
+  const trimmed = text.trim();
+  const taskBody = trimmed.replace(/^\/(?:kite-)?swarm\s*/i, '').trim();
+  return [
+    '[Kite Cross-Provider Swarm Mode]',
+    'You are the Alpha coordinator of KiteSwarm · La Manada (cross-provider Swarm). Delegate technical work to specialized Pack workers instead of doing all work inline:',
+    '1. Name the swarm with `kite_swarm` (`action: "title"`).',
+    '2. Spawn Pack-aligned workers with `kite_swarm` (`action: "add"`, using `workspace: "share"` for parallel authors, `n` or `tasks` for sharded pools, and clear roles/names such as `tracker` for exploration, `hunter` for code/fixes, `sentinel` for review/QA, `scout` for browser/UI verification, and optional `system_role: "narrator"` / `"monitor"` for `watcher`).',
+    '3. Coordinate reactively via `kite_swarm` (`action: "post"`, `"wait"`, `"read"`, `"status"`, `"model"`, `"kill"`, `"channel"`). Workers sleep at 0 tokens until `@mentioned`.',
+    '4. Keep the Overview tab updated via `kite_swarm` (`action: "view"`, `view_json`) or a narrator worker, and post `[done] <summary>` when finished.',
+    '',
+    taskBody ? `User goal:\n${taskBody}` : 'Ask the user for the swarm goal if none was specified.',
+  ].join('\n');
+}
+
 export type SlashIntent = 'clear' | 'compact' | 'goal' | 'side' | 'model' | 'skill' | 'message';
 
 const LEADING_COMMAND = /^\/(clear|compact|goal|side|btw)(?=\s|$)/;
@@ -87,6 +160,9 @@ const SKILL_MENTION = /(?:^|\s)\$[A-Za-z0-9][\w-]*/;
 
 export function slashIntent(text: string, provider: string): SlashIntent {
   const trimmed = text.trim();
+  if (isNativeSwarmCommand(trimmed, provider) || isCrossProviderSwarmCommand(trimmed, provider)) {
+    return 'message';
+  }
   const leading = trimmed.match(LEADING_COMMAND);
   if (leading && !(leading[1] === 'goal' && !goalSupported(provider))) {
     if (leading[1] === 'clear') return 'clear';
@@ -324,9 +400,15 @@ export function visibleRosterThreads<
 
 export interface ThreadChronologyCandidate {
   id: string;
+  status?: string;
   lastTurnAtUnixMs?: number | null;
+  lastCompletedAtUnixMs?: number | null;
   updatedAtUnixMs?: number;
   createdAtUnixMs?: number;
+}
+
+export function isWorkingThreadStatus(status?: string): boolean {
+  return status === 'running' || status === 'waiting';
 }
 
 /**
@@ -353,6 +435,29 @@ export function resolveThreadSortTimestamp(
   return 0;
 }
 
+/**
+ * Resolves a finished thread's completion timestamp (newest-finished first,
+ * independent of read/unread review state).
+ */
+export function resolveThreadCompletedTimestamp(thread: ThreadChronologyCandidate): number {
+  if (
+    typeof thread.lastCompletedAtUnixMs === 'number' &&
+    Number.isFinite(thread.lastCompletedAtUnixMs)
+  ) {
+    return thread.lastCompletedAtUnixMs;
+  }
+  if (typeof thread.lastTurnAtUnixMs === 'number' && Number.isFinite(thread.lastTurnAtUnixMs)) {
+    return thread.lastTurnAtUnixMs;
+  }
+  if (typeof thread.updatedAtUnixMs === 'number' && Number.isFinite(thread.updatedAtUnixMs)) {
+    return thread.updatedAtUnixMs;
+  }
+  if (typeof thread.createdAtUnixMs === 'number' && Number.isFinite(thread.createdAtUnixMs)) {
+    return thread.createdAtUnixMs;
+  }
+  return 0;
+}
+
 /** Sorts threads newest-first with deterministic created-time and ID tie-breakers. */
 export function sortThreadsChronologically<T extends ThreadChronologyCandidate>(
   threads: readonly T[],
@@ -367,6 +472,108 @@ export function sortThreadsChronologically<T extends ThreadChronologyCandidate>(
     if (createdDiff !== 0) return createdDiff;
     return a.id.localeCompare(b.id);
   });
+}
+
+export interface ManualThreadOrderBucket {
+  ids: readonly string[];
+  watermarkMs: number;
+}
+
+function compareByTimestampDesc<T extends ThreadChronologyCandidate>(
+  a: T,
+  b: T,
+  getTimestamp: (thread: T) => number,
+): number {
+  const timeDiff = getTimestamp(b) - getTimestamp(a);
+  if (timeDiff !== 0) return timeDiff;
+  const createdDiff = (b.createdAtUnixMs ?? 0) - (a.createdAtUnixMs ?? 0);
+  if (createdDiff !== 0) return createdDiff;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Sorts a single tier (working or finished) applying any user-dragged manual order
+ * while allowing threads that complete or start a newer turn (`ts > watermarkMs`)
+ * to rise cleanly above previously ordered entries.
+ */
+export function sortTierWithManualOrder<T extends ThreadChronologyCandidate>(
+  threads: readonly T[],
+  getTimestamp: (thread: T) => number,
+  manualOrder?: ManualThreadOrderBucket | null,
+): T[] {
+  if (!manualOrder || manualOrder.ids.length === 0) {
+    return [...threads].sort((a, b) => compareByTimestampDesc(a, b, getTimestamp));
+  }
+  const rankById = new Map<string, number>();
+  manualOrder.ids.forEach((id, index) => {
+    if (!rankById.has(id)) {
+      rankById.set(id, index);
+    }
+  });
+  const watermark = Number.isFinite(manualOrder.watermarkMs) ? manualOrder.watermarkMs : 0;
+  const newerAbove: T[] = [];
+  const orderedMiddle: T[] = [];
+  const olderBelow: T[] = [];
+
+  for (const thread of threads) {
+    const ts = getTimestamp(thread);
+    if (ts > watermark) {
+      newerAbove.push(thread);
+    } else if (rankById.has(thread.id)) {
+      orderedMiddle.push(thread);
+    } else {
+      olderBelow.push(thread);
+    }
+  }
+
+  newerAbove.sort((a, b) => compareByTimestampDesc(a, b, getTimestamp));
+  orderedMiddle.sort((a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0));
+  olderBelow.sort((a, b) => compareByTimestampDesc(a, b, getTimestamp));
+
+  return [...newerAbove, ...orderedMiddle, ...olderBelow];
+}
+
+export interface SortThreadsForRosterOptions<T extends ThreadChronologyCandidate> {
+  isWorking?: (thread: T) => boolean;
+  getWorkingAnchor?: (id: string) => number | undefined;
+  workingManualOrder?: ManualThreadOrderBucket | null;
+  finishedManualOrder?: ManualThreadOrderBucket | null;
+}
+
+/**
+ * Partitions a folder/section into working threads (always on top, stable turn-start
+ * order) and finished threads below (newest-finished first, independent of unread state),
+ * applying persisted manual drag-and-drop ordering inside each tier.
+ */
+export function sortThreadsForRoster<T extends ThreadChronologyCandidate>(
+  threads: readonly T[],
+  options: SortThreadsForRosterOptions<T> = {},
+): { working: T[]; finished: T[]; all: T[] } {
+  const checkWorking = options.isWorking ?? ((t: T) => isWorkingThreadStatus(t.status));
+  const workingRaw: T[] = [];
+  const finishedRaw: T[] = [];
+  for (const thread of threads) {
+    if (checkWorking(thread)) {
+      workingRaw.push(thread);
+    } else {
+      finishedRaw.push(thread);
+    }
+  }
+  const working = sortTierWithManualOrder(
+    workingRaw,
+    (t) => resolveThreadSortTimestamp(t, options.getWorkingAnchor),
+    options.workingManualOrder,
+  );
+  const finished = sortTierWithManualOrder(
+    finishedRaw,
+    (t) => resolveThreadCompletedTimestamp(t),
+    options.finishedManualOrder,
+  );
+  return {
+    working,
+    finished,
+    all: [...working, ...finished],
+  };
 }
 
 /** Literal turn text for providers that can compact. Others must not be sent. */
@@ -526,6 +733,12 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
 
   const isPositiveTimestamp = (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && value > 0;
+  const isProviderCallTwinId = (value: string): boolean =>
+    value.startsWith('call_') || value.startsWith('t_');
+  const normalizedRole = (raw?: string | null): string => {
+    const trimmed = (raw ?? '').trim().toLowerCase();
+    return trimmed && trimmed !== 'subagent' ? trimmed : '';
+  };
 
   for (const parent of threads) {
     if (parent.parentThreadId && (parent.startedByAgent || parent.sideChat)) continue;
@@ -534,7 +747,12 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
       ...(parent.subagentRuns ?? []),
     ];
     if (embedded.length === 0) continue;
-    for (const run of embedded) {
+    const orderedEmbedded = [
+      ...embedded.filter((r) => Boolean((r.childThreadId ?? '').trim())),
+      ...embedded.filter((r) => !(r.childThreadId ?? '').trim()),
+    ];
+    const claimedBackedTwinIds = new Set<string>();
+    for (const run of orderedEmbedded) {
       const status = (run.status ?? '').trim().toLowerCase();
       if (!ACTIVE_SUBAGENT_STATUS_SET.has(status)) continue;
       const ctid = (run.childThreadId ?? '').trim();
@@ -549,6 +767,9 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
           if (!existing.model && run.model) {
             existing.model = run.model;
           }
+          if (!existing.prompt && run.prompt) {
+            existing.prompt = run.prompt;
+          }
           if (!existing.latestActivity && run.latestActivity) {
             existing.latestActivity = run.latestActivity;
           }
@@ -562,6 +783,38 @@ export function groupActiveChildrenByParent<T extends RosterChildCandidate>(
         continue;
       }
       if (sid && seenSubagentKeys.has(`${parent.id}:${sid}`)) continue;
+      if (!ctid) {
+        const list = byParent.get(parent.id);
+        const runRole = normalizedRole(run.role);
+        const runPrompt = (run.prompt ?? '').trim();
+        const backedMatch = list?.find((item) => {
+          const backedKey = (item.childThreadId ?? '').trim();
+          if (!backedKey || claimedBackedTwinIds.has(backedKey)) return false;
+          const itemPrompt = (item.prompt ?? '').trim();
+          if (runPrompt && itemPrompt && runPrompt !== itemPrompt) return false;
+          const samePrompt = Boolean(runPrompt && itemPrompt && runPrompt === itemPrompt);
+          const itemRole = normalizedRole(item.subagentRole) || normalizedRole(item.title);
+          const sameRole = Boolean(runRole && itemRole && runRole === itemRole);
+          return samePrompt || (sameRole && isProviderCallTwinId(sid));
+        });
+        if (backedMatch) {
+          claimedBackedTwinIds.add((backedMatch.childThreadId ?? '').trim());
+          if (!backedMatch.model && run.model) {
+            backedMatch.model = run.model;
+          }
+          if (!backedMatch.prompt && run.prompt) {
+            backedMatch.prompt = run.prompt;
+          }
+          if (!backedMatch.latestActivity && run.latestActivity) {
+            backedMatch.latestActivity = run.latestActivity;
+          }
+          if (!isPositiveTimestamp(backedMatch.startedAtUnixMs) && isPositiveTimestamp(run.startedAtUnixMs)) {
+            backedMatch.startedAtUnixMs = run.startedAtUnixMs;
+          }
+          if (sid) seenSubagentKeys.add(`${parent.id}:${sid}`);
+          continue;
+        }
+      }
       const syntheticId = ctid || sid;
       if (!syntheticId) continue;
       if (ctid) seenChildThreadIds.add(ctid);

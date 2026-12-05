@@ -106,8 +106,10 @@ pub fn blank_thread(
         "plan": false,
         "model": default_model_val,
         "effort": effort_json,
+        "orchestrator": Value::Null,
         "providerOptions": provider_options,
         "status": "idle",
+        "unread": false,
         "usage": { "inputTokens": 0, "outputTokens": 0, "costUsd": 0.0 },
         "workspaceId": workspace_id,
         "pinned": false,
@@ -122,6 +124,7 @@ pub fn blank_thread(
         "swarmMemberName": Value::Null,
         "subagentRuns": [],
         "swarmState": Value::Null,
+        "availableCommands": [],
         "createdAtUnixMs": now,
         "updatedAtUnixMs": now
     })
@@ -467,6 +470,8 @@ pub fn hydrate_thread_binding(thread: &mut Value) {
         ("swarmMemberName", Value::Null),
         ("subagentRuns", json!([])),
         ("swarmState", Value::Null),
+        ("orchestrator", Value::Null),
+        ("availableCommands", json!([])),
     ] {
         if thread.get(key).is_none() {
             thread[key] = default;
@@ -475,17 +480,35 @@ pub fn hydrate_thread_binding(thread: &mut Value) {
     crate::chat::subagents::reconcile_duplicate_subagent_state(thread);
 }
 
-pub fn rename_thread(thread_id: &str, profile_id: Option<&str>, title: &str) -> Value {
+pub fn rename_thread_with_origin(
+    thread_id: &str,
+    profile_id: Option<&str>,
+    title: &str,
+    origin: Option<&str>,
+) -> Value {
+    let resolved_origin = match origin.map(str::trim) {
+        Some("provisional") => "provisional",
+        _ => "user",
+    };
     crate::persist::hydrate_thread(thread_id);
     let mut items = threads().lock().unwrap();
     if let Some(thread) = items
         .iter_mut()
         .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
     {
+        let current_origin = thread
+            .get("titleOrigin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if resolved_origin == "provisional"
+            && matches!(current_origin, "user" | "llm" | "provider")
+        {
+            return thread.clone();
+        }
         let clipped = clip_title(title);
         thread["title"] = json!(clipped);
         if !is_placeholder_title(&clipped) {
-            thread["titleOrigin"] = json!("user");
+            thread["titleOrigin"] = json!(resolved_origin);
         }
         if let Some(profile_id) = profile_id {
             thread["profileId"] = json!(profile_id);
@@ -498,6 +521,54 @@ pub fn rename_thread(thread_id: &str, profile_id: Option<&str>, title: &str) -> 
     }
     drop(items);
     load_thread(thread_id, profile_id, title)
+}
+
+pub fn rename_thread(thread_id: &str, profile_id: Option<&str>, title: &str) -> Value {
+    rename_thread_with_origin(thread_id, profile_id, title, Some("user"))
+}
+
+fn emit_thread_commands_updated_event(thread_id: &str, commands: &Value) {
+    if let Some(app) = crate::get_app_handle() {
+        use tauri::Emitter;
+        let _ = app.emit(
+            "chat-thread-commands-updated",
+            json!({
+                "threadId": thread_id,
+                "availableCommands": commands,
+            }),
+        );
+    }
+}
+
+/// Persists provider-advertised slash commands onto `thread["availableCommands"]`
+/// and notifies listeners when the list changed.
+pub fn apply_thread_available_commands(
+    thread_id: &str,
+    commands: &[crate::chat::session::SlashCommandInfo],
+) -> bool {
+    if thread_id.trim().is_empty() {
+        return false;
+    }
+    let next_value = serde_json::to_value(commands).unwrap_or_else(|_| json!([]));
+    let mut updated = false;
+    {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        {
+            if thread.get("availableCommands") != Some(&next_value) {
+                thread["availableCommands"] = next_value.clone();
+                touch(thread);
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        persist();
+        emit_thread_commands_updated_event(thread_id, &next_value);
+    }
+    updated
 }
 
 pub fn set_pinned(thread_id: &str, pinned: bool) -> Value {
@@ -634,8 +705,27 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
                 }
             }
         }
+        if let Some(orch_patch) = patch.get("orchestrator") {
+            let cached_models = crate::chat::models::cached_provider_models(&provider, None);
+            thread["orchestrator"] = crate::chat::models::sanitize_orchestrator_patch_with_existing(
+                orch_patch,
+                thread.get("orchestrator"),
+                &cached_models,
+            );
+        }
+        if provider != "antigravity" {
+            thread["orchestrator"] = Value::Null;
+        }
+        let switched_provider = provider != current_provider;
+        let fresh_context = patch
+            .get("freshContext")
+            .and_then(|v| v.as_bool())
+            == Some(true);
         hydrate_thread_binding(thread);
-        if provider != current_provider {
+        if switched_provider {
+            thread["providerSessionId"] = Value::Null;
+            thread["availableCommands"] = json!([]);
+        } else if fresh_context {
             thread["providerSessionId"] = Value::Null;
         }
         thread["provider"] = json!(provider);
@@ -684,6 +774,11 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
         touch(thread);
         let cloned = thread.clone();
         drop(items);
+        if fresh_context || switched_provider {
+            if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
+                manager.invalidate_session(thread_id);
+            }
+        }
         if let Some(m) = new_last_model {
             *crate::persist::last_model().lock().unwrap() = Some(m);
         }
@@ -755,15 +850,39 @@ pub(crate) fn archived_at_ms(thread: &Value) -> Option<i64> {
     thread.get("archivedAtUnixMs").and_then(|value| value.as_i64())
 }
 
+enum HistoryScope<'a> {
+    TopLevel,
+    Agent(&'a str),
+    AllAgents,
+}
+
 pub fn history(agent_id: Option<&str>) -> Value {
+    match agent_id {
+        Some(id) => history_for_scope(HistoryScope::Agent(id)),
+        None => history_for_scope(HistoryScope::TopLevel),
+    }
+}
+
+pub fn all_agent_history() -> Value {
+    history_for_scope(HistoryScope::AllAgents)
+}
+
+fn history_for_scope(scope: HistoryScope<'_>) -> Value {
     let (filtered, mutated): (Vec<Value>, bool) = {
         let mut items = threads().lock().unwrap();
         let mut mutated = false;
         let mut out = Vec::new();
         for thread in items.iter_mut() {
-            let matches_agent = match agent_id {
-                Some(id) => thread.get("profileId").and_then(|v| v.as_str()) == Some(id),
-                None => thread
+            let matches_agent = match scope {
+                HistoryScope::Agent(id) => {
+                    thread.get("profileId").and_then(|v| v.as_str()) == Some(id)
+                }
+                HistoryScope::AllAgents => thread
+                    .get("profileId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty()),
+                HistoryScope::TopLevel => thread
                     .get("profileId")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
@@ -785,16 +904,45 @@ pub fn history(agent_id: Option<&str>) -> Value {
         persist();
     }
     let mut summaries: Vec<Value> = filtered.iter().filter_map(summary_of).collect();
-    if agent_id.is_none() {
+    if matches!(scope, HistoryScope::TopLevel | HistoryScope::AllAgents) {
         summaries.sort_by(|a, b| {
-            let sort_ts = |s: &Value| -> i64 {
-                s.get("lastTurnAtUnixMs")
-                    .and_then(Value::as_i64)
-                    .or_else(|| s.get("updatedAtUnixMs").and_then(Value::as_i64))
-                    .or_else(|| s.get("createdAtUnixMs").and_then(Value::as_i64))
+            let is_working = |s: &Value| -> bool {
+                matches!(
+                    s.get("status").and_then(Value::as_str),
+                    Some("running" | "waiting")
+                ) || s
+                    .get("liveSubagentCount")
+                    .and_then(Value::as_u64)
                     .unwrap_or(0)
+                    > 0
+                    || s.get("waitingSubagentCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
             };
-            let cmp = sort_ts(b).cmp(&sort_ts(a));
+            let working_a = is_working(a);
+            let working_b = is_working(b);
+            let working_cmp = working_b.cmp(&working_a);
+            if working_cmp != std::cmp::Ordering::Equal {
+                return working_cmp;
+            }
+            let sort_ts = |s: &Value, working: bool| -> i64 {
+                if working {
+                    s.get("lastTurnAtUnixMs")
+                        .and_then(Value::as_i64)
+                        .or_else(|| s.get("updatedAtUnixMs").and_then(Value::as_i64))
+                        .or_else(|| s.get("createdAtUnixMs").and_then(Value::as_i64))
+                        .unwrap_or(0)
+                } else {
+                    s.get("lastCompletedAtUnixMs")
+                        .and_then(Value::as_i64)
+                        .or_else(|| s.get("lastTurnAtUnixMs").and_then(Value::as_i64))
+                        .or_else(|| s.get("updatedAtUnixMs").and_then(Value::as_i64))
+                        .or_else(|| s.get("createdAtUnixMs").and_then(Value::as_i64))
+                        .unwrap_or(0)
+                }
+            };
+            let cmp = sort_ts(b, working_b).cmp(&sort_ts(a, working_a));
             if cmp != std::cmp::Ordering::Equal {
                 return cmp;
             }
@@ -820,21 +968,47 @@ pub fn history(agent_id: Option<&str>) -> Value {
     })
 }
 
-fn is_active_subagent_status(status: &str) -> bool {
+fn is_waiting_subagent_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "running"
-            | "queued"
-            | "pending"
-            | "inprogress"
-            | "in_progress"
-            | "started"
-            | "waiting"
-            | "needsinput"
-            | "pendingapproval"
-            | "pending_approval"
-            | "blocked"
+        "waiting" | "needsinput" | "pendingapproval" | "pending_approval" | "blocked"
     )
+}
+
+fn is_active_subagent_status(status: &str) -> bool {
+    is_waiting_subagent_status(status)
+        || matches!(
+            status.trim().to_ascii_lowercase().as_str(),
+            "running" | "queued" | "pending" | "inprogress" | "in_progress" | "started"
+        )
+}
+
+fn subagent_summary_counts(thread: &Value) -> (usize, usize, usize) {
+    let Some(raw_runs) = thread.get("subagentRuns").and_then(Value::as_array) else {
+        return (0, 0, 0);
+    };
+    if raw_runs.is_empty() {
+        return (0, 0, 0);
+    }
+    if raw_runs.len() == 1 {
+        let status = raw_runs[0].get("status").and_then(Value::as_str).unwrap_or("");
+        let waiting = usize::from(is_waiting_subagent_status(status));
+        let live = usize::from(is_active_subagent_status(status));
+        return (1, live, waiting);
+    }
+    let deduped = crate::chat::subagents::dedupe_runs_for_read(raw_runs);
+    let mut live = 0usize;
+    let mut waiting = 0usize;
+    for run in &deduped {
+        let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+        if is_waiting_subagent_status(status) {
+            waiting += 1;
+            live += 1;
+        } else if is_active_subagent_status(status) {
+            live += 1;
+        }
+    }
+    (deduped.len(), live, waiting)
 }
 
 fn clip_subagent_summary_prompt(raw: &str) -> Option<String> {
@@ -852,13 +1026,14 @@ fn clip_subagent_summary_prompt(raw: &str) -> Option<String> {
 }
 
 fn active_subagent_summaries(thread: &Value) -> Vec<Value> {
-    let Some(runs) = thread.get("subagentRuns").and_then(Value::as_array) else {
+    let Some(raw_runs) = thread.get("subagentRuns").and_then(Value::as_array) else {
         return Vec::new();
     };
+    let deduped = crate::chat::subagents::dedupe_runs_for_read(raw_runs);
     let mut out = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
     let mut seen_children = std::collections::HashSet::new();
-    for run in runs {
+    for run in raw_runs {
         let status = run
             .get("status")
             .and_then(Value::as_str)
@@ -883,7 +1058,7 @@ fn active_subagent_summaries(thread: &Value) -> Vec<Value> {
             }
         }
     }
-    for run in runs {
+    for run in &deduped {
         let status = run
             .get("status")
             .and_then(Value::as_str)
@@ -918,16 +1093,65 @@ fn active_subagent_summaries(thread: &Value) -> Vec<Value> {
             .get("prompt")
             .and_then(Value::as_str)
             .and_then(clip_subagent_summary_prompt);
+        let model = run
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null);
+        let latest_activity = run
+            .get("latestActivity")
+            .and_then(Value::as_str)
+            .and_then(|raw| {
+                let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                if clean.is_empty() {
+                    return None;
+                }
+                let mut chars = clean.chars();
+                let head: String = chars.by_ref().take(100).collect();
+                if chars.next().is_some() {
+                    Some(format!("{}…", head.trim_end()))
+                } else {
+                    Some(head)
+                }
+            });
+        let step_count = run
+            .get("stepCount")
+            .and_then(Value::as_u64)
+            .map(|n| json!(n))
+            .or_else(|| {
+                run.get("items")
+                    .and_then(Value::as_array)
+                    .filter(|arr| !arr.is_empty())
+                    .map(|arr| {
+                        let count = arr
+                            .iter()
+                            .filter(|it| {
+                                matches!(
+                                    it.get("kind").and_then(Value::as_str),
+                                    Some("tool" | "command" | "reasoning")
+                                )
+                            })
+                            .count();
+                        json!(count)
+                    })
+            })
+            .unwrap_or(Value::Null);
         out.push(json!({
             "subagentId": subagent_id,
             "role": run.get("role").cloned().unwrap_or(Value::Null),
             "typeName": run.get("typeName").cloned().unwrap_or(Value::Null),
             "provider": run.get("provider").cloned().unwrap_or(Value::Null),
+            "model": model,
             "status": status,
             "childThreadId": child_thread_id,
             "swarmId": run.get("swarmId").cloned().unwrap_or(Value::Null),
             "swarmMemberName": run.get("swarmMemberName").cloned().unwrap_or(Value::Null),
             "prompt": prompt,
+            "latestActivity": latest_activity,
+            "stepCount": step_count,
+            "startedAtUnixMs": run.get("startedAtUnixMs").cloned().unwrap_or(Value::Null),
             "updatedAtUnixMs": run.get("updatedAtUnixMs").cloned().unwrap_or(Value::Null)
         }));
     }
@@ -950,6 +1174,31 @@ pub(crate) fn last_turn_at_unix_ms(thread: &Value) -> Option<i64> {
                 .then(|| thread.get("lastTurnAtUnixMs").and_then(Value::as_i64))
                 .flatten()
         })
+}
+
+pub(crate) fn last_completed_at_unix_ms(thread: &Value) -> Option<i64> {
+    let item_max = thread
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.get("kind").and_then(Value::as_str),
+                        Some("assistant" | "error")
+                    ) && !item.get("streaming").and_then(Value::as_bool).unwrap_or(false)
+                })
+                .filter_map(|item| item.get("createdAtUnixMs").and_then(Value::as_i64))
+                .max()
+        });
+    let stored = thread.get("lastCompletedAtUnixMs").and_then(Value::as_i64);
+    match (stored, item_max) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
 }
 
 pub fn summary_of(thread: &Value) -> Option<Value> {
@@ -978,35 +1227,51 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
     let has_pending_user_input = thread
         .get("pendingUserInput")
         .is_some_and(|v| !v.is_null());
-    let is_settled = !is_warm
+    let unread = thread
+        .get("unread")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_settled = !unread
         && !matches!(status_str, "running" | "waiting" | "pendingApproval")
         && !has_pending_approval
         && !has_pending_user_input;
-    let has_content = thread
+    let items_len = thread
         .get("items")
-        .and_then(|v| v.as_array())
-        .is_some_and(|items| !items.is_empty())
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let item_count = if crate::persist::is_thread_stub(thread) {
+        let stub_count = thread
+            .get("itemCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        stub_count.max(items_len)
+    } else {
+        items_len
+    };
+    let has_content = item_count > 0
         || (crate::persist::is_thread_stub(thread)
-            && (thread
+            && thread
                 .get("hasContent")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || thread
-                    .get("itemCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    > 0));
+                .unwrap_or(false));
+
+    let (subagent_count, live_subagent_count, waiting_subagent_count) =
+        subagent_summary_counts(thread);
 
     Some(json!({
         "id": thread_id,
+        "revision": thread.get("revision").cloned().unwrap_or(Value::Null),
         "profileId": thread.get("profileId").cloned().unwrap_or(Value::Null),
         "title": thread.get("title").cloned().unwrap_or(json!("Chat")),
+        "titleOrigin": thread.get("titleOrigin").cloned().unwrap_or(Value::Null),
         "provider": thread.get("provider").cloned().unwrap_or(json!("antigravity")),
         "status": status_val,
+        "unread": unread,
         "sessionState": session_state,
         "isWarm": is_warm,
         "isSettled": is_settled,
         "hasContent": has_content,
+        "itemCount": item_count,
         "workspaceId": thread.get("workspaceId").cloned().unwrap_or(Value::Null),
         "pinned": thread.get("pinned").cloned().unwrap_or(json!(false)),
         "parentThreadId": thread.get("parentThreadId").cloned().unwrap_or(Value::Null),
@@ -1020,7 +1285,11 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
         "pendingApproval": thread.get("pendingApproval").cloned().unwrap_or(Value::Null),
         "pendingUserInput": thread.get("pendingUserInput").cloned().unwrap_or(Value::Null),
         "activeSubagents": active_subagent_summaries(thread),
+        "subagentCount": subagent_count,
+        "liveSubagentCount": live_subagent_count,
+        "waitingSubagentCount": waiting_subagent_count,
         "lastTurnAtUnixMs": last_turn_at_unix_ms(thread),
+        "lastCompletedAtUnixMs": last_completed_at_unix_ms(thread),
         "createdAtUnixMs": thread.get("createdAtUnixMs").cloned().unwrap_or(json!(now_ms())),
         "updatedAtUnixMs": thread.get("updatedAtUnixMs").cloned().unwrap_or(json!(now_ms()))
     }))
@@ -1097,8 +1366,6 @@ pub fn human_user_prompt(thread: &Value, latest: bool) -> Option<&str> {
     matched.and_then(|it| it.get("text").and_then(|t| t.as_str()))
 }
 
-const DEFAULT_THREAD_TITLE_MAX_CHARS: usize = 60;
-
 /// Returns true when `title` is still a default placeholder rather than a real conversation title.
 pub fn is_placeholder_title(title: &str) -> bool {
     let trimmed = title.trim();
@@ -1109,304 +1376,18 @@ pub fn is_placeholder_title(title: &str) -> bool {
         )
 }
 
-fn decode_base64url_bytes(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut buf: u32 = 0;
-    let mut bits: u8 = 0;
-    for b in input.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
-            b'=' => break,
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn push_spaced_token(out: &mut String, token: &str) {
-    let trimmed = token.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    if out
-        .chars()
-        .last()
-        .is_some_and(|ch| !ch.is_whitespace())
-    {
-        out.push(' ');
-    }
-    out.push_str(trimmed);
-}
-
-/// Decodes Kite inline citation (`\u{E000}...\u{E001}`) and mention (`\u{E002}...\u{E003}`) tokens
-/// into human-readable text so generated titles never contain raw PUA/base64 sequences.
-fn replace_pua_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = rest.find(['\u{E000}', '\u{E002}']) {
-        out.push_str(&rest[..idx]);
-        let after_start = &rest[idx..];
-        let mut chars = after_start.chars();
-        let opener = chars.next().unwrap();
-        let closer = if opener == '\u{E000}' { '\u{E001}' } else { '\u{E003}' };
-        let body = &after_start[opener.len_utf8()..];
-        if let Some(end_idx) = body.find(closer) {
-            let payload_b64 = &body[..end_idx];
-            if let Some(bytes) = decode_base64url_bytes(payload_b64) {
-                if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
-                    if opener == '\u{E000}' {
-                        let snippet = parsed
-                            .get("c")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                parsed
-                                    .get("q")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                            });
-                        if let Some(s) = snippet {
-                            push_spaced_token(&mut out, s);
-                        }
-                    } else if let Some(label) = parsed
-                        .get("l")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        if label.starts_with('@') {
-                            push_spaced_token(&mut out, label);
-                        } else {
-                            push_spaced_token(&mut out, &format!("@{}", label));
-                        }
-                    }
-                }
-            }
-            rest = &body[end_idx + closer.len_utf8()..];
-        } else {
-            rest = body;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn strip_leading_markdown_markers(mut line: &str) -> &str {
-    loop {
-        let trimmed = line.trim_start();
-        if let Some(after_hashes) = trimmed.strip_prefix('#') {
-            let after_all_hashes = after_hashes.trim_start_matches('#');
-            if after_all_hashes.starts_with(char::is_whitespace) {
-                line = after_all_hashes.trim_start();
-                continue;
-            }
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("+ "))
-        {
-            line = rest;
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("[ ] ")
-            .or_else(|| trimmed.strip_prefix("[x] "))
-            .or_else(|| trimmed.strip_prefix("[X] "))
-        {
-            line = rest;
-            continue;
-        }
-        let digit_len = trimmed
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
-        if (1..=3).contains(&digit_len) {
-            let after_digits = &trimmed[digit_len..];
-            if let Some(rest) = after_digits
-                .strip_prefix(". ")
-                .or_else(|| after_digits.strip_prefix(") "))
-            {
-                line = rest;
-                continue;
-            }
-        }
-        return trimmed;
-    }
-}
-
-fn is_horizontal_rule(line: &str) -> bool {
-    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 3 && (compact.chars().all(|c| c == '-') || compact.chars().all(|c| c == '*') || compact.chars().all(|c| c == '='))
-}
-
-fn truncate_title_cleanly(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars || max_chars == 0 {
-        return text.to_string();
-    }
-    if max_chars <= 1 {
-        return "…".to_string();
-    }
-    let prefix: String = text.chars().take(max_chars - 1).collect();
-    let trimmed = if let Some(last_space) = prefix.rfind(' ') {
-        if prefix[..last_space].chars().count() >= max_chars / 2 {
-            prefix[..last_space].trim_end()
-        } else {
-            prefix.trim_end()
-        }
-    } else {
-        prefix.trim_end()
-    };
-    format!("{}…", trimmed)
-}
-
 /// Cleans a raw prompt or response snippet into a concise single-line thread title.
 pub fn clean_title_candidate(raw: &str, max_chars: usize) -> Option<String> {
-    let normalized = replace_pua_tokens(raw)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-
-    let mut prose_line: Option<String> = None;
-    let mut quote_line: Option<String> = None;
-    let mut fenced_line: Option<String> = None;
-    let mut in_fence = false;
-
-    for raw_line in normalized.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || is_horizontal_rule(trimmed) {
-            continue;
-        }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            if fenced_line.is_none() {
-                let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !collapsed.is_empty() {
-                    fenced_line = Some(collapsed);
-                }
-            }
-            continue;
-        }
-        if trimmed.starts_with('>') {
-            if quote_line.is_none() {
-                let unquoted = trimmed.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
-                let stripped = strip_leading_markdown_markers(unquoted);
-                let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !collapsed.is_empty() {
-                    quote_line = Some(collapsed);
-                }
-            }
-            continue;
-        }
-        let stripped = strip_leading_markdown_markers(trimmed);
-        let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !collapsed.is_empty() {
-            prose_line = Some(collapsed);
-            break;
-        }
-    }
-
-    let chosen = prose_line.or(quote_line).or(fenced_line)?;
-    if chosen.is_empty() {
-        return None;
-    }
-    Some(truncate_title_cleanly(&chosen, max_chars))
-}
-
-fn attachment_label_from_item(item: &Value) -> Option<String> {
-    let attachments = item.get("attachments").and_then(|v| v.as_array())?;
-    for att in attachments {
-        let candidate = att
-            .get("fileName")
-            .or_else(|| att.get("name"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                att.get("path")
-                    .and_then(|v| v.as_str())
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .and_then(|os| os.to_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-        if let Some(label) = candidate {
-            return Some(truncate_title_cleanly(label, DEFAULT_THREAD_TITLE_MAX_CHARS));
-        }
-    }
-    None
-}
-
-fn is_low_signal_greeting(candidate: &str) -> bool {
-    let normalized: String = candidate
-        .trim()
-        .trim_end_matches(|c: char| matches!(c, '!' | '.' | '?' | ',' | '…'))
-        .to_lowercase();
-    matches!(
-        normalized.as_str(),
-        "hi" | "hey" | "hello" | "hola" | "buenas" | "ok" | "okay" | "test" | "ping"
-    )
+    crate::chat::title_gen::clean_heuristic_title(raw, max_chars)
 }
 
 /// Derives a concise non-placeholder title from a thread's human prompts, attachments, or response.
 pub fn derive_thread_title_from_thread(thread: &Value) -> Option<String> {
-    let items = thread.get("items").and_then(|v| v.as_array())?;
-
-    let mut first_cleaned_human: Option<String> = None;
-    for item in items.iter().filter(|it| is_human_user_item(it)) {
-        if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
-            if let Some(cleaned) = clean_title_candidate(text, DEFAULT_THREAD_TITLE_MAX_CHARS) {
-                if !is_low_signal_greeting(&cleaned) {
-                    return Some(cleaned);
-                }
-                if first_cleaned_human.is_none() {
-                    first_cleaned_human = Some(cleaned);
-                }
-            }
-        }
-    }
-
-    for item in items.iter().filter(|it| is_human_user_item(it)) {
-        if let Some(label) = attachment_label_from_item(item) {
-            return Some(label);
-        }
-    }
-
-    for item in items {
-        if item.get("kind").and_then(|v| v.as_str()) != Some("assistant") {
-            continue;
-        }
-        if item.get("streaming").and_then(|v| v.as_bool()) == Some(true) {
-            continue;
-        }
-        if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
-            if let Some(cleaned) = clean_title_candidate(text, DEFAULT_THREAD_TITLE_MAX_CHARS) {
-                return Some(cleaned);
-            }
-        }
-    }
-
-    first_cleaned_human
+    crate::chat::title_gen::derive_heuristic_thread_title(thread)
 }
 
 /// Sets a derived thread title when the current title is still a placeholder or provisional.
-/// Never overwrites user-authored (`"user"`) renames.
+/// Never overwrites user-authored (`"user"`), semantic LLM (`"llm"`), or provider (`"provider"`) titles.
 pub fn apply_derived_title_if_needed(
     thread: &mut Value,
     origin: &str,
@@ -1416,7 +1397,7 @@ pub fn apply_derived_title_if_needed(
         .get("titleOrigin")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if current_origin == "user" {
+    if matches!(current_origin, "user" | "llm" | "provider") {
         return false;
     }
 
@@ -1444,30 +1425,7 @@ pub fn apply_derived_title_if_needed(
 
 /// Re-derives and persists a thread's title from its stored transcript items.
 pub fn regenerate_thread_title(thread_id: &str, profile_id: Option<&str>) -> Value {
-    crate::persist::hydrate_thread(thread_id);
-    let mut items = threads().lock().unwrap();
-    if let Some(thread) = items
-        .iter_mut()
-        .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
-    {
-        if let Some(derived) = derive_thread_title_from_thread(thread) {
-            thread["title"] = json!(derived);
-            thread["titleOrigin"] = json!("generated");
-            if let Some(pid) = profile_id {
-                thread["profileId"] = json!(pid);
-            }
-            touch(thread);
-            let cloned = thread.clone();
-            drop(items);
-            persist();
-            return cloned;
-        }
-        let cloned = thread.clone();
-        drop(items);
-        return cloned;
-    }
-    drop(items);
-    load_thread(thread_id, profile_id, "New Chat")
+    crate::chat::title_gen::regenerate_semantic_title(thread_id, profile_id)
 }
 
 const SYSTEM_MESSAGE_CASE1_HEADER: &str =
@@ -1831,9 +1789,18 @@ pub fn apply_launch_choices(thread_id: &str, req: Option<&Value>) {
     if let Some(effort) = req.get("effort") {
         patch.insert("effort".to_string(), effort.clone());
     }
+    if let Some(orchestrator) = req.get("orchestrator") {
+        patch.insert("orchestrator".to_string(), orchestrator.clone());
+    }
     if !patch.is_empty() {
         configure_thread(thread_id, &Value::Object(patch));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_thread_prefs_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -2009,6 +1976,7 @@ mod rewind {
 
     #[test]
     fn blank_thread_remembers_last_selected_model_and_effort() {
+        let _prefs_lock = test_thread_prefs_lock();
         let tid = "temp-thread-model-memory";
         let _cleanup = RemoveThread(tid.to_string());
         configure_thread(tid, &json!({
@@ -2334,6 +2302,117 @@ mod rewind {
         });
         let summary = summary_of(&populated).expect("populated summary");
         assert_eq!(summary["lastTurnAtUnixMs"], json!(3_200));
+        assert_eq!(summary["lastCompletedAtUnixMs"], Value::Null);
+    }
+
+    #[test]
+    fn summary_of_and_stub_preserve_last_completed_at_unix_ms() {
+        let tid = format!("completed-ts-{}", uuid::Uuid::new_v4().simple());
+        let mut u1 = chat_item("u1", "user", "Prompt", false);
+        u1["createdAtUnixMs"] = json!(1_000);
+        let mut a1 = chat_item("a1", "assistant", "Done", false);
+        a1["createdAtUnixMs"] = json!(2_400);
+        let mut streaming = chat_item("a2", "assistant", "Working...", true);
+        streaming["createdAtUnixMs"] = json!(9_000);
+
+        let populated = json!({
+            "id": tid,
+            "title": "Completed",
+            "provider": "claude",
+            "status": "idle",
+            "items": [u1, a1, streaming],
+            "createdAtUnixMs": 900,
+            "updatedAtUnixMs": 9_000
+        });
+        let summary = summary_of(&populated).expect("summary");
+        assert_eq!(summary["lastCompletedAtUnixMs"], json!(2_400));
+
+        let stub = crate::persist::to_thread_stub(&populated);
+        let stub_summary = summary_of(&stub).expect("stub summary");
+        assert_eq!(stub_summary["lastTurnAtUnixMs"], json!(1_000));
+        assert_eq!(stub_summary["lastCompletedAtUnixMs"], json!(2_400));
+    }
+
+    #[test]
+    fn history_orders_working_above_finished_and_finished_by_completion_time() {
+        let run_old = format!("hist-run-old-{}", uuid::Uuid::new_v4().simple());
+        let run_new = format!("hist-run-new-{}", uuid::Uuid::new_v4().simple());
+        let done_fast_unread = format!("hist-done-fast-{}", uuid::Uuid::new_v4().simple());
+        let done_later_read = format!("hist-done-later-{}", uuid::Uuid::new_v4().simple());
+        let _c1 = RemoveThread(run_old.clone());
+        let _c2 = RemoveThread(run_new.clone());
+        let _c3 = RemoveThread(done_fast_unread.clone());
+        let _c4 = RemoveThread(done_later_read.clone());
+
+        let make_user = |id: &str, ts: i64| {
+            let mut item = chat_item(id, "user", "Prompt", false);
+            item["createdAtUnixMs"] = json!(ts);
+            item
+        };
+
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": run_old,
+                "profileId": Value::Null,
+                "title": "Running Old",
+                "provider": "claude",
+                "status": "running",
+                "items": [make_user("u-ro", 1_000)],
+                "createdAtUnixMs": 1_000,
+                "updatedAtUnixMs": 1_000
+            }));
+            list.push(json!({
+                "id": done_fast_unread,
+                "profileId": Value::Null,
+                "title": "Done Fast Unread",
+                "provider": "claude",
+                "status": "idle",
+                "unread": true,
+                "items": [make_user("u-df", 2_500)],
+                "lastCompletedAtUnixMs": 2_600,
+                "createdAtUnixMs": 2_500,
+                "updatedAtUnixMs": 2_600
+            }));
+            list.push(json!({
+                "id": done_later_read,
+                "profileId": Value::Null,
+                "title": "Done Later Read",
+                "provider": "claude",
+                "status": "idle",
+                "unread": false,
+                "items": [make_user("u-dl", 1_500)],
+                "lastCompletedAtUnixMs": 3_100,
+                "createdAtUnixMs": 1_500,
+                "updatedAtUnixMs": 3_100
+            }));
+            list.push(json!({
+                "id": run_new,
+                "profileId": Value::Null,
+                "title": "Running New",
+                "provider": "claude",
+                "status": "running",
+                "items": [make_user("u-rn", 2_000)],
+                "createdAtUnixMs": 2_000,
+                "updatedAtUnixMs": 2_000
+            }));
+        }
+
+        let res = history(None);
+        let ids: Vec<String> = res["summaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .filter(|id| {
+                id == &run_old || id == &run_new || id == &done_fast_unread || id == &done_later_read
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![run_new, run_old, done_later_read, done_fast_unread],
+            "working threads must stay above finished threads; finished threads order by completion time regardless of unread"
+        );
     }
 
     #[test]
@@ -2520,5 +2599,225 @@ mod rewind {
             .cloned()
             .expect("stub still in threads()");
         assert!(crate::persist::is_thread_stub(&stored_stub));
+    }
+
+    #[test]
+    fn configure_thread_and_apply_launch_choices_persist_orchestrator_and_clear_on_provider_switch() {
+        let _prefs_lock = test_thread_prefs_lock();
+        let tid = format!("orch-thread-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = RemoveThread(tid.clone());
+        let blank = blank_thread(&tid, None, "Orch Test", "antigravity", None);
+        assert_eq!(blank["orchestrator"], Value::Null);
+        threads().lock().unwrap().push(blank);
+
+        apply_launch_choices(
+            &tid,
+            Some(&json!({
+                "provider": "antigravity",
+                "model": "gemini-pro-orchestrator-neon",
+                "effort": "high",
+                "orchestrator": {
+                    "planner": { "modelId": "claude-opus-5-5", "effort": "high" },
+                    "executor": { "modelId": "claude-sonnet-5-5", "effort": "medium" }
+                }
+            })),
+        );
+
+        let after_launch = configure_thread(
+            &tid,
+            &json!({
+                "orchestrator": {
+                    "executor": { "modelId": "gemini-4-neon", "effort": "xhigh" }
+                }
+            }),
+        );
+        assert_eq!(after_launch["effort"], Value::Null);
+        assert_eq!(after_launch["orchestrator"]["planner"]["modelId"], "claude-opus-5-5");
+        assert_eq!(after_launch["orchestrator"]["planner"]["effort"], "high");
+        assert_eq!(after_launch["orchestrator"]["executor"]["modelId"], "gemini-4-neon");
+        assert_eq!(after_launch["orchestrator"]["executor"]["effort"], "xhigh");
+
+        let switched = configure_thread(&tid, &json!({ "provider": "claude" }));
+        assert_eq!(switched["orchestrator"], Value::Null);
+    }
+
+    #[test]
+    fn active_subagent_summaries_include_model_clipped_latest_activity_and_step_count() {
+        let long_activity = format!("Running deep verification across modules: {}", "z".repeat(120));
+        let thread = json!({
+            "id": "parent-active-tele",
+            "title": "Parent",
+            "provider": "antigravity",
+            "status": "running",
+            "items": [],
+            "subagentRuns": [
+                {
+                    "subagentId": "sub-child-1",
+                    "childThreadId": "child-thread-1",
+                    "role": "Implementer",
+                    "provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "status": "running",
+                    "stepCount": 4,
+                    "latestActivity": long_activity,
+                    "startedAtUnixMs": 1_000,
+                    "updatedAtUnixMs": 2_000
+                },
+                {
+                    "subagentId": "sub-embedded-2",
+                    "role": "Explorer",
+                    "provider": "grok",
+                    "model": "grok-code-fast",
+                    "status": "waiting",
+                    "latestActivity": "  Checking   active_subagent_summaries  ",
+                    "items": [
+                        { "id": "s1", "kind": "tool", "title": "Read threads.rs" },
+                        { "id": "s2", "kind": "reasoning", "text": "Inspecting schema" }
+                    ],
+                    "startedAtUnixMs": 1_200,
+                    "updatedAtUnixMs": 2_200
+                },
+                {
+                    "subagentId": "sub-done-3",
+                    "role": "Done",
+                    "status": "completed",
+                    "stepCount": 9,
+                    "latestActivity": "Completed"
+                }
+            ]
+        });
+
+        let summary = summary_of(&thread).expect("summary");
+        let active = summary["activeSubagents"].as_array().expect("activeSubagents");
+        assert_eq!(active.len(), 2);
+
+        assert_eq!(active[0]["subagentId"], "sub-child-1");
+        assert_eq!(active[0]["model"], "claude-sonnet-4-5");
+        assert_eq!(active[0]["stepCount"], 4);
+        let clipped = active[0]["latestActivity"].as_str().expect("clipped activity");
+        assert!(clipped.ends_with('…'));
+        assert!(clipped.chars().count() <= 101);
+
+        assert_eq!(active[1]["subagentId"], "sub-embedded-2");
+        assert_eq!(active[1]["model"], "grok-code-fast");
+        assert_eq!(active[1]["stepCount"], 2);
+        assert_eq!(active[1]["latestActivity"], "Checking active_subagent_summaries");
+    }
+
+    #[test]
+    fn rename_thread_with_origin_supports_provisional_and_summary_exposes_title_origin() {
+        let created = create_thread(None, "New Chat", "claude", None);
+        let tid = created["id"].as_str().unwrap().to_string();
+        let _cleanup = RemoveThread(tid.clone());
+
+        let initial_summary = summary_of(&created).expect("initial summary");
+        assert_eq!(initial_summary["titleOrigin"], Value::Null);
+
+        let prov = rename_thread_with_origin(&tid, None, "Sesión de voz", Some("provisional"));
+        assert_eq!(prov["title"], json!("Sesión de voz"));
+        assert_eq!(prov["titleOrigin"], json!("provisional"));
+        let prov_summary = summary_of(&prov).expect("provisional summary");
+        assert_eq!(prov_summary["titleOrigin"], json!("provisional"));
+
+        let user_renamed = rename_thread_with_origin(&tid, None, "Manual Custom Title", None);
+        assert_eq!(user_renamed["title"], json!("Manual Custom Title"));
+        assert_eq!(user_renamed["titleOrigin"], json!("user"));
+        let user_summary = summary_of(&user_renamed).expect("user summary");
+        assert_eq!(user_summary["titleOrigin"], json!("user"));
+
+        // Provisional rename must not downgrade an existing user/llm/provider title.
+        let blocked = rename_thread_with_origin(&tid, None, "Overwrite Attempt", Some("provisional"));
+        assert_eq!(blocked["title"], json!("Manual Custom Title"));
+        assert_eq!(blocked["titleOrigin"], json!("user"));
+
+        // Derived title helper must also respect provider titles.
+        let mut provider_titled = json!({
+            "id": "prov-lock",
+            "title": "Provider Title",
+            "titleOrigin": "provider",
+            "items": [chat_item("u1", "user", "Some long prompt here", false)]
+        });
+        assert!(!apply_derived_title_if_needed(&mut provider_titled, "generated", true));
+        assert_eq!(provider_titled["title"], json!("Provider Title"));
+    }
+
+    #[test]
+    fn configure_thread_fresh_context_clears_provider_session_id_without_dropping_items_and_invalidates_warm_session() {
+        let tid = format!("fresh-ctx-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = RemoveThread(tid.clone());
+
+        let mut thread = blank_thread(&tid, None, "Clear Context Test", "antigravity", None);
+        thread["providerSessionId"] = json!("provider-sess-123");
+        thread["items"] = json!([
+            chat_item("u1", "user", "First turn prompt", false),
+            chat_item("a1", "assistant", "First turn reply", false),
+        ]);
+        replace_thread(&thread);
+
+        {
+            let mut mgr = crate::chat::runtime::session_manager().lock().unwrap();
+            let spec = crate::chat::session::SessionSpec {
+                thread_id: tid.clone(),
+                driver: "antigravity".to_string(),
+                connection_id: None,
+                working_directory: None,
+                mode: crate::chat::session::SessionMode::Persistent,
+                recipe: None,
+                resume_handle: Some("provider-sess-123".to_string()),
+                extra_env: Vec::new(),
+            };
+            let transport = Box::new(
+                crate::chat::session::ScriptedTransport::new()
+                    .with_resume_handle("provider-sess-123"),
+            );
+            mgr.attach(spec, transport).unwrap();
+            mgr.start(&tid).unwrap();
+            assert!(mgr.status(&tid).is_some());
+        }
+
+        let updated = configure_thread(&tid, &json!({ "freshContext": true }));
+        assert_eq!(updated["providerSessionId"], Value::Null);
+        assert_eq!(updated["items"].as_array().map(Vec::len), Some(2));
+        assert_eq!(updated["items"][0]["text"], json!("First turn prompt"));
+        assert_eq!(updated["items"][1]["text"], json!("First turn reply"));
+        assert!(
+            crate::chat::runtime::session_manager()
+                .lock()
+                .unwrap()
+                .status(&tid)
+                .is_none(),
+            "freshContext: true must invalidate any warm session in session_manager"
+        );
+    }
+
+    #[test]
+    fn apply_thread_available_commands_persists_and_clears_on_provider_switch() {
+        let tid = format!("cmd-thread-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = RemoveThread(tid.clone());
+
+        let thread = blank_thread(&tid, None, "Commands Test", "antigravity", None);
+        assert_eq!(thread["availableCommands"], json!([]));
+        replace_thread(&thread);
+
+        let cmds = vec![crate::chat::session::SlashCommandInfo {
+            name: "/compact".to_string(),
+            description: Some("Compact conversation".to_string()),
+            input_hint: Some("focus".to_string()),
+        }];
+        assert!(apply_thread_available_commands(&tid, &cmds));
+        assert!(!apply_thread_available_commands(&tid, &cmds));
+
+        let loaded = load_thread(&tid, None, "Commands Test");
+        assert_eq!(
+            loaded["availableCommands"],
+            json!([{
+                "name": "/compact",
+                "description": "Compact conversation",
+                "inputHint": "focus"
+            }])
+        );
+
+        let switched = configure_thread(&tid, &json!({ "provider": "claude" }));
+        assert_eq!(switched["availableCommands"], json!([]));
     }
 }

@@ -8,6 +8,7 @@ import {
   FileCodeIcon,
 } from './ChatIcons';
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
+import { isDefaultDraftTitle, isEphemeralDraftId } from './ephemeralDraft';
 import {
   buildVoiceSessionBoundaryItem,
   flushPendingVoiceTranscriptTail,
@@ -22,6 +23,7 @@ import {
   listVoiceCallReceipts,
   type VoiceCallReceipt,
 } from '../../../lib/operator/voice/voiceCallReceipts';
+import { ensureVoiceSessionPrewarmHook } from '../../../lib/operator/voice/sessionPrewarm';
 import { getActiveVoiceAudioTime } from '../../../lib/operator/voice/pcm24kPlayer';
 import { clampVoicePlaybackSpeed } from '../../../lib/operator/voice/callResilience';
 import { subscribeTrace } from '../../../lib/operator/trace/trace';
@@ -30,17 +32,25 @@ import {
   ExtendedChatThread,
   ChatAttachment,
   ModelOption,
+  OrchestratorCatalogConfig,
+  OrchestratorSelection,
   ChatProvider,
   ChatMode,
   PROVIDER_CATALOG,
   getActivePlan,
 } from './types';
+import type { CatalogEmptyKind } from './catalogEmptyState';
 import {
   invokeCommand,
   rewindThreadTranscript,
   restoreThreadCheckpoint,
   renameChatThread,
 } from '../../../lib/ipc';
+import {
+  SCROLL_TO_THREAD_ITEM_EVENT,
+  consumePendingScrollToThreadItem,
+  type ScrollToThreadItemDetail,
+} from '../../../lib/ipc/chat';
 import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from './ChatItemRow';
 import { dedupeSubagentRuns, SubagentGroupRow } from './SubagentActivityCard';
 import { matchSubagentRun } from './subagentRunHelpers';
@@ -138,7 +148,8 @@ export interface SingleThreadPaneProps {
   attachments: ChatAttachment[];
   liveRunsCount: number;
   dynamicModels: ModelOption[];
-  catalogState?: 'missing-binary' | 'signed-out' | 'loading' | 'empty' | null;
+  orchestratorConfig?: OrchestratorCatalogConfig | null;
+  catalogState?: CatalogEmptyKind | null;
   dynamicAgents?: any[];
   ensureDynamicAgents?: (provider: ChatProvider) => void;
   /** Declaration supplied by the session layer for this thread. */
@@ -154,7 +165,12 @@ export interface SingleThreadPaneProps {
   knownThreadsList?: ExtendedChatThread[];
   onFocus: () => void;
   onClosePane: () => void;
-  onToggleSplit?: () => void;
+  canSplit?: boolean;
+  isMaximized?: boolean;
+  onSplit?: (axis: 'vertical' | 'horizontal') => void;
+  onSwapPane?: () => void;
+  onEqualizePanes?: () => void;
+  onToggleMaximize?: () => void;
   onToggleHistory?: () => void;
   onNewThread: () => void | Promise<string | null | undefined | void>;
   onSelectHistoryThread?: (id: string) => void;
@@ -164,8 +180,12 @@ export interface SingleThreadPaneProps {
   onSaveRename: () => void;
   onChangeTitleInput: (val: string) => void;
   onCancelRename: () => void;
+  onRegenerateTitle?: (threadId: string) => void;
+  regeneratingTitle?: boolean;
+  titleRecentlyUpdated?: boolean;
   onChangePrompt: (val: string) => void;
   onSend: (overridePrompt?: string, planAction?: PlanActionPayload) => Promise<boolean | void> | void;
+  onEnsurePersistedThread?: (threadId: string) => Promise<string | null>;
   onQueuePrompt?: (text: string, attachments?: ChatAttachment[]) => void;
   onUpdateQueuedRuns?: (nextQueue: QueuedRunRow[], removedAttachments?: ChatAttachment[]) => void;
   onSendNowQueuedRun?: (rowId: string) => void;
@@ -178,7 +198,7 @@ export interface SingleThreadPaneProps {
   onStagePaths: (paths: string[]) => void;
   onRemoveAttachment: (resId: string) => void;
   onDropdownToggle?: (type: 'provider' | 'model' | 'mode') => void;
-  onUpdateConfig: (patch: { provider?: ChatProvider; mode?: ChatMode; model?: string | null; effort?: string | null; plan?: boolean; agent?: string | null; connectionId?: string | null; workspaceId?: string | null }) => void;
+  onUpdateConfig: (patch: { provider?: ChatProvider; mode?: ChatMode; model?: string | null; effort?: string | null; orchestrator?: OrchestratorSelection | null; plan?: boolean; agent?: string | null; connectionId?: string | null; workspaceId?: string | null }) => void;
   onApprovalDecision(decision: ApprovalDecision, reqId: string): void;
   onChildApprovalDecision?(
     childThreadId: string,
@@ -189,10 +209,55 @@ export interface SingleThreadPaneProps {
 }
 
 const VOICE_STAGE_QUICK_PROMPTS = [
-  '¿Qué agentes están activos?',
-  'Abre dos terminales',
-  'Resume la terminal activa',
+  { id: 'agents', text: '¿Qué agentes están activos?' },
+  { id: 'terminals', text: 'Abre dos terminales' },
+  { id: 'summary', text: 'Resume la terminal activa' },
 ] as const;
+
+type VoiceQuickPromptId = (typeof VOICE_STAGE_QUICK_PROMPTS)[number]['id'];
+
+function renderVoiceQuickPromptIcon(id: VoiceQuickPromptId) {
+  const props = {
+    width: 12,
+    height: 12,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+  };
+  if (id === 'agents') {
+    return (
+      <svg {...props}>
+        <path d="M12 8V4H8" />
+        <rect width="16" height="12" x="4" y="8" rx="2" />
+        <path d="M2 14h2" />
+        <path d="M20 14h2" />
+        <path d="M15 13v2" />
+        <path d="M9 13v2" />
+      </svg>
+    );
+  }
+  if (id === 'terminals') {
+    return (
+      <svg {...props}>
+        <polyline points="4 17 10 11 4 5" />
+        <line x1="12" y1="19" x2="20" y2="19" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...props}>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M10 9H8" />
+      <path d="M16 13H8" />
+      <path d="M16 17H8" />
+    </svg>
+  );
+}
 
 interface SingleThreadTranscriptProps {
   threadId: string;
@@ -390,6 +455,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   attachments,
   liveRunsCount: _liveRunsCount,
   dynamicModels,
+  orchestratorConfig = null,
   catalogState = null,
   dynamicAgents = [],
   ensureDynamicAgents,
@@ -399,7 +465,12 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   titleInput,
   onFocus,
   onClosePane,
-  onToggleSplit: _onToggleSplit,
+  canSplit = true,
+  isMaximized = false,
+  onSplit,
+  onSwapPane,
+  onEqualizePanes,
+  onToggleMaximize,
   onToggleHistory: _onToggleHistory,
   onNewThread,
   onSelectHistoryThread: _onSelectHistoryThread,
@@ -409,8 +480,12 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   onSaveRename,
   onChangeTitleInput,
   onCancelRename,
+  onRegenerateTitle,
+  regeneratingTitle = false,
+  titleRecentlyUpdated = false,
   onChangePrompt,
   onSend,
+  onEnsurePersistedThread,
   onQueuePrompt,
   onUpdateQueuedRuns,
   onSendNowQueuedRun,
@@ -450,18 +525,26 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         selectedModel: effectiveModel,
         dynamicModels,
         dynamicAgents,
+        orchestratorConfig: thread.provider === 'antigravity' ? orchestratorConfig : null,
       }),
-    [driverDeclaration, thread.provider, effectiveModel, dynamicModels, dynamicAgents]
+    [driverDeclaration, thread.provider, effectiveModel, dynamicModels, dynamicAgents, orchestratorConfig]
   );
 
   const branchState = useThreadBranches({ workspaceId: activeWsId });
 
+  const paneRef = useRef<HTMLElement>(null);
+  const threadMainRef = useRef<HTMLDivElement>(null);
+  const voiceStageRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const contextReduceMotion = useReduceMotion();
   const reduceMotion = contextReduceMotion || prefersReducedMotion();
   const [hiddenFromId, setHiddenFromId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
   const [dismissedReflectionNote, setDismissedReflectionNote] = useState<string | null>(null);
+  const [pendingScrollItem, setPendingScrollItem] = useState<{ itemId: string; nonce: number } | null>(null);
+  const scrollNonceRef = useRef(0);
+  const searchHighlightTimerRef = useRef<number | null>(null);
+  const highlightedElRef = useRef<HTMLElement | null>(null);
 
   const atLiveEdgeRef = useRef(true);
   const promptRef = useRef(prompt);
@@ -481,6 +564,32 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   useEffect(() => {
     setHiddenFromId(null);
     setVisibleLimit(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
+    const pending = consumePendingScrollToThreadItem(thread.id);
+    setPendingScrollItem(pending ? { itemId: pending.itemId, nonce: ++scrollNonceRef.current } : null);
+  }, [thread.id]);
+
+  useEffect(() => {
+    const onScrollToThreadItem = (event: Event) => {
+      const detail = (event as CustomEvent<ScrollToThreadItemDetail>).detail;
+      if (!detail || detail.threadId !== thread.id || !detail.itemId) return;
+      consumePendingScrollToThreadItem(thread.id);
+      setPendingScrollItem({ itemId: detail.itemId, nonce: ++scrollNonceRef.current });
+    };
+    window.addEventListener(SCROLL_TO_THREAD_ITEM_EVENT, onScrollToThreadItem);
+    return () => {
+      window.removeEventListener(SCROLL_TO_THREAD_ITEM_EVENT, onScrollToThreadItem);
+    };
+  }, [thread.id]);
+
+  useEffect(() => {
+    return () => {
+      if (searchHighlightTimerRef.current !== null) {
+        window.clearTimeout(searchHighlightTimerRef.current);
+        searchHighlightTimerRef.current = null;
+      }
+      highlightedElRef.current?.classList.remove('chat-turn--search-highlight');
+      highlightedElRef.current = null;
+    };
   }, [thread.id]);
   const rewindFromMessage = useCallback(async (messageId: string) => {
     const result = await rewindThreadTranscript(thread.id, messageId);
@@ -499,7 +608,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const handleEditUserMessage = useCallback((text: string) => {
     onChangePromptRef.current(composeRewoundPrompt(promptRef.current, text));
-    const el = document.querySelector('.chat-composer textarea') as HTMLTextAreaElement | null;
+    const el = paneRef.current?.querySelector('.chat-composer textarea') as HTMLTextAreaElement | null;
     el?.focus();
   }, []);
 
@@ -604,6 +713,20 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       if (!isBound) return;
 
       if (event.ev === 'turn.start') {
+        if (isEphemeralDraftId(thread.id) && onEnsurePersistedThread) {
+          const draftId = thread.id;
+          const shouldApplyDefaultVoiceTitle = isDefaultDraftTitle(thread.title);
+          void onEnsurePersistedThread(draftId).then((persistedId) => {
+            if (persistedId && persistedId !== draftId) {
+              voiceSessionStore.rebindThread(draftId, persistedId);
+              if (shouldApplyDefaultVoiceTitle) {
+                void renameChatThread(persistedId, 'Sesión de voz', 'provisional')
+                  .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
+                  .catch((err) => console.warn('[SingleThreadPane] Voice rename failed:', err));
+              }
+            }
+          });
+        }
         setLiveVoiceTurn({
           turnId: event.turnId,
           stage: 'planning',
@@ -633,11 +756,18 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         setVoiceTurns(voice.getThreadVoiceTurns(thread.id));
       }
     });
-  }, [thread.id, voice.boundThreadId, voice.activeSurface]);
+  }, [thread.id, voice.boundThreadId, voice.activeSurface, onEnsurePersistedThread]);
 
   const handleSendVoiceTurn = useCallback(async (text: string) => {
     const clean = text.trim();
     if (!clean) return;
+    let targetThreadId = thread.id;
+    if (isEphemeralDraftId(targetThreadId) && onEnsurePersistedThread) {
+      const persistedId = await onEnsurePersistedThread(targetThreadId);
+      if (!persistedId) return;
+      voiceSessionStore.rebindThread(targetThreadId, persistedId);
+      targetThreadId = persistedId;
+    }
     const currentTitle = (thread.title || '').trim();
     if (!currentTitle || ['New Chat', 'New Agent Chat', 'Chat', 'Chat Thread'].includes(currentTitle)) {
       const firstLine = clean
@@ -646,11 +776,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         .find((line) => line.length > 0);
       if (firstLine) {
         const derived = firstLine.length > 60 ? `${firstLine.slice(0, 59).trimEnd()}…` : firstLine;
-        void renameChatThread(thread.id, derived)
+        void renameChatThread(targetThreadId, derived, 'provisional')
           .then(() => {
             window.dispatchEvent(new CustomEvent('kite:threads-changed'));
           })
-          .catch(() => undefined);
+          .catch((err) => console.warn('[SingleThreadPane] Voice draft rename failed:', err));
       }
     }
     try {
@@ -660,7 +790,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         detail: 'Pensando…',
       });
       if (voiceSessionStore.hasTextTurnExecutor()) {
-        await voiceSessionStore.submitTextTurn(clean, thread.id, thread.workspaceId ?? undefined);
+        await voiceSessionStore.submitTextTurn(clean, targetThreadId, thread.workspaceId ?? undefined);
         return;
       }
       const startedAt = Date.now();
@@ -670,10 +800,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         source: 'texto',
         ttsEnabled: !voice.speakerMuted,
         muted: voice.speakerMuted,
-        history: voiceSessionStore.getConversationHistory(thread.id),
+        history: voiceSessionStore.getConversationHistory(targetThreadId),
       });
       if (res) {
-        voice.addThreadVoiceTurn(thread.id, {
+        voice.addThreadVoiceTurn(targetThreadId, {
           turnId: res.turnId,
           userPrompt: clean,
           source: 'texto',
@@ -692,7 +822,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     } finally {
       setLiveVoiceTurn(null);
     }
-  }, [thread.id, thread.workspaceId, voice.speakerMuted]);
+  }, [thread.id, thread.title, thread.workspaceId, voice.speakerMuted, onEnsurePersistedThread]);
 
   const isVoiceActiveHere =
     (voice.phase === 'active' || voice.phase === 'starting') &&
@@ -735,14 +865,41 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     ? 'transcribing'
     : 'listening';
 
+  useEffect(() => {
+    if (!isVoiceActiveHere) return;
+    let lastUpdatedAt = 0;
+    let lastMainLevel = -1;
+    let lastMicLevel = -1;
+
+    const applyAudioLevels = (force = false) => {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!force && now - lastUpdatedAt < 80) return;
+      const { mic, speaker } = voiceSessionStore.getAudioLevels();
+      const maxLevel = Math.max(mic, speaker);
+      if (force || Math.abs(maxLevel - lastMainLevel) >= 0.04) {
+        threadMainRef.current?.style.setProperty('--voice-level', String(maxLevel));
+        lastMainLevel = maxLevel;
+        lastUpdatedAt = now;
+      }
+      if (force || Math.abs(mic - lastMicLevel) >= 0.04) {
+        voiceStageRef.current?.style.setProperty('--voice-level', String(mic));
+        lastMicLevel = mic;
+        lastUpdatedAt = now;
+      }
+    };
+
+    applyAudioLevels(true);
+    return voiceSessionStore.subscribeAudioLevels(() => {
+      applyAudioLevels(false);
+    });
+  }, [isVoiceActiveHere]);
+
   const voiceStageStyle = isVoiceActiveHere
     ? ({
         '--voice-deep-rgb': voiceRgbPalette.deep.join(', '),
         '--voice-core-rgb': voiceRgbPalette.core.join(', '),
         '--voice-glint-rgb': voiceRgbPalette.glint.join(', '),
-        '--voice-level': String(
-          Math.max(voice.liveAudioLevel ?? 0, voice.speakerAudioLevel ?? 0),
-        ),
+        '--voice-level': '0',
       } as React.CSSProperties)
     : undefined;
 
@@ -805,6 +962,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   useEffect(() => {
     ensureVoiceCallReceiptsHook();
+    ensureVoiceSessionPrewarmHook();
   }, []);
 
   useEffect(() => {
@@ -863,10 +1021,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       console.warn('[SingleThreadPane] Could not open a new voice thread:', err);
     }
     voiceSessionStore.startSession(targetId, 'thread');
-    if (targetId && targetId !== thread.id) {
-      void renameChatThread(targetId, 'Sesión de voz')
+    if (targetId && targetId !== thread.id && !isEphemeralDraftId(targetId)) {
+      void renameChatThread(targetId, 'Sesión de voz', 'provisional')
         .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
-        .catch(() => undefined);
+        .catch((err) => console.warn('[SingleThreadPane] Voice rename failed:', err));
     }
   }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread]);
 
@@ -1053,6 +1211,56 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const handleEnsureAllVisible = useCallback(() => {
     setVisibleLimit(totalRows + 200);
   }, [totalRows]);
+
+  useEffect(() => {
+    if (!pendingScrollItem) return;
+    const expiry = window.setTimeout(() => {
+      setPendingScrollItem((cur) => (cur?.nonce === pendingScrollItem.nonce ? null : cur));
+    }, 10_000);
+    return () => window.clearTimeout(expiry);
+  }, [pendingScrollItem]);
+
+  useEffect(() => {
+    if (!pendingScrollItem) return;
+    const root = transcriptRef.current ?? paneRef.current;
+    if (!root) return;
+    const escapedId =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(pendingScrollItem.itemId)
+        : pendingScrollItem.itemId.replace(/["\\]/g, '\\$&');
+    const target = root.querySelector<HTMLElement>(`[data-message-id="${escapedId}"]`);
+    if (!target) {
+      if (displayedRows.length < totalRows) {
+        setVisibleLimit(totalRows + 200);
+      }
+      return;
+    }
+
+    atLiveEdgeRef.current = false;
+    const highlightEl = (target.closest('.chat-turn') as HTMLElement | null) ?? target;
+    if (typeof highlightEl.scrollIntoView === 'function') {
+      highlightEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    if (searchHighlightTimerRef.current !== null) {
+      window.clearTimeout(searchHighlightTimerRef.current);
+      searchHighlightTimerRef.current = null;
+    }
+    if (highlightedElRef.current && highlightedElRef.current !== highlightEl) {
+      highlightedElRef.current.classList.remove('chat-turn--search-highlight');
+    }
+    highlightEl.classList.remove('chat-turn--search-highlight');
+    void highlightEl.offsetWidth;
+    highlightEl.classList.add('chat-turn--search-highlight');
+    highlightedElRef.current = highlightEl;
+    searchHighlightTimerRef.current = window.setTimeout(() => {
+      highlightEl.classList.remove('chat-turn--search-highlight');
+      if (highlightedElRef.current === highlightEl) {
+        highlightedElRef.current = null;
+      }
+      searchHighlightTimerRef.current = null;
+    }, 1800);
+    setPendingScrollItem(null);
+  }, [pendingScrollItem, thread.id, timelineItems.length, displayedRows.length, totalRows]);
   const handleShowEarlier = useCallback(() => {
     if (!transcriptRef.current) {
       setVisibleLimit((prev) => prev + 200);
@@ -1086,6 +1294,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   return (
     <section
+      ref={paneRef}
       onClick={onFocus}
       className={
         embedded
@@ -1115,12 +1324,21 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           onSaveRename={onSaveRename}
           onChangeTitleInput={onChangeTitleInput}
           onCancelRename={onCancelRename}
+          onRegenerateTitle={onRegenerateTitle}
+          regeneratingTitle={regeneratingTitle}
+          titleRecentlyUpdated={titleRecentlyUpdated}
           providerMeta={providerMeta}
           currentModelName={currentModelName}
           usageCard={usageCardNode}
           running={running}
           onNewThread={onNewThread}
           isMulti={isMulti}
+          canSplit={canSplit}
+          isMaximized={isMaximized}
+          onSplit={onSplit}
+          onSwapPane={onSwapPane}
+          onEqualizePanes={onEqualizePanes}
+          onToggleMaximize={onToggleMaximize}
           onClosePane={onClosePane}
         />
       )}
@@ -1128,6 +1346,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       {/* Frame containing Main Transcript */}
       <div className="chat-thread-frame">
         <div
+          ref={threadMainRef}
           className={`chat-thread-main${isVoiceActiveHere ? ' chat-thread-main--voice-active' : ''}`}
           data-voice-stage={isVoiceActiveHere ? 'true' : undefined}
           data-voice-stage-state={isVoiceActiveHere ? voiceHeroState : undefined}
@@ -1200,10 +1419,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               >
                 {isVoiceActiveHere ? (
                   <div
+                    ref={voiceStageRef}
                     className="chat-voice-stage"
                     data-testid="thread-voice-hero"
                     data-state={voiceHeroState}
-                    style={{ '--voice-level': String(voice.liveAudioLevel || 0) } as React.CSSProperties}
+                    style={{ '--voice-level': '0' } as React.CSSProperties}
                   >
                     <div className="chat-voice-stage__frame">
                       <span className="chat-voice-stage__halo" aria-hidden="true" />
@@ -1218,7 +1438,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                         figure={voiceFigure}
                         state={voiceOrbState}
                         size={128}
-                        level={voice.liveAudioLevel}
+                        level={0}
+                        getLevel={() => voiceSessionStore.getAudioLevels().mic}
                         interactive={true}
                         onClick={() => voice.toggleMicMuted()}
                         title={
@@ -1294,7 +1515,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                   >
                     {VOICE_STAGE_QUICK_PROMPTS.map((suggestion, index) => (
                       <motion.button
-                        key={suggestion}
+                        key={suggestion.id}
                         type="button"
                         initial={reduceMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1304,10 +1525,29 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                             : { ...tweens.fade, delay: 0.08 + index * 0.045 }
                         }
                         className="chat-voice-prompt-chip"
+                        data-prompt-kind={suggestion.id}
                         disabled={voiceHeroState === 'thinking'}
-                        onClick={() => void handleSendVoiceTurn(suggestion)}
+                        onClick={() => void handleSendVoiceTurn(suggestion.text)}
                       >
-                        {suggestion}
+                        <span className="chat-voice-prompt-chip__icon" aria-hidden="true">
+                          {renderVoiceQuickPromptIcon(suggestion.id)}
+                        </span>
+                        <span className="chat-voice-prompt-chip__label">{suggestion.text}</span>
+                        <svg
+                          width={12}
+                          height={12}
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          className="chat-voice-prompt-chip__arrow"
+                        >
+                          <path d="M5 12h14" />
+                          <path d="m12 5 7 7-7 7" />
+                        </svg>
                       </motion.button>
                     ))}
                   </div>
@@ -1436,13 +1676,16 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               isListening={Boolean(voice.isListening && !voice.micMuted)}
               speakerMuted={voice.speakerMuted}
               micMuted={voice.micMuted}
-              speakerLevel={voice.speakerAudioLevel ?? 0}
-              micLevel={voice.liveAudioLevel ?? 0}
+              speakerLevel={0}
+              micLevel={0}
+              getMicLevel={() => voiceSessionStore.getAudioLevels().mic}
+              getSpeakerLevel={() => voiceSessionStore.getAudioLevels().speaker}
+              subscribeAudioLevels={(cb) => voiceSessionStore.subscribeAudioLevels(cb)}
               voicePalette={voicePalette}
               startedAt={voice.startedAt}
               linkPhase={voice.phase === 'starting' ? 'connecting' : undefined}
               micPrompt={Boolean(voice.micFlatlined)}
-              statusHint={voice.voiceError?.message || undefined}
+              statusHint={voice.voiceError?.message || voice.inactivityNotice || undefined}
               playbackSpeed={voicePlaybackSpeed}
               onChangePlaybackSpeed={handleVoiceSpeedChange}
               onToggleMicMuted={() => voice.toggleMicMuted()}
@@ -1482,6 +1725,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadProvider={thread.provider}
               threadModel={effectiveModel}
               threadEffort={thread.effort}
+              threadOrchestrator={thread.orchestrator ?? null}
               threadAgent={effectiveAgent}
               threadConnectionId={thread.connectionId ?? null}
               catalogState={catalogState}
@@ -1500,6 +1744,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadWorkspaceName={effectiveWorkspaceName || 'Local'}
               workspaces={workspaceOptions}
               agents={agents}
+              availableCommands={thread.availableCommands}
               onSelectWorkspace={handleSelectHeaderWorkspace}
               onSwitchBranch={branchState.handleSwitchBranch}
               onCreateBranch={branchState.handleCreateBranch}
@@ -1514,12 +1759,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               onChangePrompt={onChangePrompt}
               onHeightChange={syncLiveEdge}
               onSend={directNotice ? () => undefined : () => onSend()}
-              onFreshContext={() => {
-                void invokeCommand('update_chat_configuration', {
+              onFreshContext={() =>
+                invokeCommand('update_chat_configuration', {
                   threadId: thread.id,
                   freshContext: true,
-                });
-              }}
+                }).catch((err) => {
+                  console.warn('[SingleThreadPane] Failed to apply freshContext:', err);
+                })
+              }
               onCompact={() => {
                 if (directNotice) return;
                 const text = compactSendText(thread.provider);

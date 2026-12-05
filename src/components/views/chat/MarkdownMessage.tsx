@@ -4,6 +4,10 @@ import remarkGfm from 'remark-gfm';
 import { CheckIcon, CopyIcon } from './ChatIcons';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
 import { openSidecarInRightDock, parseSidecarUri } from '../../../lib/sidecarNav';
+import {
+  getOpenLinksInBuiltInBrowser,
+  openBrowserInRightDock,
+} from '../../../lib/terminalLinkNav';
 import { MermaidDiagram } from '../../ui/MermaidDiagram';
 import { toast } from '../../../lib/toast';
 
@@ -49,20 +53,75 @@ function renderTokenWithSoftBreaks(text: string, keyPrefix: string | number): Re
   return nodes;
 }
 
-function isFilePathCandidate(text: string): boolean {
+const BARE_FILE_EXT_REGEX =
+  /^[a-zA-Z0-9_.-]+\.(?:tsx|ts|jsx|json|js|mdx|md|rs|toml|css|scss|html|py|go|ya?ml|sh|bat|cmd|sql|xml|env|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|pdf|mp4|m4v|webm|mov|ogv|mkv|avi|mp3|wav|ogg|oga|opus|m4a|aac|flac)(?::\d+(?::\d+)?)?$/i;
+
+const EXTENSIONLESS_FILE_NAMES = new Set([
+  'makefile',
+  'dockerfile',
+  'license',
+  'readme',
+  'changelog',
+  'procfile',
+  'justfile',
+  'gemfile',
+  'rakefile',
+  'vagrantfile',
+  'caddyfile',
+]);
+
+function splitTrailingPathPunctuation(raw: string): { path: string; trailing: string } {
+  let path = raw;
+  let trailing = '';
+  while (path.length > 1 && /[,;!?]$/.test(path)) {
+    trailing = path.slice(-1) + trailing;
+    path = path.slice(0, -1);
+  }
+  while (path.length > 2 && path.endsWith('.') && !path.endsWith('..')) {
+    trailing = '.' + trailing;
+    path = path.slice(0, -1);
+  }
+  if (path.length > 2 && path.endsWith(':') && !/^[a-zA-Z]:$/.test(path)) {
+    trailing = ':' + trailing;
+    path = path.slice(0, -1);
+  }
+  return { path, trailing };
+}
+
+export function isLikelyFolderPath(text: string): boolean {
+  let trimmed = text.trim().replace(/^['"`]+|['"`]+$/g, '').trim();
+  if (!trimmed) return false;
+  trimmed = trimmed.replace(/^file:\/\/\/?/i, '');
+  if (/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/i.test(trimmed)) return false;
+  if (/[\\/]$/.test(trimmed)) return true;
+  if (!/[\\/]/.test(trimmed)) return false;
+  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const base = trimmed.slice(lastSep + 1);
+  if (!base || base === '.' || base === '..') return true;
+  if (base.startsWith('.') || base.includes('.')) return false;
+  return !EXTENSIONLESS_FILE_NAMES.has(base.toLowerCase());
+}
+
+export function isFilePathCandidate(text: string): boolean {
   let trimmed = text.trim();
   if (!trimmed || trimmed.length > 1024 || /[\r\n]/.test(trimmed)) return false;
   trimmed = trimmed.replace(/^['"`]+|['"`]+$/g, '').trim();
+  trimmed = splitTrailingPathPunctuation(trimmed).path;
   if (!trimmed) return false;
-  if (/^(?:https?|sidecar):\/\//i.test(trimmed)) return false;
+  if (/^(?:https?|sidecar|mailto|tel|data|javascript):/i.test(trimmed)) return false;
   if (/^file:\/\//i.test(trimmed)) return true;
   if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return true;
-  if (/^(\.{1,2}[\\/]|[a-zA-Z0-9_@.-]+[\\/])/.test(trimmed)) return true;
-  if (/^[a-zA-Z0-9_.-]+\.(?:tsx|ts|jsx|json|js|mdx|md|rs|toml|css|scss|html|py|go|ya?ml|sh|bat|cmd|sql|xml|env|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|pdf)(?::\d+(?::\d+)?)?$/i.test(trimmed)) return true;
+  if (/^\/[a-zA-Z0-9_@.-]+\//.test(trimmed)) return true;
+  if (/^(\.{1,2}[\\/]|[a-zA-Z0-9_@.-]+[\\/])/.test(trimmed)) {
+    if (/^\.{1,2}[\\/]$/.test(trimmed)) return false;
+    if (/^\d+(?:\/\d+)+$/.test(trimmed)) return false;
+    return true;
+  }
+  if (BARE_FILE_EXT_REGEX.test(trimmed)) return true;
   return false;
 }
 
-const PATH_REGEX = /((?:(?:file|sidecar):\/\/[^\s"'`<>]+|[a-zA-Z]:[\\/][^\s"'`<>()]+|(?:\.{1,2}[\\/]|[a-zA-Z0-9_@.-]+[\\/])[^\s"'`<>()]+|[a-zA-Z0-9_.-]+\.(?:tsx|ts|jsx|json|js|mdx|md|rs|toml|css|scss|html|py|go|ya?ml|sh|bat|cmd|sql|xml|env|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|pdf)(?::\d+(?::\d+)?)?))/gi;
+const PATH_REGEX = /((?:(?:https?|file|sidecar):\/\/[^\s"'`<>]+|[a-zA-Z]:[\\/][^\s"'`<>()]*|\/[a-zA-Z0-9_@.-]+\/[^\s"'`<>()]*|(?:\.{1,2}[\\/]|[a-zA-Z0-9_@.-]+[\\/])[^\s"'`<>()]*|[a-zA-Z0-9_.-]+\.(?:tsx|ts|jsx|json|js|mdx|md|rs|toml|css|scss|html|py|go|ya?ml|sh|bat|cmd|sql|xml|env|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|pdf|mp4|m4v|webm|mov|ogv|mkv|avi|mp3|wav|ogg|oga|opus|m4a|aac|flac)(?::\d+(?::\d+)?)?))/gi;
 
 function renderPlainTextWithPaths(
   text: string,
@@ -74,12 +133,14 @@ function renderPlainTextWithPaths(
   if (parts.length <= 1) return text;
   return parts.map((part, pIdx) => {
     if (isFilePathCandidate(part)) {
-      const cleanCandidate = part.replace(/^['"`]+|['"`]+$/g, '').trim();
-      return (
+      const { path: pathToken, trailing } = splitTrailingPathPunctuation(part);
+      const cleanCandidate = pathToken.replace(/^['"`]+|['"`]+$/g, '').trim();
+      const folderHint = isLikelyFolderPath(cleanCandidate);
+      const pathNode = (
         <span
           key={`${baseKey}-p-${pIdx}`}
           className="md-path"
-          title="Ctrl + Click to preview file"
+          title={folderHint ? 'Ctrl + Click to open folder in Files' : 'Ctrl + Click to open in Files'}
           onClick={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.button === 0) {
               e.preventDefault();
@@ -87,13 +148,19 @@ function renderPlainTextWithPaths(
               openFileInRightDock({
                 candidate: cleanCandidate,
                 workspaceId: workspaceId || null,
-                collapseTree: true,
               });
             }
           }}
         >
-          {inTable ? renderTokenWithSoftBreaks(part, `${baseKey}-pw-${pIdx}`) : part}
+          {inTable ? renderTokenWithSoftBreaks(pathToken, `${baseKey}-pw-${pIdx}`) : pathToken}
         </span>
+      );
+      if (!trailing) return pathNode;
+      return (
+        <React.Fragment key={`${baseKey}-pf-${pIdx}`}>
+          {pathNode}
+          {trailing}
+        </React.Fragment>
       );
     }
     return part;
@@ -169,13 +236,18 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
 
 export function isFileHref(href: string): boolean {
   const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('sidecar://')) return false;
+  if (lower.startsWith('file://')) return true;
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
   return (
-    lower.startsWith('file://') ||
     trimmed.startsWith('/') ||
     trimmed.startsWith('./') ||
-    (trimmed.includes('.') && !lower.startsWith('http'))
+    trimmed.startsWith('../') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('.')
   );
 }
 
@@ -267,6 +339,7 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
   }
 
   const isFile = isFileHref(href);
+  const folderHint = isFile && isLikelyFolderPath(href);
   const renderedChildren =
     inTable && typeof children === 'string' && !/\s/.test(children)
       ? renderTokenWithSoftBreaks(children, 'link')
@@ -274,7 +347,13 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
   return (
     <a
       href={href}
-      title={isFile ? 'Click para previsualizar archivo' : undefined}
+      title={
+        isFile
+          ? folderHint
+            ? 'Click to open folder in Files'
+            : 'Click to open in Files'
+          : undefined
+      }
       target={isFile ? undefined : '_blank'}
       rel="noreferrer noopener"
       onClick={(e) => {
@@ -283,7 +362,16 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
           openFileInRightDock({
             candidate: href,
             workspaceId: workspaceId || null,
-            collapseTree: true,
+          });
+        } else if (
+          href &&
+          /^https?:\/\//i.test(href.trim()) &&
+          getOpenLinksInBuiltInBrowser()
+        ) {
+          e.preventDefault();
+          openBrowserInRightDock({
+            url: href.trim(),
+            workspaceId: workspaceId || null,
           });
         }
       }}
@@ -314,10 +402,17 @@ const MarkdownCode: React.FC<{ className?: string; children?: React.ReactNode }>
     return <CodeBlock lang={match?.[1] ?? ''} code={raw.replace(/\n$/, '')} />;
   }
   const isPath = isFilePathCandidate(raw);
+  const folderHint = isPath && isLikelyFolderPath(raw);
   return (
     <code
       className={`md-inline-code${isPath ? ' md-inline-code--path' : ''}`}
-      title={isPath ? 'Ctrl + Click para previsualizar archivo' : undefined}
+      title={
+        isPath
+          ? folderHint
+            ? 'Ctrl + Click to open folder in Files'
+            : 'Ctrl + Click to open in Files'
+          : undefined
+      }
       onClick={
         isPath
           ? (e) => {
@@ -325,9 +420,8 @@ const MarkdownCode: React.FC<{ className?: string; children?: React.ReactNode }>
                 e.preventDefault();
                 e.stopPropagation();
                 openFileInRightDock({
-                  candidate: raw,
+                  candidate: splitTrailingPathPunctuation(raw.trim()).path,
                   workspaceId: workspaceId || null,
-                  collapseTree: true,
                 });
               }
             }

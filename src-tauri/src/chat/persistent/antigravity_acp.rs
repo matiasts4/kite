@@ -21,9 +21,13 @@ use sha2::{Digest, Sha256};
 
 use crate::chat::drivers::{declaration, DriverProbe, SystemDriverProbe};
 use crate::chat::runtime::bounded_notice;
-use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
+use crate::chat::session::{
+    parse_available_commands_update, SessionTransport, SlashCommandInfo, TransportEvent,
+    TransportSpec,
+};
+use crate::chat::acp_engine::pool::SHARED_DAEMON_STRIP_ENV_KEYS;
 use crate::chat::utils::chat_log;
-use crate::hidden_exec::{spawn_streaming_with_owned_env, HiddenChild};
+use crate::hidden_exec::{spawn_streaming_with_owned_env_and_strips, HiddenChild};
 
 use super::antigravity::ParsedLine;
 use super::controls::{
@@ -594,13 +598,32 @@ pub fn parse_agy_acp_line(line: &str, prompt_id: Option<u64>) -> ParsedLine {
                     .unwrap_or("antigravity acp turn failed");
                 vec![TransportEvent::TurnFailed(bounded_notice(reason))]
             }
-            "available_commands_update"
-            | "session_info_update"
-            | "hook_execution"
+            "session_info_update" => {
+                let title = update
+                    .get("title")
+                    .or_else(|| update.pointer("/info/title"))
+                    .or_else(|| update.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(title) = title {
+                    vec![TransportEvent::TitleUpdated(title.to_string())]
+                } else {
+                    Vec::new()
+                }
+            }
+            "available_commands_update" | "commands_update" => {
+                let cmds = parse_available_commands_update(update);
+                if cmds.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![TransportEvent::AvailableCommands(cmds)]
+                }
+            }
+            "hook_execution"
             | "config_option_update"
             | "current_mode_update"
             | "mode_update"
-            | "commands_update"
             | "user_message_chunk" => Vec::new(),
             other => vec![TransportEvent::Notice(bounded_notice(&format!(
                 "antigravity acp session update `{other}` is not projected (schema={})",
@@ -674,15 +697,19 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
         cwd: Option<&Path>,
         extra_env: &[(String, String)],
     ) -> Result<SpawnedAgyAcpProcess, String> {
-        let mut child =
-            spawn_streaming_with_owned_env(program, &AGY_ACP_ARGS, cwd, extra_env).map_err(
-                |error| {
-                    format!(
-                        "could not start shared antigravity acp daemon with {}: {error}",
-                        program.display()
-                    )
-                },
-            )?;
+        let mut child = spawn_streaming_with_owned_env_and_strips(
+            program,
+            &AGY_ACP_ARGS,
+            cwd,
+            extra_env,
+            SHARED_DAEMON_STRIP_ENV_KEYS,
+        )
+        .map_err(|error| {
+            format!(
+                "could not start shared antigravity acp daemon with {}: {error}",
+                program.display()
+            )
+        })?;
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill();
             return Err("shared antigravity acp daemon started without writable stdin".to_string());
@@ -705,6 +732,7 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
 #[derive(Debug, Default)]
 struct SessionMailbox {
     events: VecDeque<TransportEvent>,
+    pending_available_commands: Option<Vec<SlashCommandInfo>>,
     in_flight_prompt_id: Option<u64>,
     prompt_settled: bool,
     exit_emitted: bool,
@@ -714,6 +742,7 @@ struct SessionMailbox {
 struct SessionRegistry {
     by_session: HashMap<String, Arc<Mutex<SessionMailbox>>>,
     prompt_owners: HashMap<u64, String>,
+    pre_registered_commands: HashMap<String, Vec<SlashCommandInfo>>,
 }
 
 #[derive(Default)]
@@ -868,6 +897,11 @@ impl AgyAcpDaemon {
     fn register_session(&self, session_id: &str) -> Arc<Mutex<SessionMailbox>> {
         let mailbox = Arc::new(Mutex::new(SessionMailbox::default()));
         if let Ok(mut reg) = self.state.sessions.lock() {
+            if let Some(cmds) = reg.pre_registered_commands.remove(session_id) {
+                if let Ok(mut mb) = mailbox.lock() {
+                    mb.pending_available_commands = Some(cmds);
+                }
+            }
             reg.by_session
                 .insert(session_id.to_string(), Arc::clone(&mailbox));
         }
@@ -879,6 +913,7 @@ impl AgyAcpDaemon {
         if let Ok(mut reg) = self.state.sessions.lock() {
             reg.by_session.remove(session_id);
             reg.prompt_owners.retain(|_, owner| owner != session_id);
+            reg.pre_registered_commands.remove(session_id);
         }
         self.touch_activity();
     }
@@ -1280,6 +1315,23 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                         mb.in_flight_prompt_id = None;
                                     }
                                     push_bounded(&mut mb.events, ev);
+                                }
+                            } else {
+                                for ev in parsed.events {
+                                    if let TransportEvent::AvailableCommands(cmds) = ev {
+                                        mb.pending_available_commands = Some(cmds);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for ev in parsed.events {
+                            if let TransportEvent::AvailableCommands(cmds) = ev {
+                                if let Ok(mut reg) = state.sessions.lock() {
+                                    if reg.pre_registered_commands.len() >= 64 {
+                                        reg.pre_registered_commands.clear();
+                                    }
+                                    reg.pre_registered_commands.insert(sid.clone(), cmds);
                                 }
                             }
                         }
@@ -2034,7 +2086,14 @@ impl SessionTransport for AgyAcpSessionHandle {
         };
         mailbox
             .lock()
-            .map(|mut mb| mb.events.drain(..).collect())
+            .map(|mut mb| {
+                let mut out = Vec::new();
+                if let Some(cmds) = mb.pending_available_commands.take() {
+                    out.push(TransportEvent::AvailableCommands(cmds));
+                }
+                out.extend(mb.events.drain(..));
+                out
+            })
             .unwrap_or_default()
     }
 
@@ -2912,6 +2971,46 @@ mod tests {
             );
             assert!(parse_agy_acp_line(&line, None).events.is_empty());
         }
+
+        let title_update = parse_agy_acp_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","title":"  Fix OAuth Login  "}}}"#,
+            None,
+        );
+        assert_eq!(
+            title_update.events,
+            vec![TransportEvent::TitleUpdated("Fix OAuth Login".to_string())]
+        );
+
+        let info_title_update = parse_agy_acp_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","info":{"title":"Nested Title"}}}}"#,
+            None,
+        );
+        assert_eq!(
+            info_title_update.events,
+            vec![TransportEvent::TitleUpdated("Nested Title".to_string())]
+        );
+
+        let name_title_update = parse_agy_acp_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","name":"Fallback Name"}}}"#,
+            None,
+        );
+        assert_eq!(
+            name_title_update.events,
+            vec![TransportEvent::TitleUpdated("Fallback Name".to_string())]
+        );
+
+        let populated_commands = parse_agy_acp_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan mode","input":{"hint":"goal"}}]}}}"#,
+            None,
+        );
+        assert_eq!(
+            populated_commands.events,
+            vec![TransportEvent::AvailableCommands(vec![SlashCommandInfo {
+                name: "/plan".to_string(),
+                description: Some("Plan mode".to_string()),
+                input_hint: Some("goal".to_string()),
+            }])]
+        );
 
         let failed = parse_agy_acp_line(
             r#"{"jsonrpc":"2.0","id":42,"error":{"code":-32000,"message":"quota reached"}}"#,

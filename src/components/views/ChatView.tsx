@@ -170,7 +170,8 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
           void session.persistAgentTabOrder(current.map((t) => t.id));
         }}
         onChangePrompt={(val) => session.setPromptMap((prev) => ({ ...prev, [draftKey]: val }))}
-        onSend={() => activeThreadId && void session.handleSendPrompt(activeThreadId)}
+        onSend={(overridePrompt) => activeThreadId && void session.handleSendPrompt(activeThreadId, overridePrompt)}
+        onEnsurePersistedThread={session.ensurePersistedThread}
         onSendInitial={(text) => {
           session.setPromptMap((prev) => ({ ...prev, [draftKey]: '' }));
           void session.handleStartThreadFromHome(text);
@@ -320,8 +321,12 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       onSaveRename={(tid) => void session.handleRenameThread(tid)}
       onChangeTitleInput={session.setTitleInput}
       onCancelRename={() => session.setEditingTitleId(null)}
+      onRegenerateTitle={(tid) => void session.handleRegenerateThreadTitle(tid)}
+      regeneratingThreadIds={session.regeneratingThreadIds}
+      recentlyUpdatedTitleIds={session.recentlyUpdatedTitleIds}
       onChangePrompt={(tid, val) => session.setPromptMap((prev) => ({ ...prev, [tid]: val }))}
       onSend={(tid, overridePrompt, planAction) => session.handleSendPrompt(tid, overridePrompt, undefined, planAction)}
+      onEnsurePersistedThread={session.ensurePersistedThread}
       onQueuePrompt={(tid, text, atts) => session.handleQueuePrompt(tid, text, atts)}
       onUpdateQueuedRuns={(tid, nextQueue, removedAtts) =>
         session.handleUpdateQueuedRuns(tid, nextQueue, removedAtts)

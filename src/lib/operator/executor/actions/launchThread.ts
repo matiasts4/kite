@@ -122,9 +122,11 @@ export async function executeLaunchThreadAction(
         supportedSchemaVersion: 1,
         threadId: targetThreadId,
         title: cleanTitle,
+        origin: 'provisional',
       });
-    } catch {
+    } catch (err) {
       // Non-fatal: thread is already created and usable.
+      console.warn('[launchThread] Provisional rename failed:', err);
     }
   }
 

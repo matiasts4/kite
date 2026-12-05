@@ -10,6 +10,15 @@ export async function loadChatThread(threadId: string): Promise<ExtendedChatThre
   return invokeCommand<ExtendedChatThread>('load_chat_thread', { supportedSchemaVersion: 1, threadId });
 }
 
+export async function markChatThreadRead(
+  threadId: string,
+): Promise<{ ok: boolean; threadId?: string; changed?: boolean }> {
+  return invokeCommand<{ ok: boolean; threadId?: string; changed?: boolean }>(
+    'mark_chat_thread_read',
+    { supportedSchemaVersion: 1, threadId },
+  );
+}
+
 export async function createGeneralChat(
   provider = 'claude',
   workspaceId?: string | null,
@@ -200,13 +209,50 @@ export async function listChatSummaries(): Promise<ChatThreadSummary[]> {
   try {
     const res = await invokeCommand<{ summaries?: ChatThreadSummary[] }>('list_chat_summaries');
     return res?.summaries ?? [];
-  } catch {
+  } catch (err) {
+    console.warn('[chat] Failed to list chat summaries:', err);
     return [];
   }
 }
 
-export async function renameChatThread(threadId: string, title: string): Promise<void> {
-  return invokeCommand<void>('rename_chat_thread', { supportedSchemaVersion: 1, threadId, title });
+export async function listAgentChatSummaries(agentId: string): Promise<ChatThreadSummary[]> {
+  if (!agentId.trim()) return [];
+  try {
+    const res = await invokeCommand<{ summaries?: ChatThreadSummary[] }>(
+      'list_agent_chat_summaries',
+      { agentId }
+    );
+    return res?.summaries ?? [];
+  } catch (err) {
+    console.warn(`[chat] Failed to list agent chat summaries for ${agentId}:`, err);
+    return [];
+  }
+}
+
+export async function listAllAgentChatSummaries(): Promise<ChatThreadSummary[]> {
+  try {
+    const res = await invokeCommand<{ summaries?: ChatThreadSummary[] }>(
+      'list_agent_chat_summaries',
+      { allAgents: true }
+    );
+    return res?.summaries ?? [];
+  } catch (err) {
+    console.warn('[chat] Failed to list all agent chat summaries:', err);
+    return [];
+  }
+}
+
+export async function renameChatThread(
+  threadId: string,
+  title: string,
+  origin?: 'user' | 'provisional',
+): Promise<void> {
+  return invokeCommand<void>('rename_chat_thread', {
+    supportedSchemaVersion: 1,
+    threadId,
+    title,
+    ...(origin ? { origin } : {}),
+  });
 }
 
 export async function regenerateChatThreadTitle(
@@ -218,6 +264,202 @@ export async function regenerateChatThreadTitle(
     threadId,
     ...(profileId ? { profileId } : {}),
   });
+}
+
+export interface ChatThreadTitleUpdatedPayload {
+  threadId: string;
+  title: string;
+  titleOrigin?: string;
+  updatedAtUnixMs?: number;
+}
+
+export interface ThreadContentSearchMatch {
+  threadId: string;
+  title: string;
+  matchSource: 'title' | 'content';
+  snippet?: string | null;
+  matchedItemId?: string | null;
+  matchedItemRole?: 'user' | 'assistant' | string | null;
+  rank: number;
+}
+
+export interface ThreadContentSearchResponse {
+  query: string;
+  matches: ThreadContentSearchMatch[];
+}
+
+export interface SearchChatThreadsParams {
+  query: string;
+  workspaceId?: string | null;
+  profileId?: string | null;
+  includeArchived?: boolean;
+  limit?: number;
+}
+
+export async function searchChatThreads(
+  params: SearchChatThreadsParams
+): Promise<ThreadContentSearchResponse> {
+  return invokeCommand<ThreadContentSearchResponse>('search_chat_threads', {
+    query: params.query,
+    ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
+    ...(params.profileId !== undefined ? { profileId: params.profileId } : {}),
+    ...(params.includeArchived !== undefined ? { includeArchived: params.includeArchived } : {}),
+    ...(params.limit !== undefined ? { limit: params.limit } : {}),
+  });
+}
+
+export const SCROLL_TO_THREAD_ITEM_EVENT = 'kite:scroll-to-thread-item';
+
+export interface ScrollToThreadItemDetail {
+  threadId: string;
+  itemId: string;
+  query?: string;
+}
+
+let pendingScrollToThreadItem: (ScrollToThreadItemDetail & { createdAtMs: number }) | null = null;
+
+export function requestScrollToThreadItem(detail: ScrollToThreadItemDetail): void {
+  pendingScrollToThreadItem = { ...detail, createdAtMs: Date.now() };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<ScrollToThreadItemDetail>(SCROLL_TO_THREAD_ITEM_EVENT, { detail })
+    );
+  }
+}
+
+export function consumePendingScrollToThreadItem(threadId: string): ScrollToThreadItemDetail | null {
+  if (!pendingScrollToThreadItem) return null;
+  if (Date.now() - pendingScrollToThreadItem.createdAtMs > 15_000) {
+    pendingScrollToThreadItem = null;
+    return null;
+  }
+  if (pendingScrollToThreadItem.threadId !== threadId) return null;
+  const matched: ScrollToThreadItemDetail = {
+    threadId: pendingScrollToThreadItem.threadId,
+    itemId: pendingScrollToThreadItem.itemId,
+    query: pendingScrollToThreadItem.query,
+  };
+  pendingScrollToThreadItem = null;
+  return matched;
+}
+
+export function normalizeThreadSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export function matchesThreadSearch(
+  thread: { title?: string | null; provider?: string | null; model?: string | null },
+  query: string
+): boolean {
+  const normalizedQuery = normalizeThreadSearchText(query.trim());
+  if (!normalizedQuery) return true;
+  return (
+    normalizeThreadSearchText(thread.title ?? '').includes(normalizedQuery) ||
+    normalizeThreadSearchText(thread.provider ?? '').includes(normalizedQuery) ||
+    normalizeThreadSearchText(thread.model ?? '').includes(normalizedQuery)
+  );
+}
+
+export interface SearchSnippetSegment {
+  text: string;
+  highlighted: boolean;
+}
+
+export function splitSearchSnippetSegments(
+  snippet: string,
+  query: string,
+  maxLeadChars = 10
+): SearchSnippetSegment[] {
+  if (!snippet) return [];
+  const tokens = Array.from(
+    new Set(
+      normalizeThreadSearchText(query)
+        .split(/\s+/)
+        .map((token) => token.trim())
+        .filter(Boolean)
+    )
+  );
+  if (tokens.length === 0) {
+    return [{ text: snippet, highlighted: false }];
+  }
+
+  let normalized = '';
+  const normToOrigStart: number[] = [];
+  const normToOrigEnd: number[] = [];
+  for (let i = 0; i < snippet.length; ) {
+    const codePoint = snippet.codePointAt(i);
+    const step = codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
+    const rawChar = snippet.slice(i, i + step);
+    const normChar = normalizeThreadSearchText(rawChar);
+    for (let j = 0; j < normChar.length; j += 1) {
+      normalized += normChar[j];
+      normToOrigStart.push(i);
+      normToOrigEnd.push(i + step);
+    }
+    i += step;
+  }
+
+  const ranges: Array<[number, number]> = [];
+  for (const token of tokens) {
+    let fromIndex = 0;
+    while (fromIndex < normalized.length) {
+      const idx = normalized.indexOf(token, fromIndex);
+      if (idx < 0) break;
+      const startOrig = normToOrigStart[idx];
+      const endOrig = normToOrigEnd[idx + token.length - 1];
+      if (startOrig !== undefined && endOrig !== undefined && endOrig > startOrig) {
+        ranges.push([startOrig, endOrig]);
+      }
+      fromIndex = idx + token.length;
+    }
+  }
+
+  if (ranges.length === 0) {
+    return [{ text: snippet, highlighted: false }];
+  }
+
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range[0] <= last[1]) {
+      last[1] = Math.max(last[1], range[1]);
+    } else {
+      merged.push([range[0], range[1]]);
+    }
+  }
+
+  const segments: SearchSnippetSegment[] = [];
+  let cursor = 0;
+  const firstMatchStart = merged[0]?.[0] ?? 0;
+  if (maxLeadChars > 0 && firstMatchStart > maxLeadChars) {
+    let leadStart = firstMatchStart - maxLeadChars;
+    const rawLead = snippet.slice(leadStart, firstMatchStart);
+    const spaceOffset = rawLead.indexOf(' ');
+    if (spaceOffset >= 0 && spaceOffset < rawLead.length - 1) {
+      leadStart += spaceOffset + 1;
+    }
+    const trimmedLead = snippet.slice(leadStart, firstMatchStart).replace(/^…+/, '');
+    segments.push({
+      text: `…${trimmedLead}`,
+      highlighted: false,
+    });
+    cursor = firstMatchStart;
+  }
+  for (const [start, end] of merged) {
+    if (start > cursor) {
+      segments.push({ text: snippet.slice(cursor, start), highlighted: false });
+    }
+    segments.push({ text: snippet.slice(start, end), highlighted: true });
+    cursor = end;
+  }
+  if (cursor < snippet.length) {
+    segments.push({ text: snippet.slice(cursor), highlighted: false });
+  }
+  return segments;
 }
 
 export async function setChatThreadPinned(threadId: string, pinned: boolean): Promise<void> {
@@ -273,6 +515,7 @@ export interface GlobalSubagentRunsSnapshot {
 
 export async function listAllSubagentRuns(params?: {
   workspaceId?: string | null;
+  threadId?: string | null;
   limit?: number;
   includeHistory?: boolean;
   activeThreadIds?: string[];
@@ -288,6 +531,7 @@ export async function listAllSubagentRuns(params?: {
       sessionStartedAtMs?: number;
     }>('list_all_subagent_runs', {
       workspaceId: params?.workspaceId ?? null,
+      ...(params?.threadId ? { threadId: params.threadId } : {}),
       limit: params?.limit ?? 120,
       includeHistory: Boolean(params?.includeHistory),
       ...(params?.activeThreadIds?.length ? { activeThreadIds: params.activeThreadIds } : {}),
@@ -303,7 +547,8 @@ export async function listAllSubagentRuns(params?: {
         ? { sessionStartedAtMs: res.sessionStartedAtMs }
         : {}),
     };
-  } catch {
+  } catch (err) {
+    console.warn('[chat] Failed to list subagent runs:', err);
     return { runs: [], totalCount: 0, activeCount: 0, waitingCount: 0, historyCount: 0 };
   }
 }
@@ -423,6 +668,76 @@ export async function swarmKillWorkerFromUi(
   return { ok: Boolean(unwrapped.ok ?? true), swarmState: unwrapped.swarmState ?? null };
 }
 
+export async function swarmMarkReadFromUi(
+  threadId: string,
+  seq?: number
+): Promise<{ ok: boolean; swarmState?: import('../../types').SwarmState | null; error?: string }> {
+  const res = await invokeCommand<{
+    ok?: boolean;
+    swarmState?: import('../../types').SwarmState | null;
+    error?: string;
+  }>('swarm_mark_read_from_ui', {
+    threadId,
+    ...(typeof seq === 'number' ? { seq } : {}),
+  });
+  const unwrapped = unwrapSubagentCommandResult(res, 'Failed to mark swarm board as read');
+  return { ok: Boolean(unwrapped.ok ?? true), swarmState: unwrapped.swarmState ?? null };
+}
+
+export async function swarmChannelActionFromUi(
+  threadId: string,
+  params: {
+    action: 'create' | 'archive' | 'subscribe' | 'unsubscribe' | 'list';
+    channel?: string | null;
+    topic?: string | null;
+    member?: string | null;
+  }
+): Promise<{ ok: boolean; result?: string; swarmState?: import('../../types').SwarmState | null; error?: string }> {
+  const res = await invokeCommand<{
+    ok?: boolean;
+    result?: string;
+    swarmState?: import('../../types').SwarmState | null;
+    error?: string;
+  }>('swarm_channel_action_from_ui', {
+    threadId,
+    action: params.action,
+    channel: params.channel ?? null,
+    topic: params.topic ?? null,
+    member: params.member ?? null,
+  });
+  const unwrapped = unwrapSubagentCommandResult(res, 'Failed to update swarm channel');
+  return {
+    ok: Boolean(unwrapped.ok ?? true),
+    result: unwrapped.result,
+    swarmState: unwrapped.swarmState ?? null,
+  };
+}
+
+export async function swarmSaveOverviewFromUi(
+  threadId: string,
+  params: {
+    viewJson?: import('../../types').SwarmOverviewView | string | null;
+    viewHtml?: string | null;
+  }
+): Promise<{ ok: boolean; result?: string; swarmState?: import('../../types').SwarmState | null; error?: string }> {
+  const res = await invokeCommand<{
+    ok?: boolean;
+    result?: string;
+    swarmState?: import('../../types').SwarmState | null;
+    error?: string;
+  }>('swarm_save_overview_from_ui', {
+    threadId,
+    viewJson: params.viewJson ?? null,
+    viewHtml: params.viewHtml ?? null,
+  });
+  const unwrapped = unwrapSubagentCommandResult(res, 'Failed to save swarm overview');
+  return {
+    ok: Boolean(unwrapped.ok ?? true),
+    result: unwrapped.result,
+    swarmState: unwrapped.swarmState ?? null,
+  };
+}
+
 export type SubagentOverridePolicy = 'allow' | 'ask' | 'strict';
 
 export interface SubagentStackEntry {
@@ -441,6 +756,8 @@ export interface DefaultSubagentDelegation {
 export interface SubagentSettings {
   stack: SubagentStackEntry[];
   defaultDelegation?: DefaultSubagentDelegation | null;
+  defaultOrchestrator?: DefaultSubagentDelegation | null;
+  browserDelegation?: DefaultSubagentDelegation | null;
   overridePolicy: SubagentOverridePolicy;
 }
 
@@ -498,6 +815,115 @@ export interface ChatProviderModelOption {
   effortLevels?: string[];
 }
 
+export type ChatProviderStatus = 'ready' | 'missing-binary' | 'too-old' | 'signed-out';
+
+export type ChatProviderTransportKind =
+  | 'acp'
+  | 'codex-app-server'
+  | 'claude-stream-json'
+  | 'pi-rpc'
+  | 'opencode-http'
+  | 'gemini-cli'
+  | string;
+
+export interface ChatProviderDescriptor {
+  id: string;
+  label: string;
+  transportKind: ChatProviderTransportKind;
+  status: ChatProviderStatus;
+  vendor?: string | null;
+  engineId?: string | null;
+  minVersion?: string | null;
+  detectedVersion?: string | null;
+  accountHomeVariable?: string | null;
+  supportsMultiplex?: boolean;
+  supportsEffort?: boolean;
+  models?: ChatProviderModelOption[];
+}
+
+function normalizeChatProviderStatus(raw: unknown): ChatProviderStatus {
+  if (raw === 'ready' || raw === 'missing-binary' || raw === 'too-old' || raw === 'signed-out') {
+    return raw;
+  }
+  return 'missing-binary';
+}
+
+function normalizeChatProviderDescriptor(raw: unknown): ChatProviderDescriptor | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const entry = raw as Record<string, unknown>;
+  const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+  if (!id) return null;
+
+  const label =
+    typeof entry.label === 'string' && entry.label.trim().length > 0
+      ? entry.label.trim()
+      : id;
+  const rawTransport = entry.transportKind ?? entry.transport_kind;
+  const transportKind =
+    typeof rawTransport === 'string' && rawTransport.trim().length > 0
+      ? rawTransport.trim()
+      : 'acp';
+  const rawVendor = entry.vendor;
+  const rawEngineId = entry.engineId ?? entry.engine_id;
+  const rawMinVersion = entry.minVersion ?? entry.min_version;
+  const rawDetectedVersion = entry.detectedVersion ?? entry.detected_version;
+  const rawAccountHome = entry.accountHomeVariable ?? entry.account_home_variable;
+  const rawMultiplex = entry.supportsMultiplex ?? entry.supports_multiplex;
+  const rawEffort = entry.supportsEffort ?? entry.supports_effort;
+
+  const models = Array.isArray(entry.models)
+    ? (entry.models as ChatProviderModelOption[]).filter(
+        (m) => m && typeof m.id === 'string' && m.id.trim().length > 0
+      )
+    : undefined;
+
+  return {
+    id,
+    label,
+    transportKind,
+    status: normalizeChatProviderStatus(entry.status),
+    ...(typeof rawVendor === 'string' ? { vendor: rawVendor } : rawVendor === null ? { vendor: null } : {}),
+    ...(typeof rawEngineId === 'string' ? { engineId: rawEngineId } : rawEngineId === null ? { engineId: null } : {}),
+    ...(typeof rawMinVersion === 'string'
+      ? { minVersion: rawMinVersion }
+      : rawMinVersion === null
+        ? { minVersion: null }
+        : {}),
+    ...(typeof rawDetectedVersion === 'string'
+      ? { detectedVersion: rawDetectedVersion }
+      : rawDetectedVersion === null
+        ? { detectedVersion: null }
+        : {}),
+    ...(typeof rawAccountHome === 'string'
+      ? { accountHomeVariable: rawAccountHome }
+      : rawAccountHome === null
+        ? { accountHomeVariable: null }
+        : {}),
+    ...(typeof rawMultiplex === 'boolean' ? { supportsMultiplex: rawMultiplex } : {}),
+    ...(typeof rawEffort === 'boolean' ? { supportsEffort: rawEffort } : {}),
+    ...(models ? { models } : {}),
+  };
+}
+
+export async function listChatProviders(): Promise<ChatProviderDescriptor[]> {
+  try {
+    const res = await invokeCommand<
+      ChatProviderDescriptor[] | { providers?: ChatProviderDescriptor[] } | null
+    >('list_chat_providers');
+    const rawList = Array.isArray(res)
+      ? res
+      : res && typeof res === 'object' && Array.isArray(res.providers)
+        ? res.providers
+        : [];
+    return rawList
+      .map(normalizeChatProviderDescriptor)
+      .filter((item): item is ChatProviderDescriptor => item !== null);
+  } catch (err) {
+    console.warn('[IPC] list_chat_providers unavailable; falling back to bundled provider catalog:', err);
+    return [];
+  }
+}
+
 export async function listChatProviderModels(
   provider: string,
   forceRefresh = false
@@ -505,16 +931,19 @@ export async function listChatProviderModels(
   provider?: string;
   catalogState?: string;
   models: ChatProviderModelOption[];
+  orchestratorConfig?: unknown;
 }> {
   const res = await invokeCommand<{
     provider?: string;
     catalogState?: string;
     models?: ChatProviderModelOption[];
+    orchestratorConfig?: unknown;
   }>('list_chat_provider_models', { provider, forceRefresh });
   return {
     provider: res?.provider ?? provider,
     catalogState: res?.catalogState,
     models: Array.isArray(res?.models) ? res.models : [],
+    ...(res?.orchestratorConfig !== undefined ? { orchestratorConfig: res.orchestratorConfig } : {}),
   };
 }
 
@@ -535,7 +964,13 @@ export async function getSubagentSettings(params?: {
   });
   const unwrapped = unwrapSubagentCommandResult(res, 'Failed to load subagent settings');
   return {
-    settings: unwrapped.settings ?? { stack: [], defaultDelegation: null, overridePolicy: 'ask' },
+    settings: unwrapped.settings ?? {
+      stack: [],
+      defaultDelegation: null,
+      defaultOrchestrator: null,
+      browserDelegation: null,
+      overridePolicy: 'ask',
+    },
     providers: Array.isArray(unwrapped.providers) ? unwrapped.providers : [],
     roles: Array.isArray(unwrapped.roles) ? unwrapped.roles : [],
     workspacePath: unwrapped.workspacePath ?? null,

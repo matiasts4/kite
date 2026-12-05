@@ -961,9 +961,28 @@ pub fn parse_codex_line(
                     ..ParsedCodexLine::default()
                 }
             }
+            "thread/name/updated" => {
+                let events = first_non_empty_str(
+                    &value,
+                    &[
+                        "/params/threadName",
+                        "/params/thread_name",
+                        "/params/name",
+                        "/params/title",
+                        "/params/thread/name",
+                        "/params/thread/title",
+                    ],
+                )
+                .map(|title| vec![TransportEvent::TitleUpdated(title)])
+                .unwrap_or_default();
+                ParsedCodexLine {
+                    thread_id,
+                    events,
+                    ..ParsedCodexLine::default()
+                }
+            }
             "thread/started"
             | "thread/status/changed"
-            | "thread/name/updated"
             | "account/rateLimits/updated"
             | "account/updated"
             | "model/rerouted"
@@ -2588,5 +2607,58 @@ JSON-RPC Requests:
         assert_eq!(failing.spawn_count(), 0);
         assert!(!failing.is_alive());
         err_server.join().unwrap();
+    }
+
+    #[test]
+    fn codex_thread_name_updated_emits_title_updated_preserving_thread_id() {
+        let empty = parse_codex_line(
+            r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1"}}"#,
+            None,
+            None,
+        );
+        assert_eq!(empty.thread_id.as_deref(), Some("thr-1"));
+        assert!(empty.events.is_empty());
+
+        let blank = parse_codex_line(
+            r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","threadName":"   "}}"#,
+            None,
+            None,
+        );
+        assert_eq!(blank.thread_id.as_deref(), Some("thr-1"));
+        assert!(blank.events.is_empty());
+
+        for (payload, expected) in [
+            (
+                r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","threadName":"  Fix OAuth Login  "}}"#,
+                "Fix OAuth Login",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"thread_id":"thr-1","thread_name":"Snake Case Title"}}"#,
+                "Snake Case Title",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","name":"Param Name"}}"#,
+                "Param Name",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","title":"Param Title"}}"#,
+                "Param Title",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"thread":{"id":"thr-1","name":"Nested Name"}}}"#,
+                "Nested Name",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","method":"thread/name/updated","params":{"thread":{"id":"thr-1","title":"Nested Title"}}}"#,
+                "Nested Title",
+            ),
+        ] {
+            let parsed = parse_codex_line(payload, None, None);
+            assert_eq!(parsed.thread_id.as_deref(), Some("thr-1"));
+            assert_eq!(
+                parsed.events,
+                vec![TransportEvent::TitleUpdated(expected.to_string())]
+            );
+        }
     }
 }

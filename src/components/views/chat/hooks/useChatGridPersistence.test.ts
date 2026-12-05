@@ -589,15 +589,30 @@ describe('useChatGridPersistence hook', () => {
       await result.current.handleToggleSplit();
     });
 
+    // handleToggleSplit opens an in-memory ephemeral draft (zero create_general_chat IPC, zero knownThreadsList pollution)
+    expect(
+      vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'create_general_chat')
+    ).toHaveLength(0);
+    expect(
+      vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'save_thread_grid')
+    ).toHaveLength(0);
     expect(Object.keys(currentThreadsMap)).toHaveLength(MAX_CACHED_THREADS_IN_MEMORY);
     expect(currentThreadsMap['t-0']).toBeDefined();
-    expect(currentThreadsMap['t-split-new']).toBeDefined();
+    const draftId = Object.keys(currentThreadsMap).find((id) => id.startsWith('draft-'));
+    expect(draftId).toBeDefined();
     expect(currentThreadsMap['t-1']).toBeUndefined();
+    expect(currentKnown.some((t) => t.id === draftId)).toBe(false);
 
-    const addedSummary = currentKnown.find((t) => t.id === 't-split-new');
-    expect(addedSummary).toBeDefined();
-    expect(addedSummary?.items).toBeUndefined();
-    expect(addedSummary?.subagentRuns?.[0]?.items).toEqual([]);
+    // persistGrid strips ephemeral draft leaves so only persisted thread IDs reach storage
+    await act(async () => {
+      await result.current.persistGrid(result.current.splitTree, draftId ?? null);
+    });
+    const saveCalls = vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'save_thread_grid');
+    expect(saveCalls).toHaveLength(1);
+    const savedGridArg = (saveCalls[0][1] as { grid: { threadIds: string[]; focusedThreadId: string } }).grid;
+    expect(savedGridArg.threadIds).toEqual(['t-0']);
+    expect(savedGridArg.focusedThreadId).toBe('t-0');
+    expect(localStorage.getItem(`${CHAT_THREAD_STORAGE_PREFIX}${draftId}`)).toBeNull();
   });
 
   it('bounds diffFileContents cache to MAX_DIFF_CONTENTS_CACHE_ENTRIES (24) and voiceSessionStore turnsByThread to MAX_VOICE_HISTORY_THREADS (8)', async () => {

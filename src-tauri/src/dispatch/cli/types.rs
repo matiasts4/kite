@@ -27,6 +27,9 @@ pub enum SwarmCommand {
         role: Option<String>,
         override_stack: bool,
         brief: String,
+        count: Option<usize>,
+        tasks: Vec<String>,
+        system_role: Option<String>,
     },
     Post {
         channel: Option<String>,
@@ -57,6 +60,10 @@ pub enum SwarmCommand {
         channel: Option<String>,
         topic: Option<String>,
         member: Option<String>,
+    },
+    View {
+        view_json: Option<String>,
+        view_html: Option<String>,
     },
 }
 
@@ -297,6 +304,10 @@ pub enum AgentToolCommand {
         payload_json: String,
     },
     Android {
+        payload_json: String,
+    },
+    Show {
+        action: String,
         payload_json: String,
     },
 }

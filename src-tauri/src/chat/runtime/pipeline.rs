@@ -1007,6 +1007,9 @@ pub fn apply_known_turn_pipeline(thread_id: &str, run_id: &str, assistant_id: &s
                 }
             }
             ProviderTurnEvent::Notice { message, .. } => emit_notice_item(thread_id, run_id, &message),
+            ProviderTurnEvent::AvailableCommands { commands } => {
+                super::turn::record_thread_available_commands(thread_id, run_id, &commands);
+            }
         }
     }
     if holding {

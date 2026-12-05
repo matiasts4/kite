@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Sidebar, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_WIDTH_STORAGE_KEY } from './Sidebar';
 
 const { mockInvokeCommand } = vi.hoisted(() => ({
@@ -475,5 +475,333 @@ describe('Sidebar Quick Navigation integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Project options for Project One' }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Remove from List/i }));
     expect(onRemoveWorkspaceFromList).toHaveBeenCalledWith('ws-1');
+  });
+
+  it('forwards onOpenFile and effectiveMode to SidebarModStrip for sidebar mods', async () => {
+    const { enableMod, resetRegionModsState } = await import('../lib/mods/modRuntime');
+    const oddIpc = await import('../lib/ipc/oddTracker');
+    const showIpc = await import('../lib/ipc/showCanvas');
+    const { clearShowViewsCache } = await import('../lib/show/showStore');
+
+    localStorage.clear();
+    clearShowViewsCache();
+    resetRegionModsState();
+
+    const scanSpy = vi.spyOn(oddIpc, 'scanOddSpecs').mockResolvedValue({
+      workspacePath: '/repo',
+      scannedAtMs: 1000,
+      totalOddCount: 1,
+      openCount: 1,
+      inProgressCount: 1,
+      completedCount: 0,
+      totalTasks: 2,
+      totalCompletedTasks: 1,
+      totalPendingTasks: 1,
+      specs: [
+        {
+          slug: 'layouts-v2',
+          title: 'Layouts Platform v2',
+          objective: 'Upgrade layouts',
+          tier: 'public',
+          relativePath: 'odd/tasks/layouts-v2.md',
+          status: 'in-progress',
+          specsCount: 1,
+          totalTasks: 2,
+          completedTasks: 1,
+          pendingTasks: 1,
+          progressPct: 50,
+          modifiedAtUnixMs: 1000,
+          tasks: [],
+        },
+      ],
+    });
+    const showSpy = vi.spyOn(showIpc, 'listShowViews').mockResolvedValue([
+      {
+        pane: 'kpi-1',
+        title: 'KPIs',
+        threadId: 'thread-1',
+        placement: 'right',
+        at: 1000,
+        updatedAt: 2000,
+        blocks: [{ type: 'stats', items: [{ label: 'Req/s', value: 120 }] }],
+      },
+    ]);
+
+    const onOpenFile = vi.fn();
+    const modData = {
+      workspaceName: 'kite',
+      workspaceChangedCount: 0,
+      agentsTotalCount: 0,
+      agentsRunningCount: 0,
+      agentsNeedsYouCount: 0,
+      threadsTotalCount: 1,
+      threadsActiveTitle: 'Thread 1',
+      quotasSummaryPct: null,
+      quotasStatusTone: 'neutral' as const,
+      quotasActiveLabel: 'N/A',
+      tasksPendingCount: 1,
+      tasksInProgressCount: 0,
+      tasksCompletedCount: 1,
+      sessionElapsedLabel: '5m',
+      skillsTotalCount: 0,
+    };
+
+    try {
+      // First verify Show collapses in code mode when Sidebar passes effectiveMode="code"
+      enableMod('show', 'sidebar');
+      const { rerender } = render(
+        <Sidebar
+          mode="code"
+          workspaces={[]}
+          agents={[]}
+          threads={[]}
+          selectedWorkspaceId="ws-1"
+          onSelectWorkspace={vi.fn()}
+          selectedAgentId={null}
+          onSelectAgent={vi.fn()}
+          selectedThreadId="thread-1"
+          onSelectThread={vi.fn()}
+          onNewAgent={vi.fn()}
+          onAddWorkspace={vi.fn()}
+          onNewChat={vi.fn()}
+          onOpenSettings={vi.fn()}
+          appearance="dark"
+          onToggleAppearance={vi.fn()}
+          modRuntimeData={modData}
+          onModAction={vi.fn()}
+          onOpenFile={onOpenFile}
+        />
+      );
+      expect(screen.queryByTestId('sidebar-mod-strip')).toBeNull();
+
+      // Enable odd-tracker and verify clicking a spec row invokes onOpenFile
+      enableMod('odd-tracker', 'sidebar');
+      rerender(
+        <Sidebar
+          mode="chat"
+          workspaces={[]}
+          agents={[]}
+          threads={[]}
+          selectedWorkspaceId="ws-1"
+          onSelectWorkspace={vi.fn()}
+          selectedAgentId={null}
+          onSelectAgent={vi.fn()}
+          selectedThreadId="thread-1"
+          onSelectThread={vi.fn()}
+          onNewAgent={vi.fn()}
+          onAddWorkspace={vi.fn()}
+          onNewChat={vi.fn()}
+          onOpenSettings={vi.fn()}
+          appearance="dark"
+          onToggleAppearance={vi.fn()}
+          modRuntimeData={modData}
+          onModAction={vi.fn()}
+          onOpenFile={onOpenFile}
+        />
+      );
+
+      const oddRow = await screen.findByText('Layouts Platform v2');
+      fireEvent.click(oddRow);
+      expect(onOpenFile).toHaveBeenCalledWith('odd/tasks/layouts-v2.md');
+    } finally {
+      scanSpy.mockRestore();
+      showSpy.mockRestore();
+      resetRegionModsState();
+    }
+  });
+});
+
+describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persistence, icon-rail)', () => {
+  const originalInnerWidth = window.innerWidth;
+
+  const setViewportWidth = (width: number) => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: width,
+    });
+  };
+
+  const makeProps = () => ({
+    mode: 'chat' as const,
+    workspaces: [
+      { id: 'ws-1', displayName: 'Kite Core', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true },
+      { id: 'ws-2', displayName: 'Docs', createdAtUnixMs: 2, lastOpenedAtUnixMs: 2, pinned: false, available: true },
+    ],
+    agents: [
+      { id: 'a-1', name: 'Architect', engine: 'claude', purpose: '', avatar: null, createdAtUnixMs: 1, pinned: false, order: 0 },
+    ],
+    threads: [
+      { id: 't-run', title: 'Build runner', workspaceId: 'ws-1', status: 'running' as const, provider: 'claude' as const },
+      { id: 't-wait', title: 'Approve deploy', workspaceId: 'ws-2', status: 'waiting' as const, provider: 'codex' as const, pendingApproval: { requestId: 'req-1' } },
+    ],
+    selectedWorkspaceId: 'ws-1',
+    onSelectWorkspace: vi.fn(),
+    selectedAgentId: 'a-1',
+    onSelectAgent: vi.fn(),
+    selectedThreadId: 't-run',
+    onSelectThread: vi.fn(),
+    onNewAgent: vi.fn(),
+    onAddWorkspace: vi.fn(),
+    onNewChat: vi.fn(),
+    onNewChatInWorkspace: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onOpenCommandPalette: vi.fn(),
+    onOpenAgentsHub: vi.fn(),
+    appearance: 'dark' as const,
+    onToggleAppearance: vi.fn(),
+    workspaceGitSummaries: { 'ws-1': { branch: 'feat/v2', changedCount: 3 } },
+  });
+
+  beforeEach(async () => {
+    setViewportWidth(1366);
+    const runtime = await import('../lib/templates/templateRuntime');
+    runtime.resetTemplateRuntimeForTests();
+    runtime.resetLayoutPreferencesForTests();
+    window.localStorage.removeItem(SIDEBAR_WIDTH_STORAGE_KEY);
+  });
+
+  afterEach(async () => {
+    cleanup();
+    const runtime = await import('../lib/templates/templateRuntime');
+    runtime.resetTemplateRuntimeForTests();
+    runtime.resetLayoutPreferencesForTests();
+    window.localStorage.removeItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    setViewportWidth(originalInnerWidth);
+  });
+
+  it('inverts drag resize delta on right-positioned sidebar, persists per layoutId, and resets to layout seed on double-click', async () => {
+    const runtime = await import('../lib/templates/templateRuntime');
+    const { DEFAULT_KITE_TEMPLATE } = await import('../lib/templates/templateSchema');
+    runtime.applyTemplateToDocument({
+      ...DEFAULT_KITE_TEMPLATE,
+      schemaVersion: 2,
+      id: 'right-rail-test',
+      name: 'Right Rail Test',
+      layout: {
+        ...DEFAULT_KITE_TEMPLATE.layout,
+        sidebarPosition: 'right',
+        sidebarMode: 'workspace-tree',
+        proportions: { sidebarWidthPx: 240 },
+      },
+    });
+
+    render(<Sidebar {...makeProps()} />);
+
+    const aside = screen.getByTestId('sidebar');
+    expect(aside).toHaveAttribute('data-sidebar-position', 'right');
+    expect(aside).toHaveAttribute('data-motion-dir', 'panel-right');
+    expect(aside).toHaveStyle({ width: '240px' });
+
+    const grip = screen.getByRole('separator', { name: 'Resize sidebar' });
+    // Dragging LEFT (clientX decreases by 40) widens a right-edge sidebar from 240 -> 280
+    fireEvent.pointerDown(grip, { button: 0, clientX: 1126 });
+    fireEvent.pointerMove(window, { clientX: 1086 });
+    expect(grip).toHaveAttribute('aria-valuenow', '280');
+    fireEvent.pointerUp(window);
+
+    expect(runtime.getLayoutResizeOverrides('right-rail-test').sidebarWidthPx).toBe(280);
+
+    // Double-click resets override back to layout seed (240px)
+    fireEvent.doubleClick(grip);
+    expect(grip).toHaveAttribute('aria-valuenow', '240');
+    expect(runtime.getLayoutResizeOverrides('right-rail-test').sidebarWidthPx).toBeUndefined();
+  });
+
+  it('renders 52px icon-rail mode with live status pips and hover/click flyout without changing rail geometry', async () => {
+    const runtime = await import('../lib/templates/templateRuntime');
+    const { DEFAULT_KITE_TEMPLATE } = await import('../lib/templates/templateSchema');
+    runtime.applyTemplateToDocument({
+      ...DEFAULT_KITE_TEMPLATE,
+      schemaVersion: 2,
+      id: 'focus-studio',
+      name: 'Focus Studio',
+      layout: {
+        ...DEFAULT_KITE_TEMPLATE.layout,
+        sidebarPosition: 'left',
+        sidebarMode: 'icon-rail',
+        sidebarVariant: 'compact-rail',
+      },
+    });
+
+    const props = makeProps();
+    render(<Sidebar {...props} />);
+
+    const aside = screen.getByTestId('sidebar');
+    expect(aside).toHaveAttribute('data-sidebar-mode', 'icon-rail');
+    expect(aside).toHaveStyle({ width: '52px' });
+    expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).not.toBeInTheDocument();
+
+    // Live status pips for running and needs-you threads
+    expect(aside.querySelector('[data-pip-status="running"]')).toBeInTheDocument();
+    expect(aside.querySelector('[data-pip-status="needs-you"]')).toBeInTheDocument();
+
+    // Hover/click a workspace icon opens flyout popover with full label & threads without altering 52px width
+    const wsBtn = screen.getByRole('button', { name: /Kite Core/i });
+    fireEvent.mouseEnter(wsBtn);
+    const flyout = screen.getByTestId('icon-rail-flyout');
+    expect(within(flyout).getByText('Kite Core')).toBeInTheDocument();
+    expect(within(flyout).getByText('Build runner')).toBeInTheDocument();
+    expect(aside).toHaveStyle({ width: '52px' });
+
+    fireEvent.click(within(flyout).getByRole('button', { name: /Build runner/i }));
+    expect(props.onSelectThread).toHaveBeenCalledWith('t-run');
+  });
+
+  it('mounts SidebarTopBarSlot above the roster only when a sidebar.top-bar mod passes showWhen', async () => {
+    const { registerInstalledMod, resetModRegistryForTests } = await import('../lib/mods/modRegistry');
+    const { enableMod, resetRegionModsState } = await import('../lib/mods/modRuntime');
+    const { batchPublishModHostSlices, resetModHostStoreForTests } = await import('../lib/mods/modHostContext');
+    resetModRegistryForTests();
+    resetRegionModsState();
+    resetModHostStoreForTests();
+
+    try {
+      const { unmount } = render(<Sidebar {...makeProps()} />);
+      expect(screen.queryByTestId('sidebar-top-bar-slot')).toBeNull();
+
+      act(() => {
+        registerInstalledMod({
+          schemaVersion: 2,
+          id: 'sidebar-triage-banner',
+          name: 'Triage Banner',
+          version: '1.0.0',
+          description: 'Top-bar alert strip',
+          author: 'Kite Code',
+          minKiteVersion: '0.1.0',
+          category: 'workflow',
+          runtimeKind: 'declarative',
+          tags: ['triage'],
+          iconName: 'activity',
+          allowedRegions: ['sidebar.top-bar'],
+          defaultRegion: 'sidebar.top-bar',
+          dataSources: ['asks'],
+          widgets: [
+            {
+              id: 'banner-ask',
+              kind: 'status-pill',
+              label: 'Approvals waiting',
+              itemsSource: 'asks',
+              showWhen: { key: 'asks.length', op: 'gt', value: 0 },
+              slots: ['sidebar.top-bar'],
+            },
+          ],
+        });
+        enableMod('sidebar-triage-banner', 'sidebar.top-bar');
+      });
+      expect(screen.queryByTestId('sidebar-top-bar-slot')).toBeNull();
+
+      act(() => {
+        batchPublishModHostSlices({
+          asks: [{ id: 'a1', kind: 'approval', title: 'Approve shell', threadId: 't-run', createdAtMs: 1 }],
+        });
+      });
+      expect(screen.getByTestId('sidebar-top-bar-strip-sidebar-triage-banner')).toHaveTextContent('Approvals waiting');
+      unmount();
+    } finally {
+      resetModRegistryForTests();
+      resetRegionModsState();
+      resetModHostStoreForTests();
+    }
   });
 });

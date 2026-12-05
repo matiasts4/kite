@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearHeldThreadSelection,
   holdThreadSelection,
   registerNewThreadHandler,
   requestNewThread,
@@ -47,5 +48,18 @@ describe('sidebar new thread request', () => {
     expect(resolveHeldThreadSelection('main', ['main'])).toBe('main');
     expect(resolveHeldThreadSelection('main', ['main', 'created'])).toBe('created');
     expect(resolveHeldThreadSelection('created', ['main', 'created'])).toBe('created');
+  });
+
+  it('keeps an active ephemeral draft selected across refreshes until materialized', () => {
+    expect(resolveHeldThreadSelection('draft-abc-123', ['main', 'other'])).toBe('draft-abc-123');
+
+    holdThreadSelection('stale-hold');
+    clearHeldThreadSelection();
+    expect(resolveHeldThreadSelection('draft-abc-123', ['stale-hold', 'main'])).toBe('draft-abc-123');
+
+    // Once materialized, holdThreadSelection transitions cleanly from draft to persisted UUID
+    holdThreadSelection('real-uuid-1');
+    expect(resolveHeldThreadSelection('draft-abc-123', ['main'])).toBe('draft-abc-123');
+    expect(resolveHeldThreadSelection('draft-abc-123', ['main', 'real-uuid-1'])).toBe('real-uuid-1');
   });
 });

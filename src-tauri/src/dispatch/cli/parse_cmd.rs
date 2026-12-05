@@ -199,7 +199,7 @@ pub(super) fn parse_swarm_detailed<'a>(
 ) -> Result<Command, (DispatchError, String)> {
     let sub = items
         .next()
-        .ok_or_else(|| bad_args("Missing `swarm` subcommand (expected title, add, post, read, wait, status, model, kill, or channel)."))?;
+        .ok_or_else(|| bad_args("Missing `swarm` subcommand (expected title, add, post, read, wait, status, model, kill, channel, or view)."))?;
     let cmd = match sub {
         "title" => {
             let mut title = None;
@@ -236,6 +236,9 @@ pub(super) fn parse_swarm_detailed<'a>(
             let mut role = None;
             let mut override_stack = false;
             let mut brief = None;
+            let mut count: Option<usize> = None;
+            let mut tasks: Vec<String> = Vec::new();
+            let mut system_role: Option<String> = None;
             let mut positionals: Vec<String> = Vec::new();
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
@@ -285,6 +288,59 @@ pub(super) fn parse_swarm_detailed<'a>(
                     "--role" => {
                         role = Some(parse_run::need_flag_detailed(items, "--role", inline_val)?)
                     }
+                    "--system-role" => {
+                        let raw = parse_run::need_flag_detailed(items, "--system-role", inline_val)?;
+                        let norm = raw.trim().to_ascii_lowercase();
+                        if !matches!(norm.as_str(), "worker" | "narrator" | "monitor") {
+                            return Err(bad_args(format!(
+                                "Invalid `--system-role` value `{raw}`. Allowed: worker, narrator, monitor."
+                            )));
+                        }
+                        system_role = Some(norm);
+                    }
+                    "--count" | "--n" | "-n" => {
+                        let raw = parse_run::need_flag_detailed(items, flag, inline_val)?;
+                        let parsed: usize = raw.parse().map_err(|_| {
+                            bad_args(format!(
+                                "Invalid `{flag}` integer `{raw}` (expected 1..=16)."
+                            ))
+                        })?;
+                        if !(1..=16).contains(&parsed) {
+                            return Err(bad_args(format!(
+                                "Invalid `{flag}` value `{parsed}` (expected 1..=16)."
+                            )));
+                        }
+                        count = Some(parsed);
+                    }
+                    "--task" => {
+                        let raw = parse_run::need_flag_detailed(items, "--task", inline_val)?;
+                        if raw.trim().is_empty() {
+                            return Err(bad_args("`--task` value cannot be empty."));
+                        }
+                        tasks.push(raw);
+                    }
+                    "--tasks" => {
+                        let raw = parse_run::need_flag_detailed(items, "--tasks", inline_val)?;
+                        let trimmed = raw.trim();
+                        let parsed_items: Vec<String> = if trimmed.starts_with('[') {
+                            serde_json::from_str::<Vec<String>>(trimmed).map_err(|_| {
+                                bad_args("`--tasks` JSON array must be an array of strings.")
+                            })?
+                        } else if trimmed.contains('|') {
+                            trimmed.split('|').map(|s| s.trim().to_string()).collect()
+                        } else {
+                            trimmed.split(',').map(|s| s.trim().to_string()).collect()
+                        };
+                        let non_empty: Vec<String> = parsed_items
+                            .into_iter()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if non_empty.is_empty() {
+                            return Err(bad_args("`--tasks` must contain at least one non-empty slice."));
+                        }
+                        tasks.extend(non_empty);
+                    }
                     "--override-stack" if inline_val.is_none() => override_stack = true,
                     "--brief" => {
                         brief = Some(parse_run::need_flag_detailed(items, "--brief", inline_val)?)
@@ -306,7 +362,7 @@ pub(super) fn parse_swarm_detailed<'a>(
                 .unwrap_or_else(|| positionals.join(" "))
                 .trim()
                 .to_string();
-            if brief_text.is_empty() {
+            if brief_text.is_empty() && tasks.is_empty() {
                 return Err(bad_args("`swarm add` requires `--brief \"<assignment>\"`."));
             }
             SwarmCommand::Add {
@@ -320,6 +376,9 @@ pub(super) fn parse_swarm_detailed<'a>(
                 role,
                 override_stack,
                 brief: brief_text,
+                count,
+                tasks,
+                system_role,
             }
         }
         "model" => {
@@ -560,6 +619,29 @@ pub(super) fn parse_swarm_rest<'a>(
                 member,
             }
         }
+        "view" => {
+            let mut view_json = None;
+            let mut view_html = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--json" | "--view-json" => {
+                        view_json = Some(need_flag(items, inline_val)?);
+                    }
+                    "--html" | "--view-html" => {
+                        view_html = Some(need_flag(items, inline_val)?);
+                    }
+                    _ => return Err(DispatchError::BadArgs),
+                }
+            }
+            if view_json.is_none() && view_html.is_none() {
+                return Err(DispatchError::BadArgs);
+            }
+            SwarmCommand::View {
+                view_json,
+                view_html,
+            }
+        }
         _ => return Err(DispatchError::BadArgs),
     };
     Ok(Command::Swarm(cmd))
@@ -610,6 +692,68 @@ fn need_agent_flag<'a>(
     }
 }
 
+fn parse_show_token<'a>(
+    tok: &str,
+    action: &str,
+    items: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+    payload: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(), (DispatchError, String)> {
+    let (flag, inline_val) = parse_run::split_flag(tok);
+    match flag {
+        "--payload" | "--json" => {
+            let raw = need_agent_flag(items, flag, inline_val)?;
+            let parsed: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| agent_bad_args(format!("Invalid JSON for `{flag}`: {e}")))?;
+            let obj = parsed
+                .as_object()
+                .ok_or_else(|| agent_bad_args("`--payload` must be a JSON object."))?;
+            for (k, v) in obj {
+                payload.insert(k.clone(), v.clone());
+            }
+        }
+        "--pane" => {
+            let v = need_agent_flag(items, flag, inline_val)?;
+            payload.insert("pane".to_string(), serde_json::Value::String(v));
+        }
+        "--title" => {
+            let v = need_agent_flag(items, flag, inline_val)?;
+            payload.insert("title".to_string(), serde_json::Value::String(v));
+        }
+        "--placement" => {
+            let v = need_agent_flag(items, flag, inline_val)?;
+            payload.insert("placement".to_string(), serde_json::Value::String(v));
+        }
+        "--url" => {
+            let v = need_agent_flag(items, flag, inline_val)?;
+            payload.insert("url".to_string(), serde_json::Value::String(v));
+        }
+        "--cwd" => {
+            let v = need_agent_flag(items, flag, inline_val)?;
+            payload.insert("cwd".to_string(), serde_json::Value::String(v));
+        }
+        "--thread-id" | "--thread" => {
+            let v = need_agent_flag(items, flag, inline_val)?;
+            payload.insert("threadId".to_string(), serde_json::Value::String(v));
+        }
+        "--approved" => {}
+        _ if tok.starts_with('-') => {
+            return Err(agent_bad_args(format!(
+                "Unknown flag `{tok}` for `agent show {action}`."
+            )));
+        }
+        other => {
+            if !payload.contains_key("pane") {
+                payload.insert("pane".to_string(), serde_json::Value::String(other.to_string()));
+            } else {
+                return Err(agent_bad_args(format!(
+                    "Unexpected argument `{other}` for `agent show {action}`."
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Returns `true` when `args` (with optional `kite` / `dispatch` prefix) targets `agent`.
 pub fn is_agent_argv(args: &[String]) -> bool {
     let mut slice = args;
@@ -636,7 +780,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
     }
     let domain = items
         .next()
-        .ok_or_else(|| agent_bad_args("Missing `agent` domain. Expected: thread, memory, routine, teammate, tasks, ctx, diff, browser."))?;
+        .ok_or_else(|| agent_bad_args("Missing `agent` domain. Expected: thread, memory, routine, teammate, tasks, ctx, diff, browser, android, show."))?;
     let action = items
         .next()
         .ok_or_else(|| agent_bad_args(format!("Missing action for `agent {domain}`.")))?;
@@ -1505,6 +1649,50 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                         };
                         payload.insert("isolated".to_string(), serde_json::Value::Bool(b));
                     }
+                    "--wait-until" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("waitUntil".to_string(), serde_json::Value::String(v));
+                    }
+                    "--annotate" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--annotate`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("annotate".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--max-edge" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: u64 = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--max-edge` integer."))?;
+                        payload.insert("maxEdge".to_string(), serde_json::json!(n));
+                    }
+                    "--wait-for-approval" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--wait-for-approval`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("waitForApproval".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--auto-save-intent" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("autoSaveIntent".to_string(), serde_json::Value::String(v));
+                    }
+                    "--quiet-overlay" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--quiet-overlay`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("quietOverlay".to_string(), serde_json::Value::Bool(b));
+                    }
                     "--width" => {
                         let raw = need_agent_flag(&mut items, flag, inline_val)?;
                         let n: u64 = raw
@@ -1568,7 +1756,62 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                     }
                     "--op" => {
                         let v = need_agent_flag(&mut items, flag, inline_val)?;
-                        step_obj.insert("op".to_string(), serde_json::Value::String(v));
+                        if action.eq_ignore_ascii_case("storage") {
+                            payload.insert("op".to_string(), serde_json::Value::String(v));
+                        } else {
+                            step_obj.insert("op".to_string(), serde_json::Value::String(v));
+                        }
+                    }
+                    "--kind" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("kind".to_string(), serde_json::Value::String(v));
+                    }
+                    "--color-scheme" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("colorScheme".to_string(), serde_json::Value::String(v));
+                    }
+                    "--reduced-motion" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("reducedMotion".to_string(), serde_json::Value::String(v));
+                    }
+                    "--offline" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--offline`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("offline".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--reset" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--reset`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("reset".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--latency-ms" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: f64 = v
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--latency-ms` number."))?;
+                        payload.insert("latencyMs".to_string(), serde_json::json!(n));
+                    }
+                    "--download-kbps" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: f64 = v
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--download-kbps` number."))?;
+                        payload.insert("downloadKbps".to_string(), serde_json::json!(n));
+                    }
+                    "--upload-kbps" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: f64 = v
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--upload-kbps` number."))?;
+                        payload.insert("uploadKbps".to_string(), serde_json::json!(n));
                     }
                     "--ref" => {
                         let v = need_agent_flag(&mut items, flag, inline_val)?;
@@ -1624,9 +1867,570 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let payload_json = serde_json::Value::Object(payload).to_string();
             Ok(AgentCommand::Tool(AgentToolCommand::Browser { payload_json }))
         }
+        ("android", action) => {
+            let mut payload = serde_json::Map::new();
+            payload.insert(
+                "action".to_string(),
+                serde_json::Value::String(action.to_ascii_lowercase()),
+            );
+            let mut step_obj = serde_json::Map::new();
+            let mut positionals: Vec<String> = Vec::new();
+
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--payload" | "--json" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                            agent_bad_args(format!("Invalid JSON for `{flag}`: {e}"))
+                        })?;
+                        let obj = parsed.as_object().ok_or_else(|| {
+                            agent_bad_args("`--payload` must be a JSON object.")
+                        })?;
+                        for (k, v) in obj {
+                            payload.insert(k.clone(), v.clone());
+                        }
+                        if !payload.contains_key("action")
+                            || payload
+                                .get("action")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .is_empty()
+                        {
+                            payload.insert(
+                                "action".to_string(),
+                                serde_json::Value::String(action.to_ascii_lowercase()),
+                            );
+                        }
+                    }
+                    "--device" | "--serial" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("device".to_string(), serde_json::Value::String(v));
+                    }
+                    "--avd" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("avd".to_string(), serde_json::Value::String(v));
+                    }
+                    "--package" | "--pkg" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("package".to_string(), serde_json::Value::String(v.clone()));
+                        step_obj.insert("package".to_string(), serde_json::Value::String(v));
+                    }
+                    "--activity" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("activity".to_string(), serde_json::Value::String(v.clone()));
+                        step_obj.insert("activity".to_string(), serde_json::Value::String(v));
+                    }
+                    "--apk" | "--apk-path" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("apkPath".to_string(), serde_json::Value::String(v));
+                    }
+                    "--uri" | "--deep-link" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("uri".to_string(), serde_json::Value::String(v.clone()));
+                        step_obj.insert("uri".to_string(), serde_json::Value::String(v));
+                    }
+                    "--mode" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("mode".to_string(), serde_json::Value::String(v));
+                    }
+                    "--scope" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("scope".to_string(), serde_json::Value::String(v));
+                    }
+                    "--query" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("query".to_string(), serde_json::Value::String(v));
+                    }
+                    "--max-nodes" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: u64 = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--max-nodes` integer."))?;
+                        payload.insert("maxNodes".to_string(), serde_json::json!(n));
+                    }
+                    "--on-screen-only" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--on-screen-only`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("onScreenOnly".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--fresh" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--fresh`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("fresh".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--background" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--background`.")
+                            })?
+                        } else if let Some(&peek) = items.peek() {
+                            if !peek.starts_with('-') {
+                                parse_bool_flag(items.next().unwrap()).map_err(|_| {
+                                    agent_bad_args("Invalid boolean for `--background`.")
+                                })?
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
+                        payload.insert("background".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--foreground" => {
+                        payload.insert("background".to_string(), serde_json::Value::Bool(false));
+                    }
+                    "--annotate" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--annotate`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("annotate".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--only-errors" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--only-errors`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("onlyErrors".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--lines" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: u64 = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--lines` integer."))?;
+                        payload.insert("lines".to_string(), serde_json::json!(n));
+                    }
+                    "--allow-multiple" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--allow-multiple`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("allowMultiple".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--headless" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--headless`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("headless".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--windowed" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--windowed`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("windowed".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--cold" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--cold`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("cold".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--force" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--force`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("force".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--profile" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("profile".to_string(), serde_json::Value::String(v));
+                    }
+                    "--project-dir" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("projectDir".to_string(), serde_json::Value::String(v));
+                    }
+                    "--reference" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("reference".to_string(), serde_json::Value::String(v));
+                    }
+                    "--fqn" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        let entry = payload
+                            .entry("fqns".to_string())
+                            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                        if let Some(arr) = entry.as_array_mut() {
+                            arr.push(serde_json::Value::String(v));
+                        }
+                    }
+                    "--wait" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--wait`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("wait".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--all" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--all`."))?
+                        } else {
+                            true
+                        };
+                        payload.insert("all".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--auto-save-intent" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("autoSaveIntent".to_string(), serde_json::Value::String(v));
+                    }
+                    "--intent" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("intent".to_string(), serde_json::Value::String(v));
+                    }
+                    "--params" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                            agent_bad_args(format!("Invalid JSON for `--params`: {e}"))
+                        })?;
+                        payload.insert("params".to_string(), val);
+                    }
+                    "--step" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                            agent_bad_args(format!("Invalid JSON for `--step`: {e}"))
+                        })?;
+                        payload.insert("step".to_string(), val);
+                    }
+                    "--steps" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                            agent_bad_args(format!("Invalid JSON for `--steps`: {e}"))
+                        })?;
+                        payload.insert("steps".to_string(), val);
+                    }
+                    "--include-snapshot" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--include-snapshot`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("includeSnapshot".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--raw-json" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--raw-json`.")
+                            })?
+                        } else {
+                            true
+                        };
+                        payload.insert("raw_json".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--op" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        payload.insert("op".to_string(), serde_json::Value::String(v.clone()));
+                        step_obj.insert("op".to_string(), serde_json::Value::String(v));
+                    }
+                    "--ref" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("ref".to_string(), serde_json::Value::String(v));
+                    }
+                    "--selector" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("selector".to_string(), serde_json::Value::String(v));
+                    }
+                    "--resource-id" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("resourceId".to_string(), serde_json::Value::String(v));
+                    }
+                    "--content-desc" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("contentDesc".to_string(), serde_json::Value::String(v));
+                    }
+                    "--box" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("box".to_string(), serde_json::Value::String(v));
+                    }
+                    "--value" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("value".to_string(), serde_json::Value::String(v));
+                    }
+                    "--text" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("text".to_string(), serde_json::Value::String(v));
+                    }
+                    "--expected" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("expected".to_string(), serde_json::Value::String(v));
+                    }
+                    "--key" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("key".to_string(), serde_json::Value::String(v));
+                    }
+                    "--direction" => {
+                        let v = need_agent_flag(&mut items, flag, inline_val)?;
+                        step_obj.insert("direction".to_string(), serde_json::Value::String(v));
+                    }
+                    "--x" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: i64 = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--x` integer."))?;
+                        step_obj.insert("x".to_string(), serde_json::json!(n));
+                    }
+                    "--y" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: i64 = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--y` integer."))?;
+                        step_obj.insert("y".to_string(), serde_json::json!(n));
+                    }
+                    "--submit" => {
+                        let b = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--submit`."))?
+                        } else {
+                            true
+                        };
+                        step_obj.insert("submit".to_string(), serde_json::Value::Bool(b));
+                    }
+                    "--timeout-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let n: u64 = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--timeout-ms` integer."))?;
+                        step_obj.insert("timeoutMs".to_string(), serde_json::json!(n));
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent android {action}`."
+                        )));
+                    }
+                    other => positionals.push(other.to_string()),
+                }
+            }
+
+            if !step_obj.is_empty() && !payload.contains_key("step") {
+                payload.insert("step".to_string(), serde_json::Value::Object(step_obj));
+            }
+            let mut pos_iter = positionals.into_iter();
+            if let Some(first) = pos_iter.next() {
+                match action {
+                    "open" | "launch" => {
+                        if first.contains("://") && !payload.contains_key("uri") {
+                            payload.insert("uri".to_string(), serde_json::Value::String(first));
+                        } else if first.to_ascii_lowercase().ends_with(".apk")
+                            && !payload.contains_key("apkPath")
+                        {
+                            payload.insert("apkPath".to_string(), serde_json::Value::String(first));
+                        } else if !payload.contains_key("package") {
+                            payload.insert("package".to_string(), serde_json::Value::String(first));
+                        }
+                    }
+                    "emulator" => {
+                        let lower = first.to_ascii_lowercase();
+                        if matches!(
+                            lower.as_str(),
+                            "list" | "start" | "stop" | "profiles" | "create" | "remove"
+                        ) && !payload.contains_key("op")
+                        {
+                            payload.insert("op".to_string(), serde_json::Value::String(lower.clone()));
+                            if let Some(second) = pos_iter.next() {
+                                if lower == "create" && !payload.contains_key("profile") {
+                                    payload.insert(
+                                        "profile".to_string(),
+                                        serde_json::Value::String(second),
+                                    );
+                                } else if !payload.contains_key("avd") {
+                                    payload.insert(
+                                        "avd".to_string(),
+                                        serde_json::Value::String(second),
+                                    );
+                                }
+                            }
+                        } else if !payload.contains_key("avd") {
+                            payload.insert("avd".to_string(), serde_json::Value::String(first));
+                        }
+                    }
+                    "preview" => {
+                        let lower = first.to_ascii_lowercase();
+                        if matches!(
+                            lower.as_str(),
+                            "list" | "session" | "render" | "state" | "settings"
+                        ) && !payload.contains_key("op")
+                        {
+                            payload.insert("op".to_string(), serde_json::Value::String(lower));
+                        } else if !payload.contains_key("reference") {
+                            payload.insert("reference".to_string(), serde_json::Value::String(first));
+                        }
+                    }
+                    "replay" | "save_recipe" if !payload.contains_key("intent") => {
+                        payload.insert("intent".to_string(), serde_json::Value::String(first));
+                    }
+                    _ if !payload.contains_key("device") => {
+                        payload.insert("device".to_string(), serde_json::Value::String(first));
+                    }
+                    _ => {}
+                }
+            }
+
+            let payload_json = serde_json::Value::Object(payload).to_string();
+            Ok(AgentCommand::Tool(AgentToolCommand::Android { payload_json }))
+        }
+        ("show", raw_action) => {
+            let (action, first_flag): (String, Option<&str>) = if raw_action.starts_with('-') {
+                ("upsert".to_string(), Some(raw_action))
+            } else {
+                (raw_action.to_ascii_lowercase(), None)
+            };
+            let mut payload = serde_json::Map::new();
+            if let Some(first) = first_flag {
+                parse_show_token(first, &action, &mut items, &mut payload)?;
+            }
+            while let Some(next) = items.next() {
+                parse_show_token(next, &action, &mut items, &mut payload)?;
+            }
+
+            let payload_json = serde_json::Value::Object(payload).to_string();
+            Ok(AgentCommand::Tool(AgentToolCommand::Show {
+                action,
+                payload_json,
+            }))
+        }
         _ => Err(agent_bad_args(format!(
             "Unknown agent command `agent {domain} {action}`."
         ))),
+    }
+}
+
+#[cfg(test)]
+mod swarm_parse_tests {
+    use super::parse_run::parse_args;
+    use crate::dispatch::cli::types::{Command, SwarmCommand};
+
+    fn owned(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_swarm_add_sharding_count_system_role_and_view() {
+        let cmd_n = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "add",
+            "--name",
+            "worker",
+            "--n",
+            "3",
+            "--system-role",
+            "worker",
+            "--brief",
+            "Audit crates",
+        ]))
+        .expect("swarm add --n 3");
+        assert!(matches!(
+            cmd_n,
+            Command::Swarm(SwarmCommand::Add {
+                count: Some(3),
+                system_role: Some(ref sr),
+                ..
+            }) if sr == "worker"
+        ));
+
+        let cmd_tasks = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "add",
+            "--name",
+            "slice",
+            "--tasks",
+            "a,b",
+            "--system-role",
+            "narrator",
+        ]))
+        .expect("swarm add --tasks a,b");
+        assert!(matches!(
+            cmd_tasks,
+            Command::Swarm(SwarmCommand::Add {
+                ref tasks,
+                system_role: Some(ref sr),
+                ..
+            }) if tasks == &vec!["a".to_string(), "b".to_string()] && sr == "narrator"
+        ));
+
+        let cmd_view = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "view",
+            "--json",
+            r#"{"headline":"Ready"}"#,
+            "--html",
+            "<div>ok</div>",
+        ]))
+        .expect("swarm view");
+        assert_eq!(
+            cmd_view,
+            Command::Swarm(SwarmCommand::View {
+                view_json: Some(r#"{"headline":"Ready"}"#.to_string()),
+                view_html: Some("<div>ok</div>".to_string()),
+            })
+        );
+
+        assert!(parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "add",
+            "--name",
+            "bad",
+            "--n",
+            "17",
+            "--brief",
+            "too many",
+        ]))
+        .is_err());
+        assert!(parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "add",
+            "--name",
+            "bad",
+            "--system-role",
+            "admin",
+            "--brief",
+            "invalid role",
+        ]))
+        .is_err());
     }
 }
 

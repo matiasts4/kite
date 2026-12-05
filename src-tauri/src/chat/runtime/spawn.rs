@@ -1442,19 +1442,37 @@ fn prepare_prompt_arg(
 ) -> String {
     let prompt = clip_argv(prompt);
     let sent = if mode == "readOnly" {
-        format!("Read-only mode: do not create, edit, or delete files.\n\n{prompt}")
+        clip_argv(&format!(
+            "Read-only mode: do not create, edit, or delete files.\n\n{prompt}"
+        ))
     } else {
         prompt
     };
-    if let Some(inst) = instructions.filter(|s| !s.trim().is_empty()) {
-        if !crate::dispatch::programs::accepts_system_prompt(provider) {
-            clip_argv(&format_instruction_envelope(inst, &sent))
-        } else {
-            sent
-        }
-    } else {
-        sent
+    let Some(inst) = instructions.map(str::trim).filter(|s| !s.is_empty()) else {
+        return sent;
+    };
+    if crate::dispatch::programs::accepts_system_prompt(provider) {
+        return sent;
     }
+    let full = format_instruction_envelope(inst, &sent);
+    if full.chars().count() <= crate::chat::utils::MAX_ARGV_CHARS {
+        return full;
+    }
+    // Always preserve the user prompt intact; clip only injected instructions/context.
+    const ENVELOPE_PREFIX: &str = "--- Agent Instructions & Context ---\n";
+    const ENVELOPE_SUFFIX: &str = "\n--- End Agent Instructions ---\n\n";
+    const CLIPPED_MARKER: &str = "\n... [context clipped]";
+    let sent_chars = sent.chars().count();
+    let overhead = ENVELOPE_PREFIX.chars().count() + ENVELOPE_SUFFIX.chars().count();
+    let remaining = crate::chat::utils::MAX_ARGV_CHARS
+        .saturating_sub(sent_chars)
+        .saturating_sub(overhead);
+    if remaining <= CLIPPED_MARKER.chars().count() {
+        return sent;
+    }
+    let keep = remaining - CLIPPED_MARKER.chars().count();
+    let clipped_inst: String = inst.chars().take(keep).collect();
+    format!("{ENVELOPE_PREFIX}{clipped_inst}{CLIPPED_MARKER}{ENVELOPE_SUFFIX}{sent}")
 }
 
 /// Builds verified CLI resume and structured stream-json argument vectors for
@@ -2504,6 +2522,47 @@ mod tests {
             )
             .as_deref(),
             Some("Agent Role\n\n<plugin_rules>y</plugin_rules>")
+        );
+    }
+
+    #[test]
+    fn prepare_prompt_arg_preserves_user_prompt_when_instructions_exceed_argv_limit() {
+        let huge_instructions = format!(
+            "<plugin_skills>{}</plugin_skills>\n<plugin_rules>{}</plugin_rules>\n<plugin_sidecars>sidecar</plugin_sidecars>",
+            "s".repeat(7_000),
+            "r".repeat(9_000),
+        );
+        let user_prompt = "Revisa el swarm de desarrollo y arregla los comandos slash.";
+        let prepared = prepare_prompt_arg(
+            "antigravity",
+            "fullAccess",
+            user_prompt,
+            Some(&huge_instructions),
+        );
+        assert!(
+            prepared.chars().count() <= crate::chat::utils::MAX_ARGV_CHARS,
+            "prepared arg must stay within MAX_ARGV_CHARS, got {}",
+            prepared.chars().count()
+        );
+        assert!(
+            prepared.ends_with(user_prompt),
+            "user prompt must NEVER be truncated by injected plugin context"
+        );
+        assert!(
+            prepared.contains("--- End Agent Instructions ---"),
+            "instruction envelope delimiter must remain well-formed"
+        );
+
+        let huge_user_prompt = "u".repeat(11_990);
+        let prepared_huge_user = prepare_prompt_arg(
+            "antigravity",
+            "fullAccess",
+            &huge_user_prompt,
+            Some(&huge_instructions),
+        );
+        assert_eq!(
+            prepared_huge_user, huge_user_prompt,
+            "when user prompt fills argv budget, drop injected context instead of clipping user text"
         );
     }
 }

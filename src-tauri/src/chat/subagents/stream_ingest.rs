@@ -523,6 +523,7 @@ pub fn build_swarm_state(thread_id: &str) -> Value {
         }
     }
 
+    state.system_attention = crate::chat::swarm::compute_system_attention(&state, now_ms());
     serde_json::to_value(state).unwrap_or(json!({}))
 }
 

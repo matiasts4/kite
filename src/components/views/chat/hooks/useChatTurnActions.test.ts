@@ -493,4 +493,99 @@ describe('useChatTurnActions', () => {
     expect(threadsMap['t-1'].stoppedByBuilder).toBe(false);
     unmount();
   });
+
+  it('passes displayPrompt when expanding /kite-swarm prompts on start_chat_turn and start_agent_chat_turn', async () => {
+    const cleanInput = '/kite-swarm Audit authentication module';
+    vi.mocked(invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'start_chat_turn' || cmd === 'start_agent_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: `run-${cmd}`,
+          thread: {
+            id: 't-swarm',
+            provider: 'codex',
+            mode: 'fullAccess',
+            status: 'idle',
+            items: [{ id: 'u-srv', kind: 'user', text: cleanInput }],
+          },
+        };
+      }
+      return undefined;
+    });
+
+    const baseThread: ExtendedChatThread = {
+      id: 't-swarm',
+      provider: 'codex',
+      mode: 'fullAccess',
+      status: 'idle',
+      items: [],
+    } as unknown as ExtendedChatThread;
+
+    let threadsMap: Record<string, ExtendedChatThread> = { 't-swarm': baseThread };
+    const setThreadsMap = vi.fn((updater) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useChatTurnActions({
+        agentId: null,
+        threadsMap,
+        setThreadsMap,
+        promptMap: { 't-swarm': cleanInput },
+        setPromptMap: vi.fn(),
+        attachmentsMap: {},
+        writeAttachments: vi.fn(),
+        threadWithResolvedBinding: (t) => t,
+        notifyThreadsChanged: vi.fn(),
+        isMountedRef: { current: true },
+        activePollRunsRef: { current: new Set() },
+      })
+    );
+
+    await act(async () => {
+      await result.current.handleSendPrompt('t-swarm');
+    });
+
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'start_chat_turn',
+      expect.objectContaining({
+        threadId: 't-swarm',
+        prompt: expect.stringContaining('[Kite Cross-Provider Swarm Mode]'),
+        displayPrompt: cleanInput,
+      }),
+    );
+    unmount();
+
+    vi.mocked(invokeCommand).mockClear();
+    const agentView = renderHook(() =>
+      useChatTurnActions({
+        agentId: 'agent-coord',
+        threadsMap: { 't-swarm': baseThread },
+        setThreadsMap,
+        promptMap: { 't-swarm': cleanInput },
+        setPromptMap: vi.fn(),
+        attachmentsMap: {},
+        writeAttachments: vi.fn(),
+        threadWithResolvedBinding: (t) => t,
+        notifyThreadsChanged: vi.fn(),
+        isMountedRef: { current: true },
+        activePollRunsRef: { current: new Set() },
+      })
+    );
+
+    await act(async () => {
+      await agentView.result.current.handleSendPrompt('t-swarm');
+    });
+
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'start_agent_chat_turn',
+      expect.objectContaining({
+        agentId: 'agent-coord',
+        threadId: 't-swarm',
+        prompt: expect.stringContaining('[Kite Cross-Provider Swarm Mode]'),
+        displayPrompt: cleanInput,
+      }),
+    );
+    agentView.unmount();
+  });
 });

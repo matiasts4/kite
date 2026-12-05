@@ -347,4 +347,90 @@ describe('SidebarAgentsBand', () => {
     });
     isTauriSpy.mockRestore();
   });
+
+  it('renders the solid green unread dot on an idle agent row with unread replies', () => {
+    render(
+      <SidebarAgentsBand
+        agents={[
+          makeAgent({ id: 'a-unread', name: 'Ship Guard', pinned: true }),
+          makeAgent({ id: 'a-idle', name: 'Quiet Helper', pinned: true }),
+        ]}
+        selectedAgentId={null}
+        isAgentSurfaceActive={false}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        agentActivity={{
+          'a-unread': { runningCount: 0, unreadCount: 2, atUnixMs: 2000 },
+          'a-idle': { runningCount: 0, unreadCount: 0, atUnixMs: 1000 },
+        }}
+      />,
+    );
+
+    const unreadRow = screen.getByRole('button', { name: /Ship Guard/i });
+    expect(unreadRow.querySelector('[data-testid="agent-row-unread-dot"]')).toBeInTheDocument();
+
+    const idleRow = screen.getByRole('button', { name: /Quiet Helper/i });
+    expect(idleRow.querySelector('[data-testid="agent-row-unread-dot"]')).toBeNull();
+  });
+
+  it('mounts agent-row.badge decorator natively and clicking badge does not select agent row', async () => {
+    const { act } = await import('@testing-library/react');
+    const { registerInstalledMod, resetModRegistryForTests } = await import('../../lib/mods/modRegistry');
+    const { enableMod, resetRegionModsState } = await import('../../lib/mods/modRuntime');
+    const { batchPublishModHostSlices, resetModHostStoreForTests } = await import('../../lib/mods/modHostContext');
+    resetModRegistryForTests();
+    resetRegionModsState();
+    resetModHostStoreForTests();
+
+    const onSelectAgent = vi.fn();
+    try {
+      const { unmount } = render(
+        <SidebarAgentsBand
+          agents={[makeAgent({ id: 'ag-coord', name: 'Coordinator', pinned: true })]}
+          selectedAgentId={null}
+          isAgentSurfaceActive={false}
+          onSelectAgent={onSelectAgent}
+          onNewAgent={vi.fn()}
+        />
+      );
+      expect(screen.queryByTestId('row-badges-agent-row.badge-ag-coord')).toBeNull();
+
+      act(() => {
+        registerInstalledMod({
+          schemaVersion: 2,
+          id: 'agent-swarm-badge',
+          name: 'Swarm Tree',
+          version: '1.0.0',
+          description: 'Agent swarm badge',
+          author: 'Kite Code',
+          minKiteVersion: '0.1.0',
+          category: 'telemetry',
+          runtimeKind: 'declarative',
+          tags: ['agents'],
+          iconName: 'activity',
+          allowedRegions: ['agent-row.badge'],
+          defaultRegion: 'agent-row.badge',
+          dataSources: ['agents'],
+          widgets: [{ id: 'sw', kind: 'status-pill', label: 'Swarm', slots: ['agent-row.badge'] }],
+        });
+        enableMod('agent-swarm-badge', 'agent-row.badge');
+        batchPublishModHostSlices({
+          agents: [
+            { id: 'ag-coord', name: 'Coordinator', status: 'running', tool: 'vitest', threadId: 'th-1' },
+            { id: 'ag-w1', name: 'Worker 1', status: 'running', parentId: 'ag-coord' },
+          ],
+        });
+      });
+
+      const badge = screen.getByTestId('row-badge-agent-row.badge-ag-coord-agent-swarm-badge');
+      expect(badge).toHaveTextContent('vitest · 1w');
+      fireEvent.click(badge);
+      expect(onSelectAgent).not.toHaveBeenCalled();
+      unmount();
+    } finally {
+      resetModRegistryForTests();
+      resetRegionModsState();
+      resetModHostStoreForTests();
+    }
+  });
 });

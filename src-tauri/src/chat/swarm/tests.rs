@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::chat::subagents::set_thread_effort_option;
+use crate::chat::subagents::{set_thread_effort_option, SwarmMember, SwarmState};
 use crate::chat::threads::blank_thread;
 use crate::dispatch::cli::SwarmCommand;
 use crate::persist::threads;
@@ -95,6 +95,9 @@ fn swarm_title_add_mention_wakeup_channel_model_failover_and_kill() {
             fork: None,
             role: None,
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "invalid".into(),
         },
         &coord_addr,
@@ -115,6 +118,9 @@ fn swarm_title_add_mention_wakeup_channel_model_failover_and_kill() {
             fork: Some("coordinator".into()),
             role: Some("Parser Verifier".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Audit token edge cases".into(),
         },
         &coord_addr,
@@ -136,6 +142,9 @@ fn swarm_title_add_mention_wakeup_channel_model_failover_and_kill() {
             fork: None,
             role: Some("UI Worker".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Polish badge".into(),
         },
         &coord_addr,
@@ -276,6 +285,9 @@ fn swarm_title_add_mention_wakeup_channel_model_failover_and_kill() {
             fork: None,
             role: None,
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "reuse".into(),
         },
         &coord_addr,
@@ -309,6 +321,9 @@ async fn swarm_wait_wakes_immediately_on_post_without_polling() {
             fork: None,
             role: Some("Verifier".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Check audit".into(),
         },
         &coord_addr,
@@ -382,6 +397,9 @@ fn stopped_worker_model_switch_resumes_working_and_keeps_history() {
             fork: None,
             role: Some("Quota Worker".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Audit auth".into(),
         },
         &coord_addr,
@@ -470,6 +488,9 @@ fn swarm_worker_metadata_channel_priority_subagent_linkage_and_sync_wait() {
             fork: None,
             role: Some("Parser Specialist".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Inspect lexer".into(),
         },
         &coord_addr,
@@ -604,6 +625,9 @@ fn coordinator_auto_wake_fires_when_idle_skips_when_waiting_and_matches_blocked(
             fork: None,
             role: None,
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Check module".into(),
         },
         &coord_addr,
@@ -792,6 +816,9 @@ fn swarm_add_injects_role_body_and_model_switch_enforces_stack_policy() {
             fork: None,
             role: Some("edge-auditor".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Check src/main.ts".into(),
         },
         &coord_addr,
@@ -815,7 +842,7 @@ fn swarm_add_injects_role_body_and_model_switch_enforces_stack_policy() {
     {
         let (mut st, path) = load_swarm_state(&coord_id, Some(&cwd_str));
         st.members[0].state = "waiting".to_string();
-        save_and_broadcast_swarm(&coord_id, &path, &st);
+        save_and_broadcast_swarm(&coord_id, &path, &mut st);
     }
 
     let ask_settings = SubagentSettings {
@@ -947,6 +974,9 @@ fn execute_swarm_add_replaces_streamed_placeholder_and_rejects_live_duplicate() 
             fork: None,
             role: Some("Scout".into()),
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Real scout task".into(),
         },
         &coord_addr,
@@ -976,6 +1006,9 @@ fn execute_swarm_add_replaces_streamed_placeholder_and_rejects_live_duplicate() 
             fork: None,
             role: None,
             override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Duplicate task".into(),
         },
         &coord_addr,
@@ -1051,6 +1084,9 @@ fn swarm_add_resolves_agent_profile_and_persists_profile_id_and_mode() {
             fork: None,
             role: Some(format!("agent:{agent_id}")),
             override_stack: true,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
             brief: "Review the diff".into(),
         },
         &coord_addr,
@@ -1075,5 +1111,409 @@ fn swarm_add_resolves_agent_profile_and_persists_profile_id_and_mode() {
     crate::chat::threads::remove_thread(&coord_id);
     crate::persist::agents().lock().unwrap().retain(|a| a.id != agent_id);
     let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[test]
+fn swarm_add_supports_homogeneous_count_sharded_tasks_and_system_roles() {
+    let coord_id = format!("swarm-shard-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-shard-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+
+    let mut coord = blank_thread(&coord_id, None, "Shard Coordinator", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let launches: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let launches_clone = launches.clone();
+    let launcher_fn = move |cid: &str, prompt: &str| -> Result<(), String> {
+        launches_clone
+            .lock()
+            .unwrap()
+            .push((cid.to_string(), prompt.to_string()));
+        Ok(())
+    };
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+
+    // 1. Homogeneous count n = 3 -> worker-1..3
+    let count_out = execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "worker".into(),
+            provider: Some("grok".into()),
+            model: Some("grok-3-mini".into()),
+            effort: None,
+            workspace: Some("inherit".into()),
+            channels: Vec::new(),
+            fork: None,
+            role: None,
+            override_stack: false,
+            count: Some(3),
+            tasks: Vec::new(),
+            system_role: None,
+            brief: "Audit auth files".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    assert!(count_out.contains("@worker-1"));
+    assert!(count_out.contains("@worker-2"));
+    assert!(count_out.contains("@worker-3"));
+
+    // 2. Sharded tasks -> slice-1..2
+    let task_out = execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "slice".into(),
+            provider: Some("grok".into()),
+            model: Some("grok-3-mini".into()),
+            effort: None,
+            workspace: Some("inherit".into()),
+            channels: Vec::new(),
+            fork: None,
+            role: None,
+            override_stack: false,
+            count: None,
+            tasks: vec!["Check lexer".into(), "Check parser".into()],
+            system_role: None,
+            brief: "Shared context".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    assert!(task_out.contains("@slice-1"));
+    assert!(task_out.contains("@slice-2"));
+
+    // 3. System roles: explicit narrator and auto-inferred monitor
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "overview-scribe".into(),
+            provider: Some("grok".into()),
+            model: Some("grok-3-mini".into()),
+            effort: None,
+            workspace: Some("inherit".into()),
+            channels: Vec::new(),
+            fork: None,
+            role: None,
+            override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: Some("narrator".into()),
+            brief: "Keep Overview updated".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "monitor".into(),
+            provider: Some("grok".into()),
+            model: Some("grok-3-mini".into()),
+            effort: None,
+            workspace: Some("inherit".into()),
+            channels: Vec::new(),
+            fork: None,
+            role: None,
+            override_stack: false,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+            brief: "Watch for stalled workers".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+
+    let (state, _) = load_swarm_state(&coord_id, Some(&cwd_str));
+    assert_eq!(state.engine.as_deref(), Some("kite"));
+    assert_eq!(state.members.len(), 7);
+    assert_eq!(state.members[0].name, "worker-1");
+    assert_eq!(state.members[2].name, "worker-3");
+    assert_eq!(state.members[0].system_role.as_deref(), Some("worker"));
+    assert!(state.members[0].last_active_unix_ms.is_some());
+    assert_eq!(state.members[3].name, "slice-1");
+    assert!(state.members[3]
+        .brief
+        .as_deref()
+        .unwrap_or("")
+        .contains("Assigned slice (1/2): Check lexer"));
+    assert_eq!(state.members[4].name, "slice-2");
+    assert!(state.members[4]
+        .brief
+        .as_deref()
+        .unwrap_or("")
+        .contains("Assigned slice (2/2): Check parser"));
+    assert_eq!(state.members[5].system_role.as_deref(), Some("narrator"));
+    assert_eq!(state.members[6].system_role.as_deref(), Some("monitor"));
+
+    let captured = launches.lock().unwrap();
+    assert_eq!(captured.len(), 7);
+    assert!(captured[5].1.contains("System Role (`narrator`)"));
+    assert!(captured[6].1.contains("System Role (`monitor`)"));
+}
+
+#[test]
+fn swarm_view_persists_valid_overview_enforces_64kb_cap_and_computes_system_attention() {
+    let coord_id = format!("swarm-view-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-view-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+
+    let mut coord = blank_thread(&coord_id, None, "View Coordinator", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+
+    // 1. Valid view.json + view.html persists on state and disk mirror
+    let valid_json = json!({
+        "version": 1,
+        "as_of_seq": 3,
+        "headline": "Backend parity in progress",
+        "phase": { "label": "Implementing", "index": 2, "total": 4 }
+    })
+    .to_string();
+    let valid_html = "<section><h1>Swarm Overview</h1></section>".to_string();
+    let ok_res = execute_swarm_action(
+        &SwarmCommand::View {
+            view_json: Some(valid_json),
+            view_html: Some(valid_html.clone()),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    assert!(ok_res.contains("overview saved"), "ok_res={ok_res}");
+
+    let (state, swarm_path) = load_swarm_state(&coord_id, Some(&cwd_str));
+    assert_eq!(state.engine.as_deref(), Some("kite"));
+    assert_eq!(
+        state.view_json.as_ref().and_then(|v| v.get("headline")).and_then(Value::as_str),
+        Some("Backend parity in progress")
+    );
+    assert_eq!(state.view_html.as_deref(), Some(valid_html.as_str()));
+    assert!(state.view_error.is_none());
+    let overview_dir = swarm_path.parent().unwrap().join(&state.swarm_id);
+    assert!(overview_dir.join("view.json").exists());
+    assert!(overview_dir.join("view.html").exists());
+
+    // 2. Invalid JSON + >64 KB HTML preserves both last good view.json and view.html, recording view_error
+    let oversized_html = "x".repeat(MAX_OVERVIEW_BYTES + 10);
+    let warn_res = execute_swarm_action(
+        &SwarmCommand::View {
+            view_json: Some("{bad json".to_string()),
+            view_html: Some(oversized_html),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    assert!(warn_res.contains("64 KB") || warn_res.contains("invalid"));
+    let (after_bad, _) = load_swarm_state(&coord_id, Some(&cwd_str));
+    assert_eq!(
+        after_bad
+            .view_json
+            .as_ref()
+            .and_then(|v| v.get("headline"))
+            .and_then(Value::as_str),
+        Some("Backend parity in progress")
+    );
+    assert_eq!(after_bad.view_html.as_deref(), Some(valid_html.as_str()));
+    assert!(overview_dir.join("view.html").exists());
+    assert!(after_bad.view_error.as_deref().unwrap_or("").contains("invalid view.json"));
+    assert!(after_bad.view_error.as_deref().unwrap_or("").contains("64 KB"));
+
+    // 2b. Non-array view.json fields are rejected while preserving last good view.json
+    let bad_shape_res = execute_swarm_action(
+        &SwarmCommand::View {
+            view_json: Some(r#"{"headline":"Oops","attention":"not-an-array"}"#.to_string()),
+            view_html: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    assert!(bad_shape_res.contains("attention"));
+    let (after_bad_shape, _) = load_swarm_state(&coord_id, Some(&cwd_str));
+    assert_eq!(
+        after_bad_shape
+            .view_json
+            .as_ref()
+            .and_then(|v| v.get("headline"))
+            .and_then(Value::as_str),
+        Some("Backend parity in progress")
+    );
+    assert!(after_bad_shape
+        .view_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("must be an array"));
+
+    // 3. >64 KB view.json preserves last good view.json and sets view_error
+    let oversized_json = format!(r#"{{"headline":"{}"}}"#, "a".repeat(MAX_OVERVIEW_BYTES + 10));
+    let _ = execute_swarm_action(
+        &SwarmCommand::View {
+            view_json: Some(oversized_json),
+            view_html: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    let (after_big_json, _) = load_swarm_state(&coord_id, Some(&cwd_str));
+    assert_eq!(
+        after_big_json
+            .view_json
+            .as_ref()
+            .and_then(|v| v.get("headline"))
+            .and_then(Value::as_str),
+        Some("Backend parity in progress")
+    );
+    assert!(after_big_json
+        .view_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("64 KB"));
+
+    // 4. compute_system_attention detects quota, error, and stuck (>10m)
+    let now = 2_000_000_000_i64;
+    let mut att_state = SwarmState::empty_for(&coord_id, None);
+    att_state.members = vec![
+        SwarmMember {
+            name: "quota-w".into(),
+            role: "worker".into(),
+            system_role: Some("worker".into()),
+            provider: Some("antigravity".into()),
+            model: None,
+            effort: None,
+            workspace_mode: None,
+            state: "stopped".into(),
+            current_activity: None,
+            channels: vec!["main".into()],
+            subagent_id: None,
+            child_thread_id: Some("t-q".into()),
+            brief: None,
+            last_read_seq: 0,
+            pending_wake: false,
+            last_active_unix_ms: Some(now - 10_000),
+            failure_message: Some("HTTP 429 RESOURCE_EXHAUSTED: quota exceeded".into()),
+            failure_kind: None,
+        },
+        SwarmMember {
+            name: "err-w".into(),
+            role: "worker".into(),
+            system_role: Some("worker".into()),
+            provider: Some("grok".into()),
+            model: None,
+            effort: None,
+            workspace_mode: None,
+            state: "stopped".into(),
+            current_activity: None,
+            channels: vec!["main".into()],
+            subagent_id: None,
+            child_thread_id: Some("t-e".into()),
+            brief: None,
+            last_read_seq: 0,
+            pending_wake: false,
+            last_active_unix_ms: Some(now - 10_000),
+            failure_message: Some("Process exited with code 1".into()),
+            failure_kind: Some("error".into()),
+        },
+        SwarmMember {
+            name: "stuck-w".into(),
+            role: "worker".into(),
+            system_role: Some("worker".into()),
+            provider: Some("codex".into()),
+            model: None,
+            effort: None,
+            workspace_mode: None,
+            state: "working".into(),
+            current_activity: Some("Running cargo check".into()),
+            channels: vec!["main".into()],
+            subagent_id: None,
+            child_thread_id: Some("t-s".into()),
+            brief: None,
+            last_read_seq: 0,
+            pending_wake: false,
+            last_active_unix_ms: Some(now - STUCK_THRESHOLD_MS - 60_000),
+            failure_message: None,
+            failure_kind: None,
+        },
+        SwarmMember {
+            name: "killed-w".into(),
+            role: "worker".into(),
+            system_role: Some("worker".into()),
+            provider: Some("codex".into()),
+            model: None,
+            effort: None,
+            workspace_mode: None,
+            state: "killed".into(),
+            current_activity: None,
+            channels: vec!["main".into()],
+            subagent_id: None,
+            child_thread_id: Some("t-k".into()),
+            brief: None,
+            last_read_seq: 0,
+            pending_wake: false,
+            last_active_unix_ms: Some(now - STUCK_THRESHOLD_MS - 120_000),
+            failure_message: Some("ignored".into()),
+            failure_kind: Some("error".into()),
+        },
+    ];
+    let attention = compute_system_attention(&att_state, now);
+    assert_eq!(attention.len(), 3);
+    assert_eq!(attention[0].kind, "quota");
+    assert_eq!(attention[0].member, "quota-w");
+    assert_eq!(attention[1].kind, "error");
+    assert_eq!(attention[1].member, "err-w");
+    assert_eq!(attention[2].kind, "stuck");
+    assert_eq!(attention[2].member, "stuck-w");
+}
+
+#[test]
+fn swarm_id_path_traversal_is_confined_to_swarms_dir() {
+    let dir = std::env::temp_dir().join(format!(
+        "kite-swarm-traversal-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let cwd_str = dir.to_string_lossy().to_string();
+    let expected_swarms_root = dir.join(".kite").join("chat").join("swarms");
+
+    for malicious in ["../escape", "..\\escape", "a/b/c", "a\\b", ".", "..", ""] {
+        assert!(!crate::chat::subagents::is_safe_swarm_id(malicious));
+        let json_path = swarm_json_path("coord-safe-1", malicious, Some(&cwd_str));
+        assert_eq!(
+            json_path.parent(),
+            Some(expected_swarms_root.as_path()),
+            "swarm_json_path escaped for {malicious:?}: {json_path:?}"
+        );
+        let overview_dir = swarm_overview_dir(&json_path, malicious);
+        assert_eq!(
+            overview_dir.parent(),
+            Some(expected_swarms_root.as_path()),
+            "swarm_overview_dir escaped for {malicious:?}: {overview_dir:?}"
+        );
+    }
+
+    assert!(crate::chat::subagents::is_safe_swarm_id("swarm_abc-123"));
 }
 

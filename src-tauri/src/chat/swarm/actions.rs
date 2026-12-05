@@ -76,10 +76,13 @@ fn launch_pending_turns(
             {
                 if !m.state.eq_ignore_ascii_case("killed") {
                     m.state = "stopped".to_string();
-                    m.current_activity = Some(err);
+                    m.current_activity = Some(err.clone());
+                    m.failure_kind = Some(classify_failure_kind(&err).to_string());
+                    m.failure_message = Some(err);
+                    m.last_active_unix_ms = Some(now_ms());
                 }
             }
-            save_and_broadcast_swarm(coord_tid, &path, &state);
+            save_and_broadcast_swarm(coord_tid, &path, &mut state);
         }
     }
 }
@@ -99,10 +102,74 @@ fn execute_swarm_add(
     fork: Option<&str>,
     role: Option<&str>,
     brief: &str,
+    count: Option<usize>,
+    tasks: &[String],
+    system_role: Option<&str>,
 ) -> Result<String, DispatchError> {
-    if !valid_worker_name(name) {
+    if let Some(n) = count {
+        if !(1..=16).contains(&n) {
+            return Err(DispatchError::BadArgs);
+        }
+    }
+    if let Some(sr) = system_role {
+        let norm = sr.trim().to_ascii_lowercase();
+        if !matches!(norm.as_str(), "worker" | "narrator" | "monitor") {
+            return Err(DispatchError::BadArgs);
+        }
+    }
+    if tasks.len() > 16 {
         return Err(DispatchError::BadArgs);
     }
+    if !tasks.is_empty() && count.is_some_and(|n| n > 1 && n != tasks.len()) {
+        return Err(DispatchError::BadArgs);
+    }
+
+    let base_name = name.trim();
+    let base_brief = brief.trim();
+    let targets: Vec<(String, String)> = if !tasks.is_empty() {
+        let total = tasks.len();
+        tasks
+            .iter()
+            .enumerate()
+            .map(|(idx, slice)| {
+                let s = slice.trim();
+                let worker_name = format!("{base_name}-{}", idx + 1);
+                let worker_brief = if base_brief.is_empty() {
+                    format!("Assigned slice ({}/{}): {s}", idx + 1, total)
+                } else {
+                    format!("{base_brief}\n\nAssigned slice ({}/{}): {s}", idx + 1, total)
+                };
+                (worker_name, worker_brief)
+            })
+            .collect()
+    } else if count.is_some_and(|n| n > 1) {
+        if base_brief.is_empty() {
+            return Err(DispatchError::BadArgs);
+        }
+        let n = count.unwrap();
+        (1..=n)
+            .map(|idx| (format!("{base_name}-{idx}"), base_brief.to_string()))
+            .collect()
+    } else {
+        if base_brief.is_empty() {
+            return Err(DispatchError::BadArgs);
+        }
+        vec![(base_name.to_string(), base_brief.to_string())]
+    };
+
+    for (idx, (worker_name, worker_brief)) in targets.iter().enumerate() {
+        if !valid_worker_name(worker_name) || worker_brief.trim().is_empty() {
+            return Err(DispatchError::BadArgs);
+        }
+        if targets
+            .iter()
+            .skip(idx + 1)
+            .any(|(other, _)| other.eq_ignore_ascii_case(worker_name))
+        {
+            return Err(DispatchError::NameTaken);
+        }
+    }
+
     let cfg_dir = if cfg!(test) {
         None
     } else {
@@ -169,12 +236,14 @@ fn execute_swarm_add(
     let (swarm_id, fork_source_thread_id) = {
         let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = load_swarm_state(coord_tid, cwd);
-        if state
-            .members
-            .iter()
-            .any(|m| m.name.eq_ignore_ascii_case(name) && m.child_thread_id.is_some())
-        {
-            return Err(DispatchError::NameTaken);
+        for (worker_name, _) in &targets {
+            if state
+                .members
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(worker_name) && m.child_thread_id.is_some())
+            {
+                return Err(DispatchError::NameTaken);
+            }
         }
         for ch in &member_channels {
             if state.channels.iter().any(|c| c.name == *ch && c.archived) {
@@ -197,34 +266,52 @@ fn execute_swarm_add(
     };
 
     // Unlocked preparation: model validation + worktree creation happen without holding swarm_state_lock.
-    let prepared = prepare_swarm_member_thread(
-        coord_tid,
-        &swarm_id,
-        name,
-        eff_provider_owned.as_deref(),
-        eff_model_owned.as_deref(),
-        eff_effort_owned.as_deref(),
-        role_mode.as_deref(),
-        role_agent_id.as_deref(),
-        ws_mode,
-        role_label_owned.as_deref(),
-        fork,
-        fork_source_thread_id.as_deref(),
-        cwd,
-    )?;
+    let mut prepared_batch: Vec<(String, String, PreparedSwarmWorker)> =
+        Vec::with_capacity(targets.len());
+    for (worker_name, worker_brief) in &targets {
+        match prepare_swarm_member_thread(
+            coord_tid,
+            &swarm_id,
+            worker_name,
+            eff_provider_owned.as_deref(),
+            eff_model_owned.as_deref(),
+            eff_effort_owned.as_deref(),
+            role_mode.as_deref(),
+            role_agent_id.as_deref(),
+            ws_mode,
+            role_label_owned.as_deref(),
+            fork,
+            fork_source_thread_id.as_deref(),
+            cwd,
+        ) {
+            Ok(prep) => prepared_batch.push((worker_name.clone(), worker_brief.clone(), prep)),
+            Err(err) => {
+                for (_, _, prior) in prepared_batch {
+                    if let Some(ref wt) = prior.worktree_path {
+                        try_remove_clean_worktree_path(wt, &prior.workspace_mode);
+                    }
+                }
+                return Err(err);
+            }
+        }
+    }
 
-    let wt_cleanup = prepared.worktree_path.clone();
-    let ws_cleanup = prepared.workspace_mode.clone();
+    let cleanup_targets: Vec<(Option<String>, String)> = prepared_batch
+        .iter()
+        .map(|(_, _, p)| (p.worktree_path.clone(), p.workspace_mode.clone()))
+        .collect();
     let mut pending_launches: Vec<(String, String, String)> = Vec::new();
     let mut rollback_worktree = false;
     let commit_res = {
         let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
         let (mut state, path) = load_swarm_state(coord_tid, cwd);
-        if state
-            .members
-            .iter()
-            .any(|m| m.name.eq_ignore_ascii_case(name) && m.child_thread_id.is_some())
-        {
+        let name_taken = targets.iter().any(|(worker_name, _)| {
+            state
+                .members
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(worker_name) && m.child_thread_id.is_some())
+        });
+        if name_taken {
             rollback_worktree = true;
             Err(DispatchError::NameTaken)
         } else {
@@ -239,80 +326,92 @@ fn execute_swarm_add(
                 rollback_worktree = true;
                 Err(err)
             } else {
-                let PreparedSwarmWorker {
-                    child_id,
-                    child_thread,
-                    provider: resolved_provider,
-                    model: resolved_model,
-                    worktree_path: _,
-                    workspace_mode: _,
-                } = prepared;
+                state.engine.get_or_insert_with(|| "kite".to_string());
+                let now = now_ms();
+                let mut added_summaries = Vec::with_capacity(prepared_batch.len());
+                for (worker_name, worker_brief, prepared) in prepared_batch {
+                    let PreparedSwarmWorker {
+                        child_id,
+                        child_thread,
+                        provider: resolved_provider,
+                        model: resolved_model,
+                        worktree_path: _,
+                        workspace_mode: _,
+                    } = prepared;
 
-                if let Ok(mut all) = threads().lock() {
-                    all.push(child_thread);
+                    if let Ok(mut all) = threads().lock() {
+                        all.push(child_thread);
+                    }
+
+                    let seq = next_seq(&state);
+                    let post_text = format!("@{worker_name} {worker_brief}");
+                    let post = SwarmBoardPost {
+                        seq,
+                        author: caller_name.to_string(),
+                        channel: primary_channel.clone(),
+                        text: post_text.clone(),
+                        mentions: extract_mentions(&post_text),
+                        created_at_unix_ms: now,
+                    };
+                    state.posts.push(post.clone());
+
+                    let resolved_system_role = infer_system_role(&worker_name, system_role);
+                    let member_role = role
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{resolved_provider} {resolved_system_role}"));
+                    let member = SwarmMember {
+                        name: worker_name.clone(),
+                        role: member_role.clone(),
+                        system_role: Some(resolved_system_role),
+                        provider: Some(resolved_provider.clone()),
+                        model: resolved_model.clone(),
+                        effort: eff_effort_owned.clone(),
+                        workspace_mode: Some(ws_mode.to_string()),
+                        state: "working".to_string(),
+                        current_activity: None,
+                        channels: member_channels.clone(),
+                        subagent_id: Some(child_id.clone()),
+                        child_thread_id: Some(child_id.clone()),
+                        brief: Some(worker_brief.clone()),
+                        last_read_seq: seq,
+                        pending_wake: false,
+                        last_active_unix_ms: Some(now),
+                        failure_message: None,
+                        failure_kind: None,
+                    };
+                    state.members.retain(|m| {
+                        !(m.name.eq_ignore_ascii_case(&worker_name) && m.child_thread_id.is_none())
+                    });
+                    let role_pair = role.zip(role_body_owned.as_deref());
+                    let prompt = build_worker_initial_prompt(&state, &member, &post, role_pair);
+                    state.members.push(member);
+                    register_swarm_worker_subagent_run(
+                        coord_tid,
+                        &child_id,
+                        &worker_name,
+                        &member_role,
+                        &resolved_provider,
+                        resolved_model.as_deref(),
+                        Some(ws_mode),
+                        &worker_brief,
+                    );
+                    pending_launches.push((worker_name.clone(), child_id.clone(), prompt));
+                    added_summaries.push(format!(
+                        "added @{worker_name} (thread:{child_id}, provider={resolved_provider}, model={}, seq=#{seq})",
+                        resolved_model.as_deref().unwrap_or("default"),
+                    ));
                 }
-
-                let seq = next_seq(&state);
-                let post_text = format!("@{name} {brief}");
-                let post = SwarmBoardPost {
-                    seq,
-                    author: caller_name.to_string(),
-                    channel: primary_channel,
-                    text: post_text.clone(),
-                    mentions: extract_mentions(&post_text),
-                    created_at_unix_ms: now_ms(),
-                };
-                state.posts.push(post.clone());
-
-                let member_role = role
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{resolved_provider} worker"));
-                let member = SwarmMember {
-                    name: name.to_string(),
-                    role: member_role.clone(),
-                    provider: Some(resolved_provider.clone()),
-                    model: resolved_model.clone(),
-                    effort: eff_effort_owned.clone(),
-                    workspace_mode: Some(ws_mode.to_string()),
-                    state: "working".to_string(),
-                    current_activity: None,
-                    channels: member_channels,
-                    subagent_id: Some(child_id.clone()),
-                    child_thread_id: Some(child_id.clone()),
-                    brief: Some(brief.to_string()),
-                    last_read_seq: seq,
-                    pending_wake: false,
-                };
-                state
-                    .members
-                    .retain(|m| !(m.name.eq_ignore_ascii_case(name) && m.child_thread_id.is_none()));
-                let role_pair = role.zip(role_body_owned.as_deref());
-                let prompt = build_worker_initial_prompt(&state, &member, &post, role_pair);
-                state.members.push(member);
-                register_swarm_worker_subagent_run(
-                    coord_tid,
-                    &child_id,
-                    name,
-                    &member_role,
-                    &resolved_provider,
-                    resolved_model.as_deref(),
-                    Some(ws_mode),
-                    brief,
-                );
-                save_and_broadcast_swarm(coord_tid, &path, &state);
-                pending_launches.push((name.to_string(), child_id.clone(), prompt));
-
-                Ok(format!(
-                    "added @{name} (thread:{child_id}, provider={resolved_provider}, model={}, seq=#{seq})",
-                    resolved_model.as_deref().unwrap_or("default"),
-                ))
+                save_and_broadcast_swarm(coord_tid, &path, &mut state);
+                Ok(added_summaries.join("\n"))
             }
         }
     };
 
     if rollback_worktree {
-        if let Some(ref wt) = wt_cleanup {
-            try_remove_clean_worktree_path(wt, &ws_cleanup);
+        for (wt_opt, ws_mode) in cleanup_targets {
+            if let Some(ref wt) = wt_opt {
+                try_remove_clean_worktree_path(wt, &ws_mode);
+            }
         }
     }
     match commit_res {
@@ -389,8 +488,9 @@ pub(super) fn execute_swarm_model_with_settings(
         }
         let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
         let (mut state, path) = load_swarm_state(coord_tid, cwd);
+        state.engine.get_or_insert_with(|| "kite".to_string());
         state.coordinator_model = Some(model.to_string());
-        save_and_broadcast_swarm(coord_tid, &path, &state);
+        save_and_broadcast_swarm(coord_tid, &path, &mut state);
         return Ok(format!("switched coordinator -> model={model}"));
     }
 
@@ -450,6 +550,7 @@ pub(super) fn execute_swarm_model_with_settings(
         }
         let prev_provider = state.members[idx].provider.clone();
         let prev_state = state.members[idx].state.clone();
+        state.engine.get_or_insert_with(|| "kite".to_string());
         if let Some(ref p) = canon_new_provider {
             state.members[idx].provider = Some(p.clone());
         }
@@ -457,6 +558,8 @@ pub(super) fn execute_swarm_model_with_settings(
         if effort.is_some() {
             state.members[idx].effort = effort.map(str::to_string);
         }
+        state.members[idx].failure_message = None;
+        state.members[idx].failure_kind = None;
         let child_tid = state.members[idx].child_thread_id.clone();
         let new_provider = state.members[idx].provider.clone();
 
@@ -494,6 +597,7 @@ pub(super) fn execute_swarm_model_with_settings(
                 }
                 state.members[idx].pending_wake = false;
                 state.members[idx].state = "working".to_string();
+                state.members[idx].last_active_unix_ms = Some(now_ms());
                 let provider_label = new_provider.as_deref().unwrap_or("inherit");
                 let unread_block = if unread.is_empty() {
                     String::new()
@@ -512,7 +616,7 @@ pub(super) fn execute_swarm_model_with_settings(
                 ));
             }
         }
-        save_and_broadcast_swarm(coord_tid, &path, &state);
+        save_and_broadcast_swarm(coord_tid, &path, &mut state);
         (
             format!(
                 "switched @{name} -> provider={} model={model}{}",
@@ -557,6 +661,9 @@ pub fn execute_swarm_action(
         role,
         override_stack: _,
         brief,
+        count,
+        tasks,
+        system_role,
     } = command
     {
         return execute_swarm_add(
@@ -573,6 +680,9 @@ pub fn execute_swarm_action(
             fork.as_deref(),
             role.as_deref(),
             brief,
+            *count,
+            tasks,
+            system_role.as_deref(),
         );
     }
     if let SwarmCommand::Model {
@@ -606,11 +716,13 @@ pub fn execute_swarm_action(
 
         match command {
             SwarmCommand::Title { title } => {
+                state.engine.get_or_insert_with(|| "kite".to_string());
                 state.title = title.trim().to_string();
-                save_and_broadcast_swarm(&coord_tid, &path, &state);
+                save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                 Ok(format!("Swarm title set to \"{}\" ({})", state.title, state.swarm_id))
             }
             SwarmCommand::Post { channel, text } => {
+                state.engine.get_or_insert_with(|| "kite".to_string());
                 let target_channel = channel
                     .as_deref()
                     .map(|c| c.trim().trim_start_matches('#').to_ascii_lowercase())
@@ -618,6 +730,7 @@ pub fn execute_swarm_action(
                     .unwrap_or_else(|| "main".to_string());
                 ensure_channel(&mut state, &target_channel)?;
 
+                let now = now_ms();
                 let seq = next_seq(&state);
                 let mentions = extract_mentions(text);
                 let post = SwarmBoardPost {
@@ -626,9 +739,21 @@ pub fn execute_swarm_action(
                     channel: target_channel.clone(),
                     text: text.clone(),
                     mentions,
-                    created_at_unix_ms: now_ms(),
+                    created_at_unix_ms: now,
                 };
                 state.posts.push(post.clone());
+
+                if caller_name != "coordinator" {
+                    if let Some(poster) = state
+                        .members
+                        .iter_mut()
+                        .find(|m| m.name.eq_ignore_ascii_case(&caller_name))
+                    {
+                        poster.last_active_unix_ms = Some(now);
+                        poster.failure_message = None;
+                        poster.failure_kind = None;
+                    }
+                }
 
                 let swarm_title = state.title.clone();
                 let mut woken = Vec::new();
@@ -653,6 +778,9 @@ pub fn execute_swarm_action(
                         member.last_read_seq = seq;
                         member.pending_wake = false;
                         member.state = "working".to_string();
+                        member.last_active_unix_ms = Some(now);
+                        member.failure_message = None;
+                        member.failure_kind = None;
                         if let Some(ref cid) = member.child_thread_id {
                             let wake_prompt = build_worker_wakeup_prompt(&swarm_title, member, &wake_posts);
                             pending_launches.push((member.name.clone(), cid.clone(), wake_prompt));
@@ -663,7 +791,7 @@ pub fn execute_swarm_action(
                 if coordinator_matches_post(&post) {
                     maybe_wake_coord = true;
                 }
-                save_and_broadcast_swarm(&coord_tid, &path, &state);
+                save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                 Ok(format!(
                     "posted #{seq} [#{target_channel}] woke=[{}]",
                     woken.join(",")
@@ -690,7 +818,7 @@ pub fn execute_swarm_action(
                     if caller_name == "coordinator" {
                         if let Some(head) = max_matched.filter(|&h| h > state.last_coordinator_wake_seq) {
                             state.last_coordinator_wake_seq = head;
-                            save_and_broadcast_swarm(&coord_tid, &path, &state);
+                            save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                         }
                     } else if let Some(head) =
                         max_matched.or_else(|| state.posts.iter().map(|p| p.seq).max())
@@ -702,7 +830,8 @@ pub fn execute_swarm_action(
                         {
                             if head > member.last_read_seq {
                                 member.last_read_seq = head;
-                                save_and_broadcast_swarm(&coord_tid, &path, &state);
+                                member.last_active_unix_ms = Some(now_ms());
+                                save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                             }
                         }
                     }
@@ -714,6 +843,7 @@ pub fn execute_swarm_action(
                 if name.eq_ignore_ascii_case("coordinator") || name.eq_ignore_ascii_case("all") {
                     return Err(DispatchError::BadArgs);
                 }
+                state.engine.get_or_insert_with(|| "kite".to_string());
                 let idx = state
                     .members
                     .iter()
@@ -722,7 +852,7 @@ pub fn execute_swarm_action(
                 let child_tid = state.members[idx].child_thread_id.clone();
                 state.members[idx].state = "killed".to_string();
                 state.members[idx].pending_wake = false;
-                save_and_broadcast_swarm(&coord_tid, &path, &state);
+                save_and_broadcast_swarm(&coord_tid, &path, &mut state);
 
                 if let Some(cid) = child_tid {
                     crate::chat::kill_registry::mark_thread_killed(&cid);
@@ -758,6 +888,7 @@ pub fn execute_swarm_action(
                         .map(|c| c.trim().trim_start_matches('#').to_ascii_lowercase())
                         .filter(|c| !c.is_empty())
                         .ok_or(DispatchError::BadArgs)?;
+                    state.engine.get_or_insert_with(|| "kite".to_string());
                     if let Some(existing) = state.channels.iter_mut().find(|c| c.name == ch) {
                         existing.archived = false;
                         if topic.is_some() {
@@ -770,7 +901,7 @@ pub fn execute_swarm_action(
                             archived: false,
                         });
                     }
-                    save_and_broadcast_swarm(&coord_tid, &path, &state);
+                    save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                     Ok(format!("channel #{ch} ready"))
                 }
                 SwarmChannelAction::Subscribe => {
@@ -779,6 +910,7 @@ pub fn execute_swarm_action(
                         .map(|c| c.trim().trim_start_matches('#').to_ascii_lowercase())
                         .filter(|c| !c.is_empty())
                         .ok_or(DispatchError::BadArgs)?;
+                    state.engine.get_or_insert_with(|| "kite".to_string());
                     ensure_channel(&mut state, &ch)?;
                     let target_member = member
                         .clone()
@@ -798,7 +930,7 @@ pub fn execute_swarm_action(
                     if !m.channels.iter().any(|c| c.eq_ignore_ascii_case(&ch)) {
                         m.channels.push(ch.clone());
                     }
-                    save_and_broadcast_swarm(&coord_tid, &path, &state);
+                    save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                     Ok(format!("@{target_member} subscribed to #{ch}"))
                 }
                 SwarmChannelAction::Unsubscribe => {
@@ -807,6 +939,7 @@ pub fn execute_swarm_action(
                         .map(|c| c.trim().trim_start_matches('#').to_ascii_lowercase())
                         .filter(|c| !c.is_empty())
                         .ok_or(DispatchError::BadArgs)?;
+                    state.engine.get_or_insert_with(|| "kite".to_string());
                     let target_member = member
                         .clone()
                         .or_else(|| {
@@ -823,7 +956,7 @@ pub fn execute_swarm_action(
                         .find(|m| m.name.eq_ignore_ascii_case(&target_member))
                         .ok_or(DispatchError::UnknownAddress)?;
                     m.channels.retain(|c| !c.eq_ignore_ascii_case(&ch));
-                    save_and_broadcast_swarm(&coord_tid, &path, &state);
+                    save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                     Ok(format!("@{target_member} unsubscribed from #{ch}"))
                 }
                 SwarmChannelAction::Archive => {
@@ -832,16 +965,103 @@ pub fn execute_swarm_action(
                         .map(|c| c.trim().trim_start_matches('#').to_ascii_lowercase())
                         .filter(|c| !c.is_empty() && c != "main")
                         .ok_or(DispatchError::BadArgs)?;
+                    state.engine.get_or_insert_with(|| "kite".to_string());
                     let c = state
                         .channels
                         .iter_mut()
                         .find(|c| c.name == ch)
                         .ok_or(DispatchError::UnknownAddress)?;
                     c.archived = true;
-                    save_and_broadcast_swarm(&coord_tid, &path, &state);
+                    save_and_broadcast_swarm(&coord_tid, &path, &mut state);
                     Ok(format!("channel #{ch} archived"))
                 }
             },
+            SwarmCommand::View {
+                view_json,
+                view_html,
+            } => {
+                if view_json.is_none() && view_html.is_none() {
+                    return Err(DispatchError::BadArgs);
+                }
+                state.engine.get_or_insert_with(|| "kite".to_string());
+                let now = now_ms();
+                if caller_name != "coordinator" {
+                    if let Some(member) = state
+                        .members
+                        .iter_mut()
+                        .find(|m| m.name.eq_ignore_ascii_case(&caller_name))
+                    {
+                        member.last_active_unix_ms = Some(now);
+                    }
+                }
+                let overview_dir = swarm_overview_dir(&path, &state.swarm_id);
+                let mut errors: Vec<String> = Vec::new();
+                let mut any_saved = false;
+
+                if let Some(raw_json) = view_json {
+                    if raw_json.len() > MAX_OVERVIEW_BYTES {
+                        errors.push(format!(
+                            "view.json exceeds 64 KB cap ({} bytes > {MAX_OVERVIEW_BYTES})",
+                            raw_json.len()
+                        ));
+                    } else {
+                        match serde_json::from_str::<Value>(raw_json) {
+                            Ok(val) => match validate_view_json_shape(&val) {
+                                Ok(()) => {
+                                    let _ = fs::create_dir_all(&overview_dir);
+                                    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                                        let _ = fs::write(overview_dir.join("view.json"), pretty);
+                                    }
+                                    state.view_json = Some(val);
+                                    state.view_updated_at_unix_ms = Some(now);
+                                    any_saved = true;
+                                }
+                                Err(shape_err) => {
+                                    errors.push(shape_err);
+                                }
+                            },
+                            Err(err) => {
+                                errors.push(format!("invalid view.json: {err}"));
+                            }
+                        }
+                    }
+                }
+
+                if let Some(raw_html) = view_html {
+                    if raw_html.len() > MAX_OVERVIEW_BYTES {
+                        errors.push(format!(
+                            "view.html exceeds 64 KB cap ({} bytes > {MAX_OVERVIEW_BYTES}); keeping previous overview",
+                            raw_html.len()
+                        ));
+                    } else if raw_html.trim().is_empty() {
+                        state.view_html = None;
+                        let html_path = overview_dir.join("view.html");
+                        if html_path.exists() {
+                            let _ = fs::remove_file(html_path);
+                        }
+                    } else {
+                        let _ = fs::create_dir_all(&overview_dir);
+                        let _ = fs::write(overview_dir.join("view.html"), raw_html);
+                        state.view_html = Some(raw_html.clone());
+                        state.view_updated_at_unix_ms = Some(now);
+                        any_saved = true;
+                    }
+                }
+
+                state.view_error = if errors.is_empty() {
+                    None
+                } else {
+                    Some(errors.join("; "))
+                };
+                save_and_broadcast_swarm(&coord_tid, &path, &mut state);
+                if errors.is_empty() {
+                    Ok(format!("overview saved ({})", state.swarm_id))
+                } else if any_saved {
+                    Ok(format!("overview saved with warning: {}", errors.join("; ")))
+                } else {
+                    Ok(format!("overview rejected: {}", errors.join("; ")))
+                }
+            }
             SwarmCommand::Wait { .. } | SwarmCommand::Add { .. } | SwarmCommand::Model { .. } => {
                 unreachable!()
             }
@@ -863,5 +1083,48 @@ pub fn execute_swarm_action(
     }
 
     Ok(result_text)
+}
+
+pub fn mark_swarm_read(coord_tid: &str, seq: Option<u64>) -> Result<u64, DispatchError> {
+    let tid = coord_tid.trim();
+    if tid.is_empty() {
+        return Err(DispatchError::BadArgs);
+    }
+    let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let (mut state, path) = load_swarm_state(tid, None);
+    let latest_seq = state.posts.iter().map(|p| p.seq).max().unwrap_or(0);
+    let target_seq = match seq {
+        Some(s) => s,
+        None => latest_seq,
+    };
+    let next = state.human_last_read_seq.max(target_seq);
+    if next != state.human_last_read_seq {
+        state.human_last_read_seq = next;
+        save_and_broadcast_swarm(tid, &path, &mut state);
+    }
+    Ok(state.human_last_read_seq)
+}
+
+fn validate_view_json_shape(val: &Value) -> Result<(), String> {
+    let Some(obj) = val.as_object() else {
+        return Err("view.json must be a JSON object".to_string());
+    };
+    for key in ["attention", "workstreams", "milestones", "risks"] {
+        if let Some(field) = obj.get(key) {
+            if !field.is_null() && !field.is_array() {
+                return Err(format!("invalid view.json: field '{key}' must be an array"));
+            }
+        }
+    }
+    for key in ["phase", "feedback_ack"] {
+        if let Some(field) = obj.get(key) {
+            if !field.is_null() && !field.is_object() {
+                return Err(format!(
+                    "invalid view.json: field '{key}' must be an object"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 

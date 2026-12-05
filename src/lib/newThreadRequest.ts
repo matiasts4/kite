@@ -1,3 +1,5 @@
+import { isEphemeralDraftId } from './ephemeralDraft';
+
 type NewThreadHandler = (workspaceId: string | null) => void;
 
 let handler: NewThreadHandler | null = null;
@@ -31,9 +33,14 @@ export function holdThreadSelection(threadId: string): void {
   heldThreadId = threadId;
 }
 
+/** Clear any pending held thread selection (for example when opening an ephemeral draft). */
+export function clearHeldThreadSelection(): void {
+  heldThreadId = null;
+}
+
 /**
  * Selection after a thread-list refresh.
- * With no hold, an id still in the list stays, and a missing id falls back to the first row.
+ * With no hold, an active ephemeral draft or an id still in the list stays, and a missing id falls back to the first row.
  * A hold wins once that id is in the list, and does not fall back while the list is still catching up.
  */
 export function resolveHeldThreadSelection(current: string | null, ids: readonly string[]): string | null {
@@ -45,6 +52,7 @@ export function resolveHeldThreadSelection(current: string | null, ids: readonly
     }
     return current;
   }
+  if (isEphemeralDraftId(current)) return current;
   if (current && ids.includes(current)) return current;
   return ids[0] ?? null;
 }

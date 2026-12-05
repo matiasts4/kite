@@ -479,6 +479,16 @@ pub fn extract_swarm_meta(
 
     let parsed_out = parse_output_json(output);
     let lower = clean_name.trim().to_ascii_lowercase();
+    let engine = if lower == "kite_swarm" || is_cli_swarm {
+        Some("kite".to_string())
+    } else if matches!(
+        lower.as_str(),
+        "swarm" | "post_message" | "read_board" | "swarm_wait"
+    ) {
+        Some("native".to_string())
+    } else {
+        None
+    };
 
     let mut action = match lower.as_str() {
         "post_message" => "post_message".to_string(),
@@ -591,6 +601,7 @@ pub fn extract_swarm_meta(
 
     Some(SwarmMeta {
         swarm_id,
+        engine,
         action,
         swarm_title,
         member_name,
@@ -666,6 +677,9 @@ pub fn merge_swarm_meta(existing: Option<&SwarmMeta>, mut incoming: SwarmMeta) -
         if incoming.swarm_id.is_none() {
             incoming.swarm_id = prev.swarm_id.clone();
         }
+        if incoming.engine.is_none() {
+            incoming.engine = prev.engine.clone();
+        }
         if incoming.swarm_title.is_none() {
             incoming.swarm_title = prev.swarm_title.clone();
         }
@@ -698,5 +712,46 @@ pub fn merge_swarm_meta(existing: Option<&SwarmMeta>, mut incoming: SwarmMeta) -
         }
     }
     incoming
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extract_swarm_meta_tags_native_and_kite_engines() {
+        for tool in ["swarm", "post_message", "read_board", "swarm_wait"] {
+            let meta = extract_swarm_meta(tool, &json!({ "action": "status" }), None)
+                .expect("native swarm meta");
+            assert_eq!(meta.engine.as_deref(), Some("native"), "tool={tool}");
+        }
+
+        for tool in ["kite_swarm", "mcp_kite-dispatch_kite_swarm"] {
+            let meta = extract_swarm_meta(tool, &json!({ "action": "status" }), None)
+                .expect("kite_swarm meta");
+            assert_eq!(meta.engine.as_deref(), Some("kite"), "tool={tool}");
+        }
+
+        let cli_meta = extract_swarm_meta(
+            "run_command",
+            &json!({ "CommandLine": "kite dispatch swarm status" }),
+            None,
+        )
+        .expect("cli swarm meta");
+        assert_eq!(cli_meta.engine.as_deref(), Some("kite"));
+    }
+
+    #[test]
+    fn merge_swarm_meta_preserves_existing_engine_when_incoming_none() {
+        let prev = extract_swarm_meta("kite_swarm", &json!({ "action": "title", "title": "A" }), None)
+            .expect("prev");
+        let mut incoming = extract_swarm_meta("swarm", &json!({ "action": "status" }), None)
+            .expect("incoming");
+        incoming.engine = None;
+
+        let merged = merge_swarm_meta(Some(&prev), incoming);
+        assert_eq!(merged.engine.as_deref(), Some("kite"));
+    }
 }
 

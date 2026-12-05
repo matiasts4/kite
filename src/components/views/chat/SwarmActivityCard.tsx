@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type { ChatItem, SwarmState } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
+import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { plainPreviewLine } from './SubagentActivityCard';
 import { prefersReducedMotion } from '../../../motion/contract';
@@ -16,6 +17,8 @@ import {
   SUBAGENT_INSPECTION_CHANGE_EVENT,
   type OpenRightDockSubagentDetail,
 } from '../../../lib/subagentNav';
+import { NATIVE_SWARM_SIDECAR_ID } from '../../../lib/ipc/nativeSwarm';
+import { openSidecarInRightDock } from '../../../lib/sidecarNav';
 
 export interface SwarmActivityCardProps {
   item: ChatItem;
@@ -33,6 +36,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
   enter = false,
 }) => {
   const meta = item.swarmMeta;
+  const isNative = swarmState?.engine === 'native' || meta?.engine === 'native';
   const swarmId = swarmState?.swarmId || meta?.swarmId || item.id;
   const title = swarmState?.title || meta?.swarmTitle || item.title || 'Swarm';
   const members = swarmState?.members ?? [];
@@ -48,7 +52,8 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
 
   const isInspectable =
     Boolean(threadId) &&
-    (members.length > 0 ||
+    (isNative ||
+      members.length > 0 ||
       (swarmState?.posts?.length ?? 0) > 0 ||
       (swarmState?.channels?.length ?? 0) > 0);
   const [activeInspection, setActiveInspection] = useState<OpenRightDockSubagentDetail | null>(() =>
@@ -67,7 +72,8 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
   }, []);
 
   const isInspected = Boolean(
-    isInspectable &&
+    !isNative &&
+      isInspectable &&
       activeInspection &&
       activeInspection.mode === 'swarm' &&
       activeInspection.threadId === threadId &&
@@ -86,6 +92,14 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
 
   const handleOpen = () => {
     if (!isInspectable || !threadId) return;
+    if (isNative) {
+      openSidecarInRightDock({
+        sidecarId: NATIVE_SWARM_SIDECAR_ID,
+        title: title || 'Swarm',
+        workspaceId,
+      });
+      return;
+    }
     setActiveSwarmCardItemId(item.id);
     openSubagentInRightDock({
       threadId,
@@ -108,15 +122,29 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
   const content = (
     <>
       <div className="chat-subagent-card__header">
-        <span aria-hidden="true" className="chat-subagent-card__icon">
-          <SubagentRoleIcon
-            typeName="orchestrator"
-            variant="badge"
-            size={13}
-            status={isRunning ? 'running' : isFailed ? 'failed' : 'completed'}
+        {isNative ? (
+          <span aria-hidden="true" className="chat-subagent-card__icon">
+            <SubagentRoleIcon
+              typeName="orchestrator"
+              variant="badge"
+              size={13}
+              status={isRunning ? 'running' : isFailed ? 'failed' : 'completed'}
+            />
+          </span>
+        ) : (
+          <PackCharacterAvatar
+            isCoordinator
+            state={isRunning ? 'working' : isFailed ? 'error' : 'waiting'}
+            size="sm"
+            className="chat-swarm-card__alpha-avatar"
           />
-        </span>
+        )}
         <span className="chat-subagent-card__title">{title}</span>
+        {isNative ? (
+          <span className="chat-subagent-card__pill chat-subagent-card__pill--native">
+            <span className="chat-subagent-card__pill-text">Native</span>
+          </span>
+        ) : null}
         {members.length > 0 ? (
           <span className="chat-subagent-card__pill chat-subagent-card__pill--count">
             <span className="chat-subagent-card__pill-text">
@@ -134,7 +162,9 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
           {isRunning ? <AgentStatusIndicator status="running" size={12} /> : null}
           {isInspectable ? (
             <>
-              <span className="chat-subagent-card__inspect-label">Inspect Board</span>
+              <span className="chat-subagent-card__inspect-label">
+                {isNative ? 'Open Swarm' : 'Inspect Board'}
+              </span>
               <span className="chat-subagent-card__chevron" aria-hidden="true">
                 <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
               </span>
@@ -150,6 +180,13 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
               {shownMembers.map((member) => (
                 <span key={member.name} className="chat-swarm-member-chip">
                   <span className={`chat-swarm-dot chat-swarm-dot--${member.state || 'waiting'}`} aria-hidden="true" />
+                  <PackCharacterAvatar
+                    name={member.name}
+                    role={member.role}
+                    systemRole={member.systemRole}
+                    state={member.state}
+                    size="xs"
+                  />
                   <SubagentRoleIcon role={member.role} name={member.name} size={11} />
                   <span>@{member.name}</span>
                   {member.provider ? <BrandLogo engine={member.provider} size={10} /> : null}

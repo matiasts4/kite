@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from './ChatItemRow';
+import {
+  ChatItemRow,
+  ChatWorkGroup,
+  groupTranscriptRows,
+  liveActivityRowIndex,
+  parseSwarmUserCommand,
+} from './ChatItemRow';
 import {
   computeNextRevealLength,
   SMOOTH_STREAM_MIN_FRAME_MS,
@@ -1293,5 +1299,226 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(chatSubagentsCss).toMatch(/\.chat-subagent-card\s*\{[\s\S]*?min-width:\s*0;\s*max-width:\s*100%;/);
     expect(chatSubagentsCss).toMatch(/\.chat-subagent-card__pill\s*\{[\s\S]*?max-width:\s*100%;[\s\S]*?text-overflow:\s*ellipsis;/);
     expect(inspectorCss).toMatch(/\.subagent-inspector__stream\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?overflow-x:\s*hidden;/);
+  });
+
+  it('parses /swarm, /kite-swarm, and legacy [Kite Cross-Provider Swarm Mode] user bubbles cleanly without playbook walls (S8)', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    if (navigator.clipboard) {
+      vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(writeText);
+    } else {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+    }
+
+    expect(parseSwarmUserCommand('/swarm Audit auth routes')).toEqual({
+      command: '/swarm',
+      goal: 'Audit auth routes',
+    });
+    expect(parseSwarmUserCommand('/kite-swarm   Refactor UI cards')).toEqual({
+      command: '/kite-swarm',
+      goal: 'Refactor UI cards',
+    });
+    expect(parseSwarmUserCommand('/swarm_custom ignore me')).toBeNull();
+    expect(parseSwarmUserCommand('Just a normal prompt')).toBeNull();
+
+    const legacyWall = [
+      '[Kite Cross-Provider Swarm Mode]',
+      'You are the Alpha coordinator of KiteSwarm · La Manada (cross-provider Swarm).',
+      ...Array.from({ length: 14 }, (_, i) => `${i + 1}. Playbook instruction line ${i + 1}`),
+      '',
+      'User request:',
+      'Ship clean pack unification',
+    ].join('\n');
+
+    expect(parseSwarmUserCommand(legacyWall)).toEqual({
+      command: '/kite-swarm',
+      goal: 'Ship clean pack unification',
+    });
+
+    const { rerender } = render(
+      <ChatItemRow
+        item={mockItem({ id: 'u-legacy-swarm', kind: 'user', text: legacyWall })}
+      />,
+    );
+    expect(screen.getByTestId('chat-user-swarm-badge')).toHaveTextContent('KiteSwarm · La Manada');
+    expect(screen.getByText('Ship clean pack unification')).toBeInTheDocument();
+    expect(screen.queryByText(/Kite Cross-Provider Swarm Mode/)).toBeNull();
+    expect(screen.queryByText(/Show less|Show more/)).toBeNull();
+
+    fireEvent.click(screen.getByTitle('Copy message'));
+    expect(writeText).toHaveBeenCalledWith(
+      '/kite-swarm Ship clean pack unification',
+    );
+
+    rerender(
+      <ChatItemRow
+        item={mockItem({ id: 'u-clean-swarm', kind: 'user', text: '/swarm Check API endpoints' })}
+      />,
+    );
+    expect(screen.getByTestId('chat-user-swarm-badge')).toHaveTextContent('KiteSwarm · La Manada');
+    expect(screen.getByText('Check API endpoints')).toBeInTheDocument();
+    expect(screen.queryByText('/swarm Check API endpoints')).toBeNull();
+  });
+
+  it('deduplicates 6 kite_swarm tool calls into one anchored live card without splitting adjacent work bursts and preserves distinct swarmIds (S9)', () => {
+    const singleSwarmRows = groupTranscriptRows([
+      mockItem({ id: 'r1', kind: 'tool', toolKind: 'read', title: 'Read first.ts', text: '', status: 'completed' }),
+      mockItem({
+        id: 'sw-call-1',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm title',
+        detail: 'Named swarm',
+        text: '',
+        status: 'completed',
+        streaming: false,
+        swarmMeta: {
+          swarmId: 'swarm_alpha',
+          action: 'title',
+          swarmTitle: 'La Manada Unification',
+        },
+      }),
+      mockItem({ id: 'r2', kind: 'tool', toolKind: 'read', title: 'Read second.ts', text: '', status: 'completed' }),
+      mockItem({
+        id: 'sw-call-2',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm add',
+        detail: 'Added @tracker',
+        text: '',
+        status: 'completed',
+        streaming: false,
+        swarmMeta: {
+          swarmId: 'swarm_alpha',
+          action: 'add',
+          memberNames: ['tracker'],
+        },
+      }),
+      mockItem({
+        id: 'sw-call-3',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm add',
+        detail: 'Added @hunter',
+        text: '',
+        status: 'completed',
+        streaming: false,
+        swarmMeta: {
+          swarmId: 'swarm_alpha',
+          action: 'add',
+          memberNames: ['hunter'],
+        },
+      }),
+      mockItem({
+        id: 'sw-call-4',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm post',
+        detail: 'Posted #1',
+        text: '',
+        status: 'completed',
+        streaming: false,
+        swarmMeta: {
+          swarmId: 'swarm_alpha',
+          action: 'post_message',
+          channel: 'main',
+          memberName: 'coordinator',
+          postText: '@tracker map files',
+          seq: 1,
+        },
+      }),
+      mockItem({
+        id: 'sw-call-5',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm wait',
+        detail: 'Waiting on @tracker',
+        text: '',
+        status: 'running',
+        streaming: true,
+        swarmMeta: {
+          action: 'wait',
+        },
+      }),
+      mockItem({
+        id: 'sw-call-6',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm status',
+        detail: '2/2 active',
+        text: '',
+        status: 'running',
+        streaming: true,
+        swarmMeta: {
+          swarmId: 'swarm_alpha',
+          action: 'status',
+        },
+      }),
+      mockItem({ id: 'r3', kind: 'tool', toolKind: 'edit', title: 'Edit third.ts', text: '', status: 'completed' }),
+    ]);
+
+    expect(singleSwarmRows.map((r) => r.kind)).toEqual(['work', 'item', 'work']);
+
+    const anchored = singleSwarmRows[1];
+    expect(anchored?.kind).toBe('item');
+    if (anchored?.kind === 'item') {
+      expect(anchored.item.id).toBe('sw-call-1');
+      expect(anchored.item.status).toBe('running');
+      expect(anchored.item.streaming).toBe(true);
+      expect(anchored.item.detail).toBe('2/2 active');
+      expect(anchored.item.swarmMeta?.swarmId).toBe('swarm_alpha');
+      expect(anchored.item.swarmMeta?.swarmTitle).toBe('La Manada Unification');
+      expect(anchored.item.swarmMeta?.memberNames).toEqual(['tracker', 'hunter']);
+      expect(anchored.item.swarmMeta?.postText).toBe('@tracker map files');
+      expect(anchored.item.swarmMeta?.seq).toBe(1);
+    }
+
+    const mergedWork = singleSwarmRows[2];
+    expect(mergedWork?.kind).toBe('work');
+    if (mergedWork?.kind === 'work') {
+      expect(mergedWork.items.map((it) => it.id)).toEqual(['r2', 'r3']);
+    }
+
+    const multiSwarmRows = groupTranscriptRows([
+      mockItem({
+        id: 'sw-a1',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm A1',
+        text: '',
+        status: 'completed',
+        swarmMeta: { swarmId: 'swarm_alpha', action: 'title', swarmTitle: 'Swarm Alpha' },
+      }),
+      mockItem({
+        id: 'sw-a2',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm A2',
+        text: '',
+        status: 'running',
+        streaming: true,
+        swarmMeta: { swarmId: 'swarm_alpha', action: 'status' },
+      }),
+      mockItem({
+        id: 'sw-b1',
+        kind: 'tool',
+        toolKind: 'swarm',
+        title: 'Swarm B1',
+        text: '',
+        status: 'completed',
+        swarmMeta: { swarmId: 'swarm_beta', action: 'title', swarmTitle: 'Swarm Beta' },
+      }),
+    ]);
+
+    expect(multiSwarmRows.map((r) => r.kind)).toEqual(['item', 'item']);
+    if (multiSwarmRows[0]?.kind === 'item' && multiSwarmRows[1]?.kind === 'item') {
+      expect(multiSwarmRows[0].item.id).toBe('sw-a1');
+      expect(multiSwarmRows[0].item.swarmMeta?.swarmTitle).toBe('Swarm Alpha');
+      expect(multiSwarmRows[0].item.streaming).toBe(true);
+      expect(multiSwarmRows[1].item.id).toBe('sw-b1');
+      expect(multiSwarmRows[1].item.swarmMeta?.swarmTitle).toBe('Swarm Beta');
+    }
   });
 });

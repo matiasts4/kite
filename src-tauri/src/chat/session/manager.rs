@@ -400,6 +400,13 @@ impl SessionManager {
             .map_err(SessionError::Transport)
     }
 
+    /// Stops and removes any active or warm session for `thread_id` so the next turn
+    /// starts a brand-new provider session without carrying over a prior resume handle.
+    pub fn invalidate_session(&mut self, thread_id: &str) {
+        let _ = self.stop(thread_id);
+        self.sessions.remove(thread_id);
+    }
+
     pub fn stop(&mut self, thread_id: &str) -> Result<(), SessionError> {
         let session = self
             .sessions
@@ -480,6 +487,16 @@ impl SessionManager {
                         }
                     }
                     push_event(session, "turnFailed", json!({ "reason": reason }));
+                }
+                TransportEvent::TitleUpdated(title) => {
+                    push_event(session, "titleUpdated", json!({ "title": title }));
+                }
+                TransportEvent::AvailableCommands(commands) => {
+                    push_event(
+                        session,
+                        "availableCommands",
+                        json!({ "commands": commands }),
+                    );
                 }
                 TransportEvent::Exit { code, error } => {
                     exit = Some((code, error));

@@ -1,7 +1,8 @@
 use crate::chat::{
     apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
     load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
-    regenerate_thread_title, release_staged_attachment, remove_thread, rename_thread, set_agent_model,
+    regenerate_thread_title, release_staged_attachment, remove_thread, rename_thread_with_origin,
+    set_agent_model,
     set_agent_plan, set_pinned, stage_blob_attachment, stage_dropped_path, stage_dropped_paths,
     start_turn_with_binding, touch, SendBinding, ThreadEventLog,
 };
@@ -21,23 +22,20 @@ pub fn create_general_chat(request: Option<Value>) -> Value {
     let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str());
     let thread = create_thread(None, "New Chat", provider, workspace_id);
     let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if req.and_then(|r| r.get("mode")).and_then(|v| v.as_str()).is_some() {
+    if req.is_some_and(|r| {
+        ["mode", "model", "plan", "effort", "orchestrator"]
+            .iter()
+            .any(|key| r.get(*key).is_some_and(|v| !v.is_null()))
+    }) {
         return configure_thread(&thread_id, req.unwrap_or(&Value::Null));
     }
     thread
 }
 
 pub(super) fn agent_engine_provider(engine: Option<&str>) -> &'static str {
-    match engine {
-        Some("claude") | Some("claude-code") => "claude",
-        Some("codex") => "codex",
-        Some("cursor") => "cursor",
-        Some("gemini") => "gemini",
-        Some("grok") => "grok",
-        Some("opencode") | Some("open-code") => "opencode",
-        Some("antigravity") | Some("agy") => "antigravity",
-        _ => "antigravity",
-    }
+    engine
+        .and_then(crate::chat::models::canonical_thread_provider_id)
+        .unwrap_or("antigravity")
 }
 
 /// A provider explicitly chosen in the agent draft wins over the agent engine.
@@ -109,10 +107,14 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
     let requested_model = req.and_then(|r| r.get("model"));
     let requested_plan = req.and_then(|r| r.get("plan")).and_then(|v| v.as_bool());
     let requested_effort = req.and_then(|r| r.get("effort"));
+    let requested_orchestrator = req
+        .and_then(|r| r.get("orchestrator"))
+        .filter(|v| !v.is_null());
     if requested_mode.is_some()
         || requested_model.is_some()
         || requested_plan.is_some()
         || requested_effort.is_some()
+        || requested_orchestrator.is_some()
     {
         let mut patch = serde_json::Map::new();
         patch.insert("provider".into(), json!(initial_provider));
@@ -127,6 +129,9 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
         }
         if let Some(effort) = requested_effort {
             patch.insert("effort".into(), effort.clone());
+        }
+        if let Some(orchestrator) = requested_orchestrator {
+            patch.insert("orchestrator".into(), orchestrator.clone());
         }
         let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
         return configure_thread(thread_id, &Value::Object(patch));
@@ -199,7 +204,8 @@ pub fn rename_chat_thread(request: Option<Value>) -> Value {
     let req = body(&request);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let title = req.and_then(|r| r.get("title")).and_then(|v| v.as_str()).unwrap_or("Chat");
-    rename_thread(thread_id, None, title)
+    let origin = req.and_then(|r| r.get("origin")).and_then(|v| v.as_str());
+    rename_thread_with_origin(thread_id, None, title, origin)
 }
 
 pub fn rename_agent_chat_thread(request: Option<Value>) -> Value {
@@ -207,7 +213,8 @@ pub fn rename_agent_chat_thread(request: Option<Value>) -> Value {
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
     let title = req.and_then(|r| r.get("title")).and_then(|v| v.as_str()).unwrap_or("Agent Chat");
-    rename_thread(thread_id, Some(agent_id), title)
+    let origin = req.and_then(|r| r.get("origin")).and_then(|v| v.as_str());
+    rename_thread_with_origin(thread_id, Some(agent_id), title, origin)
 }
 
 pub fn regenerate_chat_thread_title(request: Option<Value>) -> Value {
@@ -219,6 +226,10 @@ pub fn regenerate_chat_thread_title(request: Option<Value>) -> Value {
         .and_then(|r| r.get("profileId").or_else(|| r.get("agentId")))
         .and_then(|v| v.as_str());
     regenerate_thread_title(thread_id, profile_id)
+}
+
+pub fn search_chat_threads(request: Option<Value>) -> Value {
+    crate::chat::search_fts::search_chat_threads_json(request)
 }
 
 pub fn set_chat_thread_pinned(request: Option<Value>) -> Value {
@@ -389,8 +400,84 @@ pub fn list_chat_summaries(_request: Option<Value>) -> Value {
 }
 
 pub fn list_agent_chat_summaries(request: Option<Value>) -> Value {
-    let agent_id = body(&request).and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
+    let req = body(&request);
+    let all_agents = req
+        .and_then(|r| r.get("allAgents").or_else(|| r.get("all_agents")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if all_agents {
+        return filter_flat_history(crate::chat::threads::all_agent_history(), true);
+    }
+    let agent_id = req.and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
     filter_flat_history(history(agent_id), true)
+}
+
+pub fn mark_chat_thread_read(request: Option<Value>) -> Value {
+    let Some(thread_id) = request_thread_id(&request) else {
+        return json!({ "ok": false, "changed": false });
+    };
+    let mut thread_changed = false;
+    let mut hydrated_once = false;
+    loop {
+        let mut items = threads().lock().unwrap();
+        let Some(thread) = items
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
+        else {
+            break;
+        };
+        let was_unread = thread.get("unread").and_then(Value::as_bool).unwrap_or(false);
+        if !was_unread {
+            break;
+        }
+        if crate::persist::is_thread_stub(thread) && !hydrated_once {
+            drop(items);
+            hydrated_once = true;
+            let _ = crate::persist::hydrate_thread(&thread_id);
+            continue;
+        }
+        thread["unread"] = json!(false);
+        if let Some(obj) = thread.as_object_mut() {
+            // Advance revision without bumping updatedAtUnixMs so dirty SQLite
+            // persistence flushes `unread = false` without re-sorting the sidebar.
+            obj.insert(
+                "revision".into(),
+                Value::String(crate::persist::next_revision()),
+            );
+        }
+        thread_changed = true;
+        break;
+    }
+
+    let mut notifs_changed = false;
+    {
+        let mut notifs = crate::persist::notifications().lock().unwrap();
+        for item in notifs.iter_mut() {
+            let matches_thread = item
+                .pointer("/target/id")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t == thread_id);
+            let is_unread = item.get("isRead").and_then(Value::as_bool) == Some(false);
+            let is_settled = item.pointer("/kind/kind").and_then(Value::as_str) == Some("settled");
+            if matches_thread && is_unread && is_settled {
+                item["isRead"] = json!(true);
+                notifs_changed = true;
+            }
+        }
+    }
+
+    if thread_changed || notifs_changed {
+        persist();
+    }
+    if notifs_changed {
+        crate::notifications::emit_notifications_updated();
+    }
+
+    json!({
+        "ok": true,
+        "threadId": thread_id,
+        "changed": thread_changed || notifs_changed
+    })
 }
 
 pub(super) const ARCHIVE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -813,5 +900,381 @@ mod tests {
             let id = t.get("id").and_then(Value::as_str).unwrap_or("");
             id != arch_parent && id != arch_active_child && id != arch_wait_child
         });
+    }
+
+    #[test]
+    fn agent_engine_provider_maps_all_chat_engines_without_antigravity_fallback() {
+        for engine in [
+            "antigravity",
+            "grok",
+            "codex",
+            "claude",
+            "cursor",
+            "opencode",
+            "opencode2",
+            "gemini",
+            "copilot",
+            "kimi",
+            "droid",
+            "kiro",
+            "cline",
+            "goose",
+            "qwen-code",
+            "hermes",
+            "aug",
+            "devin",
+            "omp",
+            "kilo",
+            "mimo-code",
+            "codebuddy",
+            "pi",
+        ] {
+            assert_eq!(agent_engine_provider(Some(engine)), engine, "{engine}");
+        }
+        assert_eq!(agent_engine_provider(Some("agy")), "antigravity");
+        assert_eq!(agent_engine_provider(Some("claude-code")), "claude");
+        assert_eq!(agent_engine_provider(Some("open-code")), "opencode");
+        assert_eq!(agent_engine_provider(None), "antigravity");
+    }
+
+    #[test]
+    fn create_chat_routes_preserve_orchestrator_config() {
+        let _prefs_lock = crate::chat::threads::test_thread_prefs_lock();
+        struct DropThreads(Vec<String>);
+        impl Drop for DropThreads {
+            fn drop(&mut self) {
+                for id in &self.0 {
+                    remove_thread(id);
+                }
+            }
+        }
+
+        let mut cleanup = DropThreads(Vec::new());
+        let agent_id = format!("agent-orch-{}", Uuid::new_v4().simple());
+
+        let created_agent = create_agent_chat(Some(json!({
+            "agentId": agent_id,
+            "provider": "antigravity",
+            "model": "gemini-pro-orchestrator-neon",
+            "mode": "build",
+            "orchestrator": {
+                "planner": { "modelId": "claude-opus-5-5", "effort": "high" },
+                "executor": { "modelId": "claude-sonnet-5-5", "effort": "medium" }
+            }
+        })));
+        if let Some(id) = created_agent.get("id").and_then(Value::as_str) {
+            cleanup.0.push(id.to_string());
+        }
+        assert_eq!(
+            created_agent["orchestrator"]["planner"]["modelId"],
+            "claude-opus-5-5"
+        );
+        assert_eq!(
+            created_agent["orchestrator"]["executor"]["modelId"],
+            "claude-sonnet-5-5"
+        );
+
+        let orchestrator_only_agent = create_agent_chat(Some(json!({
+            "agentId": agent_id,
+            "provider": "antigravity",
+            "orchestrator": {
+                "planner": { "modelId": "gemini-4-argon", "effort": "low" }
+            }
+        })));
+        if let Some(id) = orchestrator_only_agent.get("id").and_then(Value::as_str) {
+            cleanup.0.push(id.to_string());
+        }
+        assert_eq!(
+            orchestrator_only_agent["orchestrator"]["planner"]["modelId"],
+            "gemini-4-argon"
+        );
+
+        let created_general = create_general_chat(Some(json!({
+            "provider": "antigravity",
+            "model": "gemini-pro-orchestrator-neon",
+            "orchestrator": {
+                "planner": { "modelId": "gemini-4-carbon", "effort": "medium" },
+                "executor": { "modelId": "gemini-4-neon", "effort": "high" }
+            }
+        })));
+        if let Some(id) = created_general.get("id").and_then(Value::as_str) {
+            cleanup.0.push(id.to_string());
+        }
+        assert_eq!(
+            created_general["orchestrator"]["planner"]["modelId"],
+            "gemini-4-carbon"
+        );
+        assert_eq!(
+            created_general["orchestrator"]["executor"]["effort"],
+            "high"
+        );
+    }
+
+    #[test]
+    fn list_agent_chat_summaries_all_agents_batches_profiles_and_exposes_subagent_counts() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let ag1 = format!("agent-batch-1-{suffix}");
+        let ag2 = format!("agent-batch-2-{suffix}");
+        let t_ag1 = format!("t-ag1-{suffix}");
+        let t_ag2 = format!("t-ag2-{suffix}");
+        let t_arch = format!("t-ag-arch-{suffix}");
+        let t_gen = format!("t-gen-{suffix}");
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(json!({
+                "id": t_ag1,
+                "profileId": ag1,
+                "title": "Agent One Chat",
+                "provider": "claude",
+                "status": "running",
+                "updatedAtUnixMs": 500,
+                "subagentRuns": [
+                    {
+                        "subagentId": "sub-1",
+                        "role": "Scout",
+                        "prompt": "Explore files",
+                        "status": "running",
+                        "childThreadId": format!("child-1-{suffix}")
+                    },
+                    {
+                        "subagentId": "sub-1-placeholder",
+                        "role": "Scout",
+                        "prompt": "Explore files",
+                        "status": "running"
+                    },
+                    {
+                        "subagentId": "sub-2",
+                        "role": "Reviewer",
+                        "prompt": "Check diff",
+                        "status": "waiting"
+                    },
+                    {
+                        "subagentId": "sub-3",
+                        "role": "Done Worker",
+                        "prompt": "Finished task",
+                        "status": "completed"
+                    }
+                ]
+            }));
+            all.push(json!({
+                "id": t_ag2,
+                "profileId": ag2,
+                "title": "Agent Two Chat",
+                "provider": "codex",
+                "status": "idle",
+                "updatedAtUnixMs": 400
+            }));
+            all.push(json!({
+                "id": t_arch,
+                "profileId": ag1,
+                "title": "Archived Agent Chat",
+                "provider": "claude",
+                "archivedAtUnixMs": 100,
+                "updatedAtUnixMs": 300
+            }));
+            all.push(json!({
+                "id": t_gen,
+                "title": "General Chat",
+                "provider": "claude",
+                "status": "idle",
+                "updatedAtUnixMs": 600
+            }));
+        }
+
+        let res = list_agent_chat_summaries(Some(json!({ "allAgents": true })));
+        let summaries = res["summaries"].as_array().expect("summaries array");
+        let found_ag1 = summaries
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(t_ag1.as_str()))
+            .expect("agent 1 chat included");
+        assert_eq!(found_ag1["profileId"], json!(ag1));
+        assert_eq!(found_ag1["subagentCount"], json!(3));
+        assert_eq!(found_ag1["liveSubagentCount"], json!(2));
+        assert_eq!(found_ag1["waitingSubagentCount"], json!(1));
+
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.get("id").and_then(Value::as_str) == Some(t_ag2.as_str())),
+            "agent 2 chat included in batch"
+        );
+        assert!(
+            !summaries
+                .iter()
+                .any(|s| s.get("id").and_then(Value::as_str) == Some(t_arch.as_str())),
+            "archived agent chat excluded"
+        );
+        assert!(
+            !summaries
+                .iter()
+                .any(|s| s.get("id").and_then(Value::as_str) == Some(t_gen.as_str())),
+            "non-agent general chat excluded"
+        );
+
+        threads().lock().unwrap().retain(|t| {
+            let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+            id != t_ag1 && id != t_ag2 && id != t_arch && id != t_gen
+        });
+    }
+
+    #[test]
+    fn mark_chat_thread_read_persists_to_sqlite_for_hydrated_and_stubbed_threads() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let tid_hydrated = format!("t-read-hydrated-{suffix}");
+        let tid_stub = format!("t-read-stub-{suffix}");
+        let tid_already_read_stub = format!("t-read-clean-stub-{suffix}");
+
+        let rev_hydrated_before = crate::persist::next_revision();
+        let rev_stub_before = crate::persist::next_revision();
+        let rev_clean_before = crate::persist::next_revision();
+
+        let make_thread = |id: &str, rev: &str, updated: i64, unread: bool| {
+            json!({
+                "id": id,
+                "title": "Unread persistence test",
+                "provider": "antigravity",
+                "status": "idle",
+                "unread": unread,
+                "revision": rev,
+                "createdAtUnixMs": 100_000,
+                "updatedAtUnixMs": updated,
+                "lastCompletedAtUnixMs": updated,
+                "items": [
+                    { "id": format!("u-{id}"), "kind": "user", "text": "hello" },
+                    { "id": format!("a-{id}"), "kind": "assistant", "text": "done" }
+                ]
+            })
+        };
+
+        let t_hydrated = make_thread(&tid_hydrated, &rev_hydrated_before, 123_456, true);
+        let t_stub = make_thread(&tid_stub, &rev_stub_before, 234_567, true);
+        let t_clean = make_thread(&tid_already_read_stub, &rev_clean_before, 345_678, false);
+
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(t_hydrated);
+            all.push(t_stub.clone());
+            all.push(t_clean.clone());
+        }
+        persist();
+
+        // Confirm initial disk state has unread = true for both unread threads.
+        assert_eq!(
+            crate::persist::find_thread_direct(&tid_hydrated)
+                .and_then(|t| t.get("unread").and_then(Value::as_bool)),
+            Some(true),
+            "hydrated thread must start unread in SQLite"
+        );
+        assert_eq!(
+            crate::persist::find_thread_direct(&tid_stub)
+                .and_then(|t| t.get("unread").and_then(Value::as_bool)),
+            Some(true),
+            "stub target thread must start unread in SQLite"
+        );
+
+        // Simulate startup / LRU dehydration by replacing the second and third threads with stubs in RAM.
+        {
+            let mut all = threads().lock().unwrap();
+            for t in all.iter_mut() {
+                let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+                if id == tid_stub || id == tid_already_read_stub {
+                    *t = crate::persist::to_thread_stub(t);
+                }
+            }
+        }
+
+        // 1. Marking a hydrated unread thread read must flush unread = false to SQLite without bumping updatedAtUnixMs.
+        let res_hydrated = mark_chat_thread_read(Some(json!({ "threadId": tid_hydrated })));
+        assert_eq!(res_hydrated["ok"], json!(true));
+        assert_eq!(res_hydrated["changed"], json!(true));
+
+        let disk_hydrated = crate::persist::find_thread_direct(&tid_hydrated)
+            .expect("hydrated thread must remain in SQLite");
+        assert_eq!(
+            disk_hydrated.get("unread").and_then(Value::as_bool),
+            Some(false),
+            "mark_chat_thread_read must persist unread = false to SQLite for hydrated threads"
+        );
+        assert_eq!(
+            disk_hydrated.get("updatedAtUnixMs").and_then(Value::as_i64),
+            Some(123_456),
+            "reading a thread must not shift updatedAtUnixMs"
+        );
+        assert_ne!(
+            disk_hydrated.get("revision").and_then(Value::as_str),
+            Some(rev_hydrated_before.as_str()),
+            "reading an unread thread must advance revision so dirty persistence flushes it"
+        );
+        assert_eq!(
+            disk_hydrated
+                .get("items")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2),
+            "hydrated thread items must remain intact on disk"
+        );
+
+        // 2. Marking a stubbed unread thread read must hydrate it first and persist unread = false + intact items to SQLite.
+        let res_stub = mark_chat_thread_read(Some(json!({ "threadId": tid_stub })));
+        assert_eq!(res_stub["ok"], json!(true));
+        assert_eq!(res_stub["changed"], json!(true));
+
+        let disk_stub = crate::persist::find_thread_direct(&tid_stub)
+            .expect("stubbed thread must remain in SQLite");
+        assert_eq!(
+            disk_stub.get("unread").and_then(Value::as_bool),
+            Some(false),
+            "mark_chat_thread_read must persist unread = false to SQLite for stubbed threads"
+        );
+        assert_eq!(
+            disk_stub.get("updatedAtUnixMs").and_then(Value::as_i64),
+            Some(234_567),
+            "reading a stubbed thread must not shift updatedAtUnixMs"
+        );
+        assert_ne!(
+            disk_stub.get("revision").and_then(Value::as_str),
+            Some(rev_stub_before.as_str()),
+            "reading a stubbed unread thread must advance revision"
+        );
+        assert_eq!(
+            disk_stub
+                .get("items")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2),
+            "hydrating before persisting must preserve full thread items on disk"
+        );
+        let restarted_summary = crate::chat::threads::summary_of(&crate::persist::to_thread_stub(&disk_stub))
+            .expect("restarted summary");
+        assert_eq!(restarted_summary["unread"], json!(false));
+        assert_eq!(restarted_summary["isSettled"], json!(true));
+
+        // 3. Marking an already-read stubbed thread is a no-op and does not needlessly hydrate it.
+        let res_clean = mark_chat_thread_read(Some(json!({ "threadId": tid_already_read_stub })));
+        assert_eq!(res_clean["ok"], json!(true));
+        assert_eq!(res_clean["changed"], json!(false));
+        {
+            let all = threads().lock().unwrap();
+            let clean_in_mem = all
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(tid_already_read_stub.as_str()))
+                .expect("already-read thread present");
+            assert!(
+                crate::persist::is_thread_stub(clean_in_mem),
+                "already-read stub must not be needlessly hydrated"
+            );
+            assert_eq!(
+                clean_in_mem.get("revision").and_then(Value::as_str),
+                Some(rev_clean_before.as_str()),
+                "already-read thread revision must remain unchanged"
+            );
+        }
+
+        // Cleanup
+        threads().lock().unwrap().retain(|t| {
+            let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+            id != tid_hydrated && id != tid_stub && id != tid_already_read_stub
+        });
+        persist();
     }
 }

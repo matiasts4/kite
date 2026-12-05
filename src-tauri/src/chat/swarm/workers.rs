@@ -294,7 +294,7 @@ pub(super) fn maybe_wake_idle_coordinator(
             let next_seq = prev_seq.max(max_seq);
             state.last_coordinator_wake_seq = next_seq;
             let prompt = build_coordinator_wakeup_prompt(&state, &unread);
-            save_and_broadcast_swarm(coord_tid, &path, &state);
+            save_and_broadcast_swarm(coord_tid, &path, &mut state);
             Some((prev_seq, next_seq, prompt))
         }
     };
@@ -305,7 +305,7 @@ pub(super) fn maybe_wake_idle_coordinator(
             let (mut state, path) = load_swarm_state(coord_tid, cwd);
             if state.last_coordinator_wake_seq == next_seq {
                 state.last_coordinator_wake_seq = prev_seq;
-                save_and_broadcast_swarm(coord_tid, &path, &state);
+                save_and_broadcast_swarm(coord_tid, &path, &mut state);
             }
         }
     }
@@ -373,7 +373,9 @@ pub fn on_worker_turn_settled_with_launcher(
         };
 
         let mut next_turn = None;
+        let now = now_ms();
         state.members[idx].pending_wake = false;
+        state.members[idx].last_active_unix_ms = Some(now);
         if !unread_matching.is_empty() {
             let max_seq = unread_matching
                 .iter()
@@ -382,11 +384,33 @@ pub fn on_worker_turn_settled_with_launcher(
                 .unwrap_or(state.members[idx].last_read_seq);
             state.members[idx].last_read_seq = max_seq;
             state.members[idx].state = "working".to_string();
+            state.members[idx].failure_message = None;
+            state.members[idx].failure_kind = None;
             let wake_prompt =
                 build_worker_wakeup_prompt(&state.title, &state.members[idx], &unread_matching);
             next_turn = Some((child_thread_id.to_string(), wake_prompt));
         } else {
             state.members[idx].state = if ok { "waiting" } else { "stopped" }.to_string();
+            if ok {
+                state.members[idx].failure_message = None;
+                state.members[idx].failure_kind = None;
+            } else {
+                let child_failure = threads().lock().ok().and_then(|all| {
+                    all.iter()
+                        .find(|t| t.get("id").and_then(Value::as_str) == Some(child_thread_id))
+                        .and_then(|t| t.pointer("/turnFailure/message").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+                let err_msg = child_failure.unwrap_or_else(|| "Worker turn failed".to_string());
+                state.members[idx].failure_kind =
+                    Some(classify_failure_kind(&err_msg).to_string());
+                state.members[idx].failure_message = Some(err_msg.clone());
+                if state.members[idx].current_activity.is_none() {
+                    state.members[idx].current_activity = Some(err_msg);
+                }
+            }
             let has_unread_coord = state
                 .posts
                 .iter()
@@ -421,7 +445,7 @@ pub fn on_worker_turn_settled_with_launcher(
                 });
             }
         }
-        save_and_broadcast_swarm(&coord_tid, &path, &state);
+        save_and_broadcast_swarm(&coord_tid, &path, &mut state);
         next_turn
     };
 
@@ -445,9 +469,12 @@ pub fn on_worker_turn_settled_with_launcher(
                 .find(|m| m.name.eq_ignore_ascii_case(&member_name))
             {
                 m.state = "stopped".to_string();
-                m.current_activity = Some(err);
+                m.current_activity = Some(err.clone());
+                m.failure_kind = Some(classify_failure_kind(&err).to_string());
+                m.failure_message = Some(err);
+                m.last_active_unix_ms = Some(now_ms());
             }
-            save_and_broadcast_swarm(&coord_tid, &path, &state);
+            save_and_broadcast_swarm(&coord_tid, &path, &mut state);
         }
     } else {
         maybe_wake_idle_coordinator(&coord_tid, None, launcher);

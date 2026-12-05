@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::chat::persistent::controls::{push_bounded, read_tail, tail_detail, PersistentControls};
 use crate::chat::runtime::bounded_notice;
-use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
+use crate::chat::session::{SessionTransport, SlashCommandInfo, TransportEvent, TransportSpec};
 use crate::chat::utils::chat_log;
 use crate::hidden_exec::HiddenChild;
 
@@ -69,6 +69,17 @@ fn is_per_thread_env_key(key: &str) -> bool {
         || key.eq_ignore_ascii_case("KITE_MULTIPLEXED_DAEMON")
         || key.eq_ignore_ascii_case("AGY_CLI_DISABLE_AUTO_UPDATE")
 }
+
+/// Per-thread environment variables that must be removed from the inherited OS
+/// environment when spawning a shared multiplexed ACP daemon so a parent terminal's
+/// `KITE_ADDRESS` (e.g. `session:dock-term-...` in `tauri dev`) never leaks into
+/// sibling threads or MCP children.
+pub const SHARED_DAEMON_STRIP_ENV_KEYS: &[&str] = &[
+    "KITE_ADDRESS",
+    "KITE_THREAD_ID",
+    "KITE_SESSION_ID",
+    "KITE_MODEL",
+];
 
 /// Scrubs per-thread identity variables (`KITE_ADDRESS`, `KITE_THREAD_ID`,
 /// `KITE_SESSION_ID`, `KITE_MODEL`) before spawning a multiplexed daemon so Thread #1's
@@ -186,6 +197,7 @@ pub fn pool_key_for_spec(
 #[derive(Debug, Default)]
 struct SessionMailbox {
     events: VecDeque<TransportEvent>,
+    pending_available_commands: Option<Vec<SlashCommandInfo>>,
     in_flight_prompt_id: Option<u64>,
     prompt_settled: bool,
     exit_emitted: bool,
@@ -195,6 +207,7 @@ struct SessionMailbox {
 struct SessionRegistry {
     by_session: HashMap<String, Arc<Mutex<SessionMailbox>>>,
     prompt_owners: HashMap<u64, String>,
+    pre_registered_commands: HashMap<String, Vec<SlashCommandInfo>>,
 }
 
 #[derive(Default)]
@@ -355,6 +368,11 @@ impl GenericAcpDaemon {
     fn register_session(&self, session_id: &str) -> Arc<Mutex<SessionMailbox>> {
         let mailbox = Arc::new(Mutex::new(SessionMailbox::default()));
         if let Ok(mut reg) = self.state.sessions.lock() {
+            if let Some(cmds) = reg.pre_registered_commands.remove(session_id) {
+                if let Ok(mut mb) = mailbox.lock() {
+                    mb.pending_available_commands = Some(cmds);
+                }
+            }
             reg.by_session
                 .insert(session_id.to_string(), Arc::clone(&mailbox));
         }
@@ -366,6 +384,7 @@ impl GenericAcpDaemon {
         if let Ok(mut reg) = self.state.sessions.lock() {
             reg.by_session.remove(session_id);
             reg.prompt_owners.retain(|_, owner| owner != session_id);
+            reg.pre_registered_commands.remove(session_id);
         }
         self.touch_activity();
     }
@@ -478,7 +497,17 @@ impl GenericAcpDaemon {
             }
         }
 
-        let mut spawned = spawner.spawn_with_strips(program, args, cwd, extra_env, strip_keys)?;
+        let mut merged_strips: Vec<&str> = Vec::with_capacity(
+            strip_keys.len() + SHARED_DAEMON_STRIP_ENV_KEYS.len(),
+        );
+        merged_strips.extend_from_slice(strip_keys);
+        for key in SHARED_DAEMON_STRIP_ENV_KEYS {
+            if !merged_strips.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+                merged_strips.push(key);
+            }
+        }
+        let mut spawned =
+            spawner.spawn_with_strips(program, args, cwd, extra_env, &merged_strips)?;
         let tail = Arc::new(Mutex::new(String::new()));
         let stderr_reader = spawned.stderr.take().and_then(|mut pipe| {
             let tail_ref = Arc::clone(&tail);
@@ -771,6 +800,11 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                     push_bounded(&mut mb.events, ev);
                                 }
                             } else {
+                                for ev in &parsed.events {
+                                    if let TransportEvent::AvailableCommands(cmds) = ev {
+                                        mb.pending_available_commands = Some(cmds.clone());
+                                    }
+                                }
                                 auto_decline_unhandled = parsed
                                     .events
                                     .iter()
@@ -789,6 +823,17 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                 );
                                 let _ =
                                     write_line_to_writer(&state.writer, &reply, state.provider_id);
+                            }
+                        }
+                    } else {
+                        for ev in parsed.events {
+                            if let TransportEvent::AvailableCommands(cmds) = ev {
+                                if let Ok(mut reg) = state.sessions.lock() {
+                                    if reg.pre_registered_commands.len() >= 64 {
+                                        reg.pre_registered_commands.clear();
+                                    }
+                                    reg.pre_registered_commands.insert(sid.clone(), cmds);
+                                }
                             }
                         }
                     }
@@ -1545,7 +1590,14 @@ impl SessionTransport for PooledAcpSessionHandle {
         };
         mailbox
             .lock()
-            .map(|mut mb| mb.events.drain(..).collect())
+            .map(|mut mb| {
+                let mut out = Vec::new();
+                if let Some(cmds) = mb.pending_available_commands.take() {
+                    out.push(TransportEvent::AvailableCommands(cmds));
+                }
+                out.extend(mb.events.drain(..));
+                out
+            })
             .unwrap_or_default()
     }
 

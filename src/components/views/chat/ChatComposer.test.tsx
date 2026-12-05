@@ -13,6 +13,13 @@ import {
   mentionFromTerminalExcerpt,
 } from './mentionChip';
 import { composerGoalStop, type StashEntry } from './threadInteraction';
+import {
+  registerInstalledMod,
+  resetModRegistryForTests,
+} from '../../../lib/mods/modRegistry';
+import { enableMod, resetRegionModsState } from '../../../lib/mods/modRuntime';
+import { resetModHostStoreForTests } from '../../../lib/mods/modHostContext';
+import type { KiteModManifest } from '../../../lib/mods/modTypes';
 
 vi.mock('../../../lib/ipc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/ipc')>();
@@ -1413,5 +1420,382 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(screen.queryByTestId('orchestrator-planner-tab')).not.toBeInTheDocument();
     const effortSection = screen.getByTestId('model-picker-effort-section');
     expect(within(effortSection).getByRole('radiogroup', { name: 'Reasoning effort' })).toBeInTheDocument();
+  });
+
+  it('mounts ComposerModToolbar with 0 DOM nodes when unused and inserts prompt text when an enabled composer.toolbar mod chip is clicked', async () => {
+    localStorage.clear();
+    resetModRegistryForTests();
+    resetRegionModsState();
+    resetModHostStoreForTests();
+
+    const onChangePrompt = vi.fn();
+    const { rerender } = render(
+      <ChatComposer {...defaultProps} prompt="" onChangePrompt={onChangePrompt} threadWorkspaceId="ws-1" />
+    );
+    expect(screen.queryByTestId('composer-mod-toolbar')).toBeNull();
+
+    const composerMod: KiteModManifest = {
+      schemaVersion: 2,
+      id: 'composer-quick-macro',
+      name: 'Quick Macro',
+      version: '1.0.0',
+      description: 'Quick composer macro chip.',
+      author: 'Kite Code',
+      minKiteVersion: '0.1.0',
+      category: 'workflow',
+      runtimeKind: 'declarative',
+      tags: ['macro'],
+      iconName: 'sparkles',
+      allowedRegions: ['status-bar'],
+      defaultRegion: 'status-bar',
+      allowedSlots: ['status-bar', 'composer.toolbar'],
+      defaultSlots: ['composer.toolbar'],
+      dataSources: ['workspace'],
+      dataSlices: ['session'],
+      widgets: [
+        {
+          id: 'macro-check',
+          kind: 'action-bar',
+          label: 'Run verify',
+          actionLabel: 'Verificar ODD',
+          slots: ['composer.toolbar'],
+          intent: { type: 'prompt.insert', text: 'Ejecuta verify:gate en el slice actual.' },
+        },
+      ],
+    };
+
+    registerInstalledMod(composerMod);
+    enableMod(composerMod.id, 'composer.toolbar');
+
+    rerender(
+      <ChatComposer {...defaultProps} prompt="" onChangePrompt={onChangePrompt} threadWorkspaceId="ws-1" />
+    );
+
+    const toolbar = screen.getByTestId('composer-mod-toolbar');
+    const chip = within(toolbar).getByRole('button', { name: 'Verificar ODD' });
+    fireEvent.click(chip);
+
+    expect(onChangePrompt).toHaveBeenCalledWith('Ejecuta verify:gate en el slice actual.');
+
+    resetRegionModsState();
+    resetModRegistryForTests();
+  });
+
+  it('navigates slash commands with ArrowDown/ArrowUp wrapping without prompt history hijacking, and selects with Enter/Tab', async () => {
+    const user = userEvent.setup();
+    const threadItems = [
+      {
+        id: '1',
+        kind: 'user' as const,
+        text: 'Previous history prompt',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1000,
+        attachments: [],
+      },
+    ];
+
+    function CommandHarness({ initial = '' }: { initial?: string }) {
+      const [prompt, setPrompt] = useState(initial);
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadProvider="antigravity"
+          prompt={prompt}
+          threadItems={threadItems}
+          skills={['review']}
+          onChangePrompt={setPrompt}
+        />
+      );
+    }
+
+    render(<CommandHarness />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    await user.click(textbox);
+    await user.type(textbox, '/');
+
+    const listbox = screen.getByRole('listbox', { name: 'Commands' });
+    expect(listbox).toBeInTheDocument();
+    expect(textbox).toHaveAttribute('aria-expanded', 'true');
+    expect(textbox).toHaveAttribute('aria-controls', listbox.id);
+
+    const options = within(listbox).getAllByRole('option');
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    expect(textbox).toHaveAttribute('aria-activedescendant', options[0].id);
+
+    // ArrowUp from index 0 wraps to last option and does NOT recall prompt history
+    fireEvent.keyDown(textbox, { key: 'ArrowUp' });
+    expect(textbox.value).toBe('/');
+    const wrappedOptions = within(listbox).getAllByRole('option');
+    expect(wrappedOptions[wrappedOptions.length - 1]).toHaveAttribute('aria-selected', 'true');
+    expect(textbox).toHaveAttribute('aria-activedescendant', wrappedOptions[wrappedOptions.length - 1].id);
+
+    // ArrowDown wraps back to index 0
+    fireEvent.keyDown(textbox, { key: 'ArrowDown' });
+    expect(within(listbox).getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
+
+    // Filter to /sw and select /kite-swarm with ArrowDown + Enter
+    await user.type(textbox, 'sw');
+    expect(within(screen.getByRole('listbox', { name: 'Commands' })).getAllByRole('option').map((el) => el.getAttribute('aria-label'))).toEqual([
+      '/swarm',
+      '/kite-swarm',
+    ]);
+    fireEvent.keyDown(textbox, { key: 'ArrowDown' });
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument();
+    });
+    expect(textbox).toHaveValue('/kite-swarm ');
+    expect(textbox).toHaveFocus();
+    expect(textbox.selectionStart).toBe('/kite-swarm '.length);
+  });
+
+  it('supports Tab completion, Escape dismissal without wiping draft, and $ skill mode', async () => {
+    const user = userEvent.setup();
+
+    function TabEscHarness() {
+      const [prompt, setPrompt] = useState('');
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadProvider="claude"
+          prompt={prompt}
+          skills={['review', 'deploy']}
+          onChangePrompt={setPrompt}
+        />
+      );
+    }
+
+    render(<TabEscHarness />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    await user.click(textbox);
+    await user.type(textbox, 'check $re');
+
+    const skillListbox = screen.getByRole('listbox', { name: 'Skills' });
+    expect(within(skillListbox).getAllByRole('option').map((el) => el.getAttribute('aria-label'))).toEqual([
+      '$review',
+    ]);
+
+    // Escape dismisses without wiping the draft
+    fireEvent.keyDown(textbox, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'Skills' })).not.toBeInTheDocument();
+    expect(textbox).toHaveValue('check $re');
+
+    // Typing another char reopens, and Tab completes with trailing space
+    await user.type(textbox, 'v');
+    expect(screen.getByRole('listbox', { name: 'Skills' })).toBeInTheDocument();
+    fireEvent.keyDown(textbox, { key: 'Tab' });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox', { name: 'Skills' })).not.toBeInTheDocument();
+    });
+    expect(textbox).toHaveValue('check $review ');
+    expect(textbox).toHaveFocus();
+  });
+
+  it('filters commands by provider, exposes dynamic ACP availableCommands, and lets provider /compact pass through', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+
+    function DynamicCommandHarness({
+      provider,
+      availableCommands,
+    }: {
+      provider: 'grok' | 'antigravity';
+      availableCommands?: Array<{ name: string; description?: string; inputHint?: string }>;
+    }) {
+      const [prompt, setPrompt] = useState('');
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadProvider={provider}
+          prompt={prompt}
+          availableCommands={availableCommands}
+          onChangePrompt={setPrompt}
+          onSend={onSend}
+        />
+      );
+    }
+
+    const { rerender } = render(<DynamicCommandHarness provider="grok" />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    await user.click(textbox);
+    await user.type(textbox, '/');
+
+    const grokListbox = screen.getByRole('listbox', { name: 'Commands' });
+    expect(within(grokListbox).queryByRole('option', { name: '/compact' })).toBeNull();
+    expect(within(grokListbox).queryByRole('option', { name: '/goal' })).toBeNull();
+    expect(within(grokListbox).queryByRole('option', { name: '/kite-swarm' })).toBeNull();
+
+    rerender(
+      <DynamicCommandHarness
+        provider="antigravity"
+        availableCommands={[
+          { name: 'plan', description: 'Enter planning mode', inputHint: '<task>' },
+          { name: '/compact', description: 'ACP compact session' },
+        ]}
+      />,
+    );
+    const agyListbox = screen.getByRole('listbox', { name: 'Commands' });
+    expect(within(agyListbox).getByRole('option', { name: '/kite-swarm' })).toBeInTheDocument();
+    expect(within(agyListbox).getByRole('option', { name: '/plan' })).toBeInTheDocument();
+    expect(within(agyListbox).getByRole('option', { name: '/compact' })).toBeInTheDocument();
+
+    await user.type(textbox, 'plan');
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    expect(textbox).toHaveValue('/plan ');
+
+    // Dynamic /compact from ACP should pass through on Enter instead of showing unsupported refusal
+    await user.clear(textbox);
+    await user.type(textbox, '/compact');
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    // First Enter completes or sends? For provider-command /compact, Enter inserts '/compact ', then Enter sends
+    expect(textbox).toHaveValue('/compact ');
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('This provider cannot compact.')).not.toBeInTheDocument();
+  });
+
+  it('intercepts /side on Send button click and handles /model switching or opening the Model picker', async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const onUpdateConfig = vi.fn();
+    const modelDecl = declarationFromCatalog({
+      provider: 'claude',
+      selectedModel: 'claude-3-5-sonnet',
+      dynamicModels: [
+        { id: 'claude-3-5-sonnet', name: 'Claude 3.5 Sonnet' },
+        { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+      ],
+    });
+
+    function ActionHarness({ initial }: { initial: string }) {
+      const [prompt, setPrompt] = useState(initial);
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadProvider="claude"
+          declaration={modelDecl}
+          prompt={prompt}
+          onChangePrompt={setPrompt}
+          onSend={onSend}
+          onUpdateConfig={onUpdateConfig}
+        />
+      );
+    }
+
+    const { rerender } = render(<ActionHarness key="side" initial="/side check auth" />);
+    await user.click(screen.getByTitle(/Send prompt/i));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByText('Side: check auth')).toBeInTheDocument();
+
+    // /model <name> switches model directly without sending literal /model
+    rerender(<ActionHarness key="model-arg" initial="/model opus" />);
+    await user.click(screen.getByTitle(/Send prompt/i));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onUpdateConfig).toHaveBeenCalledWith({ model: 'claude-opus-5-5' });
+
+    // /model with no args opens the Model Picker popover and clears prompt
+    rerender(<ActionHarness key="model-picker" initial="" />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    await user.click(textbox);
+    await user.type(textbox, '/model');
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /model/i })).toHaveAttribute('aria-expanded', 'true');
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textbox).toHaveValue('');
+  });
+
+  it('closes the menu immediately when Tab completes an immediate command (/clear) and lets Enter arm New session', async () => {
+    const user = userEvent.setup();
+
+    function ImmediateTabHarness() {
+      const [prompt, setPrompt] = useState('');
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadProvider="grok"
+          prompt={prompt}
+          onChangePrompt={setPrompt}
+        />
+      );
+    }
+
+    render(<ImmediateTabHarness />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    await user.click(textbox);
+    await user.type(textbox, '/cl');
+
+    expect(screen.getByRole('listbox', { name: 'Commands' })).toBeInTheDocument();
+    fireEvent.keyDown(textbox, { key: 'Tab' });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument();
+    });
+    expect(textbox).toHaveValue('/clear');
+    expect(textbox).toHaveFocus();
+
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    expect(screen.getByText('New session')).toBeInTheDocument();
+    expect(textbox).toHaveValue('');
+  });
+
+  it('awaits an async onFreshContext promise before invoking onSend', async () => {
+    const user = userEvent.setup();
+    const events: string[] = [];
+    let resolveFresh!: () => void;
+    const onFreshContext = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          events.push('fresh-start');
+          resolveFresh = () => {
+            events.push('fresh-resolved');
+            resolve();
+          };
+        }),
+    );
+    const onSend = vi.fn(() => {
+      events.push('send-called');
+    });
+
+    function AsyncFreshHarness() {
+      const [prompt, setPrompt] = useState('');
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadProvider="codex"
+          prompt={prompt}
+          onChangePrompt={setPrompt}
+          onFreshContext={onFreshContext}
+          onSend={onSend}
+        />
+      );
+    }
+
+    render(<AsyncFreshHarness />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    await user.click(textbox);
+    await user.type(textbox, '/clear');
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    expect(screen.getByText('New session')).toBeInTheDocument();
+
+    await user.type(textbox, 'next turn');
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+
+    expect(onFreshContext).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(events).toEqual(['fresh-start']);
+
+    resolveFresh();
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+    expect(events).toEqual(['fresh-start', 'fresh-resolved', 'send-called']);
   });
 });

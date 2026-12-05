@@ -896,6 +896,14 @@ pub fn evaluate_subagent_hook_with_context(
         return json!({});
     };
 
+    // 0. Native Antigravity `/swarm` tools are always allowed under KITE_DISPATCH=1.
+    if matches!(
+        tool_name.as_str(),
+        "swarm" | "post_message" | "read_board" | "swarm_wait"
+    ) {
+        return json!({ "decision": "allow" });
+    }
+
     let inferred_agent = agent_hint
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1933,5 +1941,41 @@ mod tests {
             None
         );
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn thread_mode_allows_native_antigravity_swarm_tools_under_strict_stack() {
+        let strict_grok = HookSubagentSettings {
+            stack: vec![HookStackEntry {
+                provider: "grok".to_string(),
+                model: "grok-4.7-build-fast".to_string(),
+                effort: Some("low".to_string()),
+                enabled: true,
+            }],
+            default_delegation: Some(HookDefaultDelegation {
+                provider: "grok".to_string(),
+                model: "grok-4.7-build-fast".to_string(),
+                effort: Some("low".to_string()),
+            }),
+            override_policy: "strict".to_string(),
+        };
+
+        for (tool, args) in [
+            ("swarm", json!({ "action": "add", "name": "worker", "brief": "Audit" })),
+            ("post_message", json!({ "channel": "main", "message": "@worker start" })),
+            ("read_board", json!({ "since": 0 })),
+            ("swarm_wait", json!({ "timeoutMs": 30000 })),
+        ] {
+            let payload = json!({ "toolCall": { "name": tool, "args": args } }).to_string();
+            let out = evaluate_subagent_hook_with_context(
+                Some("antigravity"),
+                &payload,
+                true,
+                true,
+                &strict_grok,
+                None,
+            );
+            assert_eq!(out["decision"], "allow", "native swarm tool `{tool}` must stay allowed");
+        }
     }
 }

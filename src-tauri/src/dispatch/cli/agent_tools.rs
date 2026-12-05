@@ -19,6 +19,7 @@ pub fn tool_family_for_command(cmd: &AgentToolCommand) -> &'static str {
         AgentToolCommand::DiffStatus { .. } | AgentToolCommand::DiffFile { .. } => "diff",
         AgentToolCommand::Browser { .. } => "browser",
         AgentToolCommand::Android { .. } => "android",
+        AgentToolCommand::Show { .. } => "show",
     }
 }
 
@@ -117,6 +118,17 @@ fn describe_agent_tool_command(cmd: &AgentToolCommand) -> String {
                     "kite_android.{act} target={}",
                     target.chars().take(80).collect::<String>()
                 )
+            }
+        }
+        AgentToolCommand::Show { action, payload_json } => {
+            let pane = serde_json::from_str::<Value>(payload_json)
+                .ok()
+                .and_then(|v| v.get("pane").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            if pane.is_empty() {
+                format!("kite_show.{action}")
+            } else {
+                format!("kite_show.{action} pane={pane}")
             }
         }
     }
@@ -981,6 +993,101 @@ fn execute_agent_tool_inner(
                 return Err(err.to_string());
             }
             Ok(result)
+        }
+        AgentToolCommand::Show {
+            action,
+            payload_json,
+        } => {
+            let mut payload: Value = serde_json::from_str(payload_json)
+                .map_err(|e| format!("Invalid kite_show payload JSON: {e}"))?;
+            let caller_tid = caller_from
+                .trim()
+                .strip_prefix("thread:")
+                .unwrap_or(caller_from.trim())
+                .trim();
+            if let Some(obj) = payload.as_object_mut() {
+                let has_tid = obj
+                    .get("threadId")
+                    .or_else(|| obj.get("thread_id"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_tid {
+                    let tid = if caller_tid.is_empty() {
+                        "default"
+                    } else {
+                        caller_tid
+                    };
+                    obj.insert("threadId".to_string(), json!(tid));
+                }
+                if let Some(ws_dir) = workspace {
+                    let has_cwd = obj
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_cwd {
+                        obj.insert("cwd".to_string(), json!(ws_dir.display().to_string()));
+                    }
+                }
+            }
+            let thread_id = payload
+                .get("threadId")
+                .or_else(|| payload.get("thread_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("default")
+                .to_string();
+            match action.as_str() {
+                "upsert" | "" => {
+                    let res = crate::show_canvas::store::upsert_view(&payload)?;
+                    let event_action = if res.updated { "updated" } else { "created" };
+                    crate::show_canvas::commands::emit_show_updated(
+                        &res.view.thread_id,
+                        &res.view.pane,
+                        event_action,
+                    );
+                    serde_json::to_value(res)
+                        .map_err(|e| format!("Failed to serialize kite_show result: {e}"))
+                }
+                "list" => {
+                    let views = crate::show_canvas::store::list_views(&thread_id)?;
+                    Ok(json!({ "threadId": crate::show_canvas::store::sanitize_thread_id(&thread_id), "views": views }))
+                }
+                "get" => {
+                    let pane = payload
+                        .get("pane")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let view = crate::show_canvas::store::get_view(&thread_id, pane)?;
+                    Ok(json!({ "view": view }))
+                }
+                "delete" => {
+                    let pane = payload
+                        .get("pane")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let deleted = crate::show_canvas::store::delete_view(&thread_id, pane)?;
+                    if deleted {
+                        crate::show_canvas::commands::emit_show_updated(
+                            &crate::show_canvas::store::sanitize_thread_id(&thread_id),
+                            pane.trim(),
+                            "deleted",
+                        );
+                    }
+                    Ok(json!({ "deleted": deleted, "pane": pane.trim() }))
+                }
+                "export" => {
+                    let pane = payload
+                        .get("pane")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let exported =
+                        crate::show_canvas::store::export_browser_page(&thread_id, pane)?;
+                    serde_json::to_value(exported)
+                        .map_err(|e| format!("Failed to serialize show export result: {e}"))
+                }
+                other => Err(format!(
+                    "Unknown kite show action '{other}'. Expected: upsert, list, get, delete, export."
+                )),
+            }
         }
     }
 }

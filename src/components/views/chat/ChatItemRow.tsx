@@ -52,6 +52,8 @@ import { ChatWorkEntry, ChatWorkGroup } from './ChatWorkLog';
 import { AssistantCitationChip } from './ChatCitationChip';
 import { useSmoothStreamingText } from './useSmoothStreamingText';
 import { McpAppFrame } from '../plugins/McpAppFrame';
+import { ShowInlineCard } from '../../mods/show/ShowInlineCard';
+import type { ShowBlockType } from '../../../lib/show/types';
 
 export {
   groupTranscriptRows,
@@ -178,6 +180,61 @@ function resolveInlineMcpApp(item: ChatItemWithMcpApp): ChatItemMcpAppMeta | nul
   };
 }
 
+interface InlineShowCardMeta {
+  pane: string;
+  title: string;
+  blockTypes: ShowBlockType[];
+  blockCount: number;
+  hasPendingQuestion: boolean;
+}
+
+const KNOWN_SHOW_BLOCK_TYPES = new Set<string>([
+  'markdown',
+  'stats',
+  'table',
+  'chart',
+  'flow',
+  'sequence',
+  'mermaid',
+  'blueprint',
+  'image',
+  'compare',
+  'diff',
+  'log',
+  'choice',
+  'confirm',
+]);
+
+function resolveInlineShowCard(item: ChatItemWithMcpApp): InlineShowCardMeta | null {
+  if (item.kind !== 'tool' && item.kind !== 'command') return null;
+  const rawName = `${item.toolName ?? ''} ${item.title ?? ''}`.toLowerCase();
+  if (!rawName.includes('kite_show')) return null;
+
+  const parsedInput = tryParseJsonRecord(item.detail);
+  const pane = firstNonEmptyString(parsedInput?.pane) ?? 'show';
+  const title = firstNonEmptyString(parsedInput?.title) ?? 'Show Canvas';
+  const blocksRaw = Array.isArray(parsedInput?.blocks) ? parsedInput.blocks : [];
+  const blockTypes: ShowBlockType[] = [];
+  let hasPendingQuestion = false;
+  for (const rawBlock of blocksRaw) {
+    const rec = asRecord(rawBlock);
+    const kind = typeof rec?.type === 'string' ? rec.type : '';
+    if (KNOWN_SHOW_BLOCK_TYPES.has(kind)) {
+      blockTypes.push(kind as ShowBlockType);
+      if ((kind === 'choice' || kind === 'confirm') && !rec?.answered) {
+        hasPendingQuestion = true;
+      }
+    }
+  }
+  return {
+    pane,
+    title,
+    blockTypes,
+    blockCount: blocksRaw.length || blockTypes.length || 1,
+    hasPendingQuestion,
+  };
+}
+
 function restoreErrorText(error: unknown): string {
   if (typeof error === 'string' && error.trim()) return error;
   if (error instanceof Error && error.message.trim()) return error.message;
@@ -190,6 +247,37 @@ function restoreErrorText(error: unknown): string {
 
 function restoreCommandMissing(text: string): boolean {
   return /not found|unavailable/i.test(text);
+}
+
+export interface ParsedSwarmUserCommand {
+  command: '/kite-swarm' | '/swarm';
+  goal: string;
+}
+
+/**
+ * Extracts clean `/swarm` or `/kite-swarm` command & goal text for user bubbles,
+ * including legacy already-persisted `[Kite Cross-Provider Swarm Mode]` messages.
+ */
+export function parseSwarmUserCommand(text: string): ParsedSwarmUserCommand | null {
+  const normalized = (text ?? '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return null;
+
+  if (normalized.startsWith('[Kite Cross-Provider Swarm Mode]')) {
+    const goalMatch = /(?:^|\n)(?:User request|User goal):\s*([\s\S]*)$/i.exec(normalized);
+    return {
+      command: '/kite-swarm',
+      goal: goalMatch ? goalMatch[1].trim() : '',
+    };
+  }
+
+  const cmdMatch = /^(\/kite-swarm|\/swarm)(?:\s+([\s\S]*))?$/i.exec(normalized);
+  if (!cmdMatch) return null;
+  const rawCmd = cmdMatch[1].toLowerCase();
+  const command: '/kite-swarm' | '/swarm' =
+    rawCmd === '/kite-swarm' ? '/kite-swarm' : '/swarm';
+  const goal = (cmdMatch[2] ?? '').trim();
+  if (!goal) return null;
+  return { command, goal };
 }
 
 export interface ChatItemRowProps {
@@ -223,7 +311,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   fileRestoreEnabled = false,
   restoreCommandAvailable = true,
 }) => {
-  const [folded, setFolded] = useState(() => item.kind === 'user' && userMessageFolds(item.text));
+  const parsedSwarmCommand =
+    item.kind === 'user' ? parseSwarmUserCommand(item.text) : null;
+  const displayedUserText = parsedSwarmCommand
+    ? parsedSwarmCommand.goal
+    : item.text;
+  const [folded, setFolded] = useState(
+    () => item.kind === 'user' && userMessageFolds(displayedUserText),
+  );
   const [expandedReasoning, setExpandedReasoning] = useState(false);
   const [copiedUser, setCopiedUser] = useState(false);
   const [rewindOpen, setRewindOpen] = useState(false);
@@ -265,7 +360,13 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   // User row: no "You" or timestamp header
   if (item.kind === 'user') {
     if (isInternalDispatchItem(item)) return null;
-    const isLong = userMessageFolds(item.text);
+    const isLong = userMessageFolds(displayedUserText);
+    const cleanUserTextForActions = parsedSwarmCommand
+      ? `${parsedSwarmCommand.command} ${parsedSwarmCommand.goal}`.trim()
+      : item.text;
+    const cleanUserCopyText = parsedSwarmCommand
+      ? `${parsedSwarmCommand.command} ${expandCitations(parsedSwarmCommand.goal)}`.trim()
+      : expandCitations(item.text);
     return (
       <motion.article
         className={`chat-turn chat-turn--user chat-user-row chat-user-row--bubble ${folded ? 'chat-user-row--folded' : ''}`}
@@ -285,7 +386,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             className="chat-turn__action-btn"
             title={copiedUser ? 'Copied!' : 'Copy message'}
             onClick={() => {
-              navigator.clipboard?.writeText(expandCitations(item.text));
+              navigator.clipboard?.writeText(cleanUserCopyText);
               setCopiedUser(true);
               setTimeout(() => setCopiedUser(false), 1500);
             }}
@@ -327,7 +428,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onEditUserMessage(item.text);
+                  onEditUserMessage(cleanUserTextForActions);
                   if (!onRewindTranscript) return;
                   void Promise.resolve(onRewindTranscript(item.id))
                     .then(() => {
@@ -357,7 +458,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                     .then(() => {
                       setRestoreError(null);
                       setRewindOpen(false);
-                      onEditUserMessage(item.text);
+                      onEditUserMessage(cleanUserTextForActions);
                     })
                     .catch((error: unknown) => {
                       const text = restoreErrorText(error);
@@ -404,30 +505,43 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           </span>
         )}
 
-        <p
-          className={folded ? 'chat-user-row__text chat-user-row__text--folded' : 'chat-user-row__text'}
-          onCopy={(event) => {
-            if (!draftHasCitation(item.text)) return;
-            const selection = window.getSelection();
-            if (!selection || selection.rangeCount === 0) return;
-            const holder = document.createElement('div');
-            holder.appendChild(selection.getRangeAt(0).cloneContents());
-            const selected = citationTextFromNodes(holder);
-            if (!draftHasCitation(selected)) return;
-            event.preventDefault();
-            writeCitationClipboard(event.clipboardData, selected);
-          }}
-        >
-          {draftHasCitation(item.text)
-            ? splitDraft(item.text).map((part, index) =>
-                part.kind === 'text' ? (
-                  <span key={`text-${index}`}>{part.text}</span>
-                ) : (
-                  <AssistantCitationChip key={`cite-${index}`} citation={part.citation} token={part.token} />
-                ),
-              )
-            : item.text}
-        </p>
+        {parsedSwarmCommand && (
+          <span
+            className="chat-user-row__swarm-badge"
+            data-testid="chat-user-swarm-badge"
+            title={parsedSwarmCommand.command}
+          >
+            <span className="chat-user-row__swarm-dot" aria-hidden="true" />
+            <span>KiteSwarm · La Manada</span>
+          </span>
+        )}
+
+        {displayedUserText.length > 0 && (
+          <p
+            className={folded ? 'chat-user-row__text chat-user-row__text--folded' : 'chat-user-row__text'}
+            onCopy={(event) => {
+              if (!draftHasCitation(displayedUserText)) return;
+              const selection = window.getSelection();
+              if (!selection || selection.rangeCount === 0) return;
+              const holder = document.createElement('div');
+              holder.appendChild(selection.getRangeAt(0).cloneContents());
+              const selected = citationTextFromNodes(holder);
+              if (!draftHasCitation(selected)) return;
+              event.preventDefault();
+              writeCitationClipboard(event.clipboardData, selected);
+            }}
+          >
+            {draftHasCitation(displayedUserText)
+              ? splitDraft(displayedUserText).map((part, index) =>
+                  part.kind === 'text' ? (
+                    <span key={`text-${index}`}>{part.text}</span>
+                  ) : (
+                    <AssistantCitationChip key={`cite-${index}`} citation={part.citation} token={part.token} />
+                  ),
+                )
+              : displayedUserText}
+          </p>
+        )}
         {isLong && (
           <button
             type="button"
@@ -594,6 +708,22 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           swarmState={swarmState}
           enter={enter}
         />
+      );
+    }
+    const inlineShowCard = resolveInlineShowCard(item);
+    if (inlineShowCard) {
+      return (
+        <div className="chat-work-entry-app">
+          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
+          <ShowInlineCard
+            pane={inlineShowCard.pane}
+            title={inlineShowCard.title}
+            blockTypes={inlineShowCard.blockTypes}
+            blockCount={inlineShowCard.blockCount}
+            hasPendingQuestion={inlineShowCard.hasPendingQuestion}
+            threadId={threadId ?? null}
+          />
+        </div>
       );
     }
     const inlineMcpApp = resolveInlineMcpApp(item);

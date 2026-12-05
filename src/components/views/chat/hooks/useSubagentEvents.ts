@@ -329,11 +329,17 @@ export function useSubagentEvents({
         if (!current) return prev;
         const next = applySubagentEvent(current, payload);
         if (next !== current && typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('kite:subagent-activity-count', {
-              detail: { threadId: payload.threadId, count: countRunningSubagents(next) },
-            })
-          );
+          const nextCount = countRunningSubagents(next);
+          const targetThreadId = payload.threadId;
+          queueMicrotask(() => {
+            if (!cancelled && isMountedRef.current) {
+              window.dispatchEvent(
+                new CustomEvent('kite:subagent-activity-count', {
+                  detail: { threadId: targetThreadId, count: nextCount },
+                })
+              );
+            }
+          });
         }
         return next === current ? prev : { ...prev, [payload.threadId]: next };
       });

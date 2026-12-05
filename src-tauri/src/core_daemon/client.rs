@@ -665,6 +665,16 @@ pub fn probe_core_daemon_pipe() -> bool {
     send_core_daemon_rpc("session.list", None).is_ok()
 }
 
+#[cfg(windows)]
+pub(crate) fn core_daemon_creation_flags() -> u32 {
+    // Win32 ignores CREATE_NO_WINDOW when combined with DETACHED_PROCESS.
+    // Pair CREATE_NO_WINDOW with CREATE_NEW_PROCESS_GROUP so the daemon stays
+    // windowless and isolated from parent console control signals.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+}
+
 #[cfg(not(test))]
 fn spawn_detached_core_daemon() -> bool {
     let Ok(exe) = std::env::current_exe() else {
@@ -675,10 +685,7 @@ fn spawn_detached_core_daemon() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW | DETACHED_PROCESS
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        command.creation_flags(core_daemon_creation_flags());
     }
     command.spawn().is_ok()
 }

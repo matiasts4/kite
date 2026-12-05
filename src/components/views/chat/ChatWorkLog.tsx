@@ -195,7 +195,6 @@ export const ChatWorkEntry: React.FC<{
             openFileInRightDock({
               candidate: openPath,
               workspaceId: (item as { workspaceId?: string | null }).workspaceId || null,
-              collapseTree: true,
               preferRendered: true,
             });
             return;

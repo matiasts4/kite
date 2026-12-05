@@ -38,6 +38,22 @@ export function splitWorkspacesByPin<T extends Workspace>(workspaces: readonly T
   };
 }
 
+export function resolveWorkspaceDropTargetIndex(
+  rawWorkspaces: readonly Workspace[],
+  group: readonly Workspace[],
+  draggedId: string,
+  targetGroupIndex: number,
+): number | null {
+  const fromGroupIndex = group.findIndex((item) => item.id === draggedId);
+  if (fromGroupIndex < 0) return null;
+  if (targetGroupIndex < 0 || targetGroupIndex >= group.length) return null;
+  if (targetGroupIndex === fromGroupIndex) return null;
+  const target = group[targetGroupIndex];
+  if (!target) return null;
+  const rawIndex = rawWorkspaces.findIndex((item) => item.id === target.id);
+  return rawIndex >= 0 ? rawIndex : null;
+}
+
 export function resolveWorkspaceMoveTargetIndex(
   rawWorkspaces: readonly Workspace[],
   group: readonly Workspace[],
@@ -46,10 +62,40 @@ export function resolveWorkspaceMoveTargetIndex(
 ): number | null {
   const groupIndex = group.findIndex((item) => item.id === wsId);
   if (groupIndex < 0) return null;
-  const target = group[groupIndex + delta];
-  if (!target) return null;
-  const rawIndex = rawWorkspaces.findIndex((item) => item.id === target.id);
-  return rawIndex >= 0 ? rawIndex : null;
+  return resolveWorkspaceDropTargetIndex(rawWorkspaces, group, wsId, groupIndex + delta);
+}
+
+export function applyWorkspaceOptimisticOrder(
+  orderedIds: readonly string[],
+  draggedId: string,
+  targetId: string,
+): string[] | null {
+  const fromIndex = orderedIds.indexOf(draggedId);
+  const toIndex = orderedIds.indexOf(targetId);
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return null;
+  const next = orderedIds.slice();
+  const [item] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, item);
+  return next;
+}
+
+export function calculateWorkspaceDropSlot(
+  groupIds: readonly string[],
+  headerMidsById: ReadonlyMap<string, number>,
+  draggedId: string,
+  clientY: number,
+): number | null {
+  const fromIndex = groupIds.indexOf(draggedId);
+  if (fromIndex < 0 || groupIds.length < 2) return null;
+  let slot = 0;
+  for (const id of groupIds) {
+    if (id === draggedId) continue;
+    const midY = headerMidsById.get(id);
+    if (midY !== undefined && clientY > midY) {
+      slot += 1;
+    }
+  }
+  return Math.max(0, Math.min(groupIds.length - 1, slot));
 }
 
 export async function togglePinWorkspaceAction(

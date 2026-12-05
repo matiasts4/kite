@@ -1349,4 +1349,34 @@ fn run_parses_explicit_cwd_and_rejects_plugin_config_directory() {
     );
 }
 
+#[test]
+fn parse_agent_show_and_docs_contain_proactive_show_guidance() {
+    let parsed_direct = parse_agent_args(&owned(&[
+        "kite",
+        "agent",
+        "show",
+        "--payload",
+        r#"{"pane":"kpi-view","title":"KPIs","blocks":[{"type":"markdown","text":"ok"}]}"#,
+    ]))
+    .expect("direct agent show --payload must parse");
+    assert_eq!(
+        parsed_direct,
+        AgentCommand::Tool(AgentToolCommand::Show {
+            action: "upsert".to_string(),
+            payload_json: serde_json::json!({
+                "pane": "kpi-view",
+                "title": "KPIs",
+                "blocks": [{"type": "markdown", "text": "ok"}],
+            })
+            .to_string(),
+        })
+    );
+
+    let settings = crate::subagent_settings::SubagentSettings::default();
+    let manual = compose_manual_with(&settings, &[]);
+    let rules = compose_thread_rules_markdown_with(&settings, &[]);
+    assert!(manual.contains("kite_show"), "manual missing kite_show");
+    assert!(rules.contains("kite_show"), "thread rules missing kite_show");
+}
+
 

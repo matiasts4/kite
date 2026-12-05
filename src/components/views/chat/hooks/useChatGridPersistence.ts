@@ -3,7 +3,8 @@ import type { MutableRefObject, Dispatch, SetStateAction } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
 import { emitThreadGridChanged } from '../../../../lib/threadSplitNav';
 import type { ExtendedChatThread, ChatAttachment } from '../types';
-import { draftThreadRequest, type ChatDraftConfig } from './useChatDraftConfig';
+import type { ChatDraftConfig } from './useChatDraftConfig';
+import { buildEphemeralDraftThread, isEphemeralDraftId } from '../ephemeralDraft';
 import {
   buildTreeFromThreadIds,
   createThreadLeaf,
@@ -27,7 +28,7 @@ import {
 export const CHAT_GRID_STORAGE_KEY = 'kite.chat.grid.v1';
 export const CHAT_SUMMARIES_STORAGE_KEY = 'kite.chat.summaries.v1';
 export const CHAT_THREAD_STORAGE_PREFIX = 'kite.chat.thread.';
-export const MAX_CACHED_THREADS_IN_MEMORY = 8;
+export const MAX_CACHED_THREADS_IN_MEMORY = 16;
 export const THREAD_LOCAL_PERSIST_DEBOUNCE_MS = 350;
 export const MAX_LOCAL_HYDRATION_STUB_ITEMS = 25;
 export const MAX_LOCAL_HYDRATION_ITEM_TEXT_CHARS = 3_000;
@@ -216,10 +217,15 @@ export function resolveGridStateFromPayload(raw: unknown): SavedGridState | null
     focusedLeafId?: unknown;
   };
   const legacyIds = Array.isArray(candidate.threadIds)
-    ? candidate.threadIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    ? candidate.threadIds.filter(
+        (id): id is string => typeof id === 'string' && id.length > 0 && !isEphemeralDraftId(id)
+      )
     : [];
   const rootFromPayload = candidate.root
-    ? validateAndPruneTree(candidate.root, { stripPickers: true })
+    ? validateAndPruneTree(candidate.root, {
+        stripPickers: true,
+        excludeThreadId: isEphemeralDraftId,
+      })
     : null;
   const root = rootFromPayload ?? buildTreeFromThreadIds(legacyIds);
   if (!root) {
@@ -272,7 +278,7 @@ export const readCachedChatSummaries = (agentId?: string | null): ExtendedChatTh
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const typed = parsed
-      .filter((t): t is ExtendedChatThread => Boolean(t && t.id))
+      .filter((t): t is ExtendedChatThread => Boolean(t && t.id && !isEphemeralDraftId(t.id)))
       .map(toThreadSummary);
     if (agentId) {
       return sortAgentSummariesByTabOrder(typed.filter((t) => t.profileId === agentId));
@@ -297,6 +303,7 @@ export const normalizeLoadedThread = (thread: ExtendedChatThread): ExtendedChatT
   Array.isArray(thread.items) ? thread : { ...thread, items: [] };
 
 export const readCachedThread = (tid: string): ExtendedChatThread | null => {
+  if (isEphemeralDraftId(tid)) return null;
   try {
     const localRaw = localStorage.getItem(`${CHAT_THREAD_STORAGE_PREFIX}${tid}`);
     if (localRaw) {
@@ -449,12 +456,14 @@ const syncCachedSummariesForScope = (
     const raw = localStorage.getItem(CHAT_SUMMARIES_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     const existing = Array.isArray(parsed)
-      ? parsed.filter((t): t is ExtendedChatThread => Boolean(t && t.id))
+      ? parsed.filter((t): t is ExtendedChatThread => Boolean(t && t.id && !isEphemeralDraftId(t.id)))
       : [];
     const otherScopes = agentId
       ? existing.filter((t) => t.profileId !== agentId)
       : existing.filter((t) => Boolean(t.profileId));
-    const compactSummaries = summaries.map(toThreadSummary);
+    const compactSummaries = summaries
+      .filter((t) => Boolean(t && t.id && !isEphemeralDraftId(t.id)))
+      .map(toThreadSummary);
     const compactOthers = otherScopes.map(toThreadSummary);
     localStorage.setItem(
       CHAT_SUMMARIES_STORAGE_KEY,
@@ -501,34 +510,37 @@ export const loadSavedGrid = async (initialThreadId?: string | null): Promise<Sa
     console.warn('[ChatView] load_thread_grid notice:', err);
   }
 
-  if (initialThreadId) {
-    if (resolvedFromIpc && resolvedFromIpc.threadIds.includes(initialThreadId)) {
+  const effectiveInitialThreadId =
+    initialThreadId && !isEphemeralDraftId(initialThreadId) ? initialThreadId : null;
+
+  if (effectiveInitialThreadId) {
+    if (resolvedFromIpc && resolvedFromIpc.threadIds.includes(effectiveInitialThreadId)) {
       const leaf =
-        findLeafByThreadId(resolvedFromIpc.root, initialThreadId) ??
+        findLeafByThreadId(resolvedFromIpc.root, effectiveInitialThreadId) ??
         getAllThreadLeaves(resolvedFromIpc.root)[0] ??
         null;
       return {
         ...resolvedFromIpc,
-        focusedThreadId: initialThreadId,
+        focusedThreadId: effectiveInitialThreadId,
         focusedLeafId: leaf?.id ?? null,
       };
     }
     const cached = readCachedSavedGrid();
-    if (!ipcSucceeded && cached && cached.threadIds.includes(initialThreadId)) {
+    if (!ipcSucceeded && cached && cached.threadIds.includes(effectiveInitialThreadId)) {
       const leaf =
-        findLeafByThreadId(cached.root, initialThreadId) ??
+        findLeafByThreadId(cached.root, effectiveInitialThreadId) ??
         getAllThreadLeaves(cached.root)[0] ??
         null;
       return {
         ...cached,
-        focusedThreadId: initialThreadId,
+        focusedThreadId: effectiveInitialThreadId,
         focusedLeafId: leaf?.id ?? null,
       };
     }
-    const singleLeaf = createThreadLeaf(initialThreadId);
+    const singleLeaf = createThreadLeaf(effectiveInitialThreadId);
     return {
-      threadIds: [initialThreadId],
-      focusedThreadId: initialThreadId,
+      threadIds: [effectiveInitialThreadId],
+      focusedThreadId: effectiveInitialThreadId,
       root: singleLeaf,
       focusedLeafId: singleLeaf.id,
     };
@@ -570,6 +582,9 @@ export const loadThreadWithFallback = async (
   tid: string,
   agentId?: string | null
 ): Promise<ExtendedChatThread | null> => {
+  if (isEphemeralDraftId(tid)) {
+    return null;
+  }
   try {
     const t = agentId
       ? await invokeCommand<ExtendedChatThread | null>('load_agent_chat_thread', { agentId, threadId: tid })
@@ -611,11 +626,11 @@ export function useChatGridPersistence({
   threadsMap,
   setThreadsMap,
   knownThreadsList,
-  setKnownThreadsList,
+  setKnownThreadsList: _setKnownThreadsList,
   threadWithResolvedBinding,
   attachmentsMapRef,
   writeAttachments,
-  isMountedRef,
+  isMountedRef: _isMountedRef,
   initialGrid,
 }: UseChatGridPersistenceOptions) {
   const initialRoot =
@@ -654,12 +669,15 @@ export function useChatGridPersistence({
 
   useEffect(() => {
     if (agentId || embedded) return;
-    emitThreadGridChanged(gridThreadIds, focusedThreadId);
+    const persistedIds = gridThreadIds.filter((id) => !isEphemeralDraftId(id));
+    const persistedFocused = isEphemeralDraftId(focusedThreadId) ? null : focusedThreadId;
+    emitThreadGridChanged(persistedIds, persistedFocused);
   }, [agentId, embedded, gridThreadIds, focusedThreadId]);
 
   const persistAgentTabOrder = async (ids: string[]) => {
-    if (!agentId || ids.length === 0) return;
-    const threadIds = [...new Set(ids)].slice(0, 512);
+    if (!agentId) return;
+    const threadIds = [...new Set(ids.filter((id) => Boolean(id) && !isEphemeralDraftId(id)))].slice(0, 512);
+    if (threadIds.length === 0) return;
     try {
       await invokeCommand('reorder_agent_chat_tabs', {
         supportedSchemaVersion: 1,
@@ -684,8 +702,18 @@ export function useChatGridPersistence({
       const rawTree = Array.isArray(treeOrIds)
         ? buildTreeFromThreadIds(treeOrIds)
         : treeOrIds;
-      const persistedTree = validateAndPruneTree(rawTree, { stripPickers: true });
+      const rawIds = getThreadIdsInTree(rawTree);
+      const hadEphemeralDraft = rawIds.some((id) => isEphemeralDraftId(id));
+      const persistedTree = validateAndPruneTree(rawTree, {
+        stripPickers: true,
+        excludeThreadId: isEphemeralDraftId,
+      });
       const ids = getThreadIdsInTree(persistedTree);
+      // Opening or sitting on an unsent ephemeral draft must never overwrite the
+      // previously persisted grid with an empty layout.
+      if (hadEphemeralDraft && ids.length === 0) {
+        return;
+      }
       const leafById = focusedThreadOrLeafId
         ? findLeafById(persistedTree, focusedThreadOrLeafId)
         : null;
@@ -816,7 +844,7 @@ export function useChatGridPersistence({
       if (focusedLeafIdRef.current === leafId) return;
       focusedLeafIdRef.current = leafId;
       setFocusedLeafIdState(leafId);
-      if (target.threadId) {
+      if (target.threadId && !isEphemeralDraftId(target.threadId)) {
         void persistGrid(currentTree, leafId);
       }
     },
@@ -986,6 +1014,14 @@ export function useChatGridPersistence({
           });
         }
         writeAttachments(tid, []);
+        if (isEphemeralDraftId(tid)) {
+          setThreadsMap((prev) => {
+            if (!(tid in prev)) return prev;
+            const next = { ...prev };
+            delete next[tid];
+            return next;
+          });
+        }
       }
 
       const leaves = getAllThreadLeaves(currentTree);
@@ -1075,52 +1111,38 @@ export function useChatGridPersistence({
       return;
     }
 
-    try {
-      const request = draftThreadRequest(draftConfig, agentId);
-      const newThread = agentId
-        ? await invokeCommand<ExtendedChatThread>('create_agent_chat', request)
-        : await invokeCommand<ExtendedChatThread>('create_general_chat', {
-            ...request,
-            workspaceId: workspaceId ?? null,
-          });
-      if (!isMountedRef.current) return;
-      const boundThread = threadWithResolvedBinding(newThread);
-      const split = splitThreadLeaf(
-        splitTreeRef.current ?? createThreadLeaf(singleLeaf.threadId, singleLeaf.id),
-        singleLeaf.id,
-        newThread.id,
-        'vertical',
-        'after'
-      );
-      const nextTree = split?.root ?? createThreadLeaf(newThread.id);
-      const nextGridIds = getThreadIdsInTree(nextTree);
-      setThreadsMap((prev) => {
-        const { [newThread.id]: _reordered, ...rest } = prev;
-        const updated = { ...rest, [newThread.id]: boundThread };
-        const protectedIds = [...nextGridIds, newThread.id];
-        return pruneThreadsMapLru(updated, protectedIds);
-      });
-      const summaryThread = toThreadSummary(boundThread);
-      setKnownThreadsList((prev) => [
-        summaryThread,
-        ...prev.filter((t) => t.id !== newThread.id),
-      ]);
-      commitSplitState(nextTree, focusedLeafIdRef.current ?? singleLeaf.id, {
-        clearMaximize: true,
-        persist: true,
-      });
-    } catch (err) {
-      console.error('[ChatView] Failed to split with new chat:', err);
-    }
+    const draftThread = buildEphemeralDraftThread({
+      agentId,
+      workspaceId: workspaceId ?? null,
+      draftConfig,
+    });
+    const boundThread = threadWithResolvedBinding(draftThread);
+    const split = splitThreadLeaf(
+      splitTreeRef.current ?? createThreadLeaf(singleLeaf.threadId, singleLeaf.id),
+      singleLeaf.id,
+      boundThread.id,
+      'vertical',
+      'after'
+    );
+    const nextTree = split?.root ?? createThreadLeaf(boundThread.id);
+    const nextGridIds = getThreadIdsInTree(nextTree);
+    setThreadsMap((prev) => {
+      const { [boundThread.id]: _reordered, ...rest } = prev;
+      const updated = { ...rest, [boundThread.id]: boundThread };
+      const protectedIds = [...nextGridIds, boundThread.id];
+      return pruneThreadsMapLru(updated, protectedIds);
+    });
+    commitSplitState(nextTree, focusedLeafIdRef.current ?? singleLeaf.id, {
+      clearMaximize: true,
+      persist: false,
+    });
   }, [
     agentId,
     workspaceId,
     draftConfig,
     knownThreadsList,
-    isMountedRef,
     threadWithResolvedBinding,
     setThreadsMap,
-    setKnownThreadsList,
     commitSplitState,
     handleSplitLeaf,
   ]);
@@ -1134,7 +1156,7 @@ export function useChatGridPersistence({
     const prev = lastPersistedThreadsRef.current;
     prunePersistedThreadsCache(prev, threadsMap, dirtyThreadIdsRef.current);
     for (const [id, thread] of Object.entries(threadsMap)) {
-      if (id && thread && prev[id] !== thread) {
+      if (id && !isEphemeralDraftId(id) && thread && prev[id] !== thread) {
         dirtyThreadIdsRef.current.add(id);
       }
     }
@@ -1147,6 +1169,10 @@ export function useChatGridPersistence({
       const nextPersisted = { ...lastPersistedThreadsRef.current };
       prunePersistedThreadsCache(nextPersisted, current, dirtyThreadIdsRef.current);
       for (const id of pending) {
+        if (isEphemeralDraftId(id)) {
+          dirtyThreadIdsRef.current.delete(id);
+          continue;
+        }
         const thread = current[id];
         if (!thread) {
           delete nextPersisted[id];
@@ -1185,6 +1211,7 @@ export function useChatGridPersistence({
       lastPersistedThreadsRef.current = {};
       if (pending.length === 0) return;
       for (const id of pending) {
+        if (isEphemeralDraftId(id)) continue;
         const thread = current[id];
         if (!thread) continue;
         try {

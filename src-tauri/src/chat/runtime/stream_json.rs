@@ -963,12 +963,21 @@ fn emit_deltas_inner(
             } else {
                 piece
             };
+            let offset_utf16 = run.assistant_text.encode_utf16().count();
             run.assistant_text.push_str(&delta_piece);
             let item = chat_item(assistant_id, "assistant", &run.assistant_text, true);
             if replaced_with_upsert {
                 push_event(run, json!({ "kind": "upsert", "item": item.clone() }));
             } else {
-                push_event(run, json!({ "kind": "delta", "itemId": assistant_id, "text": delta_piece }));
+                push_event(
+                    run,
+                    json!({
+                        "kind": "delta",
+                        "itemId": assistant_id,
+                        "text": delta_piece,
+                        "offset": offset_utf16,
+                    }),
+                );
             }
             emitted_any = true;
             item

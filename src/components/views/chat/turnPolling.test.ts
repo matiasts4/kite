@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtendedChatThread } from './types';
-import { pollTurnUpdates } from './turnPolling';
+import { applyDeltaTextIdempotent, pollTurnUpdates } from './turnPolling';
 import { invokeCommand } from '../../../lib/ipc';
 import { playApprovalChime } from '../../../lib/notifications/audioCues';
 
@@ -823,5 +823,82 @@ describe('pollTurnUpdates synchronization & settlement', () => {
     } finally {
       window.removeEventListener('kite:notifications-refresh', onRefresh);
     }
+  });
+
+  it('applies offset-anchored streaming deltas idempotently without duplicating text after mid-stream reconcile or replayed sequences', async () => {
+    expect(applyDeltaTextIdempotent('Linea 1\nLinea 2\n', 'Linea 1\n', 0)).toBe('Linea 1\nLinea 2\n');
+    expect(applyDeltaTextIdempotent('Linea 1\nLi', 'Linea 2\n', 8)).toBe('Linea 1\nLinea 2\n');
+    expect(applyDeltaTextIdempotent('🚀 Hola ', 'mundo!', 8)).toBe('🚀 Hola mundo!');
+
+    const baseThread: ExtendedChatThread = {
+      ...makeRunningThread(),
+      id: 'thread-dedupe-1',
+      title: 'Swarm Stream',
+      items: [
+        {
+          id: 'asst-1',
+          kind: 'assistant',
+          text: 'Linea 1\nLinea 2\n',
+          title: null,
+          detail: null,
+          status: 'inProgress',
+          streaming: true,
+          exitCode: null,
+          createdAtUnixMs: 1,
+          attachments: [],
+        },
+      ],
+    };
+    let state: Record<string, ExtendedChatThread> = { 'thread-dedupe-1': baseThread };
+    const setThreadsMap = vi.fn((updater: any) => {
+      state = typeof updater === 'function' ? updater(state) : updater;
+    });
+    const activePollRunsRef = { current: new Set<string>(['run-dedupe-1']) };
+
+    // Simulate reconciled snapshot already having "Linea 1\nLinea 2\n" while queued deltas
+    // (including a duplicate sequence replay and a brand-new "Linea 3\n") arrive.
+    vi.mocked(invokeCommand)
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-dedupe-1',
+        nextSequence: 3,
+        finished: false,
+        hasMore: true,
+        resyncRequired: false,
+        events: [
+          { sequence: 1, kind: 'delta', itemId: 'asst-1', text: 'Linea 1\n', offset: 0 },
+          { sequence: 2, kind: 'delta', itemId: 'asst-1', text: 'Linea 2\n', offset: 8 },
+          { sequence: 3, kind: 'delta', itemId: 'asst-1', text: 'Linea 3\n', offset: 16 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-dedupe-1',
+        nextSequence: 4,
+        finished: true,
+        hasMore: false,
+        resyncRequired: false,
+        events: [
+          // Duplicate sequence #3 replay (even without offset) must be ignored by sequence watermark.
+          { sequence: 3, kind: 'delta', itemId: 'asst-1', text: 'Linea 3\n' },
+          { sequence: 4, kind: 'finished', ok: true, stoppedByBuilder: false },
+        ],
+      });
+
+    await pollTurnUpdates({
+      runId: 'run-dedupe-1',
+      threadId: 'thread-dedupe-1',
+      afterSeq: 0,
+      agentId: null,
+      isMountedRef: { current: true },
+      activePollRunsRef,
+      setThreadsMap,
+      setIsRunning: vi.fn(),
+      notifyThreadsChanged: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(state['thread-dedupe-1'].items[0].text).toBe('Linea 1\nLinea 2\nLinea 3\n');
+    expect(state['thread-dedupe-1'].items[0].streaming).toBe(false);
   });
 });

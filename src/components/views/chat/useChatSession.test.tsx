@@ -10,12 +10,30 @@ import { areSubagentRunsEquivalent, useChatSession } from './useChatSession';
 import type { AgentProfile } from '../../../types';
 import { invokeCommand } from '../../../lib/ipc';
 import { requestNewThread } from '../../../lib/newThreadRequest';
+import { toast } from '../../../lib/toast';
+
+vi.mock('../../../lib/toast', () => ({
+  toast: {
+    info: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn(),
+  },
+}));
 
 vi.mock('../../../lib/ipc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/ipc')>();
+  const invokeMock = vi.fn();
   return {
     ...actual,
-    invokeCommand: vi.fn(),
+    invokeCommand: invokeMock,
+    regenerateChatThreadTitle: vi.fn((threadId: string, profileId?: string | null) =>
+      invokeMock('regenerate_chat_thread_title', {
+        supportedSchemaVersion: 1,
+        threadId,
+        ...(profileId ? { profileId } : {}),
+      }),
+    ),
     isTauriEnvironment: () => true,
     subscribeEvent: vi.fn().mockResolvedValue(() => {}),
     listConnections: vi.fn().mockResolvedValue([]),
@@ -546,8 +564,8 @@ describe('useChatSession instant hydration', () => {
       }
       if (cmd === 'create_general_chat') {
         createdNullThreads.push(params.workspaceId ?? null);
-        if (params.workspaceId === 'ws-kite') {
-          return newWsThread;
+        if (params.workspaceId === 'ws-other' || params.workspaceId === 'ws-kite') {
+          return { ...newWsThread, workspaceId: params.workspaceId };
         }
         return {
           id: 't-unassigned',
@@ -556,6 +574,18 @@ describe('useChatSession instant hydration', () => {
           status: 'idle',
           workspaceId: null,
           items: [],
+        };
+      }
+      if (cmd === 'start_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-ws-1',
+          thread: {
+            ...newWsThread,
+            workspaceId: summaryWorkspaceId,
+            status: 'idle',
+            items: [{ id: 'u1', kind: 'user', text: params.prompt }],
+          },
         };
       }
       if (cmd === 'update_chat_configuration') {
@@ -596,34 +626,49 @@ describe('useChatSession instant hydration', () => {
         await Promise.resolve();
       });
 
-      await waitFor(() => {
-        expect(result.current.focusedThreadId).toBe('t-new-ws');
-        expect(result.current.isLoadingInitial).toBe(false);
-      });
+      const initialDraftId = result.current.focusedThreadId;
+      expect(initialDraftId?.startsWith('draft-')).toBe(true);
+      expect(result.current.isLoadingInitial).toBe(false);
+      expect(result.current.threadsMap[initialDraftId!]?.workspaceId).toBe('ws-kite');
+      expect(createdNullThreads).toHaveLength(0);
 
-      // Late resolution of initial saved grid must NOT clobber t-new-ws back to t-old
+      // Late resolution of initial saved grid must NOT clobber the ephemeral draft back to t-old
       await act(async () => {
         resolveSavedGrid?.({ grid: { threadIds: ['t-old'], focusedThreadId: 't-old' } });
         await Promise.resolve();
       });
 
-      expect(result.current.focusedThreadId).toBe('t-new-ws');
-      expect(result.current.gridThreadIds).toEqual(['t-new-ws']);
+      expect(result.current.focusedThreadId).toBe(initialDraftId);
+      expect(result.current.gridThreadIds).toEqual([initialDraftId]);
 
-      // Assigning another workspace via global event updates thread + fires sidebar expansion event
+      // Assigning another workspace via global event updates draft in memory + fires sidebar expansion event without IPC
       await act(async () => {
         window.dispatchEvent(
           new CustomEvent('kite:assign-thread-workspace', {
-            detail: { threadId: 't-new-ws', workspaceId: 'ws-other' },
+            detail: { threadId: initialDraftId, workspaceId: 'ws-other' },
           })
         );
         await Promise.resolve();
       });
 
       await waitFor(() => {
+        expect(result.current.threadsMap[initialDraftId!]?.workspaceId).toBe('ws-other');
+      });
+      expect(assignedEvents).toContainEqual({ threadId: initialDraftId, workspaceId: 'ws-other' });
+      expect(createdNullThreads).toHaveLength(0);
+
+      // Sending the first prompt materializes the draft with the assigned workspaceId
+      summaryWorkspaceId = 'ws-other';
+      await act(async () => {
+        await result.current.handleSendPrompt(initialDraftId!, 'Hello persisted world');
+      });
+
+      await waitFor(() => {
+        expect(result.current.focusedThreadId).toBe('t-new-ws');
         expect(result.current.threadsMap['t-new-ws']?.workspaceId).toBe('ws-other');
       });
-      expect(assignedEvents).toContainEqual({ threadId: 't-new-ws', workspaceId: 'ws-other' });
+      expect(createdNullThreads).toEqual(['ws-other']);
+      expect(result.current.threadsMap[initialDraftId!]).toBeUndefined();
 
       // Regenerated / healed summary titles propagate into threadsMap on kite:threads-changed
       summaryTitle = 'Fix folder association on new threads';
@@ -638,10 +683,12 @@ describe('useChatSession instant hydration', () => {
       });
 
       // Calling handleCreateNewThread(null) stays unassigned despite Code-mode props.workspaceId = 'ws-code'
+      let unassignedDraftId: string | undefined;
       await act(async () => {
-        await result.current.handleCreateNewThread(null);
+        unassignedDraftId = await result.current.handleCreateNewThread(null);
       });
-      expect(createdNullThreads).toContain(null);
+      expect(unassignedDraftId?.startsWith('draft-')).toBe(true);
+      expect(result.current.threadsMap[unassignedDraftId!]?.workspaceId).toBeNull();
       expect(createdNullThreads).not.toContain('ws-code');
     } finally {
       window.removeEventListener('kite:thread-workspace-assigned', onAssigned);
@@ -1098,6 +1145,24 @@ describe('useChatSession instant hydration', () => {
           status: 'idle',
         };
       }
+      if (cmd === 'start_agent_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-agent-launch',
+          thread: {
+            id: 't-agent-new',
+            profileId: 'agent-launch-1',
+            provider: args?.provider || 'antigravity',
+            mode: args?.mode || 'fullAccess',
+            plan: true,
+            model: 'gemini-2.5-pro',
+            effort: 'high',
+            workspaceId: 'ws-agent-repo',
+            items: [{ id: 'u1', kind: 'user', text: args?.prompt }],
+            status: 'idle',
+          },
+        };
+      }
       return null;
     });
 
@@ -1132,9 +1197,24 @@ describe('useChatSession instant hydration', () => {
     expect(result.current.draftConfig.model).toBe('gemini-2.5-pro');
     expect(result.current.draftConfig.effort).toBe('high');
 
-    // Create new thread preserves workspaceId
+    // Create new thread stays ephemeral in memory until the first message is sent
+    let draftId: string | undefined;
     await act(async () => {
-      await result.current.handleCreateNewThread();
+      draftId = await result.current.handleCreateNewThread();
+    });
+    expect(draftId?.startsWith('draft-')).toBe(true);
+    expect(capturedCreateAgentChatReq).toBeNull();
+    expect(result.current.threadsMap[draftId!]).toMatchObject({
+      mode: 'fullAccess',
+      plan: true,
+      model: 'gemini-2.5-pro',
+      effort: 'high',
+      workspaceId: 'ws-agent-repo',
+    });
+
+    // Sending on the ephemeral draft materializes create_agent_chat with all inherited defaults
+    await act(async () => {
+      await result.current.handleSendPrompt(draftId!, 'Run specialist check');
     });
 
     expect(capturedCreateAgentChatReq).toMatchObject({
@@ -1667,6 +1747,124 @@ describe('useChatSession instant hydration', () => {
     expect(result.current.threadsMap[initialThread.id]?.model).toBe('gemini-pro-orchestrator-neon');
     expect(result.current.threadsMap[initialThread.id]?.effort).toBeNull();
   });
+
+  it('captures orchestratorConfig from Antigravity catalog, merges role updates, and passes orchestrator on send', async () => {
+    const initialThread = {
+      id: 't-orch-roles',
+      title: 'Orch Roles',
+      provider: 'antigravity',
+      mode: 'fullAccess',
+      model: 'gemini-pro-orchestrator-neon',
+      effort: null,
+      orchestrator: null,
+      status: 'idle',
+      items: [],
+    };
+    const updateCalls: Array<Record<string, any>> = [];
+    const sendCalls: Array<Record<string, any>> = [];
+    const orchConfig = {
+      planners: [
+        { id: 'gemini-4-neon', name: 'Gemini 4 Neon', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+        { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      ],
+      executors: [
+        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+        { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', supportsEffort: true, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      ],
+      current: {
+        planner: { modelId: 'gemini-4-neon', effort: 'xhigh' },
+        executor: { modelId: 'gemini-4-hydrogen', effort: 'xhigh' },
+      },
+      defaults: {
+        planner: { modelId: 'gemini-4-neon', effort: 'xhigh' },
+        executor: { modelId: 'gemini-4-hydrogen', effort: 'xhigh' },
+      },
+    };
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, any>;
+      if (cmd === 'list_chat_summaries') return { summaries: [initialThread] };
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: [initialThread.id], focusedThreadId: initialThread.id } };
+      }
+      if (cmd === 'load_chat_thread') return initialThread;
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') {
+        if (params.provider === 'antigravity') {
+          return {
+            provider: 'antigravity',
+            catalogState: 'ready',
+            models: [{ id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', supportsEffort: false }],
+            orchestratorConfig: orchConfig,
+          };
+        }
+        return { provider: params.provider, catalogState: 'ready', models: [] };
+      }
+      if (cmd === 'update_chat_configuration') {
+        updateCalls.push(params);
+        return {
+          ...initialThread,
+          model: params.model,
+          effort: null,
+          orchestrator: params.orchestrator ?? null,
+        };
+      }
+      if (cmd === 'start_chat_turn') {
+        sendCalls.push(params);
+        return {
+          schemaVersion: 1,
+          runId: 'run-orch-1',
+          thread: {
+            ...initialThread,
+            orchestrator: params.orchestrator ?? null,
+            status: 'idle',
+          },
+        };
+      }
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        agentId: null,
+        threadId: initialThread.id,
+        agents: [],
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.orchestratorConfig?.current?.planner?.modelId).toBe('gemini-4-neon');
+    });
+
+    await act(async () => {
+      await result.current.handleUpdateConfig(initialThread.id, {
+        orchestrator: { planner: { modelId: 'claude-opus-5-5', effort: 'high' } },
+      });
+    });
+
+    await act(async () => {
+      await result.current.handleUpdateConfig(initialThread.id, {
+        orchestrator: { executor: { modelId: 'claude-sonnet-5-5', effort: 'medium' } },
+      });
+    });
+
+    const latestUpdate = updateCalls[updateCalls.length - 1];
+    expect(latestUpdate?.orchestrator).toEqual({
+      planner: { modelId: 'claude-opus-5-5', effort: 'high' },
+      executor: { modelId: 'claude-sonnet-5-5', effort: 'medium' },
+    });
+    expect(latestUpdate?.effort).toBeNull();
+
+    await act(async () => {
+      await result.current.handleSendPrompt(initialThread.id, 'Plan and execute this change');
+    });
+
+    expect(sendCalls[0]?.orchestrator).toEqual({
+      planner: { modelId: 'claude-opus-5-5', effort: 'high' },
+      executor: { modelId: 'claude-sonnet-5-5', effort: 'medium' },
+    });
+  });
 });
 
 describe('areSubagentRunsEquivalent', () => {
@@ -1702,5 +1900,416 @@ describe('areSubagentRunsEquivalent', () => {
     expect(areSubagentRunsEquivalent(current, [{ ...baseRun, latestActivity: 'Done' }])).toBe(false);
     expect(areSubagentRunsEquivalent(current, [{ ...baseRun, subagentId: 'sub-2' }])).toBe(false);
     expect(areSubagentRunsEquivalent(current, [])).toBe(false);
+  });
+});
+
+describe('useChatSession split view', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('hydrates legacy v1 multi-thread grid into a vertical splitTree and preserves sibling panes when switching threads', async () => {
+    const t1 = {
+      id: 't-1',
+      title: 'Thread One',
+      provider: 'claude',
+      status: 'idle',
+      items: [{ id: 'm1', kind: 'user', text: 'first' }],
+    };
+    const t2 = {
+      id: 't-2',
+      title: 'Thread Two',
+      provider: 'claude',
+      status: 'idle',
+      items: [{ id: 'm2', kind: 'user', text: 'second' }],
+    };
+    const t3 = {
+      id: 't-3',
+      title: 'Thread Three',
+      provider: 'claude',
+      status: 'idle',
+      items: [{ id: 'm3', kind: 'user', text: 'third' }],
+    };
+
+    const savedGrids: Array<Record<string, unknown>> = [];
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_chat_summaries') return { summaries: [t1, t2, t3] };
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: ['t-1', 't-2'], focusedThreadId: 't-1' } };
+      }
+      if (cmd === 'save_thread_grid') {
+        savedGrids.push((args as { grid?: Record<string, unknown> })?.grid ?? {});
+        return null;
+      }
+      if (cmd === 'load_chat_thread') {
+        const tid = (args as { threadId?: string })?.threadId;
+        if (tid === 't-1') return t1;
+        if (tid === 't-2') return t2;
+        if (tid === 't-3') return t3;
+      }
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const { result, rerender } = renderHook(
+      ({ threadId }: { threadId: string | null }) =>
+        useChatSession({
+          workspaceId: 'ws-1',
+          threadId,
+          agents: [],
+          ownsNewThreadRequests: true,
+        }),
+      { initialProps: { threadId: 't-1' as string | null } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.gridThreadIds).toEqual(['t-1', 't-2']);
+      expect(result.current.splitTree?.type).toBe('split');
+    });
+
+    // Clicking t-3 in sidebar replaces ONLY the focused leaf (t-1), keeping t-2 intact.
+    rerender({ threadId: 't-3' });
+
+    await waitFor(() => {
+      expect(result.current.gridThreadIds).toEqual(['t-3', 't-2']);
+      expect(result.current.focusedThreadId).toBe('t-3');
+    });
+
+    // Clicking t-2 (already open in the right pane) focuses it without duplicating.
+    rerender({ threadId: 't-2' });
+
+    await waitFor(() => {
+      expect(result.current.gridThreadIds).toEqual(['t-3', 't-2']);
+      expect(result.current.focusedThreadId).toBe('t-2');
+    });
+
+    const lastSaved = savedGrids[savedGrids.length - 1];
+    expect(lastSaved?.schemaVersion).toBe(2);
+    expect(lastSaved?.threadIds).toEqual(['t-3', 't-2']);
+    expect(lastSaved?.root).toBeTruthy();
+  });
+
+  it('opens a second thread in split, loads its messages, and removes only the closed pane', async () => {
+    const t1 = {
+      id: 't-1',
+      title: 'Thread One',
+      provider: 'claude',
+      status: 'idle',
+      items: [{ id: 'm1', kind: 'user', text: 'alpha' }],
+    };
+    const t2 = {
+      id: 't-2',
+      title: 'Thread Two',
+      provider: 'claude',
+      status: 'idle',
+      items: [{ id: 'm2', kind: 'user', text: 'beta' }],
+    };
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_chat_summaries') return { summaries: [t1, t2] };
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: ['t-1'], focusedThreadId: 't-1' } };
+      }
+      if (cmd === 'load_chat_thread') {
+        const tid = (args as { threadId?: string })?.threadId;
+        if (tid === 't-1') return t1;
+        if (tid === 't-2') return t2;
+      }
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.gridThreadIds).toEqual(['t-1']);
+    });
+
+    act(() => {
+      result.current.handleOpenThreadInSplit('t-2', 'vertical');
+    });
+
+    await waitFor(() => {
+      expect(result.current.gridThreadIds).toEqual(['t-1', 't-2']);
+      expect(result.current.threadsMap['t-2']?.items).toHaveLength(1);
+    });
+
+    act(() => {
+      result.current.handleClosePane('t-2');
+    });
+
+    expect(result.current.gridThreadIds).toEqual(['t-1']);
+    expect(result.current.focusedThreadId).toBe('t-1');
+  });
+
+  it('keeps New Thread ephemeral until first send, discards abandoned drafts with attachments, and materializes custom title + config cleanly', async () => {
+    const createCalls: Array<Record<string, unknown>> = [];
+    const renameCalls: Array<Record<string, unknown>> = [];
+    const releasedAttachments: Array<Record<string, unknown>> = [];
+    const startedTurns: Array<Record<string, unknown>> = [];
+    const savedGrids: Array<unknown> = [];
+
+    const existingThread = {
+      id: 't-existing',
+      title: 'Existing Thread',
+      provider: 'claude',
+      mode: 'fullAccess',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [{ id: 'm1', kind: 'user', text: 'already sent' }],
+    };
+    const persistedThreads: Array<Record<string, any>> = [existingThread];
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, any>;
+      if (cmd === 'list_chat_summaries') return { summaries: [...persistedThreads] };
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: ['t-existing'], focusedThreadId: 't-existing' } };
+      }
+      if (cmd === 'load_chat_thread') return existingThread;
+      if (cmd === 'save_thread_grid') {
+        savedGrids.push(params.grid);
+        return null;
+      }
+      if (cmd === 'create_general_chat') {
+        createCalls.push(params);
+        const created = {
+          id: 't-materialized-1',
+          title: 'New Chat',
+          provider: params.provider,
+          mode: params.mode,
+          model: params.model,
+          effort: params.effort,
+          workspaceId: params.workspaceId ?? null,
+          status: 'idle',
+          items: [],
+        };
+        persistedThreads.unshift(created);
+        return created;
+      }
+      if (cmd === 'rename_chat_thread') {
+        renameCalls.push(params);
+        const found = persistedThreads.find((t) => t.id === params.threadId);
+        if (found) found.title = params.title;
+        return {
+          id: params.threadId,
+          title: params.title,
+          provider: 'claude',
+          mode: 'acceptEdits',
+          model: 'claude-sonnet-4-5',
+          effort: 'medium',
+          workspaceId: 'ws-custom',
+          status: 'idle',
+          items: [],
+        };
+      }
+      if (cmd === 'release_chat_attachment') {
+        releasedAttachments.push(params);
+        return null;
+      }
+      if (cmd === 'start_chat_turn') {
+        startedTurns.push(params);
+        return {
+          schemaVersion: 1,
+          runId: 'run-mat-1',
+          thread: {
+            id: params.threadId,
+            title: 'Custom Draft Title',
+            provider: params.provider,
+            mode: params.mode,
+            model: params.model,
+            effort: params.effort,
+            workspaceId: 'ws-custom',
+            status: 'idle',
+            items: [{ id: 'u-mat', kind: 'user', text: params.prompt, attachments: params.attachments }],
+          },
+        };
+      }
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: null,
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.focusedThreadId).toBe('t-existing');
+    });
+
+    // 1. Open ephemeral draft -> zero persistence, zero sidebar pollution, zero save_thread_grid
+    let abandonedDraftId = '';
+    await act(async () => {
+      abandonedDraftId = (await result.current.handleCreateNewThread('ws-1')) || '';
+    });
+    expect(abandonedDraftId.startsWith('draft-')).toBe(true);
+    expect(createCalls).toHaveLength(0);
+    expect(savedGrids).toHaveLength(0);
+    expect(result.current.knownThreadsList.some((t) => t.id === abandonedDraftId)).toBe(false);
+    expect(localStorage.getItem(`kite.chat.thread.${abandonedDraftId}`)).toBeNull();
+
+    // Stage attachment & empty submit -> must NOT materialize
+    act(() => {
+      result.current.writeAttachments(abandonedDraftId, [
+        { resourceId: 'att-discard-1', displayName: 'temp.png', isDirectory: false, byteSize: 128, path: 'C:/tmp/temp.png' },
+      ]);
+    });
+    const emptySendResult = await act(async () => result.current.handleSendPrompt(abandonedDraftId, '   ', undefined, undefined, []));
+    expect(emptySendResult).toBe(false);
+    expect(createCalls).toHaveLength(0);
+
+    // Switch back to existing thread -> abandoned draft is discarded and its attachment is released
+    await act(async () => {
+      await result.current.handleLoadThread('t-existing');
+    });
+    await waitFor(() => {
+      expect(result.current.threadsMap[abandonedDraftId]).toBeUndefined();
+    });
+    expect(releasedAttachments).toContainEqual({
+      threadId: abandonedDraftId,
+      resourceId: 'att-discard-1',
+    });
+    expect(createCalls).toHaveLength(0);
+
+    // 2. Open a second draft, edit config/workspace/title in memory, stage attachment, and send -> materializes once
+    let sentDraftId = '';
+    await act(async () => {
+      sentDraftId = (await result.current.handleCreateNewThread(null)) || '';
+    });
+    const originalLeafId = result.current.focusedLeafId;
+
+    await act(async () => {
+      await result.current.handleUpdateConfig(sentDraftId, {
+        provider: 'claude',
+        mode: 'acceptEdits',
+        model: 'claude-sonnet-4-5',
+        effort: 'medium',
+        workspaceId: 'ws-custom',
+      });
+      await result.current.handleRenameThread(sentDraftId, 'Custom Draft Title');
+      result.current.writeAttachments(sentDraftId, [
+        { resourceId: 'att-keep-1', displayName: 'spec.md', isDirectory: false, byteSize: 256, path: 'C:/tmp/spec.md' },
+      ]);
+    });
+    expect(createCalls).toHaveLength(0);
+    expect(renameCalls).toHaveLength(0);
+
+    let sent = false;
+    await act(async () => {
+      sent = await result.current.handleSendPrompt(sentDraftId, 'Ship ephemeral drafts');
+    });
+    expect(sent).toBe(true);
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0]).toMatchObject({
+      provider: 'claude',
+      mode: 'acceptEdits',
+      model: 'claude-sonnet-4-5',
+      effort: 'medium',
+      workspaceId: 'ws-custom',
+    });
+    expect(renameCalls).toEqual([{ threadId: 't-materialized-1', title: 'Custom Draft Title' }]);
+    expect(startedTurns).toHaveLength(1);
+    expect(startedTurns[0]).toMatchObject({
+      threadId: 't-materialized-1',
+      prompt: 'Ship ephemeral drafts',
+      attachments: [
+        { resourceId: 'att-keep-1', displayName: 'spec.md', isDirectory: false, byteSize: 256, path: 'C:/tmp/spec.md' },
+      ],
+    });
+    expect(result.current.focusedThreadId).toBe('t-materialized-1');
+    expect(result.current.focusedLeafId).toBe(originalLeafId);
+    expect(result.current.threadsMap[sentDraftId]).toBeUndefined();
+    expect(result.current.knownThreadsList.some((t) => t.id === 't-materialized-1')).toBe(true);
+    expect(releasedAttachments.some((r) => r.resourceId === 'att-keep-1')).toBe(false);
+  });
+
+  it('tracks regeneratingThreadIds, recentlyUpdatedTitleIds, titleOrigin, and fallback toast in handleRegenerateThreadTitle', async () => {
+    let persistedThread = {
+      id: 't-regen-1',
+      title: 'Initial Title',
+      titleOrigin: 'provisional',
+      provider: 'claude',
+      mode: 'acceptEdits',
+      status: 'idle',
+      items: [],
+      workspaceId: 'ws-1',
+      pinned: false,
+      createdAtUnixMs: 1000,
+      updatedAtUnixMs: 1000,
+    };
+
+    let resolveRegen!: (val: unknown) => void;
+    vi.mocked(invokeCommand).mockImplementation((cmd) => {
+      if (cmd === 'list_chat_summaries') return Promise.resolve({ summaries: [persistedThread] });
+      if (cmd === 'load_chat_thread') return Promise.resolve(persistedThread);
+      if (cmd === 'load_thread_grid') return Promise.resolve(null);
+      if (cmd === 'list_live_chat_runs') return Promise.resolve([]);
+      if (cmd === 'list_chat_provider_models') return Promise.resolve({ models: [] });
+      if (cmd === 'list_provider_agents') return Promise.resolve({ agents: [] });
+      if (cmd === 'regenerate_chat_thread_title') {
+        return new Promise((resolve) => {
+          resolveRegen = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: 't-regen-1',
+        agents: [],
+        ownsNewThreadRequests: true,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.threadsMap['t-regen-1']?.title).toBe('Initial Title');
+    });
+
+    let regenPromise!: Promise<void>;
+    act(() => {
+      regenPromise = result.current.handleRegenerateThreadTitle('t-regen-1');
+    });
+
+    expect(result.current.regeneratingThreadIds.has('t-regen-1')).toBe(true);
+
+    await act(async () => {
+      persistedThread = {
+        ...persistedThread,
+        title: 'Fallback Derived Title',
+        titleOrigin: 'generated',
+        updatedAtUnixMs: 2000,
+      };
+      resolveRegen(persistedThread);
+      await regenPromise;
+    });
+
+    expect(result.current.regeneratingThreadIds.has('t-regen-1')).toBe(false);
+    expect(result.current.recentlyUpdatedTitleIds.has('t-regen-1')).toBe(true);
+    expect(result.current.threadsMap['t-regen-1']?.title).toBe('Fallback Derived Title');
+    expect(result.current.threadsMap['t-regen-1']?.titleOrigin).toBe('generated');
+    expect(toast.info).toHaveBeenCalledWith('Title updated using local fallback');
   });
 });

@@ -3,7 +3,10 @@
 use serde::Serialize;
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// Prompt/message limit for terminal/PTY paste endpoints.
 pub const BODY_LIMIT: usize = 8000;
+/// Prompt/message limit for Thread Mode subagent launches and messages (JSON/SQLite/ACP, no PTY paste).
+pub const THREAD_BODY_LIMIT: usize = 64_000;
 pub const QUEUE_DEPTH: usize = 8;
 pub const STALL_MS: u64 = 5_000;
 pub const DEFAULT_READ_LINES: usize = 80;

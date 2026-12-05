@@ -147,7 +147,7 @@ fn serve(listener: TcpListener, token: String, stop_flag: &'static AtomicBool) {
 pub(crate) fn is_gui_action_payload(action: &str, payload: &Value) -> bool {
     if matches!(
         action,
-        "swarm" | "providers" | "models" | "agent" | "browser" | "android"
+        "swarm" | "providers" | "models" | "agent" | "browser" | "android" | "show"
     ) {
         return true;
     }
@@ -760,6 +760,9 @@ where
             role,
             override_stack,
             brief,
+            count,
+            tasks,
+            system_role,
         }) => {
             apply_role_target_and_failover(
                 cfg_dir.as_deref(),
@@ -794,6 +797,9 @@ where
                 role,
                 override_stack,
                 brief,
+                count,
+                tasks,
+                system_role,
             })
         }
         other => other,
@@ -2274,6 +2280,9 @@ fn build_correlation_query_from_argv(
                 cli::SwarmCommand::Channel { .. } => {
                     query.swarm_action = Some("channel".to_string());
                 }
+                cli::SwarmCommand::View { .. } => {
+                    query.swarm_action = Some("view".to_string());
+                }
             }
             Some(query)
         }
@@ -2340,7 +2349,33 @@ pub(crate) fn resolve_multiplexed_caller_thread(request: &Value, argv: &[String]
 }
 
 fn execute_argv_dispatch(request: &Value, id: &str, argv: &[String]) -> Value {
-    let resolved_owned = resolve_multiplexed_caller_thread(request, argv).map(|tid| {
+    let is_mux = request
+        .get("multiplexedDaemon")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let resolved_tid = resolve_multiplexed_caller_thread(request, argv);
+    if is_mux && resolved_tid.is_none() {
+        let raw_from = request
+            .get("from")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_from.is_empty() || !raw_from.starts_with("thread:") {
+            if matches!(
+                cli::parse_args_detailed(argv),
+                Ok(cli::Command::Swarm(..)
+                    | cli::Command::Run { .. }
+                    | cli::Command::Wait { .. }
+                    | cli::Command::Send { .. })
+            ) {
+                return agent_error_envelope(
+                    id,
+                    "Unable to correlate multiplexed caller thread for dispatch; retry once the turn's tool call is active.",
+                );
+            }
+        }
+    }
+    let resolved_owned = resolved_tid.map(|tid| {
         let mut cloned = request.clone();
         if let Some(obj) = cloned.as_object_mut() {
             obj.insert("from".to_string(), json!(format!("thread:{tid}")));
@@ -2948,11 +2983,18 @@ fn dispatch_over_core_pipe(args: &[String]) -> Option<Value> {
         .ok()
         .filter(|p| !crate::dispatch::cli_wire::is_plugin_config_directory(p))
         .map(|path| path.display().to_string());
-    let from = std::env::var("KITE_ADDRESS").unwrap_or_default();
+    let multiplexed_daemon =
+        std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1");
+    // Inside a shared multiplexed ACP daemon, ignore any inherited parent terminal
+    // `KITE_ADDRESS` (e.g. `session:dock-term-...`) so correlation always resolves the
+    // true originating thread instead of cross-wiring into an unrelated terminal.
+    let from = if multiplexed_daemon {
+        String::new()
+    } else {
+        std::env::var("KITE_ADDRESS").unwrap_or_default()
+    };
     let thread_mode =
         std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1") || from.starts_with("thread:");
-    let multiplexed_daemon =
-        from.trim().is_empty() && std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1");
     let mut envelope = json!({
         "argv": args,
         "id": uuid::Uuid::new_v4().to_string(),

@@ -95,7 +95,7 @@ Use `kite_browser` (or `kite browser` CLI) directly against Kite's embedded Righ
 8. Call `receipt` (or read `hostFacts` returned by actions) and return ONLY host-verified visited/blocked origins, console/network errors, PASS/FAIL status, and recipe/screenshot references.
 ";
 
-pub const BROWSER_ROLE: &str = "\
+const LEGACY_BROWSER_ROLE_V4: &str = "\
 command: auto
 description: Inspect, test, and verify web apps in Kite's embedded browser with kite-ctx reuse.
 
@@ -111,12 +111,30 @@ Use `kite_browser` (or `kite browser` CLI) directly against Kite's embedded Righ
 8. Call `receipt` (or read `hostFacts` returned by actions) and return ONLY host-verified visited/blocked origins, console/network errors, PASS/FAIL status, and recipe/screenshot references.
 ";
 
+pub const BROWSER_ROLE: &str = "\
+command: auto
+description: Inspect, test, and verify web apps in Kite's embedded browser with kite-ctx reuse.
+
+You are Kite's dedicated Browser Verification Subagent (routed via lightweight fast models from Settings -> Subagents by default to minimize multimodal token cost).
+Use `kite_browser` (or `kite browser` CLI) directly against Kite's embedded RightDock browser:
+1. Call `discover` first to find active local dev servers (`knownRoutes`, `recipeCount`) and open tabs (`surfaceId`) before opening a new URL.
+2. Pass `surface_id` returned by `open` on follow-up `open`/actions to reuse that tab instead of cloning new tabs. Open with `wait_until: \"load\"` (or `\"networkidle\"` for SPAs) and `include_snapshot: true`: one `open` call waits for readiness and returns the initial compressed AX snapshot, `availableRecipes`, `originAtlas`, and any `navigationError`. By default (`background: false`), `open` reveals the live tab inside RightDock with soft perimeter glow, animated cursor, page input lock, and floating bottom Stop button; pass `background: true` only for silent headless checks and `isolated: true` when clean cookies/storage are needed.
+3. If `availableRecipes` lists a matching `intent`, call `replay` first (~0 LLM DOM tokens, passing `params` for any listed `paramSlots`). Otherwise prefer `snapshot` with `mode: \"auto\"`; use `mode: \"interactive_only\"` for large forms/tables, `mode: \"summary\"` for fast page orientation, and `scope` / `viewport_only` / `query` / `max_nodes` on dense pages instead of full trees.
+4. Combine sequential interactions (`click`, `right_click`, `fill`, `type`, `press`, `hover`, `scroll`, `select`, `drag`, `upload`, `dialog`, `extract`, `wait_for`, `assert_text`, `assert_url`, `assert_no_errors`) into one `batch` call with `auto_save_intent` when repeatable. Track any popup tabs reported in `hostFacts.spawnedPopups`.
+5. Use `emulate` (`color_scheme`, `reduced_motion`, `offline`, `latency_ms`) for theme/network testing, `storage` (`op: \"get\"|\"clear\"`, `kind: \"all\"|\"cookies\"|\"local\"|\"session\"`) for redacted state inspection/reset, and `metrics` for DOM/JS heap/LCP timings.
+6. Prefer `errors` or `network` (`only_errors: true`) over full raw headers/telemetry dumps; pass `raw_json: true` only when raw JSON diagnostics are required.
+7. Capture `screenshot` (cost-capped `max_edge: 1024`, optional `annotate: true` for `@eN` boxes) when visual layout or evidence proof is needed.
+8. Never bypass CAPTCHA, OAuth/SSO sign-in, download/domain approval prompts, or payment pages: if paused/blocked, return the paused state so the user can approve or sign in and resume you.
+9. Call `receipt` (or read `hostFacts` returned by actions) and return ONLY host-verified visited/blocked origins, `navigationError`, console/network errors, PASS/FAIL status, and recipe/screenshot references.
+";
+
 fn is_legacy_browser_role(text: &str) -> bool {
     let normalize = |raw: &str| raw.replace("\r\n", "\n").trim().to_string();
     let cur = normalize(text);
     cur == normalize(LEGACY_BROWSER_ROLE_V1)
         || cur == normalize(LEGACY_BROWSER_ROLE_V2)
         || cur == normalize(LEGACY_BROWSER_ROLE_V3)
+        || cur == normalize(LEGACY_BROWSER_ROLE_V4)
 }
 
 fn split_role_header_and_body(text: &str) -> (&str, &str) {
@@ -519,11 +537,12 @@ mod tests {
         assert!(android_role.body.contains("availableRecipes"));
         assert!(android_role.body.contains("hostFacts"));
 
-        // Verify unmodified legacy v1, v2, and v3 browser.md auto-upgrade to v4 on ensure_sample_role.
+        // Verify unmodified legacy v1, v2, v3, and v4 browser.md auto-upgrade to v5 on ensure_sample_role.
         for legacy in [
             LEGACY_BROWSER_ROLE_V1,
             LEGACY_BROWSER_ROLE_V2,
             LEGACY_BROWSER_ROLE_V3,
+            LEGACY_BROWSER_ROLE_V4,
         ] {
             fs::write(rdir.join("browser.md"), legacy).unwrap();
             ensure_sample_role(&dir).unwrap();
@@ -534,6 +553,10 @@ mod tests {
             assert!(upgraded.contains("surface_id"));
             assert!(upgraded.contains("interactive_only"));
             assert!(upgraded.contains("viewport_only"));
+            assert!(upgraded.contains("emulate"));
+            assert!(upgraded.contains("storage"));
+            assert!(upgraded.contains("metrics"));
+            assert!(upgraded.contains("navigationError"));
         }
 
         // Verify custom user-edited browser.md is never overwritten.

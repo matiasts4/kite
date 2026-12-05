@@ -1,5 +1,6 @@
 import type { BrowserSurfaceView } from '../types';
 import { invokeCommand, isTauriEnvironment } from './ipc';
+import { dispatchPanelCommand, runWithLegacyShimEvent } from './panels/panelCommands';
 
 export type TerminalWebLinksTarget = 'internal' | 'external';
 
@@ -12,6 +13,7 @@ export interface OpenBrowserInDockRequest {
   surfaceId?: string;
   surface?: BrowserSurfaceView;
   workspaceId?: string | null;
+  threadId?: string | null;
 }
 
 export interface ExtractedTerminalLink {
@@ -124,6 +126,30 @@ export function setTerminalWebLinksTarget(target: TerminalWebLinksTarget): void 
   } catch {}
 }
 
+export const OPEN_LINKS_IN_BUILTIN_BROWSER_STORAGE_KEY = 'kite:browser-open-links-in-builtin';
+export const OPEN_LINKS_IN_BUILTIN_BROWSER_CHANGED_EVENT =
+  'kite:browser-open-links-in-builtin-changed';
+
+export function getOpenLinksInBuiltInBrowser(): boolean {
+  try {
+    const raw = localStorage.getItem(OPEN_LINKS_IN_BUILTIN_BROWSER_STORAGE_KEY);
+    if (raw === 'false' || raw === '0') return false;
+    if (raw === 'true' || raw === '1') return true;
+  } catch {}
+  return true;
+}
+
+export function setOpenLinksInBuiltInBrowser(enabled: boolean): void {
+  try {
+    localStorage.setItem(OPEN_LINKS_IN_BUILTIN_BROWSER_STORAGE_KEY, enabled ? 'true' : 'false');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_LINKS_IN_BUILTIN_BROWSER_CHANGED_EVENT, { detail: enabled })
+      );
+    }
+  } catch {}
+}
+
 export function openExternalLink(url: string): void {
   const trimmed = (url || '').trim();
   if (!trimmed) return;
@@ -150,11 +176,20 @@ export function consumePendingBrowserRequest(): OpenBrowserInDockRequest | null 
 export function openBrowserInRightDock(req: OpenBrowserInDockRequest): void {
   if (typeof window === 'undefined') return;
   pendingBrowserRequest = req;
-  window.dispatchEvent(
-    new CustomEvent<OpenBrowserInDockRequest>(OPEN_RIGHT_DOCK_BROWSER_EVENT, {
-      detail: req,
-    })
-  );
+  dispatchPanelCommand({
+    type: 'panel.open',
+    panelId: 'browser',
+    region: 'right-dock',
+    source: 'legacy-nav',
+    payload: req as Record<string, unknown>,
+  });
+  runWithLegacyShimEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, () => {
+    window.dispatchEvent(
+      new CustomEvent<OpenBrowserInDockRequest>(OPEN_RIGHT_DOCK_BROWSER_EVENT, {
+        detail: req,
+      })
+    );
+  });
 }
 
 export function openTerminalWebLink(url: string, workspaceId?: string | null): void {

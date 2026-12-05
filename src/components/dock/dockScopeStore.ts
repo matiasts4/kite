@@ -1,0 +1,549 @@
+import { useSyncExternalStore } from 'react';
+import { builtInPanelRegistry } from '../../lib/panels/builtInPanels';
+import {
+  STORAGE_KEY_BROWSER,
+  STORAGE_KEY_TABS,
+  createTerminalDockTab,
+  sanitizeDockTabs,
+  type DockTabItem,
+} from './dockConfig';
+import {
+  DEFAULT_DOCK_WIDTH,
+  DEFAULT_THREAD_SCOPE_STATE,
+  MAX_PERSISTED_THREAD_SCOPES,
+  STORAGE_KEY_DOCK_SCOPES,
+  STORAGE_KEY_VISIBLE,
+  applyCloseBottomDrawerTab,
+  applyOpenBottomDrawerTab,
+  clampBottomDrawerHeight,
+  clampSideDockSplitRatio,
+  cloneScopeState,
+  computeSeededDockScopeState,
+  diffsScopeEqual,
+  filesScopeEqual,
+  patchTerminalTabList,
+  sanitizeBottomDrawerVisibility,
+  sanitizeDiffsState,
+  sanitizeFilesState,
+  sanitizeSideDockSplit,
+  type BottomDrawerVisibility,
+  type DockDiffsScopeState,
+  type DockFilesScopeState,
+  type DockScopeKey,
+  type DockScopeState,
+  type RestorePreLayoutDockResult,
+  type RightDockTab,
+  type SeedDockStateFromLayoutOptions,
+  type SeedDockStateFromLayoutResult,
+  type SideDockSplitState,
+} from './dockScopeHelpers';
+import {
+  captureStorageFingerprint,
+  cleanupScopeFilesStorage,
+  getStorageLength,
+  hydrateLegacyCodeScope,
+  parseStoredScopesPayload,
+  sameStorageFingerprint,
+  writeScopesPayload,
+  type HydratedPreLayoutSnapshot,
+  type StorageFingerprint,
+} from './dockScopePersistence';
+
+export {
+  DEFAULT_BOTTOM_DRAWER_HEIGHT_PX, DEFAULT_SIDE_DOCK_SPLIT_RATIO_PCT,
+  MAX_BOTTOM_DRAWER_HEIGHT_PX, MAX_PERSISTED_THREAD_SCOPES, MAX_SIDE_DOCK_SPLIT_RATIO_PCT,
+  MIN_BOTTOM_DRAWER_HEIGHT_PX, MIN_SIDE_DOCK_SPLIT_RATIO_PCT,
+  STORAGE_KEY_DOCK_SCOPES, STORAGE_KEY_VISIBLE,
+  computeSeededDockScopeState, resolveDockScopeKey, resolveScopedDockWidth, threadIdFromDockScopeKey,
+  type BottomDrawerVisibility, type DockDiffsScopeState, type DockFilesScopeState,
+  type DockScopeKey, type DockScopeState, type LayoutBottomDrawerSeed,
+  type RestorePreLayoutDockResult, type RightDockTab, type SeedDockStateFromLayoutOptions,
+  type SeedDockStateFromLayoutResult, type SideDockSplitState,
+} from './dockScopeHelpers';
+
+const listeners = new Set<() => void>();
+const removalListeners = new Set<
+  (scopeKey: DockScopeKey, removedState: DockScopeState, reason: 'delete' | 'lru') => void
+>();
+const scopesMap = new Map<DockScopeKey, DockScopeState>();
+const filesRuntimeSnapshots = new Map<DockScopeKey, unknown>();
+let preLayoutSnapshot: HydratedPreLayoutSnapshot | null = null;
+let lastFingerprint: StorageFingerprint | null = null;
+let lastStorageLength: number | null = null;
+let storageDirty = false;
+let storageListenerAttached = false;
+let hydrated = false;
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+function attachStorageListenerOnce(): void {
+  if (storageListenerAttached || typeof window === 'undefined') return;
+  storageListenerAttached = true;
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (
+      event.key === null ||
+      event.key === STORAGE_KEY_DOCK_SCOPES ||
+      event.key === STORAGE_KEY_VISIBLE ||
+      event.key === STORAGE_KEY_TABS ||
+      event.key === STORAGE_KEY_BROWSER
+    ) {
+      storageDirty = true;
+      notify();
+    }
+  });
+}
+
+function ensureHydrated(): void {
+  attachStorageListenerOnce();
+  const currentLen = getStorageLength();
+  if (hydrated && !storageDirty && currentLen === lastStorageLength) return;
+
+  const currentFp = captureStorageFingerprint();
+  if (hydrated && sameStorageFingerprint(lastFingerprint, currentFp)) {
+    lastStorageLength = currentLen;
+    storageDirty = false;
+    return;
+  }
+
+  scopesMap.clear();
+  const parsed = parseStoredScopesPayload(currentFp.scopes);
+  for (const [key, value] of parsed.scopes.entries()) scopesMap.set(key, value);
+  preLayoutSnapshot = parsed.preLayoutSnapshot;
+  if (!scopesMap.has('code')) scopesMap.set('code', hydrateLegacyCodeScope());
+
+  lastFingerprint = currentFp;
+  lastStorageLength = currentLen;
+  storageDirty = false;
+  hydrated = true;
+}
+
+function notifyScopeRemoved(
+  scopeKey: DockScopeKey,
+  removedState: DockScopeState,
+  reason: 'delete' | 'lru'
+): void {
+  for (const listener of removalListeners) {
+    try {
+      listener(scopeKey, removedState, reason);
+    } catch (err) {
+      console.warn('[dockScopeStore] scope removal listener failed:', err);
+    }
+  }
+}
+
+function pruneScopesLru(): void {
+  const threadEntries: Array<[DockScopeKey, DockScopeState]> = [];
+  for (const [key, value] of scopesMap.entries()) {
+    if (key.startsWith('thread:') && key !== 'thread:none') threadEntries.push([key, value]);
+  }
+  if (threadEntries.length <= MAX_PERSISTED_THREAD_SCOPES) return;
+  threadEntries.sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0));
+  const excess = threadEntries.length - MAX_PERSISTED_THREAD_SCOPES;
+  for (let i = 0; i < excess; i += 1) {
+    const [evictedKey, evictedState] = threadEntries[i];
+    scopesMap.delete(evictedKey);
+    filesRuntimeSnapshots.delete(evictedKey);
+    notifyScopeRemoved(evictedKey, evictedState, 'lru');
+  }
+}
+
+function persistScopes(mirroredCodeScope?: DockScopeState): void {
+  pruneScopesLru();
+  writeScopesPayload(scopesMap, preLayoutSnapshot, mirroredCodeScope);
+  lastFingerprint = captureStorageFingerprint();
+  lastStorageLength = getStorageLength();
+  storageDirty = false;
+}
+
+export function subscribeDockScopes(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function subscribeDockScopeRemovals(
+  listener: (scopeKey: DockScopeKey, removedState: DockScopeState, reason: 'delete' | 'lru') => void
+): () => void {
+  removalListeners.add(listener);
+  return () => { removalListeners.delete(listener); };
+}
+
+export function getDockScopeState(scopeKey: DockScopeKey): DockScopeState {
+  ensureHydrated();
+  const existing = scopesMap.get(scopeKey);
+  if (existing) return existing;
+  if (scopeKey === 'code') {
+    const legacy = hydrateLegacyCodeScope();
+    scopesMap.set('code', legacy);
+    return legacy;
+  }
+  return DEFAULT_THREAD_SCOPE_STATE;
+}
+
+export function useDockScopeState(scopeKey: DockScopeKey): DockScopeState {
+  return useSyncExternalStore(
+    subscribeDockScopes,
+    () => getDockScopeState(scopeKey),
+    () => getDockScopeState(scopeKey)
+  );
+}
+
+export function scopeHasBrowserTab(scopeKey: DockScopeKey): boolean {
+  const state = getDockScopeState(scopeKey);
+  return (
+    state.tabs.some((tab) => tab.kind === 'browser') ||
+    state.bottomDrawerTabs.some((tab) => tab.kind === 'browser')
+  );
+}
+
+function commitScopeUpdate(
+  scopeKey: DockScopeKey,
+  updater: (prev: DockScopeState) => DockScopeState | null
+): DockScopeState {
+  ensureHydrated();
+  const prev = getDockScopeState(scopeKey);
+  const nextRaw = updater(prev);
+  if (!nextRaw) return prev;
+
+  const { tabs, activeTabId } = sanitizeDockTabs(nextRaw.tabs, nextRaw.activeTabId);
+  const bottomSanitized = builtInPanelRegistry.sanitizeTabsForRegion(
+    'bottom-drawer',
+    nextRaw.bottomDrawerTabs,
+    nextRaw.bottomDrawerActiveTabId
+  );
+  const next: DockScopeState = {
+    ...nextRaw,
+    tabs,
+    activeTabId,
+    bottomDrawerVisibility: sanitizeBottomDrawerVisibility(nextRaw.bottomDrawerVisibility),
+    bottomDrawerHeightPx: clampBottomDrawerHeight(nextRaw.bottomDrawerHeightPx),
+    bottomDrawerTabs: bottomSanitized.tabs,
+    bottomDrawerActiveTabId: bottomSanitized.activeTabId,
+    sideDockSplit: sanitizeSideDockSplit(nextRaw.sideDockSplit, tabs, activeTabId, prev.activeTabId),
+    updatedAt: Date.now(),
+  };
+
+  scopesMap.set(scopeKey, next);
+  persistScopes(scopeKey === 'code' ? next : undefined);
+  notify();
+  return next;
+}
+
+export function setDockScopeVisible(
+  scopeKey: DockScopeKey,
+  next: boolean | ((prev: boolean) => boolean)
+): boolean {
+  const current = getDockScopeState(scopeKey);
+  const resolved = typeof next === 'function' ? next(current.visible) : next;
+  if (current.visible === resolved && scopesMap.has(scopeKey)) return resolved;
+  commitScopeUpdate(scopeKey, (prev) => ({ ...prev, visible: resolved }));
+  return resolved;
+}
+
+export function updateDockScopeTabs(
+  scopeKey: DockScopeKey,
+  updater: (tabs: DockTabItem[], activeTabId: string) => { tabs: DockTabItem[]; activeTabId: string }
+): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => {
+    const result = updater(prev.tabs, prev.activeTabId);
+    return { ...prev, tabs: result.tabs, activeTabId: result.activeTabId };
+  });
+}
+
+export function ensureDockScopeTab(
+  scopeKey: DockScopeKey,
+  tab: DockTabItem,
+  options?: { activate?: boolean; openDock?: boolean }
+): DockScopeState {
+  const activate = options?.activate ?? true;
+  const openDock = options?.openDock ?? false;
+  return commitScopeUpdate(scopeKey, (prev) => ({
+    ...prev,
+    visible: openDock ? true : prev.visible,
+    tabs: prev.tabs.some((item) => item.id === tab.id) ? prev.tabs : [...prev.tabs, tab],
+    activeTabId: activate ? tab.id : prev.activeTabId,
+  }));
+}
+
+export function openOrCreateDockTerminalTab(
+  scopeKey: DockScopeKey,
+  options?: { alwaysCreate?: boolean; openDock?: boolean; engine?: string; title?: string; sessionId?: string }
+): DockTabItem {
+  const alwaysCreate = options?.alwaysCreate ?? true;
+  const openDock = options?.openDock ?? false;
+  let resolvedTab: DockTabItem | null = null;
+  commitScopeUpdate(scopeKey, (prev) => {
+    if (!alwaysCreate) {
+      const existingTerminals = prev.tabs.filter((t) => t.kind === 'terminal');
+      const existing = existingTerminals[existingTerminals.length - 1];
+      if (existing) {
+        resolvedTab = existing;
+        return { ...prev, visible: openDock ? true : prev.visible, activeTabId: existing.id };
+      }
+    }
+    const nextTab = createTerminalDockTab(prev.tabs, {
+      sessionId: options?.sessionId,
+      engine: options?.engine,
+      title: options?.title,
+    });
+    resolvedTab = nextTab;
+    return {
+      ...prev,
+      visible: openDock ? true : prev.visible,
+      tabs: [...prev.tabs, nextTab],
+      activeTabId: nextTab.id,
+    };
+  });
+  return resolvedTab!;
+}
+
+export function updateDockTerminalTab(
+  scopeKey: DockScopeKey,
+  tabId: string,
+  patch: { title?: string; terminalEngine?: string; terminalSessionId?: string }
+): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => {
+    const nextTabs = patchTerminalTabList(prev.tabs, tabId, patch);
+    return nextTabs ? { ...prev, tabs: nextTabs } : null;
+  });
+}
+
+export function setDockScopeWidth(
+  scopeKey: DockScopeKey,
+  width: number,
+  viewportWidth?: number
+): DockScopeState {
+  const safeWidth = Number.isFinite(width) ? Math.round(width) : DEFAULT_DOCK_WIDTH;
+  const vw =
+    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? viewportWidth
+      : typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? window.innerWidth
+        : 0;
+  const widthRatio =
+    vw > 0 ? Math.max(0.15, Math.min(0.85, Math.round((safeWidth / vw) * 10000) / 10000)) : null;
+  return commitScopeUpdate(scopeKey, (prev) => ({ ...prev, width: safeWidth, widthRatio }));
+}
+
+export function setDockScopeFullScreen(
+  scopeKey: DockScopeKey,
+  next: boolean | ((prev: boolean) => boolean)
+): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => {
+    const resolved = typeof next === 'function' ? next(prev.isFullScreen) : next;
+    return resolved === prev.isFullScreen ? null : { ...prev, isFullScreen: resolved };
+  });
+}
+
+export function updateDockScopeFiles(scopeKey: DockScopeKey, files: DockFilesScopeState): DockScopeState {
+  const sanitized = sanitizeFilesState(files);
+  return commitScopeUpdate(scopeKey, (prev) =>
+    filesScopeEqual(prev.files, sanitized) ? null : { ...prev, files: sanitized }
+  );
+}
+
+export function updateDockScopeDiffs(scopeKey: DockScopeKey, diffs: DockDiffsScopeState): DockScopeState {
+  const sanitized = sanitizeDiffsState(diffs);
+  return commitScopeUpdate(scopeKey, (prev) =>
+    diffsScopeEqual(prev.diffs, sanitized) ? null : { ...prev, diffs: sanitized }
+  );
+}
+
+export function deleteDockScopeState(scopeKey: DockScopeKey): DockScopeState | null {
+  if (scopeKey === 'code') return null;
+  ensureHydrated();
+  const removedState = scopesMap.get(scopeKey) ?? null;
+  const existed = scopesMap.delete(scopeKey);
+  filesRuntimeSnapshots.delete(scopeKey);
+  preLayoutSnapshot?.scopes.delete(scopeKey);
+  if (preLayoutSnapshot && preLayoutSnapshot.scopes.size === 0) preLayoutSnapshot = null;
+  cleanupScopeFilesStorage(scopeKey);
+  if (existed && removedState) notifyScopeRemoved(scopeKey, removedState, 'delete');
+  if (existed) {
+    persistScopes();
+    notify();
+  }
+  return removedState;
+}
+
+export function getFilesRuntimeSnapshot<T>(scopeKey: DockScopeKey): T | null {
+  return (filesRuntimeSnapshots.get(scopeKey) as T | undefined) ?? null;
+}
+
+export function setFilesRuntimeSnapshot<T>(scopeKey: DockScopeKey, snapshot: T): void {
+  filesRuntimeSnapshots.set(scopeKey, snapshot);
+}
+
+export function deleteFilesRuntimeSnapshot(scopeKey: DockScopeKey): void {
+  filesRuntimeSnapshots.delete(scopeKey);
+}
+
+export function setBottomDrawerVisibility(
+  scopeKey: DockScopeKey,
+  next: BottomDrawerVisibility | ((prev: BottomDrawerVisibility) => BottomDrawerVisibility)
+): BottomDrawerVisibility {
+  const current = getDockScopeState(scopeKey);
+  const resolved = typeof next === 'function' ? next(current.bottomDrawerVisibility) : next;
+  if (resolved !== 'open' && resolved !== 'peek-strip' && resolved !== 'closed') {
+    return current.bottomDrawerVisibility;
+  }
+  if (current.bottomDrawerVisibility === resolved && scopesMap.has(scopeKey)) return resolved;
+  commitScopeUpdate(scopeKey, (prev) => ({ ...prev, bottomDrawerVisibility: resolved }));
+  return resolved;
+}
+
+export function setBottomDrawerHeight(scopeKey: DockScopeKey, heightPx: number): DockScopeState {
+  const clamped = clampBottomDrawerHeight(heightPx);
+  return commitScopeUpdate(scopeKey, (prev) =>
+    prev.bottomDrawerHeightPx === clamped && scopesMap.has(scopeKey)
+      ? null
+      : { ...prev, bottomDrawerHeightPx: clamped }
+  );
+}
+
+export function openBottomDrawerTab(
+  scopeKey: DockScopeKey,
+  tabOrPanelId: RightDockTab | string,
+  options?: { activate?: boolean; openDrawer?: boolean }
+): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) =>
+    applyOpenBottomDrawerTab(prev, tabOrPanelId, options?.activate ?? true, options?.openDrawer ?? true)
+  );
+}
+
+export function closeBottomDrawerTab(scopeKey: DockScopeKey, tabId: string): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => applyCloseBottomDrawerTab(prev, tabId));
+}
+
+export function setBottomDrawerActiveTab(
+  scopeKey: DockScopeKey,
+  tabId: string | null,
+  options?: { openDrawer?: boolean }
+): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => {
+    if (tabId === null) {
+      return prev.bottomDrawerTabs.length === 0 && prev.bottomDrawerActiveTabId !== null
+        ? { ...prev, bottomDrawerActiveTabId: null }
+        : null;
+    }
+    if (!prev.bottomDrawerTabs.some((t) => t.id === tabId)) return null;
+    const nextVisibility = options?.openDrawer ? 'open' : prev.bottomDrawerVisibility;
+    if (prev.bottomDrawerActiveTabId === tabId && prev.bottomDrawerVisibility === nextVisibility) return null;
+    return { ...prev, bottomDrawerActiveTabId: tabId, bottomDrawerVisibility: nextVisibility };
+  });
+}
+
+export function toggleBottomDrawerPeek(scopeKey: DockScopeKey): BottomDrawerVisibility {
+  const current = getDockScopeState(scopeKey).bottomDrawerVisibility;
+  return setBottomDrawerVisibility(scopeKey, current === 'peek-strip' ? 'open' : 'peek-strip');
+}
+
+export function setSideDockSplit(scopeKey: DockScopeKey, patch: Partial<SideDockSplitState>): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => ({
+    ...prev,
+    sideDockSplit: sanitizeSideDockSplit({ ...prev.sideDockSplit, ...patch }, prev.tabs, prev.activeTabId),
+  }));
+}
+
+export function toggleSideDockSplit(scopeKey: DockScopeKey): SideDockSplitState {
+  return commitScopeUpdate(scopeKey, (prev) => ({
+    ...prev,
+    sideDockSplit: sanitizeSideDockSplit(
+      { ...prev.sideDockSplit, enabled: !prev.sideDockSplit.enabled },
+      prev.tabs,
+      prev.activeTabId
+    ),
+  })).sideDockSplit;
+}
+
+export function setSideDockSplitRatio(scopeKey: DockScopeKey, ratioPct: number): DockScopeState {
+  const clamped = clampSideDockSplitRatio(ratioPct);
+  return commitScopeUpdate(scopeKey, (prev) =>
+    prev.sideDockSplit.ratioPct === clamped && scopesMap.has(scopeKey)
+      ? null
+      : { ...prev, sideDockSplit: { ...prev.sideDockSplit, ratioPct: clamped } }
+  );
+}
+
+export function setSideDockSecondaryTab(
+  scopeKey: DockScopeKey,
+  tabId: string | null,
+  options?: { enableSplit?: boolean }
+): DockScopeState {
+  return commitScopeUpdate(scopeKey, (prev) => {
+    if (tabId !== null && (tabId === prev.activeTabId || !prev.tabs.some((t) => t.id === tabId))) return null;
+    const nextEnabled = options?.enableSplit ?? prev.sideDockSplit.enabled;
+    if (prev.sideDockSplit.secondaryTabId === tabId && prev.sideDockSplit.enabled === nextEnabled) return null;
+    return { ...prev, sideDockSplit: { ...prev.sideDockSplit, enabled: nextEnabled, secondaryTabId: tabId } };
+  });
+}
+
+export function seedDockStateFromLayout(
+  options: SeedDockStateFromLayoutOptions
+): SeedDockStateFromLayoutResult {
+  ensureHydrated();
+  const layoutId = options.layoutId.trim();
+  if (!layoutId || layoutId === 'default') {
+    const restored = restorePreLayoutDockSnapshot(options.scopeKey);
+    return { layoutId: 'default', seededScopes: [], restored: restored.restored };
+  }
+  const targets: DockScopeKey[] = options.scopeKey
+    ? [options.scopeKey]
+    : options.scopeKeys && options.scopeKeys.length > 0
+      ? Array.from(new Set(options.scopeKeys))
+      : Array.from(scopesMap.keys());
+  if (!preLayoutSnapshot) preLayoutSnapshot = { activeLayoutId: layoutId, scopes: new Map() };
+  else preLayoutSnapshot.activeLayoutId = layoutId;
+  const now = Date.now();
+  for (const key of targets) {
+    if (!preLayoutSnapshot.scopes.has(key)) {
+      const existing = scopesMap.get(key);
+      preLayoutSnapshot.scopes.set(key, existing ? cloneScopeState(existing) : null);
+    }
+    const baseline = preLayoutSnapshot.scopes.get(key) ?? getDockScopeState(key);
+    scopesMap.set(key, { ...computeSeededDockScopeState(baseline, options), updatedAt: now });
+  }
+  persistScopes(targets.includes('code') ? scopesMap.get('code') : undefined);
+  notify();
+  return { layoutId, seededScopes: targets, restored: false };
+}
+
+export function restorePreLayoutDockSnapshot(scopeKey?: DockScopeKey): RestorePreLayoutDockResult {
+  ensureHydrated();
+  if (!preLayoutSnapshot) return { restored: false, restoredScopes: [], layoutId: null };
+  const layoutId = preLayoutSnapshot.activeLayoutId;
+  const targets = scopeKey
+    ? preLayoutSnapshot.scopes.has(scopeKey) ? [scopeKey] : []
+    : Array.from(preLayoutSnapshot.scopes.keys());
+  if (targets.length === 0) return { restored: false, restoredScopes: [], layoutId: null };
+  for (const key of targets) {
+    const saved = preLayoutSnapshot.scopes.get(key);
+    if (saved === null) {
+      if (key !== 'code') scopesMap.delete(key);
+    } else if (saved) {
+      scopesMap.set(key, cloneScopeState(saved));
+    }
+    preLayoutSnapshot.scopes.delete(key);
+  }
+  if (preLayoutSnapshot.scopes.size === 0) preLayoutSnapshot = null;
+  persistScopes(targets.includes('code') ? scopesMap.get('code') : undefined);
+  notify();
+  return { restored: true, restoredScopes: targets, layoutId };
+}
+
+export function getPreLayoutDockSnapshotLayoutId(): string | null {
+  ensureHydrated();
+  return preLayoutSnapshot?.activeLayoutId ?? null;
+}
+
+export function resetDockScopeStoreForTest(): void {
+  scopesMap.clear();
+  filesRuntimeSnapshots.clear();
+  preLayoutSnapshot = null;
+  lastFingerprint = null;
+  lastStorageLength = null;
+  storageDirty = false;
+  hydrated = false;
+  notify();
+}

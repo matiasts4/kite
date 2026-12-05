@@ -1,4 +1,5 @@
 import React, { forwardRef, useRef, useEffect, useState, useCallback, useImperativeHandle } from 'react';
+import { markTerminalInputSubmitted } from '../../lib/terminalRegistry';
 import { invokeCommand } from '../../lib/ipc';
 import {
   type TerminalAppearancePrefs,
@@ -468,6 +469,9 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     (data: string, clearSelection = true) => {
       if (!data) return;
       armFastPoll(1000);
+      if (clearSelection && (data.includes('\r') || data.includes('\n'))) {
+        markTerminalInputSubmitted(sessionId, { engine, workspaceId });
+      }
       void invokeCommand('write_terminal', {
         sessionId,
         input: data,
@@ -484,7 +488,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
         );
       }
     },
-    [armFastPoll, immediatePoll, scheduleRender, sessionId]
+    [armFastPoll, engine, immediatePoll, scheduleRender, sessionId, workspaceId]
   );
 
   const pasteTextToTerminal = useCallback(

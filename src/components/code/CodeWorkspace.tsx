@@ -29,7 +29,12 @@ import type {
 import '../views/workspaces.css';
 import './code-workbench.css';
 import { startAgentInboxPolling } from '../../lib/agentInboxLoop';
-import { getActiveAgentTerminals } from '../../lib/terminalRegistry';
+import {
+  getActiveAgentTerminals,
+  isPlainShellEngine,
+  markTerminalRead,
+  type ActiveAgentTerminal,
+} from '../../lib/terminalRegistry';
 import { AGENT_CODENAMES, getNextAgentName, cleanAgentTitle } from '../../lib/agentNames';
 import { collectActiveAgentNames } from './workspaceUtils';
 import { useWorkspaceLayoutState } from './useWorkspaceLayoutState';
@@ -117,7 +122,49 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
   const [spotlightLeafId, setSpotlightLeafId] = useState<string | null>(null);
   const [terminalStatus, setTerminalStatus] = useState<
     Record<string, 'idle' | 'working' | 'needsInput' | 'done' | 'failed'>
-  >({});
+  >(() => {
+    const initial: Record<string, 'idle' | 'working' | 'needsInput' | 'done' | 'failed'> = {};
+    for (const term of getActiveAgentTerminals()) {
+      if (isPlainShellEngine(term.engine)) continue;
+      initial[term.sessionId] =
+        term.state === 'working'
+          ? 'working'
+          : term.state === 'waitingForYou'
+            ? 'needsInput'
+            : term.state === 'done'
+              ? 'done'
+              : 'idle';
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    const mapAgentState = (state?: string, engine?: string | null): TerminalStatus | null => {
+      if (isPlainShellEngine(engine)) return null;
+      if (state === 'working') return 'working';
+      if (state === 'waitingForYou') return 'needsInput';
+      if (state === 'done') return 'done';
+      if (state === 'idle' || state === 'exited') return 'idle';
+      return null;
+    };
+
+    const onTerminalAgentUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<ActiveAgentTerminal>>).detail;
+      const sid = detail?.sessionId;
+      if (!sid) return;
+      const mapped = mapAgentState(detail?.state, detail?.engine);
+      if (mapped === null) {
+        if (detail?.state === 'exited') {
+          setTerminalStatus((prev) => (prev[sid] === 'idle' || !(sid in prev) ? prev : { ...prev, [sid]: 'idle' }));
+        }
+        return;
+      }
+      setTerminalStatus((prev) => (prev[sid] === mapped ? prev : { ...prev, [sid]: mapped }));
+    };
+
+    window.addEventListener('kite:terminal-agent-update', onTerminalAgentUpdate);
+    return () => window.removeEventListener('kite:terminal-agent-update', onTerminalAgentUpdate);
+  }, []);
   const [resumeModalPane, setResumeModalPane] = useState<{
     paneId: string;
     engine: string;
@@ -216,7 +263,39 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
     onSessionsChange,
     requestedTabId,
     onTabRequestedHandled,
+    terminalStatus,
   });
+
+  useEffect(() => {
+    const resolveFocusedSessionId = (): string | null => {
+      if (!activeTab) return null;
+      const leafId = focusedLeafId || activeTab.focusedLeafId || getAllLeaves(activeTab.root)[0]?.id || null;
+      if (!leafId) return null;
+      const leaf = findLeaf(activeTab.root, leafId);
+      return leaf?.occupant.kind === 'terminal' ? leaf.occupant.sessionId : null;
+    };
+
+    const syncFocusedTerminal = () => {
+      const sid = resolveFocusedSessionId();
+      window.dispatchEvent(
+        new CustomEvent('kite:active-terminal-changed', { detail: { sessionId: sid } }),
+      );
+      if (!sid) return;
+      if (typeof document !== 'undefined') {
+        if (document.hidden || document.visibilityState === 'hidden') return;
+        if (typeof document.hasFocus === 'function' && !document.hasFocus()) return;
+      }
+      markTerminalRead(sid);
+    };
+
+    syncFocusedTerminal();
+    window.addEventListener('focus', syncFocusedTerminal);
+    document.addEventListener('visibilitychange', syncFocusedTerminal);
+    return () => {
+      window.removeEventListener('focus', syncFocusedTerminal);
+      document.removeEventListener('visibilitychange', syncFocusedTerminal);
+    };
+  }, [activeTab, focusedLeafId]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
@@ -700,15 +779,19 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
             title={occ.label}
             isFocused={isLeafFocused}
             onStatusChange={(status) => {
-              const mapped: TerminalStatus =
-                status === 'running' || status === 'connecting'
-                  ? 'working'
-                  : status === 'exited'
-                  ? 'done'
-                  : status === 'terminated'
-                  ? 'failed'
-                  : 'idle';
-              setTerminalStatus((prev) => (prev[occ.sessionId] === mapped ? prev : { ...prev, [occ.sessionId]: mapped }));
+              // Do not paint a green/working dot merely because the PTY process is alive.
+              // Live agent working/needsInput/done status flows from terminalRegistry events.
+              if (status === 'terminated') {
+                setTerminalStatus((prev) =>
+                  prev[occ.sessionId] === 'failed' ? prev : { ...prev, [occ.sessionId]: 'failed' },
+                );
+              } else if (status === 'exited') {
+                setTerminalStatus((prev) =>
+                  prev[occ.sessionId] === 'idle' || !(occ.sessionId in prev)
+                    ? prev
+                    : { ...prev, [occ.sessionId]: 'idle' },
+                );
+              }
             }}
           />,
           slotEl,

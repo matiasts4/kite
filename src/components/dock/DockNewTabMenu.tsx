@@ -3,11 +3,9 @@ import type {
   McpAppEntrypointDto,
   SidecarStatusSnapshot,
 } from '../../lib/ipc/pluginRuntime';
-import {
-  type SidePanelAppId,
-  STANDARD_MENU_TABS,
-  APP_MENU_TABS,
-} from './dockConfig';
+import type { ActiveRegionMod } from '../../lib/mods/modTypes';
+import { type StandardMenuTabKind } from './dockConfig';
+import { builtInPanelRegistry, renderModIconGlyph } from '../../lib/panels/builtInPanels';
 import { PuzzleIcon } from '../views/plugins/pluginIcons';
 import '../views/sidecar-panel.css';
 
@@ -16,14 +14,14 @@ export interface DockNewTabMenuProps {
   onClose: () => void;
   highlightedMenuId: string | null;
   setHighlightedMenuId: (id: string | null) => void;
-  onOpenStandardTab: (
-    kind: 'browser' | 'files' | 'diffs' | 'tasks' | 'prompts' | 'subagents' | 'voice-transcript'
-  ) => void;
-  onOpenAppTab: (appId: SidePanelAppId) => void;
+  onOpenStandardTab: (kind: StandardMenuTabKind) => void;
   sidecars?: SidecarStatusSnapshot[];
   onOpenSidecarTab?: (sidecar: SidecarStatusSnapshot) => void;
   mcpAppEntrypoints?: McpAppEntrypointDto[];
   onOpenMcpAppTab?: (entry: McpAppEntrypointDto) => void;
+  regionMods?: ActiveRegionMod[];
+  onOpenModTab?: (entry: ActiveRegionMod) => void;
+  onExploreMods?: () => void;
   menuRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -40,11 +38,13 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
   highlightedMenuId,
   setHighlightedMenuId,
   onOpenStandardTab,
-  onOpenAppTab,
   sidecars = [],
   onOpenSidecarTab,
   mcpAppEntrypoints = [],
   onOpenMcpAppTab,
+  regionMods = [],
+  onOpenModTab,
+  onExploreMods,
   menuRef,
 }) => {
   if (!isOpen) return null;
@@ -73,58 +73,33 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
         </div>
         <div aria-hidden="true" className="ui-menu__rule" />
 
-        {STANDARD_MENU_TABS.map((item) => {
-          const id = `std-${item.kind}`;
+        {builtInPanelRegistry.getStandardMenuPanels().map((def) => {
+          const kind = def.kind as StandardMenuTabKind;
+          const id = `std-${kind}`;
           const isHighlighted = highlightedMenuId === id;
+          const icon = builtInPanelRegistry.resolveTabDef({ id: def.id, kind: def.kind }).renderIcon();
+          const label = def.menuLabel ?? def.title;
           return (
             <div
-              key={item.kind}
+              key={kind}
               role="menuitem"
               tabIndex={-1}
               className="ui-menu__row"
               data-highlighted={isHighlighted ? 'true' : undefined}
               onMouseEnter={() => setHighlightedMenuId(id)}
-              onClick={() => onOpenStandardTab(item.kind)}
+              onClick={() => onOpenStandardTab(kind)}
             >
               <span aria-hidden="true" className="ui-menu__icon">
-                {item.icon}
+                {icon}
               </span>
               <span className="ui-menu__label">
-                <span className="ui-menu__row-title">{item.label}</span>
+                <span className="ui-menu__row-title">{label}</span>
               </span>
-              {item.shortcut && (
+              {def.shortcut && (
                 <span aria-hidden="true" className="ui-menu__shortcut">
-                  {item.shortcut}
+                  {def.shortcut}
                 </span>
               )}
-            </div>
-          );
-        })}
-
-        <div aria-hidden="true" className="ui-menu__rule" />
-        <div className="ui-menu__heading" role="presentation">
-          Apps
-        </div>
-
-        {APP_MENU_TABS.map((item) => {
-          const id = `app-${item.appId}`;
-          const isHighlighted = highlightedMenuId === id;
-          return (
-            <div
-              key={item.appId}
-              role="menuitem"
-              tabIndex={-1}
-              className="ui-menu__row"
-              data-highlighted={isHighlighted ? 'true' : undefined}
-              onMouseEnter={() => setHighlightedMenuId(id)}
-              onClick={() => onOpenAppTab(item.appId)}
-            >
-              <span aria-hidden="true" className="ui-menu__icon">
-                {item.icon}
-              </span>
-              <span className="ui-menu__label">
-                <span className="ui-menu__row-title">{item.label}</span>
-              </span>
             </div>
           );
         })}
@@ -199,6 +174,58 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
                 </div>
               );
             })}
+          </>
+        )}
+
+        {(regionMods.length > 0 || Boolean(onExploreMods)) && (
+          <>
+            <div aria-hidden="true" className="ui-menu__rule" />
+            <div className="ui-menu__heading" role="presentation">
+              Mods
+            </div>
+
+            {regionMods.map((entry) => {
+              const id = `mod-${entry.manifest.id}`;
+              const isHighlighted = highlightedMenuId === id;
+              return (
+                <div
+                  key={entry.manifest.id}
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="ui-menu__row"
+                  data-highlighted={isHighlighted ? 'true' : undefined}
+                  onMouseEnter={() => setHighlightedMenuId(id)}
+                  onClick={() => onOpenModTab?.(entry)}
+                >
+                  <span aria-hidden="true" className="ui-menu__icon">
+                    {renderModIconGlyph(entry.manifest.iconName)}
+                  </span>
+                  <span className="ui-menu__label">
+                    <span className="ui-menu__row-title">{entry.manifest.name}</span>
+                  </span>
+                </div>
+              );
+            })}
+
+            {onExploreMods && (
+              <div
+                key="mod-explore"
+                role="menuitem"
+                tabIndex={-1}
+                className="ui-menu__row"
+                data-testid="dock-new-tab-explore-mods"
+                data-highlighted={highlightedMenuId === 'mod-explore' ? 'true' : undefined}
+                onMouseEnter={() => setHighlightedMenuId('mod-explore')}
+                onClick={() => onExploreMods()}
+              >
+                <span aria-hidden="true" className="ui-menu__icon">
+                  <PuzzleIcon size={13} />
+                </span>
+                <span className="ui-menu__label">
+                  <span className="ui-menu__row-title">Explorar mods...</span>
+                </span>
+              </div>
+            )}
           </>
         )}
       </div>

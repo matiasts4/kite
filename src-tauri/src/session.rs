@@ -40,7 +40,6 @@ pub fn auth_bootstrap() -> serde_json::Value {
         "features": {
             "voice": true,
             "assistant": true,
-            "kiteVerse": true,
             "remote": true
         },
         "includedCredits": 10000,
@@ -131,6 +130,12 @@ fn bootstrap_preferences() -> serde_json::Value {
         .and_then(|v| v.as_str())
         .unwrap_or("kite-light");
 
+    let stored_template = app_state_get(crate::template_catalog::commands::ACTIVE_TEMPLATE_APP_STATE_KEY);
+    let (active_template_id, _) = crate::template_catalog::commands::resolve_active_template_id_at(
+        &crate::template_catalog::store::templates_dir(),
+        stored_template.as_deref(),
+    );
+
     serde_json::json!({
         "schemaVersion": 1,
         "workMode": "code",
@@ -145,6 +150,7 @@ fn bootstrap_preferences() -> serde_json::Value {
         "darkTheme": dark_theme,
         "lightTheme": light_theme,
         "themeCustomizations": saved_theme_json,
+        "activeTemplateId": active_template_id,
         "quitBehavior": "keepSessionsRunning"
     })
 }

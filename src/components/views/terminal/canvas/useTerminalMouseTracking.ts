@@ -375,7 +375,6 @@ export function useTerminalMouseTracking(options: UseTerminalMouseTrackingOption
         openFileInRightDock({
           candidate,
           workspaceId,
-          collapseTree: true,
         });
       }
     };

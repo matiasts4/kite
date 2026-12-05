@@ -49,6 +49,7 @@ export interface UseWorkspaceLayoutStateParams {
   ) => void;
   requestedTabId?: string | null;
   onTabRequestedHandled?: () => void;
+  terminalStatus?: Record<string, 'idle' | 'working' | 'needsInput' | 'done' | 'failed'>;
 }
 
 export function useWorkspaceLayoutState({
@@ -58,6 +59,7 @@ export function useWorkspaceLayoutState({
   onSessionsChange,
   requestedTabId,
   onTabRequestedHandled,
+  terminalStatus,
 }: UseWorkspaceLayoutStateParams) {
   const [layout, setLayout] = useState<WorkspaceLayout>({
     schemaVersion: 2,
@@ -168,12 +170,14 @@ export function useWorkspaceLayoutState({
             const occ = leaf.occupant;
             const wireEngine = occ.engine || occ.runtime?.engine || 'terminal';
             const label = occ.runtime?.agentName || occ.label || occ.runtime?.displayName || 'Terminal';
+            const paneStatus = terminalStatus?.[occ.sessionId] ?? 'idle';
             return {
               id: leaf.id,
               kind: 'terminal',
               label,
               engine: wireEngine,
               agentName: occ.runtime?.agentName,
+              status: paneStatus,
               isFocused: tab.focusedLeafId === leaf.id,
             };
           }
@@ -181,19 +185,38 @@ export function useWorkspaceLayoutState({
             id: leaf.id,
             kind: 'thread',
             label: leaf.occupant.title || 'Chat',
+            status: 'idle',
             isFocused: tab.focusedLeafId === leaf.id,
           };
         });
+        const statusRank: Record<string, number> = {
+          failed: 4,
+          error: 4,
+          needsInput: 3,
+          waiting: 3,
+          working: 2,
+          running: 2,
+          done: 1,
+          idle: 0,
+        };
+        let tabStatus: WorkspaceSessionTab['status'] = 'idle';
+        for (const p of panes) {
+          const st = p.status ?? 'idle';
+          if ((statusRank[st] ?? 0) > (statusRank[tabStatus ?? 'idle'] ?? 0)) {
+            tabStatus = st;
+          }
+        }
         return {
           id: tab.id,
           title: tab.title,
           paneCount: leaves.length,
+          status: tabStatus,
           isActive: tab.id === resolvedActiveId,
           panes,
         };
       })
     );
-  }, [layout, selectedWorkspace?.id, onSessionsChange]);
+  }, [layout, selectedWorkspace?.id, onSessionsChange, terminalStatus]);
 
   useEffect(() => {
     if (!requestedTabId || !selectedWorkspace?.id) return;

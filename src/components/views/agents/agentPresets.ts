@@ -71,18 +71,18 @@ export const RECOMMENDED_SPECIALIST_TEMPLATES: SpecialistAgentPreset[] = [
     roleBadge: 'Release & Clean-Room Gate',
     engine: 'antigravity',
     summary:
-      'Slices dirty trees into Conventional Commits, verifies quality gates, and blocks clean-room leaks before push.',
+      'Slices dirty trees into Conventional Commits, runs active repo checks, and blocks leaks before push.',
     brief:
-      'Prepare safe, reviewable Conventional Commit slices, run proportional verification gates, and enforce clean-room hygiene before any commit or push.',
+      "Prepare safe, reviewable Conventional Commit slices, run the active repository's real verification checks, and enforce repository hygiene before any commit or push.",
   },
   {
     id: 'discovery-architect',
     name: 'Discovery Architect',
-    roleBadge: 'Discovery & ODD Architect',
+    roleBadge: 'Discovery & Planning',
     engine: 'antigravity',
     summary:
-      'Researches features and architecture, drafts clean-room ODD specs, and launches orchestrator threads.',
+      'Researches features and architecture, drafts clean-room specs, and launches orchestrator threads.',
     brief:
-      'Investigate product capabilities, codebase architecture, and docs; produce clean-room Organic Driven Development specs; and launch orchestrator threads when ready.',
+      'Investigate product capabilities, codebase architecture, and docs; produce clean-room specifications aligned with the active workspace; and launch orchestrator threads when requested.',
   },
 ];

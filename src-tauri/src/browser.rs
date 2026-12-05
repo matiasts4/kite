@@ -1,8 +1,10 @@
 use crate::logger::log_trace;
 use crate::persist::body;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
@@ -14,11 +16,47 @@ pub const ERR_UNAVAILABLE: &str = "browser_unavailable";
 
 const MAX_URL_LENGTH: usize = 2048;
 const MAX_BOUNDS_VALUE: f64 = 32768.0;
+const MIN_ZOOM_FACTOR: f64 = 0.5;
+const MAX_ZOOM_FACTOR: f64 = 2.5;
+const ZOOM_STEP: f64 = 0.1;
 /// Parked position for a hidden child webview (matches the UI's hide contract).
 const OFFSCREEN: (f64, f64, f64, f64) = (-10000.0, -10000.0, 1.0, 1.0);
 
 static GLOBAL_BROWSER_OCCLUDED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+fn app_handle_slot() -> &'static Mutex<Option<tauri::AppHandle>> {
+    static CELL: std::sync::OnceLock<Mutex<Option<tauri::AppHandle>>> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(None))
+}
+
+pub fn remember_app_handle(app: &tauri::AppHandle) {
+    if let Ok(mut guard) = app_handle_slot().lock() {
+        *guard = Some(app.clone());
+    }
+}
+
+pub fn cached_app_handle() -> Option<tauri::AppHandle> {
+    app_handle_slot().lock().ok().and_then(|g| g.clone())
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NavigationErrorInfo {
+    pub code: String,
+    pub title: String,
+    pub message: String,
+    pub url: String,
+    pub is_localhost: bool,
+    pub occurred_at_ms: u64,
+}
 
 pub fn is_browser_globally_occluded() -> bool {
     GLOBAL_BROWSER_OCCLUDED.load(std::sync::atomic::Ordering::Relaxed)
@@ -58,6 +96,7 @@ fn offscreen_bounds_for(width: f64, height: f64) -> (f64, f64, f64, f64) {
 pub struct SurfacePlacement {
     pub surface_id: String,
     pub workspace_id: Option<String>,
+    pub owner_thread_id: Option<String>,
     pub label: String,
     pub url: String,
     pub x: f64,
@@ -96,7 +135,13 @@ pub struct SurfaceRecord {
     pub takeover_requested: bool,
     pub isolated: bool,
     pub emulated_viewport: Option<(u32, u32, bool)>,
+    pub navigation_error: Option<NavigationErrorInfo>,
+    pub zoom_factor: f64,
+    pub spawned_popups: Vec<String>,
+    pub applied_position: Option<(f64, f64)>,
     pub applied_size: Option<(f64, f64)>,
+    pub memory_low: bool,
+    pub memory_trim_gen: u64,
 }
 
 pub fn surfaces() -> &'static Mutex<HashMap<String, SurfaceRecord>> {
@@ -195,14 +240,190 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
             "width": w,
             "height": h,
             "mobile": mobile
-        }))
+        })),
+        "navigationError": record.navigation_error,
+        "zoomFactor": record.zoom_factor,
+        "spawnedPopups": record.spawned_popups
     })
+}
+
+/// Maps WebView2 `COREWEBVIEW2_WEB_ERROR_STATUS` codes to a structured Kite navigation error.
+/// Ignores benign statuses (`OPERATION_CANCELED`, `ERROR_HTTP_STATUS_CODE` so server-rendered
+/// 404/500 error overlays like Vite/Next continue rendering normally, and auth challenges).
+pub fn classify_web_error_status(status_code: i32, url: &str) -> Option<NavigationErrorInfo> {
+    if matches!(status_code, 0 | 13 | 14 | 17 | 18) {
+        return None;
+    }
+    let clean_url = browser_urls(url)
+        .map(|(_, display)| display)
+        .unwrap_or_else(|| url.trim().to_string());
+    let host = hostname_of(&clean_url);
+    let is_localhost = transport_of(&clean_url) == "local";
+    let (code, title, message) = match status_code {
+        1 | 2 | 3 | 4 | 5 => (
+            "ERR_CERT_INVALID",
+            "Security certificate error",
+            format!("Could not verify a trusted TLS certificate for {host}."),
+        ),
+        6 => (
+            "ERR_SERVER_UNREACHABLE",
+            "Server unreachable",
+            format!("The server at {host} could not be reached."),
+        ),
+        7 => (
+            "ERR_TIMED_OUT",
+            "Connection timed out",
+            format!("{host} took too long to respond."),
+        ),
+        8 => (
+            "ERR_INVALID_RESPONSE",
+            "Invalid server response",
+            format!("{host} sent an invalid or incomplete HTTP response."),
+        ),
+        9 => (
+            "ERR_CONNECTION_ABORTED",
+            "Connection aborted",
+            format!("The connection to {host} was interrupted before completing."),
+        ),
+        10 => (
+            "ERR_CONNECTION_RESET",
+            "Connection reset",
+            format!("The connection to {host} was reset unexpectedly."),
+        ),
+        11 => (
+            "ERR_INTERNET_DISCONNECTED",
+            "No internet connection",
+            "Check your network connection and try loading this page again.".to_string(),
+        ),
+        12 => {
+            if is_localhost {
+                (
+                    "ERR_CONNECTION_REFUSED",
+                    "Local server isn't running",
+                    format!(
+                        "Nothing is responding at {clean_url}. Start your local dev server or pick a running server below."
+                    ),
+                )
+            } else {
+                (
+                    "ERR_CONNECTION_REFUSED",
+                    "Couldn't connect to server",
+                    format!("{host} refused the connection."),
+                )
+            }
+        }
+        15 => (
+            "ERR_NAME_NOT_RESOLVED",
+            "Site can't be reached",
+            format!("Check if there is a typo in {host}, or verify your DNS/network connection."),
+        ),
+        16 => (
+            "ERR_TOO_MANY_REDIRECTS",
+            "Too many redirects",
+            format!("{host} redirected you too many times."),
+        ),
+        _ => (
+            "ERR_NAVIGATION_FAILED",
+            "Couldn't load this page",
+            format!("Navigation to {clean_url} failed (status {status_code})."),
+        ),
+    };
+    Some(NavigationErrorInfo {
+        code: code.to_string(),
+        title: title.to_string(),
+        message,
+        url: clean_url,
+        is_localhost,
+        occurred_at_ms: now_epoch_ms(),
+    })
+}
+
+pub fn surface_navigation_error(surface_id: &str) -> Option<NavigationErrorInfo> {
+    surfaces()
+        .lock()
+        .unwrap()
+        .get(surface_id)
+        .and_then(|r| r.navigation_error.clone())
+}
+
+pub fn surface_spawned_popups(surface_id: &str) -> Vec<String> {
+    surfaces()
+        .lock()
+        .unwrap()
+        .get(surface_id)
+        .map(|r| r.spawned_popups.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_surface_design_mode(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    enabled: bool,
+) -> Option<Value> {
+    let view = {
+        let mut map = surfaces().lock().unwrap();
+        let record = map.get_mut(surface_id)?;
+        if record.design_mode == enabled {
+            return Some(surface_view(record));
+        }
+        record.design_mode = enabled;
+        record.revision = record.revision.saturating_add(1);
+        surface_view(record)
+    };
+    if let Some(handle) = app {
+        let _ = handle.emit("browser:surface-updated", view.clone());
+    }
+    Some(view)
+}
+
+pub fn record_surface_navigation_error(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    error: Option<NavigationErrorInfo>,
+) -> Option<Value> {
+    let (view, label, should_park_offscreen, rx, ry, rw, rh) = {
+        let mut map = surfaces().lock().unwrap();
+        let record = map.get_mut(surface_id)?;
+        let changed = record.navigation_error != error || (error.is_some() && record.loading);
+        record.navigation_error = error.clone();
+        if error.is_some() {
+            record.loading = false;
+            record.load_seq = record.load_seq.saturating_add(1);
+        }
+        if changed {
+            record.revision = record.revision.saturating_add(1);
+        }
+        let should_park =
+            record.navigation_error.is_some() || !record.visible || is_browser_globally_occluded();
+        (
+            surface_view(record),
+            record.label.clone(),
+            should_park,
+            record.x,
+            record.y,
+            record.width,
+            record.height,
+        )
+    };
+    if let Some(handle) = app {
+        if let Some(webview) = handle.get_webview(&label) {
+            let (px, py, pw, ph) = if should_park_offscreen {
+                offscreen_bounds_for(rw, rh)
+            } else {
+                (rx, ry, rw.max(1.0), rh.max(1.0))
+            };
+            apply_webview_bounds(Some(handle), surface_id, &webview, px, py, pw, ph);
+        }
+        let _ = handle.emit("browser:surface-updated", view.clone());
+    }
+    Some(view)
 }
 
 pub fn placement_of(record: &SurfaceRecord) -> SurfacePlacement {
     SurfacePlacement {
         surface_id: record.surface_id.clone(),
         workspace_id: record.workspace_id.clone(),
+        owner_thread_id: record.owner_thread_id.clone(),
         label: record.label.clone(),
         url: record.url.clone(),
         x: record.x,
@@ -355,7 +576,13 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         takeover_requested: false,
         isolated,
         emulated_viewport: None,
+        navigation_error: None,
+        zoom_factor: 1.0,
+        spawned_popups: Vec::new(),
+        applied_position: None,
         applied_size: None,
+        memory_low: false,
+        memory_trim_gen: 0,
     };
     let placement = placement_of(&record);
     surfaces().lock().unwrap().insert(surface_id, record);
@@ -375,6 +602,7 @@ pub fn navigate_surface(request: &Value) -> Result<SurfacePlacement, String> {
         record.history_index = record.history.len() - 1;
     }
     record.url = url;
+    record.navigation_error = None;
     record.revision = record.revision.saturating_add(1);
     Ok(placement_of(record))
 }
@@ -410,6 +638,11 @@ pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, boo
             | "startDesignMode"
             | "stopDesignMode"
             | "resetViewport"
+            | "openDevTools"
+            | "zoomIn"
+            | "zoomOut"
+            | "zoomReset"
+            | "quoteSelection"
     ) {
         return Err(ERR_INVALID.to_string());
     }
@@ -425,10 +658,15 @@ pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, boo
             record.design_mode = false;
             record.revision = record.revision.saturating_add(1);
         }
+        "reload" => {
+            record.navigation_error = None;
+            record.revision = record.revision.saturating_add(1);
+        }
         "back" => {
             if record.history_index > 0 {
                 record.history_index -= 1;
                 record.url = record.history[record.history_index].clone();
+                record.navigation_error = None;
                 record.revision = record.revision.saturating_add(1);
                 traversed = true;
             }
@@ -437,9 +675,24 @@ pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, boo
             if record.history_index + 1 < record.history.len() {
                 record.history_index += 1;
                 record.url = record.history[record.history_index].clone();
+                record.navigation_error = None;
                 record.revision = record.revision.saturating_add(1);
                 traversed = true;
             }
+        }
+        "zoomIn" => {
+            let next = ((record.zoom_factor + ZOOM_STEP) * 100.0).round() / 100.0;
+            record.zoom_factor = next.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+            record.revision = record.revision.saturating_add(1);
+        }
+        "zoomOut" => {
+            let next = ((record.zoom_factor - ZOOM_STEP) * 100.0).round() / 100.0;
+            record.zoom_factor = next.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+            record.revision = record.revision.saturating_add(1);
+        }
+        "zoomReset" => {
+            record.zoom_factor = 1.0;
+            record.revision = record.revision.saturating_add(1);
         }
         _ => {}
     }
@@ -571,8 +824,8 @@ fn take_inactive_browser_surface_labels(
         if active_surface_id.is_some_and(|sid| sid == record.surface_id) {
             continue;
         }
-        // Protect active background agent tabs from workspace-switch eviction.
-        if record.agent_active || record.paused_for_auth {
+        // Protect active background agent tabs and all thread-owned surfaces from eviction.
+        if record.agent_active || record.paused_for_auth || record.owner_thread_id.is_some() {
             continue;
         }
         let same_workspace = match (normalized_ws, record.workspace_id.as_deref()) {
@@ -590,6 +843,143 @@ fn take_inactive_browser_surface_labels(
         }
     }
     labels
+}
+
+const LOW_MEMORY_TRIM_DELAY_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MemoryTargetAction {
+    RestoreNormalNow,
+    ScheduleLow { gen: u64, label: String },
+    NoOp,
+}
+
+fn plan_memory_usage_transition(surface_id: &str, low: bool) -> MemoryTargetAction {
+    let mut map = surfaces().lock().unwrap();
+    let Some(record) = map.get_mut(surface_id) else {
+        return MemoryTargetAction::NoOp;
+    };
+    if !low {
+        record.memory_trim_gen = record.memory_trim_gen.saturating_add(1);
+        if record.memory_low {
+            record.memory_low = false;
+            return MemoryTargetAction::RestoreNormalNow;
+        }
+        return MemoryTargetAction::NoOp;
+    }
+    if record.memory_low {
+        return MemoryTargetAction::NoOp;
+    }
+    record.memory_trim_gen = record.memory_trim_gen.saturating_add(1);
+    MemoryTargetAction::ScheduleLow {
+        gen: record.memory_trim_gen,
+        label: record.label.clone(),
+    }
+}
+
+fn commit_scheduled_low_memory_trim(surface_id: &str, expected_gen: u64) -> Option<String> {
+    let mut map = surfaces().lock().unwrap();
+    let record = map.get_mut(surface_id)?;
+    let still_backgrounded = !record.visible || is_browser_globally_occluded();
+    if record.memory_trim_gen == expected_gen && !record.memory_low && still_backgrounded {
+        record.memory_low = true;
+        return Some(record.label.clone());
+    }
+    None
+}
+
+fn sync_webview_memory_usage_target_level(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    webview: &tauri::Webview,
+    low: bool,
+) {
+    match plan_memory_usage_transition(surface_id, low) {
+        MemoryTargetAction::RestoreNormalNow => {
+            set_webview_memory_usage_target_level(webview, false);
+        }
+        MemoryTargetAction::ScheduleLow { gen, .. } => {
+            let app_handle = app.clone();
+            let sid = surface_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(LOW_MEMORY_TRIM_DELAY_MS)).await;
+                if let Some(label) = commit_scheduled_low_memory_trim(&sid, gen) {
+                    if let Some(wv) = app_handle.get_webview(&label) {
+                        set_webview_memory_usage_target_level(&wv, true);
+                    }
+                }
+            });
+        }
+        MemoryTargetAction::NoOp => {}
+    }
+}
+
+#[cfg(windows)]
+fn set_webview_memory_usage_target_level(webview: &tauri::Webview, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    let target_level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = webview.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        if let Ok(core) = unsafe { controller.CoreWebView2() } {
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ = unsafe { core19.SetMemoryUsageTargetLevel(target_level) };
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_webview_memory_usage_target_level(_webview: &tauri::Webview, _low: bool) {}
+
+/// Parks every other currently-visible surface offscreen and trims its WebView2 memory target
+/// level to LOW without closing its process, keeping background thread browsers alive.
+fn take_other_visible_surface_targets(
+    active_surface_id: Option<&str>,
+) -> Vec<(String, String, f64, f64)> {
+    let mut map = surfaces().lock().unwrap();
+    let mut targets = Vec::new();
+    for record in map.values_mut() {
+        if active_surface_id.is_some_and(|sid| sid == record.surface_id) {
+            continue;
+        }
+        if record.visible {
+            record.visible = false;
+            record.revision = record.revision.saturating_add(1);
+            targets.push((
+                record.surface_id.clone(),
+                record.label.clone(),
+                record.width,
+                record.height,
+            ));
+        }
+    }
+    targets
+}
+
+fn hide_other_visible_surfaces_except(
+    app: &tauri::AppHandle,
+    active_surface_id: Option<&str>,
+) -> usize {
+    let targets = take_other_visible_surface_targets(active_surface_id);
+    let mut hidden = 0;
+    for (sid, label, rw, rh) in targets {
+        if let Some(webview) = app.get_webview(&label) {
+            let (px, py, pw, ph) = offscreen_bounds_for(rw, rh);
+            apply_webview_bounds(Some(app), &sid, &webview, px, py, pw, ph);
+            sync_webview_memory_usage_target_level(app, &sid, &webview, true);
+            hidden += 1;
+        }
+    }
+    hidden
 }
 
 fn close_inactive_browser_surfaces_except(
@@ -617,7 +1007,20 @@ pub fn close_inactive_browser_surfaces(
     close_inactive_browser_surfaces_except(app, active_workspace_id, None)
 }
 
+#[cfg(windows)]
+fn main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
+    app.and_then(|handle| {
+        handle
+            .get_window("main")
+            .or_else(|| handle.windows().into_values().next())
+    })
+    .and_then(|win| win.scale_factor().ok())
+    .filter(|sf| sf.is_finite() && *sf > 0.0)
+    .unwrap_or(1.0)
+}
+
 fn apply_webview_bounds(
+    app: Option<&tauri::AppHandle>,
     surface_id: &str,
     webview: &tauri::Webview,
     x: f64,
@@ -625,34 +1028,525 @@ fn apply_webview_bounds(
     width: f64,
     height: f64,
 ) {
-    let needs_resize = {
+    let (needs_move, needs_resize) = {
         let mut map = surfaces().lock().unwrap();
         match map.get_mut(surface_id) {
             Some(record) => {
-                let changed = match record.applied_size {
+                let moved = match record.applied_position {
+                    Some((ax, ay)) => (ax - x).abs() >= 0.5 || (ay - y).abs() >= 0.5,
+                    None => true,
+                };
+                if moved {
+                    record.applied_position = Some((x, y));
+                }
+                let resized = match record.applied_size {
                     Some((aw, ah)) => (aw - width).abs() >= 0.5 || (ah - height).abs() >= 0.5,
                     None => true,
                 };
-                if changed {
+                if resized {
                     record.applied_size = Some((width, height));
                 }
-                changed
+                (moved, resized)
             }
-            None => true,
+            None => (true, true),
         }
     };
-    let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+    if !needs_move && !needs_resize {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RECT;
+        let scale = main_window_scale_factor(app);
+        let left = (x * scale).round() as i32;
+        let top = (y * scale).round() as i32;
+        let right = ((x + width.max(1.0)) * scale).round() as i32;
+        let bottom = ((y + height.max(1.0)) * scale).round() as i32;
+        let rect = RECT {
+            left,
+            top,
+            right: right.max(left + 1),
+            bottom: bottom.max(top + 1),
+        };
+        if webview
+            .with_webview(move |platform_wv| {
+                let _ = unsafe { platform_wv.controller().SetBounds(rect) };
+            })
+            .is_ok()
+        {
+            return;
+        }
+    }
+
+    let _ = app;
+    if needs_move {
+        let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+    }
     if needs_resize {
         let _ = webview.set_size(tauri::LogicalSize::new(width, height));
     }
 }
 
+#[cfg(windows)]
+fn set_webview_zoom_factor(webview: &tauri::Webview, zoom: f64) {
+    let clamped = zoom.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+    let _ = webview.with_webview(move |platform_wv| {
+        let _ = unsafe { platform_wv.controller().SetZoomFactor(clamped) };
+    });
+}
+
+#[cfg(not(windows))]
+fn set_webview_zoom_factor(_webview: &tauri::Webview, _zoom: f64) {}
+
+#[cfg(windows)]
+fn open_webview_devtools(webview: &tauri::Webview) {
+    let _ = webview.with_webview(move |platform_wv| {
+        if let Ok(core) = unsafe { platform_wv.controller().CoreWebView2() } {
+            let _ = unsafe { core.OpenDevToolsWindow() };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn open_webview_devtools(_webview: &tauri::Webview) {}
+
+#[cfg(windows)]
+fn clear_webview_profile_data(webview: &tauri::Webview) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile2, ICoreWebView2_13};
+    use webview2_com::ClearBrowsingDataCompletedHandler;
+    use windows::core::Interface;
+
+    let _ = webview.with_webview(move |platform_wv| {
+        if let Ok(core) = unsafe { platform_wv.controller().CoreWebView2() } {
+            if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+                if let Ok(profile) = unsafe { core13.Profile() } {
+                    if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
+                        let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+                        let _ = unsafe { profile2.ClearBrowsingDataAll(&handler) };
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn clear_webview_profile_data(_webview: &tauri::Webview) {}
+
+/// Plans a managed popup child tab inheriting parent workspace, scope, and ownership.
+pub fn open_popup_surface_for_parent(
+    parent_surface_id: &str,
+    raw_url: &str,
+) -> Result<(SurfacePlacement, bool), String> {
+    let (stored_url, _) = browser_urls(raw_url).ok_or_else(|| ERR_INVALID.to_string())?;
+    let parent_meta = {
+        let map = surfaces().lock().unwrap();
+        let parent = map
+            .get(parent_surface_id)
+            .ok_or_else(|| ERR_NOT_FOUND.to_string())?;
+        (
+            parent.descriptor_id.clone(),
+            parent.workspace_id.clone(),
+            parent.owner_kind.clone(),
+            parent.owner_thread_id.clone(),
+            parent.isolated,
+            parent.visible,
+            parent.width,
+            parent.height,
+            parent.owner_kind == "agent" && !parent.takeover_requested,
+        )
+    };
+    let (
+        descriptor_id,
+        workspace_id,
+        owner_kind,
+        owner_thread_id,
+        isolated,
+        parent_visible,
+        width,
+        height,
+        is_agent_controlled,
+    ) = parent_meta;
+
+    if is_agent_controlled {
+        let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+        let decision = crate::browser_policy::evaluate_navigation_url(&stored_url, &policy, &[]);
+        match decision {
+            crate::browser_policy::PolicyDecision::Allow => {}
+            crate::browser_policy::PolicyDecision::Ask { rule_hint, .. }
+                if crate::browser_policy::is_session_approved(
+                    crate::browser_policy::ApprovalKind::Navigation,
+                    &rule_hint,
+                ) => {}
+            crate::browser_policy::PolicyDecision::Deny { reason } => {
+                return Err(format!("popup_blocked: {reason}"));
+            }
+            crate::browser_policy::PolicyDecision::PauseForUser { reason, .. } => {
+                return Err(format!("popup_paused: {reason}"));
+            }
+            crate::browser_policy::PolicyDecision::Ask { reason, .. } => {
+                return Err(format!("popup_requires_approval: {reason}"));
+            }
+        }
+    }
+
+    let popup_id = if owner_kind == "agent" {
+        format!("agent-tab-{}", Uuid::new_v4())
+    } else {
+        Uuid::new_v4().to_string()
+    };
+    let req = json!({
+        "surfaceId": popup_id,
+        "descriptorId": descriptor_id,
+        "workspaceId": workspace_id,
+        "url": stored_url,
+        "visible": false,
+        "ownerKind": owner_kind,
+        "ownerThreadId": owner_thread_id,
+        "isolated": isolated,
+        "bounds": {
+            "x": 0.0,
+            "y": 40.0,
+            "width": width.max(320.0),
+            "height": height.max(240.0)
+        }
+    });
+    let placement = open_surface(&req)?;
+    if let Ok(mut map) = surfaces().lock() {
+        if let Some(parent) = map.get_mut(parent_surface_id) {
+            if !parent.spawned_popups.contains(&placement.surface_id) {
+                parent.spawned_popups.push(placement.surface_id.clone());
+                parent.revision = parent.revision.saturating_add(1);
+            }
+        }
+    }
+    Ok((placement, parent_visible))
+}
+
+async fn handle_child_new_window_request(
+    app: tauri::AppHandle,
+    parent_surface_id: String,
+    raw_url: String,
+) {
+    match open_popup_surface_for_parent(&parent_surface_id, &raw_url) {
+        Ok((placement, should_reveal)) => {
+            if let Err(err) = mount_browser(&app, &placement).await {
+                surfaces().lock().unwrap().remove(&placement.surface_id);
+                log_trace(&format!("browser popup mount failed: {err}"));
+                return;
+            }
+            let _ = app.emit("browser:surface-updated", placement.view.clone());
+            if should_reveal {
+                let _ = app.emit(
+                    "browser:reveal-surface",
+                    json!({
+                        "surfaceId": placement.surface_id,
+                        "workspaceId": placement.workspace_id,
+                        "ownerThreadId": placement.owner_thread_id,
+                        "view": placement.view,
+                    }),
+                );
+            }
+        }
+        Err(reason) => {
+            log_trace(&format!(
+                "browser popup rejected for parent {parent_surface_id} ({raw_url}): {reason}"
+            ));
+            let _ = app.emit(
+                "browser:popup-blocked",
+                json!({
+                    "parentSurfaceId": parent_surface_id,
+                    "url": raw_url,
+                    "reason": reason,
+                }),
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn configure_child_webview_native(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    webview: &tauri::Webview,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2_4,
+    };
+    use webview2_com::{
+        DownloadStartingEventHandler, NavigationCompletedEventHandler,
+        NewWindowRequestedEventHandler,
+    };
+    use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
+
+    let app_for_nav = app.clone();
+    let sid_for_nav = surface_id.to_string();
+    let app_for_popup = app.clone();
+    let sid_for_popup = surface_id.to_string();
+    let app_for_dl = app.clone();
+    let sid_for_dl = surface_id.to_string();
+
+    let _ = webview.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+            return;
+        };
+
+        // 1. Disable Microsoft Edge's built-in error page so Kite renders its own themed view.
+        if let Ok(settings) = unsafe { core.Settings() } {
+            let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(false) };
+        }
+
+        // 2. Intercept NavigationCompleted to capture transport/DNS/TLS/connection failures.
+        let nav_handler = NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut is_success = BOOL(1);
+            let _ = unsafe { args.IsSuccess(&mut is_success) };
+            let mut web_error = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+            let _ = unsafe { args.WebErrorStatus(&mut web_error) };
+
+            let mut current_url = String::new();
+            if let Some(core_wv) = wv {
+                let mut src_pwstr = PWSTR::null();
+                if unsafe { core_wv.Source(&mut src_pwstr) }.is_ok() && !src_pwstr.is_null() {
+                    current_url = unsafe { src_pwstr.to_string() }.unwrap_or_default();
+                    unsafe {
+                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                            src_pwstr.as_ptr() as *const core::ffi::c_void,
+                        ));
+                    }
+                }
+            }
+            if current_url.is_empty() || current_url == "about:blank" {
+                if let Some(known) = surface_url_of(&sid_for_nav) {
+                    current_url = known;
+                }
+            }
+
+            if !is_success.as_bool() {
+                if let Some(err_info) = classify_web_error_status(web_error.0, &current_url) {
+                    let app_clone = app_for_nav.clone();
+                    let sid_clone = sid_for_nav.clone();
+                    tauri::async_runtime::spawn(async move {
+                        record_surface_navigation_error(Some(&app_clone), &sid_clone, Some(err_info));
+                    });
+                }
+            } else {
+                let had_error = surface_navigation_error(&sid_for_nav).is_some();
+                if had_error {
+                    let app_clone = app_for_nav.clone();
+                    let sid_clone = sid_for_nav.clone();
+                    tauri::async_runtime::spawn(async move {
+                        record_surface_navigation_error(Some(&app_clone), &sid_clone, None);
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let mut nav_token: i64 = 0;
+        let _ = unsafe { core.add_NavigationCompleted(&nav_handler, &mut nav_token) };
+
+        // 3. Intercept target="_blank" / window.open() into managed RightDock tabs.
+        let popup_handler = NewWindowRequestedEventHandler::create(Box::new(move |_wv, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let _ = unsafe { args.SetHandled(true) };
+            let mut uri_pwstr = PWSTR::null();
+            if unsafe { args.Uri(&mut uri_pwstr) }.is_ok() && !uri_pwstr.is_null() {
+                let uri = unsafe { uri_pwstr.to_string() }.unwrap_or_default();
+                unsafe {
+                    windows::Win32::System::Com::CoTaskMemFree(Some(
+                        uri_pwstr.as_ptr() as *const core::ffi::c_void,
+                    ));
+                }
+                if !uri.trim().is_empty() {
+                    let app_clone = app_for_popup.clone();
+                    let sid_clone = sid_for_popup.clone();
+                    tauri::async_runtime::spawn(async move {
+                        handle_child_new_window_request(app_clone, sid_clone, uri).await;
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let mut popup_token: i64 = 0;
+        let _ = unsafe { core.add_NewWindowRequested(&popup_handler, &mut popup_token) };
+
+        // 4. Enforce download guardrails via ICoreWebView2_4::add_DownloadStarting.
+        if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
+            let dl_handler = DownloadStartingEventHandler::create(Box::new(move |_wv, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut dl_uri = String::new();
+                if let Ok(op) = unsafe { args.DownloadOperation() } {
+                    let mut uri_pwstr = PWSTR::null();
+                    if unsafe { op.Uri(&mut uri_pwstr) }.is_ok() && !uri_pwstr.is_null() {
+                        dl_uri = unsafe { uri_pwstr.to_string() }.unwrap_or_default();
+                        unsafe {
+                            windows::Win32::System::Com::CoTaskMemFree(Some(
+                                uri_pwstr.as_ptr() as *const core::ffi::c_void,
+                            ));
+                        }
+                    }
+                }
+                let mut result_path = String::new();
+                let mut path_pwstr = PWSTR::null();
+                if unsafe { args.ResultFilePath(&mut path_pwstr) }.is_ok() && !path_pwstr.is_null()
+                {
+                    result_path = unsafe { path_pwstr.to_string() }.unwrap_or_default();
+                    unsafe {
+                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                            path_pwstr.as_ptr() as *const core::ffi::c_void,
+                        ));
+                    }
+                }
+                let filename = std::path::Path::new(&result_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download")
+                    .to_string();
+
+                let (is_agent_controlled, owner_thread_id) = surfaces()
+                    .lock()
+                    .ok()
+                    .and_then(|map| {
+                        map.get(&sid_for_dl).map(|r| {
+                            (
+                                r.owner_kind == "agent" && !r.takeover_requested,
+                                r.owner_thread_id.clone(),
+                            )
+                        })
+                    })
+                    .unwrap_or((false, None));
+
+                let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+                let decision = crate::browser_policy::evaluate_download_request(
+                    &dl_uri,
+                    &filename,
+                    is_agent_controlled,
+                    &policy,
+                );
+
+                match decision {
+                    crate::browser_policy::PolicyDecision::Deny { reason } => {
+                        let _ = unsafe { args.SetCancel(true) };
+                        let _ = unsafe { args.SetHandled(true) };
+                        let _ = app_for_dl.emit(
+                            "browser:download-event",
+                            json!({
+                                "status": "blocked",
+                                "surfaceId": sid_for_dl,
+                                "url": dl_uri,
+                                "filename": filename,
+                                "reason": reason,
+                            }),
+                        );
+                    }
+                    crate::browser_policy::PolicyDecision::Ask { reason, rule_hint } => {
+                        if crate::browser_policy::is_session_approved(
+                            crate::browser_policy::ApprovalKind::Download,
+                            &rule_hint,
+                        ) {
+                            if let Some(ref dir) = policy.download_dir {
+                                let trimmed = dir.trim();
+                                if !trimmed.is_empty() {
+                                    let target_path = std::path::Path::new(trimmed).join(&filename);
+                                    let target_h = HSTRING::from(target_path.to_string_lossy().as_ref());
+                                    let _ = unsafe {
+                                        args.SetResultFilePath(PCWSTR::from_raw(target_h.as_ptr()))
+                                    };
+                                }
+                            }
+                            let _ = app_for_dl.emit(
+                                "browser:download-event",
+                                json!({
+                                    "status": "started",
+                                    "surfaceId": sid_for_dl,
+                                    "url": dl_uri,
+                                    "filename": filename,
+                                }),
+                            );
+                        } else {
+                            let _ = unsafe { args.SetCancel(true) };
+                            let _ = unsafe { args.SetHandled(true) };
+                            let (pending, _rx) = crate::browser_policy::enqueue_approval(
+                                crate::browser_policy::ApprovalKind::Download,
+                                &dl_uri,
+                                &rule_hint,
+                                &reason,
+                                Some(&sid_for_dl),
+                                owner_thread_id.as_deref(),
+                            );
+                            let _ = app_for_dl.emit("browser:approval-requested", &pending);
+                            let _ = app_for_dl.emit(
+                                "browser:download-event",
+                                json!({
+                                    "status": "approval_required",
+                                    "surfaceId": sid_for_dl,
+                                    "url": dl_uri,
+                                    "filename": filename,
+                                    "reason": reason,
+                                    "approvalId": pending.id,
+                                }),
+                            );
+                        }
+                    }
+                    crate::browser_policy::PolicyDecision::Allow
+                    | crate::browser_policy::PolicyDecision::PauseForUser { .. } => {
+                        if let Some(ref dir) = policy.download_dir {
+                            let trimmed = dir.trim();
+                            if !trimmed.is_empty() {
+                                let target_path = std::path::Path::new(trimmed).join(&filename);
+                                let target_h = HSTRING::from(target_path.to_string_lossy().as_ref());
+                                let _ = unsafe {
+                                    args.SetResultFilePath(PCWSTR::from_raw(target_h.as_ptr()))
+                                };
+                            }
+                        }
+                        let _ = app_for_dl.emit(
+                            "browser:download-event",
+                            json!({
+                                "status": "started",
+                                "surfaceId": sid_for_dl,
+                                "url": dl_uri,
+                                "filename": filename,
+                            }),
+                        );
+                    }
+                }
+                Ok(())
+            }));
+            let mut dl_token: i64 = 0;
+            let _ = unsafe { core4.add_DownloadStarting(&dl_handler, &mut dl_token) };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn configure_child_webview_native(
+    _app: &tauri::AppHandle,
+    _surface_id: &str,
+    _webview: &tauri::Webview,
+) {
+}
+
 pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement) -> Result<(), String> {
-    close_inactive_browser_surfaces_except(
-        app,
-        placement.workspace_id.as_deref(),
-        Some(&placement.surface_id),
-    );
+    remember_app_handle(app);
+    if placement.visible {
+        hide_other_visible_surfaces_except(app, Some(&placement.surface_id));
+    }
+    if placement.owner_thread_id.is_none() {
+        close_inactive_browser_surfaces_except(
+            app,
+            placement.workspace_id.as_deref(),
+            Some(&placement.surface_id),
+        );
+    }
     let window = app
         .get_window("main")
         .or_else(|| app.windows().into_values().next())
@@ -664,15 +1558,25 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
         .url
         .parse()
         .map_err(|_| ERR_INVALID.to_string())?;
-    let (x, y, width, height) = if placement.visible && !is_browser_globally_occluded() {
-        (placement.x, placement.y, placement.width.max(1.0), placement.height.max(1.0))
-    } else {
-        offscreen_bounds_for(placement.width, placement.height)
-    };
+    let has_nav_error = surface_navigation_error(&placement.surface_id).is_some();
+    let (x, y, width, height) =
+        if placement.visible && !is_browser_globally_occluded() && !has_nav_error {
+            (placement.x, placement.y, placement.width.max(1.0), placement.height.max(1.0))
+        } else {
+            offscreen_bounds_for(placement.width, placement.height)
+        };
     if let Some(existing) = app.get_webview(&placement.label) {
         let _ = existing.navigate(url);
-        apply_webview_bounds(&placement.surface_id, &existing, x, y, width, height);
-        if placement.visible && !is_browser_globally_occluded() {
+        let is_actively_visible =
+            placement.visible && !is_browser_globally_occluded() && !has_nav_error;
+        apply_webview_bounds(Some(app), &placement.surface_id, &existing, x, y, width, height);
+        sync_webview_memory_usage_target_level(
+            app,
+            &placement.surface_id,
+            &existing,
+            !is_actively_visible,
+        );
+        if is_actively_visible {
             let sid = placement.surface_id.clone();
             let wv = existing.clone();
             tauri::async_runtime::spawn(async move {
@@ -715,11 +1619,22 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
             tauri::LogicalPosition::new(x, y),
             tauri::LogicalSize::new(width, height),
         )
-        .map(|_| {
+        .map(|webview| {
             let mut map = surfaces().lock().unwrap();
             if let Some(record) = map.get_mut(&placement.surface_id) {
+                record.applied_position = Some((x, y));
                 record.applied_size = Some((width, height));
             }
+            drop(map);
+            configure_child_webview_native(app, &placement.surface_id, &webview);
+            let is_actively_visible =
+                placement.visible && !is_browser_globally_occluded() && !has_nav_error;
+            sync_webview_memory_usage_target_level(
+                app,
+                &placement.surface_id,
+                &webview,
+                !is_actively_visible,
+            );
         })
         .map_err(|err| {
             log_trace(&format!("browser webview {} failed: {err}", placement.label));
@@ -767,21 +1682,33 @@ pub async fn update_browser_surface_presentation(
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = present_surface(req)?;
     if placement.visible {
-        close_inactive_browser_surfaces_except(
-            &app,
-            placement.workspace_id.as_deref(),
-            Some(&placement.surface_id),
-        );
+        hide_other_visible_surfaces_except(&app, Some(&placement.surface_id));
+        if placement.owner_thread_id.is_none() {
+            close_inactive_browser_surfaces_except(
+                &app,
+                placement.workspace_id.as_deref(),
+                Some(&placement.surface_id),
+            );
+        }
     }
     match app.get_webview(&placement.label) {
         Some(webview) => {
-            let (x, y, width, height) = if placement.visible && !is_browser_globally_occluded() {
+            let has_nav_error = surface_navigation_error(&placement.surface_id).is_some();
+            let is_actively_visible =
+                placement.visible && !is_browser_globally_occluded() && !has_nav_error;
+            let (x, y, width, height) = if is_actively_visible {
                 (placement.x, placement.y, placement.width.max(1.0), placement.height.max(1.0))
             } else {
                 offscreen_bounds_for(placement.width, placement.height)
             };
-            apply_webview_bounds(&placement.surface_id, &webview, x, y, width, height);
-            if placement.visible && !is_browser_globally_occluded() {
+            apply_webview_bounds(Some(&app), &placement.surface_id, &webview, x, y, width, height);
+            sync_webview_memory_usage_target_level(
+                &app,
+                &placement.surface_id,
+                &webview,
+                !is_actively_visible,
+            );
+            if is_actively_visible {
                 let sid = placement.surface_id.clone();
                 let wv = webview.clone();
                 tauri::async_runtime::spawn(async move {
@@ -798,6 +1725,7 @@ pub async fn update_browser_surface_presentation(
 #[tauri::command]
 pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
     use tauri_plugin_opener::OpenerExt;
+    remember_app_handle(&app);
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let (placement, action, traversed) = control_surface(req)?;
     if action == "openExternal" {
@@ -819,24 +1747,66 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
             .unwrap_or(placement.view);
         return Ok(fresh_view);
     }
+    let zoom_factor = surfaces()
+        .lock()
+        .unwrap()
+        .get(&placement.surface_id)
+        .map(|r| r.zoom_factor)
+        .unwrap_or(1.0);
     match app.get_webview(&placement.label) {
         Some(webview) => match action.as_str() {
             "back" | "forward" if traversed => {
+                if placement.visible && !is_browser_globally_occluded() {
+                    apply_webview_bounds(
+                        Some(&app),
+                        &placement.surface_id,
+                        &webview,
+                        placement.x,
+                        placement.y,
+                        placement.width.max(1.0),
+                        placement.height.max(1.0),
+                    );
+                }
                 if let Ok(url) = placement.url.parse() {
                     let _ = webview.navigate(url);
                 }
             }
             "reload" => {
-                let _ = webview.reload();
+                if placement.visible && !is_browser_globally_occluded() {
+                    apply_webview_bounds(
+                        Some(&app),
+                        &placement.surface_id,
+                        &webview,
+                        placement.x,
+                        placement.y,
+                        placement.width.max(1.0),
+                        placement.height.max(1.0),
+                    );
+                }
+                if let Ok(url) = placement.url.parse() {
+                    let _ = webview.navigate(url);
+                } else {
+                    let _ = webview.reload();
+                }
             }
             "stop" => {
                 let _ = webview.eval("window.stop()");
             }
             "startDesignMode" => {
-                let _ = webview.eval("document.designMode = 'on'");
+                crate::browser_cdp::start_element_picker(&placement.surface_id, &webview).await;
             }
             "stopDesignMode" => {
-                let _ = webview.eval("document.designMode = 'off'");
+                crate::browser_cdp::stop_element_picker(&placement.surface_id, &webview).await;
+            }
+            "openDevTools" => {
+                open_webview_devtools(&webview);
+            }
+            "zoomIn" | "zoomOut" | "zoomReset" => {
+                set_webview_zoom_factor(&webview, zoom_factor);
+            }
+            "quoteSelection" => {
+                crate::browser_cdp::quote_page_selection(&app, &placement.surface_id, &webview)
+                    .await;
             }
             _ => {}
         },
@@ -846,7 +1816,7 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
             mount_browser(&app, &placement).await?;
             if action == "startDesignMode" {
                 if let Some(webview) = app.get_webview(&placement.label) {
-                    let _ = webview.eval("document.designMode = 'on'");
+                    crate::browser_cdp::start_element_picker(&placement.surface_id, &webview).await;
                 }
             }
         }
@@ -881,13 +1851,36 @@ pub fn read_browser_surface(request: Option<Value>) -> Result<Value, String> {
 // ============================================================================
 
 pub fn list_surface_views(workspace_id: Option<&str>) -> Vec<Value> {
-    let normalized = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    list_surface_views_scoped(workspace_id, None, None)
+}
+
+pub fn list_surface_views_scoped(
+    workspace_id: Option<&str>,
+    owner_thread_id: Option<&str>,
+    scope: Option<&str>,
+) -> Vec<Value> {
+    let normalized_ws = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    let normalized_thread = owner_thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let normalized_scope = scope.map(str::trim).filter(|s| !s.is_empty());
     let map = surfaces().lock().unwrap();
     let mut views: Vec<(String, Value)> = map
         .values()
-        .filter(|r| match normalized {
-            Some(ws) => r.workspace_id.as_deref() == Some(ws) || r.owner_kind == "agent",
-            None => true,
+        .filter(|r| {
+            if let Some(tid) = normalized_thread {
+                return r.owner_thread_id.as_deref() == Some(tid);
+            }
+            if normalized_scope == Some("thread") {
+                return false;
+            }
+            if normalized_scope == Some("code") {
+                if r.owner_thread_id.is_some() && r.owner_kind != "agent" {
+                    return false;
+                }
+            }
+            match normalized_ws {
+                Some(ws) => r.workspace_id.as_deref() == Some(ws) || r.owner_kind == "agent",
+                None => true,
+            }
         })
         .map(|r| (r.surface_id.clone(), surface_view(r)))
         .collect();
@@ -1121,6 +2114,7 @@ pub async fn open_or_navigate_agent_surface(
                     record.history_index = record.history.len() - 1;
                 }
                 record.url = stored_url.clone();
+                record.navigation_error = None;
                 record.owner_kind = "agent".to_string();
                 record.agent_active = true;
                 record.takeover_requested = false;
@@ -1142,6 +2136,7 @@ pub async fn open_or_navigate_agent_surface(
                         json!({
                             "surfaceId": placement.surface_id,
                             "workspaceId": placement.workspace_id,
+                            "ownerThreadId": placement.owner_thread_id,
                             "view": placement.view,
                         }),
                     );
@@ -1159,6 +2154,7 @@ pub async fn open_or_navigate_agent_surface(
                     json!({
                         "surfaceId": placement.surface_id,
                         "workspaceId": placement.workspace_id,
+                        "ownerThreadId": placement.owner_thread_id,
                         "view": placement.view,
                     }),
                 );
@@ -1210,6 +2206,7 @@ pub async fn open_or_navigate_agent_surface(
             json!({
                 "surfaceId": placement.surface_id,
                 "workspaceId": placement.workspace_id,
+                "ownerThreadId": placement.owner_thread_id,
                 "view": placement.view,
             }),
         );
@@ -1219,10 +2216,23 @@ pub async fn open_or_navigate_agent_surface(
 
 #[tauri::command]
 pub fn list_browser_surfaces(request: Option<Value>) -> Result<Value, String> {
-    let ws = body(&request)
-        .and_then(|req| req.get("workspaceId").and_then(Value::as_str))
+    let req = body(&request);
+    let ws = req
+        .and_then(|r| r.get("workspaceId").and_then(Value::as_str))
         .map(str::to_string);
-    Ok(json!({ "surfaces": list_surface_views(ws.as_deref()) }))
+    let owner_thread_id = req
+        .and_then(|r| r.get("ownerThreadId").and_then(Value::as_str))
+        .map(str::to_string);
+    let scope = req
+        .and_then(|r| r.get("scope").and_then(Value::as_str))
+        .map(str::to_string);
+    Ok(json!({
+        "surfaces": list_surface_views_scoped(
+            ws.as_deref(),
+            owner_thread_id.as_deref(),
+            scope.as_deref(),
+        )
+    }))
 }
 
 #[tauri::command]
@@ -1321,7 +2331,7 @@ pub fn set_browser_global_occlusion(
         .unwrap_or(false);
     GLOBAL_BROWSER_OCCLUDED.store(occluded, std::sync::atomic::Ordering::Relaxed);
 
-    let targets: Vec<(String, String, f64, f64, f64, f64)> = {
+    let targets: Vec<(String, String, f64, f64, f64, f64, bool)> = {
         let map = surfaces().lock().unwrap();
         map.values()
             .filter(|record| record.visible)
@@ -1333,22 +2343,24 @@ pub fn set_browser_global_occlusion(
                     record.y,
                     record.width,
                     record.height,
+                    record.navigation_error.is_some(),
                 )
             })
             .collect()
     };
 
     let mut affected = 0usize;
-    for (sid, label, rx, ry, rw, rh) in targets {
+    for (sid, label, rx, ry, rw, rh, has_nav_error) in targets {
         if let Some(webview) = app.get_webview(&label) {
-            let (px, py, pw, ph) = if occluded {
+            let (px, py, pw, ph) = if occluded || has_nav_error {
                 offscreen_bounds_for(rw, rh)
             } else {
                 (rx, ry, rw.max(1.0), rh.max(1.0))
             };
-            apply_webview_bounds(&sid, &webview, px, py, pw, ph);
+            apply_webview_bounds(Some(&app), &sid, &webview, px, py, pw, ph);
+            sync_webview_memory_usage_target_level(&app, &sid, &webview, occluded || has_nav_error);
             affected += 1;
-            if !occluded {
+            if !occluded && !has_nav_error {
                 let wv = webview.clone();
                 tauri::async_runtime::spawn(async move {
                     crate::browser_cdp::clear_auto_background_viewport_emulation(&sid, &wv).await;
@@ -1418,6 +2430,38 @@ pub fn resolve_browser_approval(
 }
 
 #[tauri::command]
+pub fn get_browser_policy(_request: Option<Value>) -> Result<Value, String> {
+    let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+    Ok(json!({ "ok": true, "policy": policy }))
+}
+
+#[tauri::command]
+pub async fn clear_browser_session_data(
+    app: tauri::AppHandle,
+    _request: Option<Value>,
+) -> Result<Value, String> {
+    let labels: Vec<(String, String)> = {
+        let map = surfaces().lock().unwrap();
+        map.values()
+            .map(|r| (r.surface_id.clone(), r.label.clone()))
+            .collect()
+    };
+    let mut cleared = 0usize;
+    let mut cleared_profile = false;
+    for (sid, label) in labels {
+        if let Some(webview) = app.get_webview(&label) {
+            if !cleared_profile {
+                clear_webview_profile_data(&webview);
+                cleared_profile = true;
+            }
+            let _ = crate::browser_cdp::clear_surface_storage(&sid, &webview).await;
+            cleared += 1;
+        }
+    }
+    Ok(json!({ "ok": true, "clearedSurfaces": cleared, "clearedProfile": cleared_profile }))
+}
+
+#[tauri::command]
 pub fn update_browser_policy(
     app: tauri::AppHandle,
     request: Option<Value>,
@@ -1461,8 +2505,42 @@ pub fn update_browser_policy(
     if let Some(eval_domain) = req.get("allowJsEvalDomain").and_then(Value::as_str) {
         crate::browser_policy::allow_js_eval_for_domain(&mut policy, eval_domain);
     }
+    if let Some(rm_eval_domain) = req.get("removeJsEvalDomain").and_then(Value::as_str) {
+        crate::browser_policy::remove_js_eval_domain(&mut policy, rm_eval_domain);
+    }
     if let Some(rm_pattern) = req.get("removeRule").and_then(Value::as_str) {
         crate::browser_policy::remove_rule(&mut policy, rm_pattern);
+    }
+    if let Some(dl_allow) = req.get("addDownloadAllowRule").and_then(Value::as_str) {
+        crate::browser_policy::add_or_update_download_rule(
+            &mut policy,
+            dl_allow,
+            crate::browser_policy::PolicyDecision::Allow,
+        );
+    }
+    if let Some(dl_deny) = req.get("addDownloadDenyRule").and_then(Value::as_str) {
+        crate::browser_policy::add_or_update_download_rule(
+            &mut policy,
+            dl_deny,
+            crate::browser_policy::PolicyDecision::Deny {
+                reason: "Download blocked by browser policy".to_string(),
+            },
+        );
+    }
+    if let Some(rm_dl) = req.get("removeDownloadRule").and_then(Value::as_str) {
+        crate::browser_policy::remove_download_rule(&mut policy, rm_dl);
+    }
+    if let Some(dl_dir_val) = req.get("downloadDir") {
+        if dl_dir_val.is_null() {
+            policy.download_dir = None;
+        } else if let Some(dir_str) = dl_dir_val.as_str() {
+            let trimmed = dir_str.trim();
+            policy.download_dir = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
     }
 
     crate::browser_policy::save_policy_to_disk(&policy)?;
@@ -2054,6 +3132,264 @@ mod tests {
         .unwrap();
         assert!(cleared.view["emulatedViewport"].is_null());
 
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn scoped_surface_listing_isolates_threads_and_code_mode() {
+        let _guard = browser_test_lock();
+        let sid_a = "test-scoped-thread-a";
+        let sid_b = "test-scoped-thread-b";
+        let sid_code = "test-scoped-code";
+
+        let _ = open_surface(&json!({
+            "surfaceId": sid_a,
+            "descriptorId": "desc-thread-a",
+            "workspaceId": "ws-shared",
+            "ownerThreadId": "thread-a",
+            "url": "http://localhost:3001/",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let _ = open_surface(&json!({
+            "surfaceId": sid_b,
+            "descriptorId": "desc-thread-b",
+            "workspaceId": "ws-shared",
+            "ownerThreadId": "thread-b",
+            "url": "http://localhost:3002/",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let _ = open_surface(&json!({
+            "surfaceId": sid_code,
+            "descriptorId": "desc-code",
+            "workspaceId": "ws-shared",
+            "url": "http://localhost:3003/",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        let only_a = list_surface_views_scoped(Some("ws-shared"), Some("thread-a"), Some("thread"));
+        assert_eq!(only_a.len(), 1);
+        assert_eq!(only_a[0]["surfaceId"], sid_a);
+
+        let only_b = list_surface_views_scoped(Some("ws-shared"), Some("thread-b"), Some("thread"));
+        assert_eq!(only_b.len(), 1);
+        assert_eq!(only_b[0]["surfaceId"], sid_b);
+
+        let empty_thread = list_surface_views_scoped(Some("ws-shared"), None, Some("thread"));
+        assert!(empty_thread.is_empty());
+
+        let only_code = list_surface_views_scoped(Some("ws-shared"), None, Some("code"));
+        assert!(only_code.iter().any(|v| v["surfaceId"] == sid_code));
+        assert!(!only_code.iter().any(|v| v["surfaceId"] == sid_a));
+        assert!(!only_code.iter().any(|v| v["surfaceId"] == sid_b));
+
+        surfaces().lock().unwrap().remove(sid_a);
+        surfaces().lock().unwrap().remove(sid_b);
+        surfaces().lock().unwrap().remove(sid_code);
+    }
+
+    #[test]
+    fn thread_owned_surfaces_survive_eviction_and_park_offscreen_when_another_surface_shows() {
+        let _guard = browser_test_lock();
+        let sid_a = "test-live-thread-a";
+        let sid_b = "test-live-thread-b";
+
+        let p_a = open_surface(&json!({
+            "surfaceId": sid_a,
+            "descriptorId": "desc-live-a",
+            "workspaceId": "ws-alpha",
+            "ownerThreadId": "thread-live-a",
+            "url": "http://localhost:4173/a",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let p_b = open_surface(&json!({
+            "surfaceId": sid_b,
+            "descriptorId": "desc-live-b",
+            "workspaceId": "ws-beta",
+            "ownerThreadId": "thread-live-b",
+            "url": "http://localhost:4173/b",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        // Thread-owned surfaces must never be evicted by workspace switching.
+        let evicted = take_inactive_browser_surface_labels(Some("ws-beta"), Some(sid_b));
+        assert!(!evicted.contains(&p_a.label));
+        assert!(!evicted.contains(&p_b.label));
+
+        // Revealing thread B parks thread A offscreen (visible = false) while keeping A alive in surfaces().
+        let parked = take_other_visible_surface_targets(Some(sid_b));
+        assert!(parked.iter().any(|(sid, _, _, _)| sid == sid_a));
+        assert!(!parked.iter().any(|(sid, _, _, _)| sid == sid_b));
+
+        let view_a = read_surface(&json!({ "target": target(sid_a, "desc-live-a") }))
+            .unwrap()
+            .view;
+        assert_eq!(view_a["visible"], false);
+        assert_eq!(view_a["displayUrl"], "http://localhost:4173/a");
+
+        surfaces().lock().unwrap().remove(sid_a);
+        surfaces().lock().unwrap().remove(sid_b);
+    }
+
+    #[test]
+    fn debounced_low_memory_trim_cancels_on_rapid_foreground_and_commits_when_still_hidden() {
+        let _guard = browser_test_lock();
+        GLOBAL_BROWSER_OCCLUDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let sid = "test-debounced-low-mem";
+        let opened = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-debounced-mem",
+            "workspaceId": "ws-alpha",
+            "ownerThreadId": "thread-debounced",
+            "url": "http://localhost:4173/mem",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        // Foregrounding while already NORMAL is a pure no-op (zero Win32 COM stall).
+        assert_eq!(plan_memory_usage_transition(sid, false), MemoryTargetAction::NoOp);
+
+        // Backgrounding schedules a debounced LOW transition.
+        let _ = present_surface(&json!({
+            "target": target(sid, "desc-debounced-mem"),
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let gen1 = match plan_memory_usage_transition(sid, true) {
+            MemoryTargetAction::ScheduleLow { gen, label } => {
+                assert_eq!(label, opened.label);
+                gen
+            }
+            other => panic!("expected ScheduleLow, got {other:?}"),
+        };
+
+        // Rapid switch back to foreground cancels the pending LOW timer without RestoreNormalNow.
+        let _ = present_surface(&json!({
+            "target": target(sid, "desc-debounced-mem"),
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        assert_eq!(plan_memory_usage_transition(sid, false), MemoryTargetAction::NoOp);
+        assert_eq!(commit_scheduled_low_memory_trim(sid, gen1), None);
+
+        // Backgrounding again and letting the timer fire commits memory_low = true.
+        let _ = present_surface(&json!({
+            "target": target(sid, "desc-debounced-mem"),
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let gen2 = match plan_memory_usage_transition(sid, true) {
+            MemoryTargetAction::ScheduleLow { gen, .. } => gen,
+            other => panic!("expected ScheduleLow, got {other:?}"),
+        };
+        assert_eq!(commit_scheduled_low_memory_trim(sid, gen2), Some(opened.label));
+
+        // Duplicate hide while already LOW is a no-op; returning to foreground restores NORMAL once.
+        assert_eq!(plan_memory_usage_transition(sid, true), MemoryTargetAction::NoOp);
+        assert_eq!(plan_memory_usage_transition(sid, false), MemoryTargetAction::RestoreNormalNow);
+        assert_eq!(plan_memory_usage_transition(sid, false), MemoryTargetAction::NoOp);
+
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn classifies_web_error_statuses_and_tracks_navigation_error_lifecycle() {
+        let _guard = browser_test_lock();
+        // Benign or HTTP-body statuses must NOT replace server-rendered error pages.
+        assert!(classify_web_error_status(0, "http://localhost:3000").is_none());
+        assert!(classify_web_error_status(13, "http://localhost:3000/404").is_none());
+        assert!(classify_web_error_status(14, "http://localhost:3000").is_none());
+
+        let local_refused = classify_web_error_status(12, "http://localhost:5173/app")
+            .expect("connection refused classified");
+        assert_eq!(local_refused.code, "ERR_CONNECTION_REFUSED");
+        assert!(local_refused.is_localhost);
+        assert!(local_refused.title.contains("Local server"));
+
+        let dns_err = classify_web_error_status(15, "https://missing.example.invalid/")
+            .expect("DNS error classified");
+        assert_eq!(dns_err.code, "ERR_NAME_NOT_RESOLVED");
+        assert!(!dns_err.is_localhost);
+
+        let sid = "test-nav-error-lifecycle";
+        let _ = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-nav-err",
+            "url": "http://localhost:5173/app",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        let err_view = record_surface_navigation_error(None, sid, Some(local_refused.clone()))
+            .expect("error view");
+        assert_eq!(err_view["navigationError"]["code"], "ERR_CONNECTION_REFUSED");
+        assert_eq!(surface_navigation_error(sid), Some(local_refused));
+
+        // Reload clears navigationError cleanly.
+        let (reloaded, action, _) = control_surface(&json!({
+            "target": target(sid, "desc-nav-err"),
+            "action": "reload"
+        }))
+        .unwrap();
+        assert_eq!(action, "reload");
+        assert!(reloaded.view["navigationError"].is_null());
+        assert!(surface_navigation_error(sid).is_none());
+
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn zoom_controls_clamp_and_reset_and_popup_inherits_parent_scope() {
+        let _guard = browser_test_lock();
+        let sid = "test-zoom-popup-parent";
+        let _ = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-zoom-popup",
+            "workspaceId": "ws-popup",
+            "ownerThreadId": "thread-popup-1",
+            "url": "http://localhost:5173/home",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        let (z1, _, _) = control_surface(&json!({
+            "target": target(sid, "desc-zoom-popup"),
+            "action": "zoomIn"
+        }))
+        .unwrap();
+        assert_eq!(z1.view["zoomFactor"], 1.1);
+
+        let (z2, _, _) = control_surface(&json!({
+            "target": target(sid, "desc-zoom-popup"),
+            "action": "zoomReset"
+        }))
+        .unwrap();
+        assert_eq!(z2.view["zoomFactor"], 1.0);
+
+        let (popup, parent_visible) =
+            open_popup_surface_for_parent(sid, "https://docs.example.com/guide")
+                .expect("popup opens");
+        assert!(parent_visible);
+        assert_eq!(popup.workspace_id.as_deref(), Some("ws-popup"));
+        assert_eq!(popup.owner_thread_id.as_deref(), Some("thread-popup-1"));
+        assert_eq!(surface_spawned_popups(sid), vec![popup.surface_id.clone()]);
+
+        surfaces().lock().unwrap().remove(&popup.surface_id);
         surfaces().lock().unwrap().remove(sid);
     }
 }

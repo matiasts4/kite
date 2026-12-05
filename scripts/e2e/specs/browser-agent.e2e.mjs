@@ -468,6 +468,10 @@ export async function run(ctx) {
     );
     const freezeBackdrop = page.locator('[data-testid="browser-freeze-backdrop"] img');
     await freezeBackdrop.waitFor({ state: 'visible', timeout: 8_000 });
+    const freezeFit = await freezeBackdrop.evaluate((el) => getComputedStyle(el).objectFit);
+    if (freezeFit === 'cover') {
+      throw new Error(`Expected freeze backdrop img to avoid zoom/crop object-fit: cover, got: ${freezeFit}`);
+    }
     await captureArtifactScreenshot(page, artifactsDir, '04b-browser-resource-popover-1366x840');
 
     await resourceBadge.click();
@@ -546,6 +550,126 @@ export async function run(ctx) {
       { timeout: 10_000, polling: 150 },
     );
     await captureArtifactScreenshot(page, artifactsDir, '06-browser-screenshot-captured-1366x840');
+
+    // 7b. Verify new CDP agent tools: emulate (dark mode + reset), storage (redacted), and metrics.
+    const emulateRes = await invokeBrowserAgent(page, {
+      action: 'emulate',
+      surfaceId: openedSurfaceId,
+      sessionId: 'e2e-browser-sess',
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+    });
+    if (!emulateRes?.ok || !Array.isArray(emulateRes.applied) || !emulateRes.applied.includes('media')) {
+      throw new Error(`Expected emulate media to succeed, got: ${JSON.stringify(emulateRes)}`);
+    }
+    const darkCheck = await invokeBrowserAgent(page, {
+      action: 'eval',
+      surfaceId: openedSurfaceId,
+      sessionId: 'e2e-browser-sess',
+      script: '(() => { localStorage.setItem("theme", "dark"); localStorage.setItem("auth_token", "secret-val"); return window.matchMedia("(prefers-color-scheme: dark)").matches; })()',
+    });
+    if (!darkCheck?.ok || darkCheck?.value !== true) {
+      throw new Error(`Expected prefers-color-scheme: dark match=true after emulate, got: ${JSON.stringify(darkCheck)}`);
+    }
+    const storageRes = await invokeBrowserAgent(page, {
+      action: 'storage',
+      op: 'get',
+      kind: 'local',
+      surfaceId: openedSurfaceId,
+      sessionId: 'e2e-browser-sess',
+    });
+    const authEntry = Array.isArray(storageRes?.localStorage)
+      ? storageRes.localStorage.find((e) => e.key === 'auth_token')
+      : null;
+    if (!storageRes?.ok || !authEntry || authEntry.value !== '[REDACTED]') {
+      throw new Error(`Expected storage auth_token to be [REDACTED], got: ${JSON.stringify(storageRes)}`);
+    }
+    const metricsRes = await invokeBrowserAgent(page, {
+      action: 'metrics',
+      surfaceId: openedSurfaceId,
+      sessionId: 'e2e-browser-sess',
+    });
+    if (!metricsRes?.ok || !(metricsRes?.metrics?.domNodes > 0)) {
+      throw new Error(`Expected metrics.domNodes > 0, got: ${JSON.stringify(metricsRes)}`);
+    }
+    await invokeBrowserAgent(page, {
+      action: 'emulate',
+      surfaceId: openedSurfaceId,
+      sessionId: 'e2e-browser-sess',
+      reset: true,
+    });
+
+    // 7c. Verify custom Kite navigation error screen renders on unreachable localhost port (no Edge error page).
+    const unreachableOpenPromise = invokeBrowserAgent(page, {
+      action: 'open',
+      surfaceId: openedSurfaceId,
+      url: 'http://127.0.0.1:59999/',
+      waitUntil: 'none',
+      includeSnapshot: false,
+      waitForApproval: true,
+      threadId: 'e2e-browser-thread',
+      sessionId: 'e2e-browser-sess',
+    });
+    const navApprovalBanner = page.locator('[data-testid="browser-approval-banner"]');
+    await navApprovalBanner.waitFor({ state: 'visible', timeout: 10_000 });
+    const navAllowOnceBtn = page.locator('[data-testid="browser-approval-allow-once"]');
+    await assertVisibleAndClickableRect(navAllowOnceBtn, 'Domain approval Allow Once for closed port');
+    await navAllowOnceBtn.click();
+    await unreachableOpenPromise;
+
+    const navErrCard = page.locator('[data-testid="browser-navigation-error"]');
+    await navErrCard.waitFor({ state: 'visible', timeout: 15_000 });
+    const navErrText = (await navErrCard.textContent()) || '';
+    if (!navErrText.includes('ERR_CONNECTION_REFUSED') && !navErrText.includes('ERR_')) {
+      throw new Error(`Expected structured ERR_* code in Kite navigation error card, got: ${navErrText}`);
+    }
+    await assertNoHorizontalOverflow(page, 'BrowserView navigation error 1366x840');
+    await captureArtifactScreenshot(page, artifactsDir, '08-browser-nav-error-1366x840');
+
+    // Recover cleanly back to target page before compact viewport check.
+    await invokeBrowserAgent(page, {
+      action: 'open',
+      surfaceId: openedSurfaceId,
+      url: target.url,
+      waitUntil: 'load',
+      includeSnapshot: false,
+      threadId: 'e2e-browser-thread',
+      sessionId: 'e2e-browser-sess',
+    });
+    await navErrCard.waitFor({ state: 'hidden', timeout: 10_000 });
+
+    // 7d. Verify Settings -> Navegador tab renders cleanly with zero overflow.
+    const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"]');
+    await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button');
+    await settingsBtn.click();
+    const settingsDialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
+    await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
+    const browserSettingsNav = settingsDialog.locator('button[data-settings-nav="browser"]');
+    await assertVisibleAndClickableRect(browserSettingsNav, 'Settings Navegador nav button');
+    await browserSettingsNav.click();
+    const browserSettingsTab = settingsDialog.locator('[data-testid="settings-browser-tab"]');
+    await browserSettingsTab.waitFor({ state: 'visible', timeout: 8_000 });
+    const denyBtnGeometry = await browserSettingsTab.evaluate((root) => {
+      const btn = root.querySelector('[data-testid="browser-domain-deny-btn"]');
+      const card = btn ? btn.closest('.ui-card') : null;
+      if (!btn || !card) return null;
+      const b = btn.getBoundingClientRect();
+      const c = card.getBoundingClientRect();
+      return { btnWidth: b.width, btnRight: b.right, cardRight: c.right };
+    });
+    if (
+      !denyBtnGeometry ||
+      denyBtnGeometry.btnWidth < 60 ||
+      denyBtnGeometry.btnRight > denyBtnGeometry.cardRight + 1
+    ) {
+      throw new Error(`Expected Bloquear button inside .ui-card without overflow, got: ${JSON.stringify(denyBtnGeometry)}`);
+    }
+    await assertNoHorizontalOverflow(page, 'Settings Browser tab 1366x840', ['.application-settings-pane']);
+    await captureArtifactScreenshot(page, artifactsDir, '09-settings-browser-1366x840');
+    const closeSettingsBtn = settingsDialog.locator('button.settings-modal-close');
+    await assertVisibleAndClickableRect(closeSettingsBtn, 'Close Settings button');
+    await closeSettingsBtn.click();
+    await settingsDialog.waitFor({ state: 'hidden', timeout: 5_000 });
 
     // 8. Verify compact 960x680 geometry with zero overflow or clipped controls.
     await page.setViewportSize({ width: 960, height: 680 });

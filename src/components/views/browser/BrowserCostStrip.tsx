@@ -5,6 +5,7 @@ import { formatPercent, formatUsdCompact } from '../../../lib/contextMonitor';
 export interface BrowserCostStripProps {
   summary: BrowserCostSummaryView | null;
   visible: boolean;
+  ariaLabel?: string;
   onRefresh?: () => void;
   onOpenSettings?: () => void;
 }
@@ -12,6 +13,7 @@ export interface BrowserCostStripProps {
 export const BrowserCostStrip: React.FC<BrowserCostStripProps> = ({
   summary,
   visible,
+  ariaLabel = 'Browser Cost Telemetry',
   onRefresh,
   onOpenSettings,
 }) => {
@@ -27,7 +29,7 @@ export const BrowserCostStrip: React.FC<BrowserCostStripProps> = ({
       className="browser-cost-strip"
       data-testid="browser-cost-strip"
       role="region"
-      aria-label="Browser Cost Telemetry"
+      aria-label={ariaLabel}
     >
       <div className="browser-cost-strip__metrics">
         <span className="browser-cost-strip__primary">

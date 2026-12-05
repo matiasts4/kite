@@ -518,4 +518,195 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
       );
     });
   });
+
+  it('scopes listBrowserSurfaces and isolates tabs strictly by thread scopeKey', async () => {
+    const tabThreadA = makeSurface({
+      surfaceId: 'tab-thread-a',
+      descriptorId: 'desc-a',
+      workspaceId: 'ws-shared',
+      ownerThreadId: 'thread-a',
+      title: 'Thread A Preview',
+    });
+    const tabThreadB = makeSurface({
+      surfaceId: 'tab-thread-b',
+      descriptorId: 'desc-b',
+      workspaceId: 'ws-shared',
+      ownerThreadId: 'thread-b',
+      title: 'Thread B Preview',
+    });
+
+    ipcMocks.listBrowserSurfaces.mockImplementation(
+      async (_ws: string | null, opts?: { ownerThreadId?: string | null; scope?: string }) => {
+        if (opts?.ownerThreadId === 'thread-a') return { surfaces: [tabThreadA] };
+        if (opts?.ownerThreadId === 'thread-b') return { surfaces: [tabThreadB] };
+        return { surfaces: [] };
+      }
+    );
+
+    const { rerender } = render(
+      <BrowserView workspaceId="ws-shared" scopeKey="thread:thread-a" />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-thread-a')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('browser-tab-tab-thread-b')).toBeNull();
+    expect(ipcMocks.listBrowserSurfaces).toHaveBeenCalledWith('ws-shared', {
+      ownerThreadId: 'thread-a',
+      scope: 'thread',
+    });
+
+    rerender(<BrowserView workspaceId="ws-shared" scopeKey="thread:thread-b" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-thread-b')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('browser-tab-tab-thread-a')).toBeNull();
+    expect(ipcMocks.listBrowserSurfaces).toHaveBeenCalledWith('ws-shared', {
+      ownerThreadId: 'thread-b',
+      scope: 'thread',
+    });
+  });
+
+  it('retains scope tabs and freeze-frame backdrop immediately when switching back across threads', async () => {
+    const tabA = makeSurface({
+      surfaceId: 'tab-persist-a',
+      descriptorId: 'desc-persist-a',
+      workspaceId: 'ws-persist',
+      ownerThreadId: 'thread-persist-a',
+      title: 'Thread A Instant Tab',
+    });
+    const tabB = makeSurface({
+      surfaceId: 'tab-persist-b',
+      descriptorId: 'desc-persist-b',
+      workspaceId: 'ws-persist',
+      ownerThreadId: 'thread-persist-b',
+      title: 'Thread B Instant Tab',
+    });
+
+    let resolveSecondListA: ((value: { surfaces: BrowserSurfaceView[] }) => void) | null = null;
+    let listACount = 0;
+
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.captureBrowserSurfaceScreenshot.mockResolvedValue({
+      ok: true,
+      mimeType: 'image/jpeg',
+      dataBase64: 'ZmFrZS1mcmVlemUtZnJhbWU=',
+    });
+    ipcMocks.listBrowserSurfaces.mockImplementation(
+      async (_ws: string | null, opts?: { ownerThreadId?: string | null }) => {
+        if (opts?.ownerThreadId === 'thread-persist-a') {
+          listACount += 1;
+          if (listACount === 1) return { surfaces: [tabA] };
+          return new Promise((resolve) => {
+            resolveSecondListA = resolve;
+          });
+        }
+        if (opts?.ownerThreadId === 'thread-persist-b') {
+          return { surfaces: [tabB] };
+        }
+        return { surfaces: [] };
+      }
+    );
+
+    const { rerender, unmount } = render(
+      <BrowserView workspaceId="ws-persist" scopeKey="thread:thread-persist-a" isOccluded={true} />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-persist-a')).toBeInTheDocument();
+    });
+
+    act(() => {
+      requestAttachBrowserSurface({
+        surface: tabA,
+        ownerThreadId: 'thread-persist-a',
+        scopeKey: 'thread:thread-persist-a',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-freeze-backdrop')).toBeInTheDocument();
+    });
+
+    // Switch to thread B, then unmount/remount back onto thread A while listBrowserSurfaces is still pending
+    rerender(
+      <BrowserView workspaceId="ws-persist" scopeKey="thread:thread-persist-b" isOccluded={false} />
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-persist-b')).toBeInTheDocument();
+    });
+    unmount();
+
+    ipcMocks.captureBrowserSurfaceScreenshot.mockClear();
+    render(
+      <BrowserView workspaceId="ws-persist" scopeKey="thread:thread-persist-a" isOccluded={true} />
+    );
+
+    // Cached tab list and decoded freeze-frame backdrop must render synchronously on frame 0
+    // before the background listBrowserSurfaces reconciliation resolves.
+    expect(screen.getByTestId('browser-tab-tab-persist-a')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-freeze-backdrop')).toBeInTheDocument();
+
+    act(() => {
+      resolveSecondListA?.({ surfaces: [tabA] });
+    });
+  });
+
+  it('renders custom Kite navigation error view with retry and localhost server discovery', async () => {
+    const erroredTab = makeSurface({
+      surfaceId: 'tab-nav-err',
+      workspaceId: 'ws-err',
+      displayUrl: 'http://localhost:5173/dashboard',
+      navigationError: {
+        code: 'ERR_CONNECTION_REFUSED',
+        title: "Local server isn't running",
+        message: 'Nothing is responding at http://localhost:5173/dashboard.',
+        url: 'http://localhost:5173/dashboard',
+        isLocalhost: true,
+        occurredAtMs: Date.now(),
+      },
+      zoomFactor: 1.2,
+    });
+
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [erroredTab] });
+    ipcMocks.discoverBrowserServers.mockResolvedValue({
+      servers: [{ url: 'http://127.0.0.1:4173/', port: 4173, source: 'probe', frameworkHint: 'Vite' }],
+    });
+    ipcMocks.controlBrowserSurface.mockResolvedValue({
+      ...erroredTab,
+      revision: 2,
+      navigationError: null,
+      zoomFactor: 1,
+    });
+
+    render(<BrowserView workspaceId="ws-err" scopeKey="code" isOccluded={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-nav-err')).toBeInTheDocument();
+    });
+
+    act(() => {
+      requestAttachBrowserSurface({ surface: erroredTab, scopeKey: 'code' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-navigation-error')).toBeInTheDocument();
+    });
+    expect(screen.getByText('ERR_CONNECTION_REFUSED')).toBeInTheDocument();
+    expect(screen.getByText("Local server isn't running")).toBeInTheDocument();
+    expect(screen.getByTestId('browser-zoom-reset-btn')).toHaveTextContent('120%');
+    expect(screen.getByTestId('browser-devtools-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-quote-selection-btn')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('browser-nav-error-retry'));
+    await waitFor(() => {
+      expect(ipcMocks.controlBrowserSurface).toHaveBeenCalledWith(
+        'tab-nav-err',
+        erroredTab.descriptorId,
+        'reload'
+      );
+    });
+  });
 });

@@ -70,6 +70,11 @@ const CAPTCHA_DOMAINS: &[&str] = &[
     "geetest.com",
 ];
 
+const DANGEROUS_DOWNLOAD_EXTENSIONS: &[&str] = &[
+    "exe", "msi", "bat", "cmd", "ps1", "vbs", "vbe", "js", "mjs", "jse", "hta", "scr", "com",
+    "pif", "reg", "wsf", "wsh", "svg", "xhtml", "dll", "cpl", "lnk", "jar",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SensitivePageKind {
@@ -133,6 +138,10 @@ pub struct BrowserActuationPolicy {
     pub js_eval_allowed_domains: Vec<String>,
     #[serde(default)]
     pub allow_cross_origin_iframes: bool,
+    #[serde(default)]
+    pub download_rules: Vec<DomainRule>,
+    #[serde(default)]
+    pub download_dir: Option<String>,
 }
 
 impl Default for BrowserActuationPolicy {
@@ -143,6 +152,8 @@ impl Default for BrowserActuationPolicy {
             js_eval_policy: JsEvalPolicy::Ask,
             js_eval_allowed_domains: Vec::new(),
             allow_cross_origin_iframes: false,
+            download_rules: Vec::new(),
+            download_dir: None,
         }
     }
 }
@@ -152,6 +163,7 @@ impl Default for BrowserActuationPolicy {
 pub enum ApprovalKind {
     Navigation,
     JsEval,
+    Download,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -812,6 +824,100 @@ pub fn evaluate_js_eval(url: &str, policy: &BrowserActuationPolicy) -> PolicyDec
     }
 }
 
+/// Returns `true` when `filename` carries an executable or active-markup extension.
+pub fn is_dangerous_download_filename(filename: &str) -> bool {
+    let trimmed = filename.trim().trim_end_matches(['.', ' ']);
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed);
+    let Some((_, ext)) = base.rsplit_once('.') else {
+        return false;
+    };
+    let ext_lower = ext.trim().to_ascii_lowercase();
+    DANGEROUS_DOWNLOAD_EXTENSIONS.contains(&ext_lower.as_str())
+}
+
+/// Evaluates whether a browser download should be allowed, gated for user approval, or blocked.
+pub fn evaluate_download_request(
+    url: &str,
+    filename: &str,
+    is_agent_controlled: bool,
+    policy: &BrowserActuationPolicy,
+) -> PolicyDecision {
+    let trimmed_url = url.trim();
+    let display_name = filename
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file");
+
+    if is_agent_controlled && is_dangerous_download_filename(display_name) {
+        return PolicyDecision::Deny {
+            reason: format!(
+                "Blocked executable or active-markup download ({display_name}) while agent controls the tab"
+            ),
+        };
+    }
+
+    let lower_url = trimmed_url.to_ascii_lowercase();
+    if lower_url.starts_with("blob:") || lower_url.starts_with("data:") {
+        let scheme = if lower_url.starts_with("blob:") {
+            "blob"
+        } else {
+            "data"
+        };
+        if is_agent_controlled {
+            return PolicyDecision::Ask {
+                reason: format!(
+                    "Download '{display_name}' from inline {scheme}: URL requires one-time approval"
+                ),
+                rule_hint: format!("{scheme}:download"),
+            };
+        }
+        return PolicyDecision::Allow;
+    }
+
+    if is_ssrf_or_metadata_target(trimmed_url) {
+        return PolicyDecision::Deny {
+            reason: "Blocked download from private metadata or link-local address".to_string(),
+        };
+    }
+
+    let Some((scheme, host, port)) = parse_origin_and_port(trimmed_url) else {
+        if is_agent_controlled {
+            return PolicyDecision::Deny {
+                reason: "Blocked download from invalid or unsupported URL scheme".to_string(),
+            };
+        }
+        return PolicyDecision::Allow;
+    };
+
+    if let Some(decision) = find_highest_priority_rule(&policy.download_rules, &scheme, &host, port)
+    {
+        return decision.clone();
+    }
+
+    if let Some(PolicyDecision::Deny { reason }) =
+        find_highest_priority_rule(&policy.rules, &scheme, &host, port)
+    {
+        return PolicyDecision::Deny {
+            reason: reason.clone(),
+        };
+    }
+
+    if is_agent_controlled {
+        let rule_hint = format_rule_hint(&host, port, &scheme);
+        return PolicyDecision::Ask {
+            reason: format!("Agent download '{display_name}' from {rule_hint} requires user approval"),
+            rule_hint,
+        };
+    }
+
+    PolicyDecision::Allow
+}
+
 fn is_sensitive_header_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     matches!(
@@ -1029,6 +1135,47 @@ pub fn remove_rule(policy: &mut BrowserActuationPolicy, pattern: &str) {
         .retain(|p| normalize_rule_pattern(p) != normalized);
 }
 
+pub fn remove_js_eval_domain(policy: &mut BrowserActuationPolicy, pattern: &str) {
+    let normalized = normalize_rule_pattern(pattern);
+    policy
+        .js_eval_allowed_domains
+        .retain(|p| normalize_rule_pattern(p) != normalized);
+}
+
+pub fn add_or_update_download_rule(
+    policy: &mut BrowserActuationPolicy,
+    pattern: &str,
+    decision: PolicyDecision,
+) {
+    let normalized = normalize_rule_pattern(pattern);
+    if normalized.is_empty()
+        || normalized.starts_with("blob:")
+        || normalized.starts_with("data:")
+    {
+        return;
+    }
+    if let Some(existing) = policy
+        .download_rules
+        .iter_mut()
+        .find(|rule| normalize_rule_pattern(&rule.pattern) == normalized)
+    {
+        existing.pattern = normalized;
+        existing.decision = decision;
+    } else {
+        policy.download_rules.push(DomainRule {
+            pattern: normalized,
+            decision,
+        });
+    }
+}
+
+pub fn remove_download_rule(policy: &mut BrowserActuationPolicy, pattern: &str) {
+    let normalized = normalize_rule_pattern(pattern);
+    policy
+        .download_rules
+        .retain(|r| normalize_rule_pattern(&r.pattern) != normalized);
+}
+
 struct PendingApprovalEntry {
     meta: PendingBrowserApproval,
     sender: Option<tokio::sync::oneshot::Sender<ApprovalResolution>>,
@@ -1145,6 +1292,7 @@ pub fn resolve_pending_approval(
     match decision {
         ApprovalResolution::AllowOnce => {}
         ApprovalResolution::AllowDomain => {
+            let mut should_save = true;
             match entry.meta.kind {
                 ApprovalKind::Navigation => {
                     add_or_update_rule(&mut policy, &entry.meta.rule_hint, PolicyDecision::Allow);
@@ -1152,19 +1300,51 @@ pub fn resolve_pending_approval(
                 ApprovalKind::JsEval => {
                     allow_js_eval_for_domain(&mut policy, &entry.meta.rule_hint);
                 }
+                ApprovalKind::Download => {
+                    let hint = normalize_rule_pattern(&entry.meta.rule_hint);
+                    if hint.starts_with("blob:") || hint.starts_with("data:") {
+                        if let Ok(mut guard) = approval_registry().lock() {
+                            guard.allow_once_keys.insert((ApprovalKind::Download, hint));
+                        }
+                        should_save = false;
+                    } else {
+                        add_or_update_download_rule(
+                            &mut policy,
+                            &entry.meta.rule_hint,
+                            PolicyDecision::Allow,
+                        );
+                    }
+                }
             }
-            save_policy_to_disk(&policy)?;
+            if should_save {
+                save_policy_to_disk(&policy)?;
+            }
         }
         ApprovalResolution::Deny => {
-            if persist_deny && entry.meta.kind == ApprovalKind::Navigation {
-                add_or_update_rule(
-                    &mut policy,
-                    &entry.meta.rule_hint,
-                    PolicyDecision::Deny {
-                        reason: "Denied by user".to_string(),
-                    },
-                );
-                save_policy_to_disk(&policy)?;
+            if persist_deny {
+                match entry.meta.kind {
+                    ApprovalKind::Navigation => {
+                        add_or_update_rule(
+                            &mut policy,
+                            &entry.meta.rule_hint,
+                            PolicyDecision::Deny {
+                                reason: "Denied by user".to_string(),
+                            },
+                        );
+                        save_policy_to_disk(&policy)?;
+                    }
+                    ApprovalKind::Download => {
+                        add_or_update_download_rule(
+                            &mut policy,
+                            &entry.meta.rule_hint,
+                            PolicyDecision::Deny {
+                                reason: "Download denied by user".to_string(),
+                            },
+                        );
+                        save_policy_to_disk(&policy)?;
+                    }
+                    ApprovalKind::JsEval => {}
+                }
             }
         }
     }
@@ -1602,6 +1782,85 @@ mod tests {
         assert_eq!(rx_deny.try_recv().unwrap(), ApprovalResolution::Deny);
         assert!(matches!(
             evaluate_navigation_url("https://blocked.example.com/", &policy_after_deny, &[]),
+            PolicyDecision::Deny { .. }
+        ));
+
+        clear_approval_registry_for_tests();
+        std::env::remove_var("KITE_BROWSER_POLICY_PATH");
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn download_policy_blocks_executables_gates_blob_data_and_honors_rules() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_approval_registry_for_tests();
+        let temp_dir = std::env::temp_dir().join(format!("kite-bpol-dl-{}", Uuid::new_v4()));
+        let policy_path = temp_dir.join("browser_policy.json");
+        std::env::set_var("KITE_BROWSER_POLICY_PATH", &policy_path);
+
+        // Backward-compatible deserialization of legacy policy JSON without downloadRules.
+        let legacy: BrowserActuationPolicy = serde_json::from_str(
+            r#"{"rules":[],"autoAllowDiscoveredLoopback":true,"jsEvalPolicy":"ask","jsEvalAllowedDomains":[],"allowCrossOriginIframes":false}"#,
+        )
+        .expect("legacy policy parses");
+        assert!(legacy.download_rules.is_empty());
+        assert!(legacy.download_dir.is_none());
+
+        let mut policy = BrowserActuationPolicy::default();
+        // Dangerous extensions auto-blocked under agent control.
+        for bad in ["setup.exe", "script.PS1", "vector.svg", "payload.hta."] {
+            assert!(
+                matches!(
+                    evaluate_download_request("https://cdn.example.com/file", bad, true, &policy),
+                    PolicyDecision::Deny { .. }
+                ),
+                "expected {bad} to be blocked under agent control"
+            );
+        }
+        // Safe file from unallowlisted origin asks user under agent control.
+        assert!(matches!(
+            evaluate_download_request("https://cdn.example.com/report.csv", "report.csv", true, &policy),
+            PolicyDecision::Ask { ref rule_hint, .. } if rule_hint == "cdn.example.com"
+        ));
+        // Manual user download allowed unless explicitly denied.
+        assert_eq!(
+            evaluate_download_request("https://cdn.example.com/report.csv", "report.csv", false, &policy),
+            PolicyDecision::Allow
+        );
+        // blob: and data: always ask under agent control and never persist permanent allow rules.
+        let blob_dec = evaluate_download_request("blob:https://app.example.com/123", "export.json", true, &policy);
+        assert!(matches!(blob_dec, PolicyDecision::Ask { ref rule_hint, .. } if rule_hint == "blob:download"));
+
+        let (pending_blob, _) = enqueue_approval(
+            ApprovalKind::Download,
+            "blob:https://app.example.com/123",
+            "blob:download",
+            "Approve blob download",
+            None,
+            None,
+        );
+        let (_, after_blob) =
+            resolve_pending_approval(&pending_blob.id, ApprovalResolution::AllowDomain, false)
+                .expect("blob approval resolves");
+        assert!(after_blob.download_rules.is_empty());
+        assert!(is_session_approved(ApprovalKind::Download, "blob:download"));
+
+        // Domain allowlist allows safe downloads from matching host.
+        add_or_update_download_rule(&mut policy, "cdn.example.com", PolicyDecision::Allow);
+        assert_eq!(
+            evaluate_download_request("https://cdn.example.com/report.csv", "report.csv", true, &policy),
+            PolicyDecision::Allow
+        );
+        // Explicit deny blocks even manual downloads.
+        add_or_update_download_rule(
+            &mut policy,
+            "evil.example.com",
+            PolicyDecision::Deny {
+                reason: "Denied".to_string(),
+            },
+        );
+        assert!(matches!(
+            evaluate_download_request("https://evil.example.com/a.pdf", "a.pdf", false, &policy),
             PolicyDecision::Deny { .. }
         ));
 

@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { BrowserSurfaceView } from '../../../types';
 import { captureBrowserSurfaceScreenshot, isTauriEnvironment } from '../../../lib/ipc';
 import {
   ATTACH_BROWSER_SURFACE_EVENT,
   consumePendingAttachSurface,
+  getCachedBrowserFreezeFrame,
+  getCachedBrowserFreezeFrameEntry,
+  getCachedBrowserFreezeFrameTs,
+  invalidateBrowserFreezeFrame,
+  setCachedBrowserFreezeFrame,
+  surfaceMatchesBrowserScope,
   type AttachBrowserSurfaceRequest,
+  type BrowserFreezeFrameEntry,
 } from './browserSurfaceRegistry';
+import { threadIdFromDockScopeKey, type DockScopeKey } from '../../dock/dockScopeStore';
 import type { BrowserPhase, BrowserSurfaceSession } from './browserSurfaceSession';
 
 export interface UseBrowserAttachAndBackdropOptions {
@@ -14,18 +22,36 @@ export interface UseBrowserAttachAndBackdropOptions {
   phase: BrowserPhase;
   surfaces: BrowserSurfaceView[];
   workspaceId: string | null;
+  scopeKey?: DockScopeKey | null;
   effectiveOccluded: boolean;
+  anchorRef?: RefObject<HTMLDivElement | null>;
 }
 
 export interface UseBrowserAttachAndBackdropResult {
   freezeFrameSrc: string | null;
+  freezeFrame: BrowserFreezeFrameEntry | null;
   onMouseLeavePane: () => void;
   invalidateFreezeFrame: (surfaceId: string) => void;
 }
 
-function surfaceMatchesWorkspace(surface: BrowserSurfaceView, workspaceId: string | null): boolean {
-  if (!workspaceId || !surface.workspaceId || surface.ownerKind === 'agent') return true;
-  return surface.workspaceId === workspaceId;
+function requestMatchesScope(
+  req: AttachBrowserSurfaceRequest,
+  scopeKey?: DockScopeKey | null
+): boolean {
+  if (scopeKey === 'code') {
+    if (req.surface?.ownerKind === 'agent' || !req.ownerThreadId) return true;
+    return !req.scopeKey || req.scopeKey === 'code';
+  }
+  if (req.scopeKey && scopeKey && req.scopeKey !== scopeKey) {
+    return false;
+  }
+  if (req.ownerThreadId && scopeKey) {
+    const expectedThreadId = threadIdFromDockScopeKey(scopeKey);
+    if (expectedThreadId !== req.ownerThreadId) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function useBrowserAttachAndBackdrop({
@@ -34,14 +60,14 @@ export function useBrowserAttachAndBackdrop({
   phase,
   surfaces,
   workspaceId,
+  scopeKey = null,
   effectiveOccluded,
+  anchorRef,
 }: UseBrowserAttachAndBackdropOptions): UseBrowserAttachAndBackdropResult {
   const surfacesRef = useRef<BrowserSurfaceView[]>(surfaces);
   surfacesRef.current = surfaces;
 
   const pendingAttachIdRef = useRef<string | null>(null);
-  const frameCacheRef = useRef<Map<string, string>>(new Map());
-  const frameTimestampRef = useRef<Map<string, number>>(new Map());
   const inFlightCaptureRef = useRef<Set<string>>(new Set());
   const lastLeaveCaptureMsRef = useRef<number>(0);
   const lastAgentCaptureMsRef = useRef<number>(0);
@@ -49,14 +75,16 @@ export function useBrowserAttachAndBackdrop({
 
   const attachByRequest = useCallback(
     (req: AttachBrowserSurfaceRequest | null | undefined) => {
-      if (!req) return;
-      if (req.surface && surfaceMatchesWorkspace(req.surface, workspaceId)) {
+      if (!req || !requestMatchesScope(req, scopeKey)) return;
+      if (req.surface && surfaceMatchesBrowserScope(req.surface, workspaceId, scopeKey)) {
         pendingAttachIdRef.current = null;
         void session.attachSurface(req.surface);
         return;
       }
       if (!req.surfaceId) return;
-      const found = surfacesRef.current.find((s) => s.surfaceId === req.surfaceId);
+      const found = surfacesRef.current.find(
+        (s) => s.surfaceId === req.surfaceId && surfaceMatchesBrowserScope(s, workspaceId, scopeKey)
+      );
       if (found) {
         pendingAttachIdRef.current = null;
         void session.attachSurface(found);
@@ -64,7 +92,7 @@ export function useBrowserAttachAndBackdrop({
         pendingAttachIdRef.current = req.surfaceId;
       }
     },
-    [session, workspaceId]
+    [session, workspaceId, scopeKey]
   );
 
   // Consume any reveal-triggered attach request queued prior to mount and listen for live ones.
@@ -114,8 +142,15 @@ export function useBrowserAttachAndBackdrop({
       });
       if (res?.ok && res.dataBase64) {
         const mime = res.mimeType || 'image/jpeg';
-        frameCacheRef.current.set(surfaceId, `data:${mime};base64,${res.dataBase64}`);
-        frameTimestampRef.current.set(surfaceId, Date.now());
+        const rect = anchorRef?.current?.getBoundingClientRect();
+        setCachedBrowserFreezeFrame(
+          surfaceId,
+          `data:${mime};base64,${res.dataBase64}`,
+          Date.now(),
+          rect && rect.width > 1 && rect.height > 1
+            ? { width: rect.width, height: rect.height }
+            : undefined
+        );
         setCacheVersion((prev) => prev + 1);
       }
     } catch {
@@ -123,7 +158,7 @@ export function useBrowserAttachAndBackdrop({
     } finally {
       inFlightCaptureRef.current.delete(surfaceId);
     }
-  }, []);
+  }, [anchorRef]);
 
   const viewSurfaceId = view?.surfaceId ?? null;
   const viewDisplayUrl = view?.displayUrl ?? null;
@@ -187,8 +222,8 @@ export function useBrowserAttachAndBackdrop({
     if (!isTauriEnvironment() || !effectiveOccluded || phase !== 'ready' || !viewSurfaceId) {
       return;
     }
-    const lastTs = frameTimestampRef.current.get(viewSurfaceId) ?? 0;
-    if (!frameCacheRef.current.has(viewSurfaceId) || Date.now() - lastTs > 2500) {
+    const lastTs = getCachedBrowserFreezeFrameTs(viewSurfaceId);
+    if (!getCachedBrowserFreezeFrame(viewSurfaceId) || Date.now() - lastTs > 2500) {
       void captureFreezeFrame(viewSurfaceId);
     }
   }, [captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId]);
@@ -204,19 +239,20 @@ export function useBrowserAttachAndBackdrop({
   }, [captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId, viewLoading]);
 
   const invalidateFreezeFrame = useCallback((surfaceId: string) => {
-    frameTimestampRef.current.delete(surfaceId);
-    if (frameCacheRef.current.delete(surfaceId)) {
+    if (invalidateBrowserFreezeFrame(surfaceId)) {
       setCacheVersion((prev) => prev + 1);
     }
   }, []);
 
-  const freezeFrameSrc =
+  const freezeFrame =
     phase === 'ready' && viewSurfaceId && cacheVersion >= 0
-      ? frameCacheRef.current.get(viewSurfaceId) ?? null
+      ? getCachedBrowserFreezeFrameEntry(viewSurfaceId)
       : null;
+  const freezeFrameSrc = freezeFrame?.src ?? null;
 
   return {
     freezeFrameSrc,
+    freezeFrame,
     onMouseLeavePane,
     invalidateFreezeFrame,
   };

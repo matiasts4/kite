@@ -1,0 +1,112 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { BrowserTab } from './BrowserTab';
+
+const ipcMocks = vi.hoisted(() => ({
+  isTauriEnvironment: vi.fn(() => true),
+  getBrowserPolicy: vi.fn(),
+  updateBrowserPolicy: vi.fn(),
+  clearBrowserSessionData: vi.fn(),
+}));
+
+vi.mock('../../../lib/ipc', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc')>('../../../lib/ipc');
+  return {
+    ...actual,
+    isTauriEnvironment: ipcMocks.isTauriEnvironment,
+    getBrowserPolicy: ipcMocks.getBrowserPolicy,
+    updateBrowserPolicy: ipcMocks.updateBrowserPolicy,
+    clearBrowserSessionData: ipcMocks.clearBrowserSessionData,
+  };
+});
+
+describe('Settings BrowserTab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.getBrowserPolicy.mockResolvedValue({
+      ok: true,
+      policy: {
+        rules: [{ pattern: 'localhost:5173', decision: 'allow' }],
+        autoAllowDiscoveredLoopback: true,
+        jsEvalPolicy: 'ask',
+        jsEvalAllowedDomains: ['localhost:5173'],
+        allowCrossOriginIframes: false,
+        downloadRules: [],
+        downloadDir: null,
+      },
+    });
+    ipcMocks.updateBrowserPolicy.mockImplementation(async (patch) => ({
+      ok: true,
+      policy: {
+        rules: patch.addAllowRule
+          ? [{ pattern: 'localhost:5173', decision: 'allow' }, { pattern: patch.addAllowRule, decision: 'allow' }]
+          : [{ pattern: 'localhost:5173', decision: 'allow' }],
+        autoAllowDiscoveredLoopback: true,
+        jsEvalPolicy: patch.jsEvalPolicy ?? 'ask',
+        jsEvalAllowedDomains: ['localhost:5173'],
+        allowCrossOriginIframes: false,
+        downloadRules: patch.addDownloadAllowRule
+          ? [{ pattern: patch.addDownloadAllowRule, decision: 'allow' }]
+          : [],
+        downloadDir: null,
+      },
+    }));
+    ipcMocks.clearBrowserSessionData.mockResolvedValue({
+      ok: true,
+      clearedSurfaces: 2,
+      clearedProfile: true,
+    });
+  });
+
+  it('loads policy, updates JS eval and domain/download rules, toggles built-in links, and clears session data', async () => {
+    render(<BrowserTab />);
+
+    await waitFor(() => {
+      expect(ipcMocks.getBrowserPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getAllByText('localhost:5173').length).toBeGreaterThan(0);
+
+    // Toggle open links in built-in browser
+    const linksSwitch = screen.getByTestId('browser-setting-open-links-switch');
+    expect(linksSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(linksSwitch);
+    expect(linksSwitch).toHaveAttribute('aria-checked', 'false');
+
+    // Change JS eval policy
+    fireEvent.click(screen.getByTestId('browser-jseval-deny'));
+    await waitFor(() => {
+      expect(ipcMocks.updateBrowserPolicy).toHaveBeenCalledWith({ jsEvalPolicy: 'deny' });
+    });
+
+    // Add domain allow rule
+    fireEvent.change(screen.getByTestId('browser-domain-rule-input'), {
+      target: { value: 'staging.example.com' },
+    });
+    fireEvent.click(screen.getByTestId('browser-domain-allow-btn'));
+    await waitFor(() => {
+      expect(ipcMocks.updateBrowserPolicy).toHaveBeenCalledWith({
+        addAllowRule: 'staging.example.com',
+      });
+    });
+
+    // Add download allow rule
+    fireEvent.change(screen.getByTestId('browser-download-rule-input'), {
+      target: { value: 'cdn.example.com' },
+    });
+    fireEvent.click(screen.getByTestId('browser-download-allow-btn'));
+    await waitFor(() => {
+      expect(ipcMocks.updateBrowserPolicy).toHaveBeenCalledWith({
+        addDownloadAllowRule: 'cdn.example.com',
+      });
+    });
+
+    // Clear session data
+    fireEvent.click(screen.getByTestId('browser-clear-session-btn'));
+    await waitFor(() => {
+      expect(ipcMocks.clearBrowserSessionData).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('browser-settings-notice')).toHaveTextContent('2 pestaña(s)');
+    });
+  });
+});

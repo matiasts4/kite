@@ -17,7 +17,18 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
   if (!current) return null;
 
   const isJsEval = current.kind === 'js_eval';
-  const kindLabel = isJsEval ? 'JS Eval Approval' : 'Domain Approval';
+  const isDownload = current.kind === 'download';
+  const isInlineDownload =
+    isDownload &&
+    (current.ruleHint.startsWith('blob:') ||
+      current.ruleHint.startsWith('data:') ||
+      current.url.startsWith('blob:') ||
+      current.url.startsWith('data:'));
+  const kindLabel = isJsEval
+    ? 'JS Eval Approval'
+    : isDownload
+      ? 'Download Approval'
+      : 'Domain Approval';
   const remaining = approvals.length > 1 ? ` (+${approvals.length - 1})` : '';
 
   return (
@@ -49,15 +60,17 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
         >
           Allow Once
         </button>
-        <button
-          type="button"
-          className="browser-approval-banner__btn"
-          data-testid="browser-approval-allow-domain"
-          disabled={busy}
-          onClick={() => onResolve(current.id, 'allow_domain')}
-        >
-          Allow Domain
-        </button>
+        {!isInlineDownload && (
+          <button
+            type="button"
+            className="browser-approval-banner__btn"
+            data-testid="browser-approval-allow-domain"
+            disabled={busy}
+            onClick={() => onResolve(current.id, 'allow_domain')}
+          >
+            Allow Domain
+          </button>
+        )}
         <button
           type="button"
           className="browser-approval-banner__btn browser-approval-banner__btn--deny"

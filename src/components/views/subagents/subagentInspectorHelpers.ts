@@ -9,7 +9,7 @@ import {
 } from '../chat/subagentRunHelpers';
 
 export type InspectorMode = 'subagent' | 'swarm';
-export type InspectorScope = 'thread' | 'all';
+export type InspectorScope = 'all' | 'subagents' | 'thread';
 
 export function isRunBlocked(status?: string | null): boolean {
   const s = (status ?? '').toLowerCase();

@@ -12,6 +12,7 @@ pub mod proxy;
 pub mod registry;
 pub mod scheduler;
 pub mod sidecar;
+pub mod sidecar_sdk_shim;
 pub mod types;
 
 use std::collections::HashSet;

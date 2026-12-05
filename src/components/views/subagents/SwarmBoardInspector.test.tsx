@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { SwarmBoardInspector } from './SwarmBoardInspector';
+import { formatCompactSwarmActivity } from './SwarmRosterTab';
 import type { SubagentRun, SwarmState } from '../../../types';
 
 const listChatProviderModelsMock = vi.fn(async (..._args: unknown[]) => ({
@@ -113,7 +114,8 @@ describe('SwarmBoardInspector', () => {
     );
 
     expect(screen.getByText('Checkout Swarm')).toBeInTheDocument();
-    expect(screen.getByText(/Coordinator: Opus 4\.6/i)).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-board-status')).toHaveTextContent('Live');
+    expect(screen.getByTestId('swarm-board-status')).toHaveTextContent('1 active');
 
     // All posts initially visible
     expect(screen.getByTestId('swarm-post-1')).toBeInTheDocument();
@@ -150,12 +152,15 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
-    // Switch to Roster
-    fireEvent.click(screen.getByRole('tab', { name: /Roster \(4\)/i }));
+    // Switch to Members
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
 
     expect(screen.getByText(/Running Vitest on checkout\.ts/i)).toBeInTheDocument();
     expect(screen.getByText(/Sleeping on board \(0 tokens\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Stopped \(wakes on @mention\)/i)).toBeInTheDocument();
+    // Killed members are hidden by default until Show killed (1) is toggled (S11)
+    expect(screen.queryByText('Killed')).toBeNull();
+    fireEvent.click(screen.getByTestId('swarm-members-show-killed'));
     expect(screen.getByText('Killed')).toBeInTheDocument();
     expect(screen.getByText('share')).toBeInTheDocument();
     expect(screen.getByText('branch')).toBeInTheDocument();
@@ -166,10 +171,12 @@ describe('SwarmBoardInspector', () => {
       expect.objectContaining({ name: 'parser' }),
     );
 
-    // Switch to Activity Graph
-    fireEvent.click(screen.getByRole('tab', { name: /Activity Graph/i }));
+    // Switch to Graph (defaults to Pack Territory, then switch to Mentions for stall edge markers)
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
     const graph = screen.getByTestId('swarm-activity-graph');
     expect(graph).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-territory-map')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
     expect(graph.textContent).toContain('Coordinator');
     expect(graph.textContent).toContain('@parser');
     expect(graph.textContent).toContain('stall');
@@ -199,7 +206,7 @@ describe('SwarmBoardInspector', () => {
       expect(onPostMessage).toHaveBeenCalledWith('@reviewer check token validation', 'main');
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /Roster \(4\)/i }));
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
     fireEvent.click(screen.getByRole('button', { name: /Switch model for @reviewer/i }));
     const modelInput = screen.getByLabelText(/Target model for @reviewer/i);
     fireEvent.change(modelInput, { target: { value: 'grok-4' } });
@@ -273,8 +280,8 @@ describe('SwarmBoardInspector', () => {
       expect(onPostMessage).toHaveBeenCalledWith('@coordinator @all', 'api');
     });
 
-    // Switch to Roster and choose target provider via SelectMenu
-    fireEvent.click(screen.getByRole('tab', { name: /Roster \(4\)/i }));
+    // Switch to Members and choose target provider via SelectMenu
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
     fireEvent.click(screen.getByRole('button', { name: /Switch model for @reviewer/i }));
     fireEvent.click(screen.getByRole('combobox', { name: /Target provider for @reviewer/i }));
     fireEvent.click(screen.getByRole('option', { name: /antigravity/i }));
@@ -299,17 +306,20 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
-    // Compact overview header shows worker ratio and Coordinator brand mark
-    expect(screen.getByText('1/4 working')).toBeInTheDocument();
-    expect(document.querySelector('.swarm-board__title-meta .brand-logo')).not.toBeNull();
+    // Compact minimalist header shows Live indicator and active count without bulky header avatars
+    expect(screen.getByTestId('swarm-board-status')).toHaveTextContent('Live');
+    expect(screen.getByTestId('swarm-board-status')).toHaveTextContent('1 active');
+    expect(document.querySelector('.swarm-board__overview [data-testid="pack-character-avatar"]')).toBeNull();
 
     // Feed shows author tones and reply/stall left accents
     expect(screen.getByTestId('swarm-post-1').className).toContain('swarm-author-tone--0');
     expect(screen.getByTestId('swarm-post-2').className).toContain('swarm-post-card--reply');
     expect(screen.getByTestId('swarm-post-3').className).toContain('swarm-post-card--stall');
 
-    // Switch to Activity Graph and inspect interactive SVG topology
-    fireEvent.click(screen.getByRole('tab', { name: /Activity Graph/i }));
+    // Switch to Graph (Pack Territory default) then Mentions to inspect interactive SVG topology
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    expect(screen.getByTestId('swarm-territory-map')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
     const svg = screen.getByTestId('swarm-topology-svg');
     expect(svg).toBeInTheDocument();
 
@@ -338,7 +348,7 @@ describe('SwarmBoardInspector', () => {
     expect(onInspectWorker).toHaveBeenCalledWith(expect.objectContaining({ name: 'reviewer' }));
   });
 
-  it('renders SubagentRoleIcon, BrandLogo, step counts, and lazy model catalog quick-pick chips in Roster', async () => {
+  it('renders single frameless floating PackPoseFigure per Member card without triple icons, preserving BrandLogo, step counts, and model chips', async () => {
     const onInspectWorker = vi.fn();
     listChatProviderModelsMock.mockResolvedValue({
       models: [
@@ -374,11 +384,19 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Roster \(4\)/i }));
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
+    fireEvent.click(screen.getByTestId('swarm-members-show-killed'));
 
-    // Role icons, BrandLogos, and step count telemetry are present
-    const roleIcons = document.querySelectorAll('.swarm-roster-card [data-testid="subagent-role-icon"]');
-    expect(roleIcons).toHaveLength(4);
+    // Single frameless PackPoseFigure per card (no redundant bust avatar or role icon clutter)
+    const rosterCards = document.querySelectorAll('.swarm-roster-card');
+    expect(rosterCards).toHaveLength(4);
+    for (const card of Array.from(rosterCards)) {
+      const poses = card.querySelectorAll('[data-testid="pack-pose-figure"]');
+      expect(poses).toHaveLength(1);
+      expect(poses[0]).toHaveAttribute('data-pack-variant', 'floating');
+      expect(card.querySelector('[data-testid="pack-character-avatar"]')).toBeNull();
+      expect(card.querySelector('[data-testid="subagent-role-icon"]')).toBeNull();
+    }
     const brandLogos = document.querySelectorAll('.swarm-roster-card .brand-logo, .swarm-roster-card .brand-logo-pair');
     expect(brandLogos.length).toBeGreaterThanOrEqual(4);
     expect(screen.getByText('4 steps')).toBeInTheDocument();
@@ -393,5 +411,450 @@ describe('SwarmBoardInspector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Grok 4' }));
     const modelInput = screen.getByLabelText(/Target model for @reviewer/i) as HTMLInputElement;
     expect(modelInput.value).toBe('grok-4');
+  });
+
+  it('renders Overview tab (narrator status, system attention, plain/html toggle, feedback), Board search/unread/channels, Graph replay, and Raw tab (S9-S12)', async () => {
+    const onInspectWorker = vi.fn();
+    const onMarkRead = vi.fn().mockResolvedValue(undefined);
+    const onCreateChannel = vi.fn().mockResolvedValue(undefined);
+    const richSwarm: SwarmState = {
+      ...sampleSwarm,
+      engine: 'kite',
+      humanLastReadSeq: 1,
+      viewJson: {
+        version: 1,
+        as_of_seq: 3,
+        headline: 'Checkout parser verified; docs pending',
+        phase: { label: 'Verification', index: 2, total: 3 },
+        attention: [
+          {
+            id: 'att-1',
+            kind: 'review',
+            severity: 'high',
+            title: 'Approve schema change',
+            why: 'Parser finished routes',
+            refs: [{ seq: 2 }],
+            actions: [{ type: 'board_post', target: '2', label: 'Inspect #2' }],
+          },
+        ],
+        workstreams: [
+          {
+            id: 'ws-1',
+            title: 'API Parser',
+            owners: ['parser'],
+            state: 'done',
+            note: 'Tests green',
+            refs: [{ seq: 2 }],
+          },
+        ],
+        milestones: [{ id: 'm-1', text: 'Routes parsed', refs: [{ seq: 2 }] }],
+        risks: [{ id: 'r-1', text: 'Docs worker stalled', refs: [{ seq: 3 }] }],
+        feedback_ack: { through_seq: 3, text: 'Noted compact layout preference' },
+      },
+      viewHtml: '<div>Custom narrator overview</div>',
+      systemAttention: [
+        {
+          id: 'sys-1',
+          kind: 'quota',
+          member: 'docs',
+          text: 'Rate limited (429)',
+          detail: 'RESOURCE_EXHAUSTED',
+        },
+      ],
+      members: [
+        ...sampleSwarm.members,
+        {
+          name: 'narrator',
+          role: 'Swarm Narrator',
+          systemRole: 'narrator',
+          provider: 'antigravity',
+          model: 'gemini-4-hydrogen',
+          state: 'waiting',
+          channels: ['main'],
+          lastReadSeq: 3,
+          childThreadId: 'thread-narrator-1',
+        },
+      ],
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={richSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={onInspectWorker}
+        onMarkRead={onMarkRead}
+        onCreateChannel={onCreateChannel}
+      />,
+    );
+
+    // Defaults to Overview tab when rich viewJson / systemAttention exists
+    expect(screen.getByTestId('swarm-overview-status')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-overview-system')).toHaveTextContent('Rate limited (429)');
+    expect(screen.getByTestId('swarm-tab-badge-overview')).toHaveTextContent('2');
+    expect(screen.getByTestId('swarm-overview-iframe')).toBeInTheDocument();
+
+    // Toggle to Plain view and inspect structured overview sections
+    fireEvent.click(screen.getByTestId('swarm-overview-plain-toggle'));
+    expect(screen.getByText('Checkout parser verified; docs pending')).toBeInTheDocument();
+    expect(screen.getByText('Approve schema change')).toBeInTheDocument();
+    expect(screen.getByText('Docs worker stalled')).toBeInTheDocument();
+
+    // Switch to Board Feed: verify unread divider, search filter, Mark read, and channel creation
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
+    expect(screen.getByTestId('swarm-board-unread-divider')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('swarm-board-mark-read'));
+    await waitFor(() => expect(onMarkRead).toHaveBeenCalledWith(3));
+
+    fireEvent.change(screen.getByTestId('swarm-board-search'), { target: { value: 'routes' } });
+    expect(screen.getByTestId('swarm-post-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('swarm-post-1')).toBeNull();
+    fireEvent.change(screen.getByTestId('swarm-board-search'), { target: { value: '' } });
+
+    fireEvent.click(screen.getByTestId('swarm-board-new-channel-btn'));
+    fireEvent.change(screen.getByLabelText('New channel name'), { target: { value: 'qa' } });
+    fireEvent.submit(screen.getByTestId('swarm-board-new-channel-form'));
+    await waitFor(() => expect(onCreateChannel).toHaveBeenCalledWith('qa', undefined));
+
+    // Switch to Activity Graph: verify Pack default Replay controls, then Mentions-only Expand @all & Export GIF
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    expect(screen.getByTestId('swarm-graph-controls')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-graph-play-pause')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-graph-hide-inactive')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
+    expect(screen.getByTestId('swarm-graph-expand-all')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-graph-export-gif')).toBeInTheDocument();
+
+    // Switch to Raw tab: inspect members.json, board.jsonl, view.json
+    fireEvent.click(screen.getByTestId('swarm-tab-raw'));
+    expect(screen.getByTestId('swarm-raw-tab')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-raw-content').textContent).toContain('"parser"');
+    fireEvent.click(screen.getByTestId('swarm-raw-tab-board'));
+    expect(screen.getByTestId('swarm-raw-content').textContent).toContain('Parsed routes');
+    fireEvent.click(screen.getByTestId('swarm-raw-tab-view'));
+    expect(screen.getByTestId('swarm-raw-content').textContent).toContain('Checkout parser verified');
+  });
+
+  it('guards malformed viewJson, injects bridge into body-less html, opens file with candidate, and gates Open Thread by childThreadId', () => {
+    const onInspectWorker = vi.fn();
+    const selectThreadEvents: Array<{ threadId?: string; mode?: string }> = [];
+    const filePreviewEvents: Array<{ candidate?: string }> = [];
+    const onSelectThread = (event: Event) => {
+      selectThreadEvents.push((event as CustomEvent<{ threadId?: string; mode?: string }>).detail);
+    };
+    const onOpenFile = (event: Event) => {
+      filePreviewEvents.push((event as CustomEvent<{ candidate?: string }>).detail);
+    };
+    window.addEventListener('kite:select-thread', onSelectThread);
+    window.addEventListener('kite:open-right-dock-file', onOpenFile);
+
+    try {
+      const edgeSwarm: SwarmState = {
+        ...sampleSwarm,
+        engine: 'kite',
+        viewHtml: '<html><section>No closing body tag</section></html>',
+        viewJson: {
+          version: 1,
+          as_of_seq: 3,
+          headline: 'Resilient Overview',
+          // Malformed non-array workstreams/milestones must not crash render
+          workstreams: 'not-an-array' as unknown as [],
+          milestones: 42 as unknown as [],
+          attention: [
+            {
+              id: 'att-file',
+              kind: 'review',
+              severity: 'med',
+              title: 'Inspect file diff',
+              actions: [{ type: 'file', target: 'src/checkout.ts', label: 'Open checkout.ts' }],
+            },
+          ],
+        },
+        systemAttention: [
+          {
+            id: 'sys-thread',
+            kind: 'quota',
+            member: 'docs',
+            childThreadId: 'thread-docs-99',
+            text: 'Rate limited (429)',
+          },
+        ],
+      };
+
+      const subagentRuns: SubagentRun[] = [
+        {
+          subagentId: 'sub-parser',
+          parentThreadId: 'thread-main',
+          parentToolCallId: 'call-parser',
+          childThreadId: 'thread-parser-77',
+          role: 'API Parser',
+          provider: 'gemini',
+          model: 'gemini-2.5-flash',
+          workspaceMode: 'share',
+          status: 'running',
+          swarmMemberName: 'parser',
+          stepCount: 2,
+          items: [],
+          startedAtUnixMs: 1_700_000_000_000,
+          updatedAtUnixMs: 1_700_000_005_000,
+        },
+      ];
+
+      render(
+        <SwarmBoardInspector
+          swarmState={edgeSwarm}
+          parentModelLabel="Opus 4.6"
+          subagentRuns={subagentRuns}
+          onInspectWorker={onInspectWorker}
+        />,
+      );
+
+      // 1. Body-less <html> viewHtml still receives bridge script inside srcDoc
+      const iframe = screen.getByTestId('swarm-overview-iframe') as HTMLIFrameElement;
+      expect(iframe.getAttribute('srcdoc') ?? '').toContain('kite-swarm-overview');
+
+      // 2. Clicking systemAttention Open for a member without subagentId dispatches kite:select-thread
+      fireEvent.click(screen.getByTestId('swarm-system-open-docs'));
+      expect(selectThreadEvents).toContainEqual(
+        expect.objectContaining({ threadId: 'thread-docs-99' }),
+      );
+
+      // 3. Plain view renders safely despite malformed workstreams/milestones and file action passes { candidate }
+      fireEvent.click(screen.getByTestId('swarm-overview-plain-toggle'));
+      expect(screen.getByText('Resilient Overview')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Open checkout.ts' }));
+      expect(filePreviewEvents).toContainEqual(
+        expect.objectContaining({ candidate: 'src/checkout.ts' }),
+      );
+
+      // 4. Roster only renders Open Thread when member or matchedRun has childThreadId
+      fireEvent.click(screen.getByTestId('swarm-tab-members'));
+      expect(screen.queryByTestId('swarm-member-open-thread-reviewer')).toBeNull();
+      expect(screen.queryByTestId('swarm-member-open-thread-docs')).toBeNull();
+      const parserOpenThread = screen.getByTestId('swarm-member-open-thread-parser');
+      fireEvent.click(parserOpenThread);
+      expect(selectThreadEvents).toContainEqual(
+        expect.objectContaining({ threadId: 'thread-parser-77' }),
+      );
+    } finally {
+      window.removeEventListener('kite:select-thread', onSelectThread);
+      window.removeEventListener('kite:open-right-dock-file', onOpenFile);
+    }
+  });
+
+  it('renders animated Onboarding stage (swarm-onboarding) when a swarm starts with no worker posts or viewJson (S3)', () => {
+    const startingSwarm: SwarmState = {
+      swarmId: 'swarm-start-1',
+      title: 'Fresh La Manada Swarm',
+      members: [
+        {
+          name: 'tracker',
+          role: 'Explore codebase',
+          state: 'working',
+          channels: ['main'],
+        },
+        {
+          name: 'hunter',
+          role: 'Implement changes',
+          state: 'waiting',
+          channels: ['main'],
+        },
+      ],
+      channels: [{ name: 'main' }],
+      posts: [
+        {
+          seq: 1,
+          author: 'coordinator',
+          channel: 'main',
+          text: '@tracker map the auth module first',
+          mentions: ['tracker'],
+          createdAtUnixMs: 1_700_000_001_000,
+        },
+      ],
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={startingSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    const onboarding = screen.getByTestId('swarm-onboarding');
+    expect(onboarding).toBeInTheDocument();
+    expect(onboarding).toHaveTextContent('Your pack is assembling');
+    expect(onboarding).toHaveTextContent('Waiting for the first update');
+    for (const fig of Array.from(onboarding.querySelectorAll('[data-testid="pack-pose-figure"]'))) {
+      expect(fig).toHaveAttribute('data-pack-variant', 'floating');
+    }
+    expect(screen.getByTestId('swarm-pack-formation')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-tab-feed')).toHaveTextContent(/Board\s*1/);
+    expect(screen.getByTestId('swarm-tab-members')).toHaveTextContent(/Members\s*2/);
+  });
+
+  it('renders Living Overview Pack Formation, interactive member filter toggle, and stall banner (S3)', () => {
+    const stalledSwarm: SwarmState = {
+      swarmId: 'swarm-stall-1',
+      title: 'Auth Refactor Swarm',
+      members: [
+        {
+          name: 'tracker',
+          role: 'Explore auth middleware',
+          state: 'waiting',
+          channels: ['main'],
+        },
+        {
+          name: 'hunter',
+          role: 'Patch session guard',
+          state: 'stopped',
+          channels: ['main'],
+        },
+        {
+          name: 'monitor',
+          role: 'Swarm Monitor',
+          systemRole: 'monitor',
+          state: 'waiting',
+          channels: ['main'],
+        },
+      ],
+      channels: [{ name: 'main' }],
+      posts: [
+        {
+          seq: 1,
+          author: 'tracker',
+          channel: 'main',
+          text: 'Mapped auth middleware routes',
+          mentions: [],
+          createdAtUnixMs: 1_700_000_002_000,
+        },
+        {
+          seq: 2,
+          author: 'monitor',
+          channel: 'main',
+          text: '[stall] @hunter has not posted an update yet',
+          mentions: ['hunter'],
+          createdAtUnixMs: 1_700_000_006_000,
+        },
+      ],
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={stalledSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('swarm-tab-overview'));
+    const stallBanner = screen.getByTestId('swarm-stall-banner');
+    expect(stallBanner).toBeInTheDocument();
+    expect(stallBanner).toHaveTextContent('@monitor flagged a stall');
+
+    const formation = screen.getByTestId('swarm-pack-formation');
+    expect(formation).toBeInTheDocument();
+    expect(screen.getByText('Explore auth middleware')).toBeInTheDocument();
+    expect(screen.getAllByText('Patch session guard').length).toBeGreaterThanOrEqual(1);
+
+    // Toggle filter to @tracker -> hides @hunter's workstream; click again clears filter
+    const trackerFilterBtn = formation.querySelector('.swarm-pack-tile__filter') as HTMLButtonElement;
+    expect(trackerFilterBtn).not.toBeNull();
+    fireEvent.click(trackerFilterBtn);
+    expect(screen.queryByText('Patch session guard')).toBeNull();
+    expect(screen.getByText('Explore auth middleware')).toBeInTheDocument();
+
+    fireEvent.click(trackerFilterBtn);
+    expect(screen.getAllByText('Patch session guard').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders searchable Members, minimalist underline tabs, frameless Pack poses across Overview & Members, and path-shortened shimmer activity (S10, S11)', () => {
+    const longPathSwarm: SwarmState = {
+      ...sampleSwarm,
+      members: sampleSwarm.members.map((m) =>
+        m.name === 'parser'
+          ? {
+              ...m,
+              currentActivity:
+                'File C:/Users/PC/Desktop/Proyectos/kite/src/components/views/chat/composer/CitationDraftEditor.tsx\nchecking imports',
+            }
+          : m,
+      ),
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={longPathSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    // Minimalist header & monochrome underline tabs with keyboard navigation
+    const overviewTab = screen.getByTestId('swarm-tab-overview');
+    const feedTab = screen.getByTestId('swarm-tab-feed');
+    const membersTab = screen.getByTestId('swarm-tab-members');
+    expect(feedTab).toHaveClass('swarm-board__tab--active');
+    expect(feedTab).toHaveTextContent(/Board\s*3/);
+    expect(membersTab).toHaveTextContent(/Members\s*3/);
+
+    const tabList = screen.getByRole('tablist', { name: /Swarm views/i });
+    fireEvent.keyDown(tabList, { key: 'Home' });
+    expect(overviewTab).toHaveClass('swarm-board__tab--active');
+    fireEvent.keyDown(tabList, { key: 'ArrowRight' });
+    expect(feedTab).toHaveClass('swarm-board__tab--active');
+
+    // Board Feed Pack avatars + pack-tone class
+    expect(document.querySelectorAll('.swarm-post-card [data-testid="pack-character-avatar"]').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByTestId('swarm-post-2').className).toContain('pack-tone--');
+
+    // Airy Overview: GOAL card, collapsible progress bar, Threads list, and frameless La Manada poses
+    fireEvent.click(overviewTab);
+    expect(screen.getByTestId('swarm-overview-goal')).toHaveTextContent('Goal');
+    expect(screen.getByTestId('swarm-overview-progress')).toHaveTextContent('0 of 3 tasks done');
+    expect(screen.getByTestId('swarm-overview-threads')).toHaveTextContent('Threads');
+    const overviewPoses = document.querySelectorAll('[data-testid="swarm-pack-formation"] [data-testid="pack-pose-figure"]');
+    expect(overviewPoses.length).toBeGreaterThanOrEqual(2);
+    for (const fig of Array.from(overviewPoses)) {
+      expect(fig).toHaveAttribute('data-pack-variant', 'floating');
+    }
+
+    // Members search + Alpha coordinator card + frameless Pack poses + path-shortened activity
+    fireEvent.click(membersTab);
+    expect(screen.getByTestId('swarm-member-card-coordinator')).toBeInTheDocument();
+    const memberPoses = document.querySelectorAll('[data-testid="swarm-members-tab"] [data-testid="pack-pose-figure"]');
+    expect(memberPoses.length).toBeGreaterThanOrEqual(2);
+    for (const fig of Array.from(memberPoses)) {
+      expect(fig).toHaveAttribute('data-pack-variant', 'floating');
+    }
+    expect(screen.getByTestId('swarm-member-activity-parser')).toHaveTextContent(
+      'File …/composer/CitationDraftEditor.tsx checking imports',
+    );
+
+    const searchInput = screen.getByTestId('swarm-members-search');
+    fireEvent.change(searchInput, { target: { value: 'sentinel' } });
+    expect(screen.getByTestId('swarm-member-card-reviewer')).toBeInTheDocument();
+    expect(screen.queryByTestId('swarm-member-card-parser')).toBeNull();
+
+    fireEvent.change(searchInput, { target: { value: '' } });
+    expect(screen.getByTestId('swarm-member-card-parser')).toBeInTheDocument();
+  });
+
+  it('formatCompactSwarmActivity shortens Windows and POSIX paths and normalizes multiline whitespace', () => {
+    expect(
+      formatCompactSwarmActivity(
+        'File C:/Users/PC/Desktop/Proyectos/kite/src/components/views/chat/composer/CitationDraftEditor.tsx',
+      ),
+    ).toBe('File …/composer/CitationDraftEditor.tsx');
+    expect(
+      formatCompactSwarmActivity(
+        'Editing   C:\\Users\\PC\\repo\\src\\lib\\packCharacters.ts\n  for   tests',
+      ),
+    ).toBe('Editing …/lib/packCharacters.ts for tests');
+    expect(
+      formatCompactSwarmActivity('Reading /Users/dev/workspace/kite/src/App.tsx'),
+    ).toBe('Reading …/src/App.tsx');
+    expect(formatCompactSwarmActivity('Running Vitest on checkout.ts')).toBe(
+      'Running Vitest on checkout.ts',
+    );
   });
 });

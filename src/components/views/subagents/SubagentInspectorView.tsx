@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Waypoints } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import {
+  cancelChatTurn,
   getThreadSubagentDetail,
   respondChatApproval,
   stopSubagentRun,
@@ -9,9 +10,10 @@ import {
 } from '../../../lib/ipc/chat';
 import { openSettingsTab } from '../../../lib/settingsNav';
 import type { OpenRightDockSubagentDetail } from '../../../lib/subagentNav';
-import type { SwarmMember } from '../../../types';
+import type { SwarmMember, Workspace } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { applySubagentEvent } from '../chat/hooks/useSubagentEvents';
+import { AllThreadsAgentsView } from './AllThreadsAgentsView';
 import { GlobalSubagentsView } from './GlobalSubagentsView';
 import { SubagentInspectorHeader } from './SubagentInspectorHeader';
 import { SubagentRunsOverview } from './SubagentRunsOverview';
@@ -25,6 +27,10 @@ import {
   type InspectorMode,
   type InspectorScope,
 } from './subagentInspectorHelpers';
+import {
+  focusAllThreadsEntry,
+  useAllThreadsAgents,
+} from './useAllThreadsAgents';
 import { useGlobalSubagents } from './useGlobalSubagents';
 import { useSubagentInspectorThread } from './useSubagentInspectorThread';
 import '../chat.css';
@@ -34,22 +40,31 @@ export { filterInspectorSteps };
 
 export interface SubagentInspectorViewProps {
   workspaceId: string | null;
+  workspaces?: Workspace[];
   selectedThreadId?: string | null;
   requestedTarget?: OpenRightDockSubagentDetail | null;
+  initialScope?: InspectorScope;
   onClearTarget?: () => void;
+  onStartAgent?: () => void;
 }
 
 export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   workspaceId,
+  workspaces = [],
   selectedThreadId = null,
   requestedTarget = null,
+  initialScope,
   onClearTarget,
+  onStartAgent,
 }) => {
   const reduceMotion = useReducedMotion();
 
-  const [scope, setScope] = useState<InspectorScope>('thread');
+  const [scope, setScope] = useState<InspectorScope>(
+    () => initialScope ?? (requestedTarget ? 'thread' : 'all'),
+  );
   const [includeHistory, setIncludeHistory] = useState(false);
   const [globalTarget, setGlobalTarget] = useState<OpenRightDockSubagentDetail | null>(null);
+  const [globalReturnScope, setGlobalReturnScope] = useState<'all' | 'subagents'>('all');
   const [mode, setMode] = useState<InspectorMode>('subagent');
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(() =>
     resolveRequestedRunId(requestedTarget),
@@ -59,25 +74,20 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
   const [resolvingApproval, setResolvingApproval] = useState(false);
   const [stoppingRunKey, setStoppingRunKey] = useState<string | null>(null);
+  const [stoppingThreadId, setStoppingThreadId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const atBottomRef = useRef(true);
   const seenStepIdsRef = useRef<Set<string>>(new Set());
 
-  const effectiveTarget = scope === 'all' ? globalTarget : requestedTarget;
-  const activeThreadId =
-    scope === 'all'
-      ? (globalTarget?.threadId ?? null)
-      : (requestedTarget?.threadId ?? selectedThreadId);
+  const isGlobalScope = scope === 'all' || scope === 'subagents';
+  const effectiveTarget = isGlobalScope ? globalTarget : requestedTarget;
+  const activeThreadId = isGlobalScope
+    ? (globalTarget?.threadId ?? null)
+    : (requestedTarget?.threadId ?? selectedThreadId);
 
   const prevThreadIdRef = useRef<string | null>(activeThreadId);
-
-  const {
-    snapshot: globalSnapshot,
-    loading: globalLoading,
-    refresh: refreshGlobal,
-  } = useGlobalSubagents({ includeHistory });
 
   const {
     thread,
@@ -97,6 +107,32 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     mode,
     selectedSubagentId,
     onAutoSwarmMode: () => setMode('swarm'),
+  });
+
+  const hasRuns = runs.length > 0;
+  const hasSwarm = Boolean(swarmState);
+  const isThreadEmpty =
+    scope === 'thread' && !loading && (!thread || (!hasRuns && !hasSwarm));
+
+  const {
+    snapshot: globalSnapshot,
+    loading: globalLoading,
+    refresh: refreshGlobal,
+  } = useGlobalSubagents({
+    enabled: scope === 'subagents' || isThreadEmpty,
+    includeHistory,
+  });
+
+  const {
+    entries: allThreadsEntries,
+    counts: allThreadsCounts,
+    loading: allThreadsLoading,
+    refresh: refreshAllThreads,
+    setThreadSubagentsExpanded,
+    loadThreadSubagents,
+  } = useAllThreadsAgents({
+    enabled: scope === 'all',
+    workspaces,
   });
 
   useEffect(() => {
@@ -156,11 +192,27 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   }, [visibleSteps]);
 
   const parentModelLabel = formatInspectorModelName(thread?.model, thread?.provider);
-  const hasRuns = runs.length > 0;
-  const hasSwarm = Boolean(swarmState);
   const showingThreadOverview =
     scope === 'thread' && mode === 'subagent' && runs.length > 1 && !activeRun;
-  const fromGlobalView = scope === 'all' && Boolean(globalTarget);
+  const fromGlobalView = isGlobalScope && Boolean(globalTarget);
+
+  const handleStopParentThread = useCallback(
+    async (targetThreadId: string) => {
+      if (stoppingThreadId) return;
+      setStoppingThreadId(targetThreadId);
+      setActionError(null);
+      try {
+        await cancelChatTurn(targetThreadId);
+        void refreshAllThreads();
+        void refreshGlobal();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to stop thread');
+      } finally {
+        setStoppingThreadId(null);
+      }
+    },
+    [stoppingThreadId, refreshAllThreads, refreshGlobal],
+  );
 
   const handleJumpToThread = useCallback(
     (targetThreadId: string, subagentId?: string | null) => {
@@ -203,6 +255,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
               : prev,
           );
         }
+        void loadThreadSubagents(targetThreadId);
         void refreshGlobal();
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Failed to stop subagent');
@@ -210,7 +263,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
         setStoppingRunKey(null);
       }
     },
-    [stoppingRunKey, setThread, refreshGlobal],
+    [stoppingRunKey, setThread, loadThreadSubagents, refreshGlobal],
   );
 
   const handlePopOutChildThread = () => {
@@ -279,6 +332,15 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       setBriefOverride(null);
       atBottomRef.current = true;
       setAutoScrollPaused(false);
+      return;
+    }
+    const fallbackThreadId = matched?.childThreadId ?? member.childThreadId;
+    if (fallbackThreadId) {
+      window.dispatchEvent(
+        new CustomEvent('kite:select-thread', {
+          detail: { threadId: fallbackThreadId, mode: 'chat' },
+        }),
+      );
     }
   };
 
@@ -291,16 +353,22 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       setScope('thread');
       setSelectedSubagentId(null);
       setFromSwarmRoster(false);
+    } else if (nextScope === 'subagents') {
+      setGlobalTarget(null);
+      setScope('subagents');
     } else {
       setGlobalTarget(null);
       setScope('all');
-      void refreshGlobal();
     }
     setBriefOverride(null);
     setActionError(null);
   };
 
-  const handleInspectGlobalEntry = (entry: GlobalSubagentEntry) => {
+  const handleInspectGlobalEntry = (
+    entry: GlobalSubagentEntry,
+    origin: 'all' | 'subagents' = scope === 'all' ? 'all' : 'subagents',
+  ) => {
+    setGlobalReturnScope(origin);
     setGlobalTarget({
       threadId: entry.threadId,
       subagentId: entry.run.subagentId,
@@ -316,15 +384,41 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     setAutoScrollPaused(false);
   };
 
+  const handleInspectFromAll = useCallback(
+    (entry: GlobalSubagentEntry) => handleInspectGlobalEntry(entry, 'all'),
+    [],
+  );
+  const handleInspectFromSubagents = useCallback(
+    (entry: GlobalSubagentEntry) => handleInspectGlobalEntry(entry, 'subagents'),
+    [],
+  );
+  const handleStopGlobalEntry = useCallback(
+    (entry: GlobalSubagentEntry) => {
+      void handleStopRun(entry.threadId, entry.run.subagentId);
+    },
+    [handleStopRun],
+  );
+
   const isThreadLoading = scope === 'thread' && loading && !thread;
-  const isThreadEmpty =
-    scope === 'thread' && !loading && (!thread || (!hasRuns && !hasSwarm));
+  const selectedAllThreadsEntry = selectedThreadId
+    ? allThreadsEntries.find((entry) => entry.threadId === selectedThreadId)
+    : undefined;
   const threadScopeBadgeCount =
     scope === 'thread'
       ? runs.length
-      : selectedThreadId
-        ? globalSnapshot.runs.filter((entry) => entry.threadId === selectedThreadId).length
-        : 0;
+      : selectedAllThreadsEntry
+        ? selectedAllThreadsEntry.subagentCount
+        : selectedThreadId
+          ? globalSnapshot.runs.filter((entry) => entry.threadId === selectedThreadId).length
+          : 0;
+  const headerGlobalTotalCount =
+    scope === 'subagents'
+      ? globalSnapshot.totalCount
+      : Math.max(globalSnapshot.totalCount, allThreadsCounts.subagentTotalCount);
+  const headerGlobalActiveCount =
+    scope === 'subagents'
+      ? globalSnapshot.activeCount
+      : Math.max(globalSnapshot.activeCount, allThreadsCounts.subagentLiveCount);
 
   return (
     <div
@@ -336,9 +430,13 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       <SubagentInspectorHeader
         scope={scope}
         threadRunsCount={threadScopeBadgeCount}
-        globalTotalCount={globalSnapshot.totalCount}
-        globalActiveCount={globalSnapshot.activeCount}
-        thread={scope === 'all' && !globalTarget ? null : thread}
+        allThreadsTotalCount={allThreadsCounts.totalCount}
+        allThreadsLiveCount={allThreadsCounts.liveCount}
+        allThreadsUnreadCount={allThreadsCounts.unreadCount}
+        globalTotalCount={headerGlobalTotalCount}
+        globalActiveCount={headerGlobalActiveCount}
+        globalReturnScope={globalReturnScope}
+        thread={isGlobalScope && !globalTarget ? null : thread}
         mode={mode}
         hasRuns={hasRuns}
         hasSwarm={hasSwarm}
@@ -378,7 +476,11 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
           setGlobalTarget(null);
           setSelectedSubagentId(null);
           setBriefOverride(null);
+          setScope(globalReturnScope);
           void refreshGlobal();
+          if (globalReturnScope === 'all') {
+            void refreshAllThreads();
+          }
         }}
         onStopActiveRun={() => {
           if (thread && activeRun) {
@@ -392,6 +494,21 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       />
 
       {scope === 'all' && !globalTarget ? (
+        <AllThreadsAgentsView
+          workspaceId={workspaceId}
+          selectedThreadId={selectedThreadId}
+          entries={allThreadsEntries}
+          loading={allThreadsLoading}
+          stoppingThreadId={stoppingThreadId}
+          stoppingRunKey={stoppingRunKey}
+          onFocusEntry={focusAllThreadsEntry}
+          onStopThread={(tid) => void handleStopParentThread(tid)}
+          onToggleThreadSubagents={setThreadSubagentsExpanded}
+          onInspectSubagent={handleInspectFromAll}
+          onStopSubagent={handleStopGlobalEntry}
+          onStartAgent={onStartAgent}
+        />
+      ) : scope === 'subagents' && !globalTarget ? (
         <GlobalSubagentsView
           workspaceId={workspaceId}
           selectedThreadId={selectedThreadId}
@@ -402,8 +519,8 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
           includeHistory={includeHistory}
           loading={globalLoading}
           stoppingRunKey={stoppingRunKey}
-          onInspectEntry={handleInspectGlobalEntry}
-          onStopEntry={(entry) => void handleStopRun(entry.threadId, entry.run.subagentId)}
+          onInspectEntry={handleInspectFromSubagents}
+          onStopEntry={handleStopGlobalEntry}
           onFocusThread={(tid) => handleJumpToThread(tid)}
           onToggleHistory={() => setIncludeHistory((prev) => !prev)}
         />
@@ -427,7 +544,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
               <button
                 type="button"
                 className="subagent-inspector__empty-cta"
-                onClick={() => handleSelectScope('all')}
+                onClick={() => handleSelectScope('subagents')}
               >
                 {globalSnapshot.activeCount > 0
                   ? `View ${globalSnapshot.activeCount} live across all threads`

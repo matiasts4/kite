@@ -607,6 +607,30 @@ pub fn discover_plugins_at(
                     &mut out,
                 );
             }
+
+            let agy_builtin_swarm = home
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("builtin")
+                .join("plugins")
+                .join("swarm");
+            if agy_builtin_swarm.join("plugin.json").is_file() {
+                if let Ok(plugin) = parse_plugin_bundle_with_dir_id(
+                    &agy_builtin_swarm,
+                    "swarm",
+                    &data_root,
+                    PluginSourceKind::SharedSystem,
+                ) {
+                    try_register_plugin(
+                        plugin,
+                        &state,
+                        Some(&inheritance),
+                        &mut seen_dir_ids,
+                        &mut seen_names,
+                        &mut out,
+                    );
+                }
+            }
         }
     }
 
@@ -1774,6 +1798,80 @@ mod tests {
         assert_eq!(installed.dir_id, "zip-bundle");
         assert_eq!(installed.format, PluginManifestFormat::GeminiExtension);
         assert!(installed.root_path.join("hooks.json").is_file());
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn discovers_antigravity_builtin_swarm_plugin_with_shared_roots_and_respects_precedence() {
+        let temp = make_temp_dir("agy-builtin-swarm");
+        let app_dir = temp.join("app");
+        let home_dir = temp.join("home");
+        let swarm_root = home_dir
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("builtin")
+            .join("plugins")
+            .join("swarm");
+        let sidecar_dir = swarm_root.join("sidecars").join("swarm_board");
+        fs::create_dir_all(&sidecar_dir).unwrap();
+        fs::write(
+            swarm_root.join("plugin.json"),
+            serde_json::json!({
+                "name": "swarm",
+                "displayName": "Swarm",
+                "description": "Builtin swarm plugin"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            sidecar_dir.join("sidecar.json"),
+            serde_json::json!({
+                "command": "node",
+                "args": ["main.mjs"],
+                "has_web_ui": true,
+                "ui_config": {
+                    "display_name": "Swarm",
+                    "views": [{ "path": "/", "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE", "title": "Swarm" }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let enabled_settings = PluginRuntimeSettings::default();
+        let discovered = discover_plugins_at(&app_dir, Some(&home_dir), None, &enabled_settings);
+        let swarm = discovered
+            .iter()
+            .find(|p| p.dir_id == "swarm")
+            .expect("swarm plugin should be discovered");
+        assert_eq!(swarm.source, PluginSourceKind::SharedSystem);
+        assert!(!swarm.can_uninstall);
+        assert!(swarm.enabled);
+        assert_eq!(swarm.sidecars.len(), 1);
+        assert_eq!(swarm.sidecars[0].id, "swarm_board");
+        assert_eq!(swarm.sidecars[0].plugin_id, "swarm");
+        assert_eq!(swarm.sidecars[0].namespaced_id, "swarm/swarm_board");
+        assert!(swarm.sidecars[0].has_web_ui);
+
+        // Disabled shared roots omits the builtin swarm plugin.
+        let disabled_settings = PluginRuntimeSettings {
+            enable_shared_system_roots: false,
+            ..PluginRuntimeSettings::default()
+        };
+        assert!(discover_plugins_at(&app_dir, Some(&home_dir), None, &disabled_settings).is_empty());
+
+        // Global Kite plugin overrides builtin swarm by dir_id precedence.
+        let global_swarm = app_dir.join("plugins").join("swarm");
+        write_test_plugin(&global_swarm, "swarm", "Global override");
+        let overridden = discover_plugins_at(&app_dir, Some(&home_dir), None, &enabled_settings);
+        let winning = overridden
+            .iter()
+            .find(|p| p.dir_id == "swarm")
+            .expect("global swarm plugin");
+        assert_eq!(winning.source, PluginSourceKind::GlobalKite);
+        assert_eq!(winning.description, "Global override");
 
         let _ = fs::remove_dir_all(&temp);
     }

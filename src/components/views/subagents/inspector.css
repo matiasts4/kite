@@ -194,6 +194,8 @@
   flex: 1 1 auto;
   display: flex;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .subagent-inspector__role {
@@ -965,6 +967,8 @@
   background: var(--glass-elevated-bg, color-mix(in srgb, var(--block-fill) 60%, transparent));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
 .subagent-global__group--current {
@@ -1057,6 +1061,38 @@
   font-size: var(--text-caption, 11px);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.subagent-global__expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--duration-ink, 0.12s) var(--ease-out),
+    border-color var(--duration-ink, 0.12s) var(--ease-out),
+    color var(--duration-ink, 0.12s) var(--ease-out);
+}
+
+.subagent-global__expand-btn:hover,
+.subagent-global__expand-btn--open {
+  background: var(--hover-fill);
+  border-color: var(--control-stroke-hover);
+  color: var(--text-primary);
+}
+
+.subagent-global__chevron {
+  flex: none;
+  transition: transform var(--duration-ink, 0.12s) var(--ease-out);
+}
+
+.subagent-global__chevron--open {
+  transform: rotate(90deg);
 }
 
 .subagent-run-card {

@@ -124,12 +124,16 @@ function patchGlobalEntries(
 }
 
 export interface UseGlobalSubagentsOptions {
+  enabled?: boolean;
   includeHistory?: boolean;
 }
 
 /** Loads and live-syncs subagent runs across threads (scoped to the current app session by default). */
 export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
+  const enabled = options.enabled ?? true;
   const includeHistory = Boolean(options.includeHistory);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const includeHistoryRef = useRef(includeHistory);
   includeHistoryRef.current = includeHistory;
   const [snapshot, setSnapshot] = useState<GlobalSubagentRunsSnapshot>(EMPTY_SNAPSHOT);
@@ -139,7 +143,7 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
   const mountedRef = useRef(true);
 
   const refresh = useCallback(async () => {
-    if (typeof listAllSubagentRuns !== 'function') return;
+    if (!enabledRef.current || typeof listAllSubagentRuns !== 'function') return;
     try {
       const next = await listAllSubagentRuns({
         limit: 120,
@@ -148,25 +152,27 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
       if (mountedRef.current && next) {
         setSnapshot(next);
       }
-    } catch {
-      // Non-fatal in unit tests or transient reloads.
+    } catch (err) {
+      console.warn('[useGlobalSubagents] Failed to refresh subagent runs:', err);
     }
   }, []);
 
   const scheduleRefresh = useCallback(() => {
-    if (refreshTimerRef.current !== null) return;
+    if (!enabledRef.current || refreshTimerRef.current !== null) return;
     refreshTimerRef.current = window.setTimeout(() => {
       refreshTimerRef.current = null;
+      if (!enabledRef.current) return;
       // A hidden window repaints nothing; catch up once when it becomes visible again.
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         staleWhileHiddenRef.current = true;
         return;
       }
       void refresh();
-    }, 150);
+    }, 200);
   }, [refresh]);
 
   useEffect(() => {
+    if (!enabled) return;
     const onVisible = () => {
       if (document.visibilityState === 'visible' && staleWhileHiddenRef.current) {
         staleWhileHiddenRef.current = false;
@@ -175,10 +181,14 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [scheduleRefresh]);
+  }, [enabled, scheduleRefresh]);
 
   useEffect(() => {
     mountedRef.current = true;
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     if (typeof listAllSubagentRuns === 'function') {
       setLoading(true);
@@ -188,7 +198,9 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
             setSnapshot(next);
           }
         })
-        .catch(() => undefined)
+        .catch((err) => {
+          console.warn('[useGlobalSubagents] Failed to load subagent runs:', err);
+        })
         .finally(() => {
           if (!cancelled && mountedRef.current) {
             setLoading(false);
@@ -198,10 +210,17 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
     return () => {
       cancelled = true;
     };
-  }, [includeHistory]);
+  }, [enabled, includeHistory]);
 
   useEffect(() => {
     mountedRef.current = true;
+    if (!enabled) {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      return;
+    }
     let cancelled = false;
 
     const onThreadsChanged = () => {
@@ -216,10 +235,10 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
         .then(async ({ listen }) => {
           const stopSub = await listen<ChatSubagentEventPayload>('chat-subagent-event', (ev) => {
             const payload = ev.payload;
-            if (!payload || !mountedRef.current) return;
+            if (!payload || !mountedRef.current || !enabledRef.current) return;
             setSnapshot((prev) => {
               const { next, matched } = patchGlobalEntries(prev, payload);
-              if (!matched || payload.kind === 'subagentRunUpdated') {
+              if (!matched) {
                 scheduleRefresh();
               }
               return next;
@@ -240,7 +259,9 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
           }
           unlistenSwarm = stopSwarm;
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          console.warn('[useGlobalSubagents] Failed to subscribe to live events:', err);
+        });
     }
 
     return () => {
@@ -254,7 +275,7 @@ export function useGlobalSubagents(options: UseGlobalSubagentsOptions = {}) {
       unlistenSub?.();
       unlistenSwarm?.();
     };
-  }, [refresh, scheduleRefresh]);
+  }, [enabled, refresh, scheduleRefresh]);
 
   return {
     snapshot,

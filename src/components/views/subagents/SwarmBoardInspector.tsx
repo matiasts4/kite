@@ -1,12 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { MessageSquare, Network, Users, Waypoints } from 'lucide-react';
 import {
+  swarmChannelActionFromUi,
   swarmKillWorkerFromUi,
+  swarmMarkReadFromUi,
   swarmPostFromUi,
   swarmSwitchWorkerModel,
 } from '../../../lib/ipc/chat';
+import { openFileInRightDock } from '../../../lib/filePreviewNav';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
-import { BrandLogo } from '../../ui/BrandLogo';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { SwarmActivityGraph } from './SwarmActivityGraph';
 import { SwarmBoardFeed } from './SwarmBoardFeed';
@@ -16,7 +17,11 @@ import {
   formatInspectorModelName,
   type SwarmTab,
 } from './swarmBoardHelpers';
+import { buildSwarmLivingModel } from './swarmPackModel';
+import { SwarmOverviewTab } from './SwarmOverviewTab';
+import { SwarmRawTab } from './SwarmRawTab';
 import { SwarmRosterTab } from './SwarmRosterTab';
+import './swarm-overview-board.css';
 
 export { formatInspectorModelName };
 
@@ -36,7 +41,12 @@ export interface SwarmBoardInspectorProps {
     effort?: string | null,
   ) => Promise<void> | void;
   onKillWorker?: (name: string) => Promise<void> | void;
+  onMarkRead?: (seq: number) => Promise<void> | void;
+  onCreateChannel?: (name: string, topic?: string) => Promise<void> | void;
+  onToggleArchiveChannel?: (name: string, archived: boolean) => Promise<void> | void;
 }
+
+const SWARM_TAB_ORDER: SwarmTab[] = ['overview', 'feed', 'roster', 'graph', 'raw'];
 
 export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   threadId = null,
@@ -49,8 +59,22 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   onPostMessage,
   onSwitchModel,
   onKillWorker,
+  onMarkRead,
+  onCreateChannel,
+  onToggleArchiveChannel,
 }) => {
-  const [activeTab, setActiveTab] = useState<SwarmTab>('feed');
+  const hasRichOverview = Boolean(
+    swarmState.viewJson ||
+      swarmState.viewHtml ||
+      (swarmState.systemAttention && swarmState.systemAttention.length > 0),
+  );
+  const livingModel = useMemo(
+    () => buildSwarmLivingModel(swarmState, subagentRuns),
+    [swarmState, subagentRuns],
+  );
+  const [activeTab, setActiveTab] = useState<SwarmTab>(() =>
+    hasRichOverview || livingModel.isStarting ? 'overview' : 'feed',
+  );
   const [selectedChannel, setSelectedChannel] = useState<string>('all');
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [composerChannel, setComposerChannel] = useState<string>('main');
@@ -67,6 +91,106 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
 
   const members = swarmState.members ?? [];
   const posts = swarmState.posts ?? [];
+  const overviewBadgeCount =
+    (Array.isArray(swarmState.systemAttention) ? swarmState.systemAttention.length : 0) +
+    (Array.isArray(swarmState.viewJson?.attention) ? swarmState.viewJson.attention.length : 0);
+
+  const handleOpenWorkerThread = (member: SwarmMember) => {
+    const matchedRun = (subagentRuns ?? []).find(
+      (r) =>
+        (member.subagentId && r.subagentId === member.subagentId) ||
+        (member.childThreadId && r.childThreadId === member.childThreadId) ||
+        r.swarmMemberName?.toLowerCase() === member.name.toLowerCase(),
+    );
+    const targetThreadId = member.childThreadId || matchedRun?.childThreadId || null;
+    if (!targetThreadId) return;
+    window.dispatchEvent(
+      new CustomEvent('kite:select-thread', {
+        detail: { threadId: targetThreadId, mode: 'chat' },
+      }),
+    );
+  };
+
+  const handleMarkRead = async (seq: number) => {
+    setActionError(null);
+    try {
+      if (onMarkRead) {
+        await onMarkRead(seq);
+      } else if (threadId) {
+        const res = await swarmMarkReadFromUi(threadId, seq);
+        if (res.swarmState && onSwarmUpdated) {
+          onSwarmUpdated(res.swarmState);
+        }
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to mark swarm board as read');
+    }
+  };
+
+  const handleCreateChannel = async (name: string, topic?: string) => {
+    const clean = name.trim().replace(/^#/, '').toLowerCase();
+    if (!clean) return;
+    setActionError(null);
+    try {
+      if (onCreateChannel) {
+        await onCreateChannel(clean, topic);
+      } else if (threadId) {
+        const res = await swarmChannelActionFromUi(threadId, {
+          action: 'create',
+          channel: clean,
+          topic: topic?.trim() || null,
+        });
+        if (res.swarmState && onSwarmUpdated) {
+          onSwarmUpdated(res.swarmState);
+        }
+      }
+      setSelectedChannel(clean);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to create swarm channel');
+    }
+  };
+
+  const handleToggleArchiveChannel = async (name: string, archived: boolean) => {
+    const clean = name.trim().replace(/^#/, '').toLowerCase();
+    if (!clean || clean === 'main') return;
+    setActionError(null);
+    try {
+      if (onToggleArchiveChannel) {
+        await onToggleArchiveChannel(clean, archived);
+      } else if (threadId) {
+        const res = await swarmChannelActionFromUi(threadId, {
+          action: archived ? 'archive' : 'create',
+          channel: clean,
+        });
+        if (res.swarmState && onSwarmUpdated) {
+          onSwarmUpdated(res.swarmState);
+        }
+      }
+      if (archived && selectedChannel === clean) {
+        setSelectedChannel('all');
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update swarm channel');
+    }
+  };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = SWARM_TAB_ORDER.indexOf(activeTab);
+    if (idx < 0) return;
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setActiveTab(SWARM_TAB_ORDER[(idx + 1) % SWARM_TAB_ORDER.length]);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setActiveTab(SWARM_TAB_ORDER[(idx - 1 + SWARM_TAB_ORDER.length) % SWARM_TAB_ORDER.length]);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveTab(SWARM_TAB_ORDER[0]);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActiveTab(SWARM_TAB_ORDER[SWARM_TAB_ORDER.length - 1]);
+    }
+  };
 
   const handleSubmitPost = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -205,71 +329,124 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
     () => members.filter((m) => (m.state ?? '').toLowerCase() === 'working').length,
     [members],
   );
-  const workerStatusLabel =
-    workingCount > 0
-      ? `${workingCount}/${members.length} working`
-      : `${members.length} ${members.length === 1 ? 'worker' : 'workers'}`;
+  const activeMemberCount = useMemo(
+    () => members.filter((m) => (m.state ?? '').toLowerCase() !== 'killed').length,
+    [members],
+  );
 
   return (
     <div className="swarm-board" data-testid="swarm-board-inspector">
       <div className="swarm-board__overview">
         <div className="swarm-board__title-row">
-          <div className="swarm-board__title-meta">
-            <Waypoints
-              size={14}
-              strokeWidth={1.7}
-              aria-hidden="true"
-              className="swarm-board__title-icon"
-            />
-            <span className="swarm-board__title">{swarmState.title || 'Swarm Board'}</span>
-            <span className="subagent-badge subagent-badge--hierarchy">
-              {parentProvider && <BrandLogo engine={parentProvider} size={11} />}
-              <span>Coordinator: {parentModelLabel}</span>
-            </span>
-          </div>
-          <span
-            className={`subagent-badge${workingCount > 0 ? ' subagent-badge--status' : ''}`}
-          >
-            {workingCount > 0 && (
-              <span className="swarm-state-dot swarm-state-dot--working" aria-hidden="true" />
-            )}
-            <span>{workerStatusLabel}</span>
+          <span className="swarm-board__title" title={swarmState.title || 'Swarm Board'}>
+            {swarmState.title || 'Swarm Board'}
           </span>
+          <div className="swarm-board__header-right" data-testid="swarm-board-status">
+            <span
+              className={`swarm-board__live-indicator${workingCount > 0 ? ' swarm-board__live-indicator--working' : ''}`}
+            >
+              <span className="swarm-board__live-dot" aria-hidden="true" />
+              <span>Live</span>
+            </span>
+            {workingCount > 0 && (
+              <span className="swarm-board__active-count">{workingCount} active</span>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="swarm-board__subtabs" role="tablist" aria-label="Swarm views">
+      <div
+        className="swarm-board__subtabs"
+        role="tablist"
+        aria-label="Swarm views"
+        onKeyDown={handleTabKeyDown}
+      >
         <button
           type="button"
           role="tab"
+          data-testid="swarm-tab-overview"
+          aria-selected={activeTab === 'overview'}
+          className={`swarm-board__tab${activeTab === 'overview' ? ' swarm-board__tab--active' : ''}`}
+          onClick={() => setActiveTab('overview')}
+        >
+          <span>Overview</span>
+          {overviewBadgeCount > 0 && (
+            <span className="swarm-board__tab-count" data-testid="swarm-tab-badge-overview">
+              {overviewBadgeCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="swarm-tab-feed"
           aria-selected={activeTab === 'feed'}
-          className={`subagent-inspector__segment-btn${activeTab === 'feed' ? ' subagent-inspector__segment-btn--active' : ''}`}
+          className={`swarm-board__tab${activeTab === 'feed' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('feed')}
         >
-          <MessageSquare size={12} strokeWidth={1.7} aria-hidden="true" />
-          <span>Board Feed</span>
+          <span>Board</span>
+          <span className="swarm-board__tab-count">{posts.length}</span>
         </button>
         <button
           type="button"
           role="tab"
+          data-testid="swarm-tab-members"
           aria-selected={activeTab === 'roster'}
-          className={`subagent-inspector__segment-btn${activeTab === 'roster' ? ' subagent-inspector__segment-btn--active' : ''}`}
+          className={`swarm-board__tab${activeTab === 'roster' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('roster')}
         >
-          <Users size={12} strokeWidth={1.7} aria-hidden="true" />
-          <span>Roster ({members.length})</span>
+          <span>Members</span>
+          <span className="swarm-board__tab-count">{activeMemberCount}</span>
         </button>
         <button
           type="button"
           role="tab"
+          data-testid="swarm-tab-graph"
           aria-selected={activeTab === 'graph'}
-          className={`subagent-inspector__segment-btn${activeTab === 'graph' ? ' subagent-inspector__segment-btn--active' : ''}`}
+          className={`swarm-board__tab${activeTab === 'graph' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('graph')}
         >
-          <Network size={12} strokeWidth={1.7} aria-hidden="true" />
-          <span>Activity Graph</span>
+          <span>Graph</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="swarm-tab-raw"
+          aria-selected={activeTab === 'raw'}
+          className={`swarm-board__tab${activeTab === 'raw' ? ' swarm-board__tab--active' : ''}`}
+          onClick={() => setActiveTab('raw')}
+        >
+          <span>Raw</span>
         </button>
       </div>
+
+      {activeTab === 'overview' && (
+        <SwarmOverviewTab
+          swarmState={swarmState}
+          members={members}
+          posts={posts}
+          subagentRuns={subagentRuns}
+          onJumpToPost={(seq) => {
+            setActiveTab('feed');
+            scrollToPost(seq);
+          }}
+          onInspectWorker={onInspectWorker}
+          onOpenWorkerThread={handleOpenWorkerThread}
+          onSwitchWorkerModel={(member) => {
+            setActiveTab('roster');
+            setEditingWorker(member.name);
+            setSwitchProvider(member.provider ?? '');
+            setSwitchModel(member.model ?? '');
+          }}
+          onOpenFilePath={(filePath) => openFileInRightDock({ candidate: filePath })}
+          onSendFeedback={(prefill) => {
+            setActiveTab('feed');
+            setComposerText(prefill);
+            composerInputRef.current?.focus();
+            requestAnimationFrame(() => composerInputRef.current?.focus());
+          }}
+        />
+      )}
 
       {activeTab === 'feed' && (
         <SwarmBoardFeed
@@ -283,6 +460,13 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           onInspectWorker={onInspectWorker}
           onInsertTarget={insertComposerTarget}
           onScrollToPost={scrollToPost}
+          allPosts={posts}
+          swarmChannels={swarmState.channels}
+          members={members}
+          humanLastReadSeq={swarmState.humanLastReadSeq ?? 0}
+          onMarkRead={(seq) => void handleMarkRead(seq)}
+          onCreateChannel={(name, topic) => void handleCreateChannel(name, topic)}
+          onToggleArchiveChannel={(name, archived) => void handleToggleArchiveChannel(name, archived)}
         />
       )}
 
@@ -290,6 +474,9 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         <SwarmRosterTab
           members={members}
           subagentRuns={subagentRuns}
+          posts={posts}
+          parentProvider={parentProvider}
+          parentModelLabel={parentModelLabel}
           editingWorker={editingWorker}
           switchProvider={switchProvider}
           switchModel={switchModel}
@@ -305,19 +492,24 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           onApplySwitch={(member) => void handleApplySwitch(member)}
           onKillWorker={(member) => void handleKillWorker(member)}
           onInspectWorker={onInspectWorker}
+          onOpenWorkerThread={handleOpenWorkerThread}
         />
       )}
 
       {activeTab === 'graph' && (
         <SwarmActivityGraph
+          swarmState={swarmState}
           members={members}
           parentModelLabel={parentModelLabel}
           parentProvider={parentProvider}
           subagentRuns={subagentRuns}
           graphData={graphData}
+          posts={posts}
           onInspectWorker={onInspectWorker}
         />
       )}
+
+      {activeTab === 'raw' && <SwarmRawTab swarmState={swarmState} />}
 
       {actionError && (
         <div className="subagent-inspector__error" role="alert">

@@ -14,6 +14,42 @@ import {
 } from '../../lib/sidecarNav';
 import type { SidecarStatusSnapshot } from '../../lib/ipc/pluginRuntime';
 import * as pluginRuntime from '../../lib/ipc/pluginRuntime';
+import * as androidQaIpc from '../../lib/ipc/androidQa';
+import * as nativeSwarmIpc from '../../lib/ipc/nativeSwarm';
+
+const androidEventListeners = new Map<string, Array<(ev: { payload: unknown }) => void>>();
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (eventName: string, cb: (ev: { payload: unknown }) => void) => {
+    const arr = androidEventListeners.get(eventName) ?? [];
+    arr.push(cb);
+    androidEventListeners.set(eventName, arr);
+    return () => {
+      const next = (androidEventListeners.get(eventName) ?? []).filter((fn) => fn !== cb);
+      androidEventListeners.set(eventName, next);
+    };
+  }),
+}));
+
+vi.mock('../../lib/ipc/androidQa', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/ipc/androidQa')>();
+  return {
+    ...actual,
+    getAndroidQaState: vi.fn(),
+    takeoverAndroidQa: vi.fn(),
+    resumeAndroidQa: vi.fn(),
+    getAndroidCostMetrics: vi.fn(),
+  };
+});
+
+vi.mock('../../lib/ipc/nativeSwarm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/ipc/nativeSwarm')>();
+  return {
+    ...actual,
+    getThreadNativeSwarmInfo: vi.fn(),
+    openNativeSwarmConversation: vi.fn(),
+  };
+});
 
 vi.mock('../../lib/ipc/pluginRuntime', () => ({
   runSidecarAction: vi.fn(),
@@ -48,12 +84,6 @@ vi.mock('./TicketsView', () => ({
 vi.mock('./PromptsView', () => ({
   PromptsView: () => <div data-testid="mock-prompts-view" />,
 }));
-vi.mock('./SidePanelAppsView', () => ({
-  SidePanelAppsView: () => <div data-testid="mock-apps-view" />,
-}));
-vi.mock('./apps/AgentDashboardView', () => ({
-  AgentDashboardView: () => <div data-testid="mock-dashboard-view" />,
-}));
 vi.mock('./subagents/SubagentInspectorView', () => ({
   SubagentInspectorView: () => <div data-testid="mock-subagent-view" />,
 }));
@@ -68,6 +98,12 @@ const mockedRunSidecarAction = vi.mocked(pluginRuntime.runSidecarAction);
 const mockedFetchSidecarLogs = vi.mocked(pluginRuntime.fetchSidecarLogs);
 const mockedListUiSidecars = vi.mocked(pluginRuntime.listUiSidecars);
 const mockedListMcpAppEntrypoints = vi.mocked(pluginRuntime.pluginMcpAppListEntrypoints);
+const mockedGetAndroidQaState = vi.mocked(androidQaIpc.getAndroidQaState);
+const mockedTakeoverAndroidQa = vi.mocked(androidQaIpc.takeoverAndroidQa);
+const mockedResumeAndroidQa = vi.mocked(androidQaIpc.resumeAndroidQa);
+const mockedGetAndroidCostMetrics = vi.mocked(androidQaIpc.getAndroidCostMetrics);
+const mockedGetThreadNativeSwarmInfo = vi.mocked(nativeSwarmIpc.getThreadNativeSwarmInfo);
+const mockedOpenNativeSwarmConversation = vi.mocked(nativeSwarmIpc.openNativeSwarmConversation);
 
 function makeSnapshot(overrides: Partial<SidecarStatusSnapshot> = {}): SidecarStatusSnapshot {
   return {
@@ -374,7 +410,6 @@ describe('DockNewTabMenu Extensions section', () => {
         highlightedMenuId={null}
         setHighlightedMenuId={vi.fn()}
         onOpenStandardTab={vi.fn()}
-        onOpenAppTab={vi.fn()}
         sidecars={sidecars}
         onOpenSidecarTab={onOpenSidecarTab}
       />,
@@ -514,5 +549,463 @@ describe('RightDock sidecar integration', () => {
         { workspaceId: 'ws-close' },
       );
     });
+  });
+
+  it('renders live Android agent aura, takeover/resume controls, cost strip, and RightDock sidecar badge', async () => {
+    const win = window as Window & { __TAURI_INTERNALS__?: unknown };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    androidEventListeners.clear();
+
+    const activeSession = {
+      deviceSerial: 'emulator-5554',
+      package: 'dev.kite.mobile',
+      activity: 'MainActivity',
+      agentActive: true,
+      activeAction: 'batch',
+      pausedForAuth: false,
+      sensitiveKind: null,
+      takeoverRequested: false,
+      crashCount: 0,
+      visitedScreens: ['android://dev.kite.mobile/MainActivity'],
+      updatedAtMs: 1700000000000,
+    };
+    const pausedSession = {
+      ...activeSession,
+      agentActive: false,
+      activeAction: null,
+      pausedForAuth: true,
+      sensitiveKind: 'biometric_or_keyguard',
+    };
+
+    mockedRunSidecarAction.mockResolvedValue(makeSnapshot({ state: 'running' }));
+    mockedGetAndroidQaState.mockResolvedValue({
+      ok: true,
+      sessions: [activeSession],
+      activeCount: 1,
+      pausedCount: 0,
+    });
+    mockedTakeoverAndroidQa.mockResolvedValue({
+      ok: true,
+      sessions: [{ ...activeSession, agentActive: false, takeoverRequested: true }],
+      activeCount: 0,
+      pausedCount: 0,
+    });
+    mockedResumeAndroidQa.mockResolvedValue({
+      ok: true,
+      sessions: [{ ...activeSession, agentActive: false, pausedForAuth: false, takeoverRequested: false }],
+      activeCount: 0,
+      pausedCount: 0,
+    });
+    mockedGetAndroidCostMetrics.mockResolvedValue({
+      ok: true,
+      lifetime: {
+        runs: 1,
+        actionCount: 4,
+        rawTokens: 2000,
+        deliveredTokens: 320,
+        tokensSaved: 1680,
+        savingsPercent: 84,
+        screenshotCount: 1,
+        screenshotDedupHits: 1,
+        recipeReplays: 2,
+        axStubs: 1,
+        axDiffs: 2,
+        chromeStrips: 1,
+        baselineUsd: 0.04,
+        actualUsd: 0.008,
+        savedUsd: 0.032,
+        costReductionPct: 80,
+      },
+      session: {
+        runs: 1,
+        actionCount: 4,
+        rawTokens: 2000,
+        deliveredTokens: 320,
+        tokensSaved: 1680,
+        savingsPercent: 84,
+        screenshotCount: 1,
+        screenshotDedupHits: 1,
+        recipeReplays: 2,
+        axStubs: 1,
+        axDiffs: 2,
+        chromeStrips: 1,
+        baselineUsd: 0.04,
+        actualUsd: 0.008,
+        savedUsd: 0.032,
+        costReductionPct: 80,
+      },
+      recentRuns: [],
+      pricing: [],
+    });
+
+    try {
+      openSidecarInRightDock({
+        sidecarId: 'android-cli-plugin/device-hub',
+        viewPath: '/',
+        title: 'Device Hub',
+        workspaceId: 'ws-android',
+      });
+
+      render(<RightDock visible={true} onClose={vi.fn()} workspaceId="ws-android" />);
+
+      const stopBtn = await screen.findByTestId('sidecar-android-takeover-btn');
+      expect(stopBtn).toBeInTheDocument();
+      expect(screen.getByTestId('right-dock-sidecar-badge')).toBeInTheDocument();
+
+      const body = document.querySelector('[data-agent-controlled="true"]');
+      expect(body).not.toBeNull();
+
+      // Toggle Android cost strip
+      fireEvent.click(screen.getByTestId('sidecar-android-cost-btn'));
+      expect(await screen.findByTestId('browser-cost-strip')).toBeInTheDocument();
+
+      // Take manual control
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(mockedTakeoverAndroidQa).toHaveBeenCalledWith('emulator-5554');
+      });
+      expect(await screen.findByTestId('sidecar-android-agent-banner')).toBeInTheDocument();
+
+      // Simulate paused-for-auth update via Tauri event and resume
+      act(() => {
+        for (const cb of androidEventListeners.get('android:session-updated') ?? []) {
+          cb({
+            payload: {
+              sessions: [pausedSession],
+              activeCount: 0,
+              pausedCount: 1,
+            },
+          });
+        }
+      });
+
+      const banner = await screen.findByTestId('sidecar-android-agent-banner');
+      expect(banner.textContent).toContain('Paused for auth');
+      expect(banner.textContent).toContain('biometric_or_keyguard');
+
+      fireEvent.click(screen.getByTestId('sidecar-android-resume-btn'));
+      await waitFor(() => {
+        expect(mockedResumeAndroidQa).toHaveBeenCalledWith('emulator-5554');
+      });
+    } finally {
+      if (prevTauri === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
+  });
+});
+
+describe('Native Swarm bridge & helpers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    consumePendingSidecarRequest();
+    mockedFetchSidecarLogs.mockResolvedValue([]);
+    mockedListUiSidecars.mockResolvedValue([]);
+  });
+
+  it('normalizes file:// URIs, detects native swarm sidecars, and maps Kite theme CSS tokens', () => {
+    expect(nativeSwarmIpc.isNativeSwarmSidecar('swarm/swarm_board')).toBe(true);
+    expect(nativeSwarmIpc.isNativeSwarmSidecar('SWARM_BOARD')).toBe(true);
+    expect(nativeSwarmIpc.isNativeSwarmSidecar('android-cli-plugin/device-hub')).toBe(false);
+
+    expect(nativeSwarmIpc.fileUriToLocalPath('file:///C:/Users/dev/my%20file.ts')).toBe(
+      'C:/Users/dev/my file.ts',
+    );
+    expect(nativeSwarmIpc.fileUriToLocalPath('file:///home/dev/repo/app.ts')).toBe(
+      '/home/dev/repo/app.ts',
+    );
+    expect(nativeSwarmIpc.fileUriToLocalPath('https://example.com/a.ts')).toBeNull();
+    expect(nativeSwarmIpc.fileUriToLocalPath('javascript:alert(1)')).toBeNull();
+    expect(nativeSwarmIpc.fileUriToLocalPath('file://remote-host/share/a.ts')).toBeNull();
+
+    const fakeRoot = document.createElement('div');
+    fakeRoot.setAttribute('data-theme', 'dark');
+    fakeRoot.style.setProperty('--background', '#101216');
+    fakeRoot.style.setProperty('--text-primary', '#f4f5f7');
+    fakeRoot.style.setProperty('--accent', '#3b82f6');
+    const vars = nativeSwarmIpc.buildSidecarThemeCssVariables(fakeRoot);
+    expect(vars['--background']).toBe('#101216');
+    expect(vars['--foreground']).toBe('#f4f5f7');
+    expect(vars['--primary']).toBe('#3b82f6');
+    expect(Object.keys(vars)).toEqual([
+      '--background',
+      '--foreground',
+      '--card',
+      '--card-foreground',
+      '--popover',
+      '--popover-foreground',
+      '--primary',
+      '--primary-foreground',
+      '--secondary',
+      '--secondary-foreground',
+      '--muted',
+      '--muted-foreground',
+      '--accent',
+      '--accent-foreground',
+      '--destructive',
+      '--border',
+      '--input',
+      '--ring',
+      '--font-family',
+      '--font-mono',
+    ]);
+  });
+
+  it('bridges theme-change, conversation-change, toggle-conversation, and toggle-aux-pane with source check', async () => {
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    androidEventListeners.clear();
+
+    mockedRunSidecarAction.mockResolvedValue(
+      makeSnapshot({
+        namespacedId: 'swarm/swarm_board',
+        sidecarId: 'swarm_board',
+        pluginId: 'swarm',
+        pluginName: 'swarm',
+        displayName: 'Swarm Board',
+        views: [{ title: 'Swarm', path: '/', entrypoint: 'aux_pane' }],
+        state: 'running',
+      }),
+    );
+    mockedGetThreadNativeSwarmInfo
+      .mockResolvedValueOnce({
+        ok: true,
+        threadId: 'thread-agy-1',
+        provider: 'antigravity',
+        providerSessionId: 'conv-native-1',
+        hasNativeSwarm: true,
+        sidecarId: 'swarm/swarm_board',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        threadId: 'thread-agy-1',
+        provider: 'antigravity',
+        providerSessionId: 'conv-native-2',
+        hasNativeSwarm: true,
+        sidecarId: 'swarm/swarm_board',
+      });
+    mockedOpenNativeSwarmConversation.mockResolvedValue({
+      ok: true,
+      threadId: 'thread-worker-9',
+      existing: false,
+      memberName: 'researcher',
+    });
+
+    const onOpenFileInEditor = vi.fn();
+    const selectedThreads: string[] = [];
+    const onSelectThread = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ threadId?: string }>).detail;
+      if (detail?.threadId) selectedThreads.push(detail.threadId);
+    };
+    window.addEventListener('kite:select-thread', onSelectThread);
+
+    try {
+      render(
+        <SidecarPanelView
+          sidecarId="swarm/swarm_board"
+          title="Swarm"
+          workspaceId="ws-swarm"
+          selectedThreadId="thread-agy-1"
+          onOpenFileInEditor={onOpenFileInEditor}
+        />,
+      );
+
+      const iframe = (await screen.findByTitle('Swarm')) as HTMLIFrameElement;
+      const postMessageSpy = vi.fn();
+      const mockContentWindow = { postMessage: postMessageSpy } as unknown as Window;
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        get: () => mockContentWindow,
+      });
+
+      await waitFor(() => {
+        expect(mockedGetThreadNativeSwarmInfo).toHaveBeenCalledWith('thread-agy-1');
+      });
+
+      fireEvent.load(iframe);
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'theme-change',
+          payload: expect.objectContaining({
+            cssVariables: expect.objectContaining({ '--background': expect.any(String) }),
+          }),
+        }),
+        '*',
+      );
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        {
+          type: 'conversation-change',
+          payload: { conversationId: 'conv-native-1' },
+        },
+        '*',
+      );
+
+      // Theme change event pushes updated CSS variables
+      postMessageSpy.mockClear();
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:theme-changed'));
+      });
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'theme-change' }),
+        '*',
+      );
+
+      // Spoofed message from a different source must be ignored
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'toggle-aux-pane', payload: { tabType: 'fileView', uri: 'file:///C:/evil.ts' } },
+            source: window,
+          }),
+        );
+      });
+      expect(onOpenFileInEditor).not.toHaveBeenCalled();
+
+      // Preload ready from iframe posts theme + conversation
+      postMessageSpy.mockClear();
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'sidecar-preload-ready' },
+            source: mockContentWindow,
+          }),
+        );
+      });
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'theme-change' }),
+        '*',
+      );
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        { type: 'conversation-change', payload: { conversationId: 'conv-native-1' } },
+        '*',
+      );
+
+      // toggle-aux-pane opens local file in editor
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'toggle-aux-pane',
+              payload: { tabType: 'fileView', uri: 'file:///C:/repo/src/app.ts' },
+            },
+            source: mockContentWindow,
+          }),
+        );
+      });
+      expect(onOpenFileInEditor).toHaveBeenCalledWith('C:/repo/src/app.ts');
+
+      // toggle-conversation opens worker thread and selects it
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'toggle-conversation',
+              payload: { conversationId: 'worker-conv-9' },
+            },
+            source: mockContentWindow,
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(mockedOpenNativeSwarmConversation).toHaveBeenCalledWith({
+          conversationId: 'worker-conv-9',
+          parentThreadId: 'thread-agy-1',
+          workspaceId: 'ws-swarm',
+        });
+      });
+      await waitFor(() => {
+        expect(selectedThreads).toContain('thread-worker-9');
+      });
+
+      // Tauri chat-swarm-event re-resolves conversationId and pushes update
+      postMessageSpy.mockClear();
+      act(() => {
+        for (const cb of androidEventListeners.get('chat-swarm-event') ?? []) {
+          cb({ payload: { kind: 'swarmStateUpdated', threadId: 'thread-agy-1' } });
+        }
+      });
+      await waitFor(() => {
+        expect(postMessageSpy).toHaveBeenCalledWith(
+          { type: 'conversation-change', payload: { conversationId: 'conv-native-2' } },
+          '*',
+        );
+      });
+    } finally {
+      window.removeEventListener('kite:select-thread', onSelectThread);
+      if (prevTauri === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
+  });
+
+  it('auto-reveals swarm/swarm_board in RightDock once per native swarm event', async () => {
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    androidEventListeners.clear();
+
+    const swarmSnap = makeSnapshot({
+      namespacedId: 'swarm/swarm_board',
+      sidecarId: 'swarm_board',
+      pluginId: 'swarm',
+      pluginName: 'swarm',
+      displayName: 'Swarm Board',
+      views: [{ title: 'Swarm', path: '/', entrypoint: 'aux_pane' }],
+      state: 'running',
+    });
+    mockedListUiSidecars.mockResolvedValue([swarmSnap]);
+    mockedRunSidecarAction.mockResolvedValue(swarmSnap);
+    mockedGetThreadNativeSwarmInfo.mockResolvedValue({
+      ok: true,
+      threadId: 'thread-agy-auto',
+      provider: 'antigravity',
+      providerSessionId: 'conv-auto-1',
+      hasNativeSwarm: true,
+      sidecarId: 'swarm/swarm_board',
+    });
+
+    try {
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-auto"
+          selectedThreadId="thread-agy-auto"
+        />,
+      );
+
+      await waitFor(() => {
+        expect((androidEventListeners.get('chat-swarm-event') ?? []).length).toBeGreaterThan(0);
+      });
+
+      act(() => {
+        for (const cb of androidEventListeners.get('chat-swarm-event') ?? []) {
+          cb({
+            payload: {
+              kind: 'swarmStateUpdated',
+              threadId: 'thread-agy-auto',
+              swarmState: { swarmId: 'swarm-native-1', engine: 'native', title: 'Swarm', members: [], posts: [], channels: [] },
+            },
+          });
+        }
+      });
+
+      expect(await screen.findByTitle('Swarm')).toBeInTheDocument();
+      const panel = await screen.findByTestId('sidecar-panel-view');
+      expect(panel).toHaveAttribute('data-sidecar-id', 'swarm/swarm_board');
+    } finally {
+      if (prevTauri === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
   });
 });

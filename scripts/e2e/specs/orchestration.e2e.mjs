@@ -141,6 +141,26 @@ const SCENARIO = {
           ],
         },
         { delayMs: 1200 },
+        {
+          exec: {
+            args: ['dispatch', 'swarm', 'channel', 'create', 'qa', '--topic', 'QA checks'],
+            emitTool: true,
+          },
+        },
+        {
+          exec: {
+            args: [
+              'dispatch',
+              'swarm',
+              'view',
+              '--json',
+              '{"version":1,"as_of_seq":3,"headline":"E2E Release Swarm Ready","workstreams":[{"id":"ws-1","title":"Scout Audit","owners":["scout"],"state":"done"}]}',
+              '--html',
+              '<div><h3>E2E Custom Overview</h3></div>',
+            ],
+            emitTool: true,
+          },
+        },
         { exec: { args: ['dispatch', 'swarm', 'status'], emitTool: true } },
         { textDelta: 'Swarm board synchronized.' },
       ],
@@ -253,8 +273,26 @@ export async function run(ctx) {
   }
 
   await openSubagentsRightDockTab(page);
-  await page.waitForSelector('[data-testid="subagent-run-card"]', { timeout: 4_000 }).catch(() => {});
+  const subagentsToggle = page.locator('[data-testid="all-threads-subagents-toggle"]').first();
+  await subagentsToggle.waitFor({ state: 'visible', timeout: 10_000 });
+  const initialExpanded = await subagentsToggle.getAttribute('aria-expanded');
+  if (initialExpanded !== 'false') {
+    throw new Error(`Expected All Threads subagents to start collapsed (aria-expanded="false"), got "${initialExpanded}"`);
+  }
+  const initialCardCount = await page.locator('[data-testid="subagent-run-card"]').count();
+  if (initialCardCount !== 0) {
+    throw new Error(`Expected 0 subagent-run-card elements while collapsed by default, got ${initialCardCount}`);
+  }
+  const topLevelCards = await page.locator('[data-testid="all-threads-agent-card"]').allTextContents();
+  if (topLevelCards.some((t) => t.includes('Worker Alpha') || t.includes('Worker Beta'))) {
+    throw new Error(`Running child subagent threads leaked as top-level cards in All Threads: ${JSON.stringify(topLevelCards)}`);
+  }
   await captureArtifactScreenshot(page, artifactsDir, '01-subagents-running-or-settling');
+
+  // Expand on demand to fetch only this thread's subagents and inspect live/completed cards.
+  await assertVisibleAndClickableRect(subagentsToggle, 'All Threads subagents expand toggle');
+  await subagentsToggle.click();
+  await page.waitForSelector('[data-testid="subagent-run-card"]', { timeout: 10_000 });
 
   // Ensure both parallel cards settle to completed state with zero hung running state.
   await page.waitForFunction(
@@ -294,8 +332,21 @@ export async function run(ctx) {
 
   await closeRightDockIfOpen(page);
 
-  // 2. ORCH-SWARM-01: Swarm Board renders team title and real members (`scout`, `verifier`).
+  // 2. ORCH-SWARM-01: Cross-provider /swarm slash command + 5-tab Swarm Board parity.
   await openNewThreadFromHeader(page);
+  const composerTextarea = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+  await assertVisibleAndClickableRect(composerTextarea, 'Composer textarea before /swarm check');
+  await composerTextarea.click();
+  await composerTextarea.fill('/swarm');
+  await page.waitForFunction(
+    () => {
+      const menu = document.querySelector('.composer-command-menu');
+      return Boolean(menu && (menu.textContent || '').includes('/swarm'));
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  await composerTextarea.fill('');
   await submitThreadPrompt(page, 'E2E swarm board test');
 
   await page.waitForFunction(
@@ -321,27 +372,88 @@ export async function run(ctx) {
       return (
         idleHeader &&
         dockText.includes('E2E Release Swarm') &&
-        dockText.includes('scout') &&
-        dockText.includes('verifier')
+        Boolean(dock.querySelector('[data-testid="swarm-board-inspector"]'))
       );
     },
     null,
     { timeout: 20_000 },
   );
 
-  await captureArtifactScreenshot(page, artifactsDir, '03-swarm-board-live');
+  // Overview tab (default when viewJson/viewHtml exists): verify sandboxed iframe & Plain view toggle.
+  await page.waitForSelector('[data-testid="swarm-overview-tab"]', { timeout: 10_000 });
+  await page.waitForSelector('[data-testid="swarm-overview-iframe"]', { timeout: 10_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '03-swarm-overview-live');
 
+  const plainToggle = page.locator('[data-testid="swarm-overview-plain-toggle"]');
+  await assertVisibleAndClickableRect(plainToggle, 'Swarm Overview Plain view toggle');
+  await plainToggle.click();
+  await page.waitForFunction(
+    () => {
+      const ov = document.querySelector('[data-testid="swarm-overview-tab"]');
+      const text = ov?.textContent || '';
+      return text.includes('E2E Release Swarm Ready') && text.includes('Scout Audit');
+    },
+    null,
+    { timeout: 5_000 },
+  );
+
+  // Board Feed tab: verify #qa channel chip, real search filter, and posts from scout & verifier.
+  const feedTab = page.locator('[data-testid="swarm-tab-feed"]');
+  await assertVisibleAndClickableRect(feedTab, 'Swarm Board Feed tab');
+  await feedTab.click();
+  await page.waitForFunction(
+    () => {
+      const dock = document.querySelector('[data-testid="swarm-board-inspector"]');
+      const text = dock?.textContent || '';
+      return text.includes('#qa') && text.includes('scout') && text.includes('verifier');
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  const boardSearch = page.locator('[data-testid="swarm-board-search"]');
+  await boardSearch.fill('Scout audit');
+  await page.waitForFunction(
+    () => {
+      const feed = document.querySelector('[data-testid="swarm-board-inspector"]');
+      return Boolean(feed && (feed.textContent || '').includes('Scout audit complete'));
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  await boardSearch.fill('');
+  await captureArtifactScreenshot(page, artifactsDir, '03a-swarm-board-live');
+
+  // Activity Graph tab: verify SVG topology, replay controls, and GIF export control.
   const activityGraphTab = page.getByRole('tab', { name: /Activity Graph/i });
   await assertVisibleAndClickableRect(activityGraphTab, 'Swarm Activity Graph tab');
   await activityGraphTab.click();
   await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 10_000 });
+  await page.waitForSelector('[data-testid="swarm-graph-controls"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="swarm-graph-export-gif"]', { timeout: 5_000 });
   await captureArtifactScreenshot(page, artifactsDir, '03b-swarm-activity-graph');
 
+  // Roster tab: verify scout & verifier member cards and Open Thread action.
   const rosterTab = page.getByRole('tab', { name: /Roster/i });
   await assertVisibleAndClickableRect(rosterTab, 'Swarm Roster tab');
   await rosterTab.click();
-  await page.waitForSelector('[data-testid="swarm-board-inspector"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="swarm-member-card-scout"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="swarm-member-card-verifier"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="swarm-member-open-thread-scout"]', { timeout: 5_000 });
   await captureArtifactScreenshot(page, artifactsDir, '03c-swarm-roster');
+
+  // Raw tab: verify members.json & view.json raw payloads.
+  const rawTab = page.locator('[data-testid="swarm-tab-raw"]');
+  await assertVisibleAndClickableRect(rawTab, 'Swarm Raw tab');
+  await rawTab.click();
+  await page.waitForSelector('[data-testid="swarm-raw-tab"]', { timeout: 5_000 });
+  const rawViewBtn = page.locator('[data-testid="swarm-raw-tab-view"]');
+  await rawViewBtn.click();
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="swarm-raw-content"]')?.textContent || '').includes('E2E Release Swarm Ready'),
+    null,
+    { timeout: 5_000 },
+  );
+  await captureArtifactScreenshot(page, artifactsDir, '03d-swarm-raw');
 
   await closeRightDockIfOpen(page);
 

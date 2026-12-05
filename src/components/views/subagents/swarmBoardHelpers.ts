@@ -8,7 +8,7 @@ import { formatShortModelLabel } from '../../../lib/subagentNav';
 import { humanizeActivityText } from '../chat/subagentRunHelpers';
 import type { SelectMenuRow } from '../../ui/SelectMenu';
 
-export type SwarmTab = 'feed' | 'roster' | 'graph';
+export type SwarmTab = 'overview' | 'feed' | 'roster' | 'graph' | 'raw';
 
 export interface ParsedMentionEdge {
   seq: number;

@@ -25,7 +25,7 @@ export interface SubagentRunCardProps {
 }
 
 /** Compact interactive card summarizing a single subagent execution inside RightDock overviews. */
-export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
+const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
   run,
   hasPendingApproval = false,
   stopping = false,
@@ -192,3 +192,5 @@ export const SubagentRunCard: React.FC<SubagentRunCardProps> = ({
     </div>
   );
 };
+
+export const SubagentRunCard = React.memo(SubagentRunCardInner);

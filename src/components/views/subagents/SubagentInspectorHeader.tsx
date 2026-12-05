@@ -10,6 +10,7 @@ import {
 import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
+import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
 import type { ExtendedChatThread } from '../chat/types';
@@ -27,8 +28,12 @@ import {
 interface SubagentInspectorHeaderProps {
   scope: InspectorScope;
   threadRunsCount: number;
+  allThreadsTotalCount?: number;
+  allThreadsLiveCount?: number;
+  allThreadsUnreadCount?: number;
   globalTotalCount: number;
   globalActiveCount: number;
+  globalReturnScope?: 'all' | 'subagents';
   thread: ExtendedChatThread | null;
   mode: InspectorMode;
   hasRuns: boolean;
@@ -54,8 +59,12 @@ interface SubagentInspectorHeaderProps {
 export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = ({
   scope,
   threadRunsCount,
+  allThreadsTotalCount = 0,
+  allThreadsLiveCount = 0,
+  allThreadsUnreadCount = 0,
   globalTotalCount,
   globalActiveCount,
+  globalReturnScope = 'subagents',
   thread,
   mode,
   hasRuns,
@@ -106,8 +115,40 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
           <div
             className="subagent-inspector__segmented"
             role="tablist"
-            aria-label="Subagents scope"
+            aria-label="Agents scope"
           >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scope === 'all'}
+              className={`subagent-inspector__segment-btn${scope === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
+              onClick={() => onSelectScope('all')}
+            >
+              {allThreadsLiveCount > 0 ? (
+                <AgentStatusIndicator status="running" size={11} />
+              ) : allThreadsUnreadCount > 0 ? (
+                <span className="subagent-inspector__scope-unread-dot" aria-hidden="true" />
+              ) : null}
+              <span>All Threads</span>
+              {allThreadsTotalCount > 0 && (
+                <span className="subagent-inspector__scope-count">{allThreadsTotalCount}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scope === 'subagents'}
+              className={`subagent-inspector__segment-btn${scope === 'subagents' ? ' subagent-inspector__segment-btn--active' : ''}`}
+              onClick={() => onSelectScope('subagents')}
+            >
+              {globalActiveCount > 0 && (
+                <AgentStatusIndicator status="running" size={11} />
+              )}
+              <span>Sub-agents</span>
+              {globalTotalCount > 0 && (
+                <span className="subagent-inspector__scope-count">{globalTotalCount}</span>
+              )}
+            </button>
             <button
               type="button"
               role="tab"
@@ -118,21 +159,6 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               <span>This Thread</span>
               {threadRunsCount > 0 && (
                 <span className="subagent-inspector__scope-count">{threadRunsCount}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'all'}
-              className={`subagent-inspector__segment-btn${scope === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
-              onClick={() => onSelectScope('all')}
-            >
-              {globalActiveCount > 0 && (
-                <AgentStatusIndicator status="running" size={11} />
-              )}
-              <span>All Threads</span>
-              {globalTotalCount > 0 && (
-                <span className="subagent-inspector__scope-count">{globalTotalCount}</span>
               )}
             </button>
           </div>
@@ -188,12 +214,12 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               <button
                 type="button"
                 className="subagent-inspector__back-btn"
-                aria-label="← All Subagents"
+                aria-label={globalReturnScope === 'all' ? '← All Threads' : '← Sub-agents'}
                 onClick={onBackToGlobal}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
-                <span>All Subagents</span>
+                <span>{globalReturnScope === 'all' ? 'All Threads' : 'Sub-agents'}</span>
               </button>
             )}
             {fromSwarmRoster && hasSwarm && (
@@ -268,6 +294,15 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
         <div className="subagent-inspector__identity-row">
           <div className="subagent-inspector__meta-title-row">
             <div className="subagent-inspector__identity-main">
+              {(fromSwarmRoster || Boolean(activeRun.swarmMemberName)) && (
+                <PackCharacterAvatar
+                  name={activeRun.swarmMemberName || activeRun.role}
+                  role={activeRun.role}
+                  state={activeRun.status}
+                  size="sm"
+                  showArchetypePill
+                />
+              )}
               {runs.length > 1 ? (
                 <SubagentRunSwitcher
                   key={thread?.id ?? activeRun.parentThreadId}

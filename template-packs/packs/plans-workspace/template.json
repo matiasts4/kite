@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 2,
+  "id": "plans-workspace",
+  "name": "Plans & Board",
+  "version": "2.0.0",
+  "description": "Espacio orientado a planificación con tablero de specs y tareas, vista maestro-detalle en drawer inferior y barra de estado.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["plans", "board", "bottom-drawer", "specs", "master-detail"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "bottom",
+      "surfaceStyle": "editorial-minimal",
+      "stagePreset": "plans-board",
+      "stageArrangement": "plans-board",
+      "readingMeasure": "focused",
+      "statusBar": "visible",
+      "sidebarVariant": "full",
+      "sidebarMode": "workspace-tree",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "open",
+      "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
+      "accent": "#e07a5f",
+      "surface": "#12100e",
+      "ink": "#f5efe6",
+      "muted": "#1d1916",
+      "palette": ["#12100e", "#1d1916", "#e07a5f", "#f5efe6"],
+      "badge": "Plans"
+    },
+    "swatches": ["#12100e", "#1d1916", "#e07a5f", "#f2cc8f", "#f5efe6"]
+  },
+  "shapes": {
+    "radiusPreset": "soft",
+    "borderProfile": "hairline"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "editorial-minimal",
+    "tabStrip": "segmented"
+  },
+  "iconProfile": "thin-editorial",
+  "layout": {
+    "stagePreset": "plans-board",
+    "stageArrangement": "plans-board",
+    "readingMeasure": "focused",
+    "sidebarPosition": "left",
+    "sidebarVariant": "full",
+    "sidebarMode": "workspace-tree",
+    "sidebarVisibility": "visible",
+    "dockPosition": "bottom",
+    "dockVisibility": "visible",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "open",
+      "heightPx": 256,
+      "defaultPanels": ["files", "tasks", "diffs"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 244,
+      "bottomDockHeightPx": 256
+    },
+    "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
+    "regions": {
+      "direction": "col",
+      "regions": [
+        { "role": "sidebar", "weight": 20 },
+        { "role": "main-stage", "weight": 52 },
+        { "role": "bottom-drawer", "weight": 28, "panelIds": ["files", "tasks", "diffs"] }
+      ]
+    },
+    "defaultDockPanels": ["tasks", "diffs", "files"]
+  },
+  "options": [
+    {
+      "id": "bottom-drawer",
+      "label": "Drawer inferior",
+      "kind": "choice",
+      "defaultValue": "open",
+      "choices": [
+        {
+          "value": "open",
+          "label": "Abierto",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "open"
+            }
+          }
+        },
+        {
+          "value": "peek-strip",
+          "label": "Peek",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "peek-strip"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "density",
+      "label": "Densidad",
+      "kind": "choice",
+      "defaultValue": "balanced",
+      "choices": [
+        {
+          "value": "balanced",
+          "label": "Balanceada",
+          "patch": {
+            "readingMeasure": "focused"
+          }
+        },
+        {
+          "value": "compact",
+          "label": "Compacta",
+          "patch": {
+            "readingMeasure": "fluid"
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "ember-editorial",
+    "accent": "#e07a5f",
+    "translucent": true,
+    "opacity": 72,
+    "blur": 22,
+    "contrast": 54
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 2,
+  "id": "threads-inbox",
+  "name": "Threads & Review",
+  "version": "2.0.0",
+  "description": "Flujo de revisión con bandeja de triaje por prioridad, dock derecho amplio al 40% para diffs y tira inferior desplegable.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["threads", "triage", "review", "diffs", "wide-dock"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "islands",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "full",
+      "sidebarMode": "triage-inbox",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "peek-strip",
+      "dockRatioPct": 40,
+      "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
+      "accent": "#5c8fff",
+      "surface": "#0b0d12",
+      "ink": "#f3f4f6",
+      "muted": "#141821",
+      "palette": ["#0b0d12", "#141821", "#5c8fff", "#f3f4f6"],
+      "badge": "Review"
+    },
+    "swatches": ["#0b0d12", "#141821", "#5c8fff", "#60a5fa", "#f3f4f6"]
+  },
+  "shapes": {
+    "radiusPreset": "default",
+    "borderProfile": "elevated"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "islands",
+    "tabStrip": "pills"
+  },
+  "iconProfile": "lucide-default",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "full",
+    "sidebarMode": "triage-inbox",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "peek-strip",
+      "heightPx": 220,
+      "defaultPanels": ["terminal", "odd-tracker"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 256,
+      "dockRatioPct": 40,
+      "bottomDockHeightPx": 220
+    },
+    "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 20 },
+        { "role": "main-stage", "weight": 40 },
+        { "role": "right-dock", "weight": 40, "panelIds": ["diffs", "files", "agents"] },
+        { "role": "bottom-drawer", "weight": 18, "panelIds": ["terminal", "odd-tracker"] }
+      ]
+    },
+    "defaultDockPanels": ["diffs", "files", "agents"]
+  },
+  "options": [
+    {
+      "id": "sidebar-mode",
+      "label": "Sidebar",
+      "kind": "choice",
+      "defaultValue": "triage-inbox",
+      "choices": [
+        {
+          "value": "triage-inbox",
+          "label": "Triage Inbox",
+          "patch": {
+            "sidebarMode": "triage-inbox"
+          }
+        },
+        {
+          "value": "workspace-tree",
+          "label": "Árbol",
+          "patch": {
+            "sidebarMode": "workspace-tree"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bottom-drawer",
+      "label": "Drawer inferior",
+      "kind": "choice",
+      "defaultValue": "peek-strip",
+      "choices": [
+        {
+          "value": "peek-strip",
+          "label": "Peek",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "peek-strip"
+            }
+          }
+        },
+        {
+          "value": "closed",
+          "label": "Oculto",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "closed"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "kite-dark",
+    "accent": "#5c8fff",
+    "translucent": false,
+    "opacity": 64,
+    "blur": 18,
+    "contrast": 54
+  }
+}

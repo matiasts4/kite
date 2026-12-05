@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 2,
+  "id": "context-cost-meter",
+  "name": "Medidor de Contexto y Cuota",
+  "version": "1.0.0",
+  "description": "Muestra ocupación de ventana de contexto y margen de cuota con alertas tempranas y compactación rápida.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["contexto", "cuotas", "telemetria", "compactar", "status-bar"],
+  "iconName": "gauge",
+  "allowedRegions": ["thread-row.badge", "sidebar.footer-slot", "status-bar"],
+  "defaultRegion": "thread-row.badge",
+  "allowedSlots": ["thread-row.badge", "sidebar.footer-slot", "status-bar"],
+  "defaultSlots": ["thread-row.badge", "sidebar.footer-slot"],
+  "dataSources": ["quotas", "threads"],
+  "dataSlices": ["quotas", "threads"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "warnThresholdPct",
+      "label": "Umbral de alerta (%)",
+      "description": "Porcentaje de ocupación a partir del cual se resalta advertencia.",
+      "kind": "number",
+      "defaultValue": 75,
+      "min": 50,
+      "max": 95,
+      "step": 5,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "quota-headroom-meter",
+      "kind": "progress-meter",
+      "label": "Margen de cuota",
+      "dataKey": "quotas.summaryPct",
+      "secondaryDataKey": "quotas.activeLabel",
+      "tone": "ok",
+      "toneRules": [
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "danger" }, "tone": "danger" },
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "warn" }, "tone": "warn" }
+      ],
+      "action": "panel.open:quotas",
+      "actionLabel": "Cuotas",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "context-usage-sparkline",
+      "kind": "sparkline",
+      "label": "Tendencia de contexto",
+      "dataKey": "quotas.summaryPct",
+      "itemsSource": "threads",
+      "seriesKey": "threads.contextPct",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "danger" }, "tone": "danger" },
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "warn" }, "tone": "warn" }
+      ],
+      "action": "panel.open:quotas",
+      "compactInStatusBar": false
+    },
+    {
+      "id": "quota-tone-pill",
+      "kind": "status-pill",
+      "label": "Cuota activa",
+      "dataKey": "quotas.activeLabel",
+      "secondaryDataKey": "quotas.summaryPct",
+      "tone": "ok",
+      "toneRules": [
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "danger" }, "tone": "danger" },
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "warn" }, "tone": "warn" }
+      ],
+      "action": "panel.open:quotas",
+      "actionLabel": "Cuota",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "compact-thread-action",
+      "kind": "action-bar",
+      "label": "Compactar contexto",
+      "tone": "warn",
+      "intent": { "type": "prompt.insert", "text": "/compact" },
+      "actionLabel": "/compact",
+      "compactInStatusBar": true
+    }
+  ]
+}

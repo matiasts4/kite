@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 2,
+  "id": "git-worktree-pulse",
+  "name": "Pulso Git y Worktrees",
+  "version": "1.0.0",
+  "description": "Estado en vivo de la rama actual, sincronización, worktrees y archivos modificados con salto directo a Diffs.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "navigation",
+  "runtimeKind": "declarative",
+  "tags": ["git", "worktrees", "diffs", "sidebar", "navegacion"],
+  "iconName": "folder-git",
+  "allowedRegions": ["sidebar.mod-dock", "workspace-row.badge", "status-bar", "right-dock", "bottom-drawer"],
+  "defaultRegion": "sidebar.mod-dock",
+  "allowedSlots": ["sidebar.mod-dock", "workspace-row.badge", "status-bar", "right-dock", "bottom-drawer"],
+  "defaultSlots": ["sidebar.mod-dock", "workspace-row.badge"],
+  "dataSources": ["diffs", "workspace"],
+  "dataSlices": ["git"],
+  "defaultScope": "workspace",
+  "configSchema": [
+    {
+      "key": "maxFiles",
+      "label": "Archivos visibles",
+      "description": "Número máximo de archivos modificados mostrados en la lista rápida.",
+      "kind": "number",
+      "defaultValue": 4,
+      "min": 1,
+      "max": 8,
+      "step": 1,
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "git-summary-grid",
+      "kind": "kv-grid",
+      "label": "Resumen Git",
+      "itemsSource": "git",
+      "dataKey": "workspace.changedCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "workspace.changedCount", "op": "gt", "value": 0 }, "tone": "warn" }
+      ],
+      "action": "panel.open:diffs",
+      "actionLabel": "Diffs",
+      "compactInStatusBar": false
+    },
+    {
+      "id": "git-top-files",
+      "kind": "item-list",
+      "label": "Archivos modificados",
+      "itemsSource": "git",
+      "maxItems": 4,
+      "tone": "neutral",
+      "toneRules": [
+        { "when": { "key": "workspace.changedCount", "op": "gt", "value": 0 }, "tone": "warn" }
+      ],
+      "action": "panel.open:diffs",
+      "itemAction": {
+        "type": "panel.open",
+        "params": { "panelId": "diffs" },
+        "label": "Abrir en Diffs"
+      },
+      "actionLabel": "Diffs",
+      "compactInStatusBar": true
+    }
+  ]
+}

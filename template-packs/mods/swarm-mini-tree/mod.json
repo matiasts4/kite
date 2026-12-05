@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "id": "swarm-mini-tree",
+  "name": "Árbol de Subagentes",
+  "version": "1.0.0",
+  "description": "Vista jerárquica de coordinador y workers activos con modelo, herramienta en curso, reloj y salto en un clic.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["agentes", "subagentes", "swarm", "telemetria", "sidebar"],
+  "iconName": "layers",
+  "allowedRegions": ["sidebar.mod-dock", "agent-row.badge", "status-bar", "right-dock"],
+  "defaultRegion": "sidebar.mod-dock",
+  "allowedSlots": ["sidebar.mod-dock", "agent-row.badge", "status-bar", "right-dock"],
+  "defaultSlots": ["sidebar.mod-dock", "agent-row.badge"],
+  "dataSources": ["agents", "subagents", "threads"],
+  "dataSlices": ["agents", "threads"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "hideCompleted",
+      "label": "Ocultar workers finalizados",
+      "description": "Mantiene visibles únicamente los agentes en curso, en espera o con error.",
+      "kind": "boolean",
+      "defaultValue": false,
+      "scope": "global"
+    },
+    {
+      "key": "showModelBadge",
+      "label": "Mostrar etiqueta de modelo",
+      "description": "Presenta el modelo asignado junto a cada nodo del árbol.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "swarm-running-status",
+      "kind": "status-pill",
+      "label": "Subagentes activos",
+      "dataKey": "agents.runningCount",
+      "secondaryDataKey": "agents.totalCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "agents.needsYouCount", "op": "gt", "value": 0 }, "tone": "warn" },
+        { "when": { "key": "agents.runningCount", "op": "gt", "value": 0 }, "tone": "ok" }
+      ],
+      "action": "panel.open:agents",
+      "actionLabel": "Agentes",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "swarm-agent-list",
+      "kind": "item-list",
+      "label": "Jerarquía activa",
+      "itemsSource": "agents",
+      "maxItems": 6,
+      "tone": "accent",
+      "action": "panel.open:agents",
+      "actionLabel": "Ver agentes",
+      "compactInStatusBar": false
+    }
+  ]
+}

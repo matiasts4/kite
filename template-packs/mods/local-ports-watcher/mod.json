@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "id": "local-ports-watcher",
+  "name": "Monitor de Puertos Locales",
+  "version": "1.0.0",
+  "description": "Detecta servidores de desarrollo locales activos con apertura en un clic en Kite Browser y copia rápida de URL.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "navigation",
+  "runtimeKind": "declarative",
+  "tags": ["puertos", "localhost", "browser", "servidor", "sidebar"],
+  "iconName": "git-diff",
+  "allowedRegions": ["sidebar.mod-dock", "sidebar.footer-slot", "right-dock"],
+  "defaultRegion": "sidebar.mod-dock",
+  "allowedSlots": ["sidebar.mod-dock", "sidebar.footer-slot", "right-dock"],
+  "defaultSlots": ["sidebar.mod-dock"],
+  "dataSources": ["workspace"],
+  "dataSlices": ["ports"],
+  "defaultScope": "workspace",
+  "configSchema": [
+    {
+      "key": "workspaceOnly",
+      "label": "Solo workspace actual",
+      "description": "Filtra los puertos locales para mostrar únicamente los del workspace seleccionado.",
+      "kind": "boolean",
+      "defaultValue": false,
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "active-ports-list",
+      "kind": "item-list",
+      "label": "Puertos activos",
+      "itemsSource": "ports",
+      "maxItems": 6,
+      "tone": "ok",
+      "showWhen": { "key": "ports.length", "op": "gt", "value": 0 },
+      "action": "panel.open:browser",
+      "actionLabel": "Browser",
+      "compactInStatusBar": true
+    }
+  ]
+}

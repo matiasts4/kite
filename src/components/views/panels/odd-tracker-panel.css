@@ -1,0 +1,360 @@
+/* ODD Tracker Panel & Multi-Region Widgets — visualization-first ODD progress surface.
+   Complies with AGENTS.md §1 (4-tier radii) & §2 (26/28/32px control heights), zero hex colors. */
+
+.odd-panel,
+.odd-widget {
+  --odd-ok: var(--success, rgb(52, 211, 153));
+  --odd-warn: var(--warning, rgb(245, 158, 11));
+  --odd-danger: var(--danger, rgb(248, 81, 73));
+  --odd-accent: var(--accent, rgb(92, 143, 255));
+  --odd-sub: color-mix(in srgb, var(--block-fill, var(--vl-surface-canvas)) 72%, transparent);
+  --odd-track: color-mix(in srgb, var(--text-primary) 10%, var(--block-fill, var(--pane)));
+  --odd-stroke: var(--block-stroke, var(--vl-stroke));
+}
+
+.odd-panel {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+  gap: 10px;
+}
+
+.odd-panel__header { flex-shrink: 0; }
+
+.odd-panel__brand-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--vl-control-sm, 26px); height: var(--vl-control-sm, 26px);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--odd-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--odd-accent) 32%, transparent);
+  color: var(--odd-accent);
+}
+
+/* Hero Visual KPI Summary Strip */
+.odd-summary {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  width: 100%; flex-shrink: 0; box-sizing: border-box;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--odd-stroke);
+  background: var(--glass-elevated-bg, var(--vl-surface-raised));
+  box-shadow: var(--vl-inset);
+}
+
+.odd-summary__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+
+.odd-summary__stat {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px;
+  border-radius: var(--control-radius, 8px);
+  background: var(--odd-sub);
+  border: 1px solid color-mix(in srgb, var(--odd-stroke) 75%, transparent);
+}
+
+.odd-summary__label {
+  font-size: 10px; font-weight: 500; color: var(--text-muted, var(--text-secondary));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.odd-summary__value-row { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; min-width: 0; }
+
+.odd-summary__value {
+  font-size: 14px; font-weight: 700; line-height: 1.2;
+  font-variant-numeric: tabular-nums; color: var(--text-primary);
+}
+.odd-summary__value--accent { color: var(--odd-accent); }
+.odd-summary__value--warn { color: var(--odd-warn); }
+.odd-summary__value--ok { color: var(--odd-ok); }
+
+.odd-summary__pct-pill {
+  padding: 1px 5px; border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--odd-accent) 14%, transparent);
+  color: var(--odd-accent); font-size: 10px; font-weight: 700;
+  font-variant-numeric: tabular-nums; flex-shrink: 0;
+}
+
+.odd-progress-track {
+  position: relative; width: 100%; height: 6px;
+  border-radius: var(--pill-radius, 9999px); background: var(--odd-track); overflow: hidden;
+}
+.odd-progress-track--thin { height: 4px; }
+
+.odd-progress-fill {
+  display: block; height: 100%; width: var(--odd-progress-pct, 0%);
+  border-radius: var(--pill-radius, 9999px);
+  background: linear-gradient(90deg, var(--odd-accent), var(--odd-ok));
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Toolbar: Segmented Filter Tabs & Search + Refresh */
+.odd-panel__controls { display: flex; flex-direction: column; gap: 6px; width: 100%; flex-shrink: 0; min-width: 0; box-sizing: border-box; }
+.odd-panel__toolbar { padding: 3px; background: var(--odd-sub); border-color: var(--odd-stroke); }
+
+.odd-panel__tabs {
+  display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0;
+}
+
+.odd-panel__tab {
+  flex: 1 1 auto; min-width: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  height: var(--vl-control-sm, 26px); padding: 0 6px;
+  border-radius: calc(var(--control-radius, 8px) - 1px);
+  border: 1px solid transparent; background: transparent;
+  color: var(--text-secondary); font-family: inherit; font-size: 11px; font-weight: 500;
+  white-space: nowrap; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.odd-panel__tab:hover { color: var(--text-primary); }
+.odd-panel__tab[aria-selected='true'] {
+  background: var(--vl-surface-raised, var(--pane));
+  border-color: var(--vl-stroke-strong, var(--odd-stroke));
+  color: var(--text-primary); font-weight: 600; box-shadow: var(--vl-inset);
+}
+
+.odd-panel__tab:focus-visible,
+.odd-panel__icon-btn:focus-visible,
+.odd-action-btn:focus-visible,
+.odd-widget-row:focus-visible,
+.odd-statusbar-pill:focus-visible,
+.odd-widget-sidebar__header:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--odd-accent)); outline-offset: 1px;
+}
+
+.odd-panel__tab-badge {
+  padding: 0 5px; border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.4;
+}
+.odd-panel__tab[aria-selected='true'] .odd-panel__tab-badge {
+  background: color-mix(in srgb, var(--odd-accent) 18%, transparent); color: var(--odd-accent);
+}
+
+.odd-panel__search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+
+.odd-search-field {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: 6px;
+  height: var(--vl-control-sm, 26px); padding: 0 8px;
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--odd-stroke);
+  background: var(--glass-field-bg, var(--vl-surface-canvas)); box-shadow: var(--vl-inset-field);
+}
+.odd-search-field:focus-within { border-color: var(--vl-focus, var(--odd-accent)); }
+.odd-search-field__icon { color: var(--text-muted); flex-shrink: 0; }
+.odd-search-field__input {
+  flex: 1 1 auto; min-width: 0; border: 0; outline: none; background: transparent;
+  color: var(--text-primary); font-family: inherit; font-size: 11.5px;
+}
+.odd-search-field__input::placeholder { color: var(--text-muted); }
+.odd-search-field__input::-webkit-search-cancel-button,
+.odd-search-field__input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.odd-panel__icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--vl-control-sm, 26px); height: var(--vl-control-sm, 26px); padding: 0;
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--odd-stroke);
+  background: var(--odd-sub); color: var(--text-secondary); cursor: pointer; flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.odd-panel__icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 8%, var(--odd-sub));
+  border-color: var(--vl-stroke-strong); color: var(--text-primary);
+}
+.odd-panel__icon-btn:disabled { opacity: 0.5; cursor: progress; }
+.odd-spin { animation: odd-spin 720ms linear infinite; }
+@keyframes odd-spin { to { transform: rotate(360deg); } }
+
+/* Scrollable Body & ODD Cards */
+.odd-panel__body {
+  display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; width: 100%; box-sizing: border-box;
+  min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; padding-right: 2px;
+}
+
+.odd-card { gap: 8px; width: 100%; flex-shrink: 0; min-width: 0; box-sizing: border-box; }
+.odd-card__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }
+.odd-card__title {
+  margin: 0; font-size: 12.5px; font-weight: 600; line-height: 1.3; color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.odd-card__badges { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+.odd-status-pill {
+  padding: 1px 7px; border-radius: var(--pill-radius, 9999px);
+  font-size: 10px; font-weight: 600; border: 1px solid var(--odd-stroke); white-space: nowrap;
+}
+.odd-status-pill--in-progress {
+  color: var(--odd-accent);
+  background: color-mix(in srgb, var(--odd-accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--odd-accent) 34%, transparent);
+}
+.odd-status-pill--pending {
+  color: var(--odd-warn);
+  background: color-mix(in srgb, var(--odd-warn) 13%, transparent);
+  border-color: color-mix(in srgb, var(--odd-warn) 34%, transparent);
+}
+.odd-status-pill--completed {
+  color: var(--odd-ok);
+  background: color-mix(in srgb, var(--odd-ok) 13%, transparent);
+  border-color: color-mix(in srgb, var(--odd-ok) 34%, transparent);
+}
+
+.odd-ratio-badge {
+  padding: 1px 6px; border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--odd-stroke); background: var(--odd-sub);
+  color: var(--text-primary); font-size: 10.5px; font-weight: 700;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+
+/* Segmented T# Visual Strip */
+.odd-strip { display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; }
+.odd-strip__cell {
+  flex: 1 1 0; min-width: 4px; height: 8px; border-radius: var(--vl-radius-xs, 4px);
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+.odd-strip__cell--done {
+  background: var(--odd-ok); border: 1px solid color-mix(in srgb, var(--odd-ok) 75%, transparent);
+}
+.odd-strip__cell--pending {
+  background: var(--odd-track); border: 1px dashed color-mix(in srgb, var(--text-primary) 22%, transparent);
+}
+.odd-strip__cell--risk {
+  background: color-mix(in srgb, var(--odd-warn) 24%, transparent);
+  border: 1px solid color-mix(in srgb, var(--odd-warn) 65%, transparent);
+}
+
+.odd-card__footer {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 6px; min-width: 0;
+}
+.odd-card__meta { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.odd-card__actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+.odd-action-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  height: var(--vl-control-sm, 26px); padding: 0 8px;
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--odd-stroke);
+  background: var(--odd-sub); color: var(--text-secondary);
+  font-family: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.odd-action-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, var(--odd-sub));
+  border-color: var(--vl-stroke-strong); color: var(--text-primary);
+}
+.odd-action-btn--pill { border-radius: var(--pill-radius, 9999px); background: transparent; }
+.odd-action-btn--done {
+  color: var(--odd-ok);
+  border-color: color-mix(in srgb, var(--odd-ok) 45%, transparent);
+  background: color-mix(in srgb, var(--odd-ok) 12%, transparent);
+}
+
+/* Expanded Read-Only Task Breakdown */
+.odd-tasks {
+  display: flex; flex-direction: column; gap: 5px; padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--odd-stroke) 70%, transparent); min-width: 0;
+}
+.odd-task-row {
+  display: flex; flex-direction: column; gap: 4px; padding: 6px 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--odd-stroke) 65%, transparent);
+  background: var(--odd-sub); min-width: 0;
+}
+.odd-task-row__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-width: 0; }
+.odd-task-row__main { display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.odd-task-row__icon { flex-shrink: 0; margin-top: 2px; }
+.odd-task-row__icon--done { color: var(--odd-ok); }
+.odd-task-row__icon--pending { color: var(--text-muted); }
+.odd-task-row__id {
+  padding: 1px 5px; border-radius: var(--vl-radius-xs, 4px);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary); font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px; font-weight: 700; flex-shrink: 0;
+}
+.odd-task-row__desc { font-size: 11.5px; line-height: 1.35; color: var(--text-primary); overflow-wrap: anywhere; }
+.odd-task-row__desc--done { color: var(--text-muted); }
+.odd-task-row__chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding-left: 20px; }
+
+.odd-micro-chip {
+  padding: 1px 5px; border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid var(--odd-stroke); font-size: 10px; font-weight: 600; color: var(--text-secondary);
+}
+.odd-micro-chip--risk {
+  color: var(--odd-warn);
+  border-color: color-mix(in srgb, var(--odd-warn) 40%, transparent);
+  background: color-mix(in srgb, var(--odd-warn) 12%, transparent);
+}
+
+/* Error, Loading & Empty States */
+.odd-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--odd-danger) 42%, transparent);
+  background: color-mix(in srgb, var(--odd-danger) 10%, var(--pane));
+  font-size: 11.5px; color: var(--text-primary);
+}
+.odd-loading { display: flex; flex-direction: column; gap: 8px; }
+.odd-skeleton {
+  height: 92px; border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--odd-stroke); background: var(--odd-sub); opacity: 0.65;
+}
+.odd-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  gap: 8px; width: 100%; flex: 1 1 auto; min-height: 180px; padding: 24px 16px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px dashed var(--odd-stroke); background: var(--odd-sub); box-sizing: border-box;
+}
+.odd-empty__icon { color: var(--odd-ok); }
+.odd-empty__title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+.odd-empty__desc { margin: 0; font-size: 11.5px; color: var(--text-muted); }
+
+/* Region Widgets: status-bar, sidebar, right-dock */
+.odd-statusbar-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: var(--vl-control-sm, 26px); padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px); border: 1px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-secondary); font-family: inherit; font-size: 11px; font-weight: 500;
+  font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+}
+.odd-statusbar-pill:hover {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  border-color: var(--vl-stroke); color: var(--text-primary);
+}
+.odd-statusbar-pill__track {
+  width: 36px; height: 4px; border-radius: var(--pill-radius, 9999px);
+  background: var(--odd-track); overflow: hidden; flex-shrink: 0;
+}
+
+.odd-widget-sidebar {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--odd-stroke);
+  background: var(--odd-sub); min-width: 0;
+}
+.odd-widget-sidebar__header {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; height: var(--vl-control-sm, 26px); padding: 0 4px;
+  border: 0; border-radius: var(--vl-radius-sm, 6px); background: transparent;
+  color: var(--text-primary); font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.odd-widget-sidebar__header:hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+
+.odd-widget-row {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 5px 6px;
+  border-radius: var(--vl-radius-sm, 6px); border: 1px solid transparent;
+  background: transparent; text-align: left; font-family: inherit; cursor: pointer; min-width: 0;
+}
+.odd-widget-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent); border-color: var(--odd-stroke);
+}
+.odd-widget-row__top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.odd-widget-row__title {
+  font-size: 11px; color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

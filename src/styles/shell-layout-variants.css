@@ -1,0 +1,747 @@
+/* ==========================================================================
+   Kite Code — 5-Region Shell Grid & Layout Variants (Layouts v2)
+   100% inert on `default` layout when no bottom drawer is mounted, keeping
+   the baseline shell pixel-identical. Never targets TitleBar or
+   `.mode-toggle--stadium`. Zero `!important` width/ratio overrides.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Bounded 5-Region CSS Grid (`.workspace-shell`)
+   Regions: `sidebar`, `main-stage`, `side-dock`, `bottom-drawer`, `status-bar`.
+   Activates for non-default layouts or whenever `.bottom-drawer-host` mounts.
+   -------------------------------------------------------------------------- */
+html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell,
+html:root[data-shell-dock-pos='bottom'] .workspace-shell,
+.workspace-shell.workspace-shell--has-bottom-drawer,
+.workspace-shell:has(> .bottom-drawer-host) {
+  display: grid;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Base 2-region grid template at low specificity so side-dock, bottom-drawer,
+   right-sidebar, and hidden-sidebar compositions cleanly override it. */
+:where(
+    html:root[data-layout-template]:not([data-layout-template='default']),
+    html:root[data-shell-sidebar-pos='right'],
+    html:root[data-shell-dock-pos='bottom']
+  )
+  .workspace-shell,
+:where(.workspace-shell.workspace-shell--has-bottom-drawer, .workspace-shell:has(> .bottom-drawer-host)) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: 'sidebar main-stage';
+}
+
+/* Direct region placement */
+html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell > .sidebar,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell > .sidebar,
+html:root[data-shell-dock-pos='bottom'] .workspace-shell > .sidebar,
+.workspace-shell.workspace-shell--has-bottom-drawer > .sidebar,
+.workspace-shell:has(> .bottom-drawer-host) > .sidebar {
+  grid-area: sidebar;
+  height: 100%;
+  min-height: 0;
+}
+
+html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell > .main-pane,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell > .main-pane,
+html:root[data-shell-dock-pos='bottom'] .workspace-shell > .main-pane,
+.workspace-shell.workspace-shell--has-bottom-drawer > .main-pane,
+.workspace-shell:has(> .bottom-drawer-host) > .main-pane {
+  grid-area: main-stage;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+html:root[data-layout-template]:not([data-layout-template='default'])
+  .workspace-shell
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen),
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen),
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen),
+.workspace-shell.workspace-shell--has-bottom-drawer
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen),
+.workspace-shell:has(> .bottom-drawer-host)
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+  grid-area: side-dock;
+  height: 100%;
+  min-height: 0;
+}
+
+html:root[data-layout-template]:not([data-layout-template='default'])
+  .workspace-shell
+  > .app-browser-sidebar__spacer,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell > .app-browser-sidebar__spacer,
+html:root[data-shell-dock-pos='bottom'] .workspace-shell > .app-browser-sidebar__spacer,
+.workspace-shell.workspace-shell--has-bottom-drawer > .app-browser-sidebar__spacer,
+.workspace-shell:has(> .bottom-drawer-host) > .app-browser-sidebar__spacer {
+  grid-area: side-dock;
+}
+
+.workspace-shell > .bottom-drawer-host {
+  grid-area: bottom-drawer;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workspace-shell > .kite-status-bar {
+  grid-area: status-bar;
+}
+
+/* Hide bottom drawer cleanly while RightDock is maximized fullscreen */
+.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .bottom-drawer-host {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* --- Left Sidebar Grid Compositions --- */
+:where(html:root[data-layout-template]:not([data-layout-template='default']))
+  .workspace-shell.workspace-shell--has-side-dock,
+:where(html:root[data-layout-template]:not([data-layout-template='default']))
+  .workspace-shell:has(> .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'sidebar main-stage side-dock';
+}
+
+:where(html:root[data-layout-template]:not([data-layout-template='default']))
+  .workspace-shell.workspace-shell--has-bottom-drawer,
+:where(html:root[data-layout-template]:not([data-layout-template='default']))
+  .workspace-shell:has(> .bottom-drawer-host),
+.workspace-shell.workspace-shell--has-bottom-drawer,
+.workspace-shell:has(> .bottom-drawer-host) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'sidebar main-stage'
+    'sidebar bottom-drawer';
+}
+
+:where(html:root[data-layout-template]:not([data-layout-template='default']))
+  .workspace-shell.workspace-shell--has-side-dock.workspace-shell--has-bottom-drawer,
+:where(html:root[data-layout-template]:not([data-layout-template='default']))
+  .workspace-shell:has(> .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)):has(> .bottom-drawer-host),
+.workspace-shell.workspace-shell--has-bottom-drawer.workspace-shell--has-side-dock,
+.workspace-shell:has(> .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)):has(> .bottom-drawer-host) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'sidebar main-stage side-dock'
+    'sidebar bottom-drawer side-dock';
+}
+
+/* --- Right Sidebar Grid Compositions (`data-shell-sidebar-pos='right'`) --- */
+html:root[data-shell-sidebar-pos='right'] .workspace-shell {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'main-stage sidebar';
+}
+
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell.workspace-shell--has-side-dock,
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell:has(> .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'main-stage side-dock sidebar';
+}
+
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell:has(> .bottom-drawer-host) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'main-stage sidebar'
+    'bottom-drawer sidebar';
+}
+
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell.workspace-shell--has-side-dock.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell:has(> .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)):has(> .bottom-drawer-host) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'main-stage side-dock sidebar'
+    'bottom-drawer side-dock sidebar';
+}
+
+html:root[data-shell-sidebar-pos='right'] .workspace-shell > .sidebar {
+  border-right: 0;
+  border-left: 1px solid var(--shell-seam, var(--separator));
+}
+
+html:root[data-shell-sidebar-pos='right'] .workspace-shell--rail-floating > .sidebar {
+  left: auto;
+  right: 0;
+  border-right: 0;
+  border-left: 1px solid var(--shell-seam, var(--separator));
+}
+
+html:root[data-shell-sidebar-pos='right'] .workspace-shell > .sidebar > .sidebar__grip {
+  right: auto;
+  left: 0;
+  justify-content: flex-start;
+}
+
+/* --- Hidden Sidebar Grid Collapse --- */
+html:root[data-layout-template]:not([data-layout-template='default'])
+  .workspace-shell.workspace-shell--sidebar-hidden,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell.workspace-shell--sidebar-hidden,
+html:root[data-shell-sidebar-mode='hidden'] .workspace-shell:not([data-sidebar-override='visible']),
+html:root[data-shell-sidebar-visibility='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']),
+.workspace-shell.workspace-shell--has-bottom-drawer.workspace-shell--sidebar-hidden {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'main-stage';
+}
+
+html:root[data-layout-template]:not([data-layout-template='default'])
+  .workspace-shell.workspace-shell--sidebar-hidden.workspace-shell--has-side-dock,
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell.workspace-shell--sidebar-hidden.workspace-shell--has-side-dock,
+html:root[data-shell-sidebar-mode='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']).workspace-shell--has-side-dock,
+html:root[data-shell-sidebar-visibility='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']).workspace-shell--has-side-dock {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'main-stage side-dock';
+}
+
+html:root[data-layout-template]:not([data-layout-template='default'])
+  .workspace-shell.workspace-shell--sidebar-hidden.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell.workspace-shell--sidebar-hidden.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-mode='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']).workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-visibility='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']).workspace-shell--has-bottom-drawer,
+.workspace-shell.workspace-shell--has-bottom-drawer.workspace-shell--sidebar-hidden {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'main-stage'
+    'bottom-drawer';
+}
+
+html:root[data-layout-template]:not([data-layout-template='default'])
+  .workspace-shell.workspace-shell--sidebar-hidden.workspace-shell--has-side-dock.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-pos='right']
+  .workspace-shell.workspace-shell--sidebar-hidden.workspace-shell--has-side-dock.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-mode='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']).workspace-shell--has-side-dock.workspace-shell--has-bottom-drawer,
+html:root[data-shell-sidebar-visibility='hidden']
+  .workspace-shell:not([data-sidebar-override='visible']).workspace-shell--has-side-dock.workspace-shell--has-bottom-drawer {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'main-stage side-dock'
+    'bottom-drawer side-dock';
+}
+
+/* --------------------------------------------------------------------------
+   2. Legacy v1 Bottom-Only Side Dock Fallback (`data-shell-dock-pos='bottom'`)
+   Only applies when no dedicated `.bottom-drawer-host` is mounted.
+   -------------------------------------------------------------------------- */
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host)) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'sidebar main-stage'
+    'sidebar bottom-drawer';
+}
+
+html:root[data-shell-sidebar-pos='right'][data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host)) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'main-stage sidebar'
+    'bottom-drawer sidebar';
+}
+
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host)).workspace-shell--sidebar-hidden {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    'main-stage'
+    'bottom-drawer';
+}
+
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host))
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+  grid-area: bottom-drawer;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: none;
+  height: var(--layout-bottom-height, clamp(200px, 34vh, 360px));
+  min-height: 180px;
+  max-height: 50vh;
+  margin: 0;
+  border: 0;
+  border-left: 0;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  border-radius: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host))
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)
+  > .app-browser-sidebar__grip {
+  display: none;
+}
+
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host))
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)
+  > .side-panel-header {
+  flex: 0 0 auto;
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 8px;
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 90%, transparent);
+}
+
+html:root[data-shell-dock-pos='bottom']
+  .workspace-shell:not(.workspace-shell--has-bottom-drawer):not(:has(> .bottom-drawer-host))
+  > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen)
+  > .app-browser-sidebar__page {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  border-radius: 0;
+  overflow: auto;
+}
+
+/* --------------------------------------------------------------------------
+   3. Sidebar Structural Modes (`compact-rail`, `icon-rail`, `hidden`)
+   Width seeds come from layout controller without `!important` drag locks.
+   -------------------------------------------------------------------------- */
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings) {
+  --sidebar-width: var(--layout-sidebar-width, 204px);
+  overflow-x: hidden;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar__primary {
+  padding: 0 4px 4px;
+  overflow-x: hidden;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar__section-heading {
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 2px 4px 2px 6px;
+  gap: 4px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-quick-nav {
+  gap: 4px;
+  padding: 2px 2px 6px;
+  margin-bottom: 4px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-quick-nav__search {
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  gap: 5px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-quick-nav__kbd {
+  display: none;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-quick-nav__item {
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  gap: 6px;
+  font-size: var(--text-caption, 11.5px);
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-agents-band {
+  gap: 4px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-agent-row {
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar-agent-row__select {
+  padding: 0 6px;
+  gap: 7px;
+  font-size: var(--text-row, 12px);
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .workspace-row {
+  padding: 4px 6px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .workspace-row__git {
+  padding-left: 16px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .workspace-branch > .workspace-tabs,
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .chat-rail .chat-thread-list--nested {
+  margin-left: 9px;
+  padding-left: 5px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .sidebar__footer {
+  padding: 4px 6px;
+}
+
+html:root[data-shell-sidebar-variant='compact-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings)
+  .account-row {
+  padding: 2px 4px;
+}
+
+/* 52px Icon Rail sidebar mode (`data-shell-sidebar-mode='icon-rail'`) */
+html:root[data-shell-sidebar-mode='icon-rail']
+  .workspace-shell
+  > .sidebar:not(.sidebar--settings) {
+  --sidebar-width: 52px;
+  width: 52px;
+  min-width: 52px;
+  max-width: 52px;
+  overflow: visible;
+}
+
+/* Hidden sidebar mode (`data-shell-sidebar-mode='hidden'` or visibility hidden) */
+html:root[data-shell-sidebar-mode='hidden']
+  .workspace-shell:not([data-sidebar-override='visible'])
+  > .sidebar:not(.sidebar--settings),
+html:root[data-shell-sidebar-visibility='hidden']
+  .workspace-shell:not([data-sidebar-override='visible'])
+  > .sidebar:not(.sidebar--settings) {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   4. Focused Reading Measure (`data-shell-reading-measure='focused'`)
+   Centers single-pane thread reading column & composer to 780px cleanly.
+   -------------------------------------------------------------------------- */
+html:root[data-shell-reading-measure='focused']
+  .workspace-shell
+  > .main-pane
+  .chat-surface--thread:not(.chat-surface--grid-pane)
+  :is(.chat-thread-layout__body, .kite-composer-shell),
+.workspace-shell
+  > .main-pane[data-reading-measure='focused']
+  .chat-surface--thread:not(.chat-surface--grid-pane)
+  :is(.chat-thread-layout__body, .kite-composer-shell) {
+  width: 100%;
+  max-width: 780px;
+  margin-inline: auto;
+}
+
+/* --------------------------------------------------------------------------
+   5. 2-Pane Vertical Split Side Dock (`.app-browser-sidebar__page--split`)
+   -------------------------------------------------------------------------- */
+.app-browser-sidebar__page--split {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.side-dock-split__primary {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 0;
+  flex-shrink: 0;
+  min-height: 96px;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.side-dock-split__divider {
+  position: relative;
+  flex: 0 0 7px;
+  height: 7px;
+  width: 100%;
+  cursor: ns-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  outline: none;
+  z-index: 4;
+}
+
+.side-dock-split__divider::after {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 1px;
+  background: var(--shell-seam, var(--separator));
+  transition: background-color 120ms ease, height 120ms ease;
+}
+
+.side-dock-split__divider:hover::after {
+  background: color-mix(in srgb, var(--accent) 55%, var(--shell-seam, var(--separator)));
+}
+
+.side-dock-split__divider:active::after,
+.side-dock-split__divider[data-dragging='true']::after,
+.side-dock-split__divider:focus-visible::after {
+  height: 2px;
+  background: var(--accent);
+}
+
+.side-dock-split__secondary {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 96px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.side-dock-split__secondary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 88%, transparent);
+  flex: 0 0 auto;
+}
+
+.side-dock-split__picker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.side-dock-split__picker::-webkit-scrollbar {
+  display: none;
+}
+
+.side-dock-split__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.side-dock-split__pill:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.side-dock-split__pill--selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text-primary);
+}
+
+.side-dock-split__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.side-dock-split__close:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.side-dock-split__secondary-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+.side-dock-split__drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  cursor: ns-resize;
+  user-select: none;
+}
+
+/* --------------------------------------------------------------------------
+   6. Status Bar Shell Coupling & Responsive Guards (`1366x840` & `960x680`)
+   -------------------------------------------------------------------------- */
+html:root[data-shell-statusbar='visible'] .app-frame > .workspace-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Cap side-dock width at <=960px viewport so sidebar + stage + dock never overflow */
+@container app-frame (width <= 960px) {
+  .workspace-shell > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+    max-width: min(380px, 42vw);
+  }
+
+  .app-browser-sidebar__page--split > .side-dock-split__divider,
+  .app-browser-sidebar__page--split > .side-dock-split__secondary {
+    display: none;
+  }
+
+  .app-browser-sidebar__page--split > .side-dock-split__primary {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 960px) {
+  .workspace-shell > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+    max-width: min(380px, 42vw);
+  }
+}
+
+/* Keep icon-rail compact at narrow container widths */
+@container app-frame (width <= 860px) {
+  html:root[data-shell-sidebar-mode='icon-rail']
+    .workspace-shell
+    > .sidebar:not(.sidebar--settings) {
+    --sidebar-width: 52px;
+    width: 52px;
+    min-width: 52px;
+    max-width: 52px;
+  }
+}
+
+/* Auto-fold bottom drawer body to 32px peek strip on compact <=720px height (e.g. 960x680) */
+@media (max-height: 720px) {
+  .bottom-drawer-host[data-bottom-drawer-state='open']:not([data-user-expanded='true']) {
+    height: var(--vl-control-md, 32px);
+    min-height: var(--vl-control-md, 32px);
+    max-height: var(--vl-control-md, 32px);
+  }
+
+  .bottom-drawer-host[data-bottom-drawer-state='open']:not([data-user-expanded='true'])
+    > .bottom-drawer__body,
+  .bottom-drawer-host[data-bottom-drawer-state='open']:not([data-user-expanded='true'])
+    > .bottom-drawer__grip {
+    display: none;
+  }
+
+  .bottom-drawer-host[data-bottom-drawer-state='open'][data-user-expanded='true'] {
+    max-height: 36vh;
+  }
+}
+
+/* Narrow viewport graceful single-column stacking for bottom-dock/drawer shells */
+@container app-frame (width <= 560px) {
+  html:root[data-shell-dock-pos='bottom'] .workspace-shell,
+  html:root[data-shell-sidebar-pos='right'][data-shell-dock-pos='bottom'] .workspace-shell,
+  .workspace-shell.workspace-shell--has-bottom-drawer {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'sidebar'
+      'main-stage'
+      'bottom-drawer';
+  }
+
+  html:root[data-shell-dock-pos='bottom'] .workspace-shell > .sidebar,
+  html:root[data-shell-sidebar-pos='right'][data-shell-dock-pos='bottom']
+    .workspace-shell
+    > .sidebar {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: auto;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--shell-seam, var(--separator));
+  }
+}

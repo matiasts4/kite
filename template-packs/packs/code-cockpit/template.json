@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 2,
+  "id": "code-cockpit",
+  "name": "Code Cockpit",
+  "version": "1.0.0",
+  "description": "Cabina para modo Code con lista de proyectos de 208 px, vista dividida en paralelo, dock derecho al 36% y drawer inferior de diffs y tareas.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["code", "cockpit", "split-pair", "browser", "bottom-drawer"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "flush-ide",
+      "stagePreset": "default",
+      "stageArrangement": "split-pair",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "workspace-tree",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "open",
+      "dockRatioPct": 36,
+      "recommendedMods": ["local-ports-watcher", "git-worktree-pulse"],
+      "accent": "#2dd4bf",
+      "surface": "#0b1117",
+      "ink": "#e6edf3",
+      "muted": "#161f29",
+      "palette": ["#0b1117", "#161f29", "#2dd4bf", "#e6edf3"],
+      "badge": "Code"
+    },
+    "swatches": ["#0b1117", "#161f29", "#2dd4bf", "#5eead4", "#e6edf3"]
+  },
+  "shapes": {
+    "radiusPreset": "sharp",
+    "borderProfile": "crisp"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "flush-ide",
+    "tabStrip": "underline"
+  },
+  "iconProfile": "thin-editorial",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "split-pair",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "workspace-tree",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "open",
+      "heightPx": 200,
+      "defaultPanels": ["diffs", "odd-tracker", "tasks"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 208,
+      "dockRatioPct": 36,
+      "bottomDockHeightPx": 200
+    },
+    "recommendedMods": ["local-ports-watcher", "git-worktree-pulse"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 16 },
+        { "role": "main-stage", "weight": 48 },
+        { "role": "right-dock", "weight": 36, "panelIds": ["browser", "show", "mcp-app"] },
+        { "role": "bottom-drawer", "weight": 24, "panelIds": ["diffs", "odd-tracker", "tasks"] }
+      ]
+    },
+    "defaultDockPanels": ["browser", "show", "mcp-app"]
+  },
+  "options": [
+    {
+      "id": "stage-arrangement",
+      "label": "Stage",
+      "kind": "choice",
+      "defaultValue": "split-pair",
+      "choices": [
+        {
+          "value": "split-pair",
+          "label": "Split Par",
+          "patch": {
+            "stageArrangement": "split-pair"
+          }
+        },
+        {
+          "value": "single",
+          "label": "Simple",
+          "patch": {
+            "stageArrangement": "single"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bottom-drawer",
+      "label": "Drawer inferior",
+      "kind": "choice",
+      "defaultValue": "open",
+      "choices": [
+        {
+          "value": "open",
+          "label": "Abierto",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "open"
+            }
+          }
+        },
+        {
+          "value": "peek-strip",
+          "label": "Peek",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "peek-strip"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "tokyo-night",
+    "accent": "#2dd4bf",
+    "translucent": false,
+    "opacity": 90,
+    "blur": 0,
+    "contrast": 60
+  }
+}

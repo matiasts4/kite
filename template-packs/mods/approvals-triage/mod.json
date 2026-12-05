@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 2,
+  "id": "approvals-triage",
+  "name": "Cola de Aprobaciones",
+  "version": "1.0.0",
+  "description": "Cola centralizada de aprobaciones pendientes, errores y preguntas de Show en todos los hilos con resolución en un clic.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["aprobaciones", "triage", "permisos", "sidebar", "status-bar"],
+  "iconName": "radar",
+  "allowedRegions": ["sidebar.top-bar", "status-bar", "right-dock", "bottom-drawer"],
+  "defaultRegion": "sidebar.top-bar",
+  "allowedSlots": ["sidebar.top-bar", "status-bar", "right-dock", "bottom-drawer"],
+  "defaultSlots": ["sidebar.top-bar", "status-bar"],
+  "dataSources": ["agents", "threads"],
+  "dataSlices": ["asks", "agents", "threads"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "showShowQuestions",
+      "label": "Incluir preguntas de Show",
+      "description": "Muestra preguntas sin responder de paneles Show junto a las solicitudes de aprobación.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    },
+    {
+      "key": "autoJumpOnResolve",
+      "label": "Saltar al hilo al resolver",
+      "description": "Enfoca automáticamente el hilo asociado después de aprobar o rechazar una solicitud.",
+      "kind": "boolean",
+      "defaultValue": false,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "pending-approvals-strip",
+      "kind": "status-pill",
+      "label": "Aprobaciones pendientes",
+      "itemsSource": "asks",
+      "tone": "warn",
+      "showWhen": { "key": "asks.length", "op": "gt", "value": 0 },
+      "toneRules": [
+        { "when": { "key": "asks.length", "op": "gte", "value": 3 }, "tone": "danger" },
+        { "when": { "key": "asks.length", "op": "gt", "value": 0 }, "tone": "warn" }
+      ],
+      "intent": { "type": "mod.openDock", "modId": "approvals-triage" },
+      "actionLabel": "Revisar",
+      "compactInStatusBar": true,
+      "slots": ["sidebar.top-bar", "status-bar", "right-dock", "bottom-drawer"]
+    },
+    {
+      "id": "pending-asks-list",
+      "kind": "item-list",
+      "label": "Solicitudes en espera",
+      "itemsSource": "asks",
+      "maxItems": 6,
+      "tone": "warn",
+      "showWhen": { "key": "asks.length", "op": "gt", "value": 0 },
+      "action": "panel.open:agents",
+      "actionLabel": "Abrir cola",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer"]
+    }
+  ]
+}

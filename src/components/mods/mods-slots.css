@@ -1,0 +1,258 @@
+/* Kite Code — Typed Sidebar Extension Sub-Slots & Row Decorators (AGENTS.md §1–§2) */
+
+/* --- 1. Sidebar Container Query Context --- */
+.sidebar:not(.sidebar--icon-rail) {
+  container-type: inline-size;
+  container-name: sidebar;
+}
+
+/* --- 2. sidebar.top-bar (max 1 compact 28px strip, 0px when empty) --- */
+.kite-sidebar-top-bar-slot {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0 2px 6px;
+  min-width: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.kite-sidebar-top-bar-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 var(--space-2, 8px);
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid color-mix(in srgb, var(--mod-tone, var(--accent)) 36%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--mod-tone, var(--accent)) 12%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.kite-sidebar-top-bar-strip:hover {
+  background: color-mix(in srgb, var(--mod-tone, var(--accent)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--mod-tone, var(--accent)) 56%, var(--vl-stroke));
+}
+.kite-sidebar-top-bar-strip:focus-visible { outline: 2px solid var(--vl-focus, var(--accent)); outline-offset: 1px; }
+.kite-sidebar-top-bar-strip__lead { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.kite-sidebar-top-bar-strip__icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--mod-tone, var(--accent)); }
+.kite-sidebar-top-bar-strip__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.kite-sidebar-top-bar-strip__tail { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--mod-tone, var(--text-secondary)); }
+.kite-sidebar-top-bar-strip__value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--mod-tone, var(--accent)) 18%, transparent);
+  color: var(--mod-tone, var(--text-primary));
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.kite-sidebar-top-bar-strip__action { font-size: var(--text-micro, 10px); color: var(--text-secondary); white-space: nowrap; }
+
+/* --- 3. Upgraded sidebar.mod-dock (header + shortcut & reorder controls) --- */
+.kite-sidebar-mod-strip__header-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 0 auto;
+}
+.kite-sidebar-mod-strip__header-row .kite-sidebar-mod-strip__header { flex: 1 1 auto; width: auto; min-width: 0; }
+
+.kite-sidebar-mod-strip__add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.kite-sidebar-mod-strip__add-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  border-color: var(--vl-stroke);
+  color: var(--text-primary);
+}
+.kite-sidebar-mod-strip__add-btn:focus-visible,
+.kite-sidebar-mod-item__reorder-btn:focus-visible,
+.kite-sidebar-footer-chip:focus-visible,
+.kite-row-decorator-badge:focus-visible { outline: 2px solid var(--vl-focus, var(--accent)); outline-offset: 1px; }
+
+.kite-sidebar-mod-strip__list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.kite-sidebar-mod-item { position: relative; display: flex; flex-direction: column; min-width: 0; }
+
+.kite-sidebar-mod-item__reorder {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--menu-plate, var(--pane));
+  border: 1px solid var(--vl-stroke);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+.kite-sidebar-mod-item:hover .kite-sidebar-mod-item__reorder,
+.kite-sidebar-mod-item:focus-within .kite-sidebar-mod-item__reorder { opacity: 1; pointer-events: auto; }
+
+.kite-sidebar-mod-item__reorder-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.kite-sidebar-mod-item__reorder-btn:hover:not(:disabled) {
+  background: var(--hover-fill, color-mix(in srgb, var(--text-primary) 8%, transparent));
+  color: var(--text-primary);
+}
+.kite-sidebar-mod-item__reorder-btn:disabled { opacity: 0.35; cursor: default; }
+
+/* --- 4. sidebar.footer-slot (max 2 inline 26px micro-chips, zero added height) --- */
+.kite-sidebar-footer-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kite-sidebar-footer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  max-width: 84px;
+  padding: 0 6px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid color-mix(in srgb, var(--mod-tone, var(--vl-stroke)) 32%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--mod-tone, var(--text-primary)) 10%, transparent);
+  color: var(--mod-tone, var(--text-secondary));
+  font: inherit;
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  flex: 0 1 auto;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.kite-sidebar-footer-chip:hover {
+  background: color-mix(in srgb, var(--mod-tone, var(--text-primary)) 16%, transparent);
+  border-color: color-mix(in srgb, var(--mod-tone, var(--vl-stroke)) 50%, var(--vl-stroke));
+  color: var(--text-primary);
+}
+.kite-sidebar-footer-chip__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- 5. Native Roster Row Decorators (thread/workspace/agent row badges) --- */
+.kite-row-decorator-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.kite-row-decorator-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+  max-width: 92px;
+  padding: 2px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--mod-tone, var(--vl-stroke)) 34%, transparent);
+  background: color-mix(in srgb, var(--mod-tone, var(--text-primary)) 12%, transparent);
+  color: var(--mod-tone, var(--text-secondary));
+  font: inherit;
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.kite-row-decorator-badge:hover {
+  background: color-mix(in srgb, var(--mod-tone, var(--text-primary)) 20%, transparent);
+  border-color: color-mix(in srgb, var(--mod-tone, var(--vl-stroke)) 54%, transparent);
+}
+.kite-row-decorator-badge__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- 6. Narrow Sidebar Container Query (<= 220px -> 1-line compact chips) --- */
+@container sidebar (max-width: 220px) {
+  .kite-sidebar-mod-strip { padding: var(--space-1, 4px); gap: 4px; }
+  .kite-sidebar-mod-item .kite-mod-card--sidebar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    height: var(--control-row, 28px);
+    min-height: var(--control-row, 28px);
+    padding: 0 var(--space-2, 8px);
+    border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+    overflow: hidden;
+  }
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-card__header { flex: 1 1 auto; min-width: 0; }
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-card__badge,
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-card__widgets > :nth-child(n + 2),
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-widget__label-group,
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-progress__track,
+  .kite-sidebar-footer-slot > :nth-child(n + 2),
+  .kite-sidebar-top-bar-strip__action,
+  .kite-row-decorator-badges > :nth-child(n + 2) { display: none; }
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-card__widgets {
+    flex: 0 1 auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    overflow: hidden;
+  }
+  .kite-sidebar-mod-item .kite-mod-card--sidebar .kite-mod-widget--interactive {
+    width: auto;
+    min-height: var(--vl-control-sm, 26px);
+    padding: 0 4px;
+    background: transparent;
+  }
+}

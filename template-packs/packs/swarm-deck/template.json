@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 2,
+  "id": "swarm-deck",
+  "name": "Swarm Deck",
+  "version": "1.0.0",
+  "description": "Cubierta multiagente con rail de iconos de 52 px, hilo coordinador y worker en paralelo, dock derecho dividido al 32% y barra de estado.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["swarm", "multi-agent", "split-pair", "icon-rail", "split-dock"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "islands",
+      "stagePreset": "default",
+      "stageArrangement": "split-pair",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "icon-rail",
+      "sideDockSplit": true,
+      "bottomDrawerVisibility": "closed",
+      "dockRatioPct": 32,
+      "recommendedMods": ["swarm-mini-tree", "approvals-triage"],
+      "accent": "#fbbf24",
+      "surface": "#100f14",
+      "ink": "#f5f4f8",
+      "muted": "#1b1922",
+      "palette": ["#100f14", "#1b1922", "#fbbf24", "#f5f4f8"],
+      "badge": "Swarm"
+    },
+    "swatches": ["#100f14", "#1b1922", "#fbbf24", "#fcd34d", "#f5f4f8"]
+  },
+  "shapes": {
+    "radiusPreset": "default",
+    "borderProfile": "elevated"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "islands",
+    "tabStrip": "segmented"
+  },
+  "iconProfile": "bold-geometric",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "split-pair",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "icon-rail",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": true,
+    "bottomDrawer": {
+      "visibility": "closed"
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 196,
+      "dockRatioPct": 32
+    },
+    "recommendedMods": ["swarm-mini-tree", "approvals-triage"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 10 },
+        { "role": "main-stage", "weight": 58 },
+        { "role": "right-dock", "weight": 32, "panelIds": ["agents", "quotas"] }
+      ]
+    },
+    "defaultDockPanels": ["agents", "quotas"]
+  },
+  "options": [
+    {
+      "id": "stage-arrangement",
+      "label": "Stage",
+      "kind": "choice",
+      "defaultValue": "split-pair",
+      "choices": [
+        {
+          "value": "split-pair",
+          "label": "2 Columnas",
+          "patch": {
+            "stageArrangement": "split-pair"
+          }
+        },
+        {
+          "value": "single",
+          "label": "Simple",
+          "patch": {
+            "stageArrangement": "single"
+          }
+        }
+      ]
+    },
+    {
+      "id": "subagent-alerts",
+      "label": "Alertas subagentes",
+      "kind": "choice",
+      "defaultValue": "grouped",
+      "choices": [
+        {
+          "value": "grouped",
+          "label": "Agrupadas",
+          "patch": {
+            "statusBar": "visible"
+          }
+        },
+        {
+          "value": "all",
+          "label": "Todas",
+          "patch": {
+            "statusBar": "visible",
+            "sideDockSplit": true
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "catppuccin-mocha",
+    "accent": "#fbbf24",
+    "translucent": false,
+    "opacity": 88,
+    "blur": 10,
+    "contrast": 62
+  }
+}

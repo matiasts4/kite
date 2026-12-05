@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 2,
+  "id": "quality-gate-pulse",
+  "name": "Pulso de Quality Gate",
+  "version": "1.0.0",
+  "description": "Monitorea el último estado de verificación y pruebas con reejecución en un clic y envío directo de fallos al hilo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["calidad", "tests", "gate", "composer", "sidebar"],
+  "iconName": "activity",
+  "allowedRegions": ["sidebar.mod-dock", "workspace-row.badge", "status-bar", "composer.toolbar"],
+  "defaultRegion": "sidebar.mod-dock",
+  "allowedSlots": ["sidebar.mod-dock", "workspace-row.badge", "status-bar", "composer.toolbar"],
+  "defaultSlots": ["sidebar.mod-dock", "composer.toolbar"],
+  "dataSources": ["tasks", "diffs"],
+  "dataSlices": ["tasks", "git"],
+  "defaultScope": "workspace",
+  "configSchema": [
+    {
+      "key": "gateProfile",
+      "label": "Perfil de verificación",
+      "description": "Perfil sugerido al reejecutar la puerta de calidad del proyecto.",
+      "kind": "enum",
+      "defaultValue": "fast",
+      "options": [
+        { "value": "fast", "label": "Rápido" },
+        { "value": "standard", "label": "Estándar" }
+      ],
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "gate-status-pill",
+      "kind": "status-pill",
+      "label": "Estado Quality Gate",
+      "dataKey": "tasks.inProgressCount",
+      "secondaryDataKey": "workspace.changedCount",
+      "tone": "ok",
+      "toneRules": [
+        { "when": { "key": "tasks.pendingCount", "op": "gt", "value": 0 }, "tone": "warn" },
+        { "when": { "key": "workspace.changedCount", "op": "gt", "value": 0 }, "tone": "accent" }
+      ],
+      "action": "panel.open:tasks",
+      "actionLabel": "Gate",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "gate-rerun-action",
+      "kind": "action-bar",
+      "label": "Verificación local",
+      "dataKey": "workspace.changedCount",
+      "tone": "accent",
+      "intent": { "type": "command.run", "commandId": "verify.gate" },
+      "actionLabel": "Reejecutar gate",
+      "compactInStatusBar": false,
+      "slots": ["sidebar.mod-dock", "composer.toolbar"]
+    },
+    {
+      "id": "gate-send-failure",
+      "kind": "action-bar",
+      "label": "Enviar fallo al thread",
+      "dataKey": "tasks.pendingCount",
+      "tone": "warn",
+      "intent": {
+        "type": "prompt.insert",
+        "text": "Revisa el último fallo del Quality Gate y aplica la corrección mínima con pruebas."
+      },
+      "actionLabel": "Enviar fallo al thread",
+      "compactInStatusBar": false,
+      "slots": ["sidebar.mod-dock", "composer.toolbar"]
+    }
+  ]
+}

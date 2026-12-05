@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
@@ -12,10 +14,87 @@ export const meta = {
   title: 'Verify Settings modal tabs, clean close, and Kite Tasks (TicketsView) at standard/compact viewports',
 };
 
-async function openTasksRightDockTab(page) {
-  const tabSelect = page.locator('.side-panel-tab[data-kind="tasks"] button.side-panel-tab__select');
+export const launchOptions = {
+  setupSandbox: async (sandbox) => {
+  const oddDir = path.join(sandbox.workspaceDir, 'odd', 'tasks');
+  await fs.mkdir(oddDir, { recursive: true });
+
+  await fs.writeFile(
+    path.join(oddDir, 'auth-session-refresh.md'),
+    [
+      '# Auth Session Refresh & Token Rotation',
+      '',
+      'Objective: Keep desktop sessions authenticated smoothly across wake/sleep cycles with safe token rotation.',
+      '',
+      '## Specs',
+      '',
+      '- **S1 — Silent Refresh Scheduler**: Refresh expiring tokens before expiry.',
+      '- **S2 — Secure Rotation Guard**: Invalidate stale refresh tokens atomically.',
+      '- **S3 — Offline Recovery Notice**: Surface explicit retry notice when offline.',
+      '',
+      '## Tasks',
+      '',
+      '- [x] **T1** (`S1`, Risk: `none`): Add token expiry inspection helper and unit tests.',
+      '- [x] **T2** (`S1`, Risk: `none`): Wire background refresh timer into auth bootstrap.',
+      '- [ ] **T3** (`S2`, Risk: `item 2 (token rotation security)`): Implement atomic rotation lock and replay guard.',
+      '- [ ] **T4** (`S3`, Risk: `none`): Add non-blocking offline retry banner in session store.',
+      '',
+      '## Log',
+      '',
+      '- **L1 (2026-12-04)**: Initial seeded spec for Desktop E2E ODD Tracker visual verification.',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+
+  await fs.writeFile(
+    path.join(oddDir, 'workspace-telemetry-hud.md'),
+    [
+      '# Workspace Telemetry HUD Polish',
+      '',
+      'Objective: Surface compact workspace branch, dirty counter, and agent latency pills.',
+      '',
+      '## Specs',
+      '',
+      '- **S1 — Compact Telemetry Strip**: Show live workspace counters in compact layout.',
+      '- **S2 — Theme Token Alignment**: Keep 4-tier semantic tokens across dark/light themes.',
+      '',
+      '## Tasks',
+      '',
+      '- [ ] **T1** (`S1`, Risk: `none`): Add workspace telemetry selector hook.',
+      '- [ ] **T2** (`S1`, `S2`, Risk: `none`): Render compact telemetry pills with tabular numerals.',
+      '- [ ] **T3** (`S2`, Risk: `none`): Add unit tests and compact viewport verification.',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+
+  await fs.writeFile(
+    path.join(oddDir, 'icon-system-baseline.md'),
+    [
+      '# Icon Stroke Rhythm Baseline',
+      '',
+      'Objective: Align Lucide stroke widths across toolbar and panel headers.',
+      '',
+      '## Specs',
+      '',
+      '- **S1 — Unified Stroke Tokens**: Apply resting 1.75 and active 2.0 strokes.',
+      '',
+      '## Tasks',
+      '',
+      '- [x] **T1** (`S1`, Risk: `none`): Normalize Icon primitive default stroke.',
+      '- [x] **T2** (`S1`, Risk: `none`): Verify toolbar icon alignment at 1366x840 and 960x680.',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+  },
+};
+
+async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
+  const tabSelect = page.locator(`.side-panel-tab[data-kind="${kind}"] button.side-panel-tab__select`);
   if (await tabSelect.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(tabSelect, 'RightDock Tasks tab');
+    await assertVisibleAndClickableRect(tabSelect, `RightDock ${label} tab`);
     await tabSelect.click();
     return;
   }
@@ -29,7 +108,7 @@ async function openTasksRightDockTab(page) {
   }
 
   if (await tabSelect.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(tabSelect, 'RightDock Tasks tab');
+    await assertVisibleAndClickableRect(tabSelect, `RightDock ${label} tab`);
     await tabSelect.click();
     return;
   }
@@ -39,18 +118,22 @@ async function openTasksRightDockTab(page) {
 
   const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
   await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
-  const tasksItem = newTabMenu
+  const menuItem = newTabMenu
     .locator('[role="menuitem"]')
-    .filter({ has: page.locator('.ui-menu__row-title', { hasText: /^Tasks$/ }) })
+    .filter({ has: page.locator('.ui-menu__row-title', { hasText: menuTitlePattern }) })
     .first();
-  await assertVisibleAndClickableRect(tasksItem, 'RightDock New tab -> Tasks menu item');
-  await tasksItem.click();
+  await assertVisibleAndClickableRect(menuItem, `RightDock New tab -> ${label} menu item`);
+  await menuItem.click();
 
   await tabSelect.waitFor({ state: 'visible', timeout: 10_000 });
   if ((await tabSelect.getAttribute('aria-selected')) !== 'true') {
-    await assertVisibleAndClickableRect(tabSelect, 'RightDock Tasks tab');
+    await assertVisibleAndClickableRect(tabSelect, `RightDock ${label} tab`);
     await tabSelect.click();
   }
+}
+
+async function openTasksRightDockTab(page) {
+  return openRightDockTabByKind(page, 'tasks', /^Tasks$/, 'Tasks');
 }
 
 /**
@@ -108,6 +191,7 @@ export async function run(ctx) {
 
     if (tab.id === 'quotas') {
       const connPanel = pane.locator('.qt-conn-panel').first();
+      await connPanel.waitFor({ state: 'visible', timeout: 1_500 }).catch(() => {});
       if (!(await connPanel.isVisible().catch(() => false))) {
         const addBtn = pane.getByRole('button', { name: /\+ Agregar proveedor/i }).first();
         if (await addBtn.isVisible().catch(() => false)) {
@@ -115,9 +199,16 @@ export async function run(ctx) {
           const addModal = page.locator('div[role="dialog"]', { hasText: 'Agregar proveedores de IA' });
           await addModal.waitFor({ state: 'visible', timeout: 5_000 });
           const agyCard = addModal.locator('.qt-provider-pick-card', { hasText: 'Antigravity' }).first();
-          await agyCard.click();
-          const confirmBtn = addModal.getByRole('button', { name: /Agregar 1 proveedor/i });
-          await confirmBtn.click();
+          const pickCard = (await agyCard.isVisible().catch(() => false))
+            ? agyCard
+            : addModal.locator('.qt-provider-pick-card').first();
+          if (await pickCard.isVisible().catch(() => false)) {
+            await pickCard.click();
+            const confirmBtn = addModal.getByRole('button', { name: /Agregar 1 proveedor/i });
+            await confirmBtn.click();
+          } else {
+            await page.keyboard.press('Escape');
+          }
           await addModal.waitFor({ state: 'hidden', timeout: 5_000 });
         }
       }
@@ -173,6 +264,334 @@ export async function run(ctx) {
       await figureHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(220);
       await captureArtifactScreenshot(page, artifactsDir, '02d-settings-hero-figures-1366x840');
+
+      // Exercise unified Galería de Layouts y Mods (TemplateMarketplaceSection) at 1366x840 and 960x680
+      const templatesHeading = pane.locator('h2#visual-templates-heading');
+      await templatesHeading.waitFor({ state: 'visible', timeout: 5_000 });
+      await templatesHeading.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(200);
+      await pane.locator('[data-testid="template-memory-strip"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="template-installed-card-default"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await assertNoHorizontalOverflow(page, 'Settings Layouts Installed (1366x840)', [
+        '.application-settings-pane',
+        '.tpl-marketplace',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02e-settings-templates-installed-1366x840');
+
+      const gallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: 'Galería' });
+      await assertVisibleAndClickableRect(gallerySubTabBtn, 'Settings Layouts Gallery tab');
+      await gallerySubTabBtn.click();
+      await pane
+        .locator(
+          '[data-testid="template-marketplace-grid"], [data-testid="template-marketplace-offline-notice"]'
+        )
+        .first()
+        .waitFor({ state: 'visible', timeout: 18_000 });
+      await page.evaluate(() => {
+        const scrollEl = document.querySelector(
+          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+        );
+        const gridEl = document.querySelector('[data-testid="template-marketplace-grid"]');
+        if (scrollEl && gridEl) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const gridRect = gridEl.getBoundingClientRect();
+          if (gridRect.bottom > scrollRect.bottom - 12) {
+            scrollEl.scrollTop += gridRect.bottom - scrollRect.bottom + 24;
+          }
+        }
+      });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Settings Layouts Gallery (1366x840)', [
+        '.application-settings-pane',
+        '.tpl-marketplace',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02f-settings-templates-marketplace-1366x840');
+
+      // Exercise instant Layout Quick Preview ("Vista rápida") without downloading or mutating live shell
+      const layoutQuickBtn = pane.locator('button[data-action="quick-preview"]').first();
+      if (await layoutQuickBtn.isVisible().catch(() => false)) {
+        await layoutQuickBtn.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(100);
+        await assertVisibleAndClickableRect(layoutQuickBtn, 'Layout Quick Preview button');
+        await layoutQuickBtn.click();
+        const quickModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
+        await quickModal.waitFor({ state: 'visible', timeout: 5_000 });
+        await quickModal.locator('[data-testid="gallery-layout-preview-stage"]').waitFor({
+          state: 'visible',
+          timeout: 5_000,
+        });
+        await page.waitForTimeout(160);
+        await assertNoHorizontalOverflow(page, 'Layout Quick Preview Modal (1366x840)', [
+          '[data-testid="gallery-quick-preview-modal"]',
+        ]);
+        await captureArtifactScreenshot(page, artifactsDir, '02m-layout-quick-preview-1366x840');
+        await page.keyboard.press('Escape');
+        await quickModal.waitFor({ state: 'hidden', timeout: 5_000 });
+        await page.waitForTimeout(120);
+      }
+
+      // Exercise non-occluding LayoutPreviewHud + live applied structural layout (Threads & Review) then cleanly revert to Default
+      const threadsInboxCard = pane.locator('[data-testid="template-marketplace-card-threads-inbox"]');
+      if (await threadsInboxCard.isVisible().catch(() => false)) {
+        await threadsInboxCard.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(120);
+        const previewActionBtn = threadsInboxCard
+          .locator('button[data-action="download-preview"], button[data-action="preview"]')
+          .first();
+        await assertVisibleAndClickableRect(previewActionBtn, 'Threads & Review Preview button');
+        await previewActionBtn.click();
+
+        const previewHud = page.locator('[data-testid="layout-preview-hud"]');
+        await previewHud.waitFor({ state: 'visible', timeout: 15_000 });
+        await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+        await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'visible', timeout: 8_000 });
+        await page.waitForTimeout(220);
+        await assertNoHorizontalOverflow(page, 'Layout Preview HUD Threads & Review (1366x840)', [
+          '.titlebar',
+          '[data-testid="workspace-status-bar"]',
+          '[data-testid="layout-preview-hud"]',
+        ]);
+        await captureArtifactScreenshot(page, artifactsDir, '02h-layout-preview-hud-1366x840');
+
+        const revertBtn = previewHud.locator('[data-testid="preview-hud-revert"]');
+        await assertVisibleAndClickableRect(revertBtn, 'Layout Preview HUD Revertir button');
+        await revertBtn.click();
+        await previewHud.waitFor({ state: 'hidden', timeout: 8_000 });
+        await dialog.waitFor({ state: 'visible', timeout: 8_000 });
+        await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'hidden', timeout: 8_000 });
+        await page.waitForTimeout(140);
+
+        // Apply Threads & Review live, inspect reshaped shell (triage sidebar + status bar), then restore Default cleanly
+        const applyThreadsBtn = threadsInboxCard.locator('button[data-action="apply"]');
+        await applyThreadsBtn.waitFor({ state: 'visible', timeout: 8_000 });
+        await applyThreadsBtn.scrollIntoViewIfNeeded();
+        await assertVisibleAndClickableRect(applyThreadsBtn, 'Threads & Review Aplicar button');
+        await applyThreadsBtn.click();
+        await page.locator('[data-testid="workspace-status-bar"][data-active-layout="threads-inbox"]').waitFor({
+          state: 'visible',
+          timeout: 8_000,
+        });
+
+        await page.evaluate(() => {
+          const scrollEl = document.querySelector(
+            'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+          );
+          if (scrollEl) scrollEl.scrollTop = 0;
+        });
+        await page.waitForTimeout(120);
+        const tempCloseBtn = dialog.locator('button.settings-modal-close');
+        await assertVisibleAndClickableRect(tempCloseBtn, 'Settings close button for live layout screenshot');
+        await tempCloseBtn.click();
+        await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+        await page.waitForTimeout(220);
+        await assertNoHorizontalOverflow(page, 'Live Threads & Review structural layout (1366x840)', [
+          '.titlebar',
+          '[data-testid="workspace-status-bar"]',
+        ]);
+        await captureArtifactScreenshot(page, artifactsDir, '02l-layout-threads-inbox-1366x840');
+
+        // Re-open Settings -> Customizations via status bar layout pill and restore Default layout
+        const statusBarLayoutPill = page.locator('[data-testid="workspace-status-bar-layout-pill"]');
+        await assertVisibleAndClickableRect(statusBarLayoutPill, 'Status bar layout pill');
+        await statusBarLayoutPill.click();
+        await dialog.waitFor({ state: 'visible', timeout: 8_000 });
+        await pane.waitFor({ state: 'visible', timeout: 8_000 });
+        const resetDefaultBtn = pane.getByRole('button', { name: 'Restablecer a Default' }).first();
+        await resetDefaultBtn.scrollIntoViewIfNeeded();
+        await assertVisibleAndClickableRect(resetDefaultBtn, 'Restablecer a Default button');
+        await resetDefaultBtn.click();
+        await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'hidden', timeout: 8_000 });
+        await page.waitForTimeout(140);
+      }
+
+      // Exercise unified Mods pillar (Installed official mods + Gallery region mods)
+      const modsPillarBtn = pane.locator('[data-testid="gallery-pillar-mods"]');
+      await modsPillarBtn.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(120);
+      await assertVisibleAndClickableRect(modsPillarBtn, 'Settings Gallery Mods pillar');
+      await modsPillarBtn.click();
+      await pane
+        .locator('[data-testid="mods-installed-grid"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 10_000 });
+      await pane.locator('[data-testid="mod-card-quotas"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="mod-card-skills"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.evaluate(() => {
+        const scrollEl = document.querySelector(
+          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+        );
+        const gridEl = document.querySelector('[data-testid="mods-installed-grid"]');
+        if (scrollEl && gridEl) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const gridRect = gridEl.getBoundingClientRect();
+          if (gridRect.bottom > scrollRect.bottom - 12) {
+            scrollEl.scrollTop += gridRect.bottom - scrollRect.bottom + 24;
+          }
+        }
+      });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Settings Mods Installed (1366x840)', [
+        '.application-settings-pane',
+        '.tpl-marketplace',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02k-settings-mods-installed-1366x840');
+
+      // Exercise instant Mod Quick Preview ("Vista rápida") on Show Canvas (live native blocks) at 1366x840 & 960x680
+      const showQuickBtn = pane.locator('[data-testid="mod-quick-preview-btn-show"]').first();
+      await showQuickBtn.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      await assertVisibleAndClickableRect(showQuickBtn, 'Show Mod Quick Preview button');
+      await showQuickBtn.click();
+      const modQuickModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
+      await modQuickModal.waitFor({ state: 'visible', timeout: 5_000 });
+      await modQuickModal.locator('[data-testid="gallery-mod-preview-stage"]').waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      await modQuickModal.locator('[data-testid="show-stats-block"]').first().waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      await page.waitForTimeout(160);
+      await assertNoHorizontalOverflow(page, 'Mod Quick Preview Show Canvas (1366x840)', [
+        '[data-testid="gallery-quick-preview-modal"]',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02n-mod-show-quick-preview-1366x840');
+
+      await page.setViewportSize({ width: 960, height: 680 });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Mod Quick Preview Show Canvas (960x680)', [
+        '[data-testid="gallery-quick-preview-modal"]',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02o-mod-quick-preview-compact-960x680');
+      await page.setViewportSize({ width: 1366, height: 840 });
+      await page.waitForTimeout(160);
+
+      const nextModBtn = modQuickModal.locator('[data-testid="gallery-preview-next"]');
+      if (await nextModBtn.isEnabled().catch(() => false)) {
+        await nextModBtn.click();
+        await page.waitForTimeout(120);
+      }
+      await page.keyboard.press('Escape');
+      await modQuickModal.waitFor({ state: 'hidden', timeout: 5_000 });
+      await page.waitForTimeout(120);
+      const modsGallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: 'Galería' });
+      await modsGallerySubTabBtn.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      await assertVisibleAndClickableRect(modsGallerySubTabBtn, 'Settings Mods Gallery sub-tab');
+      await modsGallerySubTabBtn.click();
+      await pane
+        .locator(
+          '[data-testid="mods-catalog-grid"], [data-testid="mods-catalog-offline-notice"], [data-testid="template-marketplace-offline-notice"]'
+        )
+        .first()
+        .waitFor({ state: 'visible', timeout: 18_000 });
+      const modsCatalogGrid = pane.locator('[data-testid="mods-catalog-grid"]');
+      if (await modsCatalogGrid.isVisible().catch(() => false)) {
+        for (const modId of ['focus-timer', 'scratchpad', 'approvals-triage', 'git-worktree-pulse', 'kite-verse']) {
+          const card = modsCatalogGrid.locator(`[data-testid="mod-card-${modId}"]`);
+          await card.waitFor({ state: 'visible', timeout: 5_000 });
+          const installEnableBtn = card.locator('button[data-action="install-enable"]');
+          if ((await installEnableBtn.count()) === 0) {
+            throw new Error(`Expected optional catalog mod "${modId}" to be uninstalled by default.`);
+          }
+        }
+        for (const retiredId of ['bomb-sprint', 'focus-hud', 'review-radar', 'workspace-vitals']) {
+          const retiredCount = await modsCatalogGrid.locator(`[data-testid="mod-card-${retiredId}"]`).count();
+          if (retiredCount !== 0) {
+            throw new Error(`Expected retired mod "${retiredId}" to be absent from v2 catalog, found ${retiredCount}.`);
+          }
+        }
+      }
+      await page.evaluate(() => {
+        const scrollEl = document.querySelector(
+          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+        );
+        const gridEl = document.querySelector('[data-testid="mods-catalog-grid"]');
+        if (scrollEl && gridEl) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const gridRect = gridEl.getBoundingClientRect();
+          scrollEl.scrollTop += gridRect.top - scrollRect.top - 12;
+        }
+      });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Settings Mods Gallery (1366x840)', [
+        '.application-settings-pane',
+        '.tpl-marketplace',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02i-settings-mods-gallery-1366x840');
+
+      const layoutsPillarBtn = pane.locator('[data-testid="gallery-pillar-layouts"]');
+      await layoutsPillarBtn.scrollIntoViewIfNeeded();
+      await layoutsPillarBtn.click();
+      await page.waitForTimeout(140);
+
+      // Confirm removed "Estructura y componentes por área" section is absent (ODD 5 S3/L5)
+      const removedSlotsCount = await pane.locator('[data-testid="surface-slots-section"]').count();
+      if (removedSlotsCount !== 0) {
+        throw new Error(`Expected surface-slots-section to be removed, found ${removedSlotsCount}`);
+      }
+
+      const installedBtn = pane.locator('button.ui-segmented__item', { hasText: 'Instalados' });
+      await installedBtn.scrollIntoViewIfNeeded();
+      await installedBtn.click();
+      await page.setViewportSize({ width: 960, height: 680 });
+      await page.evaluate(() => {
+        window.scrollTo(0, 0);
+        const scrollEl = document.querySelector(
+          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+        );
+        const headingEl = document.getElementById('visual-templates-heading');
+        if (scrollEl && headingEl) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const headingRect = headingEl.getBoundingClientRect();
+          scrollEl.scrollTop += headingRect.top - scrollRect.top - 16;
+        }
+      });
+      await page.waitForTimeout(200);
+      await assertNoHorizontalOverflow(page, 'Settings Layouts Installed (960x680)', [
+        '.application-settings-pane',
+        '.tpl-marketplace',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02g-settings-templates-compact-960x680');
+
+      await modsPillarBtn.scrollIntoViewIfNeeded();
+      await modsPillarBtn.click();
+      const modsInstalledCompactBtn = pane.locator('button.ui-segmented__item', { hasText: 'Instalados' });
+      await modsInstalledCompactBtn.scrollIntoViewIfNeeded();
+      await modsInstalledCompactBtn.click();
+      await pane.locator('[data-testid="mod-card-quotas"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="mod-card-skills"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.evaluate(() => {
+        const scrollEl = document.querySelector(
+          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+        );
+        const cardEl = document.querySelector('[data-testid="mod-card-odd-tracker"]');
+        if (scrollEl && cardEl) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const cardRect = cardEl.getBoundingClientRect();
+          if (cardRect.bottom > scrollRect.bottom - 12) {
+            scrollEl.scrollTop += cardRect.bottom - scrollRect.bottom + 24;
+          }
+        }
+      });
+      await page.waitForTimeout(200);
+      await assertNoHorizontalOverflow(page, 'Settings Mods Installed (960x680)', [
+        '.application-settings-pane',
+        '.tpl-marketplace',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02j-settings-mods-compact-960x680');
+      await layoutsPillarBtn.scrollIntoViewIfNeeded();
+      await layoutsPillarBtn.click();
+      await page.setViewportSize({ width: 1366, height: 840 });
+      await page.evaluate(() => {
+        window.scrollTo(0, 0);
+        const scrollEl = document.querySelector('.application-settings-pane .application-settings');
+        if (scrollEl) scrollEl.scrollTop = 0;
+      });
+      await page.waitForTimeout(150);
     }
 
     if (tab.id === 'subagents') {
@@ -293,6 +712,11 @@ export async function run(ctx) {
   }
 
   // 3. Close Settings cleanly via the modal close button.
+  await page.evaluate(() => {
+    const scrollEl = document.querySelector('.application-settings-pane .application-settings');
+    if (scrollEl) scrollEl.scrollTop = 0;
+  });
+  await page.waitForTimeout(120);
   const closeBtn = dialog.locator('button.settings-modal-close');
   await assertVisibleAndClickableRect(closeBtn, 'Settings modal close button');
   await closeBtn.click();
@@ -321,6 +745,345 @@ export async function run(ctx) {
     'section.tickets-pane',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '04-tasks-compact-960x680');
+
+  // 6. Exercise ODD 6 composable RightDock panels (Quotas & Cost + Skills) at 1366x840 via real New tab menu
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(150);
+
+  // Confirm legacy built-in Apps section and all 4 mini-apps are absent from New tab by default
+  const cleanNewTabBtn = page.locator('button[aria-label="New tab"]').first();
+  if (!(await cleanNewTabBtn.isVisible().catch(() => false))) {
+    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
+    await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
+    await toggleBtn.click();
+    await cleanNewTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
+  }
+  await cleanNewTabBtn.click();
+  const cleanMenu = page.locator('[role="menu"][aria-label="New tab"]');
+  await cleanMenu.waitFor({ state: 'visible', timeout: 5_000 });
+  const legacyAppMatches = await cleanMenu
+    .locator('.ui-menu__heading, .ui-menu__row-title')
+    .evaluateAll((els) =>
+      els
+        .map((el) => (el.textContent || '').trim())
+        .filter((txt) =>
+          /^(Apps|Focus timer|Focus Timer|Focus Timer y Sprints|Scratchpad|Tablero del Workspace|Bomb Sprint|KiteVerse|KiteVerse \(Showcase\))$/i.test(
+            txt
+          )
+        )
+    );
+  if (legacyAppMatches.length > 0) {
+    throw new Error(`Legacy built-in apps still present in default New tab menu: ${legacyAppMatches.join(', ')}`);
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(120);
+
+  await openRightDockTabByKind(page, 'quotas', /^Cuotas y Costo$/, 'Cuotas y Costo');
+  await page.locator('[data-testid="quotas-mode-bars"], [data-testid="quotas-empty-state"], .quotas-panel').first().waitFor({
+    state: 'visible',
+    timeout: 8_000,
+  });
+  const radialTab = page.getByRole('tab', { name: 'Radial' });
+  if (await radialTab.isVisible().catch(() => false)) {
+    await radialTab.click();
+    await page.waitForTimeout(150);
+  }
+  const quotasPanel = page.locator('[data-testid="quotas-telemetry-panel"]').first();
+  if (await quotasPanel.isVisible().catch(() => false)) {
+    const quotaBox = await page.evaluate(() => {
+      const dockPage = document.querySelector('.app-browser-sidebar__page');
+      const panel = document.querySelector('[data-testid="quotas-telemetry-panel"]');
+      if (!dockPage || !panel) return null;
+      const p = dockPage.getBoundingClientRect();
+      const el = panel.getBoundingClientRect();
+      return { pageW: p.width, elW: el.width, ratio: p.width > 0 ? el.width / p.width : 0 };
+    });
+    if (!quotaBox || quotaBox.ratio < 0.95) {
+      throw new Error(`Quotas panel did not fill RightDock width: ${JSON.stringify(quotaBox)}`);
+    }
+  }
+  await assertNoHorizontalOverflow(page, 'Quotas Dock panel (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '05-dock-quotas-radial-1366x840');
+
+  await openRightDockTabByKind(page, 'skills', /^Skills$/, 'Skills');
+  await page.locator('[data-testid="skills-launcher-panel"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Skills Dock panel (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="skills-launcher-panel"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '06-dock-skills-1366x840');
+
+  await openRightDockTabByKind(page, 'odd-tracker', /^ODD Tracker$/, 'ODD Tracker');
+  await page.locator('[data-testid="odd-tracker-summary"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await page.locator('[data-testid="odd-card-strip-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="odd-card-workspace-telemetry-hud"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'ODD Tracker Dock panel (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="odd-tracker-summary"]',
+    '[data-testid="odd-card-auth-session-refresh"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '06b-dock-odd-tracker-1366x840');
+
+  const assertOddTrackerFillsDock = async (label, childSelector = null) => {
+    const metrics = await page.evaluate((sel) => {
+      const dockPage = document.querySelector('.app-browser-sidebar__page');
+      const panel = document.querySelector('[data-testid="odd-tracker-panel"]');
+      const child = sel ? document.querySelector(sel) : null;
+      if (!dockPage || !panel) return null;
+      const pageRect = dockPage.getBoundingClientRect();
+      const panelRect = panel.getBoundingClientRect();
+      const childRect = child ? child.getBoundingClientRect() : null;
+      return {
+        pageW: Math.round(pageRect.width),
+        panelW: Math.round(panelRect.width),
+        panelRatio: pageRect.width > 0 ? panelRect.width / pageRect.width : 0,
+        childW: childRect ? Math.round(childRect.width) : null,
+        childRatio: childRect && panelRect.width > 0 ? childRect.width / panelRect.width : null,
+      };
+    }, childSelector);
+    if (!metrics || metrics.panelRatio < 0.95) {
+      throw new Error(`${label}: ODD Tracker shrank horizontally (${JSON.stringify(metrics)})`);
+    }
+    if (childSelector && (metrics.childRatio === null || metrics.childRatio < 0.88)) {
+      throw new Error(`${label}: ${childSelector} did not utilize panel width (${JSON.stringify(metrics)})`);
+    }
+  };
+
+  await assertOddTrackerFillsDock('ODD Tracker Abiertos (1366x840)');
+
+  // Exercise wide/fullscreen RightDock: Completados -> Abiertos + empty state must keep 100% width
+  const fullscreenBtn = page.locator('[data-testid="app-browser-sidebar"] button[title="Full screen"]').first();
+  if (await fullscreenBtn.isVisible().catch(() => false)) {
+    await fullscreenBtn.click();
+    await page.waitForTimeout(200);
+  }
+
+  const oddPanelRoot = page.locator('[data-testid="odd-tracker-panel"]');
+  await oddPanelRoot.getByRole('tab', { name: /Completados/i }).click();
+  await page.locator('[data-testid="odd-card-icon-system-baseline"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(140);
+  await assertOddTrackerFillsDock('ODD Tracker Completados wide (1366x840)', '[data-testid="odd-card-icon-system-baseline"]');
+
+  await oddPanelRoot.getByRole('tab', { name: /Abiertos/i }).click();
+  await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(140);
+  await assertOddTrackerFillsDock('ODD Tracker Completados->Abiertos wide (1366x840)', '[data-testid="odd-tracker-summary"]');
+
+  const oddSearch = oddPanelRoot.getByRole('searchbox', { name: 'Buscar ODDs o tareas' });
+  await oddSearch.fill('zzz-no-match-odd');
+  await page.locator('[data-testid="odd-tracker-empty"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(160);
+  await assertOddTrackerFillsDock('ODD Tracker wide empty Abiertos (1366x840)', '[data-testid="odd-tracker-empty"]');
+  await assertNoHorizontalOverflow(page, 'ODD Tracker wide empty Abiertos (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="odd-tracker-panel"]',
+    '[data-testid="odd-tracker-empty"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '06d-dock-odd-tracker-wide-empty-1366x840');
+
+  await oddSearch.fill('');
+  await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const exitFullscreenBtn = page.locator('[data-testid="app-browser-sidebar"] button[title="Exit full screen"]').first();
+  if (await exitFullscreenBtn.isVisible().catch(() => false)) {
+    await exitFullscreenBtn.click();
+    await page.waitForTimeout(200);
+  }
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'ODD Tracker Dock panel (960x680)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="odd-tracker-summary"]',
+    '[data-testid="odd-card-auth-session-refresh"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '06c-dock-odd-tracker-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(150);
+
+  // 6b. Install 4 optional v2 interactive Mods from Gallery -> Mods -> Galería and verify live in RightDock
+  await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button (reopen for Mod install)');
+  await settingsBtn.click();
+  await dialog.waitFor({ state: 'visible', timeout: 10_000 });
+  const custNavBtn = dialog.locator('button[data-settings-nav="customizations"]');
+  await custNavBtn.click();
+  const custPane = dialog.locator('section.application-settings-pane[data-settings-tab="customizations"]');
+  await custPane.waitFor({ state: 'visible', timeout: 10_000 });
+  const modsPillarReopen = custPane.locator('[data-testid="gallery-pillar-mods"]');
+  await modsPillarReopen.scrollIntoViewIfNeeded();
+  await modsPillarReopen.click();
+  await page.waitForTimeout(140);
+  const modsGalleryReopen = custPane.locator('button.ui-segmented__item', { hasText: 'Galería' });
+  await modsGalleryReopen.scrollIntoViewIfNeeded();
+  await modsGalleryReopen.click();
+  const catalogGridReopen = custPane.locator('[data-testid="mods-catalog-grid"]');
+  await catalogGridReopen.waitFor({ state: 'visible', timeout: 18_000 });
+
+  const interactiveModsToVerify = [
+    {
+      id: 'focus-timer',
+      label: /^Focus Timer y Sprints$/,
+      testId: 'mod-focus-timer',
+      shot: '06e-dock-mod-focus-timer-1366x840',
+    },
+    {
+      id: 'scratchpad',
+      label: /^Tablero del Workspace$/,
+      testId: 'mod-scratchpad',
+      shot: '06f-dock-mod-scratchpad-1366x840',
+    },
+    {
+      id: 'approvals-triage',
+      label: /^Cola de Aprobaciones$/,
+      testId: 'approvals-triage-dock',
+      shot: '06g-dock-mod-approvals-triage-1366x840',
+    },
+    {
+      id: 'kite-verse',
+      label: /^KiteVerse \(Showcase\)$/,
+      testId: 'mod-kite-verse',
+      shot: '06h-dock-mod-kite-verse-1366x840',
+    },
+  ];
+
+  for (const modSpec of interactiveModsToVerify) {
+    const card = catalogGridReopen.locator(`[data-testid="mod-card-${modSpec.id}"]`);
+    await card.scrollIntoViewIfNeeded();
+    const installBtn = card.locator('button[data-action="install-enable"]');
+    if (await installBtn.isVisible().catch(() => false)) {
+      await installBtn.click();
+      await card.locator('button[data-action="toggle"]').waitFor({ state: 'visible', timeout: 12_000 });
+    }
+  }
+
+  // Close Settings cleanly
+  await page.keyboard.press('Escape');
+  await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+  await page.waitForTimeout(160);
+
+  for (const modSpec of interactiveModsToVerify) {
+    const addBtn = page.locator('button[aria-label="New tab"]').first();
+    await assertVisibleAndClickableRect(addBtn, `New tab for Mod ${modSpec.id}`);
+    await addBtn.click();
+    const menu = page.locator('[role="menu"][aria-label="New tab"]');
+    await menu.waitFor({ state: 'visible', timeout: 5_000 });
+    const row = menu.locator('[role="menuitem"]', { hasText: modSpec.label }).first();
+    await row.waitFor({ state: 'visible', timeout: 5_000 });
+    await row.click();
+    const panel = page.locator(`[data-testid="${modSpec.testId}"]`).first();
+    await panel.waitFor({ state: 'visible', timeout: 8_000 });
+    await page.waitForTimeout(160);
+    const modBox = await page.evaluate((tid) => {
+      const dockPage = document.querySelector('.app-browser-sidebar__page');
+      const el = document.querySelector(`[data-testid="${tid}"]`);
+      if (!dockPage || !el) return null;
+      const p = dockPage.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return { pageW: Math.round(p.width), elW: Math.round(r.width), ratio: p.width > 0 ? r.width / p.width : 0 };
+    }, modSpec.testId);
+    if (!modBox || modBox.ratio < 0.95) {
+      throw new Error(`Interactive Mod "${modSpec.id}" did not fill RightDock width: ${JSON.stringify(modBox)}`);
+    }
+    const activeTabVisible = await page.evaluate(() => {
+      const strip = document.querySelector('.side-panel-header__tabs');
+      const selected = document.querySelector('.side-panel-tab.side-panel-tab--selected');
+      if (!strip || !selected) return null;
+      const sr = strip.getBoundingClientRect();
+      const tr = selected.getBoundingClientRect();
+      return {
+        visible: tr.left >= sr.left - 2 && tr.right <= sr.right + 2 && tr.width >= 48,
+        tabLeft: Math.round(tr.left),
+        tabRight: Math.round(tr.right),
+        stripLeft: Math.round(sr.left),
+        stripRight: Math.round(sr.right),
+      };
+    });
+    if (!activeTabVisible || !activeTabVisible.visible) {
+      throw new Error(`Active Mod tab "${modSpec.id}" was clipped outside tab strip: ${JSON.stringify(activeTabVisible)}`);
+    }
+    await assertNoHorizontalOverflow(page, `Interactive Mod ${modSpec.id} (1366x840)`, [
+      '[data-testid="app-browser-sidebar"]',
+      `[data-testid="${modSpec.testId}"]`,
+    ]);
+    await captureArtifactScreenshot(page, artifactsDir, modSpec.shot);
+  }
+
+  // 7. Exercise ODD 7 Workspace Stages (Command Center + Plans Board) at 1366x840 and 960x680
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-workspace-stage', { detail: { stageId: 'command-center' } })
+    );
+  });
+  await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await page.locator('[data-testid="cc-kpi-active-runs"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'Command Center Stage (1366x840)', [
+    '.titlebar',
+    '[data-testid="workspace-stage-layer"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '07-stage-command-center-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  const compactActiveTabVisible = await page.evaluate(() => {
+    const strip = document.querySelector('.side-panel-header__tabs');
+    const selected = document.querySelector('.side-panel-tab.side-panel-tab--selected');
+    if (!strip || !selected) return null;
+    const sr = strip.getBoundingClientRect();
+    const tr = selected.getBoundingClientRect();
+    return {
+      visible: tr.left >= sr.left - 2 && tr.right <= sr.right + 2,
+      tabLeft: Math.round(tr.left),
+      tabRight: Math.round(tr.right),
+      stripLeft: Math.round(sr.left),
+      stripRight: Math.round(sr.right),
+    };
+  });
+  if (compactActiveTabVisible && !compactActiveTabVisible.visible) {
+    throw new Error(
+      `Active RightDock tab scrolled out of view at 960x680: ${JSON.stringify(compactActiveTabVisible)}`
+    );
+  }
+  await assertNoHorizontalOverflow(page, 'Command Center Stage compact (960x680)', [
+    '.titlebar',
+    '[data-testid="workspace-stage-layer"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '07b-stage-command-center-960x680');
+
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-workspace-stage', { detail: { stageId: 'plans-board' } })
+    );
+  });
+  await page.locator('[data-testid="plans-board-total-badge"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'Plans Board Stage (1366x840)', [
+    '.titlebar',
+    '[data-testid="workspace-stage-layer"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '08-stage-plans-board-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'Plans Board Stage compact (960x680)', [
+    '.titlebar',
+    '[data-testid="workspace-stage-layer"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '08b-stage-plans-board-960x680');
+
+  // Return cleanly to default workspace stage
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-workspace-stage', { detail: { stageId: 'default' } })
+    );
+  });
+  await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 5_000 });
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors during SETTINGS-TASKS-01:\n${pageErrors.join('\n')}`);

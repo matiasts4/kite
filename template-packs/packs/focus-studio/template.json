@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 2,
+  "id": "focus-studio",
+  "name": "Focus Studio",
+  "version": "2.0.0",
+  "description": "Lienzo de enfoque con rail de iconos de 52 px, lectura centrada de 780 px, tira inferior desplegable y barra de estado compacta.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["focus", "minimal", "editorial", "icon-rail", "peek-strip"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "bottom",
+      "surfaceStyle": "editorial-minimal",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "focused",
+      "statusBar": "visible",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "icon-rail",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "peek-strip",
+      "recommendedMods": ["context-cost-meter", "focus-timer"],
+      "accent": "#a855f7",
+      "surface": "#0e0b16",
+      "ink": "#f5f3ff",
+      "muted": "#181326",
+      "palette": ["#0e0b16", "#181326", "#a855f7", "#f5f3ff"],
+      "badge": "Focus"
+    },
+    "swatches": ["#0e0b16", "#181326", "#a855f7", "#c084fc", "#f5f3ff"]
+  },
+  "shapes": {
+    "radiusPreset": "pill-accent",
+    "borderProfile": "soft-glass"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "editorial-minimal",
+    "tabStrip": "pills"
+  },
+  "iconProfile": "rounded",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "focused",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "icon-rail",
+    "sidebarVisibility": "visible",
+    "dockPosition": "bottom",
+    "dockVisibility": "collapsed",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "peek-strip",
+      "heightPx": 228,
+      "defaultPanels": ["terminal", "files", "agents"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 196,
+      "bottomDockHeightPx": 228
+    },
+    "recommendedMods": ["context-cost-meter", "focus-timer"],
+    "regions": {
+      "direction": "col",
+      "regions": [
+        { "role": "sidebar", "weight": 10 },
+        { "role": "main-stage", "weight": 74 },
+        { "role": "bottom-drawer", "weight": 16, "panelIds": ["terminal", "files", "agents"] }
+      ]
+    },
+    "defaultDockPanels": ["terminal", "files", "agents"]
+  },
+  "options": [
+    {
+      "id": "sidebar-mode",
+      "label": "Sidebar",
+      "kind": "choice",
+      "defaultValue": "icon-rail",
+      "choices": [
+        {
+          "value": "icon-rail",
+          "label": "Icon Rail",
+          "patch": {
+            "sidebarMode": "icon-rail",
+            "sidebarVisibility": "visible"
+          }
+        },
+        {
+          "value": "hidden",
+          "label": "Oculta",
+          "patch": {
+            "sidebarMode": "hidden",
+            "sidebarVisibility": "hidden"
+          }
+        }
+      ]
+    },
+    {
+      "id": "reading-measure",
+      "label": "Lectura",
+      "kind": "choice",
+      "defaultValue": "focused",
+      "choices": [
+        {
+          "value": "focused",
+          "label": "Enfocada",
+          "patch": {
+            "readingMeasure": "focused"
+          }
+        },
+        {
+          "value": "fluid",
+          "label": "Completa",
+          "patch": {
+            "readingMeasure": "fluid"
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "aurora-studio",
+    "accent": "#a855f7",
+    "translucent": true,
+    "opacity": 52,
+    "blur": 26,
+    "contrast": 55
+  }
+}

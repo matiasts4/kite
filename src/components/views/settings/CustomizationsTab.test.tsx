@@ -97,6 +97,11 @@ describe('CustomizationsTab UI overhaul', () => {
       'Tokio Sakura',
       'Bosque de Niebla',
       'Pradera Celeste',
+      'Luna de la Manada',
+      'Senda de Niebla',
+      'Cumbre Boreal',
+      'Estepa al Crepúsculo',
+      'Nieve de Alba',
       'Imagen personalizada',
     ]);
     await user.click(
@@ -143,11 +148,11 @@ describe('CustomizationsTab UI overhaul', () => {
       })
     );
 
-    // Argos Hound & Eye variation selection & optical light color controls
-    await user.click(screen.getByTestId('argos-variation-argos-eye-eclipse'));
+    // Argos Perfil & La Manada profile selection & optical light color controls
+    await user.click(screen.getByTestId('argos-variation-argos-pack-alpha'));
     expect(onUpdateCustomizations).toHaveBeenCalledWith(
       expect.objectContaining({
-        figure: expect.objectContaining({ character: 'argos-eye-eclipse' }),
+        figure: expect.objectContaining({ character: 'argos-pack-alpha' }),
       })
     );
 
@@ -210,7 +215,7 @@ describe('CustomizationsTab UI overhaul', () => {
     );
   });
 
-  it('renders Argos with 4 existing Hound & Eye cards + 2 visible prototypes + Minimalista, zero Ghosty UI, and live Reposo/Escuchando/Pensando/Voz preview states', async () => {
+  it('renders Argos Perfil + 6 Matte Editorial Pack profile cards + Minimalista, retires legacy figures, and drives live Reposo/Escuchando/Pensando/Voz preview states', async () => {
     const user = userEvent.setup();
     const onUpdateCustomizations = vi.fn();
 
@@ -228,47 +233,45 @@ describe('CustomizationsTab UI overhaul', () => {
       />
     );
 
-    // Ghosty switcher and tiles are permanently removed
+    // Ghosty and retired legacy figures are permanently removed
     expect(screen.queryByTestId('figure-character-switcher')).not.toBeInTheDocument();
     expect(screen.queryByTestId('character-option-ghosty')).not.toBeInTheDocument();
     expect(screen.queryByText(/Ghosty/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('argos-variation-argos-hound')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('argos-variation-argos-eye-eclipse')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('argos-variation-argos-eye-prism')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('argos-variation-argos-hound-minimal')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('argos-variation-argos-sigil-abstract')).not.toBeInTheDocument();
 
-    // 4 existing Argos cards + 2 new prototype cards + 1 Minimalista card = 7 tiles
+    // Argos Perfil + 6 Pack profile cards + 1 Minimalista card = 8 tiles
     const gallery = screen.getByTestId('figure-gallery');
-    expect(gallery.querySelectorAll('button')).toHaveLength(7);
-    expect(screen.getByTestId('argos-variation-argos-hound')).toHaveAttribute(
+    expect(gallery.querySelectorAll('button')).toHaveLength(8);
+    expect(screen.getByTestId('argos-variation-argos-hound-profile')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
-    expect(screen.getByTestId('argos-variation-argos-hound-profile')).toBeInTheDocument();
-    expect(screen.getByTestId('argos-variation-argos-eye-eclipse')).toBeInTheDocument();
-    expect(screen.getByTestId('argos-variation-argos-eye-prism')).toBeInTheDocument();
-    expect(screen.getByTestId('argos-variation-argos-hound-minimal')).toBeInTheDocument();
-    expect(screen.getByTestId('argos-variation-argos-sigil-abstract')).toBeInTheDocument();
-    expect(screen.getAllByText('Prototipo')).toHaveLength(2);
+    expect(screen.getByTestId('argos-variation-argos-pack-alpha')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-pack-tracker')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-pack-hunter')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-pack-sentinel')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-pack-arctic')).toBeInTheDocument();
+    expect(screen.getByTestId('argos-variation-argos-pack-watcher')).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('argos-variation-argos-eye-prism'));
+    await user.click(screen.getByTestId('argos-variation-argos-pack-arctic'));
     expect(onUpdateCustomizations).toHaveBeenCalledWith(
       expect.objectContaining({
-        figure: expect.objectContaining({ character: 'argos-eye-prism' }),
+        figure: expect.objectContaining({ character: 'argos-pack-arctic' }),
       })
     );
 
-    await user.click(screen.getByTestId('argos-variation-argos-hound-minimal'));
+    await user.click(screen.getByTestId('argos-variation-argos-pack-watcher'));
     expect(onUpdateCustomizations).toHaveBeenCalledWith(
       expect.objectContaining({
-        figure: expect.objectContaining({ character: 'argos-hound-minimal' }),
+        figure: expect.objectContaining({ character: 'argos-pack-watcher' }),
       })
     );
 
-    await user.click(screen.getByTestId('argos-variation-argos-sigil-abstract'));
-    expect(onUpdateCustomizations).toHaveBeenCalledWith(
-      expect.objectContaining({
-        figure: expect.objectContaining({ character: 'argos-sigil-abstract' }),
-      })
-    );
-
-    // Rerender with abstract prototype active to verify Reposo / Escuchando / Pensando / Voz in live preview
+    // Rerender with Pack Arctic active to verify Reposo / Escuchando / Pensando / Voz in live preview
     rerender(
       <CustomizationsTab
         mode="dark"
@@ -278,7 +281,7 @@ describe('CustomizationsTab UI overhaul', () => {
           ...DEFAULT_THEME_CUSTOMIZATIONS,
           figure: {
             ...DEFAULT_THEME_CUSTOMIZATIONS.figure,
-            character: 'argos-sigil-abstract',
+            character: 'argos-pack-arctic',
           },
         }}
         onToggleMode={vi.fn()}
@@ -290,7 +293,7 @@ describe('CustomizationsTab UI overhaul', () => {
     );
 
     const livePreview = screen.getByTestId('presence-live-preview');
-    expect(livePreview.querySelector('.kite-hc__vector-emblem--sigil-abstract')).not.toBeNull();
+    expect(livePreview.querySelector('.kite-hc--argos-pack-arctic')).not.toBeNull();
 
     await user.click(screen.getByRole('button', { name: /^Escuchando$/i }));
     expect(livePreview.querySelector('[data-voice-state="listening"]')).not.toBeNull();
@@ -298,7 +301,6 @@ describe('CustomizationsTab UI overhaul', () => {
 
     await user.click(screen.getByRole('button', { name: /^Pensando$/i }));
     expect(livePreview.querySelector('.kite-hc__scanner-beam')).not.toBeNull();
-    expect(livePreview.querySelector('.kite-hc__think-node')).not.toBeNull();
 
     await user.click(screen.getByRole('button', { name: /^Voz$/i }));
     expect(livePreview.querySelector('[data-voice-state="speaking"]')).not.toBeNull();
@@ -505,5 +507,25 @@ describe('CustomizationsTab UI overhaul', () => {
       expect(node).toHaveAttribute('data-color-mode', '#22d3ee');
       expect(node).toHaveStyle({ color: '#22d3ee' });
     });
+  });
+
+  it('renders the Visual Templates section on Installed tab with Default (Built-in) and 0 B extra', async () => {
+    render(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={vi.fn()}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: /Galería de Layouts y Mods/i })).toBeInTheDocument();
+    expect(await screen.findByTestId('template-installed-card-default')).toHaveTextContent(/0 B extra/i);
+    expect(screen.getByTestId('template-memory-strip')).toBeInTheDocument();
   });
 });

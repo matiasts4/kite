@@ -9,7 +9,8 @@ Inspect ONLY the frozen target scope. Verify every claim against actual file lin
 - Security/hygiene leaks (hardcoded credentials, path traversal, unsanitized external references).
 
 Emit concrete findings:
-`{ location: "path:line", severity: "CRITICAL|HIGH", claim: "...", proof: "..." }`
+`{ location: "path:line", severity: "CRITICAL|HIGH", claim: "...", command: "<exact repro/test command or static-only>", observed: "<verbatim failing output or static note>", expected: "<required behavior>" }`
+Leave speculative risks without a concrete trigger or runnable repro out of `Confirmed Severe` (downgrade static-only claims to `Suspect (unverified)` unless runtime checks are unavailable in a cloud sandbox).
 
 ---
 
@@ -27,8 +28,9 @@ Independently inspect ONLY the frozen target scope:
 ```markdown
 - Target: <commit SHA or path list>
 - Round: <1 | 2>
-- Confirmed Severe: <count + path:line list>
-- Single-Lens / Suspect: <count>
+- Confirmed Severe: <count + path:line + runnable command/output proof>
+- Single-Lens / Suspect: <count (include static-only unverified claims)>
+- Dropped (unproven / non-reproducible): <count + brief reason>
 - INFO / Suggestions: <count>
 - Checks Observed: <exact commands + results or [NEEDS LOCAL VERIFICATION]>
 - Verdict: JUDGMENT: APPROVED | JUDGMENT: ESCALATED

@@ -96,7 +96,47 @@ export interface FilesPreviewResponse {
   resourceId: string;
   entryId: string;
   mime: string;
+  byteSize?: number;
   base64: string;
+}
+
+export type FilesMediaKind = 'video' | 'audio' | 'image' | 'pdf';
+
+export interface FilesMediaInfoResponse {
+  schemaVersion: number;
+  resourceId: string;
+  entryId: string;
+  kind: FilesMediaKind;
+  mime: string;
+  byteSize: number;
+  displayName: string;
+  protocolPath: string;
+}
+
+export interface FilesEntryMutationResponse {
+  schemaVersion: number;
+  resourceId: string;
+  parentEntryId?: string;
+  oldEntryId?: string;
+  relativePath: string;
+  entry: FilesEntry;
+}
+
+export interface FilesEntryDeleteResponse {
+  schemaVersion: number;
+  resourceId: string;
+  entryId: string;
+  relativePath: string;
+  deleted: boolean;
+}
+
+export interface BrowserNavigationError {
+  code: string;
+  title: string;
+  message: string;
+  url: string;
+  isLocalhost: boolean;
+  occurredAtMs: number;
 }
 
 export interface BrowserSurfaceView {
@@ -121,6 +161,10 @@ export interface BrowserSurfaceView {
   pauseReason?: string | null;
   takeoverRequested?: boolean;
   isolated?: boolean;
+  emulatedViewport?: { width: number; height: number; mobile: boolean } | null;
+  navigationError?: BrowserNavigationError | null;
+  zoomFactor?: number;
+  spawnedPopups?: string[];
 }
 
 export interface SubagentMeta {
@@ -142,6 +186,7 @@ export interface SubagentMeta {
 
 export interface SwarmMeta {
   swarmId?: string | null;
+  engine?: 'native' | 'kite' | null;
   action: 'title' | 'add' | 'post_message' | 'read_board' | 'wait' | 'status' | 'model' | 'kill' | 'channel' | string;
   swarmTitle?: string | null;
   channel?: string | null;
@@ -160,12 +205,39 @@ export interface ActiveSubagentSummary {
   role?: string | null;
   typeName?: string | null;
   provider?: string | null;
+  model?: string | null;
   status: string;
   childThreadId?: string | null;
   swarmId?: string | null;
   swarmMemberName?: string | null;
   prompt?: string | null;
+  latestActivity?: string | null;
+  stepCount?: number | null;
+  startedAtUnixMs?: number | null;
   updatedAtUnixMs?: number | null;
+}
+
+export interface SubagentStepPreview {
+  id: string;
+  kind: string;
+  toolKind?: string | null;
+  title: string;
+  target?: string | null;
+  status?: string | null;
+  streaming?: boolean;
+}
+
+export interface SubagentChangedFilesSummary {
+  filesCount: number;
+  addedLines: number;
+  removedLines: number;
+  paths?: string[];
+}
+
+export interface SubagentRunUsage {
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
 }
 
 export interface SubagentRun {
@@ -177,6 +249,7 @@ export interface SubagentRun {
   provider?: string | null;
   model?: string | null;
   workspaceMode?: 'inherit' | 'share' | 'branch' | string | null;
+  branchName?: string | null;
   prompt?: string | null;
   status: string;
   transcriptUri?: string | null;
@@ -184,6 +257,9 @@ export interface SubagentRun {
   swarmMemberName?: string | null;
   latestActivity?: string | null;
   stepCount: number;
+  recentSteps?: SubagentStepPreview[];
+  changedFilesSummary?: SubagentChangedFilesSummary | null;
+  usage?: SubagentRunUsage | null;
   items: ChatItem[];
   startedAtUnixMs: number;
   updatedAtUnixMs: number;
@@ -193,8 +269,10 @@ export interface SubagentRun {
 export interface SwarmMember {
   name: string;
   role: string;
+  systemRole?: 'worker' | 'narrator' | 'monitor' | string | null;
   provider?: string | null;
   model?: string | null;
+  effort?: string | null;
   workspaceMode?: 'inherit' | 'share' | 'branch' | string | null;
   state: 'waiting' | 'working' | 'stopped' | 'killed' | string;
   currentActivity?: string | null;
@@ -202,6 +280,10 @@ export interface SwarmMember {
   subagentId?: string | null;
   childThreadId?: string | null;
   brief?: string | null;
+  lastReadSeq?: number;
+  lastActiveUnixMs?: number | null;
+  failureMessage?: string | null;
+  failureKind?: 'error' | 'quota' | string | null;
 }
 
 export interface SwarmBoardPost {
@@ -219,13 +301,99 @@ export interface SwarmChannel {
   archived?: boolean;
 }
 
+export interface SwarmOverviewRef {
+  seq?: number;
+  member?: string;
+}
+
+export interface SwarmOverviewAction {
+  type: 'open_conv' | 'board_post' | 'file' | 'url';
+  target: string;
+  label?: string;
+}
+
+export interface SwarmOverviewAttentionItem {
+  id: string;
+  kind: 'decision' | 'failure' | 'review' | 'stuck' | 'quota' | 'error' | 'fyi';
+  severity?: 'high' | 'med' | 'low';
+  title: string;
+  why?: string;
+  refs?: SwarmOverviewRef[];
+  actions?: SwarmOverviewAction[];
+}
+
+export interface SwarmOverviewWorkstream {
+  id: string;
+  title: string;
+  owners?: string[];
+  state: 'queued' | 'active' | 'blocked' | 'review' | 'done' | 'failed';
+  note?: string;
+  refs?: SwarmOverviewRef[];
+  actions?: SwarmOverviewAction[];
+}
+
+export interface SwarmOverviewMilestone {
+  id: string;
+  text: string;
+  refs?: SwarmOverviewRef[];
+}
+
+export interface SwarmOverviewThreadGroup {
+  id?: string;
+  title: string;
+  goal?: string;
+  now?: string;
+  state?: string;
+  workstreams: string[];
+  attention?: string[];
+}
+
+export interface SwarmOverviewView {
+  version?: number;
+  as_of_seq?: number;
+  updated_at?: string;
+  headline?: string;
+  goal?: { title?: string; line?: string };
+  phase?: { label: string; index?: number; total?: number };
+  attention?: SwarmOverviewAttentionItem[];
+  workstreams?: SwarmOverviewWorkstream[];
+  threads?: SwarmOverviewThreadGroup[];
+  milestones?: SwarmOverviewMilestone[];
+  risks?: SwarmOverviewMilestone[];
+  feedback_ack?: { through_seq?: number; text?: string };
+}
+
+export interface SwarmSystemAttentionItem {
+  id: string;
+  kind: 'error' | 'quota' | 'stuck';
+  member: string;
+  childThreadId?: string | null;
+  text: string;
+  detail?: string | null;
+  sinceUnixMs?: number | null;
+}
+
 export interface SwarmState {
   swarmId: string;
+  engine?: 'native' | 'kite' | null;
   title: string;
   coordinatorModel?: string | null;
   members: SwarmMember[];
   posts: SwarmBoardPost[];
   channels: SwarmChannel[];
+  lastCoordinatorWakeSeq?: number;
+  humanLastReadSeq?: number;
+  viewJson?: SwarmOverviewView | null;
+  viewHtml?: string | null;
+  viewUpdatedAtUnixMs?: number | null;
+  viewError?: string | null;
+  systemAttention?: SwarmSystemAttentionItem[];
+}
+
+export interface ProviderSlashCommand {
+  name: string;
+  description?: string;
+  inputHint?: string;
 }
 
 export interface ChatThread {
@@ -236,6 +404,7 @@ export interface ChatThread {
   provider: 'claude' | 'codex' | 'cursor' | 'grok' | 'opencode' | 'antigravity' | 'gemini';
   providerSessionId?: string | null;
   title: string;
+  titleOrigin?: string | null;
   items: ChatItem[];
   mode: 'acceptEdits' | 'fullAccess' | 'readOnly';
   plan: boolean;
@@ -264,6 +433,7 @@ export interface ChatThread {
   sessionState?: string;
   isWarm?: boolean;
   isSettled?: boolean;
+  availableCommands?: ProviderSlashCommand[];
   createdAtUnixMs: number;
   updatedAtUnixMs: number;
 }
@@ -519,4 +689,94 @@ export interface QuotaHandoffOffer {
   suggestions: ContinuationSuggestion[];
   offeredAtUnixMs: number;
 }
+
+export type BrowserApprovalKind = 'navigation' | 'js_eval' | 'download' | string;
+export type BrowserApprovalDecision = 'allow_once' | 'allow_domain' | 'deny';
+
+export interface PendingBrowserApproval {
+  id: string;
+  kind: BrowserApprovalKind;
+  url: string;
+  ruleHint: string;
+  reason: string;
+  surfaceId?: string | null;
+  threadId?: string | null;
+  createdAtMs: number;
+}
+
+export interface BrowserDomainRule {
+  pattern: string;
+  decision: unknown;
+}
+
+export interface BrowserActuationPolicy {
+  rules: BrowserDomainRule[];
+  autoAllowDiscoveredLoopback: boolean;
+  jsEvalPolicy: 'ask' | 'allow' | 'deny' | string;
+  jsEvalAllowedDomains: string[];
+  allowCrossOriginIframes: boolean;
+  downloadRules?: BrowserDomainRule[];
+  downloadDir?: string | null;
+}
+
+export interface ModelPricingRowView {
+  modelPattern: string;
+  inputUsdPer1m: number;
+  cachedInputUsdPer1m: number;
+  outputUsdPer1m: number;
+  imageTokensPerShot: number;
+  updatedAt: number;
+}
+
+export interface BrowserCostRunView {
+  sessionId: string;
+  threadId?: string | null;
+  agent: string;
+  provider: string;
+  model: string;
+  lastOrigin: string;
+  actionCount: number;
+  rawTokens: number;
+  deliveredTokens: number;
+  tokensSaved: number;
+  screenshotCount: number;
+  screenshotDedupHits: number;
+  recipeReplays: number;
+  axStubs: number;
+  axDiffs: number;
+  chromeStrips: number;
+  baselineUsd: number;
+  actualUsd: number;
+  savedUsd: number;
+  costReductionPct: number;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface BrowserCostTotalsView {
+  runs: number;
+  actionCount: number;
+  rawTokens: number;
+  deliveredTokens: number;
+  tokensSaved: number;
+  savingsPercent: number;
+  screenshotCount: number;
+  screenshotDedupHits: number;
+  recipeReplays: number;
+  axStubs: number;
+  axDiffs: number;
+  chromeStrips: number;
+  baselineUsd: number;
+  actualUsd: number;
+  savedUsd: number;
+  costReductionPct: number;
+}
+
+export interface BrowserCostSummaryView {
+  lifetime: BrowserCostTotalsView;
+  session: BrowserCostTotalsView;
+  recentRuns: BrowserCostRunView[];
+  pricing: ModelPricingRowView[];
+}
+
 

@@ -53,4 +53,7 @@ Count `unclear` as high risk if a bounded inspection cannot prove items `1`–`5
 
 - **Requirement change**: append verbatim `## Log` entry -> edit only affected `S#` -> reopen/add only affected `T#` -> keep valid unrelated completed work intact.
 - **Test-first policy**: when deterministic tests apply, observe RED before editing, make GREEN with minimal clean code, and verify existing behavior on every shared option/helper touched.
+- **Two-edit test quality filter**: keep only tests that (1) fail when observable behavior breaks and (2) keep passing when only internals change. Derive expected values from the requirement—never compute them with the code under test.
+- **Attack-the-premise & root-cause discipline**: after two failed fixes against the same gate, test the underlying premise directly before writing a third fix. Never ship speculative "just-in-case" guards for impossible states; revert refuted experiments.
+- **Safety-fact proof (`Risk: item 3/4`)**: when touching shared contracts or concurrency, pair the `Risk:` line with runnable proof via `.agents/skills/blast-radius/SKILL.md` rather than static assertions alone.
 - **Cloud sandbox boundary (Google AI Studio / web IDEs)**: never invent test output. Mark local-only verification (`cargo test`, `verify:desktop:e2e`, `audit-references.mjs`) explicitly as `[NEEDS LOCAL VERIFICATION]`.

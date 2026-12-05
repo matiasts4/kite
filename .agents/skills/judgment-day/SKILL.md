@@ -15,8 +15,8 @@ Load when the user explicitly requests `judgment day`, dual/adversarial review, 
 
 - **Freeze immutable target first**: establish exact scope (commit SHA, `git diff`, or explicit file paths) before auditing.
 - **Zero confirmation bias**: evaluate independently from two blind lenses—**Judge A (Correctness, Security, Concurrency & Shared Contracts)** and **Judge B (Maintainability, Edge Cases, Architecture & Project Conventions)**.
-- **Corroborate before fixing**: prioritize severe findings confirmed with concrete `path:line` proof. Treat style preferences and speculative suggestions as `INFO`.
-- **Two-round budget max**: allow at most 2 scoped fix + re-judgment passes. If severe issues remain after round 2, STOP and return `JUDGMENT: ESCALATED`.
+- **Corroborate with runnable proof**: severe correctness, shared-contract, and concurrency findings require executable proof (command, failing test, or short repro output) when locally runnable; static-only claims downgrade to `Suspect (unverified)` instead of triggering fixes. Treat style preferences and speculative suggestions as `INFO`.
+- **Two-round budget max**: allow at most 2 scoped fix + re-judgment passes. If Round 1 fails and Round 2 shares the same root premise, test the premise directly before patching again. If severe issues remain after round 2, STOP and return `JUDGMENT: ESCALATED`.
 - **Review is not delivery authority**: passing review never authorizes committing, pushing, or releasing unless separately authorized.
 
 ## Decision Gates
@@ -39,7 +39,7 @@ Load when the user explicitly requests `judgment day`, dual/adversarial review, 
 
 ## Output Contract
 
-Return target identity, round number (`1` or `2`), counts (`confirmed`, `suspect`, `info`), concrete `path:line` evidence, verification status, and terminal status `JUDGMENT: APPROVED` or `JUDGMENT: ESCALATED`.
+Return target identity, round number (`1` or `2`), counts (`confirmed`, `suspect`, `dropped_unproven`, `info`), concrete `path:line` + runnable proof evidence, verification status, and terminal status `JUDGMENT: APPROVED` or `JUDGMENT: ESCALATED`.
 
 ## References
 

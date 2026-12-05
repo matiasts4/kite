@@ -17,6 +17,7 @@ Load before proposing, verifying, or closing changes — or packaging a release 
 - **Build / Release separation**: `release`, `release:fast`, `build:installer`, and `update` run unit tests + build only (or `--skip-tests` if green) and **never** re-run `verify:gate`, CDP E2E, or Verifier. Reserve `--profile full` for manual milestone audits.
 - **No false-green closeouts**: never close Tier 2/3 ODD tasks `[x]` on `FAILED`, `INCOMPLETE`, or `FAST_ONLY`; Tier 1 closes on `--tier micro` `PASS`.
 - **Static gates**: every code tier runs `verify:ipc` and `verify:design` via `verify:gate`.
+- **Encode recurring failures**: when the same mistake repeats twice, promote it via `.agents/skills/correct/SKILL.md` into types or `scripts/quality/` (with a concrete replacement hint) instead of duplicating prose in `AGENTS.md`.
 
 ## Decision Gates
 

@@ -155,14 +155,14 @@ export async function switchToSidebarThread(page, threadTitle) {
 }
 
 /**
- * Ensures the RightDock side panel is visible and switched to the `subagents` tab.
+ * Ensures the RightDock side panel is visible and switched to the pinned `agents` tab.
  *
  * @param {import('playwright-core').Page} page
  */
 export async function openSubagentsRightDockTab(page) {
-  const tabSelect = page.locator('.side-panel-tab[data-kind="subagents"] button.side-panel-tab__select');
+  const tabSelect = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select');
   if (await tabSelect.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(tabSelect, 'RightDock Subagents tab');
+    await assertVisibleAndClickableRect(tabSelect, 'RightDock Agents tab');
     await tabSelect.click();
     return;
   }
@@ -175,27 +175,9 @@ export async function openSubagentsRightDockTab(page) {
     await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
   }
 
-  if (await tabSelect.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(tabSelect, 'RightDock Subagents tab');
-    await tabSelect.click();
-    return;
-  }
-
-  await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button');
-  await newTabBtn.click();
-
-  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
-  await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
-  const subagentsItem = newTabMenu
-    .locator('[role="menuitem"]')
-    .filter({ has: page.locator('.ui-menu__row-title', { hasText: /^Subagents$/ }) })
-    .first();
-  await assertVisibleAndClickableRect(subagentsItem, 'RightDock New tab -> Subagents menu item');
-  await subagentsItem.click();
-
   await tabSelect.waitFor({ state: 'visible', timeout: 10_000 });
   if ((await tabSelect.getAttribute('aria-selected')) !== 'true') {
-    await assertVisibleAndClickableRect(tabSelect, 'RightDock Subagents tab');
+    await assertVisibleAndClickableRect(tabSelect, 'RightDock Agents tab');
     await tabSelect.click();
   }
 }

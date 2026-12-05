@@ -81,7 +81,7 @@
         "include": ["src/components/views/**/*.tsx"],
         "exclude": [],
         "message": "Raw HTML <select> breaks visual consistency and modal layering across Kite views.",
-        "fixHint": "Use SelectMenu from src/components/ui/SelectMenu.tsx (or annotate with /* kite-design-ok: <reason> */ if a native picker is strictly required)."
+        "fixHint": "Use SelectMenu from src/components/ui/SelectMenu.tsx (or annotate with /* kite-design-ok: <reason> expires=YYYY-MM-DD */ if a native picker is strictly required)."
       },
       {
         "id": "no-silent-ipc-catch",
@@ -149,7 +149,7 @@
         ],
         "vitestPaths": ["src/components/views/chat", "src/components/sidebar/ThreadRoster.test.tsx"],
         "cargoFilters": ["chat::"],
-        "e2eSpecs": ["thread-streaming", "ui-layout"],
+        "e2eSpecs": ["thread-streaming", "thread-search-titles", "ui-layout"],
         "visualReview": true
       },
       {
@@ -282,12 +282,16 @@
       {
         "id": "code-and-diffs",
         "patterns": [
+          "src/components/views/FilesView.tsx",
+          "src/components/views/files.css",
           "src/components/views/files/**",
+          "src/lib/ipc/files.ts",
+          "src-tauri/src/files.rs",
           "src/components/views/diffs/**",
           "src/components/code/**"
         ],
-        "vitestPaths": ["src/components/views/diffs"],
-        "cargoFilters": [],
+        "vitestPaths": ["src/components/views/files", "src/components/views/diffs"],
+        "cargoFilters": ["--bin kite-code files::"],
         "e2eSpecs": ["code-diffs"],
         "visualReview": true
       },
@@ -320,6 +324,27 @@
         "vitestPaths": ["src/components/views/BrowserView.test.tsx", "src/components/RightDock.test.tsx"],
         "cargoFilters": ["browser::", "browser_cdp::", "browser_policy::", "browser_discovery::"],
         "e2eSpecs": ["browser-agent"],
+        "visualReview": true
+      },
+      {
+        "id": "show-canvas",
+        "patterns": [
+          "src/components/mods/show/**",
+          "src/lib/show/**",
+          "src/lib/ipc/showCanvas*",
+          "src-tauri/src/show_canvas/**"
+        ],
+        "vitestPaths": [
+          "src/lib/show",
+          "src/lib/ipc/showCanvas.test.ts",
+          "src/components/mods/show",
+          "src/lib/mods/modRegistry.test.ts",
+          "src/lib/panels/panelRegistry.test.ts",
+          "src/components/mods/RegionModHost.test.tsx",
+          "src/components/RightDock.test.tsx"
+        ],
+        "cargoFilters": ["show_canvas"],
+        "e2eSpecs": ["show-canvas", "settings-tasks"],
         "visualReview": true
       },
       {

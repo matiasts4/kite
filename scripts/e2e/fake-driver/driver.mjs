@@ -68,6 +68,7 @@ function extractPromptFromArgs(driver, args) {
     '--model',
     '--effort',
     '--settings',
+    '--append-system-prompt',
     '--resume',
     '--conversation',
     '-m',
@@ -388,8 +389,10 @@ async function runAgyStreamJson(driver, scenario, args) {
   return 0;
 }
 
-async function runAcpStdio(driver, scenario) {
+async function runAcpStdio(driver, scenario, args) {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let lastSessionId = `fake-acp-${Date.now()}`;
+  const configLog = {};
   for await (const line of rl) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -406,26 +409,49 @@ async function runAcpStdio(driver, scenario) {
         result: { protocolVersion: 1, agentCapabilities: {} },
       });
     } else if (msg.method === 'session/new') {
+      lastSessionId = `fake-acp-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
       emitJsonLine({
         jsonrpc: '2.0',
         id: msg.id,
-        result: { sessionId: `fake-acp-${Date.now()}` },
+        result: { sessionId: lastSessionId },
       });
+    } else if (msg.method === 'session/set_config_option') {
+      if (msg.params?.configId) {
+        configLog[msg.params.configId] = msg.params.value;
+      }
+      if (msg.id !== undefined) {
+        emitJsonLine({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }
     } else if (msg.method === 'session/prompt') {
       const blocks = msg.params?.prompt || [];
       const prompt = Array.isArray(blocks)
         ? blocks.map((b) => b.text || '').join('\n')
         : String(blocks || '');
+      const sid = msg.params?.sessionId || lastSessionId;
+      appendCallLog({
+        ts: Date.now(),
+        driver,
+        kind: 'acp-prompt',
+        args,
+        prompt,
+        sessionId: sid,
+        configOptions: { ...configLog },
+      });
       const context = {
         driver,
         prompt,
         isChild: Boolean(process.env.KITE_ADDRESS && process.env.KITE_ADDRESS.startsWith('thread:')),
       };
       const rule = matchRule(scenario, context);
-      const steps = rule?.steps || [
+      const rawSteps = rule?.steps || [
         { delayMs: 80, acpTextDelta: 'ACP chunk 1. ' },
         { delayMs: 120, acpTextDelta: 'ACP complete.' },
       ];
+      const steps = rawSteps.map((s) =>
+        s.acpTextDelta === undefined && s.textDelta !== undefined
+          ? { ...s, acpTextDelta: s.textDelta, textDelta: undefined }
+          : s,
+      );
       await runSteps(steps, context);
       emitJsonLine({
         jsonrpc: '2.0',
@@ -470,8 +496,8 @@ async function main() {
   ) {
     return runAgyStreamJson(driver, scenario, args);
   }
-  if ((args[0] === 'agent' && args[1] === 'stdio') || args.includes('--acp')) {
-    return runAcpStdio(driver, scenario);
+  if ((args[0] === 'agent' && args[1] === 'stdio') || args[0] === 'acp' || args.includes('--acp')) {
+    return runAcpStdio(driver, scenario, args);
   }
 
   const prompt = extractPromptFromArgs(driver, args);

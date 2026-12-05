@@ -18,6 +18,8 @@ Load at the start of any feature request, bugfix, architecture proposal, or chan
 - **Verbatim specs, zero scope creep**: `## Specs` and `## Log` quote user strings, commands, and errors verbatim. Never invent unrequested features; mark assumptions explicitly.
 - **Small vs Large**: never classify by counting files, lines, or tests. Classify as **large** only if resuming from original request + `git diff` alone would fail. Small tasks stay inline with no durable ODD file.
 - **Sync ODD on follow-ups**: corrections to an existing feature append the user's words to `## Log`, update only affected `S#`, and reopen/add linked tasks in the same change.
+- **Attack the premise**: if two fixes sharing one premise fail the same gate, stop, write the shared premise in one sentence, and test it directly before attempting another fix.
+- **Fix root causes, not symptoms**: a defensive guard is only a fix when the state is legitimate; if the state should never exist, trace and fix what produced it, and revert any code added for a refuted hypothesis.
 - **Check off only verified truth**: mark `[x]` only after observing real checks; record skipped, blocked, or local-only checks honestly (`[NEEDS LOCAL VERIFICATION]` in cloud environments).
 - **Risk line**: close every code change with `Risk: item N (reason)` or `Risk: none` per `references/odd-template.md`.
 
@@ -29,7 +31,8 @@ Load at the start of any feature request, bugfix, architecture proposal, or chan
 | Real unresolved product decision | Ask one focused question with recommended choice first; STOP and wait. |
 | Small task (clear, low risk, resumable from diff) | Implement inline, test-first where applicable, close with `Risk:` line. |
 | Large task | Create/update `odd/tasks/<slug>.md` BEFORE the first source edit. |
-| Change shares helpers/parsers/flags with sibling paths | Add regression coverage and run a differential behavior check before closing. |
+| Change shares helpers/parsers/flags with sibling paths | Add regression coverage, run a differential check, and use `blast-radius` to prove the core safety fact before closing. |
+| Two fixes sharing one premise fail the same gate | Stop patching; state the premise in one sentence and run a direct probe to falsify or confirm it first. |
 | Running in cloud/browser IDE without local toolchain | Author specs, TypeScript/React changes, and Vitest tests; mark Rust/CDP checks `[NEEDS LOCAL VERIFICATION]`. |
 
 ## Execution Steps

@@ -268,6 +268,48 @@ test('verify-design catches arbitrary CSS radius, raw select, silent IPC catch, 
   assert.ok(tsxFindings.some((f) => f.ruleId === 'no-static-inline-style'));
 });
 
+test('verify-design validates escape-hatch reasons, rejects expired/invalid dates, and tracks active escapes', () => {
+  const css = [
+    '.valid-dated { border-radius: 10px; /* kite-design-ok: matches host bezel expires=2027-06-01 */ }',
+    '.expired { border-radius: 10px; /* kite-design-ok: temporary legacy bezel expires=2025-01-15 */ }',
+    '.bad-date { border-radius: 10px; /* kite-design-ok: temporary legacy bezel expires=2027-99-99 */ }',
+    '.missing-reason { border-radius: 10px; /* kite-design-ok: expires=2027-06-01 */ }',
+    '.trivial-reason { border-radius: 10px; /* kite-design-ok: ok */ }',
+  ].join('\n');
+
+  const findings = lintFileContent('src/components/views/demo/escapes.css', css, GATE_CONFIG.design, {
+    isAdded: false,
+    now: '2026-12-04',
+  });
+
+  // Line 1: valid reason + future expiry -> honored (no finding)
+  assert.equal(findings.some((f) => f.line === 1), false);
+  // Line 2: expired escape -> blocking expired-design-escape error
+  assert.ok(findings.some((f) => f.line === 2 && f.ruleId === 'expired-design-escape' && f.severity === 'error'));
+  // Line 3: invalid expiry date -> blocking invalid-design-escape error
+  assert.ok(findings.some((f) => f.line === 3 && f.ruleId === 'invalid-design-escape' && f.severity === 'error'));
+  // Lines 4 & 5: missing or trivial reason -> does NOT suppress the underlying violation
+  assert.ok(findings.some((f) => f.line === 4 && f.ruleId === 'no-arbitrary-css-radius'));
+  assert.ok(findings.some((f) => f.line === 5 && f.ruleId === 'no-arbitrary-css-radius'));
+
+  const root = createTempRepo({
+    'src/components/views/demo/tracked.css':
+      '.ok { border-radius: 10px; /* kite-design-ok: matches host bezel expires=2027-06-01 */ }\n',
+  });
+  try {
+    const res = verifyDesignWorkspace(root, GATE_CONFIG.design, {
+      files: ['src/components/views/demo/tracked.css'],
+      now: '2026-12-04',
+    });
+    assert.equal(res.errors.length, 0);
+    assert.equal(res.escapeHatches.length, 1);
+    assert.equal(res.escapeHatches[0].ruleId, 'no-arbitrary-css-radius');
+    assert.equal(res.escapeHatches[0].expires, '2027-06-01');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('verify-design enforces monolith warning only on newly added files and skips excluded theme files', () => {
   const bigFile = Array.from({ length: 620 }, (_, i) => `export const x${i} = ${i};`).join('\n');
   const existingFindings = lintFileContent('src/components/views/demo/Big.ts', bigFile, GATE_CONFIG.design, { isAdded: false });

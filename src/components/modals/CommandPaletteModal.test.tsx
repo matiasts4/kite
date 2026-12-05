@@ -1,9 +1,60 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { CommandPaletteModal } from './CommandPaletteModal';
+import {
+  registerInstalledMod,
+  resetModRegistryForTests,
+} from '../../lib/mods/modRegistry';
+import { enableMod, resetRegionModsState } from '../../lib/mods/modRuntime';
+import { resetModHostStoreForTests } from '../../lib/mods/modHostContext';
+import {
+  MOD_INTENT_EVENT,
+  MOD_RUN_COMMAND_EVENT,
+  type ModIntentEventDetail,
+} from '../../lib/mods/modIntentDispatcher';
+import type { KiteModManifest } from '../../lib/mods/modTypes';
 import type { AgentProfile } from '../../types';
 
+const PALETTE_MOD_MANIFEST: KiteModManifest = {
+  schemaVersion: 2,
+  id: 'quality-palette-mod',
+  name: 'Quality Gate Pulse',
+  version: '1.0.0',
+  description: 'Run verification commands directly from the palette.',
+  author: 'Kite Code',
+  minKiteVersion: '0.1.0',
+  category: 'workflow',
+  runtimeKind: 'declarative',
+  tags: ['quality', 'tests'],
+  iconName: 'activity',
+  allowedRegions: ['status-bar'],
+  defaultRegion: 'status-bar',
+  allowedSlots: ['status-bar', 'command-palette.commands'],
+  defaultSlots: ['command-palette.commands'],
+  dataSources: ['tasks'],
+  dataSlices: ['tasks'],
+  widgets: [
+    {
+      id: 'rerun-gate',
+      kind: 'action-bar',
+      label: 'Re-run Quality Gate',
+      actionLabel: 'Re-run Quality Gate',
+      slots: ['command-palette.commands'],
+      intent: {
+        type: 'command.run',
+        commandId: 'quality.rerun',
+      },
+    },
+  ],
+};
+
 describe('CommandPaletteModal', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetModRegistryForTests();
+    resetRegionModsState();
+    resetModHostStoreForTests();
+  });
   it('renders command palette with commands and agent launch options when open', () => {
     render(
       <CommandPaletteModal
@@ -157,5 +208,60 @@ describe('CommandPaletteModal', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
 
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('appends enabled command-palette.commands mod actions under Mods category and dispatches intent with explicitUserGesture', () => {
+    registerInstalledMod(PALETTE_MOD_MANIFEST);
+    enableMod(PALETTE_MOD_MANIFEST.id, 'command-palette.commands');
+
+    const onClose = vi.fn();
+    const intentEvents: ModIntentEventDetail[] = [];
+    const runEvents: Array<Record<string, unknown>> = [];
+    const onIntent = (e: Event) => intentEvents.push((e as CustomEvent<ModIntentEventDetail>).detail);
+    const onRun = (e: Event) => runEvents.push((e as CustomEvent<Record<string, unknown>>).detail);
+    window.addEventListener(MOD_INTENT_EVENT, onIntent);
+    window.addEventListener(MOD_RUN_COMMAND_EVENT, onRun);
+
+    render(
+      <CommandPaletteModal
+        isOpen={true}
+        onClose={onClose}
+        platform="windows"
+      />
+    );
+
+    const input = screen.getByPlaceholderText(/Type a command/);
+    fireEvent.change(input, { target: { value: 'Quality Gate' } });
+
+    const option = screen.getByRole('option', { name: /Re-run Quality Gate/i });
+    expect(option).toHaveTextContent('Mods');
+
+    fireEvent.click(option);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(intentEvents).toHaveLength(1);
+    expect(intentEvents[0]).toMatchObject({
+      explicitUserGesture: true,
+      sourceModId: 'quality-palette-mod',
+      intent: { type: 'command.run', commandId: 'quality.rerun' },
+    });
+    expect(runEvents).toHaveLength(1);
+    expect(runEvents[0]).toMatchObject({ commandId: 'quality.rerun', sourceModId: 'quality-palette-mod' });
+
+    window.removeEventListener(MOD_INTENT_EVENT, onIntent);
+    window.removeEventListener(MOD_RUN_COMMAND_EVENT, onRun);
+  });
+
+  it('includes zero layout-switching commands (L3 invariant)', () => {
+    render(
+      <CommandPaletteModal
+        isOpen={true}
+        onClose={vi.fn()}
+        platform="windows"
+      />
+    );
+
+    const input = screen.getByPlaceholderText(/Type a command/);
+    fireEvent.change(input, { target: { value: 'switch layout' } });
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
   });
 });

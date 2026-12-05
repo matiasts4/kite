@@ -19,6 +19,258 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.106',
+    tag: 'v0.1.106',
+    date: 'Dec 5, 2026',
+    title: 'Swarm nativo + cross-provider y Plataforma de Layouts y Mods v2',
+    items: [
+      {
+        kind: 'added',
+        description: 'Integración de Swarm nativo de Antigravity en threads con detección automática del panel swarm/swarm_board en RightDock, shim ESM de sidecar_sdk sin dependencia de Antigravity Desktop y sincronización de tema, hilo activo y apertura de archivos/workers',
+      },
+      {
+        kind: 'added',
+        description: 'Paridad cross-provider de Kite Swarm con /swarm en todos los proveedores (/kite-swarm en Antigravity), sharding n/tasks, roles de sistema narrator y monitor, y tablero RightDock de 5 pestañas (Overview sandboxed, Board Feed con búsqueda/filtros/canales/no leídos, Roster agrupado, Activity Graph con replay y exportación GIF89a, y Raw)',
+      },
+      {
+        kind: 'added',
+        description: 'Plataforma de Layouts y Mods v2 con shell estructural de 5 regiones (side-dock con split y bottom-drawer), modos icon-rail y triage-inbox, vista previa no oclusiva (Preview Pill HUD) y dos nuevos layouts oficiales (code-cockpit y swarm-deck)',
+      },
+      {
+        kind: 'added',
+        description: 'Seis nuevos Mods oficiales multi-región (approvals-triage, git-worktree-pulse, swarm-mini-tree, quality-gate-pulse, context-cost-meter y local-ports-watcher) con suscripción perezosa por slices y persistencia dedicada en mods/state.json',
+      },
+      {
+        kind: 'changed',
+        description: 'Precedencia automática entre herramientas nativas de swarm y kite-dispatch en threads de Antigravity, y ordenamiento working-first con reordenación manual en la barra lateral de threads',
+      },
+      {
+        kind: 'fixed',
+        description: 'Confinamiento de swarm_id contra path traversal, validación de esquema y preservación de la última vista válida ante view.json/view.html inválidos o mayores a 64 KB, y refresco en vivo de alertas systemAttention',
+      },
+    ],
+  },
+  {
+    version: '0.1.105',
+    tag: 'v0.1.105',
+    date: 'Dec 4, 2026',
+    title: 'Galería de Layouts y Mods, ODD Tracker y Mods interactivos instalables',
+    items: [
+      {
+        kind: 'added',
+        description: 'Galería unificada de Layouts estructurales y Region Mods en Configuración -> Personalización con instalación verificada por SHA-256',
+      },
+      {
+        kind: 'added',
+        description: 'Nuevo Region Mod oficial ODD Tracker para visualizar specs ODD, ratios T# completadas/pendientes y handoff de continuación al hilo activo',
+      },
+      {
+        kind: 'added',
+        description: 'Cuatro Mods interactivos opcionales e instalables bajo demanda (Focus Timer, Scratchpad, Bomb Sprint y KiteVerse) con carga React.lazy y proyecciones en barra lateral y barra de estado',
+      },
+      {
+        kind: 'changed',
+        description: 'Eliminadas las mini-apps built-in del menú New tab y la sección Estructura y componentes por área de Personalización, dejando el entorno base limpio por defecto',
+      },
+      {
+        kind: 'fixed',
+        description: 'Corregido el colapso horizontal en paneles sobre PanelShell dentro del RightDock y el scroll automático de pestañas activas en la barra superior',
+      },
+      {
+        kind: 'fixed',
+        description: 'Corregida la serialización Rust Option::None/null en manifiestos de Mods instalados para garantizar validación consistente entre backend y frontend',
+      },
+    ],
+  },
+  {
+    version: '0.1.104',
+    tag: 'v0.1.104',
+    date: 'Dec 3, 2026',
+    title: 'Títulos semánticos y búsqueda full-text en conversaciones',
+    items: [
+      {
+        kind: 'added',
+        description: 'Títulos semánticos automáticos en segundo plano usando Gemini 4 Hydrogen (low) con fallback heurístico mejorado ES/EN y actualización en vivo sin recargar',
+      },
+      {
+        kind: 'added',
+        description: 'Búsqueda full-text persistente con SQLite FTS5 sobre todas las conversaciones (incluidos threads antiguos deshidratados), insensible a acentos y con extracto resaltado en sidebar y rail',
+      },
+      {
+        kind: 'added',
+        description: 'Regenerate title ahora genera títulos semánticos reales respetando siempre los renombrados manuales del usuario',
+      },
+      {
+        kind: 'changed',
+        description: 'Al hacer click en un resultado que coincide dentro del cuerpo del chat, abre el thread y salta al mensaje coincidente',
+      },
+      {
+        kind: 'fixed',
+        description: 'Corregido test de snapshot desfasado en chat::recipe respecto a Operating Context Rule',
+      },
+    ],
+  },
+  {
+    version: '0.1.103',
+    tag: 'v0.1.103',
+    date: 'Dec 1, 2026',
+    title: 'Agents Workspace Hub, Templates y visibilidad de agentes en sidebar',
+    items: [
+      {
+        kind: 'added',
+        description: 'Nuevo Agents Workspace Hub accesible desde la sidebar de Thread con pestañas My Agents, Templates y Environment',
+      },
+      {
+        kind: 'added',
+        description: 'Controles persistentes para pinear, ocultar y alternar la sidebar entre Auto (Top 3) y Pinned Only, incluyendo menú contextual Hide from Sidebar',
+      },
+      {
+        kind: 'added',
+        description: 'Galería de Templates embebida con instalación en 1 clic, Blank Agent y Customize in Editor precargado',
+      },
+      {
+        kind: 'changed',
+        description: 'Panel Environment con diagnóstico e instalación de engines CLI y accesos directos a Subagent Stack & Models, Group Rooms y Routines',
+      },
+    ],
+  },
+  {
+    version: '0.1.102',
+    tag: 'v0.1.102',
+    date: 'Dec 1, 2026',
+    title: 'Unificacion de Thread + Agentes en sidebar y nuevo switcher Code | Thread',
+    items: [
+      {
+        kind: 'added',
+        description: 'Banda fija de Agentes (top 3 prioritarios, desborde +N more y Group Rooms) integrada en la sidebar de Thread con filas destacadas de 38px y avatares de 26px',
+      },
+      {
+        kind: 'changed',
+        description: 'Simplificacion de la barra superior a dos modos (Code | Thread) con acceso unificado a Agentes y Routines desde Thread',
+      },
+      {
+        kind: 'changed',
+        description: 'Nuevo switcher superior simetrico y centrado al pixel con diferenciacion de color por modo (azul/cian para Code y violeta para Thread), icono de matriz de 4 puntos para Thread y animacion de transicion mejorada',
+      },
+    ],
+  },
+  {
+    version: '0.1.101',
+    tag: 'v0.1.101',
+    date: 'Dec 1, 2026',
+    title: 'Mejoras en Agents Hub, Argos Voice Mode y Workbench',
+    items: [
+      {
+        kind: 'added',
+        description: 'Agents Hub, grupos de agentes, plantillas y control en vivo',
+      },
+      {
+        kind: 'added',
+        description: 'Mejoras en Argos Voice Mode, pipeline de audio y kite-ctx',
+      },
+      {
+        kind: 'added',
+        description: 'Split de threads, Code Workbench y soporte ACP/stream',
+      },
+    ],
+  },
+  {
+    version: '0.1.100',
+    tag: 'v0.1.100',
+    date: 'Nov 29, 2026',
+    title: 'Mejoras en Voice Mode, VAD adaptativo y control de subagentes',
+    items: [
+      {
+        kind: 'added',
+        description: 'VAD adaptativo, mejoras en transcripcion de voz (VoiceTranscriptPane) y seccion de latencia de Argos',
+      },
+      {
+        kind: 'added',
+        description: 'Mejoras en acciones de lanzamiento de threads y control/dispatch de subagentes desde Argos',
+      },
+      {
+        kind: 'changed',
+        description: 'Ajustes de credenciales, RPC remoto y sincronizacion de audio/configuracion de voz',
+      },
+      {
+        kind: 'fixed',
+        description: 'Correcciones en precalentamiento, fallback de ElevenLabs Realtime y manejo de fallos del operador',
+      },
+    ],
+  },
+  {
+    version: '0.1.99',
+    tag: 'v0.1.99',
+    date: 'Nov 29, 2026',
+    title: 'Split de Threads, confiabilidad de voz de Argos y mejoras en subagentes',
+    items: [
+      {
+        kind: 'added',
+        description: 'Division de paneles en Threads (ThreadSplitPickerPane y tree split) con navegacion por teclado',
+      },
+      {
+        kind: 'added',
+        description: 'Confiabilidad de voz de Argos, audio ducking por aplicacion y mejoras en captura de audio nativa',
+      },
+      {
+        kind: 'changed',
+        description: 'Refinamientos en la vista de subagentes, grafo de actividad Swarm y estilos del chat',
+      },
+      {
+        kind: 'fixed',
+        description: 'Correcciones en precalentamiento de sesion de voz, fallback de TTS y monitoreo de turnos',
+      },
+    ],
+  },
+  {
+    version: '0.1.98',
+    tag: 'v0.1.98',
+    date: 'Nov 28, 2026',
+    title: 'Argos Live Awareness, Voice Mode y mejoras en la plataforma de agentes',
+    items: [
+      {
+        kind: 'added',
+        description: 'Radar de trabajo en vivo para Argos (peek_work_status) con contexto en tiempo real de agentes, subagentes y threads',
+      },
+      {
+        kind: 'added',
+        description: 'Busqueda rapida difusa de threads (search_threads) y acoplamiento completo con Voice Mode',
+      },
+      {
+        kind: 'changed',
+        description: 'Mejoras en el shell unificado, workbench de codigo, barra lateral Pro y controles de esfuerzo Planner/Executor',
+      },
+      {
+        kind: 'fixed',
+        description: 'Correcciones de estabilidad en plataforma de agentes v4, alertas de cuota sin repeticion y watchdog de turnos',
+      },
+    ],
+  },
+  {
+    version: '0.1.97',
+    tag: 'v0.1.97',
+    date: 'Nov 28, 2026',
+    title: 'Ghosty definitivo, avatares reactivos y color personalizable',
+    items: [
+      {
+        kind: 'added',
+        description: 'Nueva mascota definitiva Ghosty con 8 ediciones modulares (Clasico, Mago, Astronauta, Royal, Dev, Chef, Explorador y Celestial), seguimiento suave del cursor y selector de color propio en Configuracion -> Personalizacion (color del tema, 7 presets y picker hex)',
+      },
+      {
+        kind: 'added',
+        description: 'Avatares reactivos de agentes con seguimiento del cursor, 4 auras redisenadas (Halo, Orbita 3D, Chispas y Radar), accesorios opcionales, vista previa interactiva en vivo y presencia individual por agente en Agent Chat',
+      },
+      {
+        kind: 'changed',
+        description: 'Reemplazo de la marca de agua de portada por una trama arquitectonica sutil CSS-only y consolidacion del layout fusionado con divisores hairline y barra lateral redimensionable',
+      },
+      {
+        kind: 'fixed',
+        description: 'Mejoras de estabilidad en la plataforma de agentes v4, alertas de cuota sin repeticion, ordenamiento del roster de subagentes y limpieza automatica de artefactos obsoletos de compilacion',
+      },
+    ],
+  },
+  {
     version: '0.1.96',
     tag: 'v0.1.96',
     date: 'Nov 27, 2026',

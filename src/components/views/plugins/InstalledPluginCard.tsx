@@ -67,7 +67,13 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
 
   const title = plugin.displayName || plugin.name;
   const sourceLabel = getPluginSourceLabel(plugin.source);
-  const uiSidecar = plugin.sidecars.find((sidecar) => sidecar.hasWebUi) ?? null;
+  const uiSidecars = plugin.sidecars
+    .filter((sidecar) => sidecar.hasWebUi)
+    .sort((a, b) => {
+      const aPriority = a.sidecarId.toLowerCase() === 'device-hub' ? 0 : 1;
+      const bPriority = b.sidecarId.toLowerCase() === 'device-hub' ? 0 : 1;
+      return aPriority - bPriority;
+    });
   const hasRunningSidecar = plugin.sidecars.some((sidecar) => sidecar.state === 'running');
 
   const handleToggle = async (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -83,11 +89,14 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
     }
   };
 
-  const handleOpenPanel = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const handleOpenPanel = (
+    event: React.MouseEvent<HTMLButtonElement>,
+    sidecar: SidecarStatusSnapshot
+  ) => {
     event.stopPropagation();
-    if (!uiSidecar || !plugin.enabled) return;
-    const viewPath = dispatchOpenRightDockSidecar(uiSidecar);
-    onOpenSidecar?.(uiSidecar, viewPath);
+    if (!plugin.enabled) return;
+    const viewPath = dispatchOpenRightDockSidecar(sidecar);
+    onOpenSidecar?.(sidecar, viewPath);
   };
 
   const handleCardKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
@@ -193,14 +202,34 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
           ) : null}
         </div>
 
-        {plugin.enabled && uiSidecar ? (
+        {plugin.enabled && uiSidecars.length === 1 ? (
           <button
             type="button"
             className="secondary-button installed-plugin-card__open-btn"
-            onClick={handleOpenPanel}
+            onClick={(event) => handleOpenPanel(event, uiSidecars[0])}
           >
             Abrir panel
           </button>
+        ) : plugin.enabled && uiSidecars.length > 1 ? (
+          <div className="installed-plugin-card__open-group">
+            {uiSidecars.map((sidecar) => {
+              const btnLabel =
+                sidecar.views?.[0]?.title?.trim() ||
+                sidecar.displayName ||
+                sidecar.sidecarId;
+              return (
+                <button
+                  key={sidecar.namespacedId}
+                  type="button"
+                  className="secondary-button installed-plugin-card__open-btn"
+                  title={`Abrir ${btnLabel} en la barra lateral`}
+                  onClick={(event) => handleOpenPanel(event, sidecar)}
+                >
+                  {btnLabel}
+                </button>
+              );
+            })}
+          </div>
         ) : null}
       </div>
     </article>

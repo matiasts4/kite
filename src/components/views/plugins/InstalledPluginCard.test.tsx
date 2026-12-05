@@ -168,6 +168,97 @@ describe('InstalledPluginCard', () => {
     }
   });
 
+  it('renders dedicated quick-open buttons prioritizing device-hub when a plugin exposes multiple UI sidecars', async () => {
+    const user = userEvent.setup();
+    const received: Array<{ sidecarId: string; viewPath: string; title: string }> = [];
+    const listener = (event: Event) => {
+      received.push((event as CustomEvent).detail);
+    };
+    window.addEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, listener);
+
+    try {
+      const multiSidecarPlugin = makePlugin({
+        sidecars: [
+          {
+            namespacedId: 'android-cli-plugin/compose-preview',
+            sidecarId: 'compose-preview',
+            pluginId: 'android-cli-plugin',
+            pluginName: 'android-cli-plugin',
+            displayName: 'Android Compose Preview',
+            description: 'Compose previews',
+            hasWebUi: true,
+            views: [{ title: 'Android Compose Preview', path: '/', entrypoint: 'aux_pane' }],
+            state: 'stopped',
+            pid: null,
+            upstreamPort: null,
+            proxyPort: null,
+            proxyUrl: null,
+            entryUrl: null,
+            logPath: '/logs/compose-preview.log',
+            restartCount: 0,
+            lastError: null,
+            startedAtMs: null,
+            builtin: null,
+          },
+          {
+            namespacedId: 'android-cli-plugin/device-hub',
+            sidecarId: 'device-hub',
+            pluginId: 'android-cli-plugin',
+            pluginName: 'android-cli-plugin',
+            displayName: 'Android Device Hub',
+            description: 'Mirror Android devices',
+            hasWebUi: true,
+            views: [{ title: 'Android Device Hub', path: '/', entrypoint: 'aux_pane' }],
+            state: 'running',
+            pid: 4202,
+            upstreamPort: 9012,
+            proxyPort: 9013,
+            proxyUrl: 'http://127.0.0.1:9013',
+            entryUrl: 'http://127.0.0.1:9013/',
+            logPath: '/logs/device-hub.log',
+            restartCount: 0,
+            lastError: null,
+            startedAtMs: 1700000000000,
+            builtin: null,
+          },
+        ],
+      });
+
+      render(
+        <InstalledPluginCard
+          plugin={multiSidecarPlugin}
+          onOpenDetails={vi.fn()}
+          onToggleEnabled={vi.fn()}
+        />
+      );
+
+      const buttons = screen.getAllByRole('button').filter(
+        (btn) => btn.className.includes('installed-plugin-card__open-btn')
+      );
+      expect(buttons.map((b) => b.textContent)).toEqual([
+        'Android Device Hub',
+        'Android Compose Preview',
+      ]);
+
+      await user.click(buttons[0]);
+      await user.click(buttons[1]);
+      expect(received).toEqual([
+        {
+          sidecarId: 'android-cli-plugin/device-hub',
+          viewPath: '/',
+          title: 'Android Device Hub',
+        },
+        {
+          sidecarId: 'android-cli-plugin/compose-preview',
+          viewPath: '/',
+          title: 'Android Compose Preview',
+        },
+      ]);
+    } finally {
+      window.removeEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, listener);
+    }
+  });
+
   it('opens details drawer when clicking the card surface', async () => {
     const user = userEvent.setup();
     const onOpenDetails = vi.fn();

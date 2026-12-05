@@ -2,11 +2,26 @@ import { useEffect, useRef } from 'react';
 import type React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { OPEN_SETTINGS_EVENT, openSettingsTab } from '../../lib/settingsNav';
-import { OPEN_RIGHT_DOCK_BROWSER_EVENT } from '../../lib/terminalLinkNav';
+import { OPEN_RIGHT_DOCK_BROWSER_EVENT, openBrowserInRightDock } from '../../lib/terminalLinkNav';
+import { openSidecarInRightDock } from '../../lib/sidecarNav';
+import {
+  type DockScopeKey,
+  ensureDockScopeTab,
+  openOrCreateDockTerminalTab,
+  resolveDockScopeKey,
+  subscribeDockScopeRemovals,
+} from '../dock/dockScopeStore';
+import { collectTerminalSessionIds } from '../dock/dockConfig';
+import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
+import { getBrowserSurfaceSession } from '../views/browser/browserSurfaceRegistry';
 import { subscriptionQuotaManager } from '../../lib/quota/quotaManager';
 import {
   canonicalQuotaProviderId,
   collectExhaustedModelWindows,
+  disarmRecoveredQuotaAlerts,
+  quotaAlertWindowKey,
+  tryArmQuotaWindowAlert,
+  tryArmRuntimeUsageLimitAlert,
 } from '../../lib/quota/modelQuota';
 import { PROVIDER_LABELS, type ProviderQuotaStatus } from '../../lib/quota/types';
 import {
@@ -23,25 +38,27 @@ import { ttsNarrator } from '../../lib/operator/ttsNarrator';
 import { normalizeForVoiceSpeech } from '../../lib/operator/voice/speechProsody';
 import { loadOperatorConfig } from '../../lib/operator/operatorConfig';
 import type { WorkMode } from '../Sidebar';
+import type { AgentViewMode } from '../views/AgentsView';
 import type {
   AgentProfile,
   AutoSwitchExecutedEvent,
   AutoSwitchStatusEvent,
+  BrowserSurfaceView,
   PendingAutoSwitchConfirmation,
 } from '../../types';
 
 export interface UseAppGlobalEventsOptions {
   setWorkMode: (mode: WorkMode) => void;
+  setThreadSurface?: (surface: 'thread' | 'agent') => void;
   setSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setRoutinesOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSelectedWorkspaceId: React.Dispatch<React.SetStateAction<string | null>>;
   setSelectedAgentId: React.Dispatch<React.SetStateAction<string | null>>;
   setSelectedAgentThreadId?: React.Dispatch<React.SetStateAction<string | null>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string | null>>;
-  setAgentViewMode?: React.Dispatch<
-    React.SetStateAction<'chats' | 'settings' | 'memory' | 'skills' | 'starters' | 'playbooks' | 'audit'>
-  >;
+  setAgentViewMode?: React.Dispatch<React.SetStateAction<AgentViewMode>>;
   setRightDockVisible: React.Dispatch<React.SetStateAction<boolean>>;
+  activeDockScopeKey?: DockScopeKey;
   setIsCommandPaletteOpen?: React.Dispatch<React.SetStateAction<boolean>>;
   onAddWorkspace?: (targetThreadId?: string) => Promise<void> | void;
   loadBootstrap: () => Promise<void>;
@@ -52,6 +69,7 @@ export interface UseAppGlobalEventsOptions {
 
 export function useAppGlobalEvents({
   setWorkMode,
+  setThreadSurface,
   setSettingsOpen,
   setRoutinesOpen,
   setSelectedWorkspaceId,
@@ -60,6 +78,7 @@ export function useAppGlobalEvents({
   setSelectedThreadId,
   setAgentViewMode,
   setRightDockVisible,
+  activeDockScopeKey,
   setIsCommandPaletteOpen,
   onAddWorkspace,
   loadBootstrap,
@@ -67,6 +86,17 @@ export function useAppGlobalEvents({
   setAgents,
   selectedAgentId,
 }: UseAppGlobalEventsOptions): void {
+  const activeDockScopeKeyRef = useRef<DockScopeKey | undefined>(activeDockScopeKey);
+  activeDockScopeKeyRef.current = activeDockScopeKey;
+  useEffect(() => {
+    return subscribeDockScopeRemovals((_scopeKey, removedState, reason) => {
+      if (reason !== 'lru') return;
+      for (const sid of collectTerminalSessionIds(removedState.tabs)) {
+        releaseTerminal(sid);
+      }
+    });
+  }, []);
+
   useEffect(() => {
     const openSettings = () => setSettingsOpen(true);
     window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
@@ -148,6 +178,7 @@ export function useAppGlobalEvents({
           }
           setWorkMode('agent');
         } else {
+          setThreadSurface?.('thread');
           setWorkMode('chat');
           setSelectedThreadId(threadId);
         }
@@ -180,6 +211,7 @@ export function useAppGlobalEvents({
     setSelectedWorkspaceId,
     setAgentViewMode,
     setWorkMode,
+    setThreadSurface,
     setSettingsOpen,
     setRoutinesOpen,
   ]);
@@ -199,6 +231,9 @@ export function useAppGlobalEvents({
       };
       const nextMode = raw ? modeAlias[raw] : undefined;
       if (nextMode) {
+        if (nextMode === 'chat') {
+          setThreadSurface?.('thread');
+        }
         setWorkMode(nextMode);
         setSettingsOpen(false);
       }
@@ -249,6 +284,9 @@ export function useAppGlobalEvents({
         if (threadId) {
           setSelectedThreadId(threadId);
         }
+        if (targetMode === 'chat' && !targetAgentId) {
+          setThreadSurface?.('thread');
+        }
         setWorkMode(targetMode);
         setSettingsOpen(false);
         setRoutinesOpen(false);
@@ -264,7 +302,36 @@ export function useAppGlobalEvents({
     };
 
     const handleOpenBrowserInDock = (e: Event) => {
-      const custom = e as CustomEvent<{ workspaceId?: string | null; url?: string }>;
+      const custom = e as CustomEvent<{
+        workspaceId?: string | null;
+        url?: string;
+        threadId?: string | null;
+        surface?: BrowserSurfaceView;
+      }>;
+      const targetThreadId =
+        custom.detail?.threadId ?? custom.detail?.surface?.ownerThreadId ?? null;
+      if (
+        targetThreadId &&
+        activeDockScopeKeyRef.current &&
+        activeDockScopeKeyRef.current.startsWith('thread:')
+      ) {
+        const targetScope = resolveDockScopeKey('chat', targetThreadId);
+        if (targetScope !== activeDockScopeKeyRef.current) {
+          ensureDockScopeTab(
+            targetScope,
+            { id: 'browser', kind: 'browser' },
+            { activate: true, openDock: true }
+          );
+          if (custom.detail?.surface) {
+            const session = getBrowserSurfaceSession(
+              custom.detail.workspaceId ?? null,
+              targetScope
+            );
+            void session.attachSurface(custom.detail.surface);
+          }
+          return;
+        }
+      }
       setRightDockVisible(true);
       if (custom.detail?.workspaceId) {
         setSelectedWorkspaceId(custom.detail.workspaceId);
@@ -294,6 +361,15 @@ export function useAppGlobalEvents({
     const handleDockShortcutKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
+        setRightDockVisible(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === 't' || e.key === 'T')) {
+        const isLinux =
+          typeof navigator !== 'undefined' &&
+          /linux/i.test(navigator.platform || navigator.userAgent || '');
+        if (isLinux) return;
+        e.preventDefault();
+        const targetScope = activeDockScopeKeyRef.current ?? 'code';
+        openOrCreateDockTerminalTab(targetScope, { alwaysCreate: false, openDock: true });
         setRightDockVisible(true);
       }
     };
@@ -701,8 +777,7 @@ export function useAppGlobalEvents({
   }, []);
 
   useEffect(() => {
-    const alertedQuotaKeys = new Set<string>();
-    const initialProviderUpdates = new Map<string, number>();
+    const previousExhaustedKeys = new Set<string>();
     let firstSubscribePass = true;
 
     const notifyModelQuotaExhausted = (
@@ -712,9 +787,7 @@ export function useAppGlobalEvents({
       resetsAt?: string | null
     ) => {
       const canon = canonicalQuotaProviderId(providerId) || providerId;
-      const key = `${canon}|${windowName}|${resetsAt ?? 'none'}`;
-      if (alertedQuotaKeys.has(key)) return;
-      alertedQuotaKeys.add(key);
+      if (!tryArmQuotaWindowAlert(canon, windowName)) return;
 
       const providerLabel = PROVIDER_LABELS[canon] || displayName || canon;
       const resetNote = resetsAt ? ` Reinicio: ${resetsAt}.` : '';
@@ -731,27 +804,32 @@ export function useAppGlobalEvents({
 
     const unsubQuota = subscriptionQuotaManager.subscribe(
       (quotas: Record<string, ProviderQuotaStatus>) => {
+        const recoveredKeys = disarmRecoveredQuotaAlerts(quotas);
+        const currentHits = collectExhaustedModelWindows(quotas);
+
         if (firstSubscribePass) {
           firstSubscribePass = false;
-          for (const [prov, status] of Object.entries(quotas)) {
-            if (status?.lastUpdatedMs) {
-              initialProviderUpdates.set(prov, status.lastUpdatedMs);
-            }
+          for (const hit of currentHits) {
+            previousExhaustedKeys.add(quotaAlertWindowKey(hit.providerId, hit.window.name));
           }
           return;
         }
-        for (const hit of collectExhaustedModelWindows(quotas)) {
-          const prevTs = initialProviderUpdates.get(hit.providerId) ?? 0;
-          const currentTs = quotas[hit.providerId]?.lastUpdatedMs ?? 0;
-          if (currentTs > prevTs || prevTs === 0) {
-            initialProviderUpdates.set(hit.providerId, currentTs || Date.now());
-            notifyModelQuotaExhausted(
-              hit.providerId,
-              hit.displayName,
-              hit.window.name,
-              hit.window.resetsAt
-            );
-          }
+
+        // Disarm only keys explicitly observed recovered (>0%), never missing/fallback ones.
+        for (const key of recoveredKeys) {
+          previousExhaustedKeys.delete(key);
+        }
+
+        for (const hit of currentHits) {
+          const key = quotaAlertWindowKey(hit.providerId, hit.window.name);
+          if (previousExhaustedKeys.has(key)) continue;
+          previousExhaustedKeys.add(key);
+          notifyModelQuotaExhausted(
+            hit.providerId,
+            hit.displayName,
+            hit.window.name,
+            hit.window.resetsAt
+          );
         }
       }
     );
@@ -767,9 +845,7 @@ export function useAppGlobalEvents({
       const targets = canon ? [canon] : undefined;
       void subscriptionQuotaManager.fetchAll(true, targets);
 
-      const key = `runtime|${canon || 'provider'}|${detail.message || ''}`;
-      if (!alertedQuotaKeys.has(key)) {
-        alertedQuotaKeys.add(key);
+      if (tryArmRuntimeUsageLimitAlert(canon, detail.message, detail.resetAtUnixMs)) {
         const label = (canon && PROVIDER_LABELS[canon]) || canon || 'el proveedor actual';
         toast.action(
           `Cuota agotada en ${label}`,
@@ -960,6 +1036,138 @@ export function useAppGlobalEvents({
           }
         );
         register(stopAnnounce);
+
+        const bridgedAgentEvents = [
+          'kite:agent-items-changed',
+          'kite:agent-suggestions-changed',
+          'kite:agent-group-updated',
+          'kite:agent-turn-settled',
+          'kite:thread-settled',
+        ] as const;
+        for (const eventName of bridgedAgentEvents) {
+          const stopBridged = await listen<unknown>(eventName, (event) => {
+            if (eventName === 'kite:thread-settled' || eventName === 'kite:agent-turn-settled') {
+              void loadThreadsRef.current();
+              window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+            }
+            window.dispatchEvent(new CustomEvent(eventName, { detail: event?.payload }));
+          });
+          register(stopBridged);
+        }
+
+        const routeBrowserReveal = (opts: {
+          surfaceId?: string;
+          surface?: BrowserSurfaceView;
+          workspaceId?: string | null;
+          ownerThreadId?: string | null;
+        }) => {
+          const targetThreadId =
+            opts.ownerThreadId ?? opts.surface?.ownerThreadId ?? null;
+          if (
+            targetThreadId &&
+            activeDockScopeKeyRef.current &&
+            activeDockScopeKeyRef.current.startsWith('thread:')
+          ) {
+            const targetScope = resolveDockScopeKey('chat', targetThreadId);
+            if (targetScope !== activeDockScopeKeyRef.current) {
+              ensureDockScopeTab(
+                targetScope,
+                { id: 'browser', kind: 'browser' },
+                { activate: true, openDock: true }
+              );
+              if (opts.surface) {
+                const session = getBrowserSurfaceSession(
+                  opts.workspaceId ?? null,
+                  targetScope
+                );
+                void session.attachSurface(opts.surface);
+              }
+              return;
+            }
+          }
+          setRightDockVisible(true);
+          openBrowserInRightDock({
+            surfaceId: opts.surfaceId,
+            surface: opts.surface,
+            workspaceId: opts.workspaceId ?? null,
+            threadId: targetThreadId,
+          });
+        };
+
+        const stopBrowserRevealReq = await listen<{
+          surfaceId?: string;
+          workspaceId?: string | null;
+          ownerThreadId?: string | null;
+          view?: BrowserSurfaceView;
+        }>('browser:reveal-surface', (event) => {
+          routeBrowserReveal({
+            surfaceId: event?.payload?.surfaceId,
+            surface: event?.payload?.view,
+            workspaceId: event?.payload?.workspaceId ?? null,
+            ownerThreadId:
+              event?.payload?.ownerThreadId ?? event?.payload?.view?.ownerThreadId ?? null,
+          });
+        });
+        register(stopBrowserRevealReq);
+
+        const stopAndroidRevealReq = await listen<{
+          namespacedId?: string;
+          deviceSerial?: string | null;
+        }>('android:reveal-device-hub', (event) => {
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setRightDockVisible(true);
+          openSidecarInRightDock({
+            sidecarId: event?.payload?.namespacedId || 'android-cli-plugin/device-hub',
+          });
+        });
+        register(stopAndroidRevealReq);
+
+        const stopAndroidSidecarRevealReq = await listen<{
+          namespacedId?: string;
+          deviceSerial?: string | null;
+        }>('android:reveal-sidecar', (event) => {
+          const targetId = event?.payload?.namespacedId?.trim();
+          if (!targetId) return;
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setRightDockVisible(true);
+          openSidecarInRightDock({ sidecarId: targetId });
+        });
+        register(stopAndroidSidecarRevealReq);
+
+        const stopBrowserApprovalReq = await listen<{
+          surfaceId?: string;
+          workspaceId?: string | null;
+          ownerThreadId?: string | null;
+          threadId?: string | null;
+        }>('browser:approval-requested', (event) => {
+          routeBrowserReveal({
+            surfaceId: event?.payload?.surfaceId,
+            workspaceId: event?.payload?.workspaceId ?? null,
+            ownerThreadId:
+              event?.payload?.ownerThreadId ?? event?.payload?.threadId ?? null,
+          });
+        });
+        register(stopBrowserApprovalReq);
+
+        const stopBrowserSurfaceUpdated = await listen<Partial<BrowserSurfaceView>>(
+          'browser:surface-updated',
+          (event) => {
+            if (event?.payload?.pausedForAuth === true) {
+              routeBrowserReveal({
+                surfaceId: event?.payload?.surfaceId,
+                surface:
+                  event?.payload?.surfaceId && event?.payload?.descriptorId
+                    ? (event.payload as BrowserSurfaceView)
+                    : undefined,
+                workspaceId: event?.payload?.workspaceId ?? null,
+                ownerThreadId: event?.payload?.ownerThreadId ?? null,
+              });
+            }
+          }
+        );
+        register(stopBrowserSurfaceUpdated);
       })
       .catch((err) => {
         const host = window as Window & { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown };
@@ -975,5 +1183,5 @@ export function useAppGlobalEvents({
         stop();
       }
     };
-  }, [setWorkMode, setSelectedAgentThreadId, setSelectedThreadId, setSelectedAgentId, setAgentViewMode, setSettingsOpen, setRoutinesOpen]);
+  }, [setWorkMode, setSelectedAgentThreadId, setSelectedThreadId, setSelectedAgentId, setAgentViewMode, setSettingsOpen, setRoutinesOpen, setRightDockVisible]);
 }

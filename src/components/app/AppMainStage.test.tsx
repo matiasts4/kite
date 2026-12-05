@@ -43,6 +43,24 @@ vi.mock('../views/RoutinesView', () => ({
     </div>
   ),
 }));
+vi.mock('../views/stages/CommandCenterStage', () => ({
+  CommandCenterStage: ({ onCloseStage }: { onCloseStage: () => void }) => (
+    <div data-testid="stage-command-center">
+      <button type="button" onClick={onCloseStage}>
+        Close Stage
+      </button>
+    </div>
+  ),
+}));
+vi.mock('../views/stages/PlansBoardStage', () => ({
+  PlansBoardStage: ({ onCloseStage }: { onCloseStage: () => void }) => (
+    <div data-testid="stage-plans-board">
+      <button type="button" onClick={onCloseStage}>
+        Close Board
+      </button>
+    </div>
+  ),
+}));
 
 describe('AppMainStage lazy mode mounting', () => {
   afterEach(() => {
@@ -288,6 +306,151 @@ describe('AppMainStage lazy mode mounting', () => {
       expect(screen.queryByTestId('stage-chat-view')).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('mounts lazy custom workspace stages on demand and hides standard layers without unmounting them', async () => {
+    const onCloseWorkspaceStage = vi.fn();
+    const baseProps = {
+      workMode: 'chat' as const,
+      setWorkMode: vi.fn(),
+      loading: false,
+      error: null,
+      workspaces: [{ id: 'ws-1', displayName: 'kite', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true }],
+      agents: [],
+      setAgents: vi.fn(),
+      selectedWorkspaceId: 'ws-1',
+      setSelectedWorkspaceId: vi.fn(),
+      selectedAgentId: null,
+      setSelectedAgentId: vi.fn(),
+      selectedThreadId: null,
+      agentEditorOpen: false,
+      setAgentEditorOpen: vi.fn(),
+      agentViewMode: 'chats' as const,
+      setAgentViewMode: vi.fn(),
+      routinesOpen: false,
+      setRoutinesOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      hasOpenedChat: true,
+      loadBootstrap: vi.fn(),
+      loadThreads: vi.fn(),
+      handleAddWorkspace: vi.fn(),
+      handleCodeSessions: vi.fn(),
+      requestedCodeTabId: null,
+      setRequestedCodeTabId: vi.fn(),
+      newSessionRequest: 0,
+      onCloseWorkspaceStage,
+    };
+
+    const { rerender } = render(
+      <AppMainStage {...baseProps} activeWorkspaceStage="command-center" />
+    );
+    expect(await screen.findByTestId('stage-command-center')).toBeInTheDocument();
+    expect(screen.getByTestId('stage-chat-view').closest('.mode-layer')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    );
+
+    fireEvent.click(screen.getByText('Close Stage'));
+    expect(onCloseWorkspaceStage).toHaveBeenCalledTimes(1);
+
+    rerender(<AppMainStage {...baseProps} activeWorkspaceStage="plans-board" />);
+    expect(await screen.findByTestId('stage-plans-board')).toBeInTheDocument();
+  });
+
+  it('applies focused reading measure and split-pair stage arrangement with <=960px responsive fold', async () => {
+    const originalInnerWidth = window.innerWidth;
+    const setViewportWidth = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: width,
+      });
+    };
+
+    const {
+      TEMPLATE_CHANGED_EVENT,
+      applyTemplateToDocument,
+      resetTemplateRuntimeForTests,
+    } = await import('../../lib/templates/templateRuntime');
+    const { act } = await import('@testing-library/react');
+    const { DEFAULT_KITE_TEMPLATE } = await import('../../lib/templates/templateSchema');
+
+    const baseProps = {
+      workMode: 'chat' as const,
+      setWorkMode: vi.fn(),
+      loading: false,
+      error: null,
+      workspaces: [{ id: 'ws-1', displayName: 'kite', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true }],
+      agents: [],
+      setAgents: vi.fn(),
+      selectedWorkspaceId: 'ws-1',
+      setSelectedWorkspaceId: vi.fn(),
+      selectedAgentId: null,
+      setSelectedAgentId: vi.fn(),
+      selectedThreadId: 't-1',
+      agentEditorOpen: false,
+      setAgentEditorOpen: vi.fn(),
+      agentViewMode: 'chats' as const,
+      setAgentViewMode: vi.fn(),
+      routinesOpen: false,
+      setRoutinesOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      hasOpenedChat: true,
+      loadBootstrap: vi.fn(),
+      loadThreads: vi.fn(),
+      handleAddWorkspace: vi.fn(),
+      handleCodeSessions: vi.fn(),
+      requestedCodeTabId: null,
+      setRequestedCodeTabId: vi.fn(),
+      newSessionRequest: 0,
+    };
+
+    try {
+      setViewportWidth(1366);
+      applyTemplateToDocument({
+        ...DEFAULT_KITE_TEMPLATE,
+        schemaVersion: 2,
+        id: 'focus-studio',
+        name: 'Focus Studio',
+        layout: {
+          ...DEFAULT_KITE_TEMPLATE.layout,
+          readingMeasure: 'focused',
+          stageArrangement: 'single',
+        },
+      });
+
+      const { rerender } = render(<AppMainStage {...baseProps} />);
+      const main = screen.getByRole('main');
+      expect(main).toHaveAttribute('data-reading-measure', 'focused');
+      expect(main).toHaveClass('main-pane--focused-measure');
+      expect(main).not.toHaveAttribute('data-stage-arrangement');
+
+      act(() => {
+        applyTemplateToDocument({
+          ...DEFAULT_KITE_TEMPLATE,
+          schemaVersion: 2,
+          id: 'swarm-deck',
+          name: 'Swarm Deck',
+          layout: {
+            ...DEFAULT_KITE_TEMPLATE.layout,
+            readingMeasure: 'fluid',
+            stageArrangement: 'split-pair',
+          },
+        });
+        window.dispatchEvent(new CustomEvent(TEMPLATE_CHANGED_EVENT));
+      });
+      rerender(<AppMainStage {...baseProps} />);
+      expect(main).not.toHaveAttribute('data-reading-measure');
+      expect(main).toHaveAttribute('data-stage-arrangement', 'split-pair');
+      expect(main).not.toHaveAttribute('data-stage-split-folded');
+
+      setViewportWidth(960);
+      fireEvent(window, new Event('resize'));
+      expect(main).toHaveAttribute('data-stage-split-folded', 'true');
+    } finally {
+      resetTemplateRuntimeForTests();
+      setViewportWidth(originalInnerWidth);
     }
   });
 });

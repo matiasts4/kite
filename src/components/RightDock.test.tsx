@@ -22,12 +22,6 @@ vi.mock('./views/TicketsView', () => ({
 vi.mock('./views/PromptsView', () => ({
   PromptsView: () => <div data-testid="mock-prompts-view">Prompts View</div>,
 }));
-vi.mock('./views/SidePanelAppsView', () => ({
-  SidePanelAppsView: () => <div data-testid="mock-apps-view">Apps View</div>,
-}));
-vi.mock('./views/apps/AgentDashboardView', () => ({
-  AgentDashboardView: () => <div data-testid="mock-dashboard-view">Dashboard View</div>,
-}));
 vi.mock('./views/subagents/SubagentInspectorView', () => ({
   SubagentInspectorView: ({
     selectedThreadId,
@@ -65,6 +59,51 @@ vi.mock('./views/voice/VoiceTranscriptPane', () => ({
       data-thread-id={threadId ?? ''}
     >
       Voice Transcript Pane
+    </div>
+  ),
+}));
+const releaseTerminalMock = vi.fn();
+vi.mock('./views/terminal/terminalSessionRegistry', () => ({
+  releaseTerminal: (...args: unknown[]) => releaseTerminalMock(...args),
+}));
+vi.mock('./views/DockTerminalView', () => ({
+  DockTerminalView: ({
+    tabId,
+    sessionId,
+    title,
+    engine,
+    workspaceId,
+    onRenameTab,
+    onChangeEngine,
+    onNewTerminalTab,
+  }: {
+    tabId: string;
+    sessionId: string;
+    title: string;
+    engine: string;
+    workspaceId: string | null;
+    onRenameTab: (nextTitle: string) => void;
+    onChangeEngine: (nextEngine: string) => void;
+    onNewTerminalTab: () => void;
+  }) => (
+    <div
+      data-testid="mock-dock-terminal-view"
+      data-tab-id={tabId}
+      data-session-id={sessionId}
+      data-title={title}
+      data-engine={engine}
+      data-workspace-id={workspaceId ?? ''}
+    >
+      Dock Terminal: {title}
+      <button type="button" onClick={() => onRenameTab('Renamed Shell')}>
+        mock-rename-terminal
+      </button>
+      <button type="button" onClick={() => onChangeEngine('gentle-shell')}>
+        mock-switch-engine
+      </button>
+      <button type="button" onClick={onNewTerminalTab}>
+        mock-new-terminal
+      </button>
     </div>
   ),
 }));
@@ -223,6 +262,26 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(screen.queryByRole('menu', { name: 'New tab' })).toBeNull();
   });
 
+  it('styles New tab menu with an opaque --menu-plate surface and zero backdrop translucency bleed', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const indexCss = fs.readFileSync('src/index.css', 'utf8');
+    const visualLangCss = fs.readFileSync('src/visual-language.css', 'utf8');
+
+    const addMenuBlock = indexCss.match(/\.ui-menu\.side-panel-add-menu\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(addMenuBlock).toContain('var(--menu-plate');
+    expect(addMenuBlock).not.toContain('var(--glass-overlay-bg');
+
+    const glassMenuBlock =
+      visualLangCss.match(
+        /html\[data-surface-glass='true'\] body\.kite-app \.ui-menu\.side-panel-add-menu[\s\S]*?\{[^}]*\}/
+      )?.[0] ?? '';
+    expect(glassMenuBlock).toContain('var(--menu-plate');
+    expect(glassMenuBlock).not.toContain('var(--glass-overlay-bg');
+  });
+
   it('opens and switches to Browser tab when OPEN_RIGHT_DOCK_BROWSER_EVENT is fired', () => {
     render(
       <RightDock
@@ -243,9 +302,9 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(screen.getByTestId('mock-browser-view')).toBeInTheDocument();
   });
 
-  it('opens and renders SubagentInspectorView when triggered via Ctrl+Alt+S shortcut', () => {
+  it('pins Agents as default non-closable anchor tab and focuses it via Ctrl+Alt+S shortcut', () => {
     localStorage.clear();
-    render(
+    const { container } = render(
       <RightDock
         visible={true}
         onClose={vi.fn()}
@@ -253,12 +312,20 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       />
     );
 
+    const agentsTab = container.querySelector('.side-panel-tab[data-kind="agents"]');
+    expect(agentsTab).not.toBeNull();
+    expect(container.querySelector('.side-panel-tab[data-kind="dashboard"]')).toBeNull();
+    expect(agentsTab?.querySelector('.side-panel-tab__close')).toBeNull();
+    expect(screen.getByTestId('mock-subagent-inspector-view')).toBeInTheDocument();
+
+    // Switch away to Diffs, then focus Agents back via Ctrl+Alt+S
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true, altKey: true });
     fireEvent.keyDown(window, { key: 's', ctrlKey: true, altKey: true });
 
     expect(screen.getByTestId('mock-subagent-inspector-view')).toBeInTheDocument();
   });
 
-  it('switches to subagents tab and forwards target on OPEN_RIGHT_DOCK_SUBAGENT_EVENT with running badge count', () => {
+  it('switches to agents anchor tab and forwards target on OPEN_RIGHT_DOCK_SUBAGENT_EVENT with running badge count', () => {
     localStorage.clear();
     const { container } = render(
       <RightDock
@@ -282,15 +349,15 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(inspector.getAttribute('data-subagent-id')).toBe('call_sub_1');
     expect(inspector.getAttribute('data-swarm-id')).toBe('swarm_1');
 
-    const subagentsTab = container.querySelector('.side-panel-tab[data-kind="subagents"]');
-    expect(subagentsTab).not.toBeNull();
-    expect(subagentsTab?.querySelector('.side-panel-tab__count')?.textContent).toBe('3');
+    const agentsTab = container.querySelector('.side-panel-tab[data-kind="agents"]');
+    expect(agentsTab).not.toBeNull();
+    expect(agentsTab?.querySelector('.side-panel-tab__count')?.textContent).toBe('3');
     expect(
-      subagentsTab?.querySelector('[data-testid="agent-status-indicator"][data-status="running"]')
+      agentsTab?.querySelector('[data-testid="agent-status-indicator"][data-status="running"]')
     ).not.toBeNull();
   });
 
-  it('updates subagents badge dynamically on kite:subagent-activity-count and lists Subagents in New tab menu', () => {
+  it('updates Agents tab badge dynamically on kite:subagent-activity-count and omits legacy Dashboard/Subagents from New tab menu', () => {
     localStorage.clear();
     const { container } = render(
       <RightDock
@@ -301,15 +368,15 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     );
 
     fireEvent.click(screen.getByLabelText('New tab'));
-    const subagentsMenuItem = screen.getByText('Subagents').closest('[role="menuitem"]');
-    expect(subagentsMenuItem).not.toBeNull();
-    fireEvent.click(subagentsMenuItem!);
+    expect(screen.queryByText('Dashboard')).toBeNull();
+    expect(screen.queryByText('Subagents')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     act(() => {
       window.dispatchEvent(new CustomEvent('kite:subagent-activity-count', { detail: { count: 4 } }));
     });
 
-    const tabCount = container.querySelector('.side-panel-tab[data-kind="subagents"] .side-panel-tab__count');
+    const tabCount = container.querySelector('.side-panel-tab[data-kind="agents"] .side-panel-tab__count');
     expect(tabCount?.textContent).toBe('4');
   });
 
@@ -347,7 +414,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       );
     });
     expect(
-      container.querySelector('.side-panel-tab[data-kind="subagents"] .side-panel-tab__count')?.textContent
+      container.querySelector('.side-panel-tab[data-kind="agents"] .side-panel-tab__count')?.textContent
     ).toBe('2');
 
     // Switching selectedThreadId to thread-b clears stale thread-a target and badge count.
@@ -363,7 +430,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(inspector.getAttribute('data-target-thread-id')).toBe('');
     expect(inspector.getAttribute('data-subagent-id')).toBe('');
     expect(
-      container.querySelector('.side-panel-tab[data-kind="subagents"] .side-panel-tab__count')
+      container.querySelector('.side-panel-tab[data-kind="agents"] .side-panel-tab__count')
     ).toBeNull();
 
     // When no thread is tracked, thread-scoped count events from other threads are ignored.
@@ -381,7 +448,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       );
     });
     expect(
-      container.querySelector('.side-panel-tab[data-kind="subagents"] .side-panel-tab__count')
+      container.querySelector('.side-panel-tab[data-kind="agents"] .side-panel-tab__count')
     ).toBeNull();
 
     // Clicking an active child row from thread-c selects thread-c and opens its target synchronously.
@@ -521,6 +588,638 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     ).length;
     expect(callsAfterHiddenRerender).toBe(0);
     getItemSpy.mockRestore();
+  });
+
+  it('displays browser attention badge on the Browser dock tab when approvals or paused sessions exist', async () => {
+    localStorage.clear();
+    render(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-browser-badge"
+      />
+    );
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, { detail: {} }));
+    });
+    expect(screen.getByTestId('mock-browser-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('right-dock-browser-badge')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:browser-attention-count', {
+          detail: { pendingCount: 2, pausedCount: 0, activeCount: 1 },
+        })
+      );
+    });
+
+    const badge = await screen.findByTestId('right-dock-browser-badge');
+    expect(badge).toBeInTheDocument();
+    expect(badge.textContent).toContain('2');
+  });
+
+  it('isolates tabs, active tab, width/aspect ratio, fullscreen, and live browser sessions per thread while keeping Code mode separate', async () => {
+    localStorage.clear();
+    const {
+      getDockScopeState,
+      setDockScopeWidth,
+      resetDockScopeStoreForTest,
+    } = await import('./dock/dockScopeStore');
+    const { resetBrowserSurfaceRegistryForTest } = await import(
+      './views/browser/browserSurfaceRegistry'
+    );
+    resetDockScopeStoreForTest();
+    resetBrowserSurfaceRegistryForTest();
+
+    const sessionA = getBrowserSurfaceSession('ws-iso', 'thread:thread-a');
+    const sessionB = getBrowserSurfaceSession('ws-iso', 'thread:thread-b');
+    const closeSpyA = vi.spyOn(sessionA, 'close');
+    const closeSpyB = vi.spyOn(sessionB, 'close');
+    const anchorSpyA = vi.spyOn(sessionA, 'setAnchor');
+
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+    try {
+      // Thread A: open Browser + Files tabs, widen to 680px on 1366px viewport (~0.50 ratio)
+      setDockScopeWidth('thread:thread-a', 680, 1366);
+      setDockScopeWidth('thread:thread-b', 360, 1366);
+
+      const { rerender } = render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-iso"
+          selectedThreadId="thread-a"
+          scopeKey="thread:thread-a"
+        />
+      );
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, { detail: {} }));
+      });
+      expect(screen.getByRole('tab', { name: /Browser/i })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '680px' });
+
+      // Switch to Thread B: Browser tab from Thread A is NOT present, width switches to Thread B's ratio,
+      // and Thread A's browser session is hidden offscreen (NOT closed!).
+      rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-iso"
+          selectedThreadId="thread-b"
+          scopeKey="thread:thread-b"
+        />
+      );
+
+      expect(screen.queryByRole('tab', { name: /Browser/i })).toBeNull();
+      expect(screen.getByRole('tab', { name: /Agents/i })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '360px' });
+      expect(anchorSpyA).toHaveBeenCalledWith(null, false);
+      expect(closeSpyA).not.toHaveBeenCalled();
+
+      // Open Diffs only in Thread B
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:open-right-dock-diffs'));
+      });
+      expect(screen.getByRole('tab', { name: /Diffs/i })).toHaveAttribute('aria-selected', 'true');
+
+      // Switch to Code mode: independent of both threads
+      rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-iso"
+          selectedThreadId={null}
+          scopeKey="code"
+        />
+      );
+      expect(screen.queryByRole('tab', { name: /Browser/i })).toBeNull();
+      expect(screen.queryByRole('tab', { name: /Diffs/i })).toBeNull();
+      expect(closeSpyA).not.toHaveBeenCalled();
+      expect(closeSpyB).not.toHaveBeenCalled();
+
+      // Return to Thread A: Browser tab & wide width are intact, Diffs from B is absent
+      rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-iso"
+          selectedThreadId="thread-a"
+          scopeKey="thread:thread-a"
+        />
+      );
+      expect(screen.getByRole('tab', { name: /Browser/i })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.queryByRole('tab', { name: /Diffs/i })).toBeNull();
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '680px' });
+      expect(getDockScopeState('thread:thread-a').widthRatio).toBeCloseTo(680 / 1366, 3);
+
+      // Explicitly closing Browser tab in Thread A closes ONLY Thread A's session
+      fireEvent.click(screen.getByRole('button', { name: 'Close Browser' }));
+      await waitFor(() => {
+        expect(closeSpyA).toHaveBeenCalledTimes(1);
+      });
+      expect(closeSpyB).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('handles unified panelCommands (open, focus, toggle, close, dock.toggle) and enforces pinned agents guard', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest } = await import('./dock/dockScopeStore');
+    const { dispatchPanelCommand } = await import('../lib/panels/panelCommands');
+    resetDockScopeStoreForTest();
+
+    const onClose = vi.fn();
+    render(
+      <RightDock
+        visible={true}
+        onClose={onClose}
+        workspaceId="ws-cmd"
+      />
+    );
+
+    act(() => {
+      const res = dispatchPanelCommand({ type: 'panel.open', panelId: 'prompts' });
+      expect(res.ok).toBe(true);
+    });
+    expect(screen.getByTestId('mock-prompts-view')).toBeInTheDocument();
+
+    act(() => {
+      const res = dispatchPanelCommand({ type: 'panel.open', panelId: 'tasks' });
+      expect(res.ok).toBe(true);
+    });
+    expect(screen.getByTestId('mock-tickets-view')).toBeInTheDocument();
+
+    act(() => {
+      const res = dispatchPanelCommand({ type: 'panel.focus', panelId: 'prompts' });
+      expect(res.ok).toBe(true);
+    });
+    expect(screen.getByTestId('mock-prompts-view')).toBeInTheDocument();
+
+    act(() => {
+      const res = dispatchPanelCommand({ type: 'panel.toggle', panelId: 'prompts' });
+      expect(res.ok).toBe(true);
+    });
+    expect(screen.queryByTestId('mock-prompts-view')).toBeNull();
+
+    const closePinned = dispatchPanelCommand({ type: 'panel.close', panelId: 'agents' });
+    expect(closePinned).toEqual({
+      ok: false,
+      reason: 'panel-pinned',
+      command: { type: 'panel.close', panelId: 'agents' },
+    });
+    expect(screen.getByRole('tab', { name: /Agents/i })).toBeInTheDocument();
+
+    act(() => {
+      dispatchPanelCommand({ type: 'dock.toggle', visible: false });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('bridges openDiffsInRightDock and openFileInRightDock into RightDock cleanly', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest } = await import('./dock/dockScopeStore');
+    const { openDiffsInRightDock } = await import('../lib/diffPreviewNav');
+    const { openFileInRightDock } = await import('../lib/filePreviewNav');
+    resetDockScopeStoreForTest();
+
+    render(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-nav"
+      />
+    );
+
+    act(() => {
+      openDiffsInRightDock({ workspaceId: 'ws-nav' });
+    });
+    expect(await screen.findByTestId('mock-diffs-view')).toBeInTheDocument();
+
+    act(() => {
+      openFileInRightDock({ candidate: 'src/App.tsx', workspaceId: 'ws-nav' });
+    });
+    expect(await screen.findByTestId('mock-files-view')).toBeInTheDocument();
+  });
+
+  it('keeps dock smoothly closing instead of hard-unmounting on visible=false and interrupts cleanly when reopened', async () => {
+    vi.useFakeTimers();
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+    try {
+      localStorage.clear();
+      const { resetDockScopeStoreForTest, setDockScopeWidth } = await import('./dock/dockScopeStore');
+      resetDockScopeStoreForTest();
+      setDockScopeWidth('thread:smooth-a', 540, 1366);
+
+      const { rerender } = render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-smooth"
+          selectedThreadId="smooth-a"
+          scopeKey="thread:smooth-a"
+        />
+      );
+
+      const aside = screen.getByTestId('app-browser-sidebar');
+      expect(aside).toHaveAttribute('data-dock-motion', 'open');
+      expect(aside).toHaveStyle({ width: '540px' });
+
+      // Switching to a thread with a closed dock starts a smooth closing glide instead of instant unmount
+      rerender(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-smooth"
+          selectedThreadId="smooth-b"
+          scopeKey="thread:smooth-b"
+        />
+      );
+
+      const closingAside = screen.getByTestId('app-browser-sidebar');
+      expect(closingAside).toHaveAttribute('data-dock-motion', 'closing');
+      expect(closingAside).toHaveStyle({ width: '0px' });
+
+      // Interrupting mid-close by switching back to an open thread restores 'open' smoothly
+      rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-smooth"
+          selectedThreadId="smooth-a"
+          scopeKey="thread:smooth-a"
+        />
+      );
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveAttribute('data-dock-motion', 'open');
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '540px' });
+
+      // Completing a full close unmounts cleanly after the short close transition
+      rerender(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-smooth"
+          selectedThreadId="smooth-b"
+          scopeKey="thread:smooth-b"
+        />
+      );
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(screen.queryByTestId('app-browser-sidebar')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens multiple isolated Terminal tabs from + New tab, preserves PTYs across tab/thread switches, and releases PTYs on close or engine switch', async () => {
+    localStorage.clear();
+    releaseTerminalMock.mockClear();
+    const { resetDockScopeStoreForTest, getDockScopeState } = await import('./dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+
+    const { rerender } = render(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-term"
+        selectedThreadId="thread-term-1"
+        scopeKey="thread:thread-term-1"
+      />
+    );
+
+    // Open first Terminal via + New tab menu
+    fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Terminal/i }));
+
+    const firstView = await screen.findByTestId('mock-dock-terminal-view');
+    const firstSessionId = firstView.getAttribute('data-session-id');
+    expect(firstSessionId).toBeTruthy();
+    expect(firstView).toHaveAttribute('data-title', 'Terminal');
+    expect(firstView).toHaveAttribute('data-workspace-id', 'ws-term');
+
+    // Open second Terminal via + New tab menu -> Terminal 2
+    fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Terminal/i }));
+
+    const secondView = await screen.findByTestId('mock-dock-terminal-view');
+    const secondSessionId = secondView.getAttribute('data-session-id');
+    expect(secondSessionId).toBeTruthy();
+    expect(secondSessionId).not.toBe(firstSessionId);
+    expect(secondView).toHaveAttribute('data-title', 'Terminal 2');
+
+    // Switching away to Agents tab does NOT terminate either PTY
+    fireEvent.click(screen.getByRole('tab', { name: /Agents/i }));
+    expect(screen.getByTestId('mock-subagent-inspector-view')).toBeInTheDocument();
+    expect(releaseTerminalMock).not.toHaveBeenCalled();
+
+    // Ctrl+Alt+T focuses existing Terminal 2 without spawning a third terminal
+    fireEvent.keyDown(window, { key: 't', ctrlKey: true, altKey: true });
+    expect(await screen.findByTestId('mock-dock-terminal-view')).toHaveAttribute(
+      'data-session-id',
+      secondSessionId!
+    );
+    expect(
+      getDockScopeState('thread:thread-term-1').tabs.filter((t) => t.kind === 'terminal')
+    ).toHaveLength(2);
+
+    // Switching to another thread isolates terminal tabs and does NOT kill Thread 1's PTYs
+    rerender(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-term"
+        selectedThreadId="thread-term-2"
+        scopeKey="thread:thread-term-2"
+      />
+    );
+    expect(screen.queryByRole('tab', { name: /Terminal/i })).toBeNull();
+    expect(releaseTerminalMock).not.toHaveBeenCalled();
+
+    // Return to Thread 1 -> Terminal 2 is still active with same sessionId
+    rerender(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-term"
+        selectedThreadId="thread-term-1"
+        scopeKey="thread:thread-term-1"
+      />
+    );
+    expect(await screen.findByTestId('mock-dock-terminal-view')).toHaveAttribute(
+      'data-session-id',
+      secondSessionId!
+    );
+
+    // Switching engine releases the previous PTY and assigns a fresh sessionId
+    fireEvent.click(screen.getByText('mock-switch-engine'));
+    expect(releaseTerminalMock).toHaveBeenCalledWith(secondSessionId);
+    const switchedView = await screen.findByTestId('mock-dock-terminal-view');
+    const switchedSessionId = switchedView.getAttribute('data-session-id');
+    expect(switchedSessionId).toBeTruthy();
+    expect(switchedSessionId).not.toBe(secondSessionId);
+    expect(switchedView).toHaveAttribute('data-engine', 'gentle-shell');
+
+    // Closing Terminal 2 releases ONLY switchedSessionId; Terminal 1 stays alive
+    releaseTerminalMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 2' }));
+    expect(releaseTerminalMock).toHaveBeenCalledTimes(1);
+    expect(releaseTerminalMock).toHaveBeenCalledWith(switchedSessionId);
+    expect(await screen.findByTestId('mock-dock-terminal-view')).toHaveAttribute(
+      'data-session-id',
+      firstSessionId!
+    );
+  });
+
+  it('wires onInsertTrigger on SkillsLauncherPanel so clicking Use dispatches kite:insert-prompt', async () => {
+    localStorage.clear();
+    await import('./views/panels/SkillsLauncherPanel');
+    const { resetDockScopeStoreForTest } = await import('./dock/dockScopeStore');
+    const { dispatchPanelCommand } = await import('../lib/panels/panelCommands');
+    resetDockScopeStoreForTest();
+
+    const insertEvents: Array<{ text?: string; source?: string }> = [];
+    const listener = (ev: Event) => {
+      insertEvents.push((ev as CustomEvent<{ text?: string; source?: string }>).detail ?? {});
+    };
+    window.addEventListener('kite:insert-prompt', listener);
+
+    try {
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-skills"
+          scopeKey="thread:thread-skills"
+        />
+      );
+
+      act(() => {
+        dispatchPanelCommand({
+          type: 'panel.open',
+          panelId: 'skills',
+          region: 'right-dock',
+          source: 'test',
+        });
+      });
+
+      const panel = await screen.findByTestId('skills-launcher-panel', {}, { timeout: 5000 });
+      expect(panel).toBeInTheDocument();
+
+      const useButtons = screen.getAllByRole('button', { name: /Usar/i });
+      expect(useButtons.length).toBeGreaterThan(0);
+      fireEvent.click(useButtons[0]);
+
+      await waitFor(() => {
+        expect(insertEvents).toHaveLength(1);
+      });
+      expect(typeof insertEvents[0].text).toBe('string');
+      expect(insertEvents[0].text!.length).toBeGreaterThan(0);
+      expect(useButtons[0]).toHaveTextContent('Insertado');
+    } finally {
+      window.removeEventListener('kite:insert-prompt', listener);
+    }
+  });
+
+  it('supports 2-pane vertical sideDockSplit with secondary tab switcher, divider drag + reset, and <=960px auto-collapse', async () => {
+    localStorage.clear();
+    const {
+      resetDockScopeStoreForTest,
+      getDockScopeState,
+      ensureDockScopeTab,
+    } = await import('./dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+
+    try {
+      ensureDockScopeTab('code', { id: 'diffs', kind: 'diffs' }, { activate: false });
+      ensureDockScopeTab('code', { id: 'tasks', kind: 'tasks' }, { activate: false });
+
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-split"
+          scopeKey="code"
+        />
+      );
+
+      // Initially tabbed (1 pane), split toggle is enabled because >=2 tabs and width > 960
+      const splitBtn = screen.getByTestId('side-dock-split-toggle');
+      expect(splitBtn).not.toBeDisabled();
+      expect(splitBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.queryByTestId('side-dock-split-secondary')).toBeNull();
+
+      // Enable split
+      fireEvent.click(splitBtn);
+      expect(splitBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('side-dock-split-primary')).toBeInTheDocument();
+      expect(screen.getByTestId('side-dock-split-secondary')).toBeInTheDocument();
+      expect(await screen.findByTestId('mock-subagent-inspector-view')).toBeInTheDocument();
+      expect(await screen.findByTestId('mock-diffs-view')).toBeInTheDocument();
+
+      // Switch secondary tab to Tasks via secondary picker
+      const secondaryHeader = screen.getByRole('tablist', { name: 'Secondary split pane tabs' });
+      const tasksBtn = secondaryHeader.querySelector('button[title="Tasks"]');
+      expect(tasksBtn).not.toBeNull();
+      fireEvent.click(tasksBtn!);
+      expect(await screen.findByTestId('mock-tickets-view')).toBeInTheDocument();
+
+      // Drag divider down -> updates ratio; double-click resets to 50%
+      const divider = screen.getByTestId('side-dock-split-divider');
+      fireEvent.pointerDown(divider, { button: 0, clientY: 250, pointerId: 1 });
+      fireEvent.pointerMove(window, { clientY: 325 });
+      fireEvent.pointerUp(window);
+      expect(getDockScopeState('code').sideDockSplit.ratioPct).toBeGreaterThan(50);
+
+      fireEvent.doubleClick(divider);
+      expect(getDockScopeState('code').sideDockSplit.ratioPct).toBe(50);
+
+      // Auto-collapses to tabbed at <=960px viewport width
+      act(() => {
+        Object.defineProperty(window, 'innerWidth', { value: 960, configurable: true, writable: true });
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(screen.queryByTestId('side-dock-split-secondary')).toBeNull();
+      expect(screen.getByTestId('side-dock-split-toggle')).toBeDisabled();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('uses layout-seeded dockRatioPct on non-default layouts, persists per-layout drag width, and resets on grip double-click', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest } = await import('./dock/dockScopeStore');
+    const {
+      getLayoutResizeOverrides,
+      resetLayoutPreferencesForTests,
+    } = await import('../lib/templates/layoutPreferences');
+    resetDockScopeStoreForTest();
+    resetLayoutPreferencesForTests();
+
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+
+    try {
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-seed"
+          scopeKey="code"
+          activeLayoutId="threads-inbox"
+          seededDockRatioPct={40}
+        />
+      );
+
+      // 40% of 1366 = 546px
+      const aside = screen.getByTestId('app-browser-sidebar');
+      expect(aside).toHaveStyle({ width: '546px' });
+
+      // Drag left by 40px -> width increases by 40px to 586px and persists per-layoutId
+      const grip = screen.getByLabelText('Resize side panel');
+      fireEvent.pointerDown(grip, { button: 0, clientX: 820, pointerId: 2 });
+      fireEvent.pointerMove(window, { clientX: 780 });
+      fireEvent.pointerUp(window);
+
+      expect(getLayoutResizeOverrides('threads-inbox').sideDockWidthPx).toBe(586);
+
+      // Double-click resets override cleanly back to seeded width (546px)
+      fireEvent.doubleClick(grip);
+      expect(getLayoutResizeOverrides('threads-inbox').sideDockWidthPx).toBeUndefined();
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '546px' });
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('keeps Dock-capable installed mods in New tab -> Mods even when projected only to sidebar/status-bar and exposes Explorar mods...', async () => {
+    localStorage.clear();
+    const { registerInstalledMod, resetModRegistryForTests } = await import('../lib/mods/modRegistry');
+    const { enableMod, resetRegionModsState, setModRegions } = await import('../lib/mods/modRuntime');
+    const { OPEN_SETTINGS_EVENT } = await import('../lib/settingsNav');
+    resetModRegistryForTests();
+    resetRegionModsState();
+
+    const settingsEvents: Array<{ tab?: string }> = [];
+    const onOpenSettings = (ev: Event) => settingsEvents.push((ev as CustomEvent).detail ?? {});
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+
+    try {
+      act(() => {
+        registerInstalledMod({
+          schemaVersion: 2,
+          id: 'workspace-pinboard',
+          name: 'Workspace Pinboard',
+          version: '1.0.0',
+          description: 'Dock & sidebar pinboard',
+          author: 'Kite Code',
+          minKiteVersion: '0.1.0',
+          category: 'workflow',
+          runtimeKind: 'declarative',
+          tags: ['notes'],
+          iconName: 'notebook-pen',
+          allowedRegions: ['right-dock', 'sidebar', 'status-bar'],
+          defaultRegion: 'sidebar',
+          dataSources: ['workspace'],
+          widgets: [{ id: 'notes-row', kind: 'metric-row', label: 'Notes', dataKey: 'workspace.name' }],
+        });
+        enableMod('workspace-pinboard', 'sidebar');
+        setModRegions('workspace-pinboard', ['sidebar']);
+      });
+
+      const onModAction = vi.fn();
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mods"
+          onModAction={onModAction}
+        />
+      );
+
+      fireEvent.click(screen.getByLabelText('New tab'));
+
+      // Mod remains visible in New tab -> Mods despite being projected ONLY to sidebar!
+      const pinboardItem = screen.getByRole('menuitem', { name: 'Workspace Pinboard' });
+      expect(pinboardItem).toBeInTheDocument();
+
+      // "Explorar mods..." opens Settings -> Personalización -> Galería -> Mods
+      const exploreItem = screen.getByRole('menuitem', { name: 'Explorar mods...' });
+      expect(exploreItem).toBeInTheDocument();
+      fireEvent.click(exploreItem);
+
+      expect(onModAction).toHaveBeenCalledWith('settings.open:customizations');
+      expect(settingsEvents.some((e) => e.tab === 'customizations')).toBe(true);
+      expect(screen.queryByRole('menu', { name: 'New tab' })).toBeNull();
+    } finally {
+      window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+      resetModRegistryForTests();
+      resetRegionModsState();
+    }
   });
 });
 

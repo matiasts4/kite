@@ -1,0 +1,119 @@
+/* ==========================================================================
+   TitleBar Agent Updates Pill — Unified with Resource Monitor & Quotas Pills
+   Matches 24px (--control-chrome) stadium capsule geometry and calm surface tokens.
+   ========================================================================== */
+
+.agent-updates-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.agent-updates-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-chrome);
+  min-height: var(--control-chrome);
+  padding: 0 9px;
+  box-sizing: border-box;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--block-stroke);
+  background: var(--block-fill);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    box-shadow var(--duration-ink, 120ms) var(--ease-ink, ease),
+    transform var(--duration-press, 120ms) var(--ease-snappy, ease);
+}
+
+.agent-updates-badge:hover {
+  background: var(--hover-fill);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--vl-stroke-strong));
+}
+
+.agent-updates-badge:active {
+  transform: scale(0.97);
+}
+
+.agent-updates-badge:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.agent-updates-badge[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--block-fill));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--block-stroke));
+}
+
+.agent-updates-badge__icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex: none;
+  transition: transform var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.agent-updates-badge:hover .agent-updates-badge__icon-wrap {
+  transform: translateY(-1px);
+}
+
+.agent-updates-badge__label {
+  font-size: var(--text-badge);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.agent-updates-badge__count {
+  font-size: var(--text-caption);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  letter-spacing: 0.01em;
+}
+
+@container app-frame (width <= 1040px) {
+  .agent-updates-badge {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .agent-updates-badge__label {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-updates-badge,
+  .agent-updates-badge__icon-wrap {
+    transition: none;
+  }
+
+  .agent-updates-badge:hover .agent-updates-badge__icon-wrap,
+  .agent-updates-badge:active {
+    transform: none;
+  }
+}
+
+html[data-motion='reduce'] .agent-updates-badge,
+html[data-motion='reduce'] .agent-updates-badge__icon-wrap {
+  transition: none;
+}
+
+html[data-motion='reduce'] .agent-updates-badge:hover .agent-updates-badge__icon-wrap,
+html[data-motion='reduce'] .agent-updates-badge:active {
+  transform: none;
+}

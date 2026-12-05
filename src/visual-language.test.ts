@@ -37,6 +37,15 @@ describe('Visual Language & Settings CSS contracts', () => {
     // Explicit glass + light-mode overrides for .mode-toggle--stadium
     expect(visualLanguageCss).toMatch(/html\[data-surface-glass='true'\][^{]*\.mode-toggle--stadium/);
     expect(visualLanguageCss).toMatch(/html\[data-theme='light'\][^{]*\.mode-toggle--stadium/);
+
+    // Refined theme-derived palette: no hardcoded neon purple (#a855f7) or cyan (#38bdf8) inside stadium switcher
+    const stadiumBlock = visualLanguageCss.slice(
+      visualLanguageCss.indexOf('/* TitleBar Stadium Pill Mode Switcher'),
+      visualLanguageCss.indexOf('/* Global Stadium Buttons */')
+    );
+    expect(stadiumBlock).not.toContain('#a855f7');
+    expect(stadiumBlock).not.toContain('#38bdf8');
+    expect(stadiumBlock).toContain('var(--accent)');
   });
 
   it('derives primary button tokens and variants from tactile user-bubble surface tokens without legacy near-black hexes', () => {

@@ -222,4 +222,70 @@ describe('TitleBar - Behavioral Tests', () => {
     expect(dockIcon).toBeInTheDocument();
     expect(winIcons).toHaveLength(3);
   });
+
+  it('defines high-specificity capsule pill styling for the minimized assistant orb outranking .chrome-button', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const pathSpecifier = ['node', 'path'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
+    const argosCss = fs.readFileSync(path.resolve(cwd, 'src/components/argosFloat.css'), 'utf8');
+
+    expect(argosCss).toMatch(
+      /button\.chrome-button\.zed-toggle-button\s*\{[^}]*height:\s*var\(--control-chrome\)/,
+    );
+    expect(argosCss).toMatch(
+      /button\.chrome-button\.zed-toggle-button\s*\{[^}]*border-radius:\s*var\(--pill-radius\)/,
+    );
+    expect(argosCss).toMatch(
+      /button\.chrome-button\.zed-toggle-button:hover:not\(:disabled\):not\(\.chrome-button--selected\)/,
+    );
+  });
+
+  it('switches sidebar and dock toggle icons based on region position without altering stadium mode switcher', () => {
+    const { container, rerender } = render(
+      <TitleBar
+        activeMode="chat"
+        sidebarVisible={true}
+        onToggleSidebar={vi.fn()}
+        browserVisible={false}
+        onToggleBrowser={vi.fn()}
+        sidebarPosition="left"
+        dockPosition="right"
+      />
+    );
+
+    const railBtn = container.querySelector('[data-rail-toggle]');
+    const dockBtn = screen.getByTestId('side-panel-toggle');
+    expect(railBtn).toHaveAttribute('data-sidebar-position', 'left');
+    expect(railBtn?.querySelector('svg.lucide-panel-left')).toBeInTheDocument();
+    expect(dockBtn).toHaveAttribute('data-dock-position', 'right');
+    expect(dockBtn.querySelector('svg.lucide-panel-right')).toBeInTheDocument();
+
+    rerender(
+      <TitleBar
+        activeMode="chat"
+        sidebarVisible={true}
+        onToggleSidebar={vi.fn()}
+        browserVisible={false}
+        onToggleBrowser={vi.fn()}
+        sidebarPosition="right"
+        dockPosition="bottom"
+      />
+    );
+
+    expect(railBtn).toHaveAttribute('data-sidebar-position', 'right');
+    expect(railBtn?.querySelector('svg.lucide-panel-right')).toBeInTheDocument();
+    expect(dockBtn).toHaveAttribute('data-dock-position', 'bottom');
+    expect(dockBtn.querySelector('svg.lucide-panel-bottom')).toBeInTheDocument();
+
+    // Protected Zone: stadium mode switcher stays completely intact
+    const stadium = container.querySelector('.mode-toggle--stadium');
+    expect(stadium).toBeInTheDocument();
+    expect(container.querySelectorAll('.mode-toggle--stadium .mode-toggle__item')).toHaveLength(2);
+  });
 });

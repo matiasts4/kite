@@ -284,7 +284,8 @@
   overflow: hidden;
 }
 
-.installed-plugin-card__footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; }
+.installed-plugin-card__footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 4px; }
+.installed-plugin-card__open-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .installed-plugin-card__badges { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
 
 .installed-plugin-card__badge {

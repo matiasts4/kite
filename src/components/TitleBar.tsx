@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Bell, Copy, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
+import { Bell, Copy, Minus, PanelBottom, PanelLeft, PanelRight, Square, X } from 'lucide-react';
 import { springs, scale, eases } from '../motion/standard/tokens';
 import { windowControls } from '../lib/ipc';
+import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
 import { SubscriptionQuotaBadge } from './quota/SubscriptionQuotaBadge';
 import { SystemResourceBadge } from './telemetry/SystemResourceBadge';
 import { AgentUpdatesBadge } from './updates/AgentUpdatesBadge';
@@ -18,8 +19,10 @@ export interface TitleBarProps {
   onModeChange?: (mode: TitleBarMode) => void;
   sidebarVisible?: boolean;
   onToggleSidebar?: () => void;
+  sidebarPosition?: 'left' | 'right';
   browserVisible?: boolean;
   onToggleBrowser?: () => void;
+  dockPosition?: 'right' | 'bottom';
   operatorVisible?: boolean;
   onToggleOperator?: () => void;
   settingsOpen?: boolean;
@@ -142,8 +145,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onModeChange,
   sidebarVisible = true,
   onToggleSidebar,
+  sidebarPosition,
   browserVisible = false,
   onToggleBrowser,
+  dockPosition,
   operatorVisible = false,
   onToggleOperator,
   settingsOpen = false,
@@ -155,6 +160,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   activeEngine = null,
 }) => {
   const reducedMotion = Boolean(useReducedMotion());
+  const layoutStructure = useEffectiveLayoutStructure();
+  const resolvedSidebarPosition = sidebarPosition ?? layoutStructure.sidebarPosition;
+  const resolvedDockPosition = dockPosition ?? layoutStructure.dockPosition;
+  const SidebarToggleIcon = resolvedSidebarPosition === 'right' ? PanelRight : PanelLeft;
+  const DockToggleIcon = resolvedDockPosition === 'bottom' ? PanelBottom : PanelRight;
   const displayMode: VisibleTitleBarMode = activeMode === 'code' ? 'code' : 'chat';
   const [transitionMeta, setTransitionMeta] = useState<{
     mode: VisibleTitleBarMode;
@@ -300,13 +310,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             aria-pressed={sidebarVisible}
             data-rail-toggle
+            data-sidebar-position={resolvedSidebarPosition}
             className={`chrome-button${sidebarVisible ? ' chrome-button--selected' : ''}`}
             onClick={onToggleSidebar}
             title={sidebarVisible ? 'Hide sidebar' : 'Show sidebar'}
             aria-label={sidebarVisible ? 'Hide sidebar' : 'Show sidebar'}
             type="button"
           >
-            <Icon icon={PanelLeft} size={14} strokeWidth={1.75} />
+            <Icon icon={SidebarToggleIcon} size={14} strokeWidth={1.75} />
           </button>
         )}
       </div>
@@ -519,16 +530,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {/* App Browser / Side Panel Toggle Button */}
         {onToggleBrowser && (
           <button
-            aria-label="Side panel"
+            aria-label={resolvedDockPosition === 'bottom' ? 'Bottom panel' : 'Side panel'}
             aria-pressed={browserVisible}
             aria-keyshortcuts={platform === 'macos' ? 'Meta+Shift+B' : 'Control+Shift+B'}
             className={`chrome-button${browserVisible ? ' chrome-button--selected' : ''}`}
             data-testid="side-panel-toggle"
+            data-dock-position={resolvedDockPosition}
             onClick={onToggleBrowser}
-            title={`Side panel (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
+            title={`${resolvedDockPosition === 'bottom' ? 'Bottom panel' : 'Side panel'} (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
             type="button"
           >
-            <Icon icon={PanelRight} size={14} strokeWidth={1.75} />
+            <Icon icon={DockToggleIcon} size={14} strokeWidth={1.75} />
           </button>
         )}
 

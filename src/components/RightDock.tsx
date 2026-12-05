@@ -1,29 +1,94 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import type { PendingBrowserApproval } from '../types';
+import { listBrowserApprovals } from '../lib/ipc/browser';
+import {
+  getAndroidQaState,
+  isAndroidDeviceHubSidecar,
+  type AndroidQaStateResponse,
+} from '../lib/ipc/androidQa';
 import { BrowserView } from './views/BrowserView';
 import {
-  closeBrowserSurfaceSession,
+  closeBrowserScopeSurfaces,
   closeInactiveBrowserSurfaces,
   getBrowserSurfaceSession,
+  hideInactiveBrowserSurfaces,
+  requestAttachBrowserSurface,
 } from './views/browser/browserSurfaceRegistry';
-import { OPEN_RIGHT_DOCK_BROWSER_EVENT, consumePendingBrowserRequest } from '../lib/terminalLinkNav';
+import {
+  OPEN_RIGHT_DOCK_BROWSER_EVENT,
+  consumePendingBrowserRequest,
+  type OpenBrowserInDockRequest,
+} from '../lib/terminalLinkNav';
 import {
   OPEN_DIFFS_EVENT,
   OPEN_RIGHT_DOCK_DIFFS_EVENT,
   peekPendingDiffPreview,
 } from '../lib/diffPreviewNav';
-import { openFileInRightDock, peekPendingFilePreview } from '../lib/filePreviewNav';
+import {
+  OPEN_RIGHT_DOCK_FILE_EVENT,
+  openFileInRightDock,
+  peekPendingFilePreview,
+} from '../lib/filePreviewNav';
+import {
+  builtInPanelRegistry,
+  type BuiltInPanelId,
+} from '../lib/panels/builtInPanels';
+import {
+  dispatchPanelCommand,
+  isLegacyShimEventActive,
+  subscribePanelCommands,
+  type ResolvedPanelCommand,
+} from '../lib/panels/panelCommands';
 const FilesView = React.lazy(() =>
   import('./views/FilesView').then((m) => ({ default: m.FilesView }))
 );
 const DiffsView = React.lazy(() =>
   import('./views/diffs/DiffsView').then((m) => ({ default: m.DiffsView }))
 );
+const DockTerminalView = React.lazy(() =>
+  import('./views/DockTerminalView').then((m) => ({
+    default: m.DockTerminalView,
+  }))
+);
+const QuotasTelemetryPanel = React.lazy(() =>
+  import('./views/panels/QuotasTelemetryPanel').then((m) => ({
+    default: m.QuotasTelemetryPanel,
+  }))
+);
+const SkillsLauncherPanel = React.lazy(() =>
+  import('./views/panels/SkillsLauncherPanel').then((m) => ({
+    default: m.SkillsLauncherPanel,
+  }))
+);
+const OddTrackerPanel = React.lazy(() =>
+  import('./views/panels/OddTrackerPanel').then((m) => ({
+    default: m.OddTrackerPanel,
+  }))
+);
+const ShowPanel = React.lazy(() =>
+  import('./mods/show/ShowPanel').then((m) => ({
+    default: m.ShowPanel,
+  }))
+);
+import { useDockAvailableMods } from '../lib/mods/useRegionMods';
+import { dispatchModIntent } from '../lib/mods/modIntentDispatcher';
+import {
+  MOD_REGISTRY_CHANGED_EVENT,
+  getRegisteredModById,
+} from '../lib/mods/modRegistry';
+import type { ActiveRegionMod, ModWidgetAction } from '../lib/mods/modTypes';
+import type { ModRuntimeDataContext } from './mods/DeclarativeModRenderer';
+import { OPEN_MOD_TAB_EVENT, RegionModHost } from './mods/RegionModHost';
+import { OPEN_SHOW_PANE_EVENT, subscribeShowUpdated } from '../lib/ipc/showCanvas';
 import { TicketsView } from './views/TicketsView';
 import { PromptsView } from './views/PromptsView';
-import { SidePanelAppsView } from './views/SidePanelAppsView';
 import { SidecarPanelView } from './views/SidecarPanelView';
-import { AgentDashboardView } from './views/apps/AgentDashboardView';
-import { SubagentInspectorView } from './views/subagents/SubagentInspectorView';
+const SubagentInspectorView = React.lazy(() =>
+  import('./views/subagents/SubagentInspectorView').then((m) => ({
+    default: m.SubagentInspectorView,
+  }))
+);
 import { VoiceTranscriptPane } from './views/voice/VoiceTranscriptPane';
 import {
   consumePendingVoiceTranscriptRequest,
@@ -31,7 +96,6 @@ import {
 } from './views/chat/VoiceTranscriptCard';
 import { AgentStatusIndicator } from './ui/AgentStatusIndicator';
 import { ErrorBoundary } from './ui/ErrorBoundary';
-import { getActiveAgentTerminals } from '../lib/terminalRegistry';
 import {
   OPEN_RIGHT_DOCK_SUBAGENT_EVENT,
   consumePendingSubagentRequest,
@@ -40,9 +104,11 @@ import {
 import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
   consumePendingSidecarRequest,
+  openSidecarInRightDock,
   registerKnownSidecars,
   type OpenRightDockSidecarDetail,
 } from '../lib/sidecarNav';
+import { NATIVE_SWARM_SIDECAR_ID } from '../lib/ipc/nativeSwarm';
 import {
   listUiSidecars,
   pluginMcpAppListEntrypoints,
@@ -53,30 +119,49 @@ import {
 import { McpAppFrame } from './views/plugins/McpAppFrame';
 import { loadChatThread } from '../lib/ipc/chat';
 import { countRunningSubagents } from './views/chat/hooks/useSubagentEvents';
-import { AnimatePresence, motion } from 'motion/react';
-import { MOTION_EXIT_MS } from '../motion/contract';
-import { surfaceMotion } from '../motion/standard/surfaces';
+import { prefersReducedMotion } from '../motion/contract';
 import type { Workspace } from '../types';
 import {
   CloseGlyph,
   PlusGlyph,
   Maximize2Glyph,
   Minimize2Glyph,
+  RowsGlyph,
 } from './dockIcons';
 import {
-  type SidePanelAppId,
+  getActiveTemplateState,
+  resetLayoutResizeOverrides,
+  setLayoutResizeOverride,
+} from '../lib/templates/templateRuntime';
+import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
+import {
   type RightDockTabKind,
+  type StandardMenuTabKind,
   type DockTabItem,
   type TabResolvedDef,
-  loadInitialTabs,
-  persistTabs,
   computeResponsiveDockWidth,
-  loadInitialWidth,
-  persistWidth,
   resolveTabDef,
-  STANDARD_MENU_TABS,
-  APP_MENU_TABS,
 } from './dock/dockConfig';
+import {
+  DEFAULT_SIDE_DOCK_SPLIT_RATIO_PCT,
+  MAX_SIDE_DOCK_SPLIT_RATIO_PCT,
+  MIN_SIDE_DOCK_SPLIT_RATIO_PCT,
+  type DockScopeKey,
+  ensureDockScopeTab,
+  openOrCreateDockTerminalTab,
+  resolveDockScopeKey,
+  resolveScopedDockWidth,
+  setDockScopeFullScreen,
+  setDockScopeWidth,
+  setSideDockSecondaryTab,
+  setSideDockSplit,
+  setSideDockSplitRatio,
+  toggleSideDockSplit,
+  updateDockScopeTabs,
+  updateDockTerminalTab,
+  useDockScopeState,
+} from './dock/dockScopeStore';
+import { releaseTerminal } from './views/terminal/terminalSessionRegistry';
 import {
   type TabBox,
   TAB_GAP,
@@ -89,41 +174,382 @@ import {
 } from './dock/dockTabPhysics';
 import { DockNewTabMenu } from './dock/DockNewTabMenu';
 
-export type { SidePanelAppId, RightDockTabKind, DockTabItem };
+export type { RightDockTabKind, DockTabItem };
 export type RightDockTab = RightDockTabKind;
+
+const DOCK_OPEN_TRANSITION_MS = 180;
+const DOCK_CLOSE_TRANSITION_MS = 150;
+const DOCK_WIDTH_TRANSITION_MS = 180;
+const SUBAGENT_COUNT_FALLBACK_DELAY_MS = 240;
+
+type DockMotionPhase = 'closed' | 'entering' | 'open' | 'closing';
 
 export interface RightDockProps {
   visible: boolean;
   onClose: () => void;
   workspaceId: string | null;
   selectedThreadId?: string | null;
+  scopeKey?: DockScopeKey;
   activeSubagentsCount?: number;
   isOccluded?: boolean;
   workspaces?: Workspace[];
   onSelectWorkspace?: (id: string) => void;
   onStartAgent?: () => void;
+  activeLayoutId?: string;
+  seededDockRatioPct?: number;
+  layoutResizeWidthPx?: number;
+  modRuntimeData?: ModRuntimeDataContext;
+  onModAction?: (action: ModWidgetAction) => void;
+}
+
+const FALLBACK_MOD_DATA: ModRuntimeDataContext = {
+  workspaceName: 'Workspace',
+  workspaceChangedCount: 0,
+  agentsTotalCount: 0,
+  agentsRunningCount: 0,
+  agentsNeedsYouCount: 0,
+  threadsTotalCount: 0,
+  threadsActiveTitle: 'Sin hilo activo',
+  quotasSummaryPct: null,
+  quotasStatusTone: 'neutral',
+  quotasActiveLabel: 'Sin datos',
+  tasksPendingCount: 0,
+  tasksInProgressCount: 0,
+  tasksCompletedCount: 0,
+  sessionElapsedLabel: '0m',
+  skillsTotalCount: 0,
+};
+
+interface RightDockPanelRenderContext {
+  tab: DockTabItem;
+  effectiveScopeKey: DockScopeKey;
+  scopeKey?: DockScopeKey;
+  effectiveWorkspaceId: string | null;
+  selectedThreadId: string | null;
+  isOccluded: boolean;
+  dragging: boolean;
+  isResizingOrGliding: boolean;
+  workspaces: Workspace[];
+  onSelectWorkspace?: (id: string) => void;
+  onStartAgent?: () => void;
+  requestedSubagentTarget: OpenRightDockSubagentDetail | null;
+  onClearSubagentTarget: () => void;
+  requestedVoiceCallId: string | null;
+  requestedVoiceThreadId: string | null;
+  onOpenFileInEditor: (filePath: string) => void;
+  onOpenBrowserUrl: (url: string) => void;
+  onRenameTerminalTab: (tabId: string, nextTitle: string) => void;
+  onChangeTerminalEngine: (tabId: string, currentSessionId: string, nextEngine: string) => void;
+  onNewTerminalTab: () => void;
+  modRuntimeData: ModRuntimeDataContext;
+  onModAction: (action: ModWidgetAction) => void;
+}
+
+const PANEL_VIEW_RENDERERS: Record<
+  BuiltInPanelId,
+  (ctx: RightDockPanelRenderContext) => React.ReactNode
+> = {
+  agents: (ctx) => (
+    <React.Suspense fallback={null}>
+      <SubagentInspectorView
+        workspaceId={ctx.effectiveWorkspaceId}
+        workspaces={ctx.workspaces}
+        selectedThreadId={ctx.selectedThreadId}
+        requestedTarget={ctx.requestedSubagentTarget}
+        onClearTarget={ctx.onClearSubagentTarget}
+        onStartAgent={ctx.onStartAgent}
+      />
+    </React.Suspense>
+  ),
+  browser: (ctx) => (
+    <BrowserView
+      workspaceId={ctx.effectiveWorkspaceId}
+      scopeKey={ctx.scopeKey ?? null}
+      isOccluded={ctx.isOccluded}
+    />
+  ),
+  files: (ctx) => (
+    <React.Suspense fallback={null}>
+      <FilesView
+        key={ctx.effectiveScopeKey}
+        scopeKey={ctx.effectiveScopeKey}
+        workspaceId={ctx.effectiveWorkspaceId}
+        workspaces={ctx.workspaces}
+        onSelectWorkspace={ctx.onSelectWorkspace}
+      />
+    </React.Suspense>
+  ),
+  diffs: (ctx) => (
+    <React.Suspense fallback={null}>
+      <DiffsView
+        key={ctx.effectiveScopeKey}
+        scopeKey={ctx.effectiveScopeKey}
+        workspaceId={ctx.effectiveWorkspaceId}
+        workspaces={ctx.workspaces}
+        onSelectWorkspace={ctx.onSelectWorkspace}
+        onOpenFileInEditor={ctx.onOpenFileInEditor}
+      />
+    </React.Suspense>
+  ),
+  terminal: (ctx) => {
+    const sessionId = ctx.tab.terminalSessionId?.trim();
+    if (!sessionId) return null;
+    const activeWorkspace = ctx.workspaces.find((w) => w.id === ctx.effectiveWorkspaceId);
+    return (
+      <React.Suspense fallback={null}>
+        <DockTerminalView
+          key={sessionId}
+          tabId={ctx.tab.id}
+          sessionId={sessionId}
+          title={ctx.tab.title?.trim() || 'Terminal'}
+          engine={ctx.tab.terminalEngine?.trim() || 'powershell'}
+          workspaceId={ctx.effectiveWorkspaceId}
+          workspaceName={activeWorkspace?.displayName ?? null}
+          isFocused={!ctx.isOccluded && !ctx.dragging}
+          isResizingOrGliding={ctx.isResizingOrGliding}
+          onRenameTab={(nextTitle) => ctx.onRenameTerminalTab(ctx.tab.id, nextTitle)}
+          onChangeEngine={(nextEngine) =>
+            ctx.onChangeTerminalEngine(ctx.tab.id, sessionId, nextEngine)
+          }
+          onNewTerminalTab={ctx.onNewTerminalTab}
+        />
+      </React.Suspense>
+    );
+  },
+  tasks: (ctx) => (
+    <div className="app-browser-sidebar__tasks">
+      <TicketsView
+        workspaces={ctx.workspaces}
+        selectedWorkspaceId={ctx.effectiveWorkspaceId}
+      />
+    </div>
+  ),
+  prompts: () => (
+    <div className="app-browser-sidebar__prompts">
+      <PromptsView />
+    </div>
+  ),
+  'voice-transcript': (ctx) => (
+    <VoiceTranscriptPane
+      callId={ctx.requestedVoiceCallId}
+      threadId={ctx.requestedVoiceThreadId ?? ctx.selectedThreadId}
+    />
+  ),
+  quotas: (ctx) => (
+    <React.Suspense fallback={null}>
+      <QuotasTelemetryPanel workspaceId={ctx.effectiveWorkspaceId} />
+    </React.Suspense>
+  ),
+  skills: (ctx) => (
+    <React.Suspense fallback={null}>
+      <SkillsLauncherPanel
+        workspaceId={ctx.effectiveWorkspaceId}
+        onInsertTrigger={(triggerText, skill) => {
+          if (typeof window === 'undefined') return;
+          window.dispatchEvent(
+            new CustomEvent('kite:insert-prompt', {
+              detail: {
+                text: triggerText,
+                source: 'skills-launcher',
+                skillId: skill.id,
+                title: skill.name,
+              },
+            })
+          );
+        }}
+      />
+    </React.Suspense>
+  ),
+  'odd-tracker': (ctx) => (
+    <React.Suspense fallback={null}>
+      <OddTrackerPanel
+        workspaceId={ctx.effectiveWorkspaceId}
+        onOpenFile={ctx.onOpenFileInEditor}
+      />
+    </React.Suspense>
+  ),
+  show: (ctx) => (
+    <React.Suspense fallback={null}>
+      <ShowPanel
+        threadId={ctx.selectedThreadId}
+        onOpenBrowserUrl={(url) => ctx.onOpenBrowserUrl(url)}
+      />
+    </React.Suspense>
+  ),
+  sidecar: (ctx) =>
+    ctx.tab.sidecarId ? (
+      <SidecarPanelView
+        key={`${ctx.effectiveScopeKey}:${ctx.tab.id}`}
+        sidecarId={ctx.tab.sidecarId}
+        viewPath={ctx.tab.viewPath ?? undefined}
+        title={ctx.tab.title ?? undefined}
+        workspaceId={ctx.effectiveWorkspaceId}
+        isResizing={ctx.dragging}
+        selectedThreadId={ctx.selectedThreadId}
+        onOpenFileInEditor={ctx.onOpenFileInEditor}
+      />
+    ) : null,
+  'mcp-app': (ctx) =>
+    ctx.tab.mcpAppSpec ? (
+      <McpAppFrame
+        key={`${ctx.effectiveScopeKey}:${ctx.tab.id}`}
+        serverName={ctx.tab.mcpAppSpec.serverName}
+        resourceUri={ctx.tab.mcpAppSpec.resourceUri}
+        toolName={ctx.tab.mcpAppSpec.toolName}
+        title={
+          ctx.tab.title ||
+          ctx.tab.mcpAppSpec.title ||
+          ctx.tab.mcpAppSpec.toolName
+        }
+        mode="dock"
+        workspaceId={ctx.effectiveWorkspaceId}
+        isResizing={ctx.dragging}
+      />
+    ) : (
+      <div className="ui-status-notice">
+        <div className="ui-status-notice__copy">
+          <p className="ui-status-notice__title">
+            {ctx.tab.title || 'MCP App'}
+          </p>
+          <p className="ui-status-notice__message">
+            MCP App view is not configured for this tab.
+          </p>
+        </div>
+      </div>
+    ),
+  mod: (ctx) =>
+    ctx.tab.modId ? (
+      <RegionModHost
+        region="right-dock"
+        modId={ctx.tab.modId}
+        data={ctx.modRuntimeData}
+        onAction={ctx.onModAction}
+        workspaceId={ctx.effectiveWorkspaceId}
+        threadId={ctx.selectedThreadId}
+        onOpenFile={ctx.onOpenFileInEditor}
+      />
+    ) : null,
+};
+
+function renderRegisteredPanelBody(
+  tab: DockTabItem,
+  ctx: RightDockPanelRenderContext
+): React.ReactNode {
+  const def = builtInPanelRegistry.resolveForTab(tab);
+  if (!def) return null;
+  const renderer = PANEL_VIEW_RENDERERS[def.id as BuiltInPanelId];
+  return renderer ? renderer(ctx) : null;
 }
 
 const RightDockInner: React.FC<RightDockProps> = ({
   visible,
+  onClose,
   workspaceId,
   selectedThreadId = null,
+  scopeKey,
   activeSubagentsCount,
   isOccluded = false,
   workspaces = [],
   onSelectWorkspace,
   onStartAgent,
+  activeLayoutId,
+  seededDockRatioPct,
+  layoutResizeWidthPx,
+  modRuntimeData,
+  onModAction,
 }) => {
-  const [initial] = useState(() => loadInitialTabs());
-  const [tabs, setTabs] = useState<DockTabItem[]>(initial.tabs);
-  const [activeTabId, setActiveTabId] = useState<string>(initial.activeTabId);
+  const enabledDockMods = useDockAvailableMods();
+  const menuDockMods = useMemo(
+    () =>
+      enabledDockMods.filter(
+        (entry) =>
+          entry.manifest.id !== 'quotas' &&
+          entry.manifest.id !== 'skills' &&
+          entry.manifest.id !== 'odd-tracker' &&
+          entry.manifest.id !== 'show'
+      ),
+    [enabledDockMods]
+  );
+  const resolvedModData = modRuntimeData ?? FALLBACK_MOD_DATA;
+  const resolvedModAction = useCallback(
+    (action: ModWidgetAction) => {
+      if (onModAction) {
+        onModAction(action);
+        return;
+      }
+      if (action.startsWith('panel.open:')) {
+        const panelId = action.slice('panel.open:'.length);
+        dispatchPanelCommand({
+          type: 'panel.open',
+          panelId,
+          region: 'right-dock',
+          source: 'mod-widget',
+        });
+      }
+    },
+    [onModAction]
+  );
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const effectiveScopeKey: DockScopeKey = scopeKey ?? 'code';
+  const effectiveScopeKeyRef = useRef<DockScopeKey>(effectiveScopeKey);
+  effectiveScopeKeyRef.current = effectiveScopeKey;
+
+  const scopeState = useDockScopeState(effectiveScopeKey);
+  const tabs = scopeState.tabs;
+  const activeTabId = scopeState.activeTabId;
+  const isFullScreen = scopeState.isFullScreen;
+
+  const setTabs = useCallback(
+    (updater: React.SetStateAction<DockTabItem[]>, targetScope?: DockScopeKey) => {
+      const target = targetScope ?? effectiveScopeKeyRef.current;
+      updateDockScopeTabs(target, (prevTabs, prevActiveId) => {
+        const nextTabs = typeof updater === 'function' ? updater(prevTabs) : updater;
+        return { tabs: nextTabs, activeTabId: prevActiveId };
+      });
+    },
+    []
+  );
+
+  const setActiveTabId = useCallback(
+    (nextTabId: string, targetScope?: DockScopeKey) => {
+      const target = targetScope ?? effectiveScopeKeyRef.current;
+      updateDockScopeTabs(target, (prevTabs) => ({
+        tabs: prevTabs,
+        activeTabId: nextTabId,
+      }));
+    },
+    []
+  );
+
+  const setIsFullScreen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setDockScopeFullScreen(effectiveScopeKeyRef.current, next);
+    },
+    []
+  );
+
   const [requestedSubagentTarget, setRequestedSubagentTarget] =
     useState<OpenRightDockSubagentDetail | null>(null);
   const [liveSubagentsCount, setLiveSubagentsCount] = useState<number>(0);
+  const [browserAttention, setBrowserAttention] = useState<{
+    pendingCount: number;
+    pausedCount: number;
+    activeCount: number;
+  }>({ pendingCount: 0, pausedCount: 0, activeCount: 0 });
+  const [androidAttention, setAndroidAttention] = useState<{
+    pausedCount: number;
+    activeCount: number;
+  }>({ pausedCount: 0, activeCount: 0 });
   const trackedSubagentThreadId = requestedSubagentTarget?.threadId ?? selectedThreadId;
   const trackedSubagentThreadIdRef = useRef<string | null>(trackedSubagentThreadId);
   trackedSubagentThreadIdRef.current = trackedSubagentThreadId;
   const prevSelectedThreadIdRef = useRef<string | null>(selectedThreadId);
+  const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
+  selectedThreadIdRef.current = selectedThreadId;
+  const autoOpenedNativeSwarmsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (prevSelectedThreadIdRef.current === selectedThreadId) return;
@@ -133,7 +559,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
       return prev.threadId === selectedThreadId ? prev : null;
     });
   }, [selectedThreadId]);
-  const [panelWidth, setPanelWidth] = useState<number>(() => loadInitialWidth());
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1366
   );
@@ -143,14 +568,50 @@ const RightDockInner: React.FC<RightDockProps> = ({
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
-  const effectivePanelWidth = computeResponsiveDockWidth(panelWidth, viewportWidth);
+  const layoutStructure = useEffectiveLayoutStructure();
+  const effectiveLayoutId = (() => {
+    if (activeLayoutId && activeLayoutId.trim()) return activeLayoutId.trim();
+    const state = getActiveTemplateState();
+    return state.previewTemplateManifest?.id ?? state.activeTemplate.id;
+  })();
+  const effectiveLayoutIdRef = useRef(effectiveLayoutId);
+  effectiveLayoutIdRef.current = effectiveLayoutId;
+
+  const [draggingWidth, setDraggingWidth] = useState<number | null>(null);
+  const effectiveSeedRatioPct = seededDockRatioPct ?? layoutStructure.proportions.dockRatioPct;
+  const effectiveResizeWidthPx = layoutResizeWidthPx ?? layoutStructure.resizeOverrides.sideDockWidthPx;
+  const storedPanelWidth = (() => {
+    if (effectiveLayoutId !== 'default') {
+      if (typeof effectiveResizeWidthPx === 'number' && Number.isFinite(effectiveResizeWidthPx)) {
+        return computeResponsiveDockWidth(effectiveResizeWidthPx, viewportWidth);
+      }
+      if (typeof effectiveSeedRatioPct === 'number' && Number.isFinite(effectiveSeedRatioPct)) {
+        return computeResponsiveDockWidth(
+          Math.round((effectiveSeedRatioPct / 100) * viewportWidth),
+          viewportWidth
+        );
+      }
+    }
+    return resolveScopedDockWidth(scopeState, viewportWidth);
+  })();
+  const effectivePanelWidth = draggingWidth ?? storedPanelWidth;
   const [dragging, setDragging] = useState(false);
   const widthRef = useRef(effectivePanelWidth);
   widthRef.current = effectivePanelWidth;
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const splitRatioRef = useRef(scopeState.sideDockSplit.ratioPct);
+  splitRatioRef.current = draggingSplitRatio ?? scopeState.sideDockSplit.ratioPct;
 
-  const [isFullScreen, setIsFullScreen] = useState(false);
   const [isNewTabMenuOpen, setIsNewTabMenuOpen] = useState(false);
   const [highlightedMenuId, setHighlightedMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraggingWidth(null);
+    setDragging(false);
+    setIsNewTabMenuOpen(false);
+  }, [effectiveScopeKey]);
   const [uiSidecars, setUiSidecars] = useState<SidecarStatusSnapshot[]>([]);
   const [mcpAppEntrypoints, setMcpAppEntrypoints] = useState<McpAppEntrypointDto[]>([]);
   const uiSidecarsRef = useRef<SidecarStatusSnapshot[]>(uiSidecars);
@@ -183,6 +644,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
     return workspaces?.[0]?.id ?? null;
   }, [workspaceId, savedWorkspaceId, workspaces]);
+  const effectiveWorkspaceIdRef = useRef<string | null>(effectiveWorkspaceId);
+  effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
 
   useEffect(() => {
     if (visible && !workspaceId && effectiveWorkspaceId && onSelectWorkspace) {
@@ -190,11 +653,15 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
   }, [visible, workspaceId, effectiveWorkspaceId, onSelectWorkspace]);
 
-  // Destroy dormant WebView2 browser surfaces belonging to inactive workspaces.
+  // Park inactive thread browsers offscreen (keeping processes alive with trimmed memory),
+  // and close dormant Code-mode browser surfaces belonging to inactive workspaces.
   useEffect(() => {
-    if (!visible && !workspaceId) return;
-    void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
-  }, [visible, workspaceId, effectiveWorkspaceId]);
+    if (!visible && !workspaceId && effectiveScopeKey === 'code') return;
+    hideInactiveBrowserSurfaces(effectiveWorkspaceId, effectiveScopeKey);
+    if (effectiveScopeKey === 'code') {
+      void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
+    }
+  }, [visible, workspaceId, effectiveWorkspaceId, effectiveScopeKey]);
 
   const refreshUiSidecars = useCallback(async () => {
     try {
@@ -215,17 +682,24 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
   }, [effectiveWorkspaceId]);
 
+  const lastSidecarsWorkspaceRef = useRef<string | null | undefined>(undefined);
+  const lastReportedSubagentThreadRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!visible) return;
-    void refreshUiSidecars();
+    if (lastSidecarsWorkspaceRef.current !== effectiveWorkspaceId || isNewTabMenuOpen) {
+      lastSidecarsWorkspaceRef.current = effectiveWorkspaceId;
+      void refreshUiSidecars();
+    }
     const handlePluginsUpdated = () => {
+      lastSidecarsWorkspaceRef.current = effectiveWorkspaceId;
       void refreshUiSidecars();
     };
     window.addEventListener('kite:plugins-updated', handlePluginsUpdated);
     return () => {
       window.removeEventListener('kite:plugins-updated', handlePluginsUpdated);
     };
-  }, [visible, isNewTabMenuOpen, refreshUiSidecars]);
+  }, [visible, isNewTabMenuOpen, effectiveWorkspaceId, refreshUiSidecars]);
 
   useEffect(() => {
     if (!visible || !isNewTabMenuOpen) return;
@@ -241,8 +715,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
   const allMenuItems = useMemo(
     () => [
-      ...STANDARD_MENU_TABS.map((t) => ({ id: `std-${t.kind}`, kind: t.kind, type: 'standard' as const })),
-      ...APP_MENU_TABS.map((t) => ({ id: `app-${t.appId}`, appId: t.appId, type: 'app' as const })),
+      ...builtInPanelRegistry.getStandardMenuPanels().map((def) => ({
+        id: `std-${def.kind}`,
+        kind: def.kind as StandardMenuTabKind,
+        type: 'standard' as const,
+      })),
       ...uiSidecars.map((s) => ({
         id: `sidecar-${s.namespacedId}`,
         sidecar: s,
@@ -253,8 +730,17 @@ const RightDockInner: React.FC<RightDockProps> = ({
         entry,
         type: 'mcp-app' as const,
       })),
+      ...menuDockMods.map((entry) => ({
+        id: `mod-${entry.manifest.id}`,
+        entry,
+        type: 'mod' as const,
+      })),
+      {
+        id: 'mod-explore',
+        type: 'explore-mods' as const,
+      },
     ],
-    [uiSidecars, mcpAppEntrypoints]
+    [uiSidecars, mcpAppEntrypoints, menuDockMods]
   );
 
   // Set inert on background siblings while maximized/fullscreen
@@ -293,26 +779,48 @@ const RightDockInner: React.FC<RightDockProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isFullScreen]);
 
-  // Dynamic active agents count for Dashboard badge
-  const [activeAgentsCount, setActiveAgentsCount] = useState<number>(() => {
-    const active = getActiveAgentTerminals();
-    return active.length;
-  });
+  // Live running / waiting / unread summary emitted by the unified Agents view
+  const [agentsDockSummary, setAgentsDockSummary] = useState<{
+    runningCount: number;
+    waitingCount: number;
+    unreadCount: number;
+  }>({ runningCount: 0, waitingCount: 0, unreadCount: 0 });
 
   useEffect(() => {
-    if (!visible) return;
-    const update = () => {
-      const nextCount = getActiveAgentTerminals().length;
-      setActiveAgentsCount((prev) => (prev === nextCount ? prev : nextCount));
+    const onAgentsSummary = (e: Event) => {
+      const custom = e as CustomEvent<{
+        runningCount?: number;
+        waitingCount?: number;
+        unreadCount?: number;
+      }>;
+      const d = custom.detail;
+      if (!d) return;
+      setAgentsDockSummary((prev) => {
+        const nextRunning =
+          typeof d.runningCount === 'number' ? Math.max(0, d.runningCount) : prev.runningCount;
+        const nextWaiting =
+          typeof d.waitingCount === 'number' ? Math.max(0, d.waitingCount) : prev.waitingCount;
+        const nextUnread =
+          typeof d.unreadCount === 'number' ? Math.max(0, d.unreadCount) : prev.unreadCount;
+        if (
+          prev.runningCount === nextRunning &&
+          prev.waitingCount === nextWaiting &&
+          prev.unreadCount === nextUnread
+        ) {
+          return prev;
+        }
+        return {
+          runningCount: nextRunning,
+          waitingCount: nextWaiting,
+          unreadCount: nextUnread,
+        };
+      });
     };
-    update();
-    window.addEventListener('kite:terminal-agent-update', update);
-    const interval = window.setInterval(update, 2000);
+    window.addEventListener('kite:agents-dock-summary', onAgentsSummary);
     return () => {
-      window.removeEventListener('kite:terminal-agent-update', update);
-      window.clearInterval(interval);
+      window.removeEventListener('kite:agents-dock-summary', onAgentsSummary);
     };
-  }, [visible]);
+  }, []);
 
   const [requestedVoiceCallId, setRequestedVoiceCallId] = useState<string | null>(null);
   const [requestedVoiceThreadId, setRequestedVoiceThreadId] = useState<string | null>(null);
@@ -348,44 +856,83 @@ const RightDockInner: React.FC<RightDockProps> = ({
     return () => window.removeEventListener('kite:open-voice-transcript', handleOpenVoiceTranscript);
   }, []);
 
+  const handleOpenFile = useCallback(() => {
+    setTabs((prev) => {
+      if (!prev.some((t) => t.id === 'files')) {
+        return [...prev, { id: 'files', kind: 'files' }];
+      }
+      return prev;
+    });
+    setActiveTabId('files');
+  }, [setTabs, setActiveTabId]);
+
   // Listen for open-right-dock-file to switch to the files tab
   useEffect(() => {
-    const handleOpenFile = () => {
-      setTabs((prev) => {
-        if (!prev.some((t) => t.id === 'files')) {
-          return [...prev, { id: 'files', kind: 'files' }];
-        }
-        return prev;
-      });
-      setActiveTabId('files');
+    const onLegacyOpenFile = () => {
+      if (isLegacyShimEventActive(OPEN_RIGHT_DOCK_FILE_EVENT)) return;
+      handleOpenFile();
     };
     if (peekPendingFilePreview()) {
       handleOpenFile();
     }
-    window.addEventListener('kite:open-right-dock-file', handleOpenFile);
-    return () => window.removeEventListener('kite:open-right-dock-file', handleOpenFile);
-  }, []);
+    window.addEventListener(OPEN_RIGHT_DOCK_FILE_EVENT, onLegacyOpenFile);
+    return () => window.removeEventListener(OPEN_RIGHT_DOCK_FILE_EVENT, onLegacyOpenFile);
+  }, [handleOpenFile]);
 
-  // Listen for open-right-dock-browser event to switch to or open the browser tab and load URL
+  // Listen for open-right-dock-tasks to switch to or open the tasks tab
   useEffect(() => {
-    const applyBrowserRequest = (detail?: { url?: string; workspaceId?: string | null }) => {
+    const handleOpenTasks = () => {
       setTabs((prev) => {
-        if (!prev.some((t) => t.id === 'browser')) {
-          return [...prev, { id: 'browser', kind: 'browser' }];
+        if (!prev.some((t) => t.id === 'tasks')) {
+          return [...prev, { id: 'tasks', kind: 'tasks' }];
         }
         return prev;
       });
-      setActiveTabId('browser');
+      setActiveTabId('tasks');
+    };
+    window.addEventListener('kite:open-right-dock-tasks', handleOpenTasks);
+    return () => window.removeEventListener('kite:open-right-dock-tasks', handleOpenTasks);
+  }, [setTabs, setActiveTabId]);
 
-      if (detail?.url) {
+  const applyBrowserRequest = useCallback(
+    (detail?: OpenBrowserInDockRequest) => {
+      const targetThreadId = detail?.threadId ?? detail?.surface?.ownerThreadId ?? null;
+      const isCodeActive = effectiveScopeKeyRef.current === 'code';
+      const isAgentSurfaceReveal = Boolean(detail?.surface || detail?.surfaceId);
+      const targetScope: DockScopeKey =
+        targetThreadId && !(isCodeActive && isAgentSurfaceReveal)
+          ? resolveDockScopeKey('chat', targetThreadId)
+          : effectiveScopeKeyRef.current;
+
+      ensureDockScopeTab(targetScope, { id: 'browser', kind: 'browser' }, { activate: true });
+
+      if (detail?.surface || detail?.surfaceId) {
+        if (targetScope === effectiveScopeKeyRef.current) {
+          requestAttachBrowserSurface({
+            surfaceId: detail.surfaceId,
+            surface: detail.surface,
+            ownerThreadId: isCodeActive ? null : targetThreadId,
+            scopeKey: targetScope,
+          });
+        } else if (detail.surface) {
+          const targetWorkspaceId = detail.workspaceId ?? effectiveWorkspaceId;
+          const session = getBrowserSurfaceSession(targetWorkspaceId, targetScope);
+          void session.attachSurface(detail.surface);
+        }
+      } else if (detail?.url) {
         const targetWorkspaceId = detail?.workspaceId ?? effectiveWorkspaceId;
-        const session = getBrowserSurfaceSession(targetWorkspaceId);
+        const session = getBrowserSurfaceSession(targetWorkspaceId, targetScope);
         void session.openAddress(detail.url);
       }
-    };
+    },
+    [effectiveWorkspaceId]
+  );
 
+  // Listen for open-right-dock-browser event to switch to or open the browser tab and load URL or attach agent surface
+  useEffect(() => {
     const handleOpenBrowser = (e: Event) => {
-      const custom = e as CustomEvent<{ url?: string; workspaceId?: string | null }>;
+      if (isLegacyShimEventActive(OPEN_RIGHT_DOCK_BROWSER_EVENT)) return;
+      const custom = e as CustomEvent<OpenBrowserInDockRequest>;
       consumePendingBrowserRequest();
       applyBrowserRequest(custom.detail);
     };
@@ -397,10 +944,12 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
     window.addEventListener(OPEN_RIGHT_DOCK_BROWSER_EVENT, handleOpenBrowser);
     return () => window.removeEventListener(OPEN_RIGHT_DOCK_BROWSER_EVENT, handleOpenBrowser);
-  }, [effectiveWorkspaceId]);
+  }, [applyBrowserRequest]);
 
   const tabsRef = useRef<DockTabItem[]>(tabs);
   tabsRef.current = tabs;
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   const openOrFocusSidecarTab = useCallback((detail: OpenRightDockSidecarDetail) => {
     const rawId = detail.sidecarId?.trim();
@@ -476,6 +1025,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   // Listen for open-right-dock-sidecar event and consume any queued mount request
   useEffect(() => {
     const handleOpenSidecar = (e: Event) => {
+      if (isLegacyShimEventActive(OPEN_RIGHT_DOCK_SIDECAR_EVENT)) return;
       const custom = e as CustomEvent<OpenRightDockSidecarDetail>;
       consumePendingSidecarRequest();
       if (custom.detail?.sidecarId) {
@@ -495,6 +1045,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   // Listen for open-right-dock-diffs event to switch to or open diffs tab
   useEffect(() => {
     const handleOpenDiffs = () => {
+      if (isLegacyShimEventActive(OPEN_RIGHT_DOCK_DIFFS_EVENT)) return;
       setTabs((prev) => {
         if (!prev.some((t) => t.id === 'diffs')) {
           return [...prev, { id: 'diffs', kind: 'diffs' }];
@@ -504,7 +1055,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
       setActiveTabId('diffs');
     };
     if (peekPendingDiffPreview()) {
-      handleOpenDiffs();
+      setTabs((prev) => {
+        if (!prev.some((t) => t.id === 'diffs')) {
+          return [...prev, { id: 'diffs', kind: 'diffs' }];
+        }
+        return prev;
+      });
+      setActiveTabId('diffs');
     }
     window.addEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, handleOpenDiffs);
     window.addEventListener(OPEN_DIFFS_EVENT, handleOpenDiffs);
@@ -512,11 +1069,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
       window.removeEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, handleOpenDiffs);
       window.removeEventListener(OPEN_DIFFS_EVENT, handleOpenDiffs);
     };
-  }, []);
+  }, [setTabs, setActiveTabId]);
 
-  // Shortcut Ctrl+Alt+D to open or focus diffs tab, Ctrl+Alt+S for subagents tab
+  // Shortcut Ctrl+Alt+D to open or focus diffs tab, Ctrl+Alt+S for pinned Agents tab
   useEffect(() => {
-    const handleOpenSubagents = (e?: Event) => {
+    const handleOpenAgents = (e?: Event) => {
       const custom = e as CustomEvent<OpenRightDockSubagentDetail> | undefined;
       const pending = consumePendingSubagentRequest();
       const target = custom?.detail ?? pending ?? null;
@@ -524,27 +1081,43 @@ const RightDockInner: React.FC<RightDockProps> = ({
         setRequestedSubagentTarget(target);
       }
       setTabs((prev) => {
-        if (!prev.some((t) => t.id === 'subagents')) {
-          return [...prev, { id: 'subagents', kind: 'subagents' }];
+        if (!prev.some((t) => t.id === 'agents')) {
+          return [{ id: 'agents', kind: 'agents' }, ...prev];
         }
         return prev;
       });
-      setActiveTabId('subagents');
+      setActiveTabId('agents');
     };
 
     const handleGlobalShortcuts = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === 'd' || e.key === 'D')) {
         e.preventDefault();
-        setTabs((prev) => {
-          if (!prev.some((t) => t.id === 'diffs')) {
-            return [...prev, { id: 'diffs', kind: 'diffs' }];
-          }
-          return prev;
+        dispatchPanelCommand({
+          type: 'panel.open',
+          panelId: 'diffs',
+          region: 'right-dock',
+          source: 'shortcut',
         });
-        setActiveTabId('diffs');
       } else if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
-        handleOpenSubagents();
+        dispatchPanelCommand({
+          type: 'panel.open',
+          panelId: 'agents',
+          region: 'right-dock',
+          source: 'shortcut',
+        });
+      } else if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === 't' || e.key === 'T')) {
+        const isLinux =
+          typeof navigator !== 'undefined' &&
+          /linux/i.test(navigator.platform || navigator.userAgent || '');
+        if (isLinux) return;
+        e.preventDefault();
+        dispatchPanelCommand({
+          type: 'panel.open',
+          panelId: 'terminal',
+          region: 'right-dock',
+          source: 'shortcut',
+        });
       }
     };
     const handleSubagentCount = (e: Event) => {
@@ -554,6 +1127,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
         return;
       }
       if (typeof custom.detail?.count === 'number') {
+        lastReportedSubagentThreadRef.current =
+          incomingThreadId ?? trackedSubagentThreadIdRef.current;
         setLiveSubagentsCount(Math.max(0, custom.detail.count));
       }
     };
@@ -562,12 +1137,12 @@ const RightDockInner: React.FC<RightDockProps> = ({
     if (pendingOnMount) {
       setRequestedSubagentTarget(pendingOnMount);
       setTabs((prev) => {
-        if (!prev.some((t) => t.id === 'subagents')) {
-          return [...prev, { id: 'subagents', kind: 'subagents' }];
+        if (!prev.some((t) => t.id === 'agents')) {
+          return [{ id: 'agents', kind: 'agents' }, ...prev];
         }
         return prev;
       });
-      setActiveTabId('subagents');
+      setActiveTabId('agents');
     }
 
     window.addEventListener('keydown', handleGlobalShortcuts);
@@ -580,45 +1155,207 @@ const RightDockInner: React.FC<RightDockProps> = ({
     };
 
     function handleOpenSubagent(e: Event) {
-      handleOpenSubagents(e);
+      handleOpenAgents(e);
     }
   }, []);
 
-  // Sync live subagents running count for the active thread in Tauri sessions
+  // Track browser approval requests, auth pauses, and active agent tabs for tab badge.
+  useEffect(() => {
+    const onBrowserAttention = (e: Event) => {
+      const custom = e as CustomEvent<{
+        pendingCount?: number;
+        pausedCount?: number;
+        activeCount?: number;
+      }>;
+      const d = custom.detail;
+      if (!d) return;
+      setBrowserAttention((prev) => ({
+        pendingCount: typeof d.pendingCount === 'number' ? Math.max(0, d.pendingCount) : prev.pendingCount,
+        pausedCount: typeof d.pausedCount === 'number' ? Math.max(0, d.pausedCount) : prev.pausedCount,
+        activeCount: typeof d.activeCount === 'number' ? Math.max(0, d.activeCount) : prev.activeCount,
+      }));
+    };
+    window.addEventListener('kite:browser-attention-count', onBrowserAttention);
+
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      const refreshPending = async () => {
+        try {
+          if (typeof listBrowserApprovals === 'function') {
+            const res = await listBrowserApprovals();
+            if (active) {
+              setBrowserAttention((prev) => ({
+                ...prev,
+                pendingCount: Array.isArray(res?.pending) ? res.pending.length : 0,
+              }));
+            }
+          }
+        } catch (err) {
+          console.warn('[RightDock] Failed to query pending browser approvals:', err);
+        }
+      };
+      void refreshPending();
+      void listen<PendingBrowserApproval>('browser:approval-requested', () => {
+        if (active) void refreshPending();
+      })
+        .then((stop) => {
+          if (active) unlisteners.push(stop);
+          else stop();
+        })
+        .catch((err) => {
+          console.warn('[RightDock] Failed to listen browser:approval-requested:', err);
+        });
+      void listen<unknown>('browser:approval-resolved', () => {
+        if (active) void refreshPending();
+      })
+        .then((stop) => {
+          if (active) unlisteners.push(stop);
+          else stop();
+        })
+        .catch((err) => {
+          console.warn('[RightDock] Failed to listen browser:approval-resolved:', err);
+        });
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('kite:browser-attention-count', onBrowserAttention);
+      for (const stop of unlisteners) stop();
+    };
+  }, []);
+
+  // Track Android QA live agent activity and auth pauses for the Device Hub sidecar tab badge.
+  useEffect(() => {
+    const onAndroidAttention = (e: Event) => {
+      const custom = e as CustomEvent<{ activeCount?: number; pausedCount?: number }>;
+      const d = custom.detail;
+      if (!d) return;
+      setAndroidAttention((prev) => ({
+        pausedCount: typeof d.pausedCount === 'number' ? Math.max(0, d.pausedCount) : prev.pausedCount,
+        activeCount: typeof d.activeCount === 'number' ? Math.max(0, d.activeCount) : prev.activeCount,
+      }));
+    };
+    window.addEventListener('kite:android-attention-count', onAndroidAttention);
+
+    let active = true;
+    let unlistenAndroid: (() => void) | null = null;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      const applyPayload = (payload?: Partial<AndroidQaStateResponse> | null) => {
+        if (!active || !payload) return;
+        const list = Array.isArray(payload.sessions) ? payload.sessions : [];
+        const pausedCount =
+          typeof payload.pausedCount === 'number'
+            ? Math.max(0, payload.pausedCount)
+            : list.filter((s) => s.pausedForAuth).length;
+        const activeCount =
+          typeof payload.activeCount === 'number'
+            ? Math.max(0, payload.activeCount)
+            : list.filter((s) => s.agentActive && !s.takeoverRequested && !s.pausedForAuth).length;
+        setAndroidAttention({ pausedCount, activeCount });
+      };
+      if (typeof getAndroidQaState === 'function') {
+        void getAndroidQaState()
+          .then((res) => applyPayload(res))
+          .catch((err) => {
+            console.warn('[RightDock] Failed to query Android QA state:', err);
+          });
+      }
+      void listen<AndroidQaStateResponse>('android:session-updated', (ev) => {
+        applyPayload(ev.payload);
+      })
+        .then((stop) => {
+          if (active) unlistenAndroid = stop;
+          else stop();
+        })
+        .catch((err) => {
+          console.warn('[RightDock] Failed to listen android:session-updated:', err);
+        });
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('kite:android-attention-count', onAndroidAttention);
+      unlistenAndroid?.();
+    };
+  }, []);
+
+  // Auto-reveal the native Swarm sidecar pane once per swarmId when a native swarm starts on the active thread.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+      return;
+    }
+    let active = true;
+    let unlistenSwarm: (() => void) | null = null;
+    void listen<{
+      kind?: string;
+      threadId?: string;
+      swarmState?: { swarmId?: string; engine?: 'native' | 'kite' | null };
+    }>('chat-swarm-event', (ev) => {
+      if (!active) return;
+      const payload = ev.payload;
+      if (!payload || payload.kind !== 'swarmStateUpdated') return;
+      if (!payload.threadId || payload.threadId !== selectedThreadIdRef.current) return;
+      if (payload.swarmState?.engine !== 'native') return;
+      const swarmId = payload.swarmState.swarmId?.trim();
+      if (!swarmId || autoOpenedNativeSwarmsRef.current.has(swarmId)) return;
+      autoOpenedNativeSwarmsRef.current.add(swarmId);
+      openSidecarInRightDock({
+        sidecarId: NATIVE_SWARM_SIDECAR_ID,
+        title: 'Swarm',
+        workspaceId: effectiveWorkspaceIdRef.current,
+      });
+    })
+      .then((stop) => {
+        if (active) unlistenSwarm = stop;
+        else stop();
+      })
+      .catch((err) => {
+        console.warn('[RightDock] Failed to listen chat-swarm-event:', err);
+      });
+    return () => {
+      active = false;
+      unlistenSwarm?.();
+    };
+  }, []);
+
+  // Sync live subagents running count for the active thread in Tauri sessions.
+  // Deferred slightly and skipped when hidden or already reported via live events
+  // so thread switches never trigger duplicate full-thread IPC downloads.
   useEffect(() => {
     if (activeSubagentsCount !== undefined) return;
     setLiveSubagentsCount(0);
-    if (!trackedSubagentThreadId) {
+    if (!visible || !trackedSubagentThreadId) {
       return;
     }
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
       return;
     }
-    // One-shot count when the tracked thread changes. Later changes arrive through the
-    // `kite:subagent-activity-count` listener, so lifecycle events never re-download the
-    // whole thread here.
     let cancelled = false;
-    void loadChatThread(trackedSubagentThreadId)
-      .then((thread) => {
-        if (!cancelled) {
-          setLiveSubagentsCount(countRunningSubagents(thread));
-        }
-      })
-      .catch(() => undefined);
+    const targetThreadId = trackedSubagentThreadId;
+    const timer = window.setTimeout(() => {
+      if (cancelled || lastReportedSubagentThreadRef.current === targetThreadId) {
+        return;
+      }
+      void loadChatThread(targetThreadId)
+        .then((thread) => {
+          if (!cancelled && trackedSubagentThreadIdRef.current === targetThreadId) {
+            setLiveSubagentsCount(countRunningSubagents(thread));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            console.warn('[RightDock] Failed to load chat thread for subagent count:', err);
+          }
+        });
+    }, SUBAGENT_COUNT_FALLBACK_DELAY_MS);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [trackedSubagentThreadId, activeSubagentsCount]);
+  }, [visible, trackedSubagentThreadId, activeSubagentsCount]);
 
-  // Persistence for tabs & active tab
-  const hasMountedTabsRef = useRef(false);
-  useEffect(() => {
-    if (!hasMountedTabsRef.current) {
-      hasMountedTabsRef.current = true;
-      return;
-    }
-    persistTabs(tabs, activeTabId);
-  }, [tabs, activeTabId]);
+  // Scoped dock persistence is owned synchronously by dockScopeStore.
 
   // Tab Drag & Drop state
   const tabElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -726,69 +1463,260 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
   });
 
-  const handleCloseTab = (tabId: string) => {
-    const closingTab = tabs.find((t) => t.id === tabId);
-    const targetSidecarId =
-      closingTab?.kind === 'sidecar' && closingTab.sidecarId
-        ? closingTab.sidecarId
-        : null;
-    const shouldStopSidecar =
-      targetSidecarId !== null &&
-      !tabs.some(
-        (t) =>
-          t.id !== tabId &&
-          t.kind === 'sidecar' &&
-          t.sidecarId === targetSidecarId
-      );
-
-    setTabs((prev) => {
-      const tabIndex = prev.findIndex((t) => t.id === tabId);
-      if (tabIndex === -1) return prev;
-      const next = prev.filter((t) => t.id !== tabId);
-      if (activeTabId === tabId) {
-        const fallbackIdx = Math.max(0, tabIndex - 1);
-        const fallbackTab = next[fallbackIdx] || next[0];
-        if (fallbackTab) setActiveTabId(fallbackTab.id);
+  // Keep the active tab scrolled into view inside the horizontal tab strip (including on resize)
+  useEffect(() => {
+    if (!visible || !activeTabId) return;
+    const scrollActiveIntoView = () => {
+      const activeEl = tabElementsRef.current.get(activeTabId);
+      if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+        activeEl.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       }
-      return next;
+    };
+    scrollActiveIntoView();
+    const container = tabsContainerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      scrollActiveIntoView();
     });
-    // Closing the browser tab tears down the native WebView2 surface(s).
-    if (tabId === 'browser') {
-      void closeBrowserSurfaceSession(effectiveWorkspaceId);
-      void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
-    }
-    // Closing the last tab for a UI sidecar stops it to free memory and loopback ports.
-    if (shouldStopSidecar && targetSidecarId) {
-      void runSidecarAction(targetSidecarId, 'stop', {
-        workspaceId: effectiveWorkspaceId,
-      })
-        .then(() => {
-          void refreshUiSidecars();
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [visible, activeTabId, tabs.length, viewportWidth, isFullScreen]);
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      const currentTabs = tabsRef.current;
+      const closingTab = currentTabs.find((t) => t.id === tabId);
+      const targetSidecarId =
+        closingTab?.kind === 'sidecar' && closingTab.sidecarId
+          ? closingTab.sidecarId
+          : null;
+      const shouldStopSidecar =
+        targetSidecarId !== null &&
+        !currentTabs.some(
+          (t) =>
+            t.id !== tabId &&
+            t.kind === 'sidecar' &&
+            t.sidecarId === targetSidecarId
+        );
+
+      updateDockScopeTabs(effectiveScopeKeyRef.current, (prev, prevActiveId) => {
+        const tabIndex = prev.findIndex((t) => t.id === tabId);
+        if (tabIndex === -1) return { tabs: prev, activeTabId: prevActiveId };
+        const next = prev.filter((t) => t.id !== tabId);
+        let nextActiveId = prevActiveId;
+        if (prevActiveId === tabId) {
+          const fallbackIdx = Math.max(0, tabIndex - 1);
+          const fallbackTab = next[fallbackIdx] || next[0];
+          if (fallbackTab) nextActiveId = fallbackTab.id;
+        }
+        return { tabs: next, activeTabId: nextActiveId };
+      });
+      // Closing a terminal tab deterministically releases its ConPTY session.
+      if (closingTab?.kind === 'terminal' && closingTab.terminalSessionId) {
+        releaseTerminal(closingTab.terminalSessionId);
+      }
+      // Closing the browser tab tears down only this scope's native WebView2 surface(s).
+      if (tabId === 'browser') {
+        const closingScope = effectiveScopeKeyRef.current;
+        void closeBrowserScopeSurfaces(effectiveWorkspaceId, closingScope);
+        if (closingScope === 'code') {
+          void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
+        }
+      }
+      // Closing the last tab for a UI sidecar stops it to free memory and loopback ports.
+      if (shouldStopSidecar && targetSidecarId) {
+        void runSidecarAction(targetSidecarId, 'stop', {
+          workspaceId: effectiveWorkspaceId,
         })
-        .catch((err) => {
-          console.warn(`[RightDock] Failed to stop closed sidecar ${targetSidecarId}:`, err);
+          .then(() => {
+            void refreshUiSidecars();
+          })
+          .catch((err) => {
+            console.warn(`[RightDock] Failed to stop closed sidecar ${targetSidecarId}:`, err);
+          });
+      }
+    },
+    [effectiveWorkspaceId, refreshUiSidecars]
+  );
+
+  // Unified Panel Command Bus subscription
+  useEffect(() => {
+    const resolveTargetTabId = (cmd: Exclude<ResolvedPanelCommand, { type: 'dock.toggle' }>) => {
+      if (cmd.tabId) return cmd.tabId;
+      return cmd.definition.id;
+    };
+
+    const openOrFocusFromCommand = (
+      cmd: Exclude<ResolvedPanelCommand, { type: 'dock.toggle' | 'panel.close' }>
+    ) => {
+      const def = cmd.definition;
+      const payload = cmd.payload;
+
+      if (def.id === 'browser') {
+        const pending = consumePendingBrowserRequest();
+        const detail = (pending ?? payload) as OpenBrowserInDockRequest | undefined;
+        applyBrowserRequest(detail);
+        return;
+      }
+
+      if (def.id === 'sidecar') {
+        const pending = consumePendingSidecarRequest();
+        const detail = (pending ?? payload) as OpenRightDockSidecarDetail | undefined;
+        if (detail?.sidecarId) {
+          openOrFocusSidecarTab(detail);
+          return;
+        }
+        if (cmd.tabId && tabsRef.current.some((t) => t.id === cmd.tabId)) {
+          setActiveTabId(cmd.tabId);
+        }
+        return;
+      }
+
+      if (def.id === 'agents') {
+        if (payload && typeof payload.threadId === 'string') {
+          setRequestedSubagentTarget(payload as unknown as OpenRightDockSubagentDetail);
+        }
+        setTabs((prev) => {
+          if (!prev.some((t) => t.id === 'agents')) {
+            return [{ id: 'agents', kind: 'agents' }, ...prev];
+          }
+          return prev;
         });
-    }
-  };
+        setActiveTabId('agents');
+        return;
+      }
 
-  const handleOpenStandardTab = (
-    kind: 'browser' | 'files' | 'diffs' | 'tasks' | 'prompts' | 'subagents' | 'voice-transcript'
-  ) => {
-    setTabs((prev) => {
-      if (!prev.some((t) => t.id === kind)) return [...prev, { id: kind, kind }];
-      return prev;
-    });
-    setActiveTabId(kind);
-    setIsNewTabMenuOpen(false);
-  };
+      if (def.id === 'voice-transcript') {
+        if (payload) {
+          if (payload.callId !== undefined) {
+            setRequestedVoiceCallId((payload.callId as string | null) ?? null);
+          }
+          if (payload.threadId !== undefined) {
+            setRequestedVoiceThreadId((payload.threadId as string | null) ?? null);
+          }
+        }
+      }
 
-  const handleOpenAppTab = (appId: SidePanelAppId) => {
-    const tabId = `app-${appId}`;
-    setTabs((prev) => {
-      if (!prev.some((t) => t.id === tabId)) return [...prev, { id: tabId, kind: 'app', appId }];
-      return prev;
+      if (def.id === 'mcp-app') {
+        if (cmd.tabId && tabsRef.current.some((t) => t.id === cmd.tabId)) {
+          setActiveTabId(cmd.tabId);
+        }
+        return;
+      }
+
+      if (def.id === 'terminal') {
+        if (cmd.tabId && tabsRef.current.some((t) => t.id === cmd.tabId)) {
+          setActiveTabId(cmd.tabId);
+          return;
+        }
+        const alwaysCreate =
+          cmd.type === 'panel.open' &&
+          cmd.source !== 'shortcut' &&
+          payload?.alwaysCreate !== false;
+        openOrCreateDockTerminalTab(effectiveScopeKeyRef.current, {
+          alwaysCreate,
+          engine: typeof payload?.engine === 'string' ? payload.engine : undefined,
+          title: typeof payload?.title === 'string' ? payload.title : undefined,
+        });
+        return;
+      }
+
+      const tabId = def.id;
+      setTabs((prev) => {
+        if (!prev.some((t) => t.id === tabId)) {
+          return [...prev, { id: tabId, kind: def.kind }];
+        }
+        return prev;
+      });
+      setActiveTabId(tabId);
+    };
+
+    return subscribePanelCommands((cmd) => {
+      if (cmd.region !== 'right-dock') return;
+
+      if (cmd.type === 'dock.toggle') {
+        if (cmd.visible === false || (cmd.visible === undefined && visibleRef.current)) {
+          onCloseRef.current?.();
+        }
+        return;
+      }
+
+      const targetTabId = resolveTargetTabId(cmd);
+
+      if (cmd.type === 'panel.close') {
+        if (!cmd.definition.pinned && cmd.definition.closable !== false) {
+          handleCloseTab(targetTabId);
+        }
+        return;
+      }
+
+      if (cmd.type === 'panel.toggle') {
+        if (cmd.definition.id === 'terminal' && !cmd.tabId) {
+          const active = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+          if (active?.kind === 'terminal') {
+            handleCloseTab(active.id);
+            return;
+          }
+          openOrCreateDockTerminalTab(effectiveScopeKeyRef.current, { alwaysCreate: false });
+          return;
+        }
+        const isOpenAndActive =
+          tabsRef.current.some((t) => t.id === targetTabId) &&
+          activeTabIdRef.current === targetTabId;
+        if (isOpenAndActive && !cmd.definition.pinned && cmd.definition.closable !== false) {
+          handleCloseTab(targetTabId);
+          return;
+        }
+        openOrFocusFromCommand(cmd);
+        return;
+      }
+
+      if (cmd.type === 'panel.focus') {
+        if (tabsRef.current.some((t) => t.id === targetTabId)) {
+          setActiveTabId(targetTabId);
+          return;
+        }
+        openOrFocusFromCommand(cmd);
+        return;
+      }
+
+      openOrFocusFromCommand(cmd);
     });
-    setActiveTabId(tabId);
+  }, [applyBrowserRequest, handleCloseTab, openOrFocusSidecarTab, setTabs, setActiveTabId]);
+
+  const handleRenameTerminalTab = useCallback((tabId: string, nextTitle: string) => {
+    updateDockTerminalTab(effectiveScopeKeyRef.current, tabId, { title: nextTitle });
+  }, []);
+
+  const handleChangeTerminalEngine = useCallback(
+    (tabId: string, currentSessionId: string, nextEngine: string) => {
+      const trimmed = nextEngine.trim();
+      if (!trimmed) return;
+      releaseTerminal(currentSessionId);
+      const nextSessionId = `dock-term-${
+        typeof globalThis.crypto?.randomUUID === 'function'
+          ? globalThis.crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      }`;
+      updateDockTerminalTab(effectiveScopeKeyRef.current, tabId, {
+        terminalEngine: trimmed,
+        terminalSessionId: nextSessionId,
+      });
+    },
+    []
+  );
+
+  const handleNewTerminalTab = useCallback(() => {
+    openOrCreateDockTerminalTab(effectiveScopeKeyRef.current, { alwaysCreate: true });
+  }, []);
+
+  const handleOpenStandardTab = (kind: StandardMenuTabKind) => {
+    dispatchPanelCommand({
+      type: 'panel.open',
+      panelId: kind,
+      region: 'right-dock',
+      source: 'new-tab-menu',
+    });
     setIsNewTabMenuOpen(false);
   };
 
@@ -834,6 +1762,143 @@ const RightDockInner: React.FC<RightDockProps> = ({
     []
   );
 
+  const handleOpenModTab = useCallback((entry: ActiveRegionMod) => {
+    const tabId = `mod:${entry.manifest.id}`;
+    setTabs((prev) => {
+      if (!prev.some((t) => t.id === tabId)) {
+        return [
+          ...prev,
+          {
+            id: tabId,
+            kind: 'mod',
+            modId: entry.manifest.id,
+            title: entry.manifest.name,
+          },
+        ];
+      }
+      return prev;
+    });
+    setActiveTabId(tabId);
+    setIsNewTabMenuOpen(false);
+  }, []);
+
+  const handleExploreMods = useCallback(() => {
+    setIsNewTabMenuOpen(false);
+    try {
+      localStorage.setItem('kite.settingsTab', 'customizations');
+      localStorage.setItem('kite.gallery.initialPillar', 'mods');
+      localStorage.setItem('kite.gallery.initialSubTab', 'gallery');
+    } catch {
+      // localStorage may be unavailable; the dispatched settings intent still routes cleanly.
+    }
+    dispatchModIntent('settings.open:customizations', {
+      explicitUserGesture: true,
+      sourceModId: 'dock-new-tab-menu',
+      onLegacyAction: resolvedModAction,
+    });
+  }, [resolvedModAction]);
+
+  // Open an installed Mod tab when requested from a sidebar or status-bar projection
+  useEffect(() => {
+    const onOpenModRequest = (event: Event) => {
+      const modId = (event as CustomEvent<{ modId?: string } | undefined>).detail?.modId?.trim();
+      if (!modId) return;
+      const entry = getRegisteredModById(modId);
+      if (!entry) return;
+      const tabId = `mod:${entry.manifest.id}`;
+      setTabs((prev) => {
+        if (!prev.some((t) => t.id === tabId)) {
+          return [
+            ...prev,
+            {
+              id: tabId,
+              kind: 'mod',
+              modId: entry.manifest.id,
+              title: entry.manifest.name,
+            },
+          ];
+        }
+        return prev;
+      });
+      setActiveTabId(tabId);
+    };
+
+    const onModRegistryChanged = () => {
+      updateDockScopeTabs(effectiveScopeKeyRef.current, (prev, prevActiveId) => {
+        const next = prev.filter(
+          (tab) => tab.kind !== 'mod' || (Boolean(tab.modId) && Boolean(getRegisteredModById(tab.modId!)))
+        );
+        if (next.length === prev.length) return { tabs: prev, activeTabId: prevActiveId };
+        const nextActive = next.some((tab) => tab.id === prevActiveId)
+          ? prevActiveId
+          : (next[0]?.id ?? 'agents');
+        return { tabs: next, activeTabId: nextActive };
+      });
+    };
+
+    window.addEventListener(OPEN_MOD_TAB_EVENT, onOpenModRequest);
+    window.addEventListener(MOD_REGISTRY_CHANGED_EVENT, onModRegistryChanged);
+    return () => {
+      window.removeEventListener(OPEN_MOD_TAB_EVENT, onOpenModRequest);
+      window.removeEventListener(MOD_REGISTRY_CHANGED_EVENT, onModRegistryChanged);
+    };
+  }, [setTabs, setActiveTabId]);
+
+  // Auto-open/focus per-thread Show tab when agents draw visuals or user clicks a Show card
+  useEffect(() => {
+    const openShowTabForScope = (targetThreadId?: string | null, zoomed?: boolean) => {
+      const targetScope: DockScopeKey =
+        targetThreadId && targetThreadId !== 'default'
+          ? resolveDockScopeKey('chat', targetThreadId)
+          : effectiveScopeKeyRef.current;
+      ensureDockScopeTab(targetScope, { id: 'show', kind: 'show' }, { activate: true });
+      if (targetScope === effectiveScopeKeyRef.current) {
+        if (zoomed) {
+          setIsFullScreen(true);
+        }
+        dispatchPanelCommand({
+          type: 'dock.toggle',
+          visible: true,
+          region: 'right-dock',
+          source: 'show-canvas',
+        });
+      }
+    };
+
+    const onOpenShowPane = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; pane?: string } | undefined>).detail;
+      openShowTabForScope(detail?.threadId ?? null, false);
+    };
+
+    window.addEventListener(OPEN_SHOW_PANE_EVENT, onOpenShowPane);
+    const unlisten = subscribeShowUpdated((payload) => {
+      const isUpsert =
+        payload.action === 'upsert' ||
+        payload.action === 'created' ||
+        payload.action === 'updated';
+      if (!isUpsert) return;
+      if (payload.placement === 'browser' && payload.browserUrl) {
+        applyBrowserRequest({
+          threadId: payload.threadId,
+          url: payload.browserUrl,
+        });
+        dispatchPanelCommand({
+          type: 'dock.toggle',
+          visible: true,
+          region: 'right-dock',
+          source: 'show-canvas',
+        });
+        return;
+      }
+      openShowTabForScope(payload.threadId, payload.placement === 'zoomed');
+    });
+
+    return () => {
+      window.removeEventListener(OPEN_SHOW_PANE_EVENT, onOpenShowPane);
+      unlisten();
+    };
+  }, [applyBrowserRequest]);
+
   // Keyboard navigation & Escape for New Tab menu
   useEffect(() => {
     if (!isNewTabMenuOpen) {
@@ -865,8 +1930,9 @@ const RightDockInner: React.FC<RightDockProps> = ({
         const found = allMenuItems.find((item) => item.id === highlightedMenuId);
         if (found) {
           if (found.type === 'standard') handleOpenStandardTab(found.kind);
-          else if (found.type === 'app') handleOpenAppTab(found.appId);
           else if (found.type === 'mcp-app') handleOpenMcpAppTab(found.entry);
+          else if (found.type === 'mod') handleOpenModTab(found.entry);
+          else if (found.type === 'explore-mods') handleExploreMods();
           else handleOpenSidecarTab(found.sidecar);
         }
       }
@@ -878,6 +1944,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
     allMenuItems,
     highlightedMenuId,
     handleOpenMcpAppTab,
+    handleOpenModTab,
+    handleExploreMods,
     handleOpenSidecarTab,
   ]);
 
@@ -935,20 +2003,28 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
     const startX = event.clientX;
     const startWidth = widthRef.current;
+    const dragScopeKey = effectiveScopeKeyRef.current;
     setDragging(true);
+    setDraggingWidth(startWidth);
     const onMove = (ev: PointerEvent) => {
       const next = computeResponsiveDockWidth(startWidth - (ev.clientX - startX), window.innerWidth);
-      setPanelWidth(next);
+      setDraggingWidth(next);
       widthRef.current = next;
     };
     const onUp = () => {
       setDragging(false);
+      setDraggingWidth(null);
       if (typeof gripEl.hasPointerCapture === 'function' && gripEl.hasPointerCapture(event.pointerId)) {
         try {
           gripEl.releasePointerCapture(event.pointerId);
         } catch (_) {}
       }
-      persistWidth(widthRef.current);
+      setDockScopeWidth(dragScopeKey, widthRef.current, window.innerWidth);
+      if (effectiveLayoutIdRef.current !== 'default') {
+        setLayoutResizeOverride(effectiveLayoutIdRef.current, {
+          sideDockWidthPx: widthRef.current,
+        });
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -958,13 +2034,303 @@ const RightDockInner: React.FC<RightDockProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const [dockMounted, setDockMounted] = useState(visible);
+  const onGripDoubleClick = () => {
+    if (isFullScreen) return;
+    if (effectiveLayoutIdRef.current !== 'default') {
+      resetLayoutResizeOverrides(effectiveLayoutIdRef.current, 'sideDockWidthPx');
+      return;
+    }
+    setDockScopeWidth(effectiveScopeKeyRef.current, 440, window.innerWidth);
+  };
 
-  useEffect(() => {
-    if (visible) setDockMounted(true);
+  const onSplitDividerDown = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const dividerEl = event.currentTarget;
+    if (typeof dividerEl.setPointerCapture === 'function') {
+      try {
+        dividerEl.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore synthetic capture failures in test environments.
+      }
+    }
+    const container = pageContainerRef.current;
+    const rect = container?.getBoundingClientRect();
+    const startY = event.clientY;
+    const startRatio = splitRatioRef.current;
+    const dragScopeKey = effectiveScopeKeyRef.current;
+    setDraggingSplit(true);
+    setDraggingSplitRatio(startRatio);
+    const onMove = (ev: PointerEvent) => {
+      const height = rect && rect.height > 0 ? rect.height : 500;
+      const deltaPct = ((ev.clientY - startY) / height) * 100;
+      const next = Math.max(
+        MIN_SIDE_DOCK_SPLIT_RATIO_PCT,
+        Math.min(MAX_SIDE_DOCK_SPLIT_RATIO_PCT, Math.round(startRatio + deltaPct))
+      );
+      setDraggingSplitRatio(next);
+      splitRatioRef.current = next;
+    };
+    const onUp = () => {
+      setDraggingSplit(false);
+      setDraggingSplitRatio(null);
+      if (
+        typeof dividerEl.hasPointerCapture === 'function' &&
+        dividerEl.hasPointerCapture(event.pointerId)
+      ) {
+        try {
+          dividerEl.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore synthetic release failures.
+        }
+      }
+      setSideDockSplitRatio(dragScopeKey, splitRatioRef.current);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const onSplitDividerDoubleClick = () => {
+    setSideDockSplitRatio(effectiveScopeKeyRef.current, DEFAULT_SIDE_DOCK_SPLIT_RATIO_PCT);
+  };
+
+  const onSplitDividerKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setSideDockSplitRatio(effectiveScopeKeyRef.current, splitRatioRef.current - 5);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setSideDockSplitRatio(effectiveScopeKeyRef.current, splitRatioRef.current + 5);
+    }
+  };
+
+  const [dockPhase, setDockPhase] = useState<DockMotionPhase>(() =>
+    visible ? 'open' : 'closed'
+  );
+  const [isWidthGliding, setIsWidthGliding] = useState(false);
+  const dockPhaseRef = useRef<DockMotionPhase>(dockPhase);
+  dockPhaseRef.current = dockPhase;
+  const openRafRef = useRef<number | null>(null);
+  const openFallbackTimerRef = useRef<number | null>(null);
+  const openSettlingTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const widthGlideTimerRef = useRef<number | null>(null);
+  const prevSettledWidthRef = useRef<number>(effectivePanelWidth);
+  const lastVisibleWidthRef = useRef<number>(effectivePanelWidth);
+  const lastVisibleTabsRef = useRef<DockTabItem[]>(tabs);
+  const lastVisibleActiveTabRef = useRef<DockTabItem | undefined>(
+    tabs.find((t) => t.id === activeTabId) || tabs[0]
+  );
+
+  if (visible) {
+    lastVisibleWidthRef.current = effectivePanelWidth;
+    lastVisibleTabsRef.current = tabs;
+    lastVisibleActiveTabRef.current = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  }
+
+  useLayoutEffect(() => {
+    const cancelOpenSchedule = () => {
+      if (openRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(openRafRef.current);
+      }
+      openRafRef.current = null;
+      if (openFallbackTimerRef.current !== null) {
+        window.clearTimeout(openFallbackTimerRef.current);
+        openFallbackTimerRef.current = null;
+      }
+      if (openSettlingTimerRef.current !== null) {
+        window.clearTimeout(openSettlingTimerRef.current);
+        openSettlingTimerRef.current = null;
+      }
+    };
+    const cancelCloseSchedule = () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+
+    const reduced = prefersReducedMotion();
+
+    if (visible) {
+      cancelCloseSchedule();
+      const phase = dockPhaseRef.current;
+      if (phase === 'closed') {
+        if (reduced || typeof requestAnimationFrame !== 'function') {
+          dockPhaseRef.current = 'open';
+          setDockPhase('open');
+        } else {
+          dockPhaseRef.current = 'entering';
+          setDockPhase('entering');
+          setIsWidthGliding(true);
+          const commitOpen = () => {
+            if (openRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(openRafRef.current);
+              openRafRef.current = null;
+            }
+            if (openFallbackTimerRef.current !== null) {
+              window.clearTimeout(openFallbackTimerRef.current);
+              openFallbackTimerRef.current = null;
+            }
+            if (dockPhaseRef.current !== 'entering') return;
+            // Force a layout commit at width: 0 so the browser interpolates cleanly to effectivePanelWidth.
+            void asideRef.current?.offsetWidth;
+            dockPhaseRef.current = 'open';
+            setDockPhase('open');
+            openSettlingTimerRef.current = window.setTimeout(() => {
+              openSettlingTimerRef.current = null;
+              setIsWidthGliding(false);
+            }, DOCK_OPEN_TRANSITION_MS + 30);
+          };
+          openRafRef.current = requestAnimationFrame(commitOpen);
+          // Fallback when backgrounded/occluded WebView2 throttles requestAnimationFrame
+          openFallbackTimerRef.current = window.setTimeout(commitOpen, 60);
+        }
+      } else if (phase === 'closing') {
+        dockPhaseRef.current = 'open';
+        setDockPhase('open');
+        if (!reduced) {
+          setIsWidthGliding(true);
+          openSettlingTimerRef.current = window.setTimeout(() => {
+            openSettlingTimerRef.current = null;
+            setIsWidthGliding(false);
+          }, DOCK_OPEN_TRANSITION_MS + 30);
+        }
+      }
+    } else {
+      cancelOpenSchedule();
+      const phase = dockPhaseRef.current;
+      if (phase !== 'closed') {
+        if (reduced) {
+          dockPhaseRef.current = 'closed';
+          setDockPhase('closed');
+          setIsWidthGliding(false);
+        } else {
+          dockPhaseRef.current = 'closing';
+          setDockPhase('closing');
+          closeTimerRef.current = window.setTimeout(() => {
+            closeTimerRef.current = null;
+            dockPhaseRef.current = 'closed';
+            setDockPhase('closed');
+            setIsWidthGliding(false);
+          }, DOCK_CLOSE_TRANSITION_MS + 20);
+        }
+      }
+    }
+
+    return () => {
+      cancelOpenSchedule();
+      cancelCloseSchedule();
+    };
   }, [visible]);
 
-  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  useEffect(() => {
+    const prevWidth = prevSettledWidthRef.current;
+    prevSettledWidthRef.current = effectivePanelWidth;
+    if (
+      !visible ||
+      dragging ||
+      isFullScreen ||
+      dockPhaseRef.current !== 'open' ||
+      prefersReducedMotion() ||
+      Math.abs(prevWidth - effectivePanelWidth) < 1
+    ) {
+      return;
+    }
+    setIsWidthGliding(true);
+    if (widthGlideTimerRef.current !== null) {
+      window.clearTimeout(widthGlideTimerRef.current);
+    }
+    widthGlideTimerRef.current = window.setTimeout(() => {
+      widthGlideTimerRef.current = null;
+      setIsWidthGliding(false);
+    }, DOCK_WIDTH_TRANSITION_MS + 30);
+  }, [effectivePanelWidth, visible, dragging, isFullScreen]);
+
+  useEffect(() => {
+    return () => {
+      if (widthGlideTimerRef.current !== null) {
+        window.clearTimeout(widthGlideTimerRef.current);
+      }
+    };
+  }, []);
+
+  const dockMounted = dockPhase !== 'closed';
+  const isClosing = dockPhase === 'closing';
+  const isEntering = dockPhase === 'entering';
+  const dockMotionActive = isEntering || isClosing || isWidthGliding;
+  const renderedPanelWidth = isClosing ? lastVisibleWidthRef.current : effectivePanelWidth;
+  const renderedTabs = isClosing ? lastVisibleTabsRef.current : tabs;
+  const activeTab = isClosing
+    ? lastVisibleActiveTabRef.current
+    : tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const secondaryCandidates = renderedTabs.filter((t) => t.id !== activeTab?.id);
+  const secondaryTab =
+    secondaryCandidates.find((t) => t.id === scopeState.sideDockSplit.secondaryTabId) ??
+    secondaryCandidates[0] ??
+    null;
+  const canSplitDock = viewportWidth > 960 && secondaryCandidates.length > 0;
+  const isSplitActive =
+    canSplitDock && scopeState.sideDockSplit.enabled && secondaryTab !== null;
+  const effectiveSplitRatioPct = draggingSplitRatio ?? scopeState.sideDockSplit.ratioPct;
+
+  const buildPanelRenderContext = (tab: DockTabItem): RightDockPanelRenderContext => ({
+    tab,
+    effectiveScopeKey,
+    scopeKey,
+    effectiveWorkspaceId,
+    selectedThreadId,
+    isOccluded: isOccluded || dockMotionActive,
+    dragging: dragging || draggingSplit,
+    isResizingOrGliding: dragging || draggingSplit || dockMotionActive,
+    workspaces,
+    onSelectWorkspace,
+    onStartAgent,
+    requestedSubagentTarget,
+    onClearSubagentTarget: () => setRequestedSubagentTarget(null),
+    requestedVoiceCallId,
+    requestedVoiceThreadId,
+    onOpenFileInEditor: (filePath) => {
+      openFileInRightDock({
+        candidate: filePath,
+        workspaceId: effectiveWorkspaceId,
+      });
+    },
+    onOpenBrowserUrl: (url) => {
+      applyBrowserRequest({
+        threadId: selectedThreadId,
+        url,
+      });
+    },
+    onRenameTerminalTab: handleRenameTerminalTab,
+    onChangeTerminalEngine: handleChangeTerminalEngine,
+    onNewTerminalTab: handleNewTerminalTab,
+    modRuntimeData: resolvedModData,
+    onModAction: resolvedModAction,
+  });
+
+  const asideInlineStyle: React.CSSProperties | undefined = isFullScreen
+    ? undefined
+    : isEntering || isClosing
+      ? ({
+          '--app-browser-width': `${renderedPanelWidth}px`,
+          width: 0,
+          minWidth: 0,
+          opacity: 0,
+          flex: 'none',
+        } as React.CSSProperties)
+      : ({
+          '--app-browser-width': `${renderedPanelWidth}px`,
+          width: renderedPanelWidth,
+          minWidth: renderedPanelWidth,
+          opacity: 1,
+          flex: 'none',
+        } as React.CSSProperties);
 
   return (
     <>
@@ -981,37 +2347,42 @@ const RightDockInner: React.FC<RightDockProps> = ({
           }}
         />
       )}
+      {draggingSplit && dockMounted && (
+        <div aria-hidden="true" className="side-dock-split__drag-overlay" />
+      )}
       {isFullScreen && dockMounted && (
         <div
           aria-hidden="true"
           className="app-browser-sidebar__spacer"
-          style={{ '--app-browser-width': `${effectivePanelWidth}px`, width: effectivePanelWidth, minWidth: effectivePanelWidth, flex: 'none' } as React.CSSProperties}
+          style={{ '--app-browser-width': `${renderedPanelWidth}px`, width: renderedPanelWidth, minWidth: renderedPanelWidth, flex: 'none' } as React.CSSProperties}
         />
       )}
-      <AnimatePresence onExitComplete={() => setDockMounted(false)}>
-        {visible && (
-          <motion.aside
-            key="right-dock"
-            ref={asideRef}
-            {...surfaceMotion('panel', { exitMs: MOTION_EXIT_MS })}
-            className={`app-browser-sidebar ${isFullScreen ? 'app-browser-sidebar--fullscreen' : ''}${dragging ? ' app-browser-sidebar--resizing' : ''}`}
-            data-testid="app-browser-sidebar"
-            style={isFullScreen ? undefined : ({ '--app-browser-width': `${effectivePanelWidth}px`, width: effectivePanelWidth, minWidth: effectivePanelWidth, flex: 'none' } as React.CSSProperties)}
-          >
-            {!isFullScreen && (
-              <hr
-                className="app-browser-sidebar__grip"
-                aria-label="Resize side panel"
-                aria-orientation="vertical"
-                aria-valuemin={viewportWidth < 900 ? 260 : 320}
-                aria-valuemax={computeResponsiveDockWidth(viewportWidth, viewportWidth)}
-                aria-valuenow={effectivePanelWidth}
-                data-dragging={dragging ? 'true' : undefined}
-                onPointerDown={onGripDown}
-                tabIndex={0}
-              />
-            )}
+      {dockMounted && (
+        <aside
+          ref={asideRef}
+          aria-hidden={isClosing || undefined}
+          data-dock-motion={dockPhase}
+          data-split-active={isSplitActive ? 'true' : undefined}
+          className={`app-browser-sidebar${isFullScreen ? ' app-browser-sidebar--fullscreen' : ''}${dragging ? ' app-browser-sidebar--resizing' : ''}${isEntering || isClosing ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}`}
+          data-testid="app-browser-sidebar"
+          style={asideInlineStyle}
+        >
+          {!isFullScreen && (
+            <hr
+              className="app-browser-sidebar__grip"
+              aria-label="Resize side panel"
+              aria-orientation="vertical"
+              aria-valuemin={viewportWidth < 900 ? 260 : 320}
+              aria-valuemax={computeResponsiveDockWidth(viewportWidth, viewportWidth)}
+              aria-valuenow={renderedPanelWidth}
+              data-dragging={dragging ? 'true' : undefined}
+              onPointerDown={onGripDown}
+              onDoubleClick={onGripDoubleClick}
+              tabIndex={0}
+            />
+          )}
 
+          <div className="app-browser-sidebar__inner">
             {/* Side Panel Header with Tab Navigation */}
             <div
               className={`side-panel-header${activeDrag !== null ? ' side-panel-header--dragging' : ''}`}
@@ -1039,7 +2410,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
                   />
                 )}
 
-                {tabs.map((tab, index) => {
+                {renderedTabs.map((tab, index) => {
                   const def = resolveTabDef(tab);
                   const isSelected = tab.id === activeTab?.id;
                   const isCarried = activeDrag?.id === tab.id;
@@ -1093,17 +2464,93 @@ const RightDockInner: React.FC<RightDockProps> = ({
                       >
                         {def.renderIcon()}
                         <span className="side-panel-tab__label">{def.label}</span>
-                        {tab.kind === 'dashboard' && activeAgentsCount > 0 && (
-                          <span className="side-panel-tab__count">{activeAgentsCount}</span>
-                        )}
-                        {tab.kind === 'subagents' && (activeSubagentsCount ?? liveSubagentsCount) > 0 && (
-                          <span className="side-panel-tab__activity">
-                            <AgentStatusIndicator status="running" size={11} />
-                            <span className="side-panel-tab__count">
-                              {activeSubagentsCount ?? liveSubagentsCount}
+                        {tab.kind === 'browser' &&
+                          (browserAttention.pendingCount > 0 ||
+                            browserAttention.pausedCount > 0 ||
+                            browserAttention.activeCount > 0) && (
+                            <span
+                              className="side-panel-tab__activity"
+                              data-testid="right-dock-browser-badge"
+                            >
+                              <AgentStatusIndicator
+                                status={
+                                  browserAttention.pendingCount > 0 || browserAttention.pausedCount > 0
+                                    ? 'waiting'
+                                    : 'running'
+                                }
+                                toolName={
+                                  browserAttention.pendingCount > 0
+                                    ? 'approval'
+                                    : browserAttention.pausedCount > 0
+                                      ? 'auth'
+                                      : undefined
+                                }
+                                size={11}
+                              />
+                              <span className="side-panel-tab__count">
+                                {browserAttention.pendingCount + browserAttention.pausedCount > 0
+                                  ? browserAttention.pendingCount + browserAttention.pausedCount
+                                  : browserAttention.activeCount}
+                              </span>
                             </span>
-                          </span>
-                        )}
+                          )}
+                        {tab.kind === 'sidecar' &&
+                          isAndroidDeviceHubSidecar(tab.sidecarId) &&
+                          (androidAttention.pausedCount > 0 || androidAttention.activeCount > 0) && (
+                            <span
+                              className="side-panel-tab__activity"
+                              data-testid="right-dock-sidecar-badge"
+                            >
+                              <AgentStatusIndicator
+                                status={androidAttention.pausedCount > 0 ? 'waiting' : 'running'}
+                                toolName={androidAttention.pausedCount > 0 ? 'auth' : undefined}
+                                size={11}
+                              />
+                              <span className="side-panel-tab__count">
+                                {androidAttention.pausedCount > 0
+                                  ? androidAttention.pausedCount
+                                  : androidAttention.activeCount}
+                              </span>
+                            </span>
+                          )}
+                        {tab.kind === 'agents' && (() => {
+                          const runningBadgeCount =
+                            activeSubagentsCount !== undefined
+                              ? activeSubagentsCount
+                              : Math.max(liveSubagentsCount, agentsDockSummary.runningCount);
+                          if (runningBadgeCount > 0) {
+                            return (
+                              <span className="side-panel-tab__activity">
+                                <AgentStatusIndicator status="running" size={11} />
+                                <span className="side-panel-tab__count">{runningBadgeCount}</span>
+                              </span>
+                            );
+                          }
+                          if (agentsDockSummary.waitingCount > 0) {
+                            return (
+                              <span className="side-panel-tab__activity">
+                                <AgentStatusIndicator status="waiting" size={11} />
+                                <span className="side-panel-tab__count side-panel-tab__count--attention">
+                                  {agentsDockSummary.waitingCount}
+                                </span>
+                              </span>
+                            );
+                          }
+                          if (agentsDockSummary.unreadCount > 0) {
+                            return (
+                              <span className="side-panel-tab__activity">
+                                <span
+                                  className="side-panel-tab__unread-dot"
+                                  aria-hidden="true"
+                                />
+                                <span className="side-panel-tab__count">
+                                  {agentsDockSummary.unreadCount}
+                                </span>
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
                       </button>
 
                       {def.closable && activeDrag === null && (
@@ -1146,13 +2593,37 @@ const RightDockInner: React.FC<RightDockProps> = ({
                   highlightedMenuId={highlightedMenuId}
                   setHighlightedMenuId={setHighlightedMenuId}
                   onOpenStandardTab={handleOpenStandardTab}
-                  onOpenAppTab={handleOpenAppTab}
                   sidecars={uiSidecars}
                   onOpenSidecarTab={handleOpenSidecarTab}
                   mcpAppEntrypoints={mcpAppEntrypoints}
                   onOpenMcpAppTab={handleOpenMcpAppTab}
+                  regionMods={menuDockMods}
+                  onOpenModTab={handleOpenModTab}
+                  onExploreMods={handleExploreMods}
                 />
               </div>
+
+              {/* Vertical 2-Pane Split Toggle Action */}
+              <button
+                type="button"
+                aria-label={isSplitActive ? 'Exit split dock' : 'Split dock vertically'}
+                aria-pressed={isSplitActive}
+                data-testid="side-dock-split-toggle"
+                disabled={!canSplitDock}
+                className={`side-panel-header__action${isSplitActive ? ' side-panel-header__action--on' : ''}`}
+                onClick={() => toggleSideDockSplit(effectiveScopeKeyRef.current)}
+                title={
+                  !canSplitDock
+                    ? viewportWidth <= 960
+                      ? 'Split dock collapses at narrow widths'
+                      : 'Open a second tab to split dock'
+                    : isSplitActive
+                      ? 'Exit split dock'
+                      : 'Split dock vertically'
+                }
+              >
+                <RowsGlyph />
+              </button>
 
               {/* Fullscreen Action */}
               <button
@@ -1167,119 +2638,106 @@ const RightDockInner: React.FC<RightDockProps> = ({
               </button>
             </div>
 
-            {/* Side Panel Content Page */}
-            <div className="app-browser-sidebar__page">
-              {activeTab && (
-                <ErrorBoundary name={`RightDockView:${activeTab.kind}`}>
-                  {activeTab.kind === 'dashboard' && <AgentDashboardView onStartAgent={onStartAgent} />}
-                  {activeTab.kind === 'browser' && (
-                    <BrowserView workspaceId={effectiveWorkspaceId} isOccluded={isOccluded || dragging} />
-                  )}
-                  {activeTab.kind === 'files' && (
-                    <React.Suspense fallback={null}>
-                      <FilesView
-                        workspaceId={effectiveWorkspaceId}
-                        workspaces={workspaces}
-                        onSelectWorkspace={onSelectWorkspace}
-                      />
-                    </React.Suspense>
-                  )}
-                  {activeTab.kind === 'diffs' && (
-                    <React.Suspense fallback={null}>
-                      <DiffsView
-                        workspaceId={effectiveWorkspaceId}
-                        workspaces={workspaces}
-                        onSelectWorkspace={onSelectWorkspace}
-                        onOpenFileInEditor={(filePath) => {
-                          setTabs((prev) => {
-                            if (!prev.some((t) => t.id === 'files')) {
-                              return [...prev, { id: 'files', kind: 'files' }];
-                            }
-                            return prev;
-                          });
-                          setActiveTabId('files');
-                          openFileInRightDock({
-                            candidate: filePath,
-                            workspaceId: effectiveWorkspaceId,
-                          });
-                        }}
-                      />
-                    </React.Suspense>
-                  )}
-                  {activeTab.kind === 'tasks' && (
-                    <div className="app-browser-sidebar__tasks">
-                      <TicketsView workspaces={workspaces} selectedWorkspaceId={effectiveWorkspaceId} />
-                    </div>
-                  )}
-                  {activeTab.kind === 'prompts' && (
-                    <div className="app-browser-sidebar__prompts">
-                      <PromptsView />
-                    </div>
-                  )}
-                  {activeTab.kind === 'subagents' && (
-                    <SubagentInspectorView
-                      workspaceId={effectiveWorkspaceId}
-                      selectedThreadId={selectedThreadId}
-                      requestedTarget={requestedSubagentTarget}
-                      onClearTarget={() => setRequestedSubagentTarget(null)}
-                    />
-                  )}
-                  {activeTab.kind === 'voice-transcript' && (
-                    <VoiceTranscriptPane
-                      callId={requestedVoiceCallId}
-                      threadId={requestedVoiceThreadId ?? selectedThreadId}
-                    />
-                  )}
-                  {activeTab.kind === 'app' && (
-                    <SidePanelAppsView
-                      app={activeTab.appId ?? undefined}
-                      title={activeTab.appId ? resolveTabDef(activeTab).label : undefined}
-                    />
-                  )}
-                  {activeTab.kind === 'sidecar' && activeTab.sidecarId && (
-                    <SidecarPanelView
-                      key={activeTab.id}
-                      sidecarId={activeTab.sidecarId}
-                      viewPath={activeTab.viewPath ?? undefined}
-                      title={activeTab.title ?? undefined}
-                      workspaceId={effectiveWorkspaceId}
-                      isResizing={dragging}
-                    />
-                  )}
-                  {activeTab.kind === 'mcp-app' &&
-                    (activeTab.mcpAppSpec ? (
-                      <McpAppFrame
-                        key={activeTab.id}
-                        serverName={activeTab.mcpAppSpec.serverName}
-                        resourceUri={activeTab.mcpAppSpec.resourceUri}
-                        toolName={activeTab.mcpAppSpec.toolName}
-                        title={
-                          activeTab.title ||
-                          activeTab.mcpAppSpec.title ||
-                          activeTab.mcpAppSpec.toolName
-                        }
-                        mode="dock"
-                        workspaceId={effectiveWorkspaceId}
-                        isResizing={dragging}
-                      />
-                    ) : (
-                      <div className="ui-status-notice">
-                        <div className="ui-status-notice__copy">
-                          <p className="ui-status-notice__title">
-                            {activeTab.title || 'MCP App'}
-                          </p>
-                          <p className="ui-status-notice__message">
-                            MCP App view is not configured for this tab.
-                          </p>
-                        </div>
+            {/* Side Panel Content Page (Tabbed or 2-Pane Vertical Split) */}
+            <div
+              ref={pageContainerRef}
+              className={`app-browser-sidebar__page${isSplitActive ? ' app-browser-sidebar__page--split' : ''}`}
+              data-side-dock-split={isSplitActive ? 'true' : undefined}
+            >
+              {isSplitActive && activeTab && secondaryTab ? (
+                <>
+                  <div
+                    className="side-dock-split__primary"
+                    data-testid="side-dock-split-primary"
+                    style={{ flexBasis: `${effectiveSplitRatioPct}%` }}
+                  >
+                    <ErrorBoundary name={`RightDockView:${activeTab.kind}`}>
+                      {renderRegisteredPanelBody(activeTab, buildPanelRenderContext(activeTab))}
+                    </ErrorBoundary>
+                  </div>
+
+                  <div
+                    role="separator"
+                    className="side-dock-split__divider"
+                    data-testid="side-dock-split-divider"
+                    aria-label="Resize split dock panes"
+                    aria-orientation="horizontal"
+                    aria-valuemin={MIN_SIDE_DOCK_SPLIT_RATIO_PCT}
+                    aria-valuemax={MAX_SIDE_DOCK_SPLIT_RATIO_PCT}
+                    aria-valuenow={effectiveSplitRatioPct}
+                    data-dragging={draggingSplit ? 'true' : undefined}
+                    onPointerDown={onSplitDividerDown}
+                    onDoubleClick={onSplitDividerDoubleClick}
+                    onKeyDown={onSplitDividerKeyDown}
+                    tabIndex={0}
+                  />
+
+                  <div
+                    className="side-dock-split__secondary"
+                    data-testid="side-dock-split-secondary"
+                  >
+                    <div className="side-dock-split__secondary-header">
+                      <div
+                        role="tablist"
+                        aria-label="Secondary split pane tabs"
+                        className="side-dock-split__picker"
+                      >
+                        {secondaryCandidates.map((cand) => {
+                          const candDef = resolveTabDef(cand);
+                          const isSecSelected = cand.id === secondaryTab.id;
+                          return (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={isSecSelected}
+                              className={`side-dock-split__pill${isSecSelected ? ' side-dock-split__pill--selected' : ''}`}
+                              onClick={() =>
+                                setSideDockSecondaryTab(effectiveScopeKeyRef.current, cand.id, {
+                                  enableSplit: true,
+                                })
+                              }
+                              title={candDef.tooltip}
+                            >
+                              {candDef.renderIcon()}
+                              <span>{candDef.label}</span>
+                            </button>
+                          );
+                        })}
                       </div>
-                    ))}
-                </ErrorBoundary>
+                      <button
+                        type="button"
+                        className="side-dock-split__close"
+                        aria-label="Close split pane"
+                        title="Close split pane"
+                        onClick={() =>
+                          setSideDockSplit(effectiveScopeKeyRef.current, { enabled: false })
+                        }
+                      >
+                        <CloseGlyph />
+                      </button>
+                    </div>
+                    <div className="side-dock-split__secondary-body">
+                      <ErrorBoundary name={`RightDockSecondaryView:${secondaryTab.kind}`}>
+                        {renderRegisteredPanelBody(
+                          secondaryTab,
+                          buildPanelRenderContext(secondaryTab)
+                        )}
+                      </ErrorBoundary>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                activeTab && (
+                  <ErrorBoundary name={`RightDockView:${activeTab.kind}`}>
+                    {renderRegisteredPanelBody(activeTab, buildPanelRenderContext(activeTab))}
+                  </ErrorBoundary>
+                )
               )}
             </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
+          </div>
+        </aside>
+      )}
     </>
   );
 };

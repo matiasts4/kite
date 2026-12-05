@@ -67,6 +67,17 @@ describe('AgentUpdatesBadge', () => {
     expect(badge).toHaveTextContent('2');
   });
 
+  it('uses unified pill classes, Lucide icon, compact Updates label, and dialog semantics', () => {
+    const { container } = render(<AgentUpdatesBadge />);
+    const badge = screen.getByRole('button', { name: /2 actualizaciones de agentes disponibles/i });
+    expect(badge).toHaveClass('agent-updates-badge');
+    expect(badge).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(badge.querySelector('svg.lucide')).toBeInTheDocument();
+    expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Updates');
+    expect(badge.querySelector('.agent-updates-badge__count')).toHaveTextContent('2');
+    expect(container.querySelector('.agent-updates-container')).toBeInTheDocument();
+  });
+
   it('opens AgentUpdatesPopover when clicked', () => {
     render(<AgentUpdatesBadge />);
     const badge = screen.getByRole('button', { name: /2 actualizaciones de agentes disponibles/i });

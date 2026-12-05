@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { useAppGlobalEvents } from './useAppGlobalEvents';
 import { OPEN_RIGHT_DOCK_SUBAGENT_EVENT } from '../../lib/subagentNav';
 import {
+  OPEN_RIGHT_DOCK_SIDECAR_EVENT,
+  consumePendingSidecarRequest,
+} from '../../lib/sidecarNav';
+import {
   accountVaultStore,
   resetAccountVaultStoreForTest,
 } from '../../lib/accounts/accountVaultStore';
@@ -231,6 +235,45 @@ describe('useAppGlobalEvents Hook', () => {
     expect(setRightDockVisible).toHaveBeenNthCalledWith(1, true);
     expect(setRightDockVisible).toHaveBeenNthCalledWith(2, true);
     expect(setRightDockVisible).toHaveBeenNthCalledWith(3, true);
+  });
+
+  it('opens RightDock and creates or focuses a scoped Terminal tab on Ctrl+Alt+T', async () => {
+    localStorage.clear();
+    const {
+      resetDockScopeStoreForTest,
+      getDockScopeState,
+    } = await import('../dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+    const setRightDockVisible = vi.fn();
+
+    renderHook(() =>
+      useAppGlobalEvents({
+        setWorkMode: vi.fn(),
+        setSettingsOpen: vi.fn(),
+        setRoutinesOpen: vi.fn(),
+        setSelectedWorkspaceId: vi.fn(),
+        setSelectedAgentId: vi.fn(),
+        setSelectedThreadId: vi.fn(),
+        setRightDockVisible,
+        activeDockScopeKey: 'thread:shortcut-term',
+        setIsCommandPaletteOpen: vi.fn(),
+        onAddWorkspace: vi.fn(),
+        loadBootstrap: vi.fn(),
+        loadThreads: vi.fn(),
+        setAgents: vi.fn(),
+        selectedAgentId: null,
+      })
+    );
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, altKey: true }));
+    });
+
+    expect(setRightDockVisible).toHaveBeenCalledWith(true);
+    const scope = getDockScopeState('thread:shortcut-term');
+    const terminals = scope.tabs.filter((t) => t.kind === 'terminal');
+    expect(terminals).toHaveLength(1);
+    expect(scope.activeTabId).toBe(terminals[0].id);
   });
 
   it('triggers toast.action on kite://auto-switch-confirmation and confirms with suggested model', async () => {
@@ -661,5 +704,252 @@ describe('useAppGlobalEvents Hook', () => {
     } finally {
       window.removeEventListener('kite:notifications-refresh', onRefresh);
     }
+  });
+
+  it('bridges Tauri agent items, suggestions, group room, and turn-settled events to window CustomEvents (S3/S4)', async () => {
+    (window as any).__TAURI_INTERNALS__ = {};
+    const received: Record<string, unknown[]> = {
+      'kite:agent-items-changed': [],
+      'kite:agent-suggestions-changed': [],
+      'kite:agent-group-updated': [],
+      'kite:agent-turn-settled': [],
+    };
+    const handlers = Object.keys(received).map((name) => {
+      const fn = (ev: Event) => received[name].push((ev as CustomEvent).detail);
+      window.addEventListener(name, fn);
+      return [name, fn] as const;
+    });
+
+    try {
+      renderHook(() =>
+        useAppGlobalEvents({
+          setWorkMode: vi.fn(),
+          setSettingsOpen: vi.fn(),
+          setRoutinesOpen: vi.fn(),
+          setSelectedWorkspaceId: vi.fn(),
+          setSelectedAgentId: vi.fn(),
+          setSelectedThreadId: vi.fn(),
+          setRightDockVisible: vi.fn(),
+          setIsCommandPaletteOpen: vi.fn(),
+          onAddWorkspace: vi.fn(),
+          loadBootstrap: vi.fn(),
+          loadThreads: vi.fn(),
+          setAgents: vi.fn(),
+          selectedAgentId: null,
+        })
+      );
+
+      await waitFor(() => {
+        expect(tauriMocks.listeners.get('kite:agent-items-changed')?.length).toBeGreaterThan(0);
+        expect(tauriMocks.listeners.get('kite:agent-suggestions-changed')?.length).toBeGreaterThan(0);
+        expect(tauriMocks.listeners.get('kite:agent-group-updated')?.length).toBeGreaterThan(0);
+        expect(tauriMocks.listeners.get('kite:agent-turn-settled')?.length).toBeGreaterThan(0);
+      });
+
+      const fixtures: Record<string, unknown> = {
+        'kite:agent-items-changed': { agentId: 'a1', summary: { needsYouCount: 3 } },
+        'kite:agent-suggestions-changed': { agentId: 'a1', pendingCount: 2 },
+        'kite:agent-group-updated': { groupId: 'g1', activeAgentIds: ['a2'], error: null },
+        'kite:agent-turn-settled': { agentId: 'a1', threadId: 't1' },
+      };
+
+      act(() => {
+        for (const [name, payload] of Object.entries(fixtures)) {
+          for (const h of tauriMocks.listeners.get(name) ?? []) {
+            h({ payload });
+          }
+        }
+      });
+
+      for (const [name, payload] of Object.entries(fixtures)) {
+        expect(received[name]).toEqual([payload]);
+      }
+    } finally {
+      for (const [name, fn] of handlers) {
+        window.removeEventListener(name, fn);
+      }
+    }
+  });
+
+  it('reveals RightDock, dismisses Settings, and opens android sidecars on android:reveal-device-hub and android:reveal-sidecar', async () => {
+    const setRightDockVisible = vi.fn();
+    const setSettingsOpen = vi.fn();
+    const setRoutinesOpen = vi.fn();
+    const received: unknown[] = [];
+    const handler = (ev: Event) => {
+      received.push((ev as CustomEvent).detail);
+    };
+    window.addEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, handler);
+
+    try {
+      renderHook(() =>
+        useAppGlobalEvents({
+          setWorkMode: vi.fn(),
+          setSettingsOpen,
+          setRoutinesOpen,
+          setSelectedWorkspaceId: vi.fn(),
+          setSelectedAgentId: vi.fn(),
+          setSelectedThreadId: vi.fn(),
+          setRightDockVisible,
+          setIsCommandPaletteOpen: vi.fn(),
+          onAddWorkspace: vi.fn(),
+          loadBootstrap: vi.fn(),
+          loadThreads: vi.fn(),
+          setAgents: vi.fn(),
+          selectedAgentId: null,
+        })
+      );
+
+      await waitFor(() => {
+        expect(tauriMocks.listeners.get('android:reveal-device-hub')?.length).toBeGreaterThan(0);
+        expect(tauriMocks.listeners.get('android:reveal-sidecar')?.length).toBeGreaterThan(0);
+      });
+
+      act(() => {
+        for (const h of tauriMocks.listeners.get('android:reveal-device-hub') ?? []) {
+          h({ payload: { namespacedId: 'android-cli-plugin/device-hub', deviceSerial: 'emulator-5554' } });
+          h({ payload: {} });
+        }
+        for (const h of tauriMocks.listeners.get('android:reveal-sidecar') ?? []) {
+          h({ payload: { namespacedId: 'android-cli-plugin/compose-preview' } });
+        }
+      });
+
+      expect(setSettingsOpen).toHaveBeenCalledWith(false);
+      expect(setRoutinesOpen).toHaveBeenCalledWith(false);
+      expect(setRightDockVisible).toHaveBeenCalledWith(true);
+      expect(received).toEqual([
+        { sidecarId: 'android-cli-plugin/device-hub' },
+        { sidecarId: 'android-cli-plugin/device-hub' },
+        { sidecarId: 'android-cli-plugin/compose-preview' },
+      ]);
+    } finally {
+      consumePendingSidecarRequest();
+      window.removeEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, handler);
+    }
+  });
+
+  it('routes background-thread browser:reveal-surface to that thread scope without hijacking the active thread dock', async () => {
+    localStorage.clear();
+    const {
+      getDockScopeState,
+      resetDockScopeStoreForTest,
+    } = await import('../dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+    (window as any).__TAURI_INTERNALS__ = {};
+    const setRightDockVisible = vi.fn();
+
+    renderHook(() =>
+      useAppGlobalEvents({
+        setWorkMode: vi.fn(),
+        setSettingsOpen: vi.fn(),
+        setRoutinesOpen: vi.fn(),
+        setSelectedWorkspaceId: vi.fn(),
+        setSelectedAgentId: vi.fn(),
+        setSelectedThreadId: vi.fn(),
+        setRightDockVisible,
+        activeDockScopeKey: 'thread:thread-active',
+        setIsCommandPaletteOpen: vi.fn(),
+        onAddWorkspace: vi.fn(),
+        loadBootstrap: vi.fn(),
+        loadThreads: vi.fn(),
+        setAgents: vi.fn(),
+        selectedAgentId: null,
+      })
+    );
+
+    await waitFor(() => {
+      expect(tauriMocks.listeners.get('browser:reveal-surface')?.length).toBeGreaterThan(0);
+    });
+
+    act(() => {
+      for (const h of tauriMocks.listeners.get('browser:reveal-surface') ?? []) {
+        h({
+          payload: {
+            surfaceId: 'agent-surf-bg',
+            workspaceId: 'ws-1',
+            ownerThreadId: 'thread-bg',
+          },
+        });
+      }
+    });
+
+    // Active thread dock was NOT hijacked
+    expect(setRightDockVisible).not.toHaveBeenCalled();
+    expect(getDockScopeState('thread:thread-active').visible).toBe(false);
+
+    // Background thread scope recorded the browser tab + visible=true for when the user switches to it
+    const bgState = getDockScopeState('thread:thread-bg');
+    expect(bgState.visible).toBe(true);
+    expect(bgState.activeTabId).toBe('browser');
+    expect(bgState.tabs.some((t) => t.kind === 'browser')).toBe(true);
+  });
+
+  it('routes browser:approval-requested using threadId without hijacking the active thread dock', async () => {
+    localStorage.clear();
+    const {
+      getDockScopeState,
+      resetDockScopeStoreForTest,
+    } = await import('../dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+    (window as any).__TAURI_INTERNALS__ = {};
+    const setRightDockVisible = vi.fn();
+
+    renderHook(() =>
+      useAppGlobalEvents({
+        setWorkMode: vi.fn(),
+        setSettingsOpen: vi.fn(),
+        setRoutinesOpen: vi.fn(),
+        setSelectedWorkspaceId: vi.fn(),
+        setSelectedAgentId: vi.fn(),
+        setSelectedThreadId: vi.fn(),
+        setRightDockVisible,
+        activeDockScopeKey: 'thread:thread-active',
+        setIsCommandPaletteOpen: vi.fn(),
+        onAddWorkspace: vi.fn(),
+        loadBootstrap: vi.fn(),
+        loadThreads: vi.fn(),
+        setAgents: vi.fn(),
+        selectedAgentId: null,
+      })
+    );
+
+    await waitFor(() => {
+      expect(tauriMocks.listeners.get('browser:approval-requested')?.length).toBeGreaterThan(0);
+    });
+
+    // Rust PendingBrowserApproval serializes `threadId` (not `ownerThreadId`)
+    act(() => {
+      for (const h of tauriMocks.listeners.get('browser:approval-requested') ?? []) {
+        h({
+          payload: {
+            id: 'appr-1',
+            surfaceId: 'agent-surf-approval-bg',
+            threadId: 'thread-bg-approval',
+          },
+        });
+      }
+    });
+
+    expect(setRightDockVisible).not.toHaveBeenCalled();
+    expect(getDockScopeState('thread:thread-active').visible).toBe(false);
+
+    const bgState = getDockScopeState('thread:thread-bg-approval');
+    expect(bgState.visible).toBe(true);
+    expect(bgState.activeTabId).toBe('browser');
+
+    // Active thread approval reveals the active dock
+    act(() => {
+      for (const h of tauriMocks.listeners.get('browser:approval-requested') ?? []) {
+        h({
+          payload: {
+            id: 'appr-2',
+            surfaceId: 'agent-surf-approval-active',
+            threadId: 'thread-active',
+          },
+        });
+      }
+    });
+    expect(setRightDockVisible).toHaveBeenCalledWith(true);
   });
 });

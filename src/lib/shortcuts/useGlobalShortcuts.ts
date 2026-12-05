@@ -39,6 +39,11 @@ export function isTerminalTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** Nested modal overlays inside Settings or RightDock own bare Escape before app-level closing runs. */
+export function hasNestedEscapeOverlay(): boolean {
+  return typeof document !== 'undefined' && document.querySelector('[data-escape-layer="nested"]') !== null;
+}
+
 export function useGlobalShortcuts(options: UseGlobalShortcutsOptions = {}) {
   const { handlers = {}, disabled = false, platform: customPlatform } = options;
   const platform = customPlatform || getPlatform();
@@ -69,9 +74,9 @@ export function useGlobalShortcuts(options: UseGlobalShortcutsOptions = {}) {
         if (!keys || keys.length === 0) continue;
 
         if (matchesEvent(keys, e, platform)) {
-          // Bare Escape is conditional: the terminal owns it, and overlays consume it only when they actually close.
+          // Bare Escape is conditional: the terminal and nested overlays own it before app-level closing runs.
           if (item.id === 'back-esc') {
-            if (isTerminalTarget(e.target)) {
+            if (isTerminalTarget(e.target) || hasNestedEscapeOverlay()) {
               break;
             }
 

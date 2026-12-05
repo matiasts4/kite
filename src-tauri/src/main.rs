@@ -2,6 +2,7 @@
 // Product: Kite Code (dev.kite.code)
 
 #![windows_subsystem = "windows"]
+#![recursion_limit = "256"]
 
 use std::sync::OnceLock;
 
@@ -20,15 +21,22 @@ pub mod session_resolver;
 pub mod terminal;
 pub mod vt_engine;
 pub mod agents;
+pub mod agent_groups;
+pub mod agent_items;
 pub mod agent_mind;
 pub mod agent_playbooks;
+pub mod agent_suggestions;
+pub mod agent_templates;
 pub mod workspaces;
 pub mod chat;
 pub mod chat_attachments;
 pub mod chat_commands;
+pub mod android_policy;
+pub mod android_qa;
 pub mod browser;
 pub mod browser_policy;
 pub mod browser_discovery;
+pub mod browser_cdp_dom;
 pub mod browser_cdp;
 pub mod files;
 pub mod routines;
@@ -50,6 +58,7 @@ pub mod context_monitor;
 pub mod headroom_monitor;
 pub mod acp;
 pub mod odd_tasks;
+pub mod show_canvas;
 pub mod operator_runtime;
 pub mod audio_ducking;
 pub mod agent_inbox;
@@ -57,6 +66,7 @@ pub mod credentials;
 pub mod connections;
 pub mod plugins;
 pub mod plugin_runtime;
+pub mod template_catalog;
 pub mod agent_maintenance;
 pub mod dispatch;
 pub mod dispatch_wire;
@@ -76,6 +86,7 @@ use tauri::Manager;
 use acp::*;
 use agent_maintenance::*;
 use odd_tasks::*;
+use show_canvas::commands::*;
 use operator_runtime::*;
 use audio_ducking::*;
 use agent_inbox::*;
@@ -83,6 +94,10 @@ use connections::*;
 use credentials::*;
 
 use account_switcher::*;
+use agent_groups::*;
+use agent_items::*;
+use agent_suggestions::*;
+use agent_templates::*;
 use agents::*;
 use agent_mind::*;
 use browser::*;
@@ -99,7 +114,11 @@ use quota::*;
 use routines::*;
 use session::*;
 use system_metrics::*;
-use context_monitor::{fetch_context_monitor, refresh_context_monitor, reset_context_monitor};
+use android_qa::{get_android_qa_state, resume_android_qa, takeover_android_qa};
+use context_monitor::{
+    fetch_context_monitor, get_android_cost_metrics, get_browser_cost_metrics,
+    refresh_context_monitor, reset_context_monitor, save_model_pricing,
+};
 use terminal::*;
 use account_switcher::{close_residual_provider_processes, inspect_provider_sessions};
 use tickets::*;
@@ -123,6 +142,7 @@ fn register_windows_shutdown_handler() {
             crate::plugin_runtime::shutdown_plugin_runtime();
             crate::terminal::snapshot_and_shutdown_all_terminals("windows_ctrl_shutdown");
             crate::dispatch_wire::shutdown();
+            crate::chat::title_gen::shutdown_warm_title_worker();
             if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
                 manager.stop_all();
             }
@@ -427,6 +447,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .register_asynchronous_uri_scheme_protocol("kite-media", |_ctx, request, responder| {
+            std::thread::spawn(move || {
+                let response = crate::files::handle_media_protocol_request(request);
+                responder.respond(response);
+            });
+        })
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             log_trace("Setup hook running");
@@ -570,6 +596,11 @@ fn main() {
             discover_browser_servers,
             capture_browser_surface_screenshot,
             browser_agent_action,
+            list_browser_approvals,
+            resolve_browser_approval,
+            get_browser_policy,
+            update_browser_policy,
+            clear_browser_session_data,
             close_files_resource,
             complete_agent_inbox,
             complete_agent_install,
@@ -597,11 +628,16 @@ fn main() {
             get_thread_subagent_detail,
             list_all_subagent_runs,
             get_thread_swarm_state,
+            chat_get_thread_native_swarm_info,
+            chat_open_native_swarm_conversation,
             send_subagent_message,
             stop_subagent_run,
             swarm_post_from_ui,
             swarm_switch_worker_model,
             swarm_kill_worker_from_ui,
+            swarm_mark_read_from_ui,
+            swarm_channel_action_from_ui,
+            swarm_save_overview_from_ui,
             get_subagent_settings,
             save_subagent_settings,
             list_subagent_roles,
@@ -619,6 +655,7 @@ fn main() {
             list_agent_chat_summaries,
             list_agent_profiles,
             list_agent_rail_activity,
+            mark_chat_thread_read,
             agent_playbooks::list_agent_playbooks,
             agent_playbooks::save_agent_playbook,
             agent_playbooks::delete_agent_playbook,
@@ -641,6 +678,7 @@ fn main() {
             create_workspace_branch,
             list_archived_chats,
             list_chat_provider_models,
+            list_chat_providers,
             list_chat_summaries,
             list_connections,
             list_dictation_input_devices,
@@ -701,8 +739,12 @@ fn main() {
             read_dictation,
             read_dictation_availability,
             read_dictation_settings,
+            read_files_media_info,
             read_files_preview,
             read_files_text,
+            create_files_entry,
+            rename_files_entry,
+            delete_files_entry,
             read_terminal_output,
             terminal::commands::read_terminal_transcript,
             poll_terminal_snapshot,
@@ -751,12 +793,14 @@ fn main() {
             save_theme_preferences,
             save_thread_grid,
             save_workspace_layout,
+            search_chat_threads,
             search_transcripts,
             select_dictation_whisper_model,
             set_agent_chat_model,
             set_agent_chat_plan,
             set_agent_pinned,
             set_app_menu_state,
+            set_browser_global_occlusion,
             set_chat_thread_pinned,
             set_routine_enabled,
             set_workspace_pinned,
@@ -848,6 +892,12 @@ fn main() {
             fetch_context_monitor,
             refresh_context_monitor,
             reset_context_monitor,
+            get_browser_cost_metrics,
+            get_android_cost_metrics,
+            get_android_qa_state,
+            takeover_android_qa,
+            resume_android_qa,
+            save_model_pricing,
             start_terminal_benchmark,
             stop_terminal_benchmark,
             get_terminal_benchmark_sample,
@@ -857,9 +907,21 @@ fn main() {
             list_odd_task_files,
             update_odd_task_status,
             get_odd_task_content,
+            odd_tasks::scan_odd_specs,
+            show_list_views,
+            show_get_view,
+            show_canvas::commands::show_list_versions,
+            show_canvas::commands::show_get_version,
+            show_upsert_view,
+            show_delete_view,
+            show_submit_answer,
+            show_run_log_command,
+            show_export_browser_page,
+            show_read_local_image,
             query_operator_agent,
             prewarm_operator_agent,
             proxy_operator_http,
+            proxy_operator_http_bytes,
             proxy_operator_http_stream,
             cancel_operator_http_stream,
             operator_memory_load,
@@ -871,6 +933,8 @@ fn main() {
             operator_restore_audio,
             operator_play_cue_sound,
             operator_on_recording_state_change,
+            audio_ducking::operator_get_ducking_state,
+            audio_ducking::operator_set_audio_ducking_enabled,
             get_provider_credentials,
             get_active_provider_key,
             save_provider_credential,
@@ -901,6 +965,23 @@ fn main() {
             plugin_runtime::commands::plugin_catalog_fetch,
             plugin_runtime::commands::plugin_catalog_install,
             plugin_runtime::commands::plugin_scheduled_sidecars_status,
+            template_catalog::commands::list_template_catalog,
+            template_catalog::commands::list_installed_templates,
+            template_catalog::commands::install_template_pack,
+            template_catalog::commands::uninstall_template_pack,
+            template_catalog::commands::read_installed_template_manifest,
+            template_catalog::commands::get_active_template_id,
+            template_catalog::commands::set_active_template_id,
+            template_catalog::mod_commands::list_mod_catalog,
+            template_catalog::mod_commands::list_installed_mods,
+            template_catalog::mod_commands::list_installed_mods_with_warnings,
+            template_catalog::mod_commands::install_mod_pack,
+            template_catalog::mod_commands::uninstall_mod_pack,
+            template_catalog::mod_commands::read_installed_mod_manifest,
+            template_catalog::mod_commands::read_mod_state,
+            template_catalog::mod_commands::write_mod_state,
+            template_catalog::mod_commands::delete_mod_state,
+            template_catalog::mod_commands::sideload_local_mod_pack,
             get_agent_updates_summary,
             start_agent_tool_job,
             get_active_agent_tool_jobs,
@@ -925,6 +1006,8 @@ fn main() {
             ctx_bridge::ctx_share_get,
             ctx_bridge::ctx_ccr_retrieve,
             ctx_bridge::ctx_read_compact,
+            ctx_bridge::ctx_search,
+            ctx_bridge::ctx_project_pulse,
             audio_ducking::probe_microphone_privacy_status,
             voice_audio::voice_audio_list_devices,
             voice_audio::voice_audio_start_capture,
@@ -933,6 +1016,7 @@ fn main() {
             voice_audio::voice_audio_stop_capture,
             voice_audio::voice_audio_snapshot_wav,
             voice_audio::voice_audio_status,
+            voice_audio::voice_audio_inject_wav,
             voice_realtime::voice_realtime_connect,
             voice_realtime::voice_realtime_disconnect,
             voice_realtime::voice_realtime_send_audio,
@@ -940,6 +1024,7 @@ fn main() {
             voice_realtime::voice_realtime_submit_tool_result,
             voice_realtime::voice_realtime_status,
             voice_realtime::voice_realtime_set_muted,
+            voice_realtime::voice_realtime_send_text,
             voice_audio::call_receipts::voice_call_receipt_save,
             voice_audio::call_receipts::voice_call_receipt_list,
             voice_audio::call_receipts::voice_call_receipt_get,
@@ -954,6 +1039,32 @@ fn main() {
             native_agent::get_runtime_transport_metrics,
             native_agent::save_runtime_resource_settings,
             native_agent::get_runtime_resource_settings,
+            load_agent_soul,
+            write_agent_soul,
+            list_agent_memory_topics,
+            read_agent_memory_topic,
+            write_agent_memory_topic,
+            delete_agent_memory_topic,
+            forget_agent_memory_fact,
+            compute_agent_mind_turn_delta,
+            list_agent_template_catalog,
+            install_agent_template_with_parts,
+            list_agent_work_items,
+            create_agent_work_item,
+            update_agent_work_item,
+            answer_agent_work_item,
+            delete_agent_work_item,
+            list_agent_suggestions,
+            create_agent_suggestion,
+            accept_agent_suggestion,
+            dismiss_agent_suggestion,
+            clear_dismissed_suggestions,
+            list_agent_groups,
+            create_agent_group,
+            update_agent_group,
+            delete_agent_group,
+            load_agent_group_messages,
+            post_agent_group_message,
         ]);
         let mut context = tauri::generate_context!();
         if cfg!(debug_assertions) {
@@ -975,17 +1086,21 @@ fn main() {
         match event {
             tauri::RunEvent::ExitRequested { code, .. } => {
                 log_trace(&format!("App ExitRequested with code: {:?}, exiting cleanly", code));
+                crate::audio_ducking::restore_audio_immediate();
                 crate::plugin_runtime::shutdown_plugin_runtime();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
+                crate::chat::title_gen::shutdown_warm_title_worker();
                 crate::dispatch_wire::shutdown_gui_bridge();
                 crate::core_daemon::on_client_window_close();
             }
             tauri::RunEvent::Exit => {
                 log_trace("App RunEvent::Exit, detaching GUI from persistent core");
+                crate::audio_ducking::restore_audio_immediate();
                 crate::plugin_runtime::shutdown_plugin_runtime();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
+                crate::chat::title_gen::shutdown_warm_title_worker();
                 crate::dispatch_wire::shutdown_gui_bridge();
                 crate::core_daemon::on_client_window_close();
             }

@@ -6,6 +6,161 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.106] - 2026-12-05
+
+> Swarm nativo + cross-provider y Plataforma de Layouts y Mods v2
+
+### Added
+- Integración de Swarm nativo de Antigravity en threads con detección automática del panel swarm/swarm_board en RightDock, shim ESM de sidecar_sdk sin dependencia de Antigravity Desktop y sincronización de tema, hilo activo y apertura de archivos/workers
+- Paridad cross-provider de Kite Swarm con /swarm en todos los proveedores (/kite-swarm en Antigravity), sharding n/tasks, roles de sistema narrator y monitor, y tablero RightDock de 5 pestañas (Overview sandboxed, Board Feed con búsqueda/filtros/canales/no leídos, Roster agrupado, Activity Graph con replay y exportación GIF89a, y Raw)
+- Plataforma de Layouts y Mods v2 con shell estructural de 5 regiones (side-dock con split y bottom-drawer), modos icon-rail y triage-inbox, vista previa no oclusiva (Preview Pill HUD) y dos nuevos layouts oficiales (code-cockpit y swarm-deck)
+- Seis nuevos Mods oficiales multi-región (approvals-triage, git-worktree-pulse, swarm-mini-tree, quality-gate-pulse, context-cost-meter y local-ports-watcher) con suscripción perezosa por slices y persistencia dedicada en mods/state.json
+
+### Changed
+- Precedencia automática entre herramientas nativas de swarm y kite-dispatch en threads de Antigravity, y ordenamiento working-first con reordenación manual en la barra lateral de threads
+
+### Fixed
+- Confinamiento de swarm_id contra path traversal, validación de esquema y preservación de la última vista válida ante view.json/view.html inválidos o mayores a 64 KB, y refresco en vivo de alertas systemAttention
+
+---
+
+## [0.1.105] - 2026-12-04
+
+> Galería de Layouts y Mods, ODD Tracker y Mods interactivos instalables
+
+### Added
+- Galería unificada de Layouts estructurales y Region Mods en Configuración -> Personalización con instalación verificada por SHA-256
+- Nuevo Region Mod oficial ODD Tracker para visualizar specs ODD, ratios T# completadas/pendientes y handoff de continuación al hilo activo
+- Cuatro Mods interactivos opcionales e instalables bajo demanda (Focus Timer, Scratchpad, Bomb Sprint y KiteVerse) con carga React.lazy y proyecciones en barra lateral y barra de estado
+
+### Changed
+- Eliminadas las mini-apps built-in del menú New tab y la sección Estructura y componentes por área de Personalización, dejando el entorno base limpio por defecto
+
+### Fixed
+- Corregido el colapso horizontal en paneles sobre PanelShell dentro del RightDock y el scroll automático de pestañas activas en la barra superior
+- Corregida la serialización Rust Option::None/null en manifiestos de Mods instalados para garantizar validación consistente entre backend y frontend
+
+---
+
+## [0.1.104] - 2026-12-03
+
+> Títulos semánticos y búsqueda full-text en conversaciones
+
+### Added
+- Títulos semánticos automáticos en segundo plano usando Gemini 4 Hydrogen (low) con fallback heurístico mejorado ES/EN y actualización en vivo sin recargar
+- Búsqueda full-text persistente con SQLite FTS5 sobre todas las conversaciones (incluidos threads antiguos deshidratados), insensible a acentos y con extracto resaltado en sidebar y rail
+- Regenerate title ahora genera títulos semánticos reales respetando siempre los renombrados manuales del usuario
+
+### Changed
+- Al hacer click en un resultado que coincide dentro del cuerpo del chat, abre el thread y salta al mensaje coincidente
+
+### Fixed
+- Corregido test de snapshot desfasado en chat::recipe respecto a Operating Context Rule
+
+---
+
+## [0.1.103] - 2026-12-01
+
+> Agents Workspace Hub, Templates y visibilidad de agentes en sidebar
+
+### Added
+- Nuevo Agents Workspace Hub accesible desde la sidebar de Thread con pestañas My Agents, Templates y Environment
+- Controles persistentes para pinear, ocultar y alternar la sidebar entre Auto (Top 3) y Pinned Only, incluyendo menú contextual Hide from Sidebar
+- Galería de Templates embebida con instalación en 1 clic, Blank Agent y Customize in Editor precargado
+
+### Changed
+- Panel Environment con diagnóstico e instalación de engines CLI y accesos directos a Subagent Stack & Models, Group Rooms y Routines
+
+---
+
+## [0.1.102] - 2026-12-01
+
+> Unificacion de Thread + Agentes en sidebar y nuevo switcher Code | Thread
+
+### Added
+- Banda fija de Agentes (top 3 prioritarios, desborde +N more y Group Rooms) integrada en la sidebar de Thread con filas destacadas de 38px y avatares de 26px
+
+### Changed
+- Simplificacion de la barra superior a dos modos (Code | Thread) con acceso unificado a Agentes y Routines desde Thread
+- Nuevo switcher superior simetrico y centrado al pixel con diferenciacion de color por modo (azul/cian para Code y violeta para Thread), icono de matriz de 4 puntos para Thread y animacion de transicion mejorada
+
+---
+
+## [0.1.101] - 2026-12-01
+
+> Mejoras en Agents Hub, Argos Voice Mode y Workbench
+
+### Added
+- Agents Hub, grupos de agentes, plantillas y control en vivo
+- Mejoras en Argos Voice Mode, pipeline de audio y kite-ctx
+- Split de threads, Code Workbench y soporte ACP/stream
+
+---
+
+## [0.1.100] - 2026-11-30
+
+> Mejoras en Voice Mode, VAD adaptativo y control de subagentes
+
+### Added
+- VAD adaptativo, mejoras en transcripcion de voz (VoiceTranscriptPane) y seccion de latencia de Argos
+- Mejoras en acciones de lanzamiento de threads y control/dispatch de subagentes desde Argos
+
+### Changed
+- Ajustes de credenciales, RPC remoto y sincronizacion de audio/configuracion de voz
+
+### Fixed
+- Correcciones en precalentamiento, fallback de ElevenLabs Realtime y manejo de fallos del operador
+
+---
+
+## [0.1.99] - 2026-11-29
+
+> Split de Threads, confiabilidad de voz de Argos y mejoras en subagentes
+
+### Added
+- Division de paneles en Threads (ThreadSplitPickerPane y tree split) con navegacion por teclado
+- Confiabilidad de voz de Argos, audio ducking por aplicacion y mejoras en captura de audio nativa
+
+### Changed
+- Refinamientos en la vista de subagentes, grafo de actividad Swarm y estilos del chat
+
+### Fixed
+- Correcciones en precalentamiento de sesion de voz, fallback de TTS y monitoreo de turnos
+
+---
+
+## [0.1.98] - 2026-11-28
+
+> Argos Live Awareness, Voice Mode y mejoras en la plataforma de agentes
+
+### Added
+- Radar de trabajo en vivo para Argos (peek_work_status) con contexto en tiempo real de agentes, subagentes y threads
+- Busqueda rapida difusa de threads (search_threads) y acoplamiento completo con Voice Mode
+
+### Changed
+- Mejoras en el shell unificado, workbench de codigo, barra lateral Pro y controles de esfuerzo Planner/Executor
+
+### Fixed
+- Correcciones de estabilidad en plataforma de agentes v4, alertas de cuota sin repeticion y watchdog de turnos
+
+---
+
+## [0.1.97] - 2026-11-28
+
+> Ghosty definitivo, avatares reactivos y color personalizable
+
+### Added
+- Nueva mascota definitiva Ghosty con 8 ediciones modulares (Clasico, Mago, Astronauta, Royal, Dev, Chef, Explorador y Celestial), seguimiento suave del cursor y selector de color propio en Configuracion -> Personalizacion (color del tema, 7 presets y picker hex)
+- Avatares reactivos de agentes con seguimiento del cursor, 4 auras redisenadas (Halo, Orbita 3D, Chispas y Radar), accesorios opcionales, vista previa interactiva en vivo y presencia individual por agente en Agent Chat
+
+### Changed
+- Reemplazo de la marca de agua de portada por una trama arquitectonica sutil CSS-only y consolidacion del layout fusionado con divisores hairline y barra lateral redimensionable
+
+### Fixed
+- Mejoras de estabilidad en la plataforma de agentes v4, alertas de cuota sin repeticion, ordenamiento del roster de subagentes y limpieza automatica de artefactos obsoletos de compilacion
+
+---
+
 ## [0.1.96] - 2026-11-28
 
 > Browser agentico, estabilidad de subagentes y sesiones ACP reanudadas

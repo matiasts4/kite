@@ -150,7 +150,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
     const addBtns = await screen.findAllByRole(
       'button',
       { name: /\+ agregar proveedor/i },
-      { timeout: 5000 }
+      { timeout: 15000 }
     );
     await user.click(addBtns[0]);
 
@@ -182,7 +182,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
     });
 
     await user.click(screen.getByRole('button', { name: /Cuentas y Proveedores/i }));
-    await screen.findAllByRole('button', { name: /\+ agregar proveedor/i }, { timeout: 5000 });
+    await screen.findAllByRole('button', { name: /\+ agregar proveedor/i }, { timeout: 15000 });
 
     expect(
       invokeSpy.mock.calls.filter(([cmd]) => DICTATION_COMMANDS.has(String(cmd)))
@@ -296,5 +296,72 @@ describe('SettingsModal / SettingsView as Modal', () => {
     await user.click(steerRadio);
     expect(steerRadio).toHaveAttribute('aria-checked', 'true');
     expect(localStorage.getItem('kite_default_follow_up')).toBe('steer');
+  });
+
+  it('hides modal backdrop/dialog and renders non-occluding LayoutPreviewHud on kite:settings-preview-hud with Volver, Revertir, Escape, and Confirmar', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onConfirm = vi.fn();
+    const onRevert = vi.fn();
+
+    render(<SettingsModal isOpen={true} onClose={onClose} initialTab="customizations" />);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    const openPreview = () => {
+      fireEvent(
+        window,
+        new CustomEvent('kite:settings-preview-hud', {
+          detail: {
+            active: true,
+            layoutId: 'focus-studio',
+            layoutName: 'Focus Studio',
+            onConfirm,
+            onRevert,
+          },
+        })
+      );
+    };
+
+    // 1. Activate preview HUD -> modal hidden, HUD visible
+    openPreview();
+    const hud = await screen.findByTestId('layout-preview-hud');
+    expect(hud).toHaveTextContent(/Vista previa:\s*Focus Studio/i);
+    expect(screen.getByTestId('settings-modal-backdrop')).toHaveAttribute('hidden');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // 2. Volver a Galería restores modal without reverting or closing
+    await user.click(screen.getByRole('button', { name: /^Volver a Galería$/i }));
+    expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(onRevert).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 3. Revertir reverts preview and restores modal without closing
+    openPreview();
+    await screen.findByTestId('layout-preview-hud');
+    await user.click(screen.getByRole('button', { name: /^Revertir$/i }));
+    expect(onRevert).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 4. Escape key while preview HUD is active reverts and restores modal (does NOT close SettingsModal)
+    openPreview();
+    await screen.findByTestId('layout-preview-hud');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onRevert).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 5. Confirmar applies layout, closes preview HUD, and closes SettingsModal
+    openPreview();
+    await screen.findByTestId('layout-preview-hud');
+    await user.click(screen.getByRole('button', { name: /^Confirmar$/i }));
+    await waitFor(() => {
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });

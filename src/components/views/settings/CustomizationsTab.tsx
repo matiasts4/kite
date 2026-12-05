@@ -20,6 +20,7 @@ import {
   useAgentActivityIndicatorStyle,
 } from '../../ui/AgentStatusIndicator';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import { TemplateMarketplaceSection } from './TemplateMarketplaceSection';
 import {
   writeAgentActivityIndicatorColor,
   writeAgentActivityIndicatorStyle,
@@ -609,6 +610,9 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 1c. Visual Template Marketplace & Local Pack Manager */}
+      <TemplateMarketplaceSection />
 
       {/* 2. Dark & Light Visual Theme Packs */}
       <section aria-labelledby="theme-group-dark" className="settings-group">

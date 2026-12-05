@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 2,
+  "id": "mission-control",
+  "name": "Mission Control",
+  "version": "2.0.0",
+  "description": "Centro de mando para orquestación multiagente con vista Command Center, dock derecho dividido al 32% y barra de estado activa.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["command-center", "orchestration", "telemetry", "split-dock"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "flush-ide",
+      "stagePreset": "command-center",
+      "stageArrangement": "command-center",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "workspace-tree",
+      "sideDockSplit": true,
+      "bottomDrawerVisibility": "closed",
+      "dockRatioPct": 32,
+      "recommendedMods": ["approvals-triage", "swarm-mini-tree"],
+      "accent": "#38bdf8",
+      "surface": "#090d14",
+      "ink": "#f1f5f9",
+      "muted": "#111927",
+      "palette": ["#090d14", "#111927", "#38bdf8", "#f1f5f9"],
+      "badge": "Command"
+    },
+    "swatches": ["#090d14", "#111927", "#38bdf8", "#22d3ee", "#f1f5f9"]
+  },
+  "shapes": {
+    "radiusPreset": "sharp",
+    "borderProfile": "crisp"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "flush-ide",
+    "tabStrip": "underline"
+  },
+  "iconProfile": "bold-geometric",
+  "layout": {
+    "stagePreset": "command-center",
+    "stageArrangement": "command-center",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "workspace-tree",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": true,
+    "bottomDrawer": {
+      "visibility": "closed"
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 204,
+      "dockRatioPct": 32
+    },
+    "recommendedMods": ["approvals-triage", "swarm-mini-tree"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 16 },
+        { "role": "main-stage", "weight": 52 },
+        { "role": "right-dock", "weight": 32, "panelIds": ["agents", "quotas", "diffs"] }
+      ]
+    },
+    "defaultDockPanels": ["agents", "quotas", "diffs"]
+  },
+  "options": [
+    {
+      "id": "sidebar-mode",
+      "label": "Sidebar",
+      "kind": "choice",
+      "defaultValue": "workspace-tree",
+      "choices": [
+        {
+          "value": "workspace-tree",
+          "label": "Compacta",
+          "patch": {
+            "sidebarMode": "workspace-tree",
+            "sidebarVisibility": "visible"
+          }
+        },
+        {
+          "value": "icon-rail",
+          "label": "Icon Rail",
+          "patch": {
+            "sidebarMode": "icon-rail",
+            "sidebarVisibility": "visible"
+          }
+        }
+      ]
+    },
+    {
+      "id": "side-dock-split",
+      "label": "Dock derecho",
+      "kind": "choice",
+      "defaultValue": "split",
+      "choices": [
+        {
+          "value": "split",
+          "label": "Dividido",
+          "patch": {
+            "sideDockSplit": true,
+            "dockVisibility": "visible"
+          }
+        },
+        {
+          "value": "tabbed",
+          "label": "Pestañas",
+          "patch": {
+            "sideDockSplit": false,
+            "dockVisibility": "visible"
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "kite-dark",
+    "accent": "#38bdf8",
+    "translucent": false,
+    "opacity": 92,
+    "blur": 0,
+    "contrast": 68
+  }
+}

@@ -9,12 +9,21 @@ import {
   CardFooter,
   CardHeader,
   EmptyState,
+  ICON_PACK_PROFILES,
+  ICON_REGISTRY,
+  Icon,
   InputField,
   Modal,
+  PanelCard,
+  PanelHeader,
+  PanelSection,
+  PanelShell,
+  PanelToolbar,
   SearchField,
   Tabs,
   TextareaField,
   UiKitPreview,
+  resolveIconStrokeWidth,
 } from './index';
 
 describe('Core UI Primitives', () => {
@@ -218,5 +227,28 @@ describe('Core UI Primitives', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('re-exports PanelPrimitives and themeable Icon utilities from index', () => {
+    expect(ICON_REGISTRY.files).toBeDefined();
+    expect(ICON_PACK_PROFILES['lucide-default'].restingStrokeWidth).toBe(1.75);
+    expect(resolveIconStrokeWidth(true)).toBe(2);
+
+    render(
+      <PanelShell data-testid="index-shell">
+        <PanelHeader icon={<Icon name="files" />} title="Index Export" />
+        <PanelToolbar aria-label="Index toolbar">
+          <Button size="sm">Action</Button>
+        </PanelToolbar>
+        <PanelSection title="Section">
+          <PanelCard title="Card">Content</PanelCard>
+        </PanelSection>
+      </PanelShell>
+    );
+
+    expect(screen.getByTestId('index-shell')).toHaveClass('ui-panel-shell');
+    expect(screen.getByText('Index Export')).toBeInTheDocument();
+    expect(screen.getByRole('toolbar', { name: 'Index toolbar' })).toBeInTheDocument();
+    expect(screen.getByText('Content')).toBeInTheDocument();
   });
 });

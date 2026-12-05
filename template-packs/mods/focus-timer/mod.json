@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "id": "focus-timer",
+  "name": "Focus Timer y Sprints",
+  "version": "2.0.0",
+  "description": "Temporizador Pomodoro, Sprints de 3 a 15 min con racha diaria y cronómetro etiquetado con tu hilo y ODD activo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["enfoque", "pomodoro", "sprint", "temporizador"],
+  "iconName": "timer",
+  "allowedRegions": ["right-dock", "status-bar", "sidebar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+  "defaultSlots": ["right-dock"],
+  "dataSources": ["workspace", "threads"],
+  "dataSlices": ["session", "oddSpecs"],
+  "widgets": [
+    {
+      "id": "focus-session-elapsed",
+      "kind": "status-pill",
+      "label": "Focus Timer",
+      "dataKey": "session.elapsedLabel",
+      "secondaryDataKey": "workspace.name",
+      "tone": "accent",
+      "compactInStatusBar": true
+    }
+  ]
+}

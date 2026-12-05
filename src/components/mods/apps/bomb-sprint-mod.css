@@ -1,0 +1,215 @@
+/* Bomb Sprint Mod — tactical 7-segment countdown sprint widget.
+   Follows AGENTS.md §1 (4-tier radii), §2 (26/28/32px control heights), zero hex colors. */
+
+.bs-mod {
+  --bs-accent: var(--accent, rgb(92, 143, 255));
+  --bs-ok: var(--success, rgb(52, 211, 153));
+  --bs-warn: var(--warning, rgb(245, 158, 11));
+  --bs-danger: var(--danger, rgb(248, 81, 73));
+  --bs-sub: color-mix(in srgb, var(--block-fill, var(--vl-surface-canvas)) 72%, transparent);
+  --bs-stroke: var(--block-stroke, var(--vl-stroke));
+  width: 100%; height: 100%; flex: 1 1 auto; min-width: 0; min-height: 0; box-sizing: border-box;
+  border: 0; border-radius: 0; background: transparent; overflow: hidden; gap: 10px;
+}
+
+.bs-mod__header { flex-shrink: 0; }
+
+.bs-mod__brand-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--vl-control-sm, 26px); height: var(--vl-control-sm, 26px);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--bs-warn) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bs-warn) 34%, transparent);
+  color: var(--bs-warn);
+}
+
+.bs-streak-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: var(--vl-control-sm, 26px); padding: 0 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--bs-ok) 32%, transparent);
+  background: color-mix(in srgb, var(--bs-ok) 12%, transparent);
+  color: var(--bs-ok); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+
+.bs-mod__body {
+  display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto;
+  min-height: 0; min-width: 0; width: 100%; overflow-y: auto; overflow-x: hidden;
+  box-sizing: border-box; padding-right: 2px;
+}
+
+/* Tactical LED Display Chassis */
+.bs-chassis {
+  --bs-led-color: var(--bs-accent);
+  display: flex; flex-direction: column; gap: 10px; padding: 12px;
+  border-radius: var(--card-radius, 12px); border: 1px solid var(--bs-stroke);
+  background: var(--glass-elevated-bg, var(--vl-surface-raised));
+  box-shadow: var(--vl-inset); box-sizing: border-box; min-width: 0;
+}
+.bs-chassis[data-phase='running'] { --bs-led-color: var(--bs-ok); border-color: color-mix(in srgb, var(--bs-ok) 34%, var(--bs-stroke)); }
+.bs-chassis[data-phase='danger'] { --bs-led-color: var(--bs-warn); border-color: color-mix(in srgb, var(--bs-warn) 48%, var(--bs-stroke)); }
+.bs-chassis[data-phase='disarmed'] { --bs-led-color: var(--bs-ok); border-color: color-mix(in srgb, var(--bs-ok) 44%, var(--bs-stroke)); }
+.bs-chassis[data-phase='detonated'] { --bs-led-color: var(--bs-danger); border-color: color-mix(in srgb, var(--bs-danger) 50%, var(--bs-stroke)); }
+
+.bs-chassis__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+
+.bs-phase-badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--bs-led-color) 34%, transparent);
+  background: color-mix(in srgb, var(--bs-led-color) 12%, transparent);
+  color: var(--bs-led-color); font-size: 10.5px; font-weight: 600; white-space: nowrap;
+}
+.bs-phase-badge__dot { width: 6px; height: 6px; border-radius: var(--pill-radius, 9999px); background: var(--bs-led-color); }
+.bs-chassis[data-phase='running'] .bs-phase-badge__dot,
+.bs-chassis[data-phase='danger'] .bs-phase-badge__dot { animation: bs-pulse 1.1s ease-in-out infinite; }
+.bs-chassis__pct { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text-muted, var(--text-secondary)); }
+
+/* 7-Segment SVG Clock */
+.bs-clock-wrap {
+  display: flex; align-items: center; justify-content: center; padding: 12px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--bs-stroke) 80%, transparent);
+  background: color-mix(in srgb, var(--vl-surface-canvas, var(--pane)) 82%, transparent);
+  box-shadow: var(--vl-inset-field);
+}
+.bs-clock-svg { width: 100%; max-width: 224px; height: auto; display: block; }
+.bs-seg--on {
+  fill: var(--bs-led-color);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--bs-led-color) 42%, transparent));
+  transition: fill 160ms ease;
+}
+.bs-seg--off { fill: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+.bs-colon--pulse { animation: bs-colon-blink 1s steps(2, start) infinite; }
+
+/* Fuse Progress Bar & Spark */
+.bs-fuse { width: 100%; min-width: 0; }
+.bs-fuse__track {
+  position: relative; width: 100%; height: 6px; border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 10%, var(--vl-surface-canvas, var(--pane))); overflow: visible;
+}
+.bs-fuse__fill {
+  position: relative; height: 100%; width: var(--bs-fuse-pct, 100%); border-radius: var(--pill-radius, 9999px);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bs-led-color) 75%, var(--bs-accent)), var(--bs-led-color));
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bs-fuse__spark {
+  position: absolute; right: -3px; top: 50%; width: 8px; height: 8px; border-radius: var(--pill-radius, 9999px);
+  background: var(--bs-led-color); box-shadow: 0 0 8px var(--bs-led-color);
+  transform: translateY(-50%); animation: bs-spark 0.8s ease-in-out infinite;
+}
+
+.bs-outcome {
+  display: flex; align-items: center; gap: 7px; padding: 7px 9px;
+  border-radius: var(--control-radius, 8px); font-size: 11.5px; font-weight: 500; line-height: 1.35;
+}
+.bs-outcome--disarmed {
+  border: 1px solid color-mix(in srgb, var(--bs-ok) 36%, transparent);
+  background: color-mix(in srgb, var(--bs-ok) 12%, transparent); color: var(--bs-ok);
+}
+.bs-outcome--detonated {
+  border: 1px solid color-mix(in srgb, var(--bs-danger) 38%, transparent);
+  background: color-mix(in srgb, var(--bs-danger) 12%, transparent); color: var(--bs-danger);
+}
+
+/* Sprint Objective Field */
+.bs-objective {
+  display: flex; align-items: center; gap: 6px; height: var(--vl-control-md, 32px); padding: 0 8px;
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--bs-stroke);
+  background: var(--glass-field-bg, var(--vl-surface-canvas)); box-shadow: var(--vl-inset-field);
+  min-width: 0; flex-shrink: 0;
+}
+.bs-objective:focus-within { border-color: var(--vl-focus, var(--bs-accent)); }
+.bs-objective__icon { color: var(--text-muted, var(--text-secondary)); flex-shrink: 0; }
+.bs-objective__input {
+  flex: 1 1 auto; min-width: 0; border: 0; outline: none; background: transparent;
+  color: var(--text-primary); font-family: inherit; font-size: 12px;
+}
+.bs-objective__input::placeholder { color: var(--text-muted, var(--text-secondary)); }
+.bs-objective__clear {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--vl-control-sm, 26px); height: var(--vl-control-sm, 26px);
+  border: 0; border-radius: var(--vl-radius-sm, 6px); background: transparent;
+  color: var(--text-muted, var(--text-secondary)); cursor: pointer;
+}
+.bs-objective__clear:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+
+/* Presets & Action Controls */
+.bs-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; flex-shrink: 0; }
+.bs-preset-chip {
+  display: inline-flex; align-items: center; justify-content: center; height: var(--control-row, 28px);
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--bs-stroke); background: var(--bs-sub);
+  color: var(--text-secondary); font-family: inherit; font-size: 11.5px; font-weight: 600;
+  font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.bs-preset-chip:hover:not(:disabled) { color: var(--text-primary); border-color: var(--vl-stroke-strong, var(--bs-stroke)); }
+.bs-preset-chip--active {
+  border-color: color-mix(in srgb, var(--bs-accent) 44%, transparent);
+  background: color-mix(in srgb, var(--bs-accent) 14%, transparent); color: var(--bs-accent);
+}
+.bs-preset-chip:disabled { opacity: 0.52; cursor: not-allowed; }
+
+.bs-controls { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+.bs-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: var(--vl-control-md, 32px); padding: 0 11px;
+  border-radius: var(--control-radius, 8px); border: 1px solid var(--bs-stroke);
+  font-family: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.bs-btn--arm {
+  flex: 1 1 130px; border-color: color-mix(in srgb, var(--bs-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--bs-accent) 18%, transparent); color: var(--text-primary);
+}
+.bs-btn--arm:hover { background: color-mix(in srgb, var(--bs-accent) 26%, transparent); }
+.bs-btn--disarm {
+  flex: 1 1 130px; border-color: color-mix(in srgb, var(--bs-ok) 48%, transparent);
+  background: color-mix(in srgb, var(--bs-ok) 18%, transparent); color: var(--bs-ok);
+}
+.bs-btn--disarm:hover { background: color-mix(in srgb, var(--bs-ok) 26%, transparent); }
+.bs-btn--secondary { flex: 1 1 auto; background: var(--bs-sub); color: var(--text-secondary); }
+.bs-btn--secondary:hover:not(:disabled) { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 8%, var(--bs-sub)); }
+.bs-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.bs-preset-chip:focus-visible,
+.bs-btn:focus-visible,
+.bs-objective__clear:focus-visible,
+.bs-statusbar-pill:focus-visible { outline: 2px solid var(--vl-focus, var(--bs-accent)); outline-offset: 1px; }
+
+/* Status-Bar Projection */
+.bs-statusbar-pill {
+  --bs-pill-tone: var(--accent, rgb(92, 143, 255));
+  display: inline-flex; align-items: center; gap: 5px; height: var(--vl-control-sm, 26px); padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px); border: 1px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent); color: var(--text-secondary);
+  font-family: inherit; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums;
+  white-space: nowrap; cursor: pointer;
+}
+.bs-statusbar-pill[data-phase='running'],
+.bs-statusbar-pill[data-phase='disarmed'] { --bs-pill-tone: var(--success, rgb(52, 211, 153)); }
+.bs-statusbar-pill[data-phase='danger'] { --bs-pill-tone: var(--warning, rgb(245, 158, 11)); }
+.bs-statusbar-pill[data-phase='detonated'] { --bs-pill-tone: var(--danger, rgb(248, 81, 73)); }
+.bs-statusbar-pill:hover { background: color-mix(in srgb, var(--text-primary) 9%, transparent); border-color: var(--vl-stroke); color: var(--text-primary); }
+.bs-statusbar-pill__dot { width: 6px; height: 6px; border-radius: var(--pill-radius, 9999px); background: var(--bs-pill-tone); flex-shrink: 0; }
+.bs-statusbar-pill__time { color: var(--text-primary); font-weight: 600; }
+.bs-statusbar-pill__streak { color: var(--text-muted, var(--text-secondary)); }
+
+.bs-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+@keyframes bs-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@keyframes bs-colon-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.25; } }
+@keyframes bs-spark {
+  0%, 100% { transform: translateY(-50%) scale(1); opacity: 1; }
+  50% { transform: translateY(-50%) scale(1.25); opacity: 0.72; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bs-chassis[data-phase='running'] .bs-phase-badge__dot,
+  .bs-chassis[data-phase='danger'] .bs-phase-badge__dot,
+  .bs-colon--pulse,
+  .bs-fuse__spark { animation: none; }
+  .bs-fuse__fill { transition: none; }
+}

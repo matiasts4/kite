@@ -61,4 +61,34 @@ export {
   type SubagentRoleIconProps,
   type AgentRoleKind,
 } from './SubagentRoleIcon';
-export { Icon, ICON_SIZES, type IconProps, type IconSize } from './Icon';
+export {
+  Icon,
+  ICON_SIZES,
+  ICON_REGISTRY,
+  ICON_PACK_PROFILES,
+  resolveActiveIconPack,
+  resolveIconStrokeWidth,
+  type IconProps,
+  type IconSize,
+  type IconName,
+  type IconPackId,
+  type IconPackProfile,
+} from './Icon';
+export {
+  PanelShell,
+  PanelHeader,
+  PanelToolbar,
+  PanelSection,
+  PanelCard,
+  type PanelShellProps,
+  type PanelHeaderProps,
+  type PanelToolbarProps,
+  type PanelSectionProps,
+  type PanelCardProps,
+  type PanelSurfaceTier,
+  type PanelDensity,
+  type PanelToolbarAlign,
+  type PanelToolbarSize,
+  type PanelCardSurface,
+  type PanelCardPadding,
+} from './PanelPrimitives';

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "id": "kite-verse",
+  "name": "KiteVerse (Showcase)",
+  "version": "2.0.0",
+  "description": "Observatorio visual opcional en modo Showcase conectado a agentes y aprobaciones en vivo con salto directo en 1 clic.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["showcase", "observatorio", "agentes", "telemetria"],
+  "iconName": "sparkles",
+  "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "sidebar.mod-dock", "status-bar"],
+  "defaultSlots": ["right-dock"],
+  "dataSources": ["agents", "subagents", "threads", "workspace"],
+  "dataSlices": ["agents", "asks", "threads"],
+  "widgets": [
+    {
+      "id": "live-agent-pods",
+      "kind": "metric-row",
+      "label": "Agentes activos",
+      "dataKey": "agents.runningCount",
+      "secondaryDataKey": "agents.totalCount",
+      "tone": "accent",
+      "action": "panel.open:agents",
+      "actionLabel": "Agentes",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "waiting-agent-pods",
+      "kind": "status-pill",
+      "label": "Requieren atención",
+      "dataKey": "agents.needsYouCount",
+      "secondaryDataKey": "threads.totalCount",
+      "tone": "warn",
+      "action": "stage.open:command-center",
+      "actionLabel": "Centro de mando",
+      "compactInStatusBar": true,
+      "showWhen": {
+        "key": "agents.needsYouCount",
+        "op": "gt",
+        "value": 0
+      }
+    }
+  ]
+}

@@ -14,6 +14,7 @@ export type SettingsTabId =
   | 'changelog'
   | 'telemetry'
   | 'terminal'
+  | 'browser'
   | 'notifications'
   | 'chat'
   | 'subagents'

@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 2,
+  "id": "agent-pulse",
+  "name": "Pulso de Agentes",
+  "version": "2.0.0",
+  "description": "Alerta condicional que aparece solo cuando hay agentes o aprobaciones esperando tu intervención, con salto directo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["agentes", "telemetria", "alertas", "estado"],
+  "iconName": "activity",
+  "allowedRegions": ["status-bar", "right-dock"],
+  "defaultRegion": "status-bar",
+  "allowedSlots": ["status-bar", "sidebar.top-bar", "right-dock"],
+  "defaultSlots": ["status-bar"],
+  "dataSources": ["agents", "subagents", "workspace"],
+  "dataSlices": ["agents", "asks"],
+  "widgets": [
+    {
+      "id": "needs-you-pill",
+      "kind": "status-pill",
+      "label": "Requieren atención",
+      "dataKey": "agents.needsYouCount",
+      "secondaryDataKey": "agents.runningCount",
+      "tone": "warn",
+      "action": "stage.open:command-center",
+      "actionLabel": "Atención",
+      "compactInStatusBar": true,
+      "showWhen": {
+        "key": "agents.needsYouCount",
+        "op": "gt",
+        "value": 0
+      },
+      "toneRules": [
+        {
+          "when": {
+            "key": "agents.needsYouCount",
+            "op": "gte",
+            "value": 3
+          },
+          "tone": "danger"
+        },
+        {
+          "when": {
+            "key": "agents.needsYouCount",
+            "op": "gt",
+            "value": 0
+          },
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "id": "active-runs-metric",
+      "kind": "metric-row",
+      "label": "Agentes activos",
+      "dataKey": "agents.runningCount",
+      "secondaryDataKey": "agents.totalCount",
+      "tone": "accent",
+      "action": "panel.open:agents",
+      "actionLabel": "Agentes",
+      "compactInStatusBar": false,
+      "showWhen": {
+        "key": "agents.needsYouCount",
+        "op": "gt",
+        "value": 0
+      }
+    }
+  ]
+}

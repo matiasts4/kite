@@ -6,15 +6,25 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_ODD_SPEC_BYTES: u64 = 512 * 1024;
+const MAX_ODD_FILES_SCANNED: usize = 300;
+const MAX_OBJECTIVE_CHARS: usize = 240;
+const MAX_SPEC_RANGE_EXPANSION: u32 = 16;
 
 fn now_unix_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+fn now_unix_ms_u64() -> u64 {
+    u64::try_from(now_unix_ms()).unwrap_or(u64::MAX)
 }
 
 /// Convert a title or phrase into a clean URL-friendly kebab-case slug
@@ -424,6 +434,731 @@ pub fn get_odd_task_content(request: Value) -> Value {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OddSpecTier {
+    Public,
+    Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OddSpecStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OddSpecTaskItemDto {
+    pub id: String,
+    pub completed: bool,
+    pub specs: Vec<String>,
+    pub risk: Option<String>,
+    pub high_risk: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OddSpecItemDto {
+    pub slug: String,
+    pub title: String,
+    pub objective: Option<String>,
+    pub tier: OddSpecTier,
+    pub relative_path: String,
+    pub status: OddSpecStatus,
+    pub specs_count: usize,
+    pub total_tasks: usize,
+    pub completed_tasks: usize,
+    pub pending_tasks: usize,
+    pub progress_pct: u8,
+    pub modified_at_unix_ms: u64,
+    pub tasks: Vec<OddSpecTaskItemDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OddSpecsSnapshotDto {
+    pub workspace_path: String,
+    pub scanned_at_ms: u64,
+    pub total_odd_count: usize,
+    pub open_count: usize,
+    pub in_progress_count: usize,
+    pub completed_count: usize,
+    pub total_tasks: usize,
+    pub total_completed_tasks: usize,
+    pub total_pending_tasks: usize,
+    pub specs: Vec<OddSpecItemDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OddSection {
+    Header,
+    Specs,
+    Tasks,
+    Other,
+}
+
+fn resolve_workspace_root(cwd_opt: Option<&str>) -> PathBuf {
+    cwd_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+fn humanize_slug(slug: &str) -> String {
+    let words: Vec<String> = slug
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut word = first.to_uppercase().collect::<String>();
+                    word.push_str(chars.as_str());
+                    word
+                }
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        "Untitled ODD".to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    raw.chars().take(max_chars).collect()
+}
+
+fn parse_ascii_digits_prefix(s: &str) -> Option<(u32, usize)> {
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_ascii_digit() {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let num = s[..end].parse::<u32>().ok()?;
+    Some((num, end))
+}
+
+fn is_specs_entry_line(trimmed: &str) -> bool {
+    let check_s_digits = |rest: &str| -> bool {
+        let Some(after_s) = rest.strip_prefix('S') else {
+            return false;
+        };
+        let Some((_, digit_end)) = parse_ascii_digits_prefix(after_s) else {
+            return false;
+        };
+        after_s[digit_end..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_alphanumeric())
+            .unwrap_or(true)
+    };
+
+    if let Some(rest) = trimmed
+        .strip_prefix("- **")
+        .or_else(|| trimmed.strip_prefix("* **"))
+    {
+        return check_s_digits(rest);
+    }
+    if let Some(rest) = trimmed.strip_prefix("**") {
+        return check_s_digits(rest);
+    }
+    if let Some(rest) = trimmed.strip_prefix("### ") {
+        return check_s_digits(rest.trim_start());
+    }
+    false
+}
+
+fn extract_balanced_parens(s: &str) -> Option<(&str, &str)> {
+    if !s.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_backticks = false;
+    for (idx, ch) in s.char_indices() {
+        if ch == '`' {
+            in_backticks = !in_backticks;
+            continue;
+        }
+        if in_backticks {
+            continue;
+        }
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some((&s[1..idx], &s[idx + 1..]));
+            }
+        }
+    }
+    None
+}
+
+fn parse_leading_task_id(s: &str) -> Option<(String, &str)> {
+    if let Some(after_bold_t) = s.strip_prefix("**T") {
+        let (num, digit_end) = parse_ascii_digits_prefix(after_bold_t)?;
+        let after_digits = &after_bold_t[digit_end..];
+        let after_close = after_digits.strip_prefix("**")?;
+        return Some((format!("T{num}"), after_close));
+    }
+    if let Some(after_t) = s.strip_prefix('T') {
+        let (num, digit_end) = parse_ascii_digits_prefix(after_t)?;
+        let after_digits = &after_t[digit_end..];
+        let valid_boundary = after_digits.is_empty()
+            || after_digits.starts_with(':')
+            || after_digits.starts_with('(')
+            || after_digits.starts_with(char::is_whitespace);
+        if valid_boundary {
+            return Some((format!("T{num}"), after_digits));
+        }
+    }
+    None
+}
+
+fn push_unique_spec(specs: &mut Vec<String>, seen: &mut HashSet<String>, token: String) {
+    if seen.insert(token.clone()) {
+        specs.push(token);
+    }
+}
+
+fn extract_spec_tokens(meta: &str) -> Vec<String> {
+    let cleaned = meta.replace('`', "");
+    let mut specs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut idx = 0usize;
+
+    while idx < cleaned.len() {
+        let slice = &cleaned[idx..];
+        let prev_is_alnum = idx > 0
+            && cleaned[..idx]
+                .chars()
+                .next_back()
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false);
+
+        if !prev_is_alnum && slice.starts_with('S') {
+            if let Some((start_num, digit_end)) = parse_ascii_digits_prefix(&slice[1..]) {
+                let after_start_offset = 1 + digit_end;
+                let after_start = &slice[after_start_offset..];
+                let next_ok = after_start
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_ascii_alphabetic())
+                    .unwrap_or(true);
+
+                if next_ok {
+                    // Check for range `S1-S3` or `S1–S3`
+                    let mut range_consumed = None;
+                    let trimmed_after = after_start.trim_start_matches(' ');
+                    if let Some(after_dash) = trimmed_after
+                        .strip_prefix('-')
+                        .or_else(|| trimmed_after.strip_prefix('\u{2013}'))
+                    {
+                        let after_dash_trimmed = after_dash.trim_start_matches(' ');
+                        if let Some(after_end_s) = after_dash_trimmed.strip_prefix('S') {
+                            if let Some((end_num, end_digits)) =
+                                parse_ascii_digits_prefix(after_end_s)
+                            {
+                                let end_boundary_ok = after_end_s[end_digits..]
+                                    .chars()
+                                    .next()
+                                    .map(|c| !c.is_ascii_alphabetic())
+                                    .unwrap_or(true);
+                                if end_boundary_ok && end_num >= start_num {
+                                    let count = end_num
+                                        .saturating_sub(start_num)
+                                        .saturating_add(1)
+                                        .min(MAX_SPEC_RANGE_EXPANSION);
+                                    for offset in 0..count {
+                                        push_unique_spec(
+                                            &mut specs,
+                                            &mut seen,
+                                            format!("S{}", start_num + offset),
+                                        );
+                                    }
+                                    let consumed = slice.len() - after_end_s[end_digits..].len();
+                                    range_consumed = Some(consumed);
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(consumed) = range_consumed {
+                        idx += consumed;
+                        continue;
+                    }
+
+                    push_unique_spec(&mut specs, &mut seen, format!("S{start_num}"));
+                    idx += after_start_offset;
+                    continue;
+                }
+            }
+        }
+
+        let ch_len = slice.chars().next().map(char::len_utf8).unwrap_or(1);
+        idx += ch_len;
+    }
+
+    specs
+}
+
+fn find_case_insensitive_substr(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let lower = haystack.to_ascii_lowercase();
+    lower.find(needle_lower)
+}
+
+fn extract_risk_text(meta: &str) -> Option<String> {
+    let lower = meta.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    let risk_start = loop {
+        let rel = lower[search_from..].find("risk:")?;
+        let abs = search_from + rel;
+        let prev_ok = abs == 0
+            || !lower[..abs]
+                .chars()
+                .next_back()
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false);
+        if prev_ok {
+            break abs + "risk:".len();
+        }
+        search_from = abs + "risk:".len();
+    };
+
+    let after_risk = meta[risk_start..].trim_start();
+    if after_risk.is_empty() {
+        return None;
+    }
+
+    let raw_value = if let Some(inner) = after_risk.strip_prefix('`') {
+        match inner.find('`') {
+            Some(end_tick) => &inner[..end_tick],
+            None => inner,
+        }
+    } else {
+        let mut end = after_risk.len();
+        for sep in [", route:", ", ~"] {
+            if let Some(pos) = find_case_insensitive_substr(after_risk, sep) {
+                end = end.min(pos);
+            }
+        }
+        &after_risk[..end]
+    };
+
+    let cleaned = raw_value
+        .replace('`', "")
+        .trim()
+        .trim_end_matches(',')
+        .trim()
+        .to_string();
+
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn parse_odd_task_line(
+    trimmed: &str,
+    completed: bool,
+    fallback_index: usize,
+) -> Option<OddSpecTaskItemDto> {
+    let after_box = trimmed
+        .strip_prefix("- [x]")
+        .or_else(|| trimmed.strip_prefix("- [X]"))
+        .or_else(|| trimmed.strip_prefix("- [ ]"))?;
+
+    if !after_box.is_empty() && !after_box.starts_with(char::is_whitespace) {
+        return None;
+    }
+
+    let rest = after_box.trim();
+    let fallback_id = format!("T{}", fallback_index + 1);
+
+    let (id, meta_prefix, description) = if let Some((parsed_id, after_id_raw)) =
+        parse_leading_task_id(rest)
+    {
+        let after_id = after_id_raw.trim_start();
+        if let Some((inside_parens, after_parens_raw)) = extract_balanced_parens(after_id) {
+            let after_parens = after_parens_raw.trim_start();
+            let desc = if let Some(after_colon) = after_parens.strip_prefix(':') {
+                after_colon.trim()
+            } else {
+                after_parens
+            };
+            (parsed_id, inside_parens, desc.to_string())
+        } else if let Some(after_colon) = after_id.strip_prefix(':') {
+            (parsed_id, "", after_colon.trim().to_string())
+        } else if let Some((before_colon, after_colon)) = after_id.split_once(':') {
+            (
+                parsed_id,
+                before_colon.trim(),
+                after_colon.trim().to_string(),
+            )
+        } else {
+            (parsed_id, "", after_id.to_string())
+        }
+    } else if let Some((inside_parens, after_parens_raw)) = extract_balanced_parens(rest) {
+        let after_parens = after_parens_raw.trim_start();
+        if let Some(after_colon) = after_parens.strip_prefix(':') {
+            (fallback_id, inside_parens, after_colon.trim().to_string())
+        } else {
+            (fallback_id, inside_parens, after_parens.to_string())
+        }
+    } else if let Some((before_colon, after_colon)) = rest.split_once(':') {
+        let looks_like_meta = !extract_spec_tokens(before_colon).is_empty()
+            || extract_risk_text(before_colon).is_some();
+        if looks_like_meta {
+            (
+                fallback_id,
+                before_colon.trim(),
+                after_colon.trim().to_string(),
+            )
+        } else {
+            (fallback_id, "", rest.to_string())
+        }
+    } else {
+        (fallback_id, "", rest.to_string())
+    };
+
+    let specs = extract_spec_tokens(meta_prefix);
+    let risk = extract_risk_text(meta_prefix);
+    let high_risk = risk
+        .as_deref()
+        .map(|r| !r.to_ascii_lowercase().starts_with("none"))
+        .unwrap_or(false);
+
+    let final_description = if description.is_empty() {
+        rest.to_string()
+    } else {
+        description
+    };
+
+    Some(OddSpecTaskItemDto {
+        id,
+        completed,
+        specs,
+        risk,
+        high_risk,
+        description: final_description,
+    })
+}
+
+/// Parse an ODD markdown document into a structured DTO without mutating anything on disk.
+pub fn parse_odd_spec_markdown(
+    slug: &str,
+    relative_path: &str,
+    tier: OddSpecTier,
+    content: &str,
+    modified_at_unix_ms: u64,
+) -> OddSpecItemDto {
+    let mut title: Option<String> = None;
+    let mut objective: Option<String> = None;
+    let mut specs_count = 0usize;
+    let mut section = OddSection::Header;
+    let mut saw_tasks_heading = false;
+    let mut section_tasks: Vec<OddSpecTaskItemDto> = Vec::new();
+    let mut fallback_tasks: Vec<OddSpecTaskItemDto> = Vec::new();
+    let mut in_code_fence = false;
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+
+        if title.is_none() && trimmed.starts_with("# ") {
+            let raw_title = trimmed.trim_start_matches("# ").trim();
+            let stripped = raw_title
+                .strip_prefix("Task:")
+                .or_else(|| raw_title.strip_prefix("task:"))
+                .unwrap_or(raw_title)
+                .trim();
+            if !stripped.is_empty() {
+                title = Some(stripped.to_string());
+            }
+            continue;
+        }
+
+        if objective.is_none() {
+            if let Some(after_obj) = trimmed
+                .strip_prefix("Objective:")
+                .or_else(|| trimmed.strip_prefix("objective:"))
+            {
+                let obj = after_obj.trim();
+                if !obj.is_empty() {
+                    objective = Some(truncate_chars(obj, MAX_OBJECTIVE_CHARS));
+                }
+                continue;
+            }
+        }
+
+        if let Some(heading_raw) = trimmed.strip_prefix("## ") {
+            let heading_lower = heading_raw.trim().to_ascii_lowercase();
+            if heading_lower == "specs" || heading_lower.starts_with("specs ") {
+                section = OddSection::Specs;
+            } else if heading_lower == "tasks" || heading_lower.starts_with("tasks ") {
+                section = OddSection::Tasks;
+                saw_tasks_heading = true;
+            } else {
+                section = OddSection::Other;
+            }
+            continue;
+        }
+
+        if section == OddSection::Specs && is_specs_entry_line(trimmed) {
+            specs_count += 1;
+        }
+
+        let completed_opt = if trimmed.starts_with("- [x]") || trimmed.starts_with("- [X]") {
+            Some(true)
+        } else if trimmed.starts_with("- [ ]") {
+            Some(false)
+        } else {
+            None
+        };
+
+        if let Some(completed) = completed_opt {
+            if section == OddSection::Tasks {
+                let idx = section_tasks.len();
+                if let Some(task) = parse_odd_task_line(trimmed, completed, idx) {
+                    section_tasks.push(task);
+                }
+            } else if !saw_tasks_heading {
+                let idx = fallback_tasks.len();
+                if let Some(task) = parse_odd_task_line(trimmed, completed, idx) {
+                    fallback_tasks.push(task);
+                }
+            }
+        }
+    }
+
+    let tasks = if saw_tasks_heading {
+        section_tasks
+    } else {
+        fallback_tasks
+    };
+
+    let total_tasks = tasks.len();
+    let completed_tasks = tasks.iter().filter(|t| t.completed).count();
+    let pending_tasks = total_tasks.saturating_sub(completed_tasks);
+    let progress_pct = if total_tasks == 0 {
+        0
+    } else {
+        ((completed_tasks * 100) / total_tasks) as u8
+    };
+    let status = if total_tasks > 0 && completed_tasks >= total_tasks {
+        OddSpecStatus::Completed
+    } else if completed_tasks > 0 && completed_tasks < total_tasks {
+        OddSpecStatus::InProgress
+    } else {
+        OddSpecStatus::Pending
+    };
+
+    OddSpecItemDto {
+        slug: slug.to_string(),
+        title: title.unwrap_or_else(|| humanize_slug(slug)),
+        objective,
+        tier,
+        relative_path: relative_path.to_string(),
+        status,
+        specs_count,
+        total_tasks,
+        completed_tasks,
+        pending_tasks,
+        progress_pct,
+        modified_at_unix_ms,
+        tasks,
+    }
+}
+
+fn status_sort_rank(status: OddSpecStatus) -> u8 {
+    match status {
+        OddSpecStatus::InProgress => 0,
+        OddSpecStatus::Pending => 1,
+        OddSpecStatus::Completed => 2,
+    }
+}
+
+fn scan_odd_dir(
+    dir: &Path,
+    relative_prefix: &str,
+    tier: OddSpecTier,
+    remaining_budget: &mut usize,
+    specs: &mut Vec<OddSpecItemDto>,
+) {
+    let Ok(dir_meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return;
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    for path in paths {
+        if *remaining_budget == 0 {
+            break;
+        }
+        let is_md = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("md"))
+            .unwrap_or(false);
+        if !is_md {
+            continue;
+        }
+
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        if meta.len() > MAX_ODD_SPEC_BYTES {
+            continue;
+        }
+
+        let Some(slug) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        *remaining_budget -= 1;
+
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+
+        let modified_at_unix_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let relative_path = format!("{relative_prefix}/{slug}.md");
+
+        specs.push(parse_odd_spec_markdown(
+            slug,
+            &relative_path,
+            tier,
+            &content,
+            modified_at_unix_ms,
+        ));
+    }
+}
+
+/// Scan `<workspace>/odd/tasks/*.md` (and `<workspace>/.kite/tasks/*.md` when `include_internal` is true).
+pub fn scan_odd_specs_at(cwd_opt: Option<&str>, include_internal: bool) -> OddSpecsSnapshotDto {
+    let workspace_root = resolve_workspace_root(cwd_opt);
+    let workspace_path = workspace_root.to_string_lossy().into_owned();
+    let scanned_at_ms = now_unix_ms_u64();
+
+    let mut specs = Vec::new();
+    let mut remaining_budget = MAX_ODD_FILES_SCANNED;
+
+    let public_dir = workspace_root.join("odd").join("tasks");
+    scan_odd_dir(
+        &public_dir,
+        "odd/tasks",
+        OddSpecTier::Public,
+        &mut remaining_budget,
+        &mut specs,
+    );
+
+    if include_internal && remaining_budget > 0 {
+        let internal_dir = workspace_root.join(".kite").join("tasks");
+        scan_odd_dir(
+            &internal_dir,
+            ".kite/tasks",
+            OddSpecTier::Internal,
+            &mut remaining_budget,
+            &mut specs,
+        );
+    }
+
+    specs.sort_by(|a, b| {
+        status_sort_rank(a.status)
+            .cmp(&status_sort_rank(b.status))
+            .then_with(|| b.modified_at_unix_ms.cmp(&a.modified_at_unix_ms))
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
+
+    let total_odd_count = specs.len();
+    let in_progress_count = specs
+        .iter()
+        .filter(|s| s.status == OddSpecStatus::InProgress)
+        .count();
+    let completed_count = specs
+        .iter()
+        .filter(|s| s.status == OddSpecStatus::Completed)
+        .count();
+    let open_count = specs
+        .iter()
+        .filter(|s| s.status != OddSpecStatus::Completed)
+        .count();
+    let total_tasks = specs.iter().map(|s| s.total_tasks).sum();
+    let total_completed_tasks = specs.iter().map(|s| s.completed_tasks).sum();
+    let total_pending_tasks = specs.iter().map(|s| s.pending_tasks).sum();
+
+    OddSpecsSnapshotDto {
+        workspace_path,
+        scanned_at_ms,
+        total_odd_count,
+        open_count,
+        in_progress_count,
+        completed_count,
+        total_tasks,
+        total_completed_tasks,
+        total_pending_tasks,
+        specs,
+    }
+}
+
+/// Async Tauri command scanning ODD spec documents in the workspace.
+#[tauri::command]
+pub async fn scan_odd_specs(
+    cwd: Option<String>,
+    include_internal: Option<bool>,
+) -> Result<OddSpecsSnapshotDto, String> {
+    let include_internal = include_internal.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(scan_odd_specs_at(cwd.as_deref(), include_internal))
+    })
+    .await
+    .map_err(|err| format!("Failed to join ODD scan task: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +1236,231 @@ mod tests {
 
         // Clean up
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_odd_spec_markdown_full_syntax_and_ranges() {
+        let long_obj = "A".repeat(280);
+        let md = format!(
+            "# Task: ODD Tracker Mod\n\
+Objective: {long_obj}\n\n\
+## Specs\n\
+- **S1 — Scanner**: details\n\
+**S2 — Registry**: details\n\
+### S3 — Panel\n\
+  - Nested note about S99 shouldn't count\n\n\
+## Tasks\n\
+- [x] **T1** (`S1`–`S3`, Risk: `item 3 (adds shared IPC command)`, route: `delegated (Rust Worker)`): Build scanner.\n\
+- [ ] **T2** (S1-S2, Risk: `none`, route: `inline`): Wire data hook.\n\
+- [X] T12: Ship legacy style task\n\
+- [ ] Plain checklist item without explicit id\n\
+```markdown\n\
+- [ ] **T99** (S1): Must be ignored inside code fence\n\
+```\n\n\
+## Log\n\
+- [ ] Ignored checkbox outside Tasks section\n"
+        );
+
+        let item = parse_odd_spec_markdown(
+            "odd-tracker-mod",
+            "odd/tasks/odd-tracker-mod.md",
+            OddSpecTier::Public,
+            &md,
+            1_700_000_000_000,
+        );
+
+        assert_eq!(item.title, "ODD Tracker Mod");
+        assert_eq!(item.objective.as_deref().map(str::len), Some(240));
+        assert_eq!(item.tier, OddSpecTier::Public);
+        assert_eq!(item.relative_path, "odd/tasks/odd-tracker-mod.md");
+        assert_eq!(item.specs_count, 3);
+        assert_eq!(item.total_tasks, 4);
+        assert_eq!(item.completed_tasks, 2);
+        assert_eq!(item.pending_tasks, 2);
+        assert_eq!(item.progress_pct, 50);
+        assert_eq!(item.status, OddSpecStatus::InProgress);
+        assert_eq!(item.tasks.len(), 4);
+
+        let t1 = &item.tasks[0];
+        assert_eq!(t1.id, "T1");
+        assert!(t1.completed);
+        assert_eq!(t1.specs, vec!["S1", "S2", "S3"]);
+        assert_eq!(t1.risk.as_deref(), Some("item 3 (adds shared IPC command)"));
+        assert!(t1.high_risk);
+        assert_eq!(t1.description, "Build scanner.");
+
+        let t2 = &item.tasks[1];
+        assert_eq!(t2.id, "T2");
+        assert!(!t2.completed);
+        assert_eq!(t2.specs, vec!["S1", "S2"]);
+        assert_eq!(t2.risk.as_deref(), Some("none"));
+        assert!(!t2.high_risk);
+        assert_eq!(t2.description, "Wire data hook.");
+
+        let t12 = &item.tasks[2];
+        assert_eq!(t12.id, "T12");
+        assert!(t12.completed);
+        assert!(t12.specs.is_empty());
+        assert_eq!(t12.risk, None);
+        assert!(!t12.high_risk);
+        assert_eq!(t12.description, "Ship legacy style task");
+
+        let t4 = &item.tasks[3];
+        assert_eq!(t4.id, "T4");
+        assert!(!t4.completed);
+        assert_eq!(t4.description, "Plain checklist item without explicit id");
+    }
+
+    #[test]
+    fn test_parse_odd_spec_fallback_tasks_range_cap_and_slug_title() {
+        let md = "\
+## 5. Acceptance Checklist\n\
+- [x] **T1** (S1-S25, Risk: item 2 (security boundary)): Cap range to 16 specs\n\
+- [x] **T2** (S2, S1, S2): Deduplicate specs preserving order\n";
+
+        let item = parse_odd_spec_markdown(
+            "fallback-slug-name",
+            ".kite/tasks/fallback-slug-name.md",
+            OddSpecTier::Internal,
+            md,
+            42,
+        );
+
+        assert_eq!(item.title, "Fallback Slug Name");
+        assert_eq!(item.objective, None);
+        assert_eq!(item.status, OddSpecStatus::Completed);
+        assert_eq!(item.progress_pct, 100);
+        assert_eq!(item.tasks.len(), 2);
+        assert_eq!(item.tasks[0].specs.len(), 16);
+        assert_eq!(item.tasks[0].specs.first().map(String::as_str), Some("S1"));
+        assert_eq!(item.tasks[0].specs.last().map(String::as_str), Some("S16"));
+        assert!(item.tasks[0].high_risk);
+        assert_eq!(item.tasks[1].specs, vec!["S2", "S1"]);
+    }
+
+    #[test]
+    fn test_scan_odd_specs_at_missing_dir_returns_empty_snapshot() {
+        let temp_dir = std::env::temp_dir().join(format!("kite_odd_missing_{}", now_unix_ms()));
+        let snapshot = scan_odd_specs_at(Some(temp_dir.to_str().unwrap()), true);
+
+        assert_eq!(snapshot.total_odd_count, 0);
+        assert_eq!(snapshot.open_count, 0);
+        assert_eq!(snapshot.in_progress_count, 0);
+        assert_eq!(snapshot.completed_count, 0);
+        assert_eq!(snapshot.total_tasks, 0);
+        assert_eq!(snapshot.total_completed_tasks, 0);
+        assert_eq!(snapshot.total_pending_tasks, 0);
+        assert!(snapshot.specs.is_empty());
+    }
+
+    #[test]
+    fn test_scan_odd_specs_at_sorting_guardrails_and_camel_case_json() {
+        let temp_dir = std::env::temp_dir().join(format!("kite_odd_scan_{}", now_unix_ms()));
+        let public_dir = temp_dir.join("odd").join("tasks");
+        let internal_dir = temp_dir.join(".kite").join("tasks");
+        fs::create_dir_all(&public_dir).unwrap();
+        fs::create_dir_all(&internal_dir).unwrap();
+
+        fs::write(
+            public_dir.join("z-completed.md"),
+            "# Completed Spec\n## Tasks\n- [x] **T1**: Done\n",
+        )
+        .unwrap();
+        fs::write(
+            public_dir.join("b-pending.md"),
+            "# Pending B\n## Tasks\n- [ ] **T1**: Todo\n",
+        )
+        .unwrap();
+        fs::write(
+            public_dir.join("a-in-progress.md"),
+            "# In Progress A\n## Tasks\n- [x] **T1**: Done\n- [ ] **T2**: Pending\n",
+        )
+        .unwrap();
+        fs::write(
+            internal_dir.join("internal-spec.md"),
+            "# Internal Spec\n## Tasks\n- [ ] **T1**: Internal\n",
+        )
+        .unwrap();
+
+        // Oversized file (> 512 KiB) must be skipped
+        let oversized = format!("# Too Big\n## Tasks\n- [ ] **T1**: {}\n", "x".repeat(520 * 1024));
+        fs::write(public_dir.join("oversized.md"), oversized).unwrap();
+
+        // Symlinked file (best-effort on Windows if privilege allows)
+        let target_outside = temp_dir.join("outside.md");
+        fs::write(&target_outside, "# Outside\n## Tasks\n- [ ] **T1**: Secret\n").unwrap();
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_file(&target_outside, public_dir.join("linked.md"));
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&target_outside, public_dir.join("linked.md"));
+
+        // Default scan excludes internal specs
+        let public_only = scan_odd_specs_at(Some(temp_dir.to_str().unwrap()), false);
+        assert_eq!(public_only.total_odd_count, 3);
+        assert_eq!(public_only.in_progress_count, 1);
+        assert_eq!(public_only.open_count, 2);
+        assert_eq!(public_only.completed_count, 1);
+        assert_eq!(public_only.total_tasks, 4);
+        assert_eq!(public_only.total_completed_tasks, 2);
+        assert_eq!(public_only.total_pending_tasks, 2);
+
+        // Verify ranking: in-progress -> pending -> completed
+        assert_eq!(public_only.specs[0].slug, "a-in-progress");
+        assert_eq!(public_only.specs[0].status, OddSpecStatus::InProgress);
+        assert_eq!(public_only.specs[1].slug, "b-pending");
+        assert_eq!(public_only.specs[1].status, OddSpecStatus::Pending);
+        assert_eq!(public_only.specs[2].slug, "z-completed");
+        assert_eq!(public_only.specs[2].status, OddSpecStatus::Completed);
+        assert!(!public_only.specs.iter().any(|s| s.slug == "oversized"));
+        assert!(!public_only.specs.iter().any(|s| s.slug == "linked"));
+
+        // Verify camelCase JSON contract
+        let serialized = serde_json::to_value(&public_only).unwrap();
+        assert!(serialized.get("totalOddCount").is_some());
+        assert!(serialized.get("inProgressCount").is_some());
+        assert!(serialized.get("totalCompletedTasks").is_some());
+        assert_eq!(serialized["specs"][0]["status"], "in-progress");
+        assert_eq!(serialized["specs"][0]["tier"], "public");
+        assert_eq!(
+            serialized["specs"][0]["relativePath"],
+            "odd/tasks/a-in-progress.md"
+        );
+        assert!(serialized["specs"][0]["tasks"][0].get("highRisk").is_some());
+
+        // Scan with include_internal = true includes .kite/tasks
+        let with_internal = scan_odd_specs_at(Some(temp_dir.to_str().unwrap()), true);
+        assert_eq!(with_internal.total_odd_count, 4);
+        assert!(with_internal
+            .specs
+            .iter()
+            .any(|s| s.slug == "internal-spec" && s.tier == OddSpecTier::Internal));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_scan_real_repo_odd_tasks_directory() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().unwrap();
+        let snapshot = scan_odd_specs_at(Some(repo_root.to_str().unwrap()), false);
+
+        assert!(snapshot.total_odd_count > 0);
+        let tracker_spec = snapshot
+            .specs
+            .iter()
+            .find(|s| s.slug == "odd-tracker-region-mod")
+            .expect("odd-tracker-region-mod.md should be scanned from repo odd/tasks/");
+
+        assert_eq!(tracker_spec.tier, OddSpecTier::Public);
+        assert_eq!(tracker_spec.relative_path, "odd/tasks/odd-tracker-region-mod.md");
+        assert_eq!(tracker_spec.specs_count, 3);
+        assert_eq!(tracker_spec.total_tasks, 6);
+        assert_eq!(tracker_spec.tasks[0].id, "T1");
+        assert_eq!(tracker_spec.tasks[0].specs, vec!["S1", "S2"]);
+        assert!(tracker_spec.tasks[0].high_risk);
+        assert_eq!(tracker_spec.tasks[4].id, "T5");
+        assert_eq!(tracker_spec.tasks[4].specs, vec!["S1", "S2", "S3"]);
+        assert_eq!(tracker_spec.tasks[5].id, "T6");
+        assert_eq!(tracker_spec.tasks[5].specs, vec!["S3"]);
     }
 }

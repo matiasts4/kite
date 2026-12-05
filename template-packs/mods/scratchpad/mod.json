@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "id": "scratchpad",
+  "name": "Tablero del Workspace",
+  "version": "2.0.0",
+  "description": "Marcadores archivo:línea y notas Markdown por workspace o globales, checkboxes interactivos, exportación .md y adjunto @archivo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["notas", "marcadores", "markdown", "pinboard"],
+  "iconName": "notebook-pen",
+  "allowedRegions": ["right-dock", "sidebar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "composer.toolbar"],
+  "defaultSlots": ["right-dock"],
+  "defaultScope": "workspace",
+  "dataSources": ["workspace"],
+  "dataSlices": ["session", "git"],
+  "widgets": [
+    {
+      "id": "workspace-scratchpad",
+      "kind": "callout",
+      "label": "Tablero de notas",
+      "dataKey": "workspace.name",
+      "secondaryDataKey": "workspace.changedCount",
+      "tone": "neutral"
+    }
+  ]
+}

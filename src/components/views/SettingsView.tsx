@@ -7,6 +7,7 @@ import {
   SettingsIcon,
   PaletteIcon,
   SquareTerminalIcon,
+  GlobeIcon,
   BellIcon,
   MessageSquareIcon,
   MicIcon,
@@ -52,6 +53,11 @@ import {
   type AppearanceMode,
   type KiteThemeCustomizations,
 } from '../../lib/themeCustomizations';
+import {
+  LayoutPreviewHud,
+  SETTINGS_PREVIEW_HUD_EVENT,
+  type SettingsPreviewHudDetail,
+} from './settings/LayoutPreviewHud';
 import './settings.css';
 
 const tabLoaders = {
@@ -67,6 +73,7 @@ const tabLoaders = {
   quotas: () => import('./settings/QuotasTab').then((m) => ({ default: m.QuotasTab })),
   zed: () => import('./settings/ZedTab').then((m) => ({ default: m.ZedTab })),
   terminal: () => import('./settings/TerminalTab').then((m) => ({ default: m.TerminalTab })),
+  browser: () => import('./settings/BrowserTab').then((m) => ({ default: m.BrowserTab })),
   notifications: () => import('./settings/NotificationsTab').then((m) => ({ default: m.NotificationsTab })),
   remote: () => import('./settings/RemoteTab').then((m) => ({ default: m.RemoteTab })),
   plugins: () => import('./PluginsView').then((m) => ({ default: m.PluginsView })),
@@ -87,6 +94,7 @@ const ChangelogTab = lazy(tabLoaders.changelog);
 const QuotasTab = lazy(tabLoaders.quotas);
 const ZedTab = lazy(tabLoaders.zed);
 const TerminalTab = lazy(tabLoaders.terminal);
+const BrowserTab = lazy(tabLoaders.browser);
 const NotificationsTab = lazy(tabLoaders.notifications);
 const RemoteTab = lazy(tabLoaders.remote);
 const PluginsView = lazy(tabLoaders.plugins);
@@ -257,6 +265,7 @@ const SETTINGS_TABS: SettingsTabConfig[] = [
     icon: PaletteIcon,
   },
   { id: 'terminal', label: 'Terminal', blurb: 'Apariencia, tipografía, motor de renderizado, shell y enlaces web.', icon: SquareTerminalIcon },
+  { id: 'browser', label: 'Navegador', blurb: 'Reglas de dominios, ejecución JS, descargas, enlaces web y datos de sesión.', icon: GlobeIcon },
   { id: 'notifications', label: 'Notificaciones', blurb: 'Avisos y alertas sonoras de agentes.', icon: BellIcon },
   { id: 'chat', label: 'Chat', blurb: 'Visibilidad de las acciones del hilo.', icon: MessageSquareIcon },
   {
@@ -338,6 +347,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [localMode, setLocalMode] = useState<'dark' | 'light'>('dark');
   const [localPalette, setLocalPalette] = useState<string>('kite-dark');
+  const [previewHud, setPreviewHud] = useState<SettingsPreviewHudDetail | null>(null);
+  const [previewHudBusy, setPreviewHudBusy] = useState<boolean>(false);
 
   const currentCustomizations = propCustomizations ?? localCustomizations;
   const currentAppearanceMode = propAppearanceMode ?? currentCustomizations.appearanceMode;
@@ -515,17 +526,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [onClose, onBack]);
 
   useEffect(() => {
+    if (isOpen === false) {
+      setPreviewHud(null);
+      setPreviewHudBusy(false);
+      return;
+    }
+    const handlePreviewHudEvent = (e: Event) => {
+      const detail = (e as CustomEvent<SettingsPreviewHudDetail>).detail;
+      if (!detail || !detail.active) {
+        setPreviewHud(null);
+        setPreviewHudBusy(false);
+        return;
+      }
+      setPreviewHud(detail);
+    };
+    window.addEventListener(SETTINGS_PREVIEW_HUD_EVENT, handlePreviewHudEvent);
+    return () => window.removeEventListener(SETTINGS_PREVIEW_HUD_EVENT, handlePreviewHudEvent);
+  }, [isOpen]);
+
+  const handlePreviewHudReturn = useCallback(() => {
+    setPreviewHud(null);
+    setActiveTab('customizations');
+  }, []);
+
+  const handlePreviewHudRevert = useCallback(() => {
+    const revert = previewHud?.onRevert;
+    setPreviewHud(null);
+    setActiveTab('customizations');
+    revert?.();
+  }, [previewHud]);
+
+  const handlePreviewHudConfirm = useCallback(async () => {
+    if (previewHudBusy) return;
+    const confirm = previewHud?.onConfirm;
+    setPreviewHudBusy(true);
+    try {
+      await confirm?.();
+    } catch (err) {
+      console.warn('[SettingsView] Failed confirming layout preview:', err);
+    } finally {
+      setPreviewHudBusy(false);
+      setPreviewHud(null);
+      handleClose();
+    }
+  }, [previewHud, previewHudBusy, handleClose]);
+
+  useEffect(() => {
     if (isOpen === false) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
+        if (previewHud?.active) {
+          e.preventDefault();
+          e.stopPropagation();
+          handlePreviewHudRevert();
+          return;
+        }
         e.stopPropagation();
         handleClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClose, isOpen]);
+  }, [handleClose, handlePreviewHudRevert, isOpen, previewHud]);
 
   const handleBackdropClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) {
@@ -903,6 +966,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 {activeTab === 'chat' && <ChatSettingsTab />}
 
+                {activeTab === 'browser' && <BrowserTab />}
+
                 {activeTab === 'subagents' && <SubagentsTab />}
 
                 {activeTab === 'general' && (
@@ -1023,16 +1088,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return dialogContent;
   }
 
+  const isPreviewHudActive = Boolean(previewHud?.active);
+
   const modalNode = (
-    <div
-      className="settings-modal-backdrop"
-      data-palette={currentPalette}
-      data-theme={currentMode}
-      data-testid="settings-modal-backdrop"
-      onClick={handleBackdropClick}
-    >
-      {dialogContent}
-    </div>
+    <>
+      <div
+        aria-hidden={isPreviewHudActive ? 'true' : undefined}
+        className={`settings-modal-backdrop${isPreviewHudActive ? ' settings-modal-backdrop--preview-hidden' : ''}`}
+        data-palette={currentPalette}
+        data-theme={currentMode}
+        data-testid="settings-modal-backdrop"
+        hidden={isPreviewHudActive}
+        onClick={handleBackdropClick}
+      >
+        {dialogContent}
+      </div>
+      <LayoutPreviewHud
+        active={isPreviewHudActive}
+        busy={previewHudBusy}
+        layoutId={previewHud?.layoutId}
+        layoutName={previewHud?.layoutName}
+        onConfirm={() => void handlePreviewHudConfirm()}
+        onReturnToGallery={handlePreviewHudReturn}
+        onRevert={handlePreviewHudRevert}
+      />
+    </>
   );
 
   if (typeof document !== 'undefined') {

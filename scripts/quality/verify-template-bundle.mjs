@@ -1,0 +1,178 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+const ARCHIVE_EXT_RE = /\.(?:zip|tar|tgz|tar\.gz|7z)$/i;
+const FORBIDDEN_DIR_NAMES = new Set([
+  'templates',
+  'template-packs',
+  'template-previews',
+  'marketplace-templates',
+  'mods',
+  'mod-packs',
+]);
+const FORBIDDEN_PACK_FILES = new Set([
+  'template.json',
+  'catalog.json',
+  'mod.json',
+  'mods-catalog.json',
+]);
+const FORBIDDEN_PATH_FRAGMENT_RE =
+  /(?:^|\/)(?:templates|template-packs|template-previews|marketplace-templates|mods|mod-packs)(?:\/|$)|template-pack|mod-pack|\.(?:template|mod)\.json$/i;
+
+function walkFiles(dirPath, rootDir, findings, label) {
+  if (!fs.existsSync(dirPath)) return;
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name);
+    const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+
+    if (entry.isDirectory()) {
+      if (FORBIDDEN_DIR_NAMES.has(entry.name.toLowerCase())) {
+        findings.push({
+          scope: label,
+          path: relPath,
+          reason: `Forbidden bundled template directory '${entry.name}'`,
+        });
+      }
+      walkFiles(fullPath, rootDir, findings, label);
+      continue;
+    }
+
+    if (!entry.isFile()) continue;
+
+    const lowerName = entry.name.toLowerCase();
+    if (ARCHIVE_EXT_RE.test(lowerName)) {
+      findings.push({
+        scope: label,
+        path: relPath,
+        reason: 'Forbidden bundled archive file in build/public assets',
+      });
+      continue;
+    }
+
+    if (FORBIDDEN_PACK_FILES.has(lowerName) || FORBIDDEN_PATH_FRAGMENT_RE.test(relPath)) {
+      findings.push({
+        scope: label,
+        path: relPath,
+        reason: 'Optional template pack or catalog artifact must not ship in builds',
+      });
+    }
+  }
+}
+
+function collectResourceStrings(resourcesValue, out = []) {
+  if (typeof resourcesValue === 'string') {
+    out.push(resourcesValue);
+  } else if (Array.isArray(resourcesValue)) {
+    for (const item of resourcesValue) {
+      collectResourceStrings(item, out);
+    }
+  } else if (resourcesValue && typeof resourcesValue === 'object') {
+    for (const [k, v] of Object.entries(resourcesValue)) {
+      out.push(k);
+      collectResourceStrings(v, out);
+    }
+  }
+  return out;
+}
+
+/**
+ * Verifies that zero optional marketplace template archives, catalogs, or bundled
+ * preview packs are shipped in `public/`, `dist/` (when present), or `tauri.conf.json`.
+ */
+export function verifyTemplateBundle(repoRoot = DEFAULT_REPO_ROOT, options = {}) {
+  const { requireDist = false } = options;
+  const findings = [];
+
+  const publicDir = path.join(repoRoot, 'public');
+  const distDir = path.join(repoRoot, 'dist');
+  const tauriConfPath = path.join(repoRoot, 'src-tauri', 'tauri.conf.json');
+
+  walkFiles(publicDir, repoRoot, findings, 'public');
+
+  const distPresent = fs.existsSync(distDir) && fs.statSync(distDir).isDirectory();
+  if (distPresent) {
+    walkFiles(distDir, repoRoot, findings, 'dist');
+  } else if (requireDist) {
+    findings.push({
+      scope: 'dist',
+      path: 'dist',
+      reason: 'dist/ directory is missing while --require-dist was specified',
+    });
+  }
+
+  if (fs.existsSync(tauriConfPath)) {
+    try {
+      const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+      const resources = conf?.bundle?.resources;
+      if (resources !== undefined) {
+        const resourceEntries = collectResourceStrings(resources);
+        for (const entry of resourceEntries) {
+          const normalized = String(entry).replace(/\\/g, '/').toLowerCase();
+          if (
+            ARCHIVE_EXT_RE.test(normalized) ||
+            FORBIDDEN_PATH_FRAGMENT_RE.test(normalized) ||
+            normalized.endsWith('/template.json') ||
+            normalized.endsWith('/catalog.json') ||
+            normalized.endsWith('/mod.json') ||
+            normalized.endsWith('/mods-catalog.json') ||
+            normalized === 'template.json' ||
+            normalized === 'catalog.json' ||
+            normalized === 'mod.json' ||
+            normalized === 'mods-catalog.json'
+          ) {
+            findings.push({
+              scope: 'tauri.conf.json',
+              path: `src-tauri/tauri.conf.json (bundle.resources: ${entry})`,
+              reason: 'Tauri bundle.resources references an optional template pack or archive',
+            });
+          }
+        }
+      }
+    } catch (err) {
+      findings.push({
+        scope: 'tauri.conf.json',
+        path: 'src-tauri/tauri.conf.json',
+        reason: `Failed to parse tauri.conf.json: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
+  return {
+    ok: findings.length === 0,
+    distChecked: distPresent,
+    findings,
+  };
+}
+
+function runCli() {
+  const args = process.argv.slice(2);
+  const requireDist = args.includes('--require-dist');
+  const json = args.includes('--json');
+
+  const result = verifyTemplateBundle(DEFAULT_REPO_ROOT, { requireDist });
+  if (json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else if (result.ok) {
+    const distNote = result.distChecked ? 'dist/ scanned' : 'dist/ not present (skipped)';
+    console.log(
+      `[PASS] verify-template-bundle: zero optional template archives or packs in public/, ${distNote}, and src-tauri/tauri.conf.json.`
+    );
+  } else {
+    console.error(`[ERROR] verify-template-bundle found ${result.findings.length} violation(s):`);
+    for (const f of result.findings) {
+      console.error(`  - [${f.scope}] ${f.path}: ${f.reason}`);
+    }
+  }
+
+  process.exit(result.ok ? 0 : 1);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  runCli();
+}

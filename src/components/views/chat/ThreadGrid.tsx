@@ -98,8 +98,12 @@ export interface ThreadGridProps {
   onSaveRename: (threadId: string) => void;
   onChangeTitleInput: (title: string) => void;
   onCancelRename: () => void;
+  onRegenerateTitle?: (threadId: string) => void;
+  regeneratingThreadIds?: ReadonlySet<string>;
+  recentlyUpdatedTitleIds?: ReadonlySet<string>;
   onChangePrompt: (threadId: string, val: string) => void;
   onSend: (threadId: string, overridePrompt?: string, planAction?: PlanActionPayload) => Promise<boolean | void> | void;
+  onEnsurePersistedThread?: (threadId: string) => Promise<string | null>;
   onQueuePrompt?: (threadId: string, text: string, attachments?: ChatAttachment[]) => void;
   onUpdateQueuedRuns?: (threadId: string, nextQueue: QueuedRunItem[], removedAttachments?: ChatAttachment[]) => void;
   onSendNowQueuedRun?: (threadId: string, rowId: string) => void;
@@ -350,8 +354,12 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
   onSaveRename,
   onChangeTitleInput,
   onCancelRename,
+  onRegenerateTitle,
+  regeneratingThreadIds,
+  recentlyUpdatedTitleIds,
   onChangePrompt,
   onSend,
+  onEnsurePersistedThread,
   onQueuePrompt,
   onUpdateQueuedRuns,
   onSendNowQueuedRun,
@@ -653,8 +661,12 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
         onSaveRename={() => onSaveRename(tid)}
         onChangeTitleInput={onChangeTitleInput}
         onCancelRename={onCancelRename}
+        onRegenerateTitle={onRegenerateTitle}
+        regeneratingTitle={Boolean(regeneratingThreadIds?.has(tid))}
+        titleRecentlyUpdated={Boolean(recentlyUpdatedTitleIds?.has(tid))}
         onChangePrompt={(val) => onChangePrompt(tid, val)}
         onSend={(overridePrompt, planAction) => onSend(tid, overridePrompt, planAction)}
+        onEnsurePersistedThread={onEnsurePersistedThread}
         onQueuePrompt={onQueuePrompt ? (text, atts) => onQueuePrompt(tid, text, atts) : undefined}
         onUpdateQueuedRuns={
           onUpdateQueuedRuns
@@ -816,7 +828,7 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
         {singleLeaf ? (
           <AnimatePresence initial={false}>
             <ThreadGridCellMotion
-              key={singleLeaf.threadId!}
+              key={singleLeaf.id}
               threadId={singleLeaf.threadId!}
               className="thread-grid__cell thread-grid__cell--focused"
               reducedMotion={reducedMotion}

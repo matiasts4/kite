@@ -143,6 +143,7 @@ export interface OrchestratorCatalogConfig {
 
 export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   provider: ChatProvider;
+  titleOrigin?: string | null;
   hasContent?: boolean;
   pendingApproval?: ApprovalRequest | null;
   reflectionCandidate?: ReflectionCandidate | null;
@@ -230,6 +231,9 @@ export interface LiveChatRun {
   provider: string;
   title: string;
   needsYou: boolean;
+  parentThreadId?: string | null;
+  startedByAgent?: boolean;
+  sideChat?: boolean;
   startedAtUnixMs: number;
   nextSequence?: number;
   line: string | null;

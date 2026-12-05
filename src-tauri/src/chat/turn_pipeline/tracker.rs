@@ -305,13 +305,19 @@ impl ToolCallTracker {
                     _ => Vec::new(),
                 }
             }
-            "available_commands_update"
-            | "session_info_update"
+            "available_commands_update" | "commands_update" => {
+                let commands = crate::chat::session::parse_available_commands_update(update);
+                if commands.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![ProviderTurnEvent::AvailableCommands { commands }]
+                }
+            }
+            "session_info_update"
             | "hook_execution"
             | "config_option_update"
             | "current_mode_update"
             | "mode_update"
-            | "commands_update"
             | "user_message_chunk"
             | "step_start"
             | "thread/started"

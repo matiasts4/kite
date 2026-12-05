@@ -30,6 +30,56 @@ const IN_FLIGHT_ITEM_STATUSES = new Set([
 
 const MAX_TRANSIENT_POLL_RETRIES = 5;
 
+const lastAppliedSeqByPoller = new WeakMap<Set<string>, Map<string, number>>();
+
+function getLastAppliedSeq(activePollRuns: Set<string>, runId: string): number {
+  return lastAppliedSeqByPoller.get(activePollRuns)?.get(runId) ?? 0;
+}
+
+function setLastAppliedSeq(activePollRuns: Set<string>, runId: string, seq: number): void {
+  let map = lastAppliedSeqByPoller.get(activePollRuns);
+  if (!map) {
+    map = new Map<string, number>();
+    lastAppliedSeqByPoller.set(activePollRuns, map);
+  }
+  const prev = map.get(runId) ?? 0;
+  if (seq > prev) {
+    map.set(runId, seq);
+  }
+}
+
+/**
+ * Applies a streaming assistant text delta idempotently using the backend's
+ * authoritative UTF-16 code-unit `offset` when present. Prevents mid-stream
+ * `reconcileThread` / `switchToThread` snapshots or replayed batches from
+ * duplicating or triplicating streamed lines.
+ */
+export function applyDeltaTextIdempotent(
+  currentText: string,
+  deltaText: string,
+  offset?: number
+): string {
+  if (!deltaText) return currentText;
+  if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) {
+    const safeOffset = Math.floor(offset);
+    const end = safeOffset + deltaText.length;
+    if (currentText.length >= end && currentText.slice(safeOffset, end) === deltaText) {
+      return currentText;
+    }
+    if (safeOffset === currentText.length) {
+      return currentText + deltaText;
+    }
+    if (safeOffset < currentText.length) {
+      if (currentText.length >= end) {
+        return currentText;
+      }
+      return currentText.slice(0, safeOffset) + deltaText;
+    }
+    return currentText + deltaText;
+  }
+  return currentText + deltaText;
+}
+
 const TERMINAL_SUBAGENT_STATUSES = new Set([
   'completed',
   'failed',
@@ -101,6 +151,7 @@ function stopPollingRun(
   setIsRunning: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
 ): void {
   activePollRunsRef.current.delete(runId);
+  lastAppliedSeqByPoller.get(activePollRunsRef.current)?.delete(runId);
   const currentThreadRunId = activePollThreadsRef?.current.get(threadId);
   if (currentThreadRunId && currentThreadRunId !== runId) {
     return;
@@ -142,6 +193,7 @@ export async function pollTurnUpdates({
         item?: ChatItem;
         itemId?: string;
         text?: string;
+        offset?: number;
         ok?: boolean;
         stoppedByBuilder?: boolean;
         approval?: any;
@@ -175,7 +227,19 @@ export async function pollTurnUpdates({
     }
 
     if (res && res.events) {
-      const events = res.events;
+      const priorAppliedSeq = getLastAppliedSeq(activePollRunsRef.current, runId);
+      const events = res.events.filter(
+        (ev) => typeof ev.sequence !== 'number' || ev.sequence <= 0 || ev.sequence > priorAppliedSeq
+      );
+      let maxBatchSeq = priorAppliedSeq;
+      for (const ev of events) {
+        if (typeof ev.sequence === 'number' && ev.sequence > maxBatchSeq) {
+          maxBatchSeq = ev.sequence;
+        }
+      }
+      if (maxBatchSeq > priorAppliedSeq) {
+        setLastAppliedSeq(activePollRunsRef.current, runId, maxBatchSeq);
+      }
       const hasMore = Boolean(res.hasMore);
       const hasFinishedEvent = events.some(
         (ev) =>
@@ -261,7 +325,7 @@ export async function pollTurnUpdates({
                     .some((later) => later.kind === 'user' && !isInternalDispatchItem(later));
                 items[idx] = {
                   ...items[idx],
-                  text: items[idx].text + ev.text,
+                  text: applyDeltaTextIdempotent(items[idx].text ?? '', ev.text, ev.offset),
                   streaming: true,
                 };
                 if (moveToTail) {

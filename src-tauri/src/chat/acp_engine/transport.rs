@@ -17,7 +17,10 @@ use crate::chat::persistent::controls::{
 };
 use crate::chat::persistent::ParsedLine;
 use crate::chat::runtime::bounded_notice;
-use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
+use crate::chat::session::{
+    parse_available_commands_update, SessionTransport, SlashCommandInfo, TransportEvent,
+    TransportSpec,
+};
 use crate::chat::threads::sanitize_chat_text;
 use crate::chat::utils::{resolve_agy_bin, resolve_bin, user_home_dir};
 use crate::hidden_exec::{spawn_streaming_with_owned_env_and_strips, HiddenChild};
@@ -616,13 +619,32 @@ fn parse_session_update(
                 "{provider_label}: {reason}"
             )))]
         }
-        "available_commands_update"
-        | "session_info_update"
-        | "hook_execution"
+        "session_info_update" => {
+            let title = update
+                .get("title")
+                .or_else(|| update.pointer("/info/title"))
+                .or_else(|| update.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(title) = title {
+                vec![TransportEvent::TitleUpdated(title.to_string())]
+            } else {
+                Vec::new()
+            }
+        }
+        "available_commands_update" | "commands_update" => {
+            let cmds = parse_available_commands_update(update);
+            if cmds.is_empty() {
+                Vec::new()
+            } else {
+                vec![TransportEvent::AvailableCommands(cmds)]
+            }
+        }
+        "hook_execution"
         | "config_option_update"
         | "current_mode_update"
         | "mode_update"
-        | "commands_update"
         | "user_message_chunk"
         | "session_notification" => Vec::new(),
         other => vec![TransportEvent::Notice(bounded_notice(&format!(
@@ -841,6 +863,7 @@ pub(crate) fn read_acp_stdout(
     resume: Arc<Mutex<Option<String>>>,
     in_flight_prompt_id: Arc<Mutex<Option<u64>>>,
     pending_reverse_ids: Arc<Mutex<HashMap<String, RpcId>>>,
+    pending_available_commands: Arc<Mutex<Option<Vec<SlashCommandInfo>>>>,
     eof: Arc<AtomicBool>,
     dialect: AcpDialectId,
     provider_label: &'static str,
@@ -898,8 +921,15 @@ pub(crate) fn read_acp_stdout(
                     }
                 } else {
                     // Outside an active turn (including during `session/load` history replay),
-                    // suppress `session/update` frames and reply to any unmapped reverse request
-                    // so the child never blocks on an unanswered id.
+                    // suppress `session/update` frames except `available_commands_update`, and
+                    // reply to any unmapped reverse request so the child never blocks.
+                    for ev in &parsed.events {
+                        if let TransportEvent::AvailableCommands(cmds) = ev {
+                            if let Ok(mut pending) = pending_available_commands.lock() {
+                                *pending = Some(cmds.clone());
+                            }
+                        }
+                    }
                     let has_unhandled = parsed
                         .events
                         .iter()
@@ -941,6 +971,7 @@ pub struct GenericAcpSession {
     resume: Arc<Mutex<Option<String>>>,
     in_flight_prompt_id: Arc<Mutex<Option<u64>>>,
     pending_reverse_ids: Arc<Mutex<HashMap<String, RpcId>>>,
+    pending_available_commands: Arc<Mutex<Option<Vec<SlashCommandInfo>>>>,
     available_models: Vec<String>,
     available_thought_levels: Option<Vec<String>>,
     eof: Arc<AtomicBool>,
@@ -987,6 +1018,7 @@ impl GenericAcpSession {
             resume: Arc::new(Mutex::new(None)),
             in_flight_prompt_id: Arc::new(Mutex::new(None)),
             pending_reverse_ids: Arc::new(Mutex::new(HashMap::new())),
+            pending_available_commands: Arc::new(Mutex::new(None)),
             available_models: Vec::new(),
             available_thought_levels: None,
             eof: Arc::new(AtomicBool::new(false)),
@@ -1301,6 +1333,9 @@ impl SessionTransport for GenericAcpSession {
         if let Ok(mut rev) = self.pending_reverse_ids.lock() {
             rev.clear();
         }
+        if let Ok(mut cmds) = self.pending_available_commands.lock() {
+            *cmds = None;
+        }
         if let Ok(mut tail) = self.stderr_tail.lock() {
             tail.clear();
         }
@@ -1316,6 +1351,7 @@ impl SessionTransport for GenericAcpSession {
         let resume = Arc::clone(&self.resume);
         let prompt_id = Arc::clone(&self.in_flight_prompt_id);
         let pending_reverse_ids = Arc::clone(&self.pending_reverse_ids);
+        let pending_available_commands = Arc::clone(&self.pending_available_commands);
         let eof = Arc::clone(&self.eof);
         let dialect = self.spec.dialect;
         let label = self.spec.id;
@@ -1330,6 +1366,7 @@ impl SessionTransport for GenericAcpSession {
                 resume,
                 prompt_id,
                 pending_reverse_ids,
+                pending_available_commands,
                 eof,
                 dialect,
                 label,
@@ -1444,11 +1481,15 @@ impl SessionTransport for GenericAcpSession {
     }
 
     fn drain(&mut self) -> Vec<TransportEvent> {
-        let mut events: Vec<TransportEvent> = self
-            .events
-            .lock()
-            .map(|mut queue| queue.drain(..).collect())
-            .unwrap_or_default();
+        let mut events = Vec::new();
+        if let Ok(mut cmds) = self.pending_available_commands.lock() {
+            if let Some(list) = cmds.take() {
+                events.push(TransportEvent::AvailableCommands(list));
+            }
+        }
+        if let Ok(mut queue) = self.events.lock() {
+            events.extend(queue.drain(..));
+        }
         let reader_finished = self.reader.as_ref().is_some_and(JoinHandle::is_finished);
         if reader_finished && !self.stopping && self.eof.load(Ordering::SeqCst) && !self.exit_emitted {
             self.exit_emitted = true;
@@ -1518,5 +1559,85 @@ impl Drop for GenericAcpSession {
     fn drop(&mut self) {
         self.stop_process();
         self.join_readers();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acp_session_info_update_emits_title_updated_only_when_non_empty() {
+        let empty_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update"}}}"#;
+        let parsed_empty = parse_acp_line(empty_line, None, AcpDialectId::Base, "acp");
+        assert!(parsed_empty.events.is_empty());
+
+        let blank_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","title":"   "}}}"#;
+        let parsed_blank = parse_acp_line(blank_line, None, AcpDialectId::Base, "acp");
+        assert!(parsed_blank.events.is_empty());
+
+        let title_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","title":"  Fix OAuth Login  "}}}"#;
+        let parsed_title = parse_acp_line(title_line, None, AcpDialectId::Base, "acp");
+        assert_eq!(parsed_title.conversation_id.as_deref(), Some("s-1"));
+        assert_eq!(
+            parsed_title.events,
+            vec![TransportEvent::TitleUpdated("Fix OAuth Login".to_string())]
+        );
+
+        let info_title_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","info":{"title":"Nested ACP Title"}}}}"#;
+        let parsed_info = parse_acp_line(info_title_line, None, AcpDialectId::Base, "acp");
+        assert_eq!(
+            parsed_info.events,
+            vec![TransportEvent::TitleUpdated("Nested ACP Title".to_string())]
+        );
+
+        let name_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"session_info_update","name":"Fallback Name"}}}"#;
+        let parsed_name = parse_acp_line(name_line, None, AcpDialectId::Base, "acp");
+        assert_eq!(
+            parsed_name.events,
+            vec![TransportEvent::TitleUpdated("Fallback Name".to_string())]
+        );
+    }
+
+    #[test]
+    fn acp_available_commands_update_emits_normalized_slash_commands_when_non_empty() {
+        let empty_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"available_commands_update"}}}"#;
+        assert!(parse_acp_line(empty_line, None, AcpDialectId::Base, "acp")
+            .events
+            .is_empty());
+
+        let empty_arr_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}"#;
+        assert!(parse_acp_line(empty_arr_line, None, AcpDialectId::Base, "acp")
+            .events
+            .is_empty());
+
+        let populated = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"  compact ","description":" Summarize context ","input":{"hint":"<topic>"}},{"name":"/review","inputHint":"PR #"},{"name":" / "},{"name":"compact"}]}}}"#;
+        let parsed = parse_acp_line(populated, None, AcpDialectId::Base, "acp");
+        assert_eq!(
+            parsed.events,
+            vec![TransportEvent::AvailableCommands(vec![
+                SlashCommandInfo {
+                    name: "/compact".to_string(),
+                    description: Some("Summarize context".to_string()),
+                    input_hint: Some("<topic>".to_string()),
+                },
+                SlashCommandInfo {
+                    name: "/review".to_string(),
+                    description: None,
+                    input_hint: Some("PR #".to_string()),
+                },
+            ])]
+        );
+
+        let commands_alias = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"commands_update","commands":[{"name":"help","description":"Show help","hint":"topic"}]}}}"#;
+        let parsed_alias = parse_acp_line(commands_alias, None, AcpDialectId::Base, "acp");
+        assert_eq!(
+            parsed_alias.events,
+            vec![TransportEvent::AvailableCommands(vec![SlashCommandInfo {
+                name: "/help".to_string(),
+                description: Some("Show help".to_string()),
+                input_hint: Some("topic".to_string()),
+            }])]
+        );
     }
 }

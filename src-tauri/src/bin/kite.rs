@@ -1,10 +1,14 @@
 //! Console CLI companion binary (`SUBSYSTEM:CONSOLE`) for Kite Code.
 //! Ensures synchronous terminal execution, clean UTF-8 stdout, and exact exit codes.
 
+#![recursion_limit = "256"]
+
 #[path = "../dispatch/cli_wire.rs"]
 mod cli_wire;
 #[path = "../ctx_cli.rs"]
 mod ctx_cli;
+#[path = "../hidden_exec.rs"]
+mod hidden_exec;
 #[path = "../user_path.rs"]
 mod user_path;
 
@@ -43,6 +47,18 @@ mod tickets {
     pub mod storage;
     #[path = "../../tickets/mcp.rs"]
     pub mod mcp;
+}
+
+#[allow(dead_code)]
+mod show_canvas {
+    #[path = "../../show_canvas/types.rs"]
+    pub mod types;
+    #[path = "../../show_canvas/validation.rs"]
+    pub mod validation;
+    #[path = "../../show_canvas/page_export.rs"]
+    pub mod page_export;
+    #[path = "../../show_canvas/store.rs"]
+    pub mod store;
 }
 
 #[allow(dead_code)]
@@ -184,6 +200,21 @@ fn main() {
         let mut forwarded = Vec::with_capacity(args.len() + 1);
         forwarded.push("agent".to_string());
         forwarded.push("android".to_string());
+        forwarded.extend(args[2..].iter().cloned());
+        let code = cli_wire::run_cli(&forwarded, None);
+        std::process::exit(code);
+    }
+    if args.get(1).map(String::as_str) == Some("show") {
+        let mut forwarded = Vec::with_capacity(args.len() + 2);
+        forwarded.push("agent".to_string());
+        forwarded.push("show".to_string());
+        if args
+            .get(2)
+            .map(String::as_str)
+            .is_none_or(|s| s.starts_with('-'))
+        {
+            forwarded.push("upsert".to_string());
+        }
         forwarded.extend(args[2..].iter().cloned());
         let code = cli_wire::run_cli(&forwarded, None);
         std::process::exit(code);

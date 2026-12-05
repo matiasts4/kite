@@ -1,12 +1,61 @@
 import React, { useState, useRef, useEffect } from 'react';
+import {
+  Check,
+  Clock,
+  Columns2,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  ListFilter,
+  MoreHorizontal,
+  RotateCcw,
+  Rows2,
+  SquarePen,
+  Waypoints,
+} from 'lucide-react';
+import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
+import type { SidebarMode } from '../../lib/templates/surfaceSlotTypes';
+import {
+  buildTriageInboxSections,
+  formatSnoozeWakeLabel,
+  loadTriageInboxState,
+  resolveNextTriageThreadId,
+  restoreTriageThread,
+  saveTriageInboxState,
+  settleTriageThread,
+  snoozeTriageThread,
+  type SnoozePreset,
+  type TriageInboxPersistedState,
+  type TriageSectionId,
+} from './triageInboxModel';
+import './sidebar-layout-modes.css';
 import type { Workspace } from '../../types';
-import type { ChatThreadSummary, MenuItem, ContextMenuState } from './types';
+import type {
+  ChatThreadSummary,
+  ContextMenuState,
+  MenuItem,
+  SidebarChildSubagentItem,
+} from './types';
+import type { ThreadStatusFilter } from './SidebarQuickNav';
 import { formatThreadTrailing } from './types';
+import {
+  THREAD_GRID_CHANGED_EVENT,
+  requestThreadSplit,
+  type ThreadGridChangedDetail,
+} from '../../lib/threadSplitNav';
+import {
+  matchesThreadSearch,
+  normalizeThreadSearchText,
+  requestScrollToThreadItem,
+  searchChatThreads,
+  splitSearchSnippetSegments,
+  type ThreadContentSearchMatch,
+} from '../../lib/ipc/chat';
+import { readCachedSavedGrid } from '../views/chat/hooks/useChatGridPersistence';
 import {
   PlusIcon,
   PinIcon,
   ArchiveIcon,
-  FolderOpenIcon,
   ChevronRightIcon,
   CheckIcon,
   CloseIcon,
@@ -18,15 +67,49 @@ import {
 import { BrandLogo } from '../ui/BrandLogo';
 import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
 import { ActiveChildRows } from './ActiveChildRows';
+import { RosterRowDecoratorBadges } from '../mods/RosterRowDecoratorBadges';
+import {
+  applyWorkspaceOptimisticOrder,
+  buildWorkspaceContextMenuState,
+  copyWorkspacePathAction,
+  moveWorkspaceAction,
+  removeWorkspaceAction,
+  renameWorkspaceAction,
+  resolveWorkspaceMoveTargetIndex,
+  revealWorkspaceAction,
+  splitWorkspacesByPin,
+  togglePinWorkspaceAction,
+  type WorkspaceWithSsh,
+} from './workspaceMenuHelpers';
+import {
+  useWorkspaceReorderDrag,
+  WorkspaceDragGhost,
+} from './useWorkspaceReorderDrag';
+import {
+  readThreadManualOrderMap,
+  reorderThreadIds,
+  threadOrderBucketKey,
+  updateThreadBucketOrder,
+  type ThreadOrderBucketMap,
+} from './threadOrderPrefs';
+import {
+  useThreadReorderDrag,
+  ThreadDragGhost,
+} from './useThreadReorderDrag';
+import './sidebar-pro.css';
+import './sidebar-agents-band.css';
 import {
   groupActiveChildrenByParent,
   isFailedThread,
+  isWorkingThreadStatus,
   parentThreadRollupStatus,
   recordShelfUndo,
+  resolveThreadCompletedTimestamp,
+  resolveThreadSortTimestamp,
   shelfFor,
   shelfPlacement,
   SHELF_UNDO_MS,
-  sortThreadsChronologically,
+  sortThreadsForRoster,
   undoShelf,
   visibleRosterThreads,
   type Shelf,
@@ -35,28 +118,46 @@ import {
   type ShelfUndo,
 } from '../views/chat/threadInteraction';
 
+const THREAD_STATUS_FILTERS: ReadonlyArray<{ id: ThreadStatusFilter; label: string }> = [
+  { id: 'all', label: 'All threads' },
+  { id: 'active', label: 'Active' },
+  { id: 'needsYou', label: 'Needs You' },
+];
+
 export const MAX_COLLAPSED_WORKSPACE_THREADS = 6;
 
 export type RosterThread = ChatThreadSummary & {
   sideChat?: boolean;
   snoozedUntil?: number | null;
   model?: string | null;
+  diffstat?: { added?: number; removed?: number; files?: number } | null;
 };
 
 export interface ThreadRosterProps {
   threads: RosterThread[];
   workspaces?: Workspace[];
+  workspaceGitSummaries?: Record<string, { branch: string | null; changedCount: number }>;
+  sidebarMode?: SidebarMode;
   selectedThreadId?: string | null;
   onSelectThread?: (id: string) => void;
   onNewChat?: () => void;
   onNewChatInWorkspace?: (workspaceId: string) => void;
   onAddWorkspace?: () => void;
+  onCopyWorkspacePath?: (id: string) => void;
+  onTogglePinWorkspace?: (id: string, pinned: boolean) => void;
+  onRenameWorkspace?: (id: string, newName: string) => void;
+  onRemoveWorkspaceFromList?: (id: string) => void;
+  onMoveWorkspace?: (workspaceId: string, toIndex: number) => void;
+  onRevealWorkspace?: (workspaceId: string) => void;
+  readOnly?: boolean;
   onTogglePinThread?: (id: string, pinned: boolean) => void;
   onRenameThread?: (id: string, newTitle: string) => void;
   onArchiveThread?: (id: string) => void;
   onDeleteThread?: (id: string) => void;
   onRestoreThread?: (id: string) => void;
   onRegenerateTitle?: (threadId: string) => void;
+  regeneratingThreadIds?: ReadonlySet<string>;
+  recentlyUpdatedTitleIds?: ReadonlySet<string>;
   titlePending?: boolean;
   onOpenArchivedChats?: () => void;
   archivedCount?: number;
@@ -64,9 +165,14 @@ export interface ThreadRosterProps {
   onOpenContextMenu?: (menu: ContextMenuState) => void;
   contextMenuTargetId?: string | null;
   activeContextMenuTargetId?: string | null;
+  statusFilter?: ThreadStatusFilter;
+  onStatusFilterChange?: (filter: ThreadStatusFilter) => void;
+  renderAgentsBand?: (ctx: { searchQuery: string; statusFilter: ThreadStatusFilter }) => React.ReactNode;
+  onOpenRoutines?: () => void;
+  routinesOpen?: boolean;
 }
 
-function getStatusDotClass(status?: string, sessionState?: string, isWarm?: boolean): string {
+function getStatusDotClass(status?: string, unread?: boolean): string {
   if (status === 'running') {
     return 'chat-thread-row__dot chat-thread-row__dot--running';
   }
@@ -76,17 +182,17 @@ function getStatusDotClass(status?: string, sessionState?: string, isWarm?: bool
   if (isFailedThread({ status })) {
     return 'chat-thread-row__dot chat-thread-row__dot--failed';
   }
-  if (isWarm || sessionState === 'warm') {
-    return 'chat-thread-row__dot chat-thread-row__dot--warm';
+  if (unread) {
+    return 'chat-thread-row__dot chat-thread-row__dot--unread';
   }
   return 'chat-thread-row__dot chat-thread-row__dot--settled';
 }
 
 export function isThreadSettled(thread: ChatThreadSummary): boolean {
+  if (thread.unread) return false;
   if (thread.isSettled !== undefined) return thread.isSettled;
-  const isWarm = Boolean(thread.isWarm || thread.sessionState === 'warm');
   const isBusy = thread.status === 'running' || thread.status === 'waiting' || thread.status === 'error';
-  return !isWarm && !isBusy;
+  return !isBusy;
 }
 
 function isPinnedThread(thread: RosterThread): boolean {
@@ -111,12 +217,15 @@ function rosterShelf(thread: RosterThread, now: number): Shelf {
   return shelfFor(asShelfThread(thread, now), now);
 }
 
-function matchesThreadSearch(thread: RosterThread, query: string): boolean {
-  if (!query) return true;
-  return (
-    thread.title.toLowerCase().includes(query) ||
-    (thread.provider ?? '').toLowerCase().includes(query) ||
-    (thread.model ?? '').toLowerCase().includes(query)
+function renderHighlightedSnippet(snippet: string, query: string): React.ReactNode {
+  return splitSearchSnippetSegments(snippet, query).map((seg, idx) =>
+    seg.highlighted ? (
+      <mark key={`m-${idx}`} className="chat-thread-row__match-mark">
+        {seg.text}
+      </mark>
+    ) : (
+      <React.Fragment key={`t-${idx}`}>{seg.text}</React.Fragment>
+    ),
   );
 }
 
@@ -130,17 +239,28 @@ function getTrailingModifier(status?: string): string {
 const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   threads,
   workspaces = [],
+  workspaceGitSummaries,
+  sidebarMode,
   selectedThreadId,
   onSelectThread,
   onNewChat,
   onNewChatInWorkspace,
   onAddWorkspace,
+  onCopyWorkspacePath,
+  onTogglePinWorkspace,
+  onRenameWorkspace,
+  onRemoveWorkspaceFromList,
+  onMoveWorkspace,
+  onRevealWorkspace,
+  readOnly = false,
   onTogglePinThread,
   onRenameThread,
   onArchiveThread,
   onDeleteThread,
   onRestoreThread,
   onRegenerateTitle,
+  regeneratingThreadIds,
+  recentlyUpdatedTitleIds,
   titlePending = false,
   onOpenArchivedChats,
   archivedCount,
@@ -148,13 +268,83 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   onOpenContextMenu,
   contextMenuTargetId,
   activeContextMenuTargetId,
+  statusFilter,
+  onStatusFilterChange,
+  renderAgentsBand,
+  onOpenRoutines,
+  routinesOpen = false,
 }) => {
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
+  const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
+  const [renameWorkspaceValue, setRenameWorkspaceValue] = useState('');
+  const [workspaceOrder, setWorkspaceOrder] = useState<string[] | null>(null);
+  const [threadManualOrderMap, setThreadManualOrderMap] = useState<ThreadOrderBucketMap>(() =>
+    readThreadManualOrderMap(),
+  );
   const [searchQuery, setSearchQuery] = useState('');
+  const [contentMatchesByThreadId, setContentMatchesByThreadId] = useState<
+    Record<string, ThreadContentSearchMatch>
+  >({});
+  const searchSeqRef = useRef(0);
+  const [internalFilter, setInternalFilter] = useState<ThreadStatusFilter>('all');
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const isControlledFilter = statusFilter !== undefined;
+  const effectiveStatusFilter: ThreadStatusFilter = isControlledFilter
+    ? statusFilter
+    : internalFilter;
   const [shelfUndo, setShelfUndo] = useState<ShelfUndo | null>(null);
   const undoRef = useRef<ShelfUndo | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const wsRenameInputRef = useRef<HTMLInputElement | null>(null);
+  const closingWsMenuRef = useRef<string | null>(null);
+  const [openSplitThreadIds, setOpenSplitThreadIds] = useState<string[]>(
+    () => readCachedSavedGrid()?.threadIds ?? [],
+  );
+  const openSplitSet = React.useMemo(
+    () => new Set(openSplitThreadIds),
+    [openSplitThreadIds],
+  );
+
+  useEffect(() => {
+    const onGridChanged = (event: Event) => {
+      const detail = (event as CustomEvent<ThreadGridChangedDetail>).detail;
+      if (!detail || !Array.isArray(detail.openThreadIds)) return;
+      setOpenSplitThreadIds(detail.openThreadIds);
+    };
+    window.addEventListener(THREAD_GRID_CHANGED_EVENT, onGridChanged);
+    return () => {
+      window.removeEventListener(THREAD_GRID_CHANGED_EVENT, onGridChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (filterMenuRef.current?.contains(event.target as Node)) return;
+      setFilterMenuOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setFilterMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [filterMenuOpen]);
+
+  const selectStatusFilter = (next: ThreadStatusFilter) => {
+    if (!isControlledFilter) {
+      setInternalFilter(next);
+    }
+    onStatusFilterChange?.(next);
+    setFilterMenuOpen(false);
+  };
 
   const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(
     () => new Set(workspaces.map((w) => w.id))
@@ -162,7 +352,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   const [expandedWorkspaceThreadLists, setExpandedWorkspaceThreadLists] = useState<Set<string>>(
     () => new Set()
   );
-  const [collapsedChildGroups, setCollapsedChildGroups] = useState<Set<string>>(() => new Set());
+  const [expandedChildGroups, setExpandedChildGroups] = useState<Set<string>>(() => new Set());
   const workingAnchorRef = useRef<Map<string, number>>(new Map());
   const activeChildrenByParent = React.useMemo(
     () => groupActiveChildrenByParent(threads),
@@ -239,14 +429,20 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       return next;
     });
     const nowTs = Date.now();
-    const siblingsInWs = sortThreadsChronologically(
+    const wsScopeKey = `ws:${nextWsId}`;
+    const siblingsInWs = sortThreadsForRoster(
       visibleRosterThreads(threads).filter((t) => {
         if (t.workspaceId !== nextWsId) return false;
         const shelf = rosterShelf(effectiveThreadForShelf(t), nowTs);
         return shelf !== 'pinned' && shelf !== 'snoozed';
       }),
-      (id) => workingAnchorRef.current.get(id),
-    );
+      {
+        isWorking: (t) => isWorkingThreadStatus(effectiveThreadForShelf(t).status),
+        getWorkingAnchor: (id) => workingAnchorRef.current.get(id),
+        workingManualOrder: threadManualOrderMap[threadOrderBucketKey(wsScopeKey, 'working')],
+        finishedManualOrder: threadManualOrderMap[threadOrderBucketKey(wsScopeKey, 'finished')],
+      },
+    ).all;
     const selectedIndex = siblingsInWs.findIndex((t) => t.id === selectedThreadId);
     if (selectedIndex >= MAX_COLLAPSED_WORKSPACE_THREADS) {
       setExpandedWorkspaceThreadLists((prev) => {
@@ -256,7 +452,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         return next;
       });
     }
-  }, [selectedThreadId, threads]);
+  }, [selectedThreadId, threads, threadManualOrderMap]);
 
   useEffect(() => {
     if (renamingThreadId && renameInputRef.current) {
@@ -265,9 +461,90 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     }
   }, [renamingThreadId]);
 
+  useEffect(() => {
+    if (renamingWorkspaceId && wsRenameInputRef.current) {
+      wsRenameInputRef.current.focus({ preventScroll: true });
+      wsRenameInputRef.current.select();
+    }
+  }, [renamingWorkspaceId]);
+
   const openMenu = onOpenMenu ?? onOpenContextMenu;
   const menuTargetId = contextMenuTargetId ?? activeContextMenuTargetId;
-  const query = searchQuery.trim().toLowerCase();
+  const trimmedSearchQuery = searchQuery.trim();
+  const query = normalizeThreadSearchText(trimmedSearchQuery);
+
+  useEffect(() => {
+    const seq = ++searchSeqRef.current;
+    if (trimmedSearchQuery.length < 2) {
+      setContentMatchesByThreadId((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void searchChatThreads({ query: trimmedSearchQuery, limit: 50 })
+        .then((res) => {
+          if (cancelled || seq !== searchSeqRef.current) return;
+          const nextMap: Record<string, ThreadContentSearchMatch> = {};
+          for (const match of res?.matches ?? []) {
+            if (match?.threadId && !nextMap[match.threadId]) {
+              nextMap[match.threadId] = match;
+            }
+          }
+          setContentMatchesByThreadId(nextMap);
+        })
+        .catch((err) => {
+          if (cancelled || seq !== searchSeqRef.current) return;
+          console.warn('[ThreadRoster] search_chat_threads failed:', err);
+          setContentMatchesByThreadId((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+        });
+    }, 140);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [trimmedSearchQuery]);
+  useEffect(() => {
+    setWorkspaceOrder(null);
+  }, [workspaces]);
+
+  const effectiveWorkspaces = React.useMemo(() => {
+    if (!workspaceOrder) return workspaces;
+    const byId = new Map(workspaces.map((ws) => [ws.id, ws]));
+    const ordered = workspaceOrder.flatMap((id) => {
+      const ws = byId.get(id);
+      return ws ? [ws] : [];
+    });
+    return ordered.length === workspaces.length ? ordered : workspaces;
+  }, [workspaces, workspaceOrder]);
+
+  const { pinnedWorkspaces, unpinnedWorkspaces, orderedWorkspaces } = React.useMemo(
+    () => splitWorkspacesByPin(effectiveWorkspaces),
+    [effectiveWorkspaces],
+  );
+
+  const {
+    dragState,
+    registerHeaderRef,
+    isWorkspaceDraggable,
+    handleHeaderPointerDown,
+  } = useWorkspaceReorderDrag({
+    enabled: !readOnly && !renamingWorkspaceId,
+    rawWorkspaces: workspaces,
+    pinnedWorkspaces,
+    unpinnedWorkspaces,
+    ignoreSelector: '.workspace-item__actions, .kite-row-decorator-badges, input, textarea',
+    onReorder: (draggedId, targetId, toRawIndex) => {
+      const next = applyWorkspaceOptimisticOrder(
+        effectiveWorkspaces.map((item) => item.id),
+        draggedId,
+        targetId,
+      );
+      if (next) {
+        setWorkspaceOrder(next);
+      }
+      void moveWorkspaceAction(draggedId, toRawIndex, onMoveWorkspace);
+    },
+  });
   const listedThreads = React.useMemo(() => visibleRosterThreads(threads), [threads]);
   const {
     pinnedThreads,
@@ -275,16 +552,41 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     activeOtherThreads,
     settledOtherThreads,
     workspaceThreadsById,
+    fullBucketsByKey,
+    totalVisibleCount,
   } = React.useMemo(() => {
     const now = Date.now();
-    const visibleThreads = listedThreads.filter((thread) => matchesThreadSearch(thread, query));
+    const matchesStatusFilter = (thread: RosterThread): boolean => {
+      if (effectiveStatusFilter === 'all') return true;
+      const eff = effectiveThreadForShelf(thread);
+      if (effectiveStatusFilter === 'active') {
+        return (
+          eff.status === 'running' ||
+          eff.status === 'waiting' ||
+          !isThreadSettled(eff) ||
+          Boolean(thread.pendingApproval || thread.pendingUserInput)
+        );
+      }
+      return Boolean(
+        thread.pendingApproval ||
+          thread.pendingUserInput ||
+          eff.status === 'waiting',
+      );
+    };
+    const visibleThreads = listedThreads.filter(
+      (thread) =>
+        (!query ||
+          matchesThreadSearch(thread, trimmedSearchQuery) ||
+          Boolean(contentMatchesByThreadId[thread.id])) &&
+        matchesStatusFilter(thread),
+    );
     const shelfOf = (thread: RosterThread) => rosterShelf(effectiveThreadForShelf(thread), now);
+    const isWorking = (thread: RosterThread) =>
+      isWorkingThreadStatus(effectiveThreadForShelf(thread).status);
 
     const nextWorkingIds = new Set<string>();
     for (const thread of visibleThreads) {
-      const eff = effectiveThreadForShelf(thread);
-      const isWorking = eff.status === 'running' || eff.status === 'waiting';
-      if (isWorking && thread.lastTurnAtUnixMs == null) {
+      if (isWorking(thread) && thread.lastTurnAtUnixMs == null) {
         nextWorkingIds.add(thread.id);
         if (!workingAnchorRef.current.has(thread.id)) {
           workingAnchorRef.current.set(
@@ -330,28 +632,186 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       }
     }
 
+    const buckets = new Map<string, RosterThread[]>();
+    const sortScope = (scopeKey: string, list: RosterThread[]): RosterThread[] => {
+      const workKey = threadOrderBucketKey(scopeKey, 'working');
+      const doneKey = threadOrderBucketKey(scopeKey, 'finished');
+      const sorted = sortThreadsForRoster(list, {
+        isWorking,
+        getWorkingAnchor,
+        workingManualOrder: threadManualOrderMap[workKey],
+        finishedManualOrder: threadManualOrderMap[doneKey],
+      });
+      if (sorted.working.length > 0) buckets.set(workKey, sorted.working);
+      if (sorted.finished.length > 0) buckets.set(doneKey, sorted.finished);
+      return sorted.all;
+    };
+
     const byWsSorted = new Map<string, RosterThread[]>();
     for (const [wsId, list] of byWsRaw.entries()) {
-      byWsSorted.set(wsId, sortThreadsChronologically(list, getWorkingAnchor));
+      byWsSorted.set(wsId, sortScope(`ws:${wsId}`, list));
     }
 
     return {
-      pinnedThreads: sortThreadsChronologically(pinnedRaw, getWorkingAnchor),
-      snoozedThreads: sortThreadsChronologically(snoozedRaw, getWorkingAnchor),
-      activeOtherThreads: sortThreadsChronologically(activeOtherRaw, getWorkingAnchor),
-      settledOtherThreads: sortThreadsChronologically(settledOtherRaw, getWorkingAnchor),
+      pinnedThreads: sortScope('pinned', pinnedRaw),
+      snoozedThreads: sortScope('snoozed', snoozedRaw),
+      activeOtherThreads: sortScope('other', activeOtherRaw),
+      settledOtherThreads: sortScope('settled', settledOtherRaw),
       workspaceThreadsById: byWsSorted,
+      fullBucketsByKey: buckets,
+      totalVisibleCount: visibleThreads.length,
     };
-  }, [listedThreads, workspaces, query]);
+  }, [
+    listedThreads,
+    workspaces,
+    query,
+    trimmedSearchQuery,
+    contentMatchesByThreadId,
+    effectiveStatusFilter,
+    activeChildrenByParent,
+    threadManualOrderMap,
+  ]);
 
-  const [settledOpen, setSettledOpen] = useState<boolean | null>(null);
-  const isSelectedInSettled = selectedThreadId
-    ? settledOtherThreads.some((t) => t.id === selectedThreadId)
-    : false;
-  const isSettledExpanded =
-    settledOpen !== null
-      ? settledOpen
-      : activeOtherThreads.length === 0 || isSelectedInSettled;
+  const [settledOpen, setSettledOpen] = useState<boolean>(false);
+  const isSettledExpanded = Boolean(query) || settledOpen;
+
+  const layoutStructure = useEffectiveLayoutStructure();
+  const effectiveSidebarMode: SidebarMode = sidebarMode ?? layoutStructure.sidebarMode;
+  const isTriageInboxMode = effectiveSidebarMode === 'triage-inbox';
+
+  const [triageState, setTriageState] = useState<TriageInboxPersistedState>(() =>
+    loadTriageInboxState(),
+  );
+  const [snoozePickerThreadId, setSnoozePickerThreadId] = useState<string | null>(null);
+  const triageRowButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+
+  const updateTriageState = (
+    updater: (prev: TriageInboxPersistedState) => TriageInboxPersistedState,
+  ) => {
+    setTriageState((prev) => {
+      const next = updater(prev);
+      saveTriageInboxState(next);
+      return next;
+    });
+  };
+
+  const workspaceNameById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ws of workspaces) {
+      map.set(ws.id, ws.displayName);
+    }
+    return map;
+  }, [workspaces]);
+
+  const triageSections = React.useMemo(() => {
+    if (!isTriageInboxMode) {
+      return { needsYou: [] as RosterThread[], running: [] as RosterThread[], snoozed: [] as RosterThread[], settled: [] as RosterThread[] };
+    }
+    const filtered = listedThreads
+      .filter((thread) => {
+        const matchesQuery =
+          !query ||
+          matchesThreadSearch(thread, trimmedSearchQuery) ||
+          Boolean(contentMatchesByThreadId[thread.id]);
+        if (!matchesQuery) return false;
+        if (effectiveStatusFilter === 'all') return true;
+        const eff = effectiveThreadForShelf(thread);
+        if (effectiveStatusFilter === 'active') {
+          return (
+            eff.status === 'running' ||
+            eff.status === 'waiting' ||
+            !isThreadSettled(eff) ||
+            Boolean(thread.pendingApproval || thread.pendingUserInput)
+          );
+        }
+        return Boolean(
+          thread.pendingApproval || thread.pendingUserInput || eff.status === 'waiting',
+        );
+      })
+      .map((thread) => effectiveThreadForShelf(thread));
+    return buildTriageInboxSections(filtered, triageState);
+  }, [
+    isTriageInboxMode,
+    listedThreads,
+    query,
+    trimmedSearchQuery,
+    contentMatchesByThreadId,
+    effectiveStatusFilter,
+    activeChildrenByParent,
+    triageState,
+  ]);
+
+  const isTriageSnoozedExpanded = Boolean(query) || triageState.snoozedExpanded;
+  const isTriageSettledExpanded = Boolean(query) || triageState.settledExpanded;
+
+  const visibleTriageThreadIds = React.useMemo(() => {
+    if (!isTriageInboxMode) return [];
+    return [
+      ...triageSections.needsYou.map((t) => t.id),
+      ...triageSections.running.map((t) => t.id),
+      ...(isTriageSnoozedExpanded ? triageSections.snoozed.map((t) => t.id) : []),
+      ...(isTriageSettledExpanded ? triageSections.settled.map((t) => t.id) : []),
+    ];
+  }, [isTriageInboxMode, triageSections, isTriageSnoozedExpanded, isTriageSettledExpanded]);
+
+  const visibleGroupIdsByBucket = React.useMemo(() => {
+    const out = new Map<string, string[]>();
+    for (const [bucketKey, list] of fullBucketsByKey.entries()) {
+      if (bucketKey.startsWith('ws:')) {
+        const wsId = bucketKey.slice(3, bucketKey.lastIndexOf(':'));
+        const wsAll = workspaceThreadsById.get(wsId) ?? [];
+        const isTruncated =
+          !query &&
+          wsAll.length > MAX_COLLAPSED_WORKSPACE_THREADS &&
+          !expandedWorkspaceThreadLists.has(wsId);
+        if (isTruncated) {
+          const visibleSet = new Set(
+            wsAll.slice(0, MAX_COLLAPSED_WORKSPACE_THREADS).map((t) => t.id),
+          );
+          out.set(
+            bucketKey,
+            list.filter((t) => visibleSet.has(t.id)).map((t) => t.id),
+          );
+          continue;
+        }
+      }
+      out.set(
+        bucketKey,
+        list.map((t) => t.id),
+      );
+    }
+    return out;
+  }, [fullBucketsByKey, workspaceThreadsById, query, expandedWorkspaceThreadLists]);
+
+  const {
+    dragState: threadDragState,
+    registerRowRef: registerThreadRowRef,
+    handleRowPointerDown: handleThreadRowPointerDown,
+    shouldClaimDragStart: shouldClaimThreadDragStart,
+  } = useThreadReorderDrag({
+    enabled: !readOnly && !renamingThreadId && !query && effectiveStatusFilter === 'all',
+    visibleGroupIdsByBucket,
+    ignoreSelector: '.chat-thread-row__actions, .chat-thread-row__children-toggle, .kite-row-decorator-badges, input, textarea',
+    onReorder: (bucketKey, draggedId, _targetId, targetIndex) => {
+      const bucketThreads = fullBucketsByKey.get(bucketKey);
+      if (!bucketThreads || bucketThreads.length < 2) return;
+      const nextIds = reorderThreadIds(
+        bucketThreads.map((t) => t.id),
+        draggedId,
+        targetIndex,
+      );
+      if (!nextIds) return;
+      const isWorkingBucket = bucketKey.endsWith(':working');
+      const getTs = (t: RosterThread) =>
+        isWorkingBucket
+          ? resolveThreadSortTimestamp(t, (id) => workingAnchorRef.current.get(id))
+          : resolveThreadCompletedTimestamp(t);
+      const watermarkMs = bucketThreads.reduce((max, t) => Math.max(max, getTs(t)), 0);
+      setThreadManualOrderMap((prev) =>
+        updateThreadBucketOrder(prev, bucketKey, nextIds, watermarkMs),
+      );
+    },
+  });
 
   const toggleWorkspace = (wsId: string) => {
     setExpandedWorkspaces((prev) => {
@@ -446,6 +906,72 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     setRenamingThreadId(null);
   };
 
+  const commitWorkspaceRename = (wsId: string) => {
+    const trimmed = renameWorkspaceValue.trim();
+    if (trimmed) {
+      void renameWorkspaceAction(wsId, trimmed, onRenameWorkspace);
+    }
+    setRenamingWorkspaceId(null);
+  };
+
+  const handleOpenWorkspaceMenu = (
+    ws: WorkspaceWithSsh,
+    e: React.MouseEvent,
+    anchorRect?: DOMRect,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (!openMenu) return;
+
+    const group = ws.pinned ? pinnedWorkspaces : unpinnedWorkspaces;
+    const groupIndex = group.findIndex((item) => item.id === ws.id);
+    const hasRect = Boolean(anchorRect && (anchorRect.width > 0 || anchorRect.height > 0));
+    const menuX = hasRect ? anchorRect!.left : e.clientX;
+    const menuY = hasRect ? anchorRect!.bottom + 4 : e.clientY;
+
+    openMenu(
+      buildWorkspaceContextMenuState({
+        workspace: ws,
+        x: menuX,
+        y: menuY,
+        groupIndex,
+        groupLength: group.length,
+        primaryActionTitle: 'New Thread…',
+        primaryActionIcon: <SquarePen size={13} aria-hidden="true" />,
+        pinNoun: 'Project',
+        removeDetail: 'Keeps project files and threads.',
+        readOnly,
+        onPrimaryAction: () => (onNewChatInWorkspace ? onNewChatInWorkspace(ws.id) : onNewChat?.()),
+        onTogglePin: () => void togglePinWorkspaceAction(ws.id, !ws.pinned, onTogglePinWorkspace),
+        onMove: (delta) => {
+          const target = group[groupIndex + delta];
+          if (target) {
+            const next = applyWorkspaceOptimisticOrder(
+              effectiveWorkspaces.map((item) => item.id),
+              ws.id,
+              target.id,
+            );
+            if (next) {
+              setWorkspaceOrder(next);
+            }
+          }
+          const toIndex = resolveWorkspaceMoveTargetIndex(workspaces, group, ws.id, delta);
+          if (toIndex !== null) {
+            void moveWorkspaceAction(ws.id, toIndex, onMoveWorkspace);
+          }
+        },
+        onReveal: () => void revealWorkspaceAction(ws.id, onRevealWorkspace),
+        onCopyPath: () => void copyWorkspacePathAction(ws, onCopyWorkspacePath),
+        onStartRename: () => {
+          setRenamingWorkspaceId(ws.id);
+          setRenameWorkspaceValue(ws.displayName);
+        },
+        onRemoveFromList: () => void removeWorkspaceAction(ws.id, onRemoveWorkspaceFromList),
+      }),
+    );
+  };
+
   const handleOpenThreadMenu = (thread: ChatThreadSummary, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -457,6 +983,32 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     const sections: MenuItem[][] = [
       [
         {
+          id: 'open-split-right',
+          title: 'Open in Split Right',
+          icon: <Columns2 size={12} />,
+          action: () => {
+            requestThreadSplit({
+              action: 'open-in-split',
+              threadId: thread.id,
+              axis: 'vertical',
+            });
+          },
+        },
+        {
+          id: 'open-split-down',
+          title: 'Open in Split Down',
+          icon: <Rows2 size={12} />,
+          action: () => {
+            requestThreadSplit({
+              action: 'open-in-split',
+              threadId: thread.id,
+              axis: 'horizontal',
+            });
+          },
+        },
+      ],
+      [
+        {
           id: 'rename',
           title: 'Rename…',
           icon: <PencilIcon size={12} />,
@@ -466,15 +1018,22 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           },
         },
         onRegenerateTitle
-          ? {
-              id: 'regenerate-title',
-              title: 'Regenerate title',
-              disabled: titlePending,
-              action: () => {
-                if (titlePending) return;
-                onRegenerateTitle(thread.id);
-              },
-            }
+          ? (() => {
+              const isRowRegenerating = regeneratingThreadIds
+                ? regeneratingThreadIds.has(thread.id)
+                : Boolean(titlePending);
+              return {
+                id: 'regenerate-title',
+                title: 'Regenerate title',
+                detail: thread.titleOrigin === 'user' ? 'Manual title is pinned' : undefined,
+                icon: <RefreshIcon size={12} className={isRowRegenerating ? 'animate-spin' : undefined} />,
+                disabled: isRowRegenerating,
+                action: () => {
+                  if (isRowRegenerating) return;
+                  onRegenerateTitle(thread.id);
+                },
+              };
+            })()
           : null,
         onTogglePinThread
           ? {
@@ -518,7 +1077,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     });
   };
 
-  const renderRow = (thread: ChatThreadSummary, nested = false, folderName?: string) => {
+  const renderRow = (
+    thread: ChatThreadSummary,
+    scopeKey: string,
+    nested = false,
+    folderName?: string,
+  ) => {
     const isSelected = thread.id === selectedThreadId;
     const isPinned = thread.isPinned || thread.pinned;
     const isMenuOpen = menuTargetId === thread.id;
@@ -528,7 +1092,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     const trailingText =
       rollup.rollupBadge ?? formatThreadTrailing({ ...thread, status: effectiveStatus });
     const trailingMod = getTrailingModifier(effectiveStatus);
-    const childrenExpanded = activeChildren.length > 0 && !collapsedChildGroups.has(thread.id);
+    const childrenExpanded = activeChildren.length > 0 && expandedChildGroups.has(thread.id);
 
     if (renamingThreadId === thread.id) {
       return (
@@ -573,12 +1137,55 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     }
 
     const isSettled = activeChildren.length > 0 ? false : isThreadSettled(thread);
+    const isInSplit = !isSelected && openSplitSet.size > 1 && openSplitSet.has(thread.id);
+    const isRowRegenerating = regeneratingThreadIds
+      ? regeneratingThreadIds.has(thread.id)
+      : Boolean(titlePending);
+    const isTitleRecentlyUpdated = Boolean(recentlyUpdatedTitleIds?.has(thread.id));
+    const contentMatch = query ? contentMatchesByThreadId[thread.id] : undefined;
+    const snippetText =
+      contentMatch?.matchSource === 'content' && contentMatch.snippet?.trim()
+        ? contentMatch.snippet.trim()
+        : null;
 
     const rowClassName = `chat-thread-row${isSelected ? ' chat-thread-row--selected' : ''}${
-      nested ? ' chat-thread-row--nested' : ''
-    }${isMenuOpen ? ' chat-thread-row--menu-open' : ''}${
-      isSettled ? ' chat-thread-row--settled' : ''
+      isInSplit ? ' chat-thread-row--in-split' : ''
+    }${nested ? ' chat-thread-row--nested' : ''}${
+      isMenuOpen ? ' chat-thread-row--menu-open' : ''
+    }${isSettled ? ' chat-thread-row--settled' : ''}${
+      snippetText ? ' chat-thread-row--has-snippet' : ''
     }`;
+    const rowHeadline = (
+      <>
+        {effectiveStatus === 'running' ? (
+          <AgentStatusIndicator status="running" size={12} />
+        ) : (
+          <i
+            aria-hidden="true"
+            className={getStatusDotClass(effectiveStatus, Boolean(thread.unread))}
+            data-unread={thread.unread ? 'true' : undefined}
+          />
+        )}
+        <BrandLogo engine={thread.provider || 'antigravity'} size={14} className="chat-thread-row__logo" />
+        <span
+          className={`chat-thread-row__title${
+            isTitleRecentlyUpdated ? ' chat-thread-row__title--updated' : ''
+          }`}
+        >
+          {thread.title}
+        </span>
+        {(rollup.rollupBadge || effectiveStatus !== 'running') && (
+          <span
+            aria-hidden="true"
+            className={`chat-thread-row__trailing${trailingMod}${
+              effectiveStatus === 'running' ? ' chat-working-live' : ''
+            }`}
+          >
+            {trailingText}
+          </span>
+        )}
+      </>
+    );
     const row = (
       <>
         <button
@@ -588,32 +1195,47 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           aria-haspopup="menu"
           aria-label={`${thread.title}, ${trailingText}`}
           className="chat-thread-row__select"
-          onClick={() => onSelectThread?.(thread.id)}
+          onClick={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              requestThreadSplit({
+                action: 'open-in-split',
+                threadId: thread.id,
+                axis: 'vertical',
+              });
+              return;
+            }
+            onSelectThread?.(thread.id);
+            if (contentMatch?.matchedItemId) {
+              requestScrollToThreadItem({
+                threadId: thread.id,
+                itemId: contentMatch.matchedItemId,
+                query: trimmedSearchQuery,
+              });
+            }
+          }}
           onContextMenu={(e) => handleOpenThreadMenu(thread, e)}
           title={folderName ? `${thread.title} · ${folderName}` : thread.title}
         >
-          {effectiveStatus === 'running' ? (
-            <AgentStatusIndicator status="running" size={12} />
-          ) : (
-            <i
-              aria-hidden="true"
-              className={getStatusDotClass(effectiveStatus, thread.sessionState, thread.isWarm)}
-            />
-          )}
-          <BrandLogo engine={thread.provider || 'antigravity'} size={14} className="chat-thread-row__logo" />
-          <span className="chat-thread-row__title">{thread.title}</span>
-          {thread.unread && <i aria-hidden="true" className="chat-thread-row__unread" />}
-          {(rollup.rollupBadge || effectiveStatus !== 'running') && (
-            <span
-              aria-hidden="true"
-              className={`chat-thread-row__trailing${trailingMod}${
-                effectiveStatus === 'running' ? ' chat-working-live' : ''
-              }`}
-            >
-              {trailingText}
+          {snippetText ? (
+            <span className="chat-thread-row__copy">
+              <span className="chat-thread-row__headline">{rowHeadline}</span>
+              <span className="chat-thread-row__snippet" title={snippetText}>
+                {renderHighlightedSnippet(snippetText, trimmedSearchQuery)}
+              </span>
             </span>
+          ) : (
+            rowHeadline
           )}
         </button>
+
+        <RosterRowDecoratorBadges
+          slot="thread-row.badge"
+          entityId={thread.id}
+          workspaceId={thread.workspaceId}
+          mode="chat"
+        />
 
         {activeChildren.length > 0 && (
           <button
@@ -628,7 +1250,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             title={childrenExpanded ? 'Hide active subagents' : 'Show active subagents'}
             onClick={(event) => {
               event.stopPropagation();
-              setCollapsedChildGroups((prev) => {
+              setExpandedChildGroups((prev) => {
                 const next = new Set(prev);
                 if (next.has(thread.id)) next.delete(thread.id);
                 else next.add(thread.id);
@@ -636,12 +1258,13 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               });
             }}
           >
+            <Waypoints size={10} aria-hidden="true" />
+            <span className="chat-thread-row__children-count">{activeChildren.length}</span>
             <ChevronRightIcon
-              size={11}
-              style={{
-                transform: childrenExpanded ? 'rotate(90deg)' : 'none',
-                transition: 'transform 120ms ease',
-              }}
+              size={10}
+              className={`chat-thread-row__children-chevron${
+                childrenExpanded ? ' chat-thread-row__children-chevron--open' : ''
+              }`}
             />
           </button>
         )}
@@ -651,15 +1274,19 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             <button
               type="button"
               aria-label="Regenerate title"
-              title="Regenerate title"
-              disabled={titlePending}
+              title={
+                thread.titleOrigin === 'user'
+                  ? 'Regenerate title (manual title is pinned)'
+                  : 'Regenerate title'
+              }
+              disabled={isRowRegenerating}
               onClick={(event) => {
                 event.stopPropagation();
-                if (titlePending) return;
+                if (isRowRegenerating) return;
                 onRegenerateTitle(thread.id);
               }}
             >
-              <RefreshIcon size={11} />
+              <RefreshIcon size={11} className={isRowRegenerating ? 'animate-spin' : undefined} />
             </button>
           ) : null}
           <button
@@ -690,20 +1317,76 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       </>
     );
 
+    const enrichedActiveChildren: SidebarChildSubagentItem[] = childrenExpanded
+      ? activeChildren.map((child) => {
+          const match = thread.activeSubagents?.find(
+            (sub) =>
+              (child.subagentId && sub.subagentId === child.subagentId) ||
+              (child.childThreadId && sub.childThreadId === child.childThreadId) ||
+              (sub.subagentId && sub.subagentId === child.id),
+          );
+          if (!match) return child;
+          const existing = child as SidebarChildSubagentItem;
+          return {
+            ...child,
+            latestActivity: existing.latestActivity ?? match.latestActivity ?? null,
+            model: existing.model ?? match.model ?? null,
+            stepCount: existing.stepCount ?? match.stepCount ?? null,
+          };
+        })
+      : [];
+
     const nestedChildrenList = childrenExpanded ? (
       <ActiveChildRows
         parentId={thread.id}
         parentTitle={thread.title}
         workspaceId={thread.workspaceId}
-        childrenList={activeChildren}
+        childrenList={enrichedActiveChildren}
         selectedThreadId={selectedThreadId}
         onSelectParent={onSelectThread}
       />
     ) : null;
 
+    const bucketKey = threadOrderBucketKey(
+      scopeKey,
+      isWorkingThreadStatus(effectiveStatus) ? 'working' : 'finished',
+    );
+    const isDraggingThisThread = threadDragState?.threadId === thread.id;
+    const threadDropPosition =
+      threadDragState?.targetThreadId === thread.id
+        ? (threadDragState.dropPosition ?? undefined)
+        : undefined;
+
     return (
-      <div key={thread.id} className="chat-thread-item">
-        <div className={rowClassName} data-thread-id={thread.id}>
+      <div
+        key={thread.id}
+        className="chat-thread-item"
+        data-dragging={isDraggingThisThread ? 'true' : undefined}
+        data-drop-position={threadDropPosition}
+      >
+        <div
+          ref={(el) => registerThreadRowRef(thread.id, el)}
+          className={rowClassName}
+          data-thread-id={thread.id}
+          draggable={true}
+          onPointerDown={(e) =>
+            handleThreadRowPointerDown(
+              {
+                threadId: thread.id,
+                title: thread.title,
+                provider: thread.provider,
+                bucketKey,
+              },
+              e,
+            )
+          }
+          onDragStart={(e) => {
+            if (shouldClaimThreadDragStart(thread.id, e)) return;
+            e.dataTransfer.effectAllowed = 'copyMove';
+            e.dataTransfer.setData('application/x-kite-thread', thread.id);
+            e.dataTransfer.setData('text/plain', thread.id);
+          }}
+        >
           {row}
         </div>
         {nestedChildrenList}
@@ -711,187 +1394,789 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     );
   };
 
-  return (
-    <nav aria-label="Threads" className="chat-rail">
-      <div className="chat-rail__search">
-        <SearchIcon size={12} />
-        <input
-          type="text"
-          aria-label="Search threads"
-          className="chat-rail__search-input"
-          value={searchQuery}
-          onChange={(event) => setSearchQuery(event.currentTarget.value)}
-          placeholder="Search threads…"
-        />
-        {searchQuery ? (
+  const handleTriageKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    let dir: 'up' | 'down' | 'home' | 'end' | null = null;
+    if (event.key === 'ArrowDown') dir = 'down';
+    else if (event.key === 'ArrowUp') dir = 'up';
+    else if (event.key === 'Home') dir = 'home';
+    else if (event.key === 'End') dir = 'end';
+    if (!dir) return;
+
+    const focusedRowId = target?.closest<HTMLElement>('[data-thread-id]')?.dataset.threadId ?? null;
+    const currentId = focusedRowId ?? selectedThreadId;
+    const nextId = resolveNextTriageThreadId(visibleTriageThreadIds, currentId, dir);
+    if (!nextId) return;
+    event.preventDefault();
+    onSelectThread?.(nextId);
+    triageRowButtonRefs.current.get(nextId)?.focus();
+  };
+
+  const renderTriageRow = (thread: RosterThread, sectionId: TriageSectionId) => {
+    const isSelected = thread.id === selectedThreadId;
+    const wsName = thread.workspaceId ? workspaceNameById.get(thread.workspaceId) : undefined;
+    const gitSummary = thread.workspaceId ? workspaceGitSummaries?.[thread.workspaceId] : undefined;
+    const diffstatLabel =
+      thread.diffstat && (thread.diffstat.added || thread.diffstat.removed)
+        ? `+${thread.diffstat.added ?? 0} -${thread.diffstat.removed ?? 0}`
+        : gitSummary && gitSummary.changedCount > 0
+          ? `${gitSummary.changedCount} changed`
+          : null;
+    const rec = triageState.records[thread.id];
+    const snoozeUntil = Math.max(rec?.snoozedUntil ?? 0, thread.snoozedUntil ?? 0);
+    const trailingLabel =
+      sectionId === 'snoozed' && snoozeUntil > Date.now()
+        ? formatSnoozeWakeLabel(snoozeUntil)
+        : formatThreadTrailing(thread);
+    const isSnoozePickerOpen = snoozePickerThreadId === thread.id;
+    const snoozePresets: ReadonlyArray<{ id: SnoozePreset; label: string }> = [
+      { id: '1h', label: '1h' },
+      { id: 'tonight', label: 'Tonight' },
+      { id: 'tomorrow', label: 'Tomorrow' },
+    ];
+
+    return (
+      <div
+        key={thread.id}
+        className={`triage-inbox__row${isSelected ? ' triage-inbox__row--selected' : ''}`}
+        data-thread-id={thread.id}
+        data-triage-section={sectionId}
+      >
+        <div className="triage-inbox__row-main">
           <button
+            ref={(el) => {
+              if (el) triageRowButtonRefs.current.set(thread.id, el);
+              else triageRowButtonRefs.current.delete(thread.id);
+            }}
             type="button"
-            className="chat-rail__search-clear"
-            aria-label="Clear search"
-            onClick={() => setSearchQuery('')}
+            aria-current={isSelected ? 'page' : undefined}
+            aria-label={`${thread.title}, ${trailingLabel}`}
+            className="triage-inbox__row-select"
+            onClick={() => onSelectThread?.(thread.id)}
+            onContextMenu={(e) => handleOpenThreadMenu(thread, e)}
+            title={wsName ? `${thread.title} · ${wsName}` : thread.title}
           >
-            <CloseIcon size={11} />
-          </button>
-        ) : null}
-      </div>
-
-      {/* 1. Pinned threads */}
-      {pinnedThreads.length > 0 && (
-        <section className="chat-rail__band chat-rail__band--pinned">
-          <h3 className="chat-rail__band-title">Pinned threads</h3>
-          <section aria-label="Pinned threads" className="chat-thread-list">
-            {pinnedThreads.map((t) => renderRow(t, false))}
-          </section>
-        </section>
-      )}
-
-      {snoozedThreads.length > 0 && (
-        <section className="chat-rail__band" aria-label="Snoozed">
-          <h3 className="chat-rail__band-title">Snoozed</h3>
-          <section aria-label="Snoozed threads" className="chat-thread-list">
-            {snoozedThreads.map((thread) => renderRow(thread, false))}
-          </section>
-        </section>
-      )}
-
-      {/* 2. Empty state when workspaces.length === 0 */}
-      {workspaces.length === 0 && (
-        <div className="sidebar-empty sidebar-empty--chat">
-          <p>
-            Thread mode works without a folder. Add one and every thread you start there is a coding session in it.
-          </p>
-          <button
-            type="button"
-            className="sidebar-empty__primary"
-            onClick={onAddWorkspace}
-          >
-            <PlusIcon size={12} strokeWidth={2.5} />
-            Add a folder
+            {thread.status === 'running' ? (
+              <AgentStatusIndicator status="running" size={12} />
+            ) : (
+              <i
+                aria-hidden="true"
+                className={getStatusDotClass(thread.status, Boolean(thread.unread))}
+                data-unread={thread.unread ? 'true' : undefined}
+              />
+            )}
+            <BrandLogo engine={thread.provider || 'antigravity'} size={14} className="chat-thread-row__logo" />
+            <span className="chat-thread-row__title">{thread.title}</span>
+            {trailingLabel ? (
+              <span aria-hidden="true" className={`chat-thread-row__trailing${getTrailingModifier(thread.status)}`}>
+                {trailingLabel}
+              </span>
+            ) : null}
           </button>
         </div>
-      )}
 
-      {/* 3. Folder list with nested threads */}
-      {workspaces.map((ws) => {
-        const wsThreads = workspaceThreadsById.get(ws.id) ?? [];
-        const isExpanded = expandedWorkspaces.has(ws.id);
-        const isThreadListExpanded = expandedWorkspaceThreadLists.has(ws.id);
-        const hasOverflow = !query && wsThreads.length > MAX_COLLAPSED_WORKSPACE_THREADS;
-        const visibleWsThreads =
-          hasOverflow && !isThreadListExpanded
-            ? wsThreads.slice(0, MAX_COLLAPSED_WORKSPACE_THREADS)
-            : wsThreads;
-        const hiddenCount = wsThreads.length - visibleWsThreads.length;
-        const hasSelected = selectedThreadId ? wsThreads.some((t) => t.id === selectedThreadId) : false;
-
-        return (
-          <div key={ws.id} className="chat-rail__workspace-branch">
-            <div className={`workspace-item${hasSelected ? ' workspace-item--dimmed' : ''}`}>
+        <div className="triage-inbox__row-meta">
+          <div className="triage-inbox__chips">
+            {wsName ? <span className="triage-inbox__ws-pill">{wsName}</span> : null}
+            {diffstatLabel ? <span className="triage-inbox__diff-chip">{diffstatLabel}</span> : null}
+            <RosterRowDecoratorBadges
+              slot="thread-row.badge"
+              entityId={thread.id}
+              workspaceId={thread.workspaceId}
+              mode="chat"
+            />
+          </div>
+          <div className="triage-inbox__actions">
+            {sectionId === 'needsYou' || sectionId === 'running' ? (
+              <>
+                <button
+                  type="button"
+                  className="triage-inbox__action-btn"
+                  aria-label={`Settle ${thread.title}`}
+                  title="Settle"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSnoozePickerThreadId(null);
+                    updateTriageState((prev) => settleTriageThread(prev, thread.id));
+                  }}
+                >
+                  <Check size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="triage-inbox__action-btn"
+                  aria-label={`Snooze ${thread.title}`}
+                  aria-expanded={isSnoozePickerOpen}
+                  title="Snooze"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSnoozePickerThreadId((curr) => (curr === thread.id ? null : thread.id));
+                  }}
+                >
+                  <Clock size={12} aria-hidden="true" />
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
-                className="workspace-item__toggle"
-                onClick={() => toggleWorkspace(ws.id)}
-                aria-expanded={isExpanded}
+                className="triage-inbox__action-btn"
+                aria-label={`Restore ${thread.title}`}
+                title="Restore to inbox"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateTriageState((prev) => restoreTriageThread(prev, thread.id));
+                }}
               >
-                <ChevronRightIcon
-                  size={10}
-                  className={`chat-chevron workspace-item__chevron${isExpanded ? ' chat-chevron--expanded' : ''}`}
-                />
-                <FolderOpenIcon size={13} className="workspace-item__folder-icon" />
-                <span className="workspace-item__label">{ws.displayName}</span>
+                <RotateCcw size={12} aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                className="workspace-item__action"
-                onClick={() => (onNewChatInWorkspace ? onNewChatInWorkspace(ws.id) : onNewChat?.())}
-                title={`New thread in ${ws.displayName}`}
-                aria-label={`New thread in ${ws.displayName}`}
-              >
-                <PlusIcon size={12} />
-              </button>
-            </div>
-
-            {isExpanded && wsThreads.length > 0 && (
-              <section
-                aria-label={`${ws.displayName} threads`}
-                className="chat-thread-list chat-thread-list--nested"
-              >
-                {visibleWsThreads.map((t) => renderRow(t, true, ws.displayName))}
-                {hasOverflow && (
-                  <button
-                    type="button"
-                    className="chat-thread-workspace__more"
-                    aria-expanded={isThreadListExpanded}
-                    onClick={() => toggleWorkspaceThreadList(ws.id)}
-                  >
-                    {isThreadListExpanded ? 'Show less' : `+${hiddenCount} more`}
-                  </button>
-                )}
-              </section>
             )}
           </div>
-        );
-      })}
+        </div>
 
-      {/* 4. Other threads */}
-      {activeOtherThreads.length > 0 && (
-        <section className="chat-rail__band">
-          <h3 className="chat-rail__band-title">Other threads</h3>
-          <section aria-label="Other threads" className="chat-thread-list">
-            {activeOtherThreads.map((t) => renderRow(t, false))}
-          </section>
-        </section>
-      )}
+        {isSnoozePickerOpen && (
+          <div className="triage-inbox__snooze-bar" role="group" aria-label={`Snooze ${thread.title} until`}>
+            {snoozePresets.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="triage-inbox__snooze-opt"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSnoozePickerThreadId(null);
+                  updateTriageState((prev) => snoozeTriageThread(prev, thread, preset.id));
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
-      {/* 5. Settled threads */}
-      {settledOtherThreads.length > 0 && (
-        <section className="chat-rail__band chat-rail__band--settled">
-          <button
-            type="button"
-            className="chat-rail__settled-toggle"
-            onClick={() => setSettledOpen(!isSettledExpanded)}
-            aria-expanded={isSettledExpanded}
-          >
-            <ChevronRightIcon size={10} className="chat-rail__settled-chevron" />
-            <span className="chat-rail__band-title chat-rail__settled-title">Settled</span>
-            <span className="chat-rail__settled-count">{settledOtherThreads.length}</span>
-          </button>
-          {isSettledExpanded && (
-            <section aria-label="Settled threads" className="chat-thread-list">
-              {settledOtherThreads.map((t) => renderRow(t, false))}
+  if (isTriageInboxMode) {
+    const totalTriageActive = triageSections.needsYou.length + triageSections.running.length;
+    return (
+      <nav
+        aria-label="Triage Inbox"
+        className="chat-rail"
+        data-sidebar-mode="triage-inbox"
+        onKeyDown={handleTriageKeyDown}
+      >
+        <div className="chat-rail__toolbar" data-testid="thread-sidebar-toolbar">
+          <div className="chat-rail__search">
+            <SearchIcon size={14} />
+            <input
+              type="text"
+              aria-label="Search threads"
+              title="Search threads and message content"
+              className="chat-rail__search-input"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.currentTarget.value)}
+              placeholder="Search inbox…"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className="chat-rail__search-clear"
+                aria-label="Clear search"
+                onClick={() => setSearchQuery('')}
+              >
+                <CloseIcon size={11} />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="chat-rail__toolbar-actions">
+            {onAddWorkspace ? (
+              <button
+                type="button"
+                className="chat-rail__toolbar-btn"
+                aria-label="Add project"
+                title="Add project"
+                onClick={onAddWorkspace}
+              >
+                <FolderPlus size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+            {onNewChat ? (
+              <button
+                type="button"
+                className="chat-rail__toolbar-btn sidebar__add"
+                aria-label="New thread"
+                title="New thread"
+                onClick={onNewChat}
+              >
+                <SquarePen size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="chat-rail__body triage-inbox">
+          {renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
+
+          {triageSections.needsYou.length > 0 && (
+            <section className="triage-inbox__section" data-testid="triage-section-needsYou" aria-label="Needs You">
+              <div className="triage-inbox__section-header">
+                <span className="triage-inbox__section-title">Needs You</span>
+                <span className="triage-inbox__count triage-inbox__count--attention">
+                  {triageSections.needsYou.length}
+                </span>
+              </div>
+              {triageSections.needsYou.map((t) => renderTriageRow(t, 'needsYou'))}
             </section>
           )}
-        </section>
-      )}
 
-      {shelfUndo ? (
-        <div className="chat-rail__undo rounded-card" role="status">
-          <span>{shelfUndo.action}</span>
-          <button type="button" className="chrome-button" onClick={runUndo}>
-            Undo
+          {triageSections.running.length > 0 && (
+            <section className="triage-inbox__section" data-testid="triage-section-running" aria-label="Running">
+              <div className="triage-inbox__section-header">
+                <span className="triage-inbox__section-title">Running</span>
+                <span className="triage-inbox__count">{triageSections.running.length}</span>
+              </div>
+              {triageSections.running.map((t) => renderTriageRow(t, 'running'))}
+            </section>
+          )}
+
+          {totalTriageActive === 0 && (
+            <div className="chat-rail__filter-empty" role="status">
+              {query ? 'No matching threads in inbox' : 'Inbox clear — nothing needs your attention'}
+            </div>
+          )}
+
+          {triageSections.snoozed.length > 0 && (
+            <section className="triage-inbox__section" data-testid="triage-section-snoozed" aria-label="Snoozed">
+              <button
+                type="button"
+                className="triage-inbox__section-header"
+                aria-expanded={isTriageSnoozedExpanded}
+                onClick={() =>
+                  updateTriageState((prev) => ({ ...prev, snoozedExpanded: !isTriageSnoozedExpanded }))
+                }
+              >
+                <span className="triage-inbox__section-title">
+                  <ChevronRightIcon
+                    size={10}
+                    className={`chat-thread-row__children-chevron${
+                      isTriageSnoozedExpanded ? ' chat-thread-row__children-chevron--open' : ''
+                    }`}
+                  />
+                  Snoozed
+                </span>
+                <span className="triage-inbox__count">{triageSections.snoozed.length}</span>
+              </button>
+              {isTriageSnoozedExpanded && triageSections.snoozed.map((t) => renderTriageRow(t, 'snoozed'))}
+            </section>
+          )}
+
+          {triageSections.settled.length > 0 && (
+            <section className="triage-inbox__section" data-testid="triage-section-settled" aria-label="Settled">
+              <button
+                type="button"
+                className="triage-inbox__section-header"
+                aria-expanded={isTriageSettledExpanded}
+                onClick={() =>
+                  updateTriageState((prev) => ({ ...prev, settledExpanded: !isTriageSettledExpanded }))
+                }
+              >
+                <span className="triage-inbox__section-title">
+                  <ChevronRightIcon
+                    size={10}
+                    className={`chat-thread-row__children-chevron${
+                      isTriageSettledExpanded ? ' chat-thread-row__children-chevron--open' : ''
+                    }`}
+                  />
+                  Settled
+                </span>
+                <span className="triage-inbox__count">{triageSections.settled.length}</span>
+              </button>
+              {isTriageSettledExpanded && triageSections.settled.map((t) => renderTriageRow(t, 'settled'))}
+            </section>
+          )}
+        </div>
+
+        <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
+          {onOpenRoutines ? (
+            <button
+              type="button"
+              aria-label="Routines"
+              aria-pressed={routinesOpen}
+              className={`chat-rail__more sidebar__routines-button${
+                routinesOpen ? ' sidebar__routines-button--active' : ''
+              }`}
+              onClick={onOpenRoutines}
+            >
+              <Clock size={13} aria-hidden="true" />
+              <span>Routines</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            aria-label={
+              typeof archivedCount === 'number' && archivedCount > 0
+                ? `Archived threads, ${archivedCount} archived`
+                : 'Archived threads'
+            }
+            className="chat-rail__more"
+            onClick={onOpenArchivedChats}
+          >
+            <ArchiveIcon size={13} />
+            <span>Archived threads</span>
+            {typeof archivedCount === 'number' && archivedCount > 0 && (
+              <span className="chat-rail__badge" aria-hidden="true">
+                {archivedCount}
+              </span>
+            )}
           </button>
         </div>
-      ) : null}
+      </nav>
+    );
+  }
 
-      {/* 6. Archived threads button */}
-      <button
-        type="button"
-        aria-label={
-          typeof archivedCount === 'number' && archivedCount > 0
-            ? `Archived threads, ${archivedCount} archived`
-            : 'Archived threads'
-        }
-        className="chat-rail__more"
-        onClick={onOpenArchivedChats}
-      >
-        <ArchiveIcon size={12} />
-        <span>Archived threads</span>
-        {typeof archivedCount === 'number' && archivedCount > 0 && (
-          <span className="chat-rail__badge" aria-hidden="true">
-            {archivedCount}
-          </span>
+  return (
+    <nav
+      aria-label="Threads"
+      className="chat-rail"
+      data-workspace-dragging={dragState ? 'true' : undefined}
+      data-thread-dragging={threadDragState ? 'true' : undefined}
+    >
+      <div className="chat-rail__toolbar" data-testid="thread-sidebar-toolbar">
+        <div className="chat-rail__search">
+          <SearchIcon size={14} />
+          <input
+            type="text"
+            aria-label="Search threads"
+            title="Search threads and message content"
+            className="chat-rail__search-input"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.currentTarget.value)}
+            placeholder="Search threads…"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              className="chat-rail__search-clear"
+              aria-label="Clear search"
+              onClick={() => setSearchQuery('')}
+            >
+              <CloseIcon size={11} />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="chat-rail__toolbar-actions">
+          <div className="chat-rail__filter-wrap" ref={filterMenuRef}>
+            <button
+              type="button"
+              className={`chat-rail__toolbar-btn${
+                effectiveStatusFilter !== 'all' ? ' chat-rail__toolbar-btn--active' : ''
+              }`}
+              aria-label="Filter threads"
+              title="Filter threads"
+              aria-expanded={filterMenuOpen}
+              aria-haspopup="menu"
+              data-active={effectiveStatusFilter !== 'all' ? 'true' : undefined}
+              onClick={() => setFilterMenuOpen((prev) => !prev)}
+            >
+              <ListFilter size={14} aria-hidden="true" />
+            </button>
+            {filterMenuOpen && (
+              <div
+                className="chat-rail__filter-menu"
+                role="menu"
+                aria-label="Thread status filter"
+              >
+                {THREAD_STATUS_FILTERS.map((option) => {
+                  const selected = effectiveStatusFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      className={`chat-rail__filter-option${
+                        selected ? ' chat-rail__filter-option--selected' : ''
+                      }`}
+                      onClick={() => selectStatusFilter(option.id)}
+                    >
+                      <span>{option.label}</span>
+                      {selected ? <Check size={12} aria-hidden="true" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {onAddWorkspace ? (
+            <button
+              type="button"
+              className="chat-rail__toolbar-btn"
+              aria-label="Add project"
+              title="Add project"
+              onClick={onAddWorkspace}
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+            </button>
+          ) : null}
+
+          {onNewChat ? (
+            <button
+              type="button"
+              className="chat-rail__toolbar-btn sidebar__add"
+              aria-label="New thread"
+              title="New thread"
+              onClick={onNewChat}
+            >
+              <SquarePen size={14} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="chat-rail__body">
+        {/* 0. Fixed Agents Team Band */}
+        {renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
+
+        {/* 1. Pinned threads */}
+        {pinnedThreads.length > 0 && (
+          <section className="chat-rail__band chat-rail__band--pinned">
+            <h3 className="chat-rail__band-title">Pinned threads</h3>
+            <section aria-label="Pinned threads" className="chat-thread-list">
+              {pinnedThreads.map((t) => renderRow(t, 'pinned', false))}
+            </section>
+          </section>
         )}
-      </button>
+
+        {/* 2. Empty state when workspaces.length === 0 */}
+        {workspaces.length === 0 && (
+          <div className="sidebar-empty sidebar-empty--chat">
+            <p>
+              Thread mode works without a folder. Add one and every thread you start there is a coding session in it.
+            </p>
+            <button
+              type="button"
+              className="sidebar-empty__primary"
+              onClick={onAddWorkspace}
+            >
+              <PlusIcon size={12} strokeWidth={2.5} />
+              Add a folder
+            </button>
+          </div>
+        )}
+
+        {/* 3. Folder list with nested threads */}
+        {orderedWorkspaces.map((ws) => {
+          const wsWithSsh = ws as WorkspaceWithSsh;
+          const sshInfo = wsWithSsh.ssh;
+          const wsThreads = workspaceThreadsById.get(ws.id) ?? [];
+          const isExpanded = expandedWorkspaces.has(ws.id);
+          const effectiveExpanded = isExpanded || (Boolean(query) && wsThreads.length > 0);
+          const isThreadListExpanded = expandedWorkspaceThreadLists.has(ws.id);
+          const hasOverflow = !query && wsThreads.length > MAX_COLLAPSED_WORKSPACE_THREADS;
+          const visibleWsThreads =
+            hasOverflow && !isThreadListExpanded
+              ? wsThreads.slice(0, MAX_COLLAPSED_WORKSPACE_THREADS)
+              : wsThreads;
+          const hiddenCount = wsThreads.length - visibleWsThreads.length;
+          const hasSelected = selectedThreadId ? wsThreads.some((t) => t.id === selectedThreadId) : false;
+          const hasRunning = wsThreads.some((t) => effectiveThreadForShelf(t).status === 'running');
+          const hasWaiting = !hasRunning && wsThreads.some((t) => effectiveThreadForShelf(t).status === 'waiting');
+          const hasError =
+            !hasRunning && !hasWaiting && wsThreads.some((t) => isFailedThread(effectiveThreadForShelf(t)));
+          const isRenaming = renamingWorkspaceId === ws.id;
+          const isWsMenuOpen = menuTargetId === ws.id;
+          const isUnavailable = ws.available === false && !sshInfo;
+
+          const isDraggingThis = dragState?.workspaceId === ws.id;
+          const dropPosition =
+            dragState?.targetWorkspaceId === ws.id ? (dragState.dropPosition ?? undefined) : undefined;
+          const draggable = isWorkspaceDraggable(ws);
+
+          return (
+            <div
+              key={ws.id}
+              className="chat-rail__workspace-branch"
+              data-workspace-id={ws.id}
+              data-dragging={isDraggingThis ? 'true' : undefined}
+              data-drop-position={dropPosition}
+            >
+              {isRenaming ? (
+                <form
+                  className="workspace-rename-form chat-rail-rename chat-rail-rename--row"
+                  aria-label={`Rename ${ws.displayName}`}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    commitWorkspaceRename(ws.id);
+                  }}
+                >
+                  <label className="sr-only" htmlFor={`rename-thread-ws-${ws.id}`}>
+                    Project name
+                  </label>
+                  <input
+                    id={`rename-thread-ws-${ws.id}`}
+                    ref={wsRenameInputRef}
+                    autoFocus
+                    maxLength={256}
+                    value={renameWorkspaceValue}
+                    onChange={(e) => setRenameWorkspaceValue(e.target.value)}
+                    placeholder="Project name"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setRenamingWorkspaceId(null);
+                      }
+                    }}
+                    onBlur={(e) => {
+                      if (!e.currentTarget.form?.contains(e.relatedTarget as Node)) {
+                        setRenamingWorkspaceId(null);
+                      }
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Save project name"
+                    title="Save"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    <CheckIcon size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Cancel project rename"
+                    title="Cancel"
+                    onClick={() => setRenamingWorkspaceId(null)}
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </form>
+              ) : (
+                <div
+                  ref={(el) => registerHeaderRef(ws.id, el)}
+                  onPointerDown={(e) => handleHeaderPointerDown(ws, e)}
+                  className={`workspace-item${hasSelected ? ' workspace-item--dimmed' : ''}${
+                    ws.pinned ? ' workspace-item--pinned' : ''
+                  }${isWsMenuOpen ? ' workspace-item--menu-open' : ''}${
+                    isUnavailable ? ' workspace-item--unavailable' : ''
+                  }${draggable ? ' workspace-item--draggable' : ''}`}
+                  onContextMenu={(e) => handleOpenWorkspaceMenu(wsWithSsh, e)}
+                >
+                  <button
+                    type="button"
+                    className="workspace-item__toggle"
+                    onClick={() => toggleWorkspace(ws.id)}
+                    aria-expanded={effectiveExpanded}
+                    title={
+                      sshInfo
+                        ? `${sshInfo.host}:${sshInfo.folder}`
+                        : isUnavailable
+                        ? 'Folder unavailable'
+                        : ws.displayName
+                    }
+                  >
+                    {effectiveExpanded ? (
+                      <FolderOpen size={15} aria-hidden="true" className="workspace-item__folder-icon" />
+                    ) : (
+                      <Folder size={15} aria-hidden="true" className="workspace-item__folder-icon" />
+                    )}
+                    <span className="workspace-item__label">{ws.displayName}</span>
+                    <span className="workspace-item__meta" aria-hidden="true">
+                      {ws.pinned && (
+                        <PinIcon size={10} filled className="workspace-item__pin-icon" />
+                      )}
+                      {!effectiveExpanded && (hasRunning || hasWaiting || hasError) && (
+                        <span
+                          className={`workspace-item__status-dot${
+                            hasRunning
+                              ? ' workspace-item__status-dot--running'
+                              : hasWaiting
+                                ? ' workspace-item__status-dot--waiting'
+                                : ' workspace-item__status-dot--error'
+                          }`}
+                        />
+                      )}
+                      {wsThreads.length > 0 && (
+                        <span className="workspace-item__count">{wsThreads.length}</span>
+                      )}
+                      <ChevronRightIcon
+                        size={11}
+                        className={`chat-chevron workspace-item__chevron${effectiveExpanded ? ' chat-chevron--expanded' : ''}`}
+                      />
+                    </span>
+                  </button>
+                  <RosterRowDecoratorBadges
+                    slot="workspace-row.badge"
+                    entityId={ws.id}
+                    workspaceId={ws.id}
+                    mode="chat"
+                  />
+                  <div className="workspace-item__actions">
+                    <button
+                      type="button"
+                      className="workspace-item__action workspace-item__action--more"
+                      aria-label={`Project options for ${ws.displayName}`}
+                      title="Project options…"
+                      aria-haspopup="menu"
+                      aria-expanded={isWsMenuOpen}
+                      onPointerDown={() => {
+                        closingWsMenuRef.current = isWsMenuOpen ? ws.id : null;
+                      }}
+                      onClick={(e) => {
+                        if (closingWsMenuRef.current === ws.id) {
+                          closingWsMenuRef.current = null;
+                          e.stopPropagation();
+                          return;
+                        }
+                        handleOpenWorkspaceMenu(
+                          wsWithSsh,
+                          e,
+                          e.currentTarget.getBoundingClientRect(),
+                        );
+                      }}
+                    >
+                      <MoreHorizontal size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="workspace-item__action"
+                      onClick={() => (onNewChatInWorkspace ? onNewChatInWorkspace(ws.id) : onNewChat?.())}
+                      title={`New thread in ${ws.displayName}`}
+                      aria-label={`New thread in ${ws.displayName}`}
+                    >
+                      <SquarePen size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {effectiveExpanded && wsThreads.length > 0 && (
+                <section
+                  aria-label={`${ws.displayName} threads`}
+                  className="chat-thread-list chat-thread-list--nested"
+                >
+                  {visibleWsThreads.map((t) => renderRow(t, `ws:${ws.id}`, true, ws.displayName))}
+                  {hasOverflow && (
+                    <button
+                      type="button"
+                      className="chat-thread-workspace__more"
+                      aria-expanded={isThreadListExpanded}
+                      onClick={() => toggleWorkspaceThreadList(ws.id)}
+                    >
+                      {isThreadListExpanded ? 'Show less' : `+${hiddenCount} more`}
+                    </button>
+                  )}
+                </section>
+              )}
+            </div>
+          );
+        })}
+
+        {/* 4. Other threads */}
+        {activeOtherThreads.length > 0 && (
+          <section className="chat-rail__band">
+            <h3 className="chat-rail__band-title">Other threads</h3>
+            <section aria-label="Other threads" className="chat-thread-list">
+              {activeOtherThreads.map((t) => renderRow(t, 'other', false))}
+            </section>
+          </section>
+        )}
+
+        {effectiveStatusFilter !== 'all' && totalVisibleCount === 0 && (
+          <div className="chat-rail__filter-empty" role="status">
+            {effectiveStatusFilter === 'needsYou' ? 'No threads need your attention' : 'No active threads'}
+          </div>
+        )}
+      </div>
+
+      {/* 5 & 6. Bottom-anchored lower dock */}
+      <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
+        {snoozedThreads.length > 0 && (
+          <section className="chat-rail__band" aria-label="Snoozed">
+            <h3 className="chat-rail__band-title">Snoozed</h3>
+            <section aria-label="Snoozed threads" className="chat-thread-list">
+              {snoozedThreads.map((thread) => renderRow(thread, 'snoozed', false))}
+            </section>
+          </section>
+        )}
+
+        {settledOtherThreads.length > 0 && (
+          <section className="chat-rail__band chat-rail__band--settled">
+            <button
+              type="button"
+              className="chat-rail__settled-toggle"
+              onClick={() => setSettledOpen(!isSettledExpanded)}
+              aria-expanded={isSettledExpanded}
+            >
+              <ChevronRightIcon size={10} className="chat-rail__settled-chevron" />
+              <span className="chat-rail__band-title chat-rail__settled-title">Settled</span>
+              <span className="chat-rail__settled-count">{settledOtherThreads.length}</span>
+            </button>
+            {isSettledExpanded && (
+              <section aria-label="Settled threads" className="chat-thread-list">
+                {settledOtherThreads.map((t) => renderRow(t, 'settled', false))}
+              </section>
+            )}
+          </section>
+        )}
+
+        {shelfUndo ? (
+          <div className="chat-rail__undo rounded-card" role="status">
+            <span>{shelfUndo.action}</span>
+            <button type="button" className="chrome-button" onClick={runUndo}>
+              Undo
+            </button>
+          </div>
+        ) : null}
+
+        {onOpenRoutines ? (
+          <button
+            type="button"
+            aria-label="Routines"
+            aria-pressed={routinesOpen}
+            className={`chat-rail__more sidebar__routines-button${
+              routinesOpen ? ' sidebar__routines-button--active' : ''
+            }`}
+            onClick={onOpenRoutines}
+          >
+            <Clock size={13} aria-hidden="true" />
+            <span>Routines</span>
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          aria-label={
+            typeof archivedCount === 'number' && archivedCount > 0
+              ? `Archived threads, ${archivedCount} archived`
+              : 'Archived threads'
+          }
+          className="chat-rail__more"
+          onClick={onOpenArchivedChats}
+        >
+          <ArchiveIcon size={13} />
+          <span>Archived threads</span>
+          {typeof archivedCount === 'number' && archivedCount > 0 && (
+            <span className="chat-rail__badge" aria-hidden="true">
+              {archivedCount}
+            </span>
+          )}
+        </button>
+      </div>
+      <WorkspaceDragGhost dragState={dragState} />
+      <ThreadDragGhost dragState={threadDragState} />
     </nav>
   );
 };

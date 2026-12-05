@@ -13,6 +13,7 @@ import type { PlanActionPayload } from '../ChatPlanPanel';
 import type { ApprovalDecision } from '../ChatApprovalCard';
 import { expandCitations } from '../citationChip';
 import { expandMentions, mentionSpans } from '../mentionChip';
+import { expandCrossProviderSwarmPrompt } from '../threadInteraction';
 import { pollTurnUpdates } from '../turnPolling';
 import { readThreadSendBinding } from './useChatConnectionBindings';
 import { pruneThreadsMapLru } from './useChatGridPersistence';
@@ -194,12 +195,16 @@ export function useChatTurnActions({
     const uniqueAgentMentions = Array.from(
       new Map(agentMentions.map((span) => [span.mention.id, span.mention])).values()
     );
-    const promptText =
+    const basePromptText =
       uniqueAgentMentions.length > 0
         ? `${expandedPrompt}\n\n[Specialist routing: ${uniqueAgentMentions
             .map((m) => `@${m.label || m.id} (agent:${m.id})`)
             .join(', ')}]`
         : expandedPrompt;
+    const promptText = expandCrossProviderSwarmPrompt(
+      basePromptText,
+      thread?.provider ?? ''
+    );
     const currentAttachments =
       overrideAttachments !== undefined ? overrideAttachments : (attachmentsMap[threadId] || []);
 
@@ -295,11 +300,15 @@ export function useChatTurnActions({
     try {
       let res: { schemaVersion: number; runId: string; thread: ExtendedChatThread };
 
+      const displayPromptField =
+        promptText !== expandedPrompt ? { displayPrompt: expandedPrompt } : {};
+
       if (agentId) {
         res = await invokeCommand('start_agent_chat_turn', {
           agentId,
           threadId,
           prompt: promptText,
+          ...displayPromptField,
           mode: thread.mode,
           provider: thread.provider,
           ...(thread.orchestrator ? { orchestrator: thread.orchestrator } : {}),
@@ -311,6 +320,7 @@ export function useChatTurnActions({
         res = await invokeCommand('start_chat_turn', {
           threadId,
           prompt: promptText,
+          ...displayPromptField,
           mode: thread.mode,
           provider: thread.provider,
           model: thread.model ?? null,

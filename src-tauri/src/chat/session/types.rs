@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::chat::drivers::DriverDeclaration;
@@ -330,6 +331,68 @@ pub struct TransportSpec {
     pub extra_env: Vec<(String, String)>,
 }
 
+/// Slash command advertised by an ACP provider via `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommandInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hint: Option<String>,
+}
+
+/// Parses ACP `available_commands_update` / `commands_update` payloads into normalized
+/// [`SlashCommandInfo`] entries. Returns an empty `Vec` when no valid command entries exist.
+pub fn parse_available_commands_update(update: &Value) -> Vec<SlashCommandInfo> {
+    let Some(entries) = update
+        .get("availableCommands")
+        .or_else(|| update.get("commands"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in entries {
+        let raw_name = entry
+            .as_str()
+            .or_else(|| entry.get("name").and_then(Value::as_str))
+            .or_else(|| entry.get("command").and_then(Value::as_str))
+            .map(str::trim)
+            .unwrap_or("");
+        let stripped = raw_name.trim_start_matches('/').trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let name = format!("/{stripped}");
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let input_hint = entry
+            .pointer("/input/hint")
+            .or_else(|| entry.get("inputHint"))
+            .or_else(|| entry.get("input_hint"))
+            .or_else(|| entry.get("hint"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(SlashCommandInfo {
+            name,
+            description,
+            input_hint,
+        });
+    }
+    out
+}
+
 /// Raw events a driver normalizes onto [`SessionEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportEvent {
@@ -348,6 +411,12 @@ pub enum TransportEvent {
     /// The provider reported that this turn failed while its process still
     /// serves the session. The next turn may still be written to it.
     TurnFailed(String),
+    /// Native conversation title emitted by the provider transport
+    /// (e.g. ACP `session_info_update.title` or Codex `thread/name/updated`).
+    TitleUpdated(String),
+    /// Slash commands advertised by the provider transport
+    /// (e.g. ACP `available_commands_update` or `commands_update`).
+    AvailableCommands(Vec<SlashCommandInfo>),
     Exit { code: Option<i32>, error: Option<String> },
 }
 

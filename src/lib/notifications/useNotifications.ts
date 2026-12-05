@@ -132,12 +132,20 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
     const { isWindowFocused, isWindowHidden } = resolveWindowState();
     if (!isWindowFocused || isWindowHidden) return;
     for (const [recId, entry] of Array.from(activeApprovalToastsRef.current.entries())) {
-      const sameModule = entry.module !== null && entry.module === activeCtx.workMode;
       const sameThread =
         entry.targetId !== null &&
-        (entry.targetId === activeCtx.selectedThreadId ||
-          entry.targetId === activeCtx.selectedAgentThreadId);
-      if (sameModule || sameThread) {
+        ((activeCtx.workMode === 'chat' &&
+          (activeCtx.threadSurface ?? 'thread') === 'thread' &&
+          (entry.targetId === activeCtx.selectedThreadId ||
+            Boolean(activeCtx.openThreadIds?.includes(entry.targetId)))) ||
+          ((activeCtx.workMode === 'agent' ||
+            (activeCtx.workMode === 'chat' && activeCtx.threadSurface === 'agent')) &&
+            entry.targetId === activeCtx.selectedAgentThreadId) ||
+          (activeCtx.workMode === 'code' &&
+            entry.targetId === activeCtx.activeTerminalSessionId));
+      const untargetedSameModule =
+        entry.targetId === null && entry.module !== null && entry.module === activeCtx.workMode;
+      if (sameThread || untargetedSameModule) {
         dismissApprovalToast(recId);
       }
     }
@@ -243,8 +251,11 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
   }, [
     dismissToastsForActiveContext,
     options?.activeContext?.workMode,
+    options?.activeContext?.threadSurface,
     options?.activeContext?.selectedThreadId,
+    options?.activeContext?.openThreadIds,
     options?.activeContext?.selectedAgentThreadId,
+    options?.activeContext?.activeTerminalSessionId,
     options?.activeContext?.settingsOpen,
     options?.activeContext?.routinesOpen,
   ]);

@@ -1433,6 +1433,7 @@ fn reconcile_native_antigravity_preserves_completed_subagent_while_parent_is_run
     missing_uri_thread["subagentRuns"] = json!([{
         "subagentId": "sub-missing",
         "role": "Subagent",
+        "model": "gemini-4-hydrogen",
         "status": "completed",
         "transcriptUri": root.join("nonexistent-missing-transcript.jsonl").to_string_lossy().to_string(),
         "items": []
@@ -4148,4 +4149,286 @@ fn reconcile_background_tasks_ignores_still_running_heartbeat_and_marks_canceled
     assert_eq!(item12["streaming"], json!(true));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn list_all_subagent_runs_with_thread_id_returns_only_target_thread_runs() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tid_a = format!("parent-scoped-a-{suffix}");
+    let tid_b = format!("parent-scoped-b-{suffix}");
+    let child_a = format!("child-scoped-a-{suffix}");
+    let _clean_a = CleanupThread(tid_a.clone());
+    let _clean_b = CleanupThread(tid_b.clone());
+    let _clean_ca = CleanupThread(child_a.clone());
+
+    let mut thread_a = blank_thread(&tid_a, None, "Target Thread", "claude", Some("ws-a"));
+    thread_a["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-a-live",
+            "parentThreadId": tid_a,
+            "childThreadId": child_a,
+            "role": "Worker A",
+            "status": "running",
+            "startedAtUnixMs": 1_000,
+            "updatedAtUnixMs": 2_000,
+            "items": [{ "id": "i1", "kind": "tool", "text": "heavy payload" }]
+        },
+        {
+            "subagentId": "sub-a-done",
+            "parentThreadId": tid_a,
+            "role": "Worker A Done",
+            "status": "completed",
+            "startedAtUnixMs": 500,
+            "completedAtUnixMs": 900,
+            "items": []
+        }
+    ]);
+
+    let mut child_thread_a = blank_thread(&child_a, None, "Child A", "claude", Some("ws-a"));
+    child_thread_a["parentThreadId"] = json!(tid_a);
+    child_thread_a["status"] = json!("waiting");
+    child_thread_a["pendingApproval"] = json!({ "requestId": "req-1", "toolName": "bash" });
+
+    let mut thread_b = blank_thread(&tid_b, None, "Other Thread", "codex", Some("ws-a"));
+    thread_b["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-b-live",
+            "parentThreadId": tid_b,
+            "role": "Worker B",
+            "status": "running",
+            "startedAtUnixMs": 3_000,
+            "updatedAtUnixMs": 3_500,
+            "items": []
+        }
+    ]);
+
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(thread_a);
+        all.push(child_thread_a);
+        all.push(thread_b);
+    }
+
+    let snap = list_all_subagent_runs_snapshot_with_options(GlobalSubagentRunsOptions {
+        workspace_id: None,
+        thread_id: Some(&tid_a),
+        limit: 120,
+        include_history: true,
+        active_thread_ids: None,
+        session_started_at_ms: None,
+    });
+
+    let runs = snap["runs"].as_array().expect("runs array");
+    assert_eq!(runs.len(), 2, "must include only runs belonging to target thread");
+    assert!(
+        runs.iter().all(|e| e["threadId"] == json!(tid_a)),
+        "no runs from unrelated thread B may leak"
+    );
+    let live_entry = runs
+        .iter()
+        .find(|e| e["run"]["subagentId"] == json!("sub-a-live"))
+        .expect("live entry present");
+    assert_eq!(live_entry["hasPendingApproval"], json!(true));
+    assert_eq!(live_entry["run"]["status"], json!("waiting"));
+    assert_eq!(
+        live_entry["run"]["items"].as_array().map(Vec::len),
+        Some(0),
+        "step transcripts remain stripped in scoped summary"
+    );
+}
+
+#[test]
+fn provider_call_and_trajectory_twin_collapse_in_record_dedupe_and_summary() {
+    let parent_id = format!("thr-twin-parent-{}", uuid::Uuid::new_v4());
+    let child_id = format!("thr-twin-child-{}", uuid::Uuid::new_v4());
+    let mut parent = blank_thread(&parent_id, None, "CRM Conecta", "antigravity", Some("ws-crm"));
+    parent["status"] = json!("running");
+    let mut child = blank_thread(&child_id, None, "Onboarding Codebase Explorer", "antigravity", Some("ws-crm"));
+    child["parentThreadId"] = json!(parent_id);
+    child["startedByAgent"] = json!(true);
+    child["sideChat"] = json!(true);
+    child["subagentRole"] = json!("Onboarding Codebase Explorer");
+    child["status"] = json!("running");
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(parent);
+        all.push(child);
+    }
+
+    // 1. Live streamed ACP call arrives first, then child thread binds to it.
+    let call_item = json!({
+        "id": "call_17055708894291769457",
+        "kind": "tool",
+        "toolKind": "subagent",
+        "toolName": "call_mcp_tool",
+        "status": "running",
+        "title": "MCP Tool kite_subagent_run",
+        "subagentMeta": {
+            "subagentId": "call_17055708894291769457",
+            "role": "Onboarding Codebase Explorer",
+            "prompt": "Read-only exploration of onboarding modules",
+            "status": "running",
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen"
+        }
+    });
+    record_subagent_tool_call(&parent_id, &call_item);
+
+    let bound_item = json!({
+        "id": "call_17055708894291769457",
+        "kind": "tool",
+        "toolKind": "subagent",
+        "toolName": "dispatch_subagent",
+        "status": "running",
+        "title": "Subagent · Onboarding Codebase Explorer",
+        "subagentMeta": {
+            "subagentId": child_id,
+            "childThreadId": child_id,
+            "role": "Onboarding Codebase Explorer",
+            "prompt": "Read-only exploration of onboarding modules",
+            "status": "running",
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "latestActivity": "File /app/generated-theme.css"
+        }
+    });
+    record_subagent_tool_call(&parent_id, &bound_item);
+
+    // 2. Late trajectory mirror (`t_*`) arrives unbound while `wait: true` is still blocking.
+    let twin_item = json!({
+        "id": "t_4e98c9dd-2df6-4484-9c2a-d82519d1bf24_32",
+        "kind": "tool",
+        "toolKind": "subagent",
+        "toolName": "call_mcp_tool",
+        "status": "running",
+        "title": "Subagent · Onboarding Codebase Explorer",
+        "subagentMeta": {
+            "subagentId": "t_4e98c9dd-2df6-4484-9c2a-d82519d1bf24_32",
+            "role": "Onboarding Codebase Explorer",
+            "prompt": "Read-only exploration of onboarding modules",
+            "status": "running",
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen"
+        }
+    });
+    record_subagent_tool_call(&parent_id, &twin_item);
+
+    // 3. Unspawned rejected call (`body_too_large`) + its `t_*` twin collapse to 1 failed run,
+    //    while a distinct sequential retry (`call_*` #2) remains separate.
+    let fail_call_1 = json!({
+        "id": "call_5409253927599129817",
+        "kind": "tool",
+        "toolKind": "subagent",
+        "toolName": "call_mcp_tool",
+        "status": "failed",
+        "title": "MCP Tool kite_subagent_run",
+        "subagentMeta": {
+            "subagentId": "call_5409253927599129817",
+            "role": "Rust Catalog Worker",
+            "prompt": "Build catalog and mod store",
+            "status": "failed",
+            "latestActivity": "body_too_large"
+        }
+    });
+    let fail_twin_1 = json!({
+        "id": "t_21e9444a-4c11-4e47-8583-bb59ed8320df_111",
+        "kind": "tool",
+        "toolKind": "subagent",
+        "toolName": "call_mcp_tool",
+        "status": "failed",
+        "title": "Subagent · Rust Catalog Worker",
+        "subagentMeta": {
+            "subagentId": "t_21e9444a-4c11-4e47-8583-bb59ed8320df_111",
+            "role": "Rust Catalog Worker",
+            "prompt": "Build catalog and mod store",
+            "status": "failed",
+            "latestActivity": "body_too_large"
+        }
+    });
+    let fail_retry_2 = json!({
+        "id": "call_5409253927599999999",
+        "kind": "tool",
+        "toolKind": "subagent",
+        "toolName": "call_mcp_tool",
+        "status": "failed",
+        "title": "MCP Tool kite_subagent_run",
+        "subagentMeta": {
+            "subagentId": "call_5409253927599999999",
+            "role": "Rust Catalog Worker",
+            "prompt": "Build catalog and mod store",
+            "status": "failed",
+            "latestActivity": "body_too_large"
+        }
+    });
+    record_subagent_tool_call(&parent_id, &fail_call_1);
+    record_subagent_tool_call(&parent_id, &fail_twin_1);
+    record_subagent_tool_call(&parent_id, &fail_retry_2);
+
+    let parent_snap = {
+        let all = threads().lock().unwrap();
+        all.iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(parent_id.as_str()))
+            .unwrap()
+            .clone()
+    };
+    let runs = parent_snap["subagentRuns"].as_array().expect("subagentRuns");
+    assert_eq!(runs.len(), 3, "1 backed running + 1 failed pair + 1 distinct retry: {runs:?}");
+    assert_eq!(runs[0]["childThreadId"], json!(child_id));
+    assert_eq!(runs[0]["parentToolCallId"], json!("call_17055708894291769457"));
+    assert_eq!(runs[0]["latestActivity"], json!("File /app/generated-theme.css"));
+
+    let summary = crate::chat::threads::summary_of(&parent_snap).expect("summary");
+    assert_eq!(summary["activeSubagents"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["liveSubagentCount"], json!(1));
+
+    // 4. Persisted raw duplicates (legacy/in-flight) also collapse cleanly in dedupe_runs_for_read & summary_of.
+    let mut persisted = blank_thread("thr-persisted-twins", None, "Persisted", "antigravity", None);
+    persisted["subagentRuns"] = json!([
+        {
+            "subagentId": "cid-live-1",
+            "childThreadId": "cid-live-1",
+            "parentToolCallId": "call_live_1",
+            "role": "Onboarding Codebase Explorer",
+            "prompt": "Explore onboarding",
+            "status": "running",
+            "latestActivity": "File /theme.css",
+            "startedAtUnixMs": 1_000,
+            "updatedAtUnixMs": 1_200
+        },
+        {
+            "subagentId": "t_live_1",
+            "parentToolCallId": "t_live_1",
+            "role": "Onboarding Codebase Explorer",
+            "prompt": "Explore onboarding",
+            "status": "running",
+            "startedAtUnixMs": 1_068,
+            "updatedAtUnixMs": 1_068
+        },
+        {
+            "subagentId": "call_fail_1",
+            "parentToolCallId": "call_fail_1",
+            "role": "Rust Catalog Worker",
+            "prompt": "Too large prompt",
+            "status": "failed",
+            "latestActivity": "body_too_large",
+            "startedAtUnixMs": 2_000,
+            "updatedAtUnixMs": 2_000
+        },
+        {
+            "subagentId": "t_fail_1",
+            "parentToolCallId": "t_fail_1",
+            "role": "Rust Catalog Worker",
+            "prompt": "Too large prompt",
+            "status": "failed",
+            "latestActivity": "body_too_large",
+            "startedAtUnixMs": 2_070,
+            "updatedAtUnixMs": 2_070
+        }
+    ]);
+    let deduped = dedupe_runs_for_read(persisted["subagentRuns"].as_array().unwrap());
+    assert_eq!(deduped.len(), 2, "persisted twins must collapse cleanly: {deduped:?}");
+    let persisted_summary = crate::chat::threads::summary_of(&persisted).expect("persisted summary");
+    assert_eq!(persisted_summary["activeSubagents"].as_array().unwrap().len(), 1);
+    assert_eq!(persisted_summary["subagentCount"], json!(2));
+    assert_eq!(persisted_summary["liveSubagentCount"], json!(1));
 }

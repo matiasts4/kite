@@ -16,6 +16,12 @@ import {
   setActiveSubagentInspection,
   type OpenRightDockSubagentDetail,
 } from '../../../lib/subagentNav';
+import {
+  consumePendingSidecarRequest,
+  OPEN_RIGHT_DOCK_SIDECAR_EVENT,
+  type OpenRightDockSidecarDetail,
+} from '../../../lib/sidecarNav';
+import { NATIVE_SWARM_SIDECAR_ID } from '../../../lib/ipc/nativeSwarm';
 
 describe('SubagentActivityCard and SwarmActivityCard', () => {
   it('renders a live subagent card with role, model, workspace, orbital spinner, shine preview, and dispatches dock event on click', () => {
@@ -888,14 +894,17 @@ describe('SubagentActivityCard and SwarmActivityCard', () => {
     );
 
     const headerIcon = container.querySelector('.chat-subagent-card__header [data-testid="subagent-role-icon"]');
-    expect(headerIcon).toHaveAttribute('data-role-kind', 'orchestrator');
-    expect(headerIcon?.className).toContain('subagent-role-icon--badge');
+    expect(headerIcon).toBeNull();
+    const headerPackAvatar = container.querySelector('.chat-subagent-card__header [data-testid="pack-character-avatar"]');
+    expect(headerPackAvatar).toHaveAttribute('data-pack-archetype', 'alpha');
 
     const chips = container.querySelectorAll('.chat-swarm-member-chip');
     expect(chips).toHaveLength(2);
     expect(chips[0]?.querySelector('[data-testid="subagent-role-icon"]')).toHaveAttribute('data-role-kind', 'explore');
+    expect(chips[0]?.querySelector('[data-testid="pack-character-avatar"]')).toHaveAttribute('data-pack-archetype', 'scout');
     expect(chips[0]?.querySelector('.brand-logo')).not.toBeNull();
     expect(chips[1]?.querySelector('[data-testid="subagent-role-icon"]')).toHaveAttribute('data-role-kind', 'review');
+    expect(chips[1]?.querySelector('[data-testid="pack-character-avatar"]')).toHaveAttribute('data-pack-archetype', 'sentinel');
     expect(chips[1]?.querySelector('.brand-logo')).not.toBeNull();
   });
 
@@ -1066,5 +1075,82 @@ describe('SubagentActivityCard and SwarmActivityCard', () => {
     const seqPill = swarmWrap.container.querySelector('.chat-subagent-card__pill--seq .chat-subagent-card__pill-text');
     expect(countPill).toHaveTextContent('2 workers');
     expect(seqPill).toHaveTextContent('#4');
+  });
+
+  it('routes native-engine SwarmActivityCard clicks to swarm/swarm_board sidecar even before members populate', () => {
+    consumePendingSidecarRequest();
+    const sidecarEvents: OpenRightDockSidecarDetail[] = [];
+    const subagentEvents: OpenRightDockSubagentDetail[] = [];
+    const onSidecar = (ev: Event) => {
+      sidecarEvents.push((ev as CustomEvent<OpenRightDockSidecarDetail>).detail);
+    };
+    const onSubagent = (ev: Event) => {
+      subagentEvents.push((ev as CustomEvent<OpenRightDockSubagentDetail>).detail);
+    };
+    window.addEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, onSidecar);
+    window.addEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, onSubagent);
+
+    try {
+      const { container } = render(
+        <SwarmActivityCard
+          threadId="thread-agy-native"
+          workspaceId="ws-native"
+          item={{
+            id: 'swarm-native-call',
+            kind: 'tool',
+            toolKind: 'swarm',
+            text: '',
+            title: 'Antigravity Swarm',
+            detail: 'Coordinating workers',
+            status: 'running',
+            streaming: true,
+            exitCode: null,
+            createdAtUnixMs: 1000,
+            attachments: [],
+            swarmMeta: {
+              swarmId: 'native-swarm-1',
+              engine: 'native',
+              action: 'title',
+              swarmTitle: 'Antigravity Swarm',
+            },
+          }}
+          swarmState={{
+            swarmId: 'native-swarm-1',
+            engine: 'native',
+            title: 'Antigravity Swarm',
+            members: [],
+            posts: [],
+            channels: [],
+          }}
+        />,
+      );
+
+      expect(screen.getByText('Native')).toBeInTheDocument();
+      expect(screen.getByText('Open Swarm')).toBeInTheDocument();
+      expect(
+        container.querySelector('.chat-subagent-card__header [data-testid="pack-character-avatar"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('.chat-subagent-card__header [data-testid="subagent-role-icon"]'),
+      ).toHaveAttribute('data-role-kind', 'orchestrator');
+
+      const card = container.querySelector('[data-swarm-id="native-swarm-1"]');
+      expect(card).not.toBeNull();
+      expect(card?.tagName).toBe('BUTTON');
+
+      fireEvent.click(card!);
+      expect(subagentEvents).toHaveLength(0);
+      expect(sidecarEvents).toEqual([
+        {
+          sidecarId: NATIVE_SWARM_SIDECAR_ID,
+          title: 'Antigravity Swarm',
+          workspaceId: 'ws-native',
+        },
+      ]);
+    } finally {
+      consumePendingSidecarRequest();
+      window.removeEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, onSidecar);
+      window.removeEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, onSubagent);
+    }
   });
 });

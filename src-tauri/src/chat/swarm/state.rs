@@ -12,9 +12,10 @@ use super::*;
 use crate::acp::extract_mentions;
 use crate::chat::models::{default_mode, provider_ok};
 use crate::chat::subagents::{
-    emit_swarm_event, provision_subagent_worktree, register_swarm_worker_subagent_run,
-    remembered_provider_defaults, resolve_git_repo_root, set_thread_effort_option,
-    try_remove_clean_worktree, SwarmBoardPost, SwarmChannel, SwarmMember, SwarmState,
+    emit_swarm_event, is_safe_swarm_id, provision_subagent_worktree,
+    register_swarm_worker_subagent_run, remembered_provider_defaults, resolve_git_repo_root,
+    sanitize_swarm_id, set_thread_effort_option, try_remove_clean_worktree, SwarmBoardPost,
+    SwarmChannel, SwarmMember, SwarmState, SwarmSystemAttentionItem,
 };
 use crate::chat::threads::blank_thread;
 use crate::chat::threads::touch;
@@ -162,12 +163,147 @@ pub(super) fn resolve_base_dir(coord_thread_id: &str, cwd: Option<&str>) -> Opti
         .filter(|p| !p.as_os_str().is_empty())
 }
 
+pub const MAX_OVERVIEW_BYTES: usize = 65_536;
+pub const STUCK_THRESHOLD_MS: i64 = 10 * 60 * 1000;
+
 pub(super) fn swarm_json_path(coord_thread_id: &str, swarm_id: &str, cwd: Option<&str>) -> PathBuf {
     let base = resolve_base_dir(coord_thread_id, cwd).unwrap_or_else(roaming_app_dir);
+    let safe_id = sanitize_swarm_id(swarm_id, coord_thread_id);
     base.join(".kite")
         .join("chat")
         .join("swarms")
-        .join(format!("{swarm_id}.json"))
+        .join(format!("{safe_id}.json"))
+}
+
+pub(super) fn swarm_overview_dir(swarm_json: &Path, swarm_id: &str) -> PathBuf {
+    let fallback_stem = swarm_json
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("default");
+    let safe_id = sanitize_swarm_id(swarm_id, fallback_stem);
+    swarm_json
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(safe_id)
+}
+
+pub(super) fn infer_system_role(name: &str, explicit: Option<&str>) -> String {
+    if let Some(sr) = explicit {
+        let norm = sr.trim().to_ascii_lowercase();
+        if matches!(norm.as_str(), "worker" | "narrator" | "monitor") {
+            return norm;
+        }
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "narrator" || lower.starts_with("narrator-") {
+        "narrator".to_string()
+    } else if lower == "monitor" || lower.starts_with("monitor-") {
+        "monitor".to_string()
+    } else {
+        "worker".to_string()
+    }
+}
+
+pub(super) fn classify_failure_kind(msg: &str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("resource_exhausted")
+        || lower.contains("quota")
+        || lower.contains("429")
+        || lower.contains("exhausted your capacity")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+    {
+        "quota"
+    } else {
+        "error"
+    }
+}
+
+fn looks_like_failure_text(text: &str) -> bool {
+    if classify_failure_kind(text) == "quota" {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.contains("error")
+        || lower.contains("failed")
+        || lower.contains("failure")
+        || lower.contains("exception")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("crashed")
+}
+
+pub fn compute_system_attention(
+    state: &SwarmState,
+    now_unix_ms: i64,
+) -> Vec<SwarmSystemAttentionItem> {
+    let mut items = Vec::new();
+    for m in &state.members {
+        if m.state.eq_ignore_ascii_case("killed") {
+            continue;
+        }
+        let failure_detail = m
+            .failure_message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if m.state.eq_ignore_ascii_case("stopped") {
+                    m.current_activity
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && looks_like_failure_text(s))
+                } else {
+                    None
+                }
+            });
+
+        if let Some(detail) = failure_detail {
+            let kind = m
+                .failure_kind
+                .as_deref()
+                .filter(|k| matches!(*k, "error" | "quota"))
+                .unwrap_or_else(|| classify_failure_kind(detail));
+            items.push(SwarmSystemAttentionItem {
+                id: format!("sys-{kind}-{}", m.name),
+                kind: kind.to_string(),
+                member: m.name.clone(),
+                child_thread_id: m.child_thread_id.clone(),
+                text: format!(
+                    "@{} {}: {}",
+                    m.name,
+                    if kind == "quota" {
+                        "hit quota limit"
+                    } else {
+                        "failed"
+                    },
+                    detail
+                ),
+                detail: Some(detail.to_string()),
+                since_unix_ms: m.last_active_unix_ms,
+            });
+            continue;
+        }
+
+        if m.state.eq_ignore_ascii_case("working") {
+            if let Some(last_active) = m.last_active_unix_ms {
+                let elapsed = now_unix_ms.saturating_sub(last_active);
+                if elapsed > STUCK_THRESHOLD_MS {
+                    let mins = (elapsed / 60_000).max(10);
+                    items.push(SwarmSystemAttentionItem {
+                        id: format!("sys-stuck-{}", m.name),
+                        kind: "stuck".to_string(),
+                        member: m.name.clone(),
+                        child_thread_id: m.child_thread_id.clone(),
+                        text: format!("@{} inactive for {}m without updates", m.name, mins),
+                        detail: m.current_activity.clone(),
+                        since_unix_ms: Some(last_active),
+                    });
+                }
+            }
+        }
+    }
+    items
 }
 
 pub(super) fn resolve_caller_scope(from_address: &str) -> Result<(String, String), DispatchError> {
@@ -222,11 +358,15 @@ pub(super) fn load_swarm_state(coord_thread_id: &str, cwd: Option<&str>) -> (Swa
         })
         .unwrap_or((None, None));
 
-    let default_id = format!("swarm_{coord_thread_id}");
+    let default_id = sanitize_swarm_id(&format!("swarm_{coord_thread_id}"), coord_thread_id);
     if let Some(mut state) = from_thread {
+        if !is_safe_swarm_id(&state.swarm_id) {
+            state.swarm_id = default_id.clone();
+        }
         if state.coordinator_model.is_none() {
             state.coordinator_model = coord_model;
         }
+        state.system_attention = compute_system_attention(&state, now_ms());
         let path = swarm_json_path(coord_thread_id, &state.swarm_id, cwd);
         return (state, path);
     }
@@ -234,9 +374,13 @@ pub(super) fn load_swarm_state(coord_thread_id: &str, cwd: Option<&str>) -> (Swa
     let path = swarm_json_path(coord_thread_id, &default_id, cwd);
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(mut state) = serde_json::from_str::<SwarmState>(&raw) {
+            if !is_safe_swarm_id(&state.swarm_id) {
+                state.swarm_id = default_id.clone();
+            }
             if state.coordinator_model.is_none() {
                 state.coordinator_model = coord_model;
             }
+            state.system_attention = compute_system_attention(&state, now_ms());
             return (state, path);
         }
     }
@@ -244,7 +388,8 @@ pub(super) fn load_swarm_state(coord_thread_id: &str, cwd: Option<&str>) -> (Swa
     (SwarmState::empty_for(coord_thread_id, coord_model), path)
 }
 
-pub(super) fn save_and_broadcast_swarm(coord_thread_id: &str, path: &Path, state: &SwarmState) {
+pub(super) fn save_and_broadcast_swarm(coord_thread_id: &str, path: &Path, state: &mut SwarmState) {
+    state.system_attention = compute_system_attention(state, now_ms());
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -257,7 +402,7 @@ pub(super) fn save_and_broadcast_swarm(coord_thread_id: &str, path: &Path, state
             .find(|t| t.get("id").and_then(Value::as_str) == Some(coord_thread_id))
         {
             coord["swarmId"] = json!(state.swarm_id);
-            coord["swarmState"] = serde_json::to_value(state).unwrap_or(Value::Null);
+            coord["swarmState"] = serde_json::to_value(&*state).unwrap_or(Value::Null);
             touch(coord);
         }
     }
@@ -380,16 +525,29 @@ pub(super) fn format_status(state: &SwarmState) -> String {
         state.members.len()
     )];
     for m in &state.members {
+        let sys_tag = m
+            .system_role
+            .as_deref()
+            .filter(|sr| *sr != "worker")
+            .map(|sr| format!(" role={sr}"))
+            .unwrap_or_default();
         lines.push(format!(
-            "  @{:<16} state={:<8} provider={} model={} workspace={} channels=[{}] lastReadSeq={}",
+            "  @{:<16} state={:<8}{} provider={} model={} workspace={} channels=[{}] lastReadSeq={}",
             m.name,
             m.state,
+            sys_tag,
             m.provider.as_deref().unwrap_or("inherit"),
             m.model.as_deref().unwrap_or("default"),
             m.workspace_mode.as_deref().unwrap_or("inherit"),
             m.channels.join(","),
             m.last_read_seq,
         ));
+    }
+    if !state.system_attention.is_empty() {
+        lines.push("System Attention:".to_string());
+        for item in &state.system_attention {
+            lines.push(format!("  [{}] {}", item.kind, item.text));
+        }
     }
     lines.join("\n")
 }
@@ -405,12 +563,21 @@ pub(super) fn build_worker_initial_prompt(
         .filter(|(_, body)| !body.is_empty())
         .map(|(slug, body)| format!("Role Profile (`{slug}`):\n{body}\n\n"))
         .unwrap_or_default();
+    let system_role_block = match member.system_role.as_deref() {
+        Some("narrator") => {
+            "System Role (`narrator`): Synthesize swarm activity into the Overview using `kite_swarm` with `action='view'` (`view_json`, optional `view_html` <= 64 KB) or `kite dispatch swarm view --json ...`. `view_json` must be a JSON object with `{version, as_of_seq, updated_at, headline, phase, attention, workstreams, milestones, risks, feedback_ack}`. Read board updates via `kite_swarm action='read'` and never spam `@all`.\n\n"
+        }
+        Some("monitor") => {
+            "System Role (`monitor`): Watch worker health and `kite_swarm action='status'` / `read`. Only post `@coordinator [stall] ...` when a worker is genuinely stalled or blocked to break stalls; avoid spamming `@all`.\n\n"
+        }
+        _ => "",
+    };
     format!(
         "[Swarm Assignment — \"{}\"]\n\
         Roster Handle: @{}\n\
         Subscribed Channels: {}\n\
         Coordination Protocol: You belong to Swarm `{}`. Post progress, questions, blockers (`[stall]`), or completion (`[done]`) back to the board using `kite dispatch swarm post \"@coordinator ...\"` and read updates via `kite dispatch swarm read --since {}`.\n\n\
-        {}\
+        {}{}\
         Assignment Post #{} [#{}]:\n{}",
         state.title,
         member.name,
@@ -418,6 +585,7 @@ pub(super) fn build_worker_initial_prompt(
         state.swarm_id,
         brief_post.seq,
         role_block,
+        system_role_block,
         brief_post.seq,
         brief_post.channel,
         member.brief.as_deref().unwrap_or(&brief_post.text),

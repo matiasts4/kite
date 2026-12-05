@@ -1068,3 +1068,140 @@ fn restore_parent_notices_for_active_children_rearms_running_child_and_queues_un
         "already-settled child must stay suppressed"
     );
 }
+
+#[test]
+fn thread_mode_run_and_send_allow_prompts_up_to_thread_body_limit_while_terminal_keeps_body_limit() {
+    use crate::dispatch::types::{BODY_LIMIT, THREAD_BODY_LIMIT};
+
+    let mut svc = service();
+    svc.attach(Family::Thread, "parent-big-body", None, None, false)
+        .unwrap();
+    svc.attach(Family::Terminal, "term-limit-1", None, None, false)
+        .unwrap();
+    svc.publish_pane("session:term-limit-1", "idle", 1, 100, None, None)
+        .unwrap();
+
+    // 1. A 12,000-char prompt (above terminal BODY_LIMIT=8000, below THREAD_BODY_LIMIT=64000) succeeds in Thread Mode run.
+    let medium_prompt = "a".repeat(BODY_LIMIT + 4_000);
+    let run_ok = svc.run(RunInput {
+        id: "r-thread-medium".into(),
+        via: Family::Thread,
+        engine: Some("antigravity".into()),
+        provider: Some("antigravity".into()),
+        model: None,
+        effort: None,
+        subagent_role: Some("Rust Catalog & Mod Store Worker".into()),
+        role_missing: false,
+        workspace: Some("inherit".into()),
+        command: None,
+        role: None,
+        name: None,
+        parent: Some("thread:parent-big-body".into()),
+        outlive: false,
+        task: Some(medium_prompt.clone()),
+        caller: Caller::Agent,
+        cwd: None,
+        now_ms: 1_000,
+        hidden: true,
+        argv: Vec::new(),
+    });
+    assert_eq!(run_ok.status, ReceiptStatus::Submitted, "12k thread prompt must succeed: {run_ok:?}");
+    let child_addr = run_ok.address.clone();
+    svc.publish_pane(&child_addr, "idle", 2, 1_010, None, None)
+        .unwrap();
+
+    // 2. Sending a 12,000-char follow-up message to a Thread endpoint succeeds.
+    let send_thread_ok = svc.send(SendInput {
+        id: "s-thread-medium".into(),
+        address: child_addr.clone(),
+        body: medium_prompt.clone(),
+        caller: Caller::Agent,
+        force: false,
+        allow_queue: true,
+        only_ready: false,
+        wrap: Some(false),
+        from: "thread:parent-big-body".into(),
+        mounted: false,
+        source: None,
+        label: None,
+        now_ms: 1_020,
+        profile_id: None,
+        system: false,
+        presentation_emitted: false,
+    });
+    assert_eq!(
+        send_thread_ok.status,
+        ReceiptStatus::Submitted,
+        "12k thread send must succeed: {send_thread_ok:?}"
+    );
+
+    // 3. Exceeding THREAD_BODY_LIMIT in Thread Mode run & send still rejects cleanly with body_too_large.
+    let huge_prompt = "b".repeat(THREAD_BODY_LIMIT + 1);
+    let run_too_big = svc.run(RunInput {
+        id: "r-thread-huge".into(),
+        via: Family::Thread,
+        engine: Some("antigravity".into()),
+        provider: Some("antigravity".into()),
+        model: None,
+        effort: None,
+        subagent_role: Some("Worker".into()),
+        role_missing: false,
+        workspace: Some("inherit".into()),
+        command: None,
+        role: None,
+        name: None,
+        parent: Some("thread:parent-big-body".into()),
+        outlive: false,
+        task: Some(huge_prompt.clone()),
+        caller: Caller::Agent,
+        cwd: None,
+        now_ms: 1_030,
+        hidden: true,
+        argv: Vec::new(),
+    });
+    assert_eq!(run_too_big.status, ReceiptStatus::Rejected);
+    assert_eq!(run_too_big.error.as_deref(), Some("body_too_large"));
+
+    let send_thread_too_big = svc.send(SendInput {
+        id: "s-thread-huge".into(),
+        address: child_addr,
+        body: huge_prompt,
+        caller: Caller::Agent,
+        force: false,
+        allow_queue: true,
+        only_ready: false,
+        wrap: Some(false),
+        from: "thread:parent-big-body".into(),
+        mounted: false,
+        source: None,
+        label: None,
+        now_ms: 1_040,
+        profile_id: None,
+        system: false,
+        presentation_emitted: false,
+    });
+    assert_eq!(send_thread_too_big.status, ReceiptStatus::Rejected);
+    assert_eq!(send_thread_too_big.error.as_deref(), Some("body_too_large"));
+
+    // 4. Terminal endpoints still enforce BODY_LIMIT (8000 chars) on send & run.
+    let send_term_too_big = svc.send(SendInput {
+        id: "s-term-medium".into(),
+        address: "session:term-limit-1".into(),
+        body: medium_prompt,
+        caller: Caller::Human,
+        force: false,
+        allow_queue: true,
+        only_ready: false,
+        wrap: Some(false),
+        from: "human".into(),
+        mounted: false,
+        source: None,
+        label: None,
+        now_ms: 1_050,
+        profile_id: None,
+        system: false,
+        presentation_emitted: false,
+    });
+    assert_eq!(send_term_too_big.status, ReceiptStatus::Rejected);
+    assert_eq!(send_term_too_big.error.as_deref(), Some("body_too_large"));
+}

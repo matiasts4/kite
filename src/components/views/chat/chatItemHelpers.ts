@@ -1,4 +1,4 @@
-import type { ChatItem } from '../../../types';
+import type { ChatItem, SwarmMeta } from '../../../types';
 import { liveThoughtLine } from './activityPresentation';
 import {
   dedupeSubagentItems,
@@ -261,6 +261,12 @@ function isSwarmItem(item: ChatItem): boolean {
   );
 }
 
+function isShowCanvasToolItem(item: ChatItem): boolean {
+  if (item.kind !== 'tool' && item.kind !== 'command') return false;
+  const rawName = `${item.toolName ?? ''} ${item.title ?? ''}`.toLowerCase();
+  return rawName.includes('kite_show');
+}
+
 function isUngroupedSubagentOrSwarm(item: ChatItem): boolean {
   return isSubagentItem(item) || isSwarmItem(item);
 }
@@ -364,8 +370,118 @@ function findSupersededTurnNoiseIds(items: readonly ChatItem[]): Set<string> {
   return suppressed;
 }
 
+function pickNonEmptyString(
+  primary?: string | null,
+  fallback?: string | null,
+): string | null | undefined {
+  if (typeof primary === 'string' && primary.trim().length > 0) return primary;
+  if (typeof fallback === 'string' && fallback.trim().length > 0) return fallback;
+  return primary !== undefined ? primary : fallback;
+}
+
+function mergeStringArrays(earlier?: string[], later?: string[]): string[] | undefined {
+  const combined: string[] = [];
+  const seen = new Set<string>();
+  for (const list of [earlier, later]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const trimmed = typeof entry === 'string' ? entry.trim() : '';
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      combined.push(entry);
+    }
+  }
+  return combined.length > 0 ? combined : (later ?? earlier);
+}
+
+function mergeSwarmMeta(
+  prev: SwarmMeta | null | undefined,
+  next: SwarmMeta | null | undefined,
+): SwarmMeta | null | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const prevRec = prev as unknown as Record<string, unknown>;
+  const nextRec = next as unknown as Record<string, unknown>;
+  const lastPostBody = pickNonEmptyString(
+    nextRec.lastPostBody as string | null | undefined,
+    prevRec.lastPostBody as string | null | undefined,
+  );
+  const lastPostAuthor = pickNonEmptyString(
+    nextRec.lastPostAuthor as string | null | undefined,
+    prevRec.lastPostAuthor as string | null | undefined,
+  );
+  const lastPostChannel = pickNonEmptyString(
+    nextRec.lastPostChannel as string | null | undefined,
+    prevRec.lastPostChannel as string | null | undefined,
+  );
+  return {
+    ...prev,
+    ...next,
+    swarmId: pickNonEmptyString(next.swarmId, prev.swarmId),
+    engine: next.engine ?? prev.engine,
+    swarmTitle: pickNonEmptyString(next.swarmTitle, prev.swarmTitle),
+    channel: pickNonEmptyString(next.channel, prev.channel),
+    memberName: pickNonEmptyString(next.memberName, prev.memberName),
+    memberNames: mergeStringArrays(prev.memberNames, next.memberNames),
+    model: pickNonEmptyString(next.model, prev.model),
+    workspaceMode: pickNonEmptyString(next.workspaceMode, prev.workspaceMode),
+    brief: pickNonEmptyString(next.brief, prev.brief),
+    postText: pickNonEmptyString(next.postText, prev.postText),
+    seq: next.seq ?? prev.seq,
+    mentions: next.mentions && next.mentions.length > 0 ? next.mentions : prev.mentions,
+    ...(lastPostBody !== undefined ? { lastPostBody } : {}),
+    ...(lastPostAuthor !== undefined ? { lastPostAuthor } : {}),
+    ...(lastPostChannel !== undefined ? { lastPostChannel } : {}),
+  };
+}
+
+function mergeSwarmItems(acc: ChatItem, next: ChatItem): ChatItem {
+  return {
+    ...acc,
+    ...next,
+    id: acc.id,
+    createdAtUnixMs: acc.createdAtUnixMs,
+    title: pickNonEmptyString(next.title, acc.title) ?? acc.title,
+    detail: pickNonEmptyString(next.detail, acc.detail) ?? acc.detail,
+    text: pickNonEmptyString(next.text, acc.text) ?? acc.text,
+    status: next.status ?? acc.status,
+    streaming: Boolean(next.streaming),
+    exitCode: next.exitCode ?? acc.exitCode,
+    swarmMeta: mergeSwarmMeta(acc.swarmMeta, next.swarmMeta),
+  };
+}
+
 export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
   const supersededNoiseIds = findSupersededTurnNoiseIds(items);
+  const resolvedSwarmIds = new Set<string>();
+  for (const item of items) {
+    if (isNonRenderedTranscriptItem(item) || supersededNoiseIds.has(item.id)) continue;
+    if (!isSwarmItem(item)) continue;
+    const explicit = item.swarmMeta?.swarmId?.trim();
+    if (explicit) resolvedSwarmIds.add(explicit);
+  }
+  const soleResolvedSwarmId =
+    resolvedSwarmIds.size === 1 ? (resolvedSwarmIds.values().next().value as string) : null;
+  const canonicalSwarmKey = (item: ChatItem): string => {
+    const explicit = item.swarmMeta?.swarmId?.trim();
+    if (explicit) return explicit;
+    return soleResolvedSwarmId ?? 'default';
+  };
+  const mergedSwarmByKey = new Map<string, ChatItem>();
+  const firstSwarmItemIdByKey = new Map<string, string>();
+  for (const item of items) {
+    if (isNonRenderedTranscriptItem(item) || supersededNoiseIds.has(item.id)) continue;
+    if (!isSwarmItem(item)) continue;
+    const key = canonicalSwarmKey(item);
+    const existing = mergedSwarmByKey.get(key);
+    if (!existing) {
+      mergedSwarmByKey.set(key, item);
+      firstSwarmItemIdByKey.set(key, item.id);
+    } else {
+      mergedSwarmByKey.set(key, mergeSwarmItems(existing, item));
+    }
+  }
+
   const result: TranscriptRow[] = [];
   let currentWork: ChatItem[] = [];
   let currentSubagents: ChatItem[] = [];
@@ -408,6 +524,16 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
     if (isNonRenderedTranscriptItem(item) || supersededNoiseIds.has(item.id)) {
       continue;
     }
+    if (isSwarmItem(item)) {
+      const key = canonicalSwarmKey(item);
+      if (firstSwarmItemIdByKey.get(key) !== item.id) {
+        continue;
+      }
+      flushSubagents();
+      flushWork();
+      result.push({ kind: 'item', item: mergedSwarmByKey.get(key) ?? item });
+      continue;
+    }
     if (isSubagentItem(item)) {
       flushWork();
       currentSubagents.push(item);
@@ -415,7 +541,7 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
     }
     flushSubagents();
     if (item.kind === 'tool' || item.kind === 'command') {
-      if (isSwarmItem(item)) {
+      if (isShowCanvasToolItem(item)) {
         flushWork();
         result.push({ kind: 'item', item });
         continue;

@@ -50,7 +50,28 @@ export function formatLiveElapsedText({
   return `${prefix}${formatted}`;
 }
 
-export const LiveElapsedClock: React.FC<LiveElapsedClockProps> = ({
+const sharedClockSubscribers = new Set<() => void>();
+let sharedClockTimer: number | null = null;
+
+function subscribeSharedClock(listener: () => void): () => void {
+  sharedClockSubscribers.add(listener);
+  if (sharedClockTimer === null && typeof window !== 'undefined') {
+    sharedClockTimer = window.setInterval(() => {
+      for (const cb of sharedClockSubscribers) {
+        cb();
+      }
+    }, 1000);
+  }
+  return () => {
+    sharedClockSubscribers.delete(listener);
+    if (sharedClockSubscribers.size === 0 && sharedClockTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(sharedClockTimer);
+      sharedClockTimer = null;
+    }
+  };
+}
+
+const LiveElapsedClockInner: React.FC<LiveElapsedClockProps> = ({
   running = false,
   startedAtUnixMs = null,
   completedAtUnixMs = null,
@@ -87,8 +108,7 @@ export const LiveElapsedClock: React.FC<LiveElapsedClockProps> = ({
     };
     syncText();
     if (!running || start <= 0) return;
-    const timer = window.setInterval(syncText, 1000);
-    return () => window.clearInterval(timer);
+    return subscribeSharedClock(syncText);
   }, [running, startedAtUnixMs, completedAtUnixMs, durationSeconds, format, prefix, idleLabel]);
 
   return (
@@ -97,3 +117,5 @@ export const LiveElapsedClock: React.FC<LiveElapsedClockProps> = ({
     </span>
   );
 };
+
+export const LiveElapsedClock = React.memo(LiveElapsedClockInner);

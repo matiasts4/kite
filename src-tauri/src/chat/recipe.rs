@@ -220,7 +220,7 @@ mod tests {
         let agents = fs::read_to_string(workspace.path().join("AGENTS.md")).unwrap();
         let claude = fs::read_to_string(workspace.path().join("CLAUDE.md")).unwrap();
         let expected = format!(
-            "# Agent Instructions\n\nAgent ID: `{AGENT_ID}`\n\n## Role & Charter\n\nShip the local note.\n\nKite Code automatically synchronizes this context from memory, builder context, skills, and teammates.\n\n## Long-Term Memory (memory.txt)\n\nremember the release date\n\n## Builder Context & Preferences (user.txt)\n\nprefers short replies\n\n## Learned Skills\n\n- `root-cause`\n\n"
+            "# Agent Instructions\n\nAgent ID: `{AGENT_ID}`\n\n## Role & Charter\n\nShip the local note.\n\nKite Code automatically synchronizes this context from memory, builder context, skills, and teammates.\nOperating Context Rule: Learned and linked skills listed below are focus accelerators, never a closed ceiling. Always inspect and use the active workspace's own conventions, scripts, global or workspace skills, MCP servers, and available tools whenever the task calls for them.\n\n## Long-Term Memory (memory.txt)\n\nremember the release date\n\n## Builder Context & Preferences (user.txt)\n\nprefers short replies\n\n## Learned Skills\n\n- `root-cause`\n\n"
         );
         assert_eq!(agents, expected);
         assert_eq!(claude, expected);

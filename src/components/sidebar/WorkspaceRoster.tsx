@@ -3,6 +3,7 @@ import { Check, FolderPlus, GitBranch, Network, Search, X } from 'lucide-react';
 import type { Workspace } from '../../types';
 import type { WorkspaceSessionTab, ContextMenuState, MenuItem } from './types';
 import { SidebarContextMenu } from './SidebarFooter';
+import { RosterRowDecoratorBadges } from '../mods/RosterRowDecoratorBadges';
 import {
   PlusIcon,
   PinIcon,
@@ -16,6 +17,7 @@ import {
 import { BrandLogo } from '../ui/BrandLogo';
 import { AGENT_CODENAMES, cleanAgentTitle } from '../../lib/agentNames';
 import {
+  applyWorkspaceOptimisticOrder,
   buildWorkspaceContextMenuState,
   copyWorkspacePathAction,
   moveWorkspaceAction,
@@ -25,6 +27,10 @@ import {
   revealWorkspaceAction,
   togglePinWorkspaceAction,
 } from './workspaceMenuHelpers';
+import {
+  useWorkspaceReorderDrag,
+  WorkspaceDragGhost,
+} from './useWorkspaceReorderDrag';
 import './sidebar-pro.css';
 
 export function getTabDisplayName(tab: WorkspaceSessionTab, tabIndex: number): string {
@@ -237,6 +243,30 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
   const pinnedWorkspaces = filteredWorkspaces.filter((w) => w.pinned);
   const unpinnedWorkspaces = filteredWorkspaces.filter((w) => !w.pinned);
 
+  const {
+    dragState,
+    registerHeaderRef,
+    isWorkspaceDraggable,
+    handleHeaderPointerDown,
+  } = useWorkspaceReorderDrag({
+    enabled: !readOnly && !normalizedFilter && !renamingWorkspaceId,
+    rawWorkspaces: workspaces,
+    pinnedWorkspaces,
+    unpinnedWorkspaces,
+    ignoreSelector: '.workspace-row__disclosure, .rail-trailing, .kite-row-decorator-badges, input, textarea',
+    onReorder: (draggedId, targetId, toRawIndex) => {
+      const next = applyWorkspaceOptimisticOrder(
+        orderedWorkspaces.map((item) => item.id),
+        draggedId,
+        targetId,
+      );
+      if (next) {
+        setWorkspaceOrder(next);
+      }
+      void moveWorkspaceAction(draggedId, toRawIndex, onMoveWorkspace);
+    },
+  });
+
   const handleTogglePin = (wsId: string, pinned: boolean) => {
     void togglePinWorkspaceAction(wsId, pinned, onTogglePinWorkspace);
   };
@@ -246,13 +276,12 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
     const target = group[groupIndex + delta];
     if (!target) return;
 
-    const current = orderedWorkspaces.map((item) => item.id);
-    const fromIndex = current.indexOf(wsId);
-    const visualToIndex = current.indexOf(target.id);
-    if (fromIndex >= 0 && visualToIndex >= 0 && fromIndex !== visualToIndex) {
-      const next = current.slice();
-      const [item] = next.splice(fromIndex, 1);
-      next.splice(visualToIndex, 0, item);
+    const next = applyWorkspaceOptimisticOrder(
+      orderedWorkspaces.map((item) => item.id),
+      wsId,
+      target.id,
+    );
+    if (next) {
       setWorkspaceOrder(next);
     }
 
@@ -444,13 +473,28 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
       );
     }
 
+    const isDraggingThis = dragState?.workspaceId === ws.id;
+    const dropPosition =
+      dragState?.targetWorkspaceId === ws.id ? (dragState.dropPosition ?? undefined) : undefined;
+    const draggable = isWorkspaceDraggable(ws);
+
     return (
-      <div key={ws.id} className="workspace-branch" data-workspace-id={ws.id}>
+      <div
+        key={ws.id}
+        className="workspace-branch"
+        data-workspace-id={ws.id}
+        data-dragging={isDraggingThis ? 'true' : undefined}
+        data-drop-position={dropPosition}
+      >
         <div className="workspace-pane-drop-branch">
           <div
+            ref={(el) => registerHeaderRef(ws.id, el)}
+            onPointerDown={(e) => handleHeaderPointerDown(ws, e)}
             className={`workspace-row${isSelected ? ' workspace-row--selected' : ''}${
               contextMenu?.targetId === ws.id ? ' workspace-row--menu-open' : ''
-            }${ws.available === false && !sshInfo ? ' workspace-row--unavailable' : ''}`}
+            }${ws.available === false && !sshInfo ? ' workspace-row--unavailable' : ''}${
+              draggable ? ' workspace-row--draggable' : ''
+            }`}
           >
             {sessionCount > 0 ? (
               <button
@@ -520,6 +564,13 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                 )}
               </span>
             </button>
+
+            <RosterRowDecoratorBadges
+              slot="workspace-row.badge"
+              entityId={ws.id}
+              workspaceId={ws.id}
+              mode="code"
+            />
 
             <span className="rail-trailing rail-trailing--pair">
               {sessionCount > 0 && (
@@ -876,7 +927,12 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             {pinnedWorkspaces.length > 0 && (
               <div className="workspace-roster__pinned">
                 <h3 className="chat-rail__band-title">Pinned</h3>
-                <fieldset aria-label="Pinned folders" className="workspace-roster__group">
+                <fieldset
+                  aria-label="Pinned folders"
+                  className={`workspace-roster__group${
+                    dragState?.pinned ? ' workspace-roster__group--dragging' : ''
+                  }`}
+                >
                   {pinnedWorkspaces.map((ws) => renderWorkspaceBranch(ws))}
                 </fieldset>
                 {unpinnedWorkspaces.length > 0 && (
@@ -889,7 +945,12 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             )}
 
             {unpinnedWorkspaces.length > 0 && (
-              <fieldset aria-label="Folders" className="workspace-roster__group">
+              <fieldset
+                aria-label="Folders"
+                className={`workspace-roster__group${
+                  dragState && !dragState.pinned ? ' workspace-roster__group--dragging' : ''
+                }`}
+              >
                 {unpinnedWorkspaces.map((ws) => renderWorkspaceBranch(ws))}
               </fieldset>
             )}
@@ -926,6 +987,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
         contextMenu={contextMenu}
         onClose={() => setContextMenu(null)}
       />
+      <WorkspaceDragGhost dragState={dragState} />
     </>
   );
 };

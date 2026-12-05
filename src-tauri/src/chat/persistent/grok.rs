@@ -19,7 +19,10 @@ use crate::chat::acp_engine::{
 };
 use crate::chat::drivers::{declaration, DriverProbe, SystemDriverProbe};
 use crate::chat::runtime::bounded_notice;
-use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
+use crate::chat::session::{
+    parse_available_commands_update, SessionTransport, SlashCommandInfo, TransportEvent,
+    TransportSpec,
+};
 use crate::chat::utils::resolve_bin;
 use crate::hidden_exec::{spawn_streaming_with_owned_env, HiddenChild};
 
@@ -235,13 +238,32 @@ fn parse_grok_update(raw: &str, value: &Value) -> ParsedLine {
             out.push(TransportEvent::TurnEnded);
             out
         }
-        "available_commands_update"
-        | "session_info_update"
-        | "hook_execution"
+        "session_info_update" => {
+            let title = update
+                .get("title")
+                .or_else(|| update.pointer("/info/title"))
+                .or_else(|| update.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(title) = title {
+                vec![TransportEvent::TitleUpdated(title.to_string())]
+            } else {
+                Vec::new()
+            }
+        }
+        "available_commands_update" | "commands_update" => {
+            let cmds = parse_available_commands_update(&update);
+            if cmds.is_empty() {
+                Vec::new()
+            } else {
+                vec![TransportEvent::AvailableCommands(cmds)]
+            }
+        }
+        "hook_execution"
         | "config_option_update"
         | "current_mode_update"
         | "mode_update"
-        | "commands_update"
         | "user_message_chunk" => Vec::new(),
         other => vec![TransportEvent::Notice(bounded_notice(&format!(
             "grok session update `{other}` is not projected (schema={})",
@@ -328,6 +350,7 @@ pub struct GrokSession {
     ready: Arc<Condvar>,
     resume: Arc<Mutex<Option<String>>>,
     prompt_id: Arc<Mutex<Option<u64>>>,
+    pending_available_commands: Arc<Mutex<Option<Vec<SlashCommandInfo>>>>,
     eof: Arc<AtomicBool>,
     stopping: bool,
     spawns: u32,
@@ -357,6 +380,7 @@ impl GrokSession {
             ready: Arc::new(Condvar::new()),
             resume: Arc::new(Mutex::new(None)),
             prompt_id: Arc::new(Mutex::new(None)),
+            pending_available_commands: Arc::new(Mutex::new(None)),
             eof: Arc::new(AtomicBool::new(false)),
             stopping: false,
             spawns: 0,
@@ -587,6 +611,9 @@ impl SessionTransport for GrokSession {
         self.child = Some(child);
         self.events.lock().unwrap().clear();
         self.responses.lock().unwrap().clear();
+        if let Ok(mut cmds) = self.pending_available_commands.lock() {
+            *cmds = None;
+        }
         self.eof.store(false, Ordering::SeqCst);
         self.stopping = false;
         self.next_id = 1;
@@ -596,9 +623,19 @@ impl SessionTransport for GrokSession {
         let ready = Arc::clone(&self.ready);
         let resume = Arc::clone(&self.resume);
         let prompt_id = Arc::clone(&self.prompt_id);
+        let pending_available_commands = Arc::clone(&self.pending_available_commands);
         let eof = Arc::clone(&self.eof);
         self.reader = Some(std::thread::spawn(move || {
-            read_grok_stdout(stdout, events, responses, ready, resume, prompt_id, eof)
+            read_grok_stdout_with_commands(
+                stdout,
+                events,
+                responses,
+                ready,
+                resume,
+                prompt_id,
+                Some(pending_available_commands),
+                eof,
+            )
         }));
         if let Some(mut stderr) = stderr {
             std::thread::spawn(move || {
@@ -662,11 +699,15 @@ impl SessionTransport for GrokSession {
     }
 
     fn drain(&mut self) -> Vec<TransportEvent> {
-        let mut events: Vec<TransportEvent> = self
-            .events
-            .lock()
-            .map(|mut queue| queue.drain(..).collect())
-            .unwrap_or_default();
+        let mut events = Vec::new();
+        if let Ok(mut cmds) = self.pending_available_commands.lock() {
+            if let Some(list) = cmds.take() {
+                events.push(TransportEvent::AvailableCommands(list));
+            }
+        }
+        if let Ok(mut queue) = self.events.lock() {
+            events.extend(queue.drain(..));
+        }
         let reader_finished = self.reader.as_ref().map(JoinHandle::is_finished).unwrap_or(false);
         if reader_finished && !self.stopping && self.eof.load(Ordering::SeqCst) {
             if let Some(mut child) = self.child.take() {
@@ -745,6 +786,7 @@ impl DriverProbe for RecordedProbe {
     }
 }
 
+#[cfg(test)]
 fn read_grok_stdout(
     stdout: Box<dyn Read + Send>,
     events: Arc<Mutex<VecDeque<TransportEvent>>>,
@@ -752,6 +794,19 @@ fn read_grok_stdout(
     ready: Arc<Condvar>,
     resume: Arc<Mutex<Option<String>>>,
     prompt_id: Arc<Mutex<Option<u64>>>,
+    eof: Arc<AtomicBool>,
+) {
+    read_grok_stdout_with_commands(stdout, events, responses, ready, resume, prompt_id, None, eof);
+}
+
+fn read_grok_stdout_with_commands(
+    stdout: Box<dyn Read + Send>,
+    events: Arc<Mutex<VecDeque<TransportEvent>>>,
+    responses: Arc<Mutex<VecDeque<Value>>>,
+    ready: Arc<Condvar>,
+    resume: Arc<Mutex<Option<String>>>,
+    prompt_id: Arc<Mutex<Option<u64>>>,
+    pending_available_commands: Option<Arc<Mutex<Option<Vec<SlashCommandInfo>>>>>,
     eof: Arc<AtomicBool>,
 ) {
     let mut reader = BufReader::new(stdout);
@@ -790,6 +845,14 @@ fn read_grok_stdout(
                                 }
                             }
                             push_bounded(&mut queue, event);
+                        }
+                    }
+                } else if let Some(ref pending_cmds) = pending_available_commands {
+                    for event in parsed.events {
+                        if let TransportEvent::AvailableCommands(cmds) = event {
+                            if let Ok(mut guard) = pending_cmds.lock() {
+                                *guard = Some(cmds);
+                            }
                         }
                     }
                 }
@@ -947,5 +1010,97 @@ mod tests {
                 TransportEvent::TurnEnded,
             ]
         );
+    }
+
+    #[test]
+    fn grok_session_info_update_emits_title_updated_only_when_non_empty() {
+        let empty = parse_grok_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"session_info_update"}}}"#,
+            None,
+        );
+        assert!(empty.events.is_empty());
+
+        let titled = parse_grok_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"session_info_update","title":"  Fix OAuth Login  "}}}"#,
+            None,
+        );
+        assert_eq!(titled.conversation_id.as_deref(), Some("g-1"));
+        assert_eq!(
+            titled.events,
+            vec![TransportEvent::TitleUpdated("Fix OAuth Login".to_string())]
+        );
+
+        let nested = parse_grok_line(
+            r#"{"jsonrpc":"2.0","method":"_x.ai/session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"session_info_update","info":{"title":"Grok Nested Title"}}}}"#,
+            None,
+        );
+        assert_eq!(
+            nested.events,
+            vec![TransportEvent::TitleUpdated("Grok Nested Title".to_string())]
+        );
+
+        let named = parse_grok_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"session_info_update","name":"Grok Name Title"}}}"#,
+            None,
+        );
+        assert_eq!(
+            named.events,
+            vec![TransportEvent::TitleUpdated("Grok Name Title".to_string())]
+        );
+    }
+
+    #[test]
+    fn grok_available_commands_update_parses_populated_commands_and_buffers_pre_turn() {
+        use std::io::Cursor;
+
+        let populated = parse_grok_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact history","input":{"hint":"focus"}}]}}}"#,
+            None,
+        );
+        let expected = vec![SlashCommandInfo {
+            name: "/compact".to_string(),
+            description: Some("Compact history".to_string()),
+            input_hint: Some("focus".to_string()),
+        }];
+        assert_eq!(
+            populated.events,
+            vec![TransportEvent::AvailableCommands(expected.clone())]
+        );
+
+        let stream = format!(
+            "{}\n",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "g-1",
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            { "name": "compact", "description": "Compact history", "input": { "hint": "focus" } }
+                        ]
+                    }
+                }
+            })
+        );
+        let events = Arc::new(Mutex::new(VecDeque::new()));
+        let responses = Arc::new(Mutex::new(VecDeque::new()));
+        let ready = Arc::new(Condvar::new());
+        let resume = Arc::new(Mutex::new(None));
+        let prompt_id = Arc::new(Mutex::new(None));
+        let pending_cmds = Arc::new(Mutex::new(None));
+        let eof = Arc::new(AtomicBool::new(false));
+
+        read_grok_stdout_with_commands(
+            Box::new(Cursor::new(stream.into_bytes())),
+            events,
+            responses,
+            ready,
+            resume,
+            prompt_id,
+            Some(Arc::clone(&pending_cmds)),
+            eof,
+        );
+        assert_eq!(pending_cmds.lock().unwrap().as_ref(), Some(&expected));
     }
 }

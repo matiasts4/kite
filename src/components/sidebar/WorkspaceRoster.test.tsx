@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { WorkspaceRoster } from './WorkspaceRoster';
 import type { Workspace } from '../../types';
@@ -389,6 +389,199 @@ describe('WorkspaceRoster - Behavioral Tests', () => {
     await user.pointer({ keys: '[MouseRight]', target: screen.getByRole('button', { name: 'Main App' }) });
     await user.click(screen.getByRole('menuitem', { name: /Remove from List/i }));
     expect(onRemoveWorkspaceFromList).toHaveBeenCalledWith('ws-pinned');
+  });
+
+  it('reorders folders via pointer drag-and-drop within the same group and suppresses trailing click', () => {
+    const onMoveWorkspace = vi.fn();
+    const onSelectWorkspace = vi.fn();
+    const workspaces: Workspace[] = [
+      { id: 'ws-p1', displayName: 'Pinned One', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: true, available: true },
+      { id: 'ws-u1', displayName: 'Alpha', createdAtUnixMs: 2, lastOpenedAtUnixMs: 2, pinned: false, available: true },
+      { id: 'ws-u2', displayName: 'Beta', createdAtUnixMs: 3, lastOpenedAtUnixMs: 3, pinned: false, available: true },
+      { id: 'ws-u3', displayName: 'Gamma', createdAtUnixMs: 4, lastOpenedAtUnixMs: 4, pinned: false, available: true },
+    ];
+
+    const { container } = render(
+      <WorkspaceRoster
+        workspaces={workspaces}
+        selectedWorkspaceId="ws-u1"
+        onSelectWorkspace={onSelectWorkspace}
+        onMoveWorkspace={onMoveWorkspace}
+      />
+    );
+
+    const rowMap = new Map<string, HTMLElement>();
+    container.querySelectorAll<HTMLElement>('.workspace-branch').forEach((branch) => {
+      const id = branch.dataset.workspaceId;
+      const row = branch.querySelector<HTMLElement>('.workspace-row');
+      if (id && row) rowMap.set(id, row);
+    });
+
+    const tops: Record<string, number> = {
+      'ws-p1': 0,
+      'ws-u1': 60,
+      'ws-u2': 100,
+      'ws-u3': 140,
+    };
+    rowMap.forEach((row, id) => {
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({
+        top: tops[id],
+        bottom: tops[id] + 32,
+        left: 0,
+        right: 220,
+        width: 220,
+        height: 32,
+        x: 0,
+        y: tops[id],
+        toJSON: () => ({}),
+      } as DOMRect);
+    });
+
+    const gammaRow = rowMap.get('ws-u3')!;
+    // Drag Gamma above Alpha (y=64 < Alpha mid 76), even above Pinned One (y=10) -> clamps to top of unpinned (index 1 in raw workspaces)
+    fireEvent.pointerDown(gammaRow, { button: 0, isPrimary: true, pointerId: 1, clientX: 80, clientY: 156 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 80, clientY: 10 });
+    expect(screen.getByTestId('workspace-drag-ghost')).toHaveTextContent('Gamma');
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 80, clientY: 10 });
+
+    expect(onMoveWorkspace).toHaveBeenCalledTimes(1);
+    expect(onMoveWorkspace).toHaveBeenCalledWith('ws-u3', 1);
+
+    // Trailing click fired immediately after drag release must not trigger selection
+    fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
+    expect(onSelectWorkspace).not.toHaveBeenCalled();
+
+    // Optimistic order updates immediately in the DOM
+    const unpinnedNames = Array.from(
+      container.querySelectorAll('fieldset[aria-label="Folders"] .workspace-row__name')
+    ).map((el) => el.textContent);
+    expect(unpinnedNames).toEqual(['Gamma', 'Alpha', 'Beta']);
+  });
+
+  it('cancels folder pointer drag on Escape without calling onMoveWorkspace', () => {
+    const onMoveWorkspace = vi.fn();
+    const workspaces: Workspace[] = [
+      { id: 'ws-u1', displayName: 'Alpha', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true },
+      { id: 'ws-u2', displayName: 'Beta', createdAtUnixMs: 2, lastOpenedAtUnixMs: 2, pinned: false, available: true },
+    ];
+
+    const { container } = render(
+      <WorkspaceRoster
+        workspaces={workspaces}
+        selectedWorkspaceId="ws-u1"
+        onSelectWorkspace={vi.fn()}
+        onMoveWorkspace={onMoveWorkspace}
+      />
+    );
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.workspace-row'));
+    rows.forEach((row, index) => {
+      const top = index * 40;
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({
+        top,
+        bottom: top + 32,
+        left: 0,
+        right: 220,
+        width: 220,
+        height: 32,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      } as DOMRect);
+    });
+
+    fireEvent.pointerDown(rows[1], { button: 0, isPrimary: true, pointerId: 2, clientX: 60, clientY: 56 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 60, clientY: 8 });
+    expect(screen.getByTestId('workspace-drag-ghost')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerUp(window, { pointerId: 2, clientX: 60, clientY: 8 });
+
+    expect(screen.queryByTestId('workspace-drag-ghost')).not.toBeInTheDocument();
+    expect(onMoveWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('keeps small pointer jitter under threshold as a normal click without dragging', () => {
+    const onMoveWorkspace = vi.fn();
+    const onSelectWorkspace = vi.fn();
+    const workspaces: Workspace[] = [
+      { id: 'ws-u1', displayName: 'Alpha', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true },
+      { id: 'ws-u2', displayName: 'Beta', createdAtUnixMs: 2, lastOpenedAtUnixMs: 2, pinned: false, available: true },
+    ];
+
+    render(
+      <WorkspaceRoster
+        workspaces={workspaces}
+        selectedWorkspaceId="ws-u1"
+        onSelectWorkspace={onSelectWorkspace}
+        onMoveWorkspace={onMoveWorkspace}
+      />
+    );
+
+    const betaBtn = screen.getByRole('button', { name: 'Beta' });
+    fireEvent.pointerDown(betaBtn, { button: 0, isPrimary: true, pointerId: 5, clientX: 60, clientY: 50 });
+    fireEvent.pointerMove(window, { pointerId: 5, clientX: 62, clientY: 53 });
+    fireEvent.pointerUp(window, { pointerId: 5, clientX: 62, clientY: 53 });
+    fireEvent.click(betaBtn);
+
+    expect(screen.queryByTestId('workspace-drag-ghost')).not.toBeInTheDocument();
+    expect(onMoveWorkspace).not.toHaveBeenCalled();
+    expect(onSelectWorkspace).toHaveBeenCalledWith('ws-u2');
+  });
+
+  it('mounts workspace-row.badge decorator natively and clicking badge does not trigger workspace selection', async () => {
+    const { act } = await import('@testing-library/react');
+    const { registerInstalledMod, resetModRegistryForTests } = await import('../../lib/mods/modRegistry');
+    const { enableMod, resetRegionModsState } = await import('../../lib/mods/modRuntime');
+    const { batchPublishModHostSlices, resetModHostStoreForTests } = await import('../../lib/mods/modHostContext');
+    resetModRegistryForTests();
+    resetRegionModsState();
+    resetModHostStoreForTests();
+
+    const onSelectWorkspace = vi.fn();
+    try {
+      const { unmount } = render(
+        <WorkspaceRoster
+          workspaces={[sampleWorkspaces[0]]}
+          selectedWorkspaceId="ws-pinned"
+          onSelectWorkspace={onSelectWorkspace}
+        />
+      );
+      expect(screen.queryByTestId('row-badges-workspace-row.badge-ws-pinned')).toBeNull();
+
+      act(() => {
+        registerInstalledMod({
+          schemaVersion: 2,
+          id: 'ws-git-badge',
+          name: 'Git Pulse',
+          version: '1.0.0',
+          description: 'Workspace git badge',
+          author: 'Kite Code',
+          minKiteVersion: '0.1.0',
+          category: 'telemetry',
+          runtimeKind: 'declarative',
+          tags: ['git'],
+          iconName: 'git-diff',
+          allowedRegions: ['workspace-row.badge'],
+          defaultRegion: 'workspace-row.badge',
+          dataSources: ['git'],
+          widgets: [{ id: 'g', kind: 'status-pill', label: 'Git', action: 'panel.open:diffs', slots: ['workspace-row.badge'] }],
+        });
+        enableMod('ws-git-badge', 'workspace-row.badge');
+        batchPublishModHostSlices({
+          git: { workspaceId: 'ws-pinned', workspaceName: 'Main App', branch: 'main', ahead: 3, behind: 0, changedCount: 2, modifiedFiles: [], worktrees: [] },
+        });
+      });
+
+      const badge = screen.getByTestId('row-badge-workspace-row.badge-ws-pinned-ws-git-badge');
+      expect(badge).toHaveTextContent('↑3');
+      fireEvent.click(badge);
+      expect(onSelectWorkspace).not.toHaveBeenCalled();
+      unmount();
+    } finally {
+      resetModRegistryForTests();
+      resetRegionModsState();
+      resetModHostStoreForTests();
+    }
   });
 });
 

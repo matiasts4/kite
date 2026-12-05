@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone)]
@@ -194,23 +194,77 @@ fn query_threads_internal(
     limit: usize,
 ) -> Value {
     ensure_seeded();
-    let needle = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+    let trimmed_query = query.map(str::trim).filter(|q| !q.is_empty());
+    let needle = trimmed_query.map(str::to_lowercase);
     let effective_limit = limit.clamp(1, 200);
 
-    let mut matched: Vec<ThreadIndexEntry> = index_lock()
+    // Snapshot in-memory matches and scope metadata, then drop THREAD_INDEX before locking SQLite.
+    let (mut matched, scope_by_id): (Vec<ThreadIndexEntry>, HashMap<String, bool>) = index_lock()
         .lock()
         .map(|idx| {
-            idx.entries
-                .values()
-                .filter(|e| matches_scope(e, workspace_id, agent_id))
-                .filter(|e| match needle.as_deref() {
-                    Some(q) => e.searchable_text.contains(q),
-                    None => true,
-                })
-                .cloned()
-                .collect()
+            let mut scope_map = HashMap::with_capacity(idx.entries.len());
+            let mut hits = Vec::new();
+            for e in idx.entries.values() {
+                let in_scope = matches_scope(e, workspace_id, agent_id);
+                scope_map.insert(e.id.clone(), in_scope);
+                if in_scope
+                    && match needle.as_deref() {
+                        Some(q) => e.searchable_text.contains(q),
+                        None => true,
+                    }
+                {
+                    hits.push(e.clone());
+                }
+            }
+            (hits, scope_map)
         })
         .unwrap_or_default();
+
+    if let Some(raw_q) = trimmed_query {
+        let mut seen_ids: HashSet<String> = matched.iter().map(|e| e.id.clone()).collect();
+        let fts_req = crate::chat::search_fts::ThreadSearchRequest {
+            query: raw_q.to_string(),
+            workspace_id: workspace_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            profile_id: agent_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            include_archived: false,
+            limit: (cursor + effective_limit).clamp(1, 100),
+        };
+        if let Ok(conn) = crate::persist::db_connection().lock() {
+            if let Ok(fts_hits) = crate::chat::search_fts::search_threads_fts_on_conn(&conn, &fts_req)
+            {
+                if let Ok(mut stmt) = conn.prepare("SELECT data FROM threads WHERE id = ?1") {
+                    for hit in fts_hits {
+                        if seen_ids.contains(&hit.thread_id) {
+                            continue;
+                        }
+                        if scope_by_id.get(&hit.thread_id) == Some(&false) {
+                            continue;
+                        }
+                        let loaded_opt: Option<Value> = stmt
+                            .query_row(rusqlite::params![&hit.thread_id], |row| {
+                                row.get::<_, String>(0)
+                            })
+                            .ok()
+                            .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+                        if let Some(loaded) = loaded_opt {
+                            if let Some(entry) = ThreadIndexEntry::from_thread(&loaded) {
+                                if matches_scope(&entry, workspace_id, agent_id) {
+                                    seen_ids.insert(entry.id.clone());
+                                    matched.push(entry);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     matched.sort_by(|a, b| {
         b.updated_at_unix_ms

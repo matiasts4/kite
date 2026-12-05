@@ -256,6 +256,15 @@
   line-height: 1;
 }
 
+.sidebar-agent-row__unread-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-running);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--status-running) 35%, transparent);
+}
+
 .sidebar-agent-row__paused,
 .sidebar-agent-row__missing {
   flex: none;

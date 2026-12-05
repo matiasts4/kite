@@ -8,6 +8,7 @@ pub(super) fn format_subagent_settings_section(
         settings.stack.iter().filter(|e| e.enabled).collect();
     if enabled.is_empty()
         && settings.default_delegation.is_none()
+        && settings.browser_delegation.is_none()
         && settings.override_policy == crate::subagent_settings::OverridePolicy::Allow
         && roles.is_empty()
     {
@@ -15,7 +16,7 @@ pub(super) fn format_subagent_settings_section(
     }
     let mut out = vec!["\nConfigured Subagents Stack & Roles:".to_string()];
     out.push(format!(
-        "- Override policy: `{}` (--override-stack allows explicit user-requested models under `ask`; `strict` only allows curated stack models).",
+        "- Override policy: `{}` (`--override-stack` for explicit models under `ask`).",
         settings.override_policy.as_str()
     ));
     if let Some(def) = settings.default_delegation.as_ref() {
@@ -27,6 +28,17 @@ pub(super) fn format_subagent_settings_section(
         out.push(format!(
             "- Default subagent delegation: `{}/{}`{eff}",
             def.provider, def.model
+        ));
+    }
+    if let Some(bd) = settings.browser_delegation.as_ref() {
+        let eff = bd
+            .effort
+            .as_deref()
+            .map(|e| format!(" (effort: {e})"))
+            .unwrap_or_default();
+        out.push(format!(
+            "- Browser subagent delegation (`--role browser`): `{}/{}`{eff}",
+            bd.provider, bd.model
         ));
     }
     if !enabled.is_empty() {
@@ -41,7 +53,7 @@ pub(super) fn format_subagent_settings_section(
     }
     if settings.default_delegation.is_some() || !enabled.is_empty() {
         out.push(
-            "- IMPORTANT: Omit `--provider`/`--model` for `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` so Kite uses the default above; only pass them for a `Curated enabled stack` pick or explicit user request (never probe unconfigured providers)."
+            "- Omit `--provider`/`--model` on `kite dispatch run --via thread` to use the default/stack above unless explicitly requested."
                 .to_string(),
         );
     }
@@ -172,15 +184,18 @@ Cross-provider swarm (`kite dispatch swarm`):
   kite dispatch swarm channel <create|subscribe|unsubscribe|archive|list> [--channel <name>] [--topic \"<text>\"] [--name <role>]
 - Reactive `@mention` wakeup: `waiting` workers sleep at zero token cost and wake only when a post mentions `@<role>`, `@<prefix>`, `@#<channel>`, or `@all` (e.g. `kite dispatch swarm post \"@verifier check #2\"`). Park without polling using `kite dispatch swarm wait --since <seq>`.
 - Quota failover: swap a stalled or rate-limited worker's provider/model while keeping its conversation history intact via `kite dispatch swarm model --name <role> --provider <provider> --model <new_model>`.
+- Native Antigravity `/swarm` precedence: when the user explicitly invokes `/swarm` on an Antigravity thread (loading Antigravity's native `swarm` skill), use Antigravity's native `swarm`, `post_message`, `read_board`, and `swarm_wait` tools exclusively for that swarm instead of `kite_swarm`; continue using `kite_swarm` and `kite_subagent_run` for cross-provider swarms and non-`/swarm` orchestration.
 
-Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, `kite_memory`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`):
+Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`):
 - `kite agent thread list [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread search --query \"<text>\" [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread read --thread-id <id> [--cursor <n>] [--limit <n>]`
-- `kite agent thread launch --prompt \"<task>\" [--title \"<title>\"] [--workspace <id|path>] [--provider <p>] [--model <m>] [--mode <m>] [--effort <e>] [--worktree] [--odd <path>] [--open] [--orchestrate]`
+- `kite agent thread launch --prompt \"<task>\" [--title \"<title>\"] [--workspace <id|path>] [--provider <p>] [--model <m>] [--mode <m>] [--effort <e>] [--worktree] [--odd <path>] [--open] [--orchestrate]` (ONLY when the user explicitly requests opening a separate top-level conversation — NEVER for subtasks, parallel ODD tasks, reviews, or fallback when subagents fail; use `kite_subagent_run` / `kite dispatch run --via thread` or `kite_swarm` for all subtasks)
 - `kite agent memory read [--target agent|user] [--agent-id <id>]`
 - `kite agent memory add --text \"<fact>\" [--target agent|user] [--agent-id <id>]`
 - `kite agent memory search --query \"<text>\" [--target agent|user] [--agent-id <id>] [--limit <n>]`
+- `kite_agent_items` (MCP: `action=list|create|update|answer`, `title`, `status=planned|working|waiting|needs_you|done|canceled`, `question`, `options`, `wait_note`, `linked_thread_id`, `expected_version`) — track deliverables and post structured `needs_you` decision prompts (auto-linked to `KITE_ADDRESS` on `create`) that resume the thread when answered in Control Panel
+- `kite_agent_suggest` (MCP: `action=list|create|dismiss`, `title`, `why`, `ask`, `link`) — emit proactive read-only Look-Around suggestions for the builder to review or start in chat
 - `kite agent routine list [--agent-id <id>]` (requires `allowAgentScheduling`)
 - `kite agent routine create --name \"<name>\" --prompt \"<prompt>\" [--every <seconds>] [--workspace-id <id>]` (requires `allowAgentScheduling`)
 - `kite agent routine toggle --routine-id <id> --enabled <true|false>` (requires `allowAgentScheduling`)
@@ -191,7 +206,9 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent tasks <list|get|create|update|move_state> ...` (`kite_tasks`)
 - `kite agent ctx <read_compact|search|share_put|share_get|ccr_retrieve> ...` (`kite_ctx`)
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
-- `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume> ...` (`kite_browser`; built-in `--role browser` subagent uses Kite's embedded RightDock browser with `kite-ctx` AX diffs and replay recipes)
+- `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume|receipt> ...` (`kite_browser`; built-in `--role browser` subagent uses lightweight routing + Kite's embedded RightDock browser with 1-turn `open` snapshots, `kite-ctx` AX diffs, Set-of-Mark screenshots, and 0-token replay recipes)
+- `kite android <discover|emulator|open|launch|snapshot|act|batch|save_recipe|replay|screenshot|logs|errors|takeover|resume|receipt> ...` (`kite_android`; built-in `--role android` subagent reuses lightweight routing + Device Hub mirroring with 1-turn `open` layout compression, `@aN`/`#N` targets, logcat crushing, and replay recipes)
+- `kite show --payload '<json>'` (`kite_show`; proactively render KPIs/`stats`, `chart`s, large `table`s, `flow`/`sequence`/`mermaid` diagrams, living `blueprint` plans, `diff`s, `image`/`compare` media, live `log`s, and interactive `choice`/`confirm` prompts in RightDock Show instead of raw Markdown tables or ad-hoc HTML; reuse the same `pane` slug to update in place)
 
 Envelope:
 [kite from=\"<alias-or-address>\"]
@@ -276,6 +293,81 @@ pub fn skill_text() -> String {
     compose_skill()
 }
 
+/// Returns the on-demand `kite-browser/SKILL.md` playbook packaged inside `kite-dispatch`.
+pub fn compose_browser_skill() -> String {
+    "\
+---
+name: kite-browser
+description: \"Trigger: browser, web UI, test web app, localhost, kite_browser, --role browser, screenshot, recipe, browser cost. Control Kite's embedded RightDock browser with kite-ctx compression, recipes, live cursor, approvals, and cost telemetry.\"
+---
+
+# Kite Embedded Browser (`kite_browser` & `--role browser`)
+
+## 1. Delegate Multi-Step Web QA (Cost Optimization)
+- When a thread uses a heavier reasoning/orchestrator model, delegate web UI verification, E2E testing, and evidence capture to `kite_subagent_run` with `role: \"browser\"` — and OMIT `provider`/`model` so Kite automatically selects the configured lightweight Browser / Default Subagent model from `Settings -> Subagents`.
+- Use `kite_browser` directly only inside the browser worker or for a quick single read-only check (`discover`, `errors`, `receipt`).
+
+## 2. Low-Cost Execution Loop (`kite-ctx`)
+1. `discover`: locate active localhost dev servers (`knownRoutes`, `recipeCount`) and already-open `surfaceId`s before opening a new URL.
+2. `open`: pass `surface_id` on subsequent visits/actions to reuse an open tab instead of cloning tabs. Pass `wait_until: \"load\"` (or `\"networkidle\"` for SPAs) and `include_snapshot: true` to receive the compressed AX tree, `availableRecipes`, and `originAtlas` in **one turn**.
+   - `background: false` (default): reveals RightDock's Browser tab and auto-attaches safely inside pane bounds with soft edge glow, live animated cursor, input lock, and floating bottom-center `Stop` button so the user can watch.
+   - `background: true`: silent headless check without opening RightDock.
+   - `isolated: true`: clean InPrivate profile (no inherited cookies/storage).
+3. `replay`: if `availableRecipes` lists a matching `intent`, replay first (~0 LLM DOM tokens) with `params` for any `paramSlots` listed; failed locators auto-heal from the refreshed AX tree.
+4. `snapshot`: prefer `mode: \"auto\"` (semantic AX diff / unchanged stub); use `mode: \"interactive_only\"` for action-heavy forms/tables, `mode: \"summary\"` for quick orientation, and `scope` (`'main'`|`'dialog'`|`'@eN'`), `viewport_only: true`, `query`, or `max_nodes` on dense pages.
+5. `batch` (over single `act`): group sequential UI steps (`click`, `right_click`, `fill`, `type`, `press`, `hover`, `scroll`, `select`, `drag`, `upload`, `dialog`, `extract`, `wait_for`, `assert_text`, `assert_url`, `assert_no_errors`) into one `batch` call and pass `auto_save_intent` when repeatable. New-window/`target=\"_blank\"` tabs appear in `hostFacts.spawnedPopups`.
+6. `emulate` / `storage` / `metrics`: test dark/light themes & reduced-motion or offline/latency via `emulate` (`color_scheme`, `reduced_motion`, `offline`, `latency_ms`, `reset: true`), inspect or clear secret-redacted cookies/`localStorage`/`sessionStorage` via `storage` (`op: \"get\"|\"clear\"`, `kind: \"all\"|\"cookies\"|\"local\"|\"session\"`), and collect DOM/JS heap/LCP timings via `metrics`.
+7. `errors` / `network` / `console`: prefer `errors` or `network` (`only_errors: true`, headers omitted by default unless `include_headers: true`); `kite_browser` returns compact unescaped plain text by default (`raw_json: true` opts into raw JSON diagnostics).
+8. `screenshot`: cost-capped (`max_edge: 1024`, `format: \"jpeg\"`). Pass `annotate: true` for Set-of-Mark `@eN` boxes ONLY when visual layout/alignment inspection is needed. Live overlay elements auto-hide during capture.
+9. `receipt`: cite ONLY host-verified `hostFacts` (`visitedOrigins`, `blockedOrigins`, `navigationError`, `spawnedPopups`, error counts, screenshot SHA-256). Never claim unvisited routes passed.
+
+## 3. Interactive Approvals & Safety Gates
+- Keep `wait_for_approval: true` when navigating restricted origins or running `eval`: Kite automatically surfaces the approval banner (`Allow Once`, `Allow Domain`, `Deny`) in RightDock and waits for the person. Download guardrails auto-block executables/active markup under agent control and prompt for unallowlisted origins or `blob:`/`data:` URLs (configurable in `Settings -> Navegador`).
+- Never attempt to bypass CAPTCHA, OAuth/SSO sign-in, 2FA, or payment pages: return the paused state so the person can sign in and resume.
+- Pass `quiet_overlay: true` only when testing pixel visuals where no in-page cursor indicator should appear between steps.
+
+## 4. Parameterized Cost Audit (`kite ctx`)
+- Inspect per-run/session token savings and dynamic USD estimates: `kite ctx browser cost [--session <id>] [--json]`
+- Inspect or tune per-1M token & screenshot pricing profiles: `kite ctx pricing list [--json]` / `kite ctx pricing set --model <pattern> --input <usd> [--cached <usd>] [--output <usd>] [--image-tokens <n>]`
+"
+    .to_string()
+}
+
+/// Returns the on-demand `kite-android/SKILL.md` playbook packaged inside `kite-dispatch`.
+pub fn compose_android_skill() -> String {
+    "\
+---
+name: kite-android
+description: \"Trigger: android, apk, adb, emulator, avd, device hub, kite_android, --role android, logcat, android cost. Control Android devices and AVDs with kite-ctx layout compression, semantic diffs, #N box targeting, recipes, and cost telemetry.\"
+---
+
+# Kite Agentic Android QA (`kite_android` & `--role android`)
+
+## 1. Delegate Multi-Step Android QA (Cost Optimization)
+- Delegate mobile UI testing, logcat inspection, and screenshot evidence to `kite_subagent_run` with `role: \"android\"` — and OMIT `provider`/`model` so Kite routes via the configured lightweight QA / Default Subagent model in `Settings -> Subagents`.
+- Use `kite_android` directly only inside the Android worker or for a quick single read-only check (`discover`, `errors`, `receipt`).
+
+## 2. Low-Cost Execution Loop (`kite-ctx`)
+1. `discover`: inspect connected ADB devices (`devices`), AVDs (`avds`), active Device Hub & Compose Preview sidecar states, and any cached `appAtlas` / `recipeCount` before starting anything.
+2. **Embedded Headless Emulators & RAM Guard**: `emulator` `op: \"start\"` launches `--headless` by default (zero external OS window) and reveals **Android Device Hub** inside RightDock so the person can watch or take over. Reuse an already-running emulator or physical phone; never start duplicate AVDs unless `allow_multiple: true`. Also supports `op: \"profiles\" | \"create\" | \"remove\"`.
+3. `open`: launch (`package`, optional `activity`, or `uri` deep link) or install (`apk_path`) and return the compressed layout tree (`@aN` refs), `availableRecipes`, and `appAtlas` in **one turn**, revealing `android-cli-plugin/device-hub` in RightDock (`background: false`).
+4. `replay`: if `availableRecipes` lists a matching `intent`, replay first (~0 UI tokens) with `params` for listed `paramSlots`. Otherwise use `snapshot` (`mode: \"auto\"` for semantic layout diff/stub reuse & per-app chrome stripping, plus `scope`, `query`, `max_nodes` filters).
+5. `batch` (over single `act`): combine sequential steps (`tap`, `long_press`, `fill`, `type`, `key`, `swipe`, `scroll_to`, `wait_for`, `assert_text`, `assert_absent`, `assert_package`, `assert_no_crashes`) into one call and pass `auto_save_intent` when repeatable.
+6. `screenshot`: capture cost-capped PNG with SHA-256 deduplication; pass `annotate: true` to draw Set-of-Mark `#N` boxes for visual checks or fallback steps (`{ \"op\": \"tap\", \"box\": \"#N\" }`).
+7. `preview`: drive **Android Compose Preview** directly inside RightDock (`op: \"list\" | \"session\" | \"render\" | \"state\" | \"settings\"`) with `project_dir`, `reference`, and `fqns`.
+8. `errors` / `logs`: inspect scrubbed & SmartCrusher-compressed logcat (`FATAL EXCEPTION` / `ANR in` signatures counted).
+9. `receipt`: cite ONLY host-verified `hostFacts` (`deviceSerial`, `visitedScreens`, `crashCount`, screenshot SHA-256).
+
+## 3. Safety & Sensitive Screens
+- Never bypass 2FA, biometrics, Play Store checkout, or payment screens: pause and return `pausedForUser` so the person completes auth manually before `resume`.
+
+## 4. Parameterized Cost Audit (`kite ctx`)
+- Inspect Android token savings & USD estimates: `kite ctx android cost [--session <id>] [--json]`
+- Inspect/tune pricing profiles: `kite ctx pricing list [--json]`
+"
+    .to_string()
+}
+
 pub fn compose_thread_rules_markdown_with(
     settings: &crate::subagent_settings::SubagentSettings,
     roles: &[crate::subagent_settings::SubagentRoleRecord],
@@ -287,19 +379,20 @@ pub fn compose_thread_rules_markdown_with(
 ## Kite Subagents & Swarms (`kite-dispatch`)
 
 When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
-- MCP (`kite-dispatch`, preferred):
-  - `kite_subagent_run` (`task`, `tasks`, `n: 1..8`, `role`, `workspace: \"inherit\"|\"share\"|\"branch\"`, `wait`, `provider`, `model`, `effort`, `override_stack`)
-  - `kite_subagent_send` (`target: \"thread:<id>\"`, `message`, `wait: true`)
-  - `kite_subagent_wait` (`targets: [...]` or `children: \"all\"|\"any\"`)
-  - `kite_subagent_read` (`target: \"thread:<id>\"`, `last: true`)
-  - `kite_swarm` (`action: \"title\"|\"add\"|\"post\"|\"read\"|\"wait\"|\"status\"|\"model\"|\"kill\"|\"channel\"`, `members: [...]`)
-  - Services: `kite_thread` (incl. `launch`), `kite_memory`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser` (CDP browser; `role: \"browser\"` for UI tests)
-- CLI fallback:
-  - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (or `--task` / `--count`)
+- MCP (preferred):
+  - `kite_subagent_run` (`task|tasks`, `n:1..8`, `role`, `workspace: inherit|share|branch`, `wait`, `provider`, `model`, `effort`, `override_stack`)
+  - `kite_subagent_send` (`target:\"thread:<id>\"`, `message`, `wait:true`)
+  - `kite_subagent_wait` (`targets` | `children: all|any`)
+  - `kite_subagent_read` (`target:\"thread:<id>\"`, `last:true`)
+  - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel`, `members`)
+  - Native Antigravity `/swarm`: on explicit `/swarm`, use native `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`; use `kite_swarm` for cross-provider swarms.
+  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser`, `kite_android`, `kite_show` (render KPIs/charts/tables/diagrams in RightDock Show)
+- CLI:
+  - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (`--task`/`--count`)
   - `kite dispatch send thread:<id> \"<task>\" --wait`
   - `kite dispatch swarm ...`
-  - `kite agent thread launch --prompt \"<task>\"`
-  - `kite browser <discover|tabs|open|snapshot|batch|replay|errors|screenshot> ...`{config_section}
+  - `kite agent thread launch --prompt \"<task>\"` (user chat only; NEVER subtasks)
+  - `kite show --payload '<json>'`; UI QA: `role:\"browser\"` (`kite-browser`), `role:\"android\"` (`kite-android`), omit model, cite `hostFacts`{config_section}
 <!-- kite-dispatch:end -->"
     )
 }
@@ -330,5 +423,34 @@ pub fn strip_skill_frontmatter(text: &str) -> &str {
         }
     }
     trimmed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_rules_and_manual_include_native_swarm_precedence_and_keep_kite_swarm_docs() {
+        let settings = crate::subagent_settings::SubagentSettings::default();
+        let rules = compose_thread_rules_markdown_with(&settings, &[]);
+        assert!(rules.contains("kite_swarm"));
+        assert!(rules.contains("kite_subagent_run"));
+        assert!(rules.contains("kite dispatch swarm"));
+        assert!(rules.contains("/swarm"));
+        assert!(rules.contains("post_message"));
+        assert!(rules.contains("read_board"));
+        assert!(rules.contains("swarm_wait"));
+        assert!(rules.contains("instead of `kite_swarm`"));
+        assert!(
+            rules.len() < 2048,
+            "thread rules markdown must stay under 2 KB, got {} bytes",
+            rules.len()
+        );
+
+        let manual = compose_manual_with(&settings, &[]);
+        assert!(manual.contains("kite_swarm"));
+        assert!(manual.contains("kite dispatch swarm"));
+        assert!(manual.contains("instead of `kite_swarm`"));
+    }
 }
 

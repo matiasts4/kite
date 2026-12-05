@@ -239,6 +239,27 @@ pub(crate) fn resolve_pump_sync_handle<'a>(
     (last_synced_handle != Some(next)).then_some(next)
 }
 
+/// Persists advertised slash commands on the thread and emits a live turn event.
+pub(crate) fn record_thread_available_commands(
+    thread_id: &str,
+    run_id: &str,
+    commands: &[crate::chat::session::SlashCommandInfo],
+) {
+    crate::chat::threads::apply_thread_available_commands(thread_id, commands);
+    let mut live = live_turns().lock().unwrap();
+    if let Some(run) = live.runs.get_mut(run_id) {
+        push_event(
+            run,
+            json!({
+                "kind": "availableCommands",
+                "commands": commands,
+            }),
+        );
+    }
+    drop(live);
+    live_cv().notify_all();
+}
+
 /// Reads a lasting session's normalized events into the live chat run. The
 /// pump stops at a completed turn, a provider exit, a failure, or a run the
 /// user already finished.
@@ -458,6 +479,23 @@ pub(crate) fn pump_persistent_session_with_permit(
                                 &run_id,
                                 "The provider asked for something this build does not handle. The request was declined so the turn can continue.",
                             );
+                        }
+                    }
+                    "titleUpdated" => {
+                        if let Some(title) = event.payload.get("title").and_then(Value::as_str) {
+                            let _ = crate::chat::title_gen::apply_provider_title_if_eligible(
+                                &thread_id, title,
+                            );
+                        }
+                    }
+                    "availableCommands" => {
+                        if let Some(commands_val) = event.payload.get("commands") {
+                            if let Ok(commands) = serde_json::from_value::<
+                                Vec<crate::chat::session::SlashCommandInfo>,
+                            >(commands_val.clone())
+                            {
+                                record_thread_available_commands(&thread_id, &run_id, &commands);
+                            }
                         }
                     }
                     "turnCompleted" => outcome = Some((true, String::new())),
@@ -733,6 +771,26 @@ pub fn start_turn_with_binding(
     routine_id: Option<&str>,
     binding: Option<&SendBinding>,
 ) -> Value {
+    start_turn_with_display_prompt(
+        thread_id,
+        profile_id,
+        prompt,
+        None,
+        attachments,
+        routine_id,
+        binding,
+    )
+}
+
+pub fn start_turn_with_display_prompt(
+    thread_id: &str,
+    profile_id: Option<&str>,
+    prompt: &str,
+    display_prompt: Option<&str>,
+    attachments: Vec<Value>,
+    routine_id: Option<&str>,
+    binding: Option<&SendBinding>,
+) -> Value {
     let mut thread = load_thread(thread_id, profile_id, "Chat");
     if let Some(profile_id) = profile_id {
         thread["profileId"] = json!(profile_id);
@@ -754,6 +812,7 @@ pub fn start_turn_with_binding(
         obj.remove("turnFailure");
     }
     thread["status"] = json!("running");
+    thread["unread"] = json!(false);
     touch(&mut thread);
     replace_thread(&thread);
     let run_id = Uuid::new_v4().to_string();
@@ -772,7 +831,14 @@ pub fn start_turn_with_binding(
     } else {
         append_active_subagents_context(&thread, &base_provider_prompt)
     };
-    let mut user_item = chat_item(&user_id, "user", prompt, false);
+    let visible_text = display_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(prompt);
+    let mut user_item = chat_item(&user_id, "user", visible_text, false);
+    if visible_text != prompt {
+        user_item["promptExpanded"] = json!(true);
+    }
     if is_internal_dispatch_prompt(prompt) {
         user_item["internalDispatch"] = json!(true);
     }
@@ -1271,8 +1337,18 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                 .and_then(|v| v.as_array())
                 .map(|a| a.as_slice())
                 .unwrap_or(&[]);
+            let prompt_expanded = last
+                .get("promptExpanded")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let stripped_last = strip_swarm_command_prefix(last_text);
+            let is_expanded_match = prompt_expanded
+                && ((!stripped_last.is_empty() && normalized_current.contains(stripped_last))
+                    || normalized_current.starts_with("[Kite Cross-Provider Swarm Mode]")
+                    || normalized_current.contains("[Specialist routing:"));
             if last_text == normalized_current
                 || crate::chat::format_prompt_with_attachments(last_text, last_atts) == normalized_current
+                || is_expanded_match
             {
                 past_items.pop();
             }
@@ -1550,6 +1626,22 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
     context_buffer.push_str("\n--- Current Request ---\n");
     context_buffer.push_str(current_prompt);
     context_buffer
+}
+
+fn strip_swarm_command_prefix(text: &str) -> &str {
+    let trimmed = text.trim();
+    for prefix in ["/kite-swarm", "/swarm"] {
+        if trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            let rest = &trimmed[prefix.len()..];
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return rest.trim();
+            }
+        }
+    }
+    trimmed
 }
 
 fn is_browser_tool_item(item: &Value) -> bool {

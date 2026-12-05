@@ -89,4 +89,137 @@ describe('SidebarFooter Component', () => {
     await user.click(screen.getByRole('button', { name: 'Command palette' }));
     expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
   });
+
+  it('renders Stage Home return pill when active layout uses a custom stagePreset and user is away from it', async () => {
+    const user = userEvent.setup();
+    const {
+      TEMPLATE_CHANGED_EVENT,
+      applyTemplateToDocument,
+      resetTemplateRuntimeForTests,
+    } = await import('../../lib/templates/templateRuntime');
+    const { act } = await import('@testing-library/react');
+    const { DEFAULT_KITE_TEMPLATE } = await import('../../lib/templates/templateSchema');
+    const { OPEN_WORKSPACE_STAGE_EVENT } = await import('../../lib/stages/stageRegistry');
+
+    const stageEvents: CustomEvent[] = [];
+    const onStageEvent = (ev: Event) => stageEvents.push(ev as CustomEvent);
+    window.addEventListener(OPEN_WORKSPACE_STAGE_EVENT, onStageEvent);
+
+    try {
+      applyTemplateToDocument({
+        ...DEFAULT_KITE_TEMPLATE,
+        schemaVersion: 2,
+        id: 'mission-control',
+        name: 'Mission Control',
+        layout: {
+          ...DEFAULT_KITE_TEMPLATE.layout,
+          stagePreset: 'command-center',
+        },
+      });
+
+      const { rerender } = render(
+        <SidebarFooter
+          accountName="Alex"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          activeWorkspaceStage="default"
+        />
+      );
+
+      const pill = screen.getByTestId('sidebar-stage-home-pill');
+      expect(pill).toHaveTextContent(/Command Center/i);
+      await user.click(pill);
+      expect(stageEvents).toHaveLength(1);
+      expect(stageEvents[0].detail).toEqual({ stageId: 'command-center' });
+
+      // Hidden when already on the custom stage
+      rerender(
+        <SidebarFooter
+          accountName="Alex"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          activeWorkspaceStage="command-center"
+        />
+      );
+      expect(screen.queryByTestId('sidebar-stage-home-pill')).not.toBeInTheDocument();
+
+      // Hidden on default layout
+      act(() => {
+        resetTemplateRuntimeForTests();
+        window.dispatchEvent(new CustomEvent(TEMPLATE_CHANGED_EVENT));
+      });
+      rerender(
+        <SidebarFooter
+          accountName="Alex"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          activeWorkspaceStage="default"
+        />
+      );
+      expect(screen.queryByTestId('sidebar-stage-home-pill')).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener(OPEN_WORKSPACE_STAGE_EVENT, onStageEvent);
+      resetTemplateRuntimeForTests();
+    }
+  });
+
+  it('mounts inline SidebarFooterSlot micro-chips inside account-row when enabled and renders nothing on default', async () => {
+    const { act } = await import('@testing-library/react');
+    const { registerInstalledMod, resetModRegistryForTests } = await import('../../lib/mods/modRegistry');
+    const { enableMod, resetRegionModsState } = await import('../../lib/mods/modRuntime');
+    const { batchPublishModHostSlices, resetModHostStoreForTests } = await import('../../lib/mods/modHostContext');
+    resetModRegistryForTests();
+    resetRegionModsState();
+    resetModHostStoreForTests();
+
+    try {
+      const { unmount } = render(
+        <SidebarFooter
+          accountName="Alex"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          workspaceId="ws-1"
+          effectiveMode="chat"
+        />
+      );
+      expect(screen.queryByTestId('sidebar-footer-slot')).toBeNull();
+
+      act(() => {
+        batchPublishModHostSlices({
+          quotas: { lowestRemainingPct: 55, summaryPct: 55, statusTone: 'warn', activeLabel: '55%', providers: [], updatedAtMs: 1 },
+        });
+        registerInstalledMod({
+          schemaVersion: 2,
+          id: 'footer-quota-chip',
+          name: 'Quota Chip',
+          version: '1.0.0',
+          description: 'Compact footer quota chip',
+          author: 'Kite Code',
+          minKiteVersion: '0.1.0',
+          category: 'telemetry',
+          runtimeKind: 'declarative',
+          tags: ['quotas'],
+          iconName: 'gauge',
+          allowedRegions: ['sidebar.footer-slot'],
+          defaultRegion: 'sidebar.footer-slot',
+          dataSources: ['quotas'],
+          widgets: [{ id: 'q', kind: 'status-pill', label: 'Quota', dataKey: 'quotas.summaryPct', slots: ['sidebar.footer-slot'] }],
+        });
+        enableMod('footer-quota-chip', 'sidebar.footer-slot');
+      });
+
+      const slot = screen.getByTestId('sidebar-footer-slot');
+      expect(slot.closest('.account-row')).not.toBeNull();
+      expect(screen.getByTestId('sidebar-footer-chip-footer-quota-chip')).toHaveTextContent('55%');
+      unmount();
+    } finally {
+      resetModRegistryForTests();
+      resetRegionModsState();
+      resetModHostStoreForTests();
+    }
+  });
 });

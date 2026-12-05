@@ -13,7 +13,7 @@ use crate::dispatch::role::load_role;
 use crate::dispatch::trace::{handoff_event, record, Fields};
 use crate::dispatch::types::{
     Caller, DispatchError, Family, Receipt, ReceiptStatus, BODY_LIMIT, DEFAULT_READ_LINES,
-    QUEUE_DEPTH, STALL_MS,
+    QUEUE_DEPTH, STALL_MS, THREAD_BODY_LIMIT,
 };
 
 impl<P: Port> Service<P> {
@@ -55,7 +55,16 @@ impl<P: Port> Service<P> {
         } else {
             input.body.clone()
         };
-        if text.chars().count() > BODY_LIMIT {
+        let body_limit = if self
+            .endpoints
+            .get(&key)
+            .is_some_and(|ep| ep.family == Family::Thread)
+        {
+            THREAD_BODY_LIMIT
+        } else {
+            BODY_LIMIT
+        };
+        if text.chars().count() > body_limit {
             return self.finish(rejected(&input.id, op, &label, DispatchError::BodyTooLarge));
         }
         if input.force && input.caller != Caller::Human {

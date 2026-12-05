@@ -1534,3 +1534,322 @@ fn test_migrate_compact_legacy_sqlite() {
     assert!(!ran_again);
 }
 
+#[test]
+fn test_prune_abandoned_empty_threads_removes_only_untouched_blanks_and_cleans_grid() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_sqlite_pragmas(&conn).unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let mut threads = vec![
+        // Eligible for pruning: untouched blank general chat, agent chat, empty title
+        json!({
+            "id": "empty-general",
+            "title": "New Chat",
+            "status": "idle",
+            "items": [],
+            "plans": [],
+            "subagentRuns": [],
+            "pinned": false,
+            "startedByAgent": false,
+            "sideChat": false,
+            "providerSessionId": Value::Null,
+            "createdAtUnixMs": 100,
+            "updatedAtUnixMs": 100
+        }),
+        json!({
+            "id": "empty-agent",
+            "profileId": "ag-1",
+            "title": "New Agent Chat",
+            "status": "idle",
+            "items": [],
+            "pinned": false,
+            "createdAtUnixMs": 101,
+            "updatedAtUnixMs": 101
+        }),
+        json!({
+            "id": "empty-blank-title",
+            "title": "   ",
+            "status": "idle",
+            "items": [],
+            "createdAtUnixMs": 102,
+            "updatedAtUnixMs": 102
+        }),
+        // Must be preserved: every protected category
+        json!({
+            "id": "keep-with-items",
+            "title": "New Chat",
+            "status": "idle",
+            "items": [{ "id": "u1", "kind": "user", "text": "hello" }],
+            "createdAtUnixMs": 200,
+            "updatedAtUnixMs": 200
+        }),
+        json!({
+            "id": "keep-stub-with-content",
+            "title": "New Chat",
+            "status": "idle",
+            "_kiteStub": true,
+            "hasContent": true,
+            "itemCount": 2,
+            "items": [],
+            "createdAtUnixMs": 201,
+            "updatedAtUnixMs": 201
+        }),
+        json!({
+            "id": "keep-renamed",
+            "title": "Auth refactor notes",
+            "status": "idle",
+            "items": [],
+            "createdAtUnixMs": 202,
+            "updatedAtUnixMs": 202
+        }),
+        json!({
+            "id": "keep-pinned",
+            "title": "New Chat",
+            "status": "idle",
+            "pinned": true,
+            "items": [],
+            "createdAtUnixMs": 203,
+            "updatedAtUnixMs": 203
+        }),
+        json!({
+            "id": "keep-archived",
+            "title": "New Chat",
+            "status": "idle",
+            "archivedAtUnixMs": 999,
+            "items": [],
+            "createdAtUnixMs": 204,
+            "updatedAtUnixMs": 204
+        }),
+        json!({
+            "id": "keep-provider-session",
+            "title": "New Chat",
+            "status": "idle",
+            "providerSessionId": "sess-123",
+            "items": [],
+            "createdAtUnixMs": 205,
+            "updatedAtUnixMs": 205
+        }),
+        json!({
+            "id": "keep-queued",
+            "title": "New Chat",
+            "status": "idle",
+            "items": [],
+            "queuedRuns": [{ "id": "q1", "text": "run later" }],
+            "createdAtUnixMs": 206,
+            "updatedAtUnixMs": 206
+        }),
+        json!({
+            "id": "keep-subagent-child",
+            "title": "New Chat",
+            "status": "idle",
+            "parentThreadId": "keep-with-items",
+            "items": [],
+            "createdAtUnixMs": 207,
+            "updatedAtUnixMs": 207
+        }),
+        json!({
+            "id": "keep-swarm",
+            "title": "New Chat",
+            "status": "idle",
+            "swarmId": "swarm-1",
+            "items": [],
+            "createdAtUnixMs": 208,
+            "updatedAtUnixMs": 208
+        }),
+        json!({
+            "id": "keep-routine",
+            "title": "New Chat",
+            "status": "idle",
+            "routineId": "rt-1",
+            "items": [],
+            "createdAtUnixMs": 209,
+            "updatedAtUnixMs": 209
+        }),
+        json!({
+            "id": "keep-started-by-agent",
+            "title": "New Chat",
+            "status": "idle",
+            "startedByAgent": true,
+            "items": [],
+            "createdAtUnixMs": 210,
+            "updatedAtUnixMs": 210
+        }),
+    ];
+
+    let mut grid = json!({
+        "schemaVersion": 2,
+        "threadIds": ["empty-general", "keep-with-items"],
+        "focusedThreadId": "empty-general",
+        "focusedLeafId": "leaf-empty",
+        "root": {
+            "type": "split",
+            "id": "split-1",
+            "axis": "vertical",
+            "ratios": [0.5, 0.5],
+            "children": [
+                { "type": "leaf", "id": "leaf-empty", "threadId": "empty-general" },
+                { "type": "leaf", "id": "leaf-real", "threadId": "keep-with-items" }
+            ]
+        }
+    });
+
+    let initial_state = DiskState {
+        workspaces: vec![],
+        paths: HashMap::new(),
+        agents: vec![],
+        threads: threads.clone(),
+        last_provider: "claude".into(),
+        last_model: None,
+        last_effort: None,
+        grid: grid.clone(),
+        revision: 1,
+        routines: vec![],
+        notifications: vec![],
+    };
+    write_disk_state(&mut conn, &initial_state).unwrap();
+
+    let pruned = prune_abandoned_empty_threads(&mut threads, &mut grid);
+    let pruned_set: std::collections::HashSet<&str> = pruned.iter().map(String::as_str).collect();
+    assert_eq!(pruned_set.len(), 3);
+    assert!(pruned_set.contains("empty-general"));
+    assert!(pruned_set.contains("empty-agent"));
+    assert!(pruned_set.contains("empty-blank-title"));
+    assert_eq!(threads.len(), 11);
+
+    // Split tree collapsed to surviving leaf and focus moved off pruned empty thread.
+    assert_eq!(grid["threadIds"], json!(["keep-with-items"]));
+    assert_eq!(grid["focusedThreadId"], json!("keep-with-items"));
+    assert_eq!(grid["focusedLeafId"], json!("leaf-real"));
+    assert_eq!(grid["root"]["type"], json!("leaf"));
+    assert_eq!(grid["root"]["id"], json!("leaf-real"));
+    assert_eq!(grid["root"]["threadId"], json!("keep-with-items"));
+
+    // Persisting cleaned state deletes pruned rows from SQLite + FTS while keeping survivors.
+    let cleaned_state = DiskState {
+        threads,
+        grid,
+        ..initial_state
+    };
+    write_disk_state(&mut conn, &cleaned_state).unwrap();
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM threads WHERE id = ?1", "empty-general"), 0);
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM threads WHERE id = ?1", "empty-agent"), 0);
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM threads WHERE id = ?1", "empty-blank-title"), 0);
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM thread_search_fts WHERE thread_id = ?1", "empty-general"), 0);
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM threads WHERE id = ?1", "keep-with-items"), 1);
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM threads WHERE id = ?1", "keep-renamed"), 1);
+    assert_eq!(count_where(&conn, "SELECT COUNT(*) FROM threads WHERE id = ?1", "keep-pinned"), 1);
+
+    // Pruning a grid whose only thread was removed clears root and focus cleanly.
+    let mut only_empty = vec![json!({
+        "id": "only-empty",
+        "title": "New Chat",
+        "status": "idle",
+        "items": []
+    })];
+    let mut only_empty_grid = json!({
+        "schemaVersion": 2,
+        "threadIds": ["only-empty"],
+        "focusedThreadId": "only-empty",
+        "focusedLeafId": "leaf-1",
+        "root": { "type": "leaf", "id": "leaf-1", "threadId": "only-empty" }
+    });
+    let pruned_only = prune_abandoned_empty_threads(&mut only_empty, &mut only_empty_grid);
+    assert_eq!(pruned_only, vec!["only-empty".to_string()]);
+    assert_eq!(only_empty_grid["threadIds"], json!([]));
+    assert!(only_empty_grid["focusedThreadId"].is_null());
+    assert!(only_empty_grid["focusedLeafId"].is_null());
+    assert!(only_empty_grid["root"].is_null());
+}
+
+#[test]
+fn resolve_dock_owner_thread_id_walks_subagent_swarm_and_side_chat_ancestry() {
+    let mut map: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    map.insert(
+        "root-user".to_string(),
+        json!({
+            "id": "root-user",
+            "startedByAgent": false,
+            "sideChat": false,
+            "parentThreadId": Value::Null,
+        }),
+    );
+    map.insert(
+        "subagent-browser".to_string(),
+        json!({
+            "id": "subagent-browser",
+            "startedByAgent": true,
+            "sideChat": true,
+            "parentThreadId": "root-user",
+            "subagentRole": "browser",
+        }),
+    );
+    map.insert(
+        "nested-grandchild".to_string(),
+        json!({
+            "id": "nested-grandchild",
+            "startedByAgent": true,
+            "parentThreadId": "subagent-browser",
+        }),
+    );
+    map.insert(
+        "swarm-worker".to_string(),
+        json!({
+            "id": "swarm-worker",
+            "startedByAgent": true,
+            "swarmParentThreadId": "root-user",
+            "swarmMemberName": "qa-browser",
+        }),
+    );
+    map.insert(
+        "side-chat".to_string(),
+        json!({
+            "id": "side-chat",
+            "startedByAgent": false,
+            "sideChat": true,
+            "parentThreadId": "root-user",
+        }),
+    );
+    map.insert(
+        "visible-user-child".to_string(),
+        json!({
+            "id": "visible-user-child",
+            "startedByAgent": false,
+            "sideChat": false,
+            "parentThreadId": "root-user",
+        }),
+    );
+    map.insert(
+        "cycle-a".to_string(),
+        json!({
+            "id": "cycle-a",
+            "startedByAgent": true,
+            "parentThreadId": "cycle-b",
+        }),
+    );
+    map.insert(
+        "cycle-b".to_string(),
+        json!({
+            "id": "cycle-b",
+            "startedByAgent": true,
+            "parentThreadId": "cycle-a",
+        }),
+    );
+
+    let resolve = |tid: &str| resolve_dock_owner_thread_id_with(tid, |id| map.get(id).cloned());
+
+    assert_eq!(resolve("subagent-browser"), "root-user");
+    assert_eq!(resolve("thread:subagent-browser"), "root-user");
+    assert_eq!(resolve("nested-grandchild"), "root-user");
+    assert_eq!(resolve("swarm-worker"), "root-user");
+    assert_eq!(resolve("side-chat"), "root-user");
+
+    // Top-level, visible user child, and unknown synthetic threads stay untouched.
+    assert_eq!(resolve("root-user"), "root-user");
+    assert_eq!(resolve("visible-user-child"), "visible-user-child");
+    assert_eq!(resolve("thread-bg-synthetic"), "thread-bg-synthetic");
+
+    // Cycles terminate safely without infinite loops.
+    assert_eq!(resolve("cycle-a"), "cycle-b");
+}
+
+

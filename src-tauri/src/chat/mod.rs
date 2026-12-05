@@ -1,3 +1,4 @@
+pub mod acp_engine;
 pub mod approval;
 pub mod checkpoints;
 pub mod contract;
@@ -12,11 +13,13 @@ pub mod provider_env;
 pub mod recipe;
 pub mod recovery;
 pub mod runtime;
+pub mod search_fts;
 pub mod session;
 pub mod subagents;
 pub mod swarm;
 pub mod thread_index;
 pub mod threads;
+pub mod title_gen;
 pub mod turn_pipeline;
 pub mod utils;
 

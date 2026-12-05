@@ -18,6 +18,7 @@ pub fn app_session_started_at_ms() -> i64 {
 /// Filter and inclusion options for cross-thread subagent snapshots.
 pub struct GlobalSubagentRunsOptions<'a> {
     pub workspace_id: Option<&'a str>,
+    pub thread_id: Option<&'a str>,
     pub limit: usize,
     pub include_history: bool,
     pub active_thread_ids: Option<&'a HashSet<String>>,
@@ -68,11 +69,167 @@ struct LiveChildRunMeta {
     has_items: bool,
 }
 
-fn dedupe_runs_for_read(raw_runs: &[Value]) -> Vec<Value> {
+/// True when one ID is a live streamed provider tool call (`call_*`) and the other is its
+/// trajectory step mirror (`t_*`) for the same invocation.
+pub(crate) fn is_provider_call_twin_pair(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    (a.starts_with("call_") && b.starts_with("t_"))
+        || (a.starts_with("t_") && b.starts_with("call_"))
+}
+
+pub(crate) const TWIN_PAIR_WINDOW_MS: i64 = 30_000;
+
+/// Collapses 1-to-1 pairs of unbacked provider call twins (`call_*` + `t_*`) representing
+/// the same delegation attempt (for example a single rejected `body_too_large` invocation
+/// emitted twice by the provider stream and trajectory). Distinct retries or parallel calls
+/// with the same prefix remain separate.
+pub(crate) fn collapse_unbacked_call_twin_runs(runs: &mut Vec<Value>) {
+    if runs.len() <= 1 {
+        return;
+    }
+    let is_unbacked = |r: &Value| -> bool {
+        let has_cid = r
+            .get("childThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_uri = r
+            .get("transcriptUri")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_items = r
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        !has_cid && !has_uri && !has_items
+    };
+
+    let mut kept: Vec<Value> = Vec::with_capacity(runs.len());
+    let mut paired_kept_indices: HashSet<usize> = HashSet::new();
+
+    for run in runs.drain(..) {
+        if !is_unbacked(&run) {
+            kept.push(run);
+            continue;
+        }
+        let r_call = run
+            .get("parentToolCallId")
+            .and_then(Value::as_str)
+            .or_else(|| run.get("subagentId").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let r_role = run
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let r_prompt = run
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let r_status = run
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let r_started = run
+            .get("startedAtUnixMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+
+        let twin_idx = if !r_call.is_empty() && (!r_prompt.is_empty() || !r_role.is_empty()) {
+            kept.iter().enumerate().rev().find_map(|(idx, existing)| {
+                if paired_kept_indices.contains(&idx) || !is_unbacked(existing) {
+                    return None;
+                }
+                let e_call = existing
+                    .get("parentToolCallId")
+                    .and_then(Value::as_str)
+                    .or_else(|| existing.get("subagentId").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .trim();
+                let e_twin = existing
+                    .get("twinToolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let exact_twin = !e_twin.is_empty() && e_twin == r_call;
+                if !exact_twin && (!e_twin.is_empty() || !is_provider_call_twin_pair(e_call, &r_call))
+                {
+                    return None;
+                }
+                let e_role = existing
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let e_prompt = existing
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let prompts_conflict =
+                    !r_prompt.is_empty() && !e_prompt.is_empty() && r_prompt != e_prompt;
+                if prompts_conflict {
+                    return None;
+                }
+                let text_match = (!r_prompt.is_empty() && r_prompt == e_prompt)
+                    || (!r_role.is_empty() && r_role.eq_ignore_ascii_case(e_role));
+                if !text_match {
+                    return None;
+                }
+                let e_status = existing
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if e_status != r_status {
+                    return None;
+                }
+                let e_started = existing
+                    .get("startedAtUnixMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if r_started > 0
+                    && e_started > 0
+                    && (r_started - e_started).abs() > TWIN_PAIR_WINDOW_MS
+                {
+                    return None;
+                }
+                Some(idx)
+            })
+        } else {
+            None
+        };
+
+        if let Some(idx) = twin_idx {
+            paired_kept_indices.insert(idx);
+            if let (Some(dst), Some(src)) = (kept[idx].as_object_mut(), run.as_object()) {
+                if dst.get("twinToolCallId").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    dst.insert("twinToolCallId".to_string(), json!(r_call));
+                }
+                for key in ["latestActivity", "model", "provider", "prompt"] {
+                    if dst.get(key).is_none_or(Value::is_null) {
+                        if let Some(val) = src.get(key).filter(|v| !v.is_null()) {
+                            dst.insert(key.to_string(), val.clone());
+                        }
+                    }
+                }
+            }
+        } else {
+            kept.push(run);
+        }
+    }
+    *runs = kept;
+}
+
+pub fn dedupe_runs_for_read(raw_runs: &[Value]) -> Vec<Value> {
     if raw_runs.len() <= 1 {
         return raw_runs.to_vec();
     }
-    let backed_keys: Vec<(String, String, String, String, bool)> = raw_runs
+    let backed_keys: Vec<(String, String, String, String, String, bool)> = raw_runs
         .iter()
         .filter_map(|r| {
             let cid = r.get("childThreadId").and_then(Value::as_str)?.trim();
@@ -87,11 +244,17 @@ fn dedupe_runs_for_read(raw_runs: &[Value]) -> Vec<Value> {
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let twin_id = r
+                .get("twinToolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let is_terminal = matches!(
                 r.get("status").and_then(Value::as_str),
                 Some("completed" | "failed" | "killed")
             );
-            Some((cid.to_string(), role, prompt, call_id, is_terminal))
+            Some((cid.to_string(), role, prompt, call_id, twin_id, is_terminal))
         })
         .collect();
 
@@ -119,27 +282,40 @@ fn dedupe_runs_for_read(raw_runs: &[Value]) -> Vec<Value> {
         let r_call = r
             .get("parentToolCallId")
             .and_then(Value::as_str)
+            .or_else(|| r.get("subagentId").and_then(Value::as_str))
             .unwrap_or("")
             .trim();
         let r_is_active = matches!(
             r.get("status").and_then(Value::as_str),
             None | Some("running" | "waiting" | "inProgress" | "pending")
         );
-        if let Some((cid, _, _, _, _)) = backed_keys.iter().find(|(b_cid, b_role, b_prompt, b_call, b_is_terminal)| {
+        if let Some((cid, _, _, _, _, _)) = backed_keys.iter().find(|(b_cid, b_role, b_prompt, b_call, b_twin, b_is_terminal)| {
+            let prompts_conflict =
+                !r_prompt.is_empty() && !b_prompt.is_empty() && r_prompt != b_prompt;
+            if prompts_conflict {
+                return false;
+            }
             let text_match = (!r_prompt.is_empty() && r_prompt == b_prompt)
                 || (!r_role.is_empty() && r_role == b_role);
             if !text_match {
                 return false;
             }
-            let exact_call = !r_call.is_empty() && r_call == *b_call;
+            let exact_call =
+                !r_call.is_empty() && (r_call == *b_call || (!b_twin.is_empty() && r_call == *b_twin));
+            let twin_call =
+                (b_twin.is_empty() || r_call == *b_twin) && is_provider_call_twin_pair(r_call, b_call);
             let unbound_b = b_call.is_empty() || b_call.starts_with("dispatch-subagent-");
-            exact_call || (unbound_b && !claimed_cids.contains(b_cid) && !(r_is_active && *b_is_terminal))
+            exact_call
+                || ((unbound_b || twin_call)
+                    && !claimed_cids.contains(b_cid)
+                    && !(r_is_active && *b_is_terminal))
         }) {
             claimed_cids.insert(cid.clone());
             continue;
         }
         out.push(r.clone());
     }
+    collapse_unbacked_call_twin_runs(&mut out);
     merge_same_subagent_id_runs(&mut out);
     out
 }
@@ -166,6 +342,7 @@ fn subagent_status_priority(status: &str, has_pending_approval: bool) -> u8 {
 pub fn list_all_subagent_runs_snapshot(workspace_id: Option<&str>, limit: usize) -> Value {
     list_all_subagent_runs_snapshot_with_options(GlobalSubagentRunsOptions {
         workspace_id,
+        thread_id: None,
         limit,
         include_history: true,
         active_thread_ids: None,
@@ -190,6 +367,8 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
         .session_started_at_ms
         .unwrap_or_else(app_session_started_at_ms);
 
+    let target_thread_id = opts.thread_id.map(str::trim).filter(|s| !s.is_empty());
+
     let raw_entries: Vec<GlobalRunCandidate> = {
         let Ok(all_threads) = threads().lock() else {
             return json!({
@@ -203,48 +382,82 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
             });
         };
 
-        let child_meta_by_id: std::collections::HashMap<&str, LiveChildRunMeta> = all_threads
-            .iter()
-            .filter_map(|t| {
-                let id = t.get("id").and_then(Value::as_str)?;
-                let status = t
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("idle")
-                    .to_string();
-                let has_pending_approval = t
-                    .get("pendingApproval")
-                    .is_some_and(|v| !v.is_null())
-                    || t.get("pendingUserInput").is_some_and(|v| !v.is_null());
-                let provider = t
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let model = t.get("model").and_then(Value::as_str).map(str::to_string);
-                let updated_at_unix_ms = t
-                    .get("updatedAtUnixMs")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                let has_items = t
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| !arr.is_empty());
-                Some((
-                    id,
-                    LiveChildRunMeta {
-                        status,
-                        has_pending_approval,
-                        provider,
-                        model,
-                        updated_at_unix_ms,
-                        has_items,
-                    },
-                ))
-            })
-            .collect();
+        let matching_parents: Vec<&Value> = if let Some(tid) = target_thread_id {
+            all_threads
+                .iter()
+                .filter(|t| {
+                    t.get("id").and_then(Value::as_str) == Some(tid)
+                        && crate::chat::archived_at_ms(t).is_none()
+                })
+                .take(1)
+                .collect()
+        } else {
+            all_threads.iter().collect()
+        };
+
+        let needed_child_ids: Option<HashSet<&str>> = target_thread_id.map(|_| {
+            matching_parents
+                .iter()
+                .filter_map(|t| t.get("subagentRuns").and_then(Value::as_array))
+                .flat_map(|runs| runs.iter())
+                .filter_map(|r| r.get("childThreadId").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
+
+        let child_meta_by_id: std::collections::HashMap<&str, LiveChildRunMeta> =
+            if needed_child_ids.as_ref().is_some_and(HashSet::is_empty) {
+                std::collections::HashMap::new()
+            } else {
+                all_threads
+                    .iter()
+                    .filter_map(|t| {
+                        let id = t.get("id").and_then(Value::as_str)?;
+                        if let Some(ref needed) = needed_child_ids {
+                            if !needed.contains(id) {
+                                return None;
+                            }
+                        }
+                        let status = t
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("idle")
+                            .to_string();
+                        let has_pending_approval = t
+                            .get("pendingApproval")
+                            .is_some_and(|v| !v.is_null())
+                            || t.get("pendingUserInput").is_some_and(|v| !v.is_null());
+                        let provider = t
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let model = t.get("model").and_then(Value::as_str).map(str::to_string);
+                        let updated_at_unix_ms = t
+                            .get("updatedAtUnixMs")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        let has_items = t
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| !arr.is_empty());
+                        Some((
+                            id,
+                            LiveChildRunMeta {
+                                status,
+                                has_pending_approval,
+                                provider,
+                                model,
+                                updated_at_unix_ms,
+                                has_items,
+                            },
+                        ))
+                    })
+                    .collect()
+            };
 
         let mut collected = Vec::new();
-        for thread in all_threads.iter() {
+        for thread in matching_parents {
             if crate::chat::archived_at_ms(thread).is_some() {
                 continue;
             }
@@ -953,14 +1166,24 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
                 None | Some("running" | "waiting" | "inProgress" | "pending")
             );
             if let Some((cid, _, _, _, _, _)) = backed_keys.iter().find(|(b_cid, _, b_role, b_prompt, b_call, b_is_terminal)| {
+                let prompts_conflict =
+                    !r_prompt.is_empty() && !b_prompt.is_empty() && r_prompt != b_prompt;
+                if prompts_conflict {
+                    return false;
+                }
                 let text_match = (!r_prompt.is_empty() && r_prompt == b_prompt)
                     || (!r_role.is_empty() && r_role == b_role);
                 if !text_match {
                     return false;
                 }
                 let exact_call = !r_call.is_empty() && r_call == *b_call;
+                let twin_call = is_provider_call_twin_pair(&r_call, b_call);
                 let unbound_b = b_call.is_empty() || b_call.starts_with("dispatch-subagent-");
-                if !exact_call && (!unbound_b || claimed_cids.contains(b_cid) || (r_is_active && *b_is_terminal)) {
+                if !exact_call
+                    && (!(unbound_b || twin_call)
+                        || claimed_cids.contains(b_cid)
+                        || (r_is_active && *b_is_terminal))
+                {
                     return false;
                 }
                 true
@@ -985,9 +1208,17 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
                     .unwrap_or("");
                 if cur.is_empty() || cur.starts_with("dispatch-subagent-") {
                     run["parentToolCallId"] = json!(call_id);
+                } else if is_provider_call_twin_pair(cur, &call_id)
+                    && run
+                        .get("twinToolCallId")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                {
+                    run["twinToolCallId"] = json!(call_id);
                 }
             }
         }
+        collapse_unbacked_call_twin_runs(runs);
         merge_same_subagent_id_runs(runs);
     }
 

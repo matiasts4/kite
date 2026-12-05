@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
+import React, { useId, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import './composer/composer.css';
 import { useReduceMotion } from '../../../motion/standard/context';
@@ -12,7 +12,7 @@ import {
   OrchestratorSelection,
 } from './types';
 import type { CatalogEmptyKind } from './catalogEmptyState';
-import type { ChatItem } from '../../../types';
+import type { ChatItem, ProviderSlashCommand } from '../../../types';
 import { insertQuoteAtCaret } from './citeDraft';
 import {
   citationSendLength,
@@ -39,12 +39,22 @@ import {
 import type { DriverDeclaration } from '../../../lib/session/types';
 import { ChatApprovalCard, type ApprovalDecision } from './ChatApprovalCard';
 import { invokeCommand, listConnections } from '../../../lib/ipc';
+import { NATIVE_SWARM_SIDECAR_ID } from '../../../lib/ipc/nativeSwarm';
+import { openSidecarInRightDock } from '../../../lib/sidecarNav';
+import { openSubagentInRightDock } from '../../../lib/subagentNav';
 import {
   verifiedSpawnConnections,
   type ConnectionCandidate,
 } from './connectionBinding';
 import { ComposerSurface } from './composer/ComposerSurface';
 import { ComposerCommandMenu } from './ComposerCommandMenu';
+import {
+  buildCommandMenuItems,
+  commandQueryAt,
+  normalizeProviderSlashName,
+  replaceCommandToken,
+  type CommandMenuItem,
+} from './composerCommandModel';
 import { useVoiceSession, voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
 import { composerTextWithLiveSpeech, typedDraftFromComposer } from './liveTranscriptDraft';
 import { VoiceModeFooterBar } from './composer/VoiceModeFooterBar';
@@ -57,6 +67,8 @@ import {
 import { InCallTextSyncBatcher } from '../../../lib/operator/voice/pttController';
 import { loadOperatorConfig, saveOperatorConfig } from '../../../lib/operator/operatorConfig';
 import {
+  isCrossProviderSwarmCommand,
+  isNativeSwarmCommand,
   restoreStash,
   slashIntent,
   stashDraft,
@@ -77,6 +89,7 @@ import { isAntigravityOrchestratorModel } from './driverDeclaration';
 import { ComposerConfigControls } from './composer/ComposerConfigControls';
 import { usePromptHistory } from './composer/usePromptHistory';
 import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
+import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
 
 export {
   extractUserPromptHistory,
@@ -123,7 +136,7 @@ export interface ChatComposerProps {
   onChangePrompt: (val: string) => void;
   onSend: () => void;
   /** Called when the next real message should start a fresh provider session. */
-  onFreshContext?: () => void;
+  onFreshContext?: () => void | Promise<unknown>;
   /** Asks a supporting provider to compact. Does not invent a protocol frame. */
   onCompact?: () => void;
   onQueue?: (text: string, attachments?: ChatAttachment[]) => void;
@@ -153,6 +166,7 @@ export interface ChatComposerProps {
   models?: string[];
   agents?: Array<{ id: string; name?: string; engine?: string }>;
   skills?: string[];
+  availableCommands?: ProviderSlashCommand[];
   goal?: string | null;
   onGoalStop?: (result: { goal: string | null; paused: boolean; turnEnded: boolean }) => void;
   initialStashes?: StashEntry[];
@@ -226,6 +240,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   models = [],
   agents = [],
   skills = [],
+  availableCommands = [],
   goal = null,
   onGoalStop,
   initialStashes,
@@ -315,6 +330,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [sideQuestion, setSideQuestion] = useState<string | null>(null);
   const [newSessionArmed, setNewSessionArmed] = useState(false);
   const [compactNotice, setCompactNotice] = useState<string | null>(null);
+  const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<number>(() =>
     clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1)
   );
@@ -369,10 +385,27 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   useEffect(() => {
     setNewSessionArmed(false);
     setCompactNotice(null);
+    setCommandNotice(null);
     prevTextareaHeightRef.current = null;
   }, [threadId]);
 
+  useEffect(() => {
+    if (!commandNotice) return;
+    const timer = window.setTimeout(() => setCommandNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [commandNotice]);
+
   const footerRef = useRef<HTMLDivElement>(null);
+
+  const openModelPicker = () => {
+    const trigger = footerRef.current?.querySelector<HTMLButtonElement>(
+      '.kite-composer-model-trigger[role="combobox"]',
+    );
+    if (!trigger) return;
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+      trigger.click();
+    }
+  };
 
   const [connectionCandidates, setConnectionCandidates] = useState<ConnectionCandidate[]>([]);
 
@@ -488,6 +521,55 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     return () => window.removeEventListener('kite:attach-browser-screenshot', onBrowserScreenshot);
   }, [onStageFiles]);
 
+  useEffect(() => {
+    const onBrowserContext = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          kind?: 'element' | 'quote';
+          url?: string;
+          selector?: string;
+          tag?: string;
+          text?: string;
+          outerHtml?: string;
+          rect?: { x: number; y: number; width: number; height: number } | null;
+        }>
+      ).detail;
+      if (!detail || !detail.kind) return;
+      let snippet = '';
+      if (detail.kind === 'quote') {
+        const clean = (detail.text || '').trim();
+        if (!clean) return;
+        const quoted = clean
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join('\n');
+        snippet = `${quoted}\n— Quoted from browser${detail.url ? ` (${detail.url})` : ''}`;
+      } else {
+        const label = detail.selector || `<${detail.tag || 'element'}>`;
+        const lines = [`[Browser Element: \`${label}\`${detail.url ? ` on \`${detail.url}\`` : ''}]`];
+        if (detail.text) lines.push(`- Text: "${detail.text}"`);
+        if (detail.rect && detail.rect.width > 0 && detail.rect.height > 0) {
+          lines.push(`- Box: ${detail.rect.width}x${detail.rect.height}px`);
+        }
+        if (detail.outerHtml) {
+          lines.push('```html', detail.outerHtml, '```');
+        }
+        snippet = lines.join('\n');
+      }
+      if (!snippet) return;
+      const currentPrompt = promptRef.current;
+      const separator = currentPrompt.trim().length > 0 ? '\n\n' : '';
+      const nextText = `${currentPrompt}${separator}${snippet}\n`;
+      const caret = nextText.length;
+      caretRef.current = { start: caret, end: caret };
+      setDraftCaret(caret);
+      setPendingCaret(caret);
+      onChangePromptRef.current(nextText);
+    };
+    window.addEventListener('kite:attach-browser-context', onBrowserContext);
+    return () => window.removeEventListener('kite:attach-browser-context', onBrowserContext);
+  }, []);
+
   useLayoutEffect(() => {
     if (draftHasCitation(prompt) || draftHasMention(prompt) || pendingCaret === null) return;
     const field = textareaRef.current;
@@ -577,6 +659,33 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       target?.setSelectionRange(nextCaret, nextCaret);
     });
   };
+
+  const insertAtCursorRef = useRef(insertAtCursor);
+  insertAtCursorRef.current = insertAtCursor;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleInsertPromptEvent = (event: Event) => {
+      const detail = (
+        event as CustomEvent<
+          { text?: string; sourceModId?: string; threadId?: string } | undefined
+        >
+      ).detail;
+      const text = typeof detail?.text === 'string' ? detail.text.trim() : '';
+      if (!text) return;
+      if (detail?.threadId && detail.threadId !== threadId) return;
+      const target = textareaRef.current;
+      // Skip if the composer textarea is already the focused element (direct input insertion already handled it),
+      // unless dispatched explicitly from a mod intent chip.
+      if (target && document.activeElement === target && !detail?.sourceModId) return;
+      const prefix = prompt.length > 0 && !prompt.endsWith('\n') && !prompt.endsWith(' ') ? '\n' : '';
+      insertAtCursorRef.current(`${prefix}${text}`, false);
+    };
+    window.addEventListener('kite:insert-prompt', handleInsertPromptEvent);
+    return () => {
+      window.removeEventListener('kite:insert-prompt', handleInsertPromptEvent);
+    };
+  }, [prompt, threadId]);
 
   const getDropKind = (event: React.DragEvent): 'attach' | 'mention' | 'prompt' | null => {
     const types = event.dataTransfer?.types ?? [];
@@ -735,13 +844,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
+    const providerAdvertisesCompact = availableCommands.some((cmd) => {
+      const normalized = normalizeProviderSlashName(cmd.name);
+      return normalized?.toLowerCase() === '/compact';
+    });
+
     const command = resolveSessionCommand(prompt, threadProvider);
     if (command.kind === 'compact') {
       onChangePrompt('');
       onCompact?.();
       return;
     }
-    if (command.kind === 'refuse-compact') {
+    if (command.kind === 'refuse-compact' && !providerAdvertisesCompact) {
       setCompactNotice(command.notice);
       onChangePrompt('');
       return;
@@ -750,6 +864,49 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setNewSessionArmed(true);
       onChangePrompt('');
       return;
+    }
+    const trimmedPrompt = prompt.trim();
+    if (/^\/model(?:\s|$)/i.test(trimmedPrompt)) {
+      const arg = trimmedPrompt.replace(/^\/model\s*/i, '').trim();
+      if (arg) {
+        const needle = arg.toLowerCase();
+        const candidates: Array<{ id: string; label: string }> = [
+          ...(declaration.models ?? []).map((m) => ({ id: m.id, label: m.label })),
+          ...models.map((m) => ({ id: m, label: m })),
+        ];
+        const matched =
+          candidates.find((c) => c.id.toLowerCase() === needle || c.label.toLowerCase() === needle) ??
+          candidates.find((c) => c.id.toLowerCase().includes(needle) || c.label.toLowerCase().includes(needle));
+        if (matched) {
+          onUpdateConfig({ model: matched.id });
+          setCommandNotice(`Model switched to ${matched.label || matched.id}`);
+          onChangePrompt('');
+          return;
+        }
+      }
+      onChangePrompt('');
+      openModelPicker();
+      return;
+    }
+    if (slashIntent(prompt, threadProvider) === 'side') {
+      const question = trimmedPrompt.replace(/^\/(side|btw)\s*/i, '').trim() || trimmedPrompt;
+      setSideQuestion(question);
+      window.dispatchEvent(new CustomEvent('kite:side-chat', { detail: { threadId, question } }));
+      onChangePrompt('');
+      return;
+    }
+    if (isNativeSwarmCommand(prompt, threadProvider)) {
+      openSidecarInRightDock({
+        sidecarId: NATIVE_SWARM_SIDECAR_ID,
+        title: 'Swarm',
+        workspaceId: threadWorkspaceId ?? null,
+      });
+    } else if (isCrossProviderSwarmCommand(prompt, threadProvider) && threadId) {
+      openSubagentInRightDock({
+        threadId,
+        mode: 'swarm',
+        workspaceId: threadWorkspaceId ?? null,
+      });
     }
     const hasDraftPayload = Boolean(prompt.trim() || attachments.length > 0);
     if (editingQueuedId && onQueue && hasDraftPayload) {
@@ -778,9 +935,27 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
     const fresh = consumeFreshContext(newSessionArmed);
     setNewSessionArmed(fresh.armed);
-    if (fresh.freshContext) onFreshContext?.();
+    if (fresh.freshContext && onFreshContext) {
+      const result = onFreshContext();
+      if (result != null && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(
+          () => {
+            onSend();
+          },
+          (err) => {
+            console.warn('[ChatComposer] onFreshContext failed before send:', err);
+            onSend();
+          },
+        );
+        return;
+      }
+    }
     onSend();
   };
+
+  const menuInstanceId = useId();
+  const commandListboxId = `composer-command-menu-${menuInstanceId}`;
+  const mentionListboxId = `composer-mention-menu-${menuInstanceId}`;
 
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
@@ -800,6 +975,109 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setMentionActiveIdx(0);
     setDismissedMentionKey(null);
   }, [mentionKey]);
+
+  const [commandActiveIdx, setCommandActiveIdx] = useState(0);
+  const [dismissedCommandKey, setDismissedCommandKey] = useState<string | null>(null);
+
+  const commandTrigger = commandQueryAt(prompt, draftCaret);
+  const commandKey = commandTrigger
+    ? `${commandTrigger.trigger}:${commandTrigger.start}:${commandTrigger.position}:${commandTrigger.query}`
+    : null;
+  const commandItems = commandTrigger
+    ? buildCommandMenuItems({
+        trigger: commandTrigger.trigger,
+        query: commandTrigger.query,
+        position: commandTrigger.position,
+        provider: threadProvider,
+        skills,
+        providerCommands: availableCommands,
+      })
+    : [];
+  const commandOpen = Boolean(
+    commandTrigger &&
+      commandItems.length > 0 &&
+      dismissedCommandKey !== commandKey &&
+      !mentionOpen,
+  );
+  const clampedCommandIdx =
+    commandItems.length > 0 ? Math.min(commandActiveIdx, commandItems.length - 1) : 0;
+
+  useEffect(() => {
+    setCommandActiveIdx(0);
+    setDismissedCommandKey((prev) => (prev !== null && prev === commandKey ? prev : null));
+  }, [commandKey]);
+
+  const restoreEditorFocus = (caret: number) => {
+    caretRef.current = { start: caret, end: caret };
+    setDraftCaret(caret);
+    setPendingCaret(caret);
+  };
+
+  const pickCommand = (item: CommandMenuItem, source: 'enter' | 'tab' | 'click') => {
+    const range = commandTrigger ?? { start: 0, end: prompt.length };
+    if (source === 'tab') {
+      const insertion = item.immediate ? item.insertText : `${item.insertText} `;
+      const next = replaceCommandToken(prompt, range, insertion);
+      setCommandActiveIdx(0);
+      let nextDismissedKey: string | null = null;
+      if (item.immediate) {
+        const nextTrigger = commandQueryAt(next.nextText, next.nextCaret);
+        nextDismissedKey = nextTrigger
+          ? `${nextTrigger.trigger}:${nextTrigger.start}:${nextTrigger.position}:${nextTrigger.query}`
+          : null;
+      }
+      setDismissedCommandKey(nextDismissedKey);
+      restoreEditorFocus(next.nextCaret);
+      onChangePrompt(next.nextText);
+      return;
+    }
+
+    if (item.kind === 'command' && item.insertText === '/clear') {
+      setNewSessionArmed(true);
+      setCommandActiveIdx(0);
+      setDismissedCommandKey(null);
+      restoreEditorFocus(0);
+      onChangePrompt('');
+      return;
+    }
+
+    if (item.kind === 'command' && item.insertText === '/compact') {
+      setCommandActiveIdx(0);
+      setDismissedCommandKey(null);
+      onCompact?.();
+      restoreEditorFocus(0);
+      onChangePrompt('');
+      return;
+    }
+
+    if (item.kind === 'command' && item.insertText === '/model') {
+      const next = replaceCommandToken(prompt, range, '');
+      setCommandActiveIdx(0);
+      setDismissedCommandKey(null);
+      caretRef.current = { start: next.nextCaret, end: next.nextCaret };
+      setDraftCaret(next.nextCaret);
+      onChangePrompt(next.nextText);
+      openModelPicker();
+      return;
+    }
+
+    const next = replaceCommandToken(prompt, range, `${item.insertText} `);
+    setCommandActiveIdx(0);
+    setDismissedCommandKey(null);
+    restoreEditorFocus(next.nextCaret);
+    onChangePrompt(next.nextText);
+  };
+
+  const activeMenuControlsId = commandOpen
+    ? commandListboxId
+    : mentionOpen
+      ? mentionListboxId
+      : undefined;
+  const activeMenuDescendantId = commandOpen
+    ? `${commandListboxId}-opt-${clampedCommandIdx}`
+    : mentionOpen
+      ? `${mentionListboxId}-opt-${clampedMentionIdx}`
+      : undefined;
 
   const pickMention = (row: (typeof mentionRows)[number]) => {
     if (!mentionQuery) return;
@@ -857,6 +1135,35 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       onCancelQueueEdit();
       return;
     }
+    if (commandOpen) {
+      if (event.key === 'ArrowDown' && isPlainKey(event)) {
+        event.preventDefault();
+        setCommandActiveIdx((prev) => (prev + 1) % commandItems.length);
+        return;
+      }
+      if (event.key === 'ArrowUp' && isPlainKey(event)) {
+        event.preventDefault();
+        setCommandActiveIdx((prev) => (prev - 1 + commandItems.length) % commandItems.length);
+        return;
+      }
+      if (event.key === 'Escape' && isPlainKey(event)) {
+        event.preventDefault();
+        setDismissedCommandKey(commandKey);
+        return;
+      }
+      if (event.key === 'Tab' && isPlainKey(event)) {
+        event.preventDefault();
+        const chosen = commandItems[clampedCommandIdx];
+        if (chosen) pickCommand(chosen, 'tab');
+        return;
+      }
+      if (event.key === 'Enter' && isPlainKey(event)) {
+        event.preventDefault();
+        const chosen = commandItems[clampedCommandIdx];
+        if (chosen) pickCommand(chosen, 'enter');
+        return;
+      }
+    }
     if (mentionOpen) {
       if (event.key === 'ArrowDown' && isPlainKey(event)) {
         event.preventDefault();
@@ -913,14 +1220,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       }
       if (!canSend) return;
       resetPromptHistory();
-      const intent = slashIntent(prompt, threadProvider);
-      if (intent === 'side') {
-        const question = prompt.replace(/^\/(side|btw)\s*/i, '').trim() || prompt;
-        setSideQuestion(question);
-        window.dispatchEvent(new CustomEvent('kite:side-chat', { detail: { threadId, question } }));
-        onChangePrompt('');
-        return;
-      }
       const keyAction = resolvePrimaryAction({
         running,
         draftEmpty: !prompt.trim() && attachments.length === 0,
@@ -942,7 +1241,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   };
 
   return (
-    <div className="kite-composer-shell" style={{ boxSizing: 'border-box' }}>
+    <div
+      className="kite-composer-shell"
+      style={{ boxSizing: 'border-box' }}
+    >
       {/* Approval Card integrated above Composer */}
       {pendingApproval && onApprovalDecision && (
         <div className="w-full max-w-[var(--chat-content-max-width,46rem)] mx-auto mb-2">
@@ -953,6 +1255,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       {compactNotice ? (
         <p className="chat-note-row" role="status">
           {compactNotice}
+        </p>
+      ) : null}
+      {commandNotice ? (
+        <p className="chat-note-row" role="status">
+          {commandNotice}
         </p>
       ) : null}
       {newSessionArmed ? (
@@ -1063,20 +1370,24 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           onRemoveAttachment={onRemoveAttachment}
         />
 
-        {prompt.startsWith('/') || prompt.startsWith('$') ? (
+        {commandOpen && commandTrigger ? (
           <ComposerCommandMenu
-            query={prompt}
-            skills={skills}
-            onPick={(value) => onChangePrompt(value.startsWith('/') ? `${value} ` : value)}
+            items={commandItems}
+            activeIndex={clampedCommandIdx}
+            onHoverIndex={setCommandActiveIdx}
+            onPickItem={(item) => pickCommand(item, 'click')}
+            listboxId={commandListboxId}
+            mode={commandTrigger.trigger === '$' ? 'skill' : 'command'}
           />
         ) : null}
         {mentionOpen ? (
-          <div className="composer-command-menu rounded-card" role="listbox" aria-label="Mentions">
+          <div id={mentionListboxId} className="composer-command-menu rounded-card" role="listbox" aria-label="Mentions">
             {mentionRows.map((row, idx) => {
               const isSelected = idx === clampedMentionIdx;
               return (
                 <button
                   key={`${row.kind}:${row.id}`}
+                  id={`${mentionListboxId}-opt-${idx}`}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
@@ -1123,12 +1434,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onDraftCaret={setDraftCaret}
             caretRef={caretRef}
             testId={agentName ? 'agent-chat-input' : undefined}
+            ariaExpanded={commandOpen || mentionOpen}
+            ariaControls={activeMenuControlsId}
+            ariaActiveDescendant={activeMenuDescendantId}
           />
         ) : (
           <textarea
             ref={textareaRef}
             data-testid={agentName ? 'agent-chat-input' : undefined}
             data-drop-targeted={dropKind !== null ? true : undefined}
+            aria-autocomplete="list"
+            aria-expanded={commandOpen || mentionOpen}
+            aria-controls={activeMenuControlsId}
+            aria-activedescendant={activeMenuDescendantId}
             value={composerValue}
             onPaste={onComposerPaste}
             onCopy={onComposerCopy}
@@ -1165,6 +1483,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               ? 'Drop to insert prompt'
               : 'Drop to attach'}
           </span>
+        )}
+
+        {/* Mod Toolbar Slot (`composer.toolbar`, 0px when unused) */}
+        {!isVoiceModeActive && (
+          <ComposerModToolbar threadId={threadId} workspaceId={threadWorkspaceId} />
         )}
 
         {/* Footer Bar */}

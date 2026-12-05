@@ -427,79 +427,151 @@ aside.zed-float {
 
 /* ── TitleBar Assistant Orb Button & Mini Indicator ─────────────────────── */
 
-.zed-toggle-button {
+button.chrome-button.zed-toggle-button {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--vl-control-sm, 26px);
-  height: var(--vl-control-sm, 26px);
+  width: var(--control-chrome);
+  height: var(--control-chrome);
+  min-width: var(--control-chrome);
+  min-height: var(--control-chrome);
   padding: 0;
-  border-radius: var(--radius-chip, 6px);
-  background: var(--block-fill, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.1));
-  box-shadow: var(--vl-inset);
+  box-sizing: border-box;
+  border-radius: var(--pill-radius);
+  background: var(--block-fill);
+  border: 1px solid var(--block-stroke);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
   cursor: pointer;
   overflow: visible;
   transition:
-    background var(--duration-ink, 150ms) var(--ease-ink, ease),
-    border-color var(--duration-ink, 150ms) var(--ease-ink, ease),
-    box-shadow var(--duration-ink, 150ms) var(--ease-ink, ease),
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    box-shadow var(--duration-ink, 120ms) var(--ease-ink, ease),
     transform var(--duration-press, 120ms) var(--ease-snappy, ease);
 }
 
-.zed-toggle-button:hover {
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.14) 0%, rgba(99, 102, 241, 0.08) 100%);
-  border-color: rgba(125, 211, 252, 0.35);
+button.chrome-button.zed-toggle-button:hover:not(:disabled):not(.chrome-button--selected) {
+  background: var(--hover-fill);
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--vl-stroke-strong));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 0 12px rgba(56, 189, 248, 0.22);
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 12%, transparent),
+    0 0 10px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
-.zed-toggle-button:active {
+button.chrome-button.zed-toggle-button:active:not(:disabled) {
   transform: scale(0.95);
 }
 
-.zed-toggle-button--active,
-.zed-toggle-button[aria-pressed="true"] {
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.2) 0%, rgba(99, 102, 241, 0.14) 100%);
-  border-color: rgba(103, 232, 249, 0.5);
+button.chrome-button.zed-toggle-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+button.chrome-button.zed-toggle-button.zed-toggle-button--active,
+button.chrome-button.zed-toggle-button[aria-pressed="true"],
+button.chrome-button.zed-toggle-button.zed-toggle-button--active:hover,
+button.chrome-button.zed-toggle-button[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--block-fill));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--block-stroke));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 0 12px rgba(56, 189, 248, 0.32),
-    0 0 4px rgba(129, 140, 248, 0.28);
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 16%, transparent),
+    0 0 12px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .zed-mini-orb {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
+  position: relative;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--pill-radius);
   display: inline-block;
-  background: radial-gradient(circle at 35% 35%, #38bdf8 0%, #2563eb 60%, #0f172a 100%);
-  box-shadow: 0 0 6px rgba(56, 189, 248, 0.45);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1),
-              background 0.2s ease;
+  flex: none;
+  background: radial-gradient(
+    circle at 34% 30%,
+    color-mix(in srgb, var(--text-primary) 58%, var(--accent)) 0%,
+    var(--accent) 52%,
+    color-mix(in srgb, var(--accent) 42%, var(--pane)) 100%
+  );
+  box-shadow:
+    inset 0 -1px 2px color-mix(in srgb, var(--pane) 48%, transparent),
+    0 0 6px color-mix(in srgb, var(--accent) 45%, transparent);
+  transition:
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    background 0.2s ease;
 }
 
-.zed-toggle-button:hover .zed-mini-orb {
-  transform: scale(1.12);
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+.zed-mini-orb::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--text-primary) 90%, transparent) 0%,
+    transparent 72%
+  );
+  pointer-events: none;
+}
+
+.zed-mini-orb::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--pill-radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  opacity: 0.72;
+  pointer-events: none;
+  transition:
+    opacity 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+button.chrome-button.zed-toggle-button:hover .zed-mini-orb {
+  transform: scale(1.08);
+  box-shadow:
+    inset 0 -1px 2px color-mix(in srgb, var(--pane) 40%, transparent),
+    0 0 9px color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
+button.chrome-button.zed-toggle-button:hover .zed-mini-orb::after {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--text-primary));
 }
 
 .zed-mini-orb[data-active="true"] {
-  background: radial-gradient(circle at 35% 35%, #67e0ff 0%, #3b82f6 60%, #1e1b4b 100%);
-  box-shadow: 0 0 10px rgba(103, 224, 255, 0.8), 0 0 18px rgba(99, 102, 241, 0.4);
+  background: radial-gradient(
+    circle at 34% 30%,
+    color-mix(in srgb, var(--text-primary) 75%, var(--accent)) 0%,
+    var(--accent) 55%,
+    color-mix(in srgb, var(--accent) 55%, var(--pane)) 100%
+  );
+  box-shadow:
+    0 0 10px color-mix(in srgb, var(--accent) 78%, transparent),
+    0 0 16px color-mix(in srgb, var(--accent) 36%, transparent);
   animation: argos-mini-pulse 2.2s ease-in-out infinite alternate;
+}
+
+.zed-mini-orb[data-active="true"]::after {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent) 72%, var(--text-primary));
 }
 
 @keyframes argos-mini-pulse {
   0% {
-    box-shadow: 0 0 8px rgba(103, 224, 255, 0.65), 0 0 14px rgba(99, 102, 241, 0.3);
+    box-shadow:
+      0 0 7px color-mix(in srgb, var(--accent) 60%, transparent),
+      0 0 12px color-mix(in srgb, var(--accent) 26%, transparent);
     transform: scale(1);
   }
   100% {
-    box-shadow: 0 0 14px rgba(103, 224, 255, 0.95), 0 0 22px rgba(99, 102, 241, 0.55);
+    box-shadow:
+      0 0 12px color-mix(in srgb, var(--accent) 88%, transparent),
+      0 0 18px color-mix(in srgb, var(--accent) 44%, transparent);
     transform: scale(1.08);
   }
 }

@@ -654,6 +654,13 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let incoming_prompt = meta
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let incoming_is_terminal =
+                matches!(meta.status.as_str(), "completed" | "failed" | "killed");
             let pos = runs
                 .iter()
                 .position(|r| {
@@ -674,7 +681,7 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                                 || r_cid == Some(meta.subagent_id.as_str())))
                 })
                 .or_else(|| {
-                    runs.iter().position(|r| {
+                    runs.iter().rposition(|r| {
                         let r_cid = r
                             .get("childThreadId")
                             .and_then(Value::as_str)
@@ -697,18 +704,44 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                             .get("parentToolCallId")
                             .and_then(Value::as_str)
                             .unwrap_or("");
+                        let r_twin = r
+                            .get("twinToolCallId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
                         let r_is_terminal = matches!(
                             r.get("status").and_then(Value::as_str),
                             Some("completed" | "failed" | "killed")
                         );
-                        let role_or_prompt_matches = (meta.prompt.as_deref().is_some_and(|p| {
-                            !p.trim().is_empty()
-                                && r.get("prompt").and_then(Value::as_str).map(str::trim)
-                                    == Some(p.trim())
-                        })) || (!meta.role.is_empty()
-                            && r.get("role").and_then(Value::as_str) == Some(meta.role.as_str()));
+                        let r_prompt = r
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let prompts_conflict =
+                            matches!((incoming_prompt, r_prompt), (Some(a), Some(b)) if a != b);
+                        let role_or_prompt_matches = !prompts_conflict
+                            && (matches!((incoming_prompt, r_prompt), (Some(a), Some(b)) if a == b)
+                                || (!meta.role.is_empty()
+                                    && r.get("role").and_then(Value::as_str)
+                                        == Some(meta.role.as_str())));
+                        let is_twin_call =
+                            super::dedup::is_provider_call_twin_pair(r_call, &tool_call_id)
+                                && (r_twin.is_empty() || r_twin == tool_call_id.as_str());
+                        let within_twin_window = {
+                            let r_started = r
+                                .get("startedAtUnixMs")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            r_started <= 0
+                                || (now - r_started).abs() <= super::dedup::TWIN_PAIR_WINDOW_MS
+                        };
 
                         r.get("subagentId").and_then(Value::as_str) == Some(meta.subagent_id.as_str())
+                            || (!r_twin.is_empty()
+                                && r_twin == tool_call_id.as_str()
+                                && (r_cid.is_none()
+                                    || incoming_cid.is_none()
+                                    || r_cid == incoming_cid))
                             || (r_call == tool_call_id.as_str()
                                 && (r_cid.is_none()
                                     || incoming_cid.is_none()
@@ -720,17 +753,25 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                                 && (tool_call_id.starts_with("dispatch-subagent-")
                                     || r_call.is_empty()
                                     || r_call.starts_with("dispatch-subagent-")
-                                    || r_call == tool_call_id.as_str()))
+                                    || r_call == tool_call_id.as_str()
+                                    || is_twin_call))
                             || (!r_is_terminal
                                 && r_cid.is_some()
                                 && meta.child_thread_id.is_none()
                                 && role_or_prompt_matches
                                 && (r_call.is_empty()
                                     || r_call.starts_with("dispatch-subagent-")
-                                    || r_call == tool_call_id.as_str()))
+                                    || r_call == tool_call_id.as_str()
+                                    || is_twin_call))
+                            || (r_cid.is_none()
+                                && meta.child_thread_id.is_none()
+                                && is_twin_call
+                                && role_or_prompt_matches
+                                && within_twin_window
+                                && (!r_is_terminal || incoming_is_terminal))
                     })
                 });
-            let is_terminal = matches!(meta.status.as_str(), "completed" | "failed" | "killed");
+            let is_terminal = incoming_is_terminal;
             let mut synced_model: Option<String> = None;
             let mut synced_subagent_id = meta.subagent_id.clone();
             let mut effective_run_status = meta.status.clone();
@@ -758,11 +799,16 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                         .and_then(Value::as_str)
                         .is_none_or(|s| s.trim().is_empty())
                     && run.get("stepCount").and_then(Value::as_u64).unwrap_or(0) == 0;
+                let matched_via_twin = !old_ptc.is_empty()
+                    && old_ptc != tool_call_id
+                    && super::dedup::is_provider_call_twin_pair(&old_ptc, &tool_call_id);
                 let existing_meta = serde_json::from_value::<SubagentMeta>(run.clone()).ok();
                 let merged = merge_subagent_meta(existing_meta.as_ref(), meta.clone());
                 synced_subagent_id = merged.subagent_id.clone();
                 run["subagentId"] = json!(merged.subagent_id);
-                if !tool_call_id.starts_with("dispatch-subagent-")
+                if matched_via_twin {
+                    run["twinToolCallId"] = json!(tool_call_id);
+                } else if !tool_call_id.starts_with("dispatch-subagent-")
                     || run
                         .get("parentToolCallId")
                         .and_then(Value::as_str)
@@ -989,6 +1035,7 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
     let meta = serde_json::from_value::<SwarmMeta>(meta_val.clone()).ok()?;
     let now = now_ms();
     let mut updated_state: Option<Value> = None;
+    let mut emitted_state: Option<SwarmState> = None;
 
     {
         let mut all_threads = threads().lock().unwrap();
@@ -1007,8 +1054,15 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
             if state.coordinator_model.is_none() {
                 state.coordinator_model = coordinator_model;
             }
+            if state.engine.is_none() {
+                if let Some(ref eng) = meta.engine {
+                    state.engine = Some(eng.clone());
+                }
+            }
             if let Some(ref sid) = meta.swarm_id {
-                state.swarm_id = sid.clone();
+                if is_safe_swarm_id(sid) {
+                    state.swarm_id = sid.trim().to_string();
+                }
             }
 
             let target_channel = meta.channel.clone().unwrap_or_else(|| "main".to_string());
@@ -1069,6 +1123,7 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
                             state.members.push(SwarmMember {
                                 name,
                                 role,
+                                system_role: None,
                                 provider: thread
                                     .get("provider")
                                     .and_then(Value::as_str)
@@ -1084,6 +1139,9 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
                                 brief: meta.brief.clone(),
                                 last_read_seq: 0,
                                 pending_wake: false,
+                                last_active_unix_ms: Some(now),
+                                failure_message: None,
+                                failure_kind: None,
                             });
                         }
                     }
@@ -1166,17 +1224,81 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
                 thread["swarmState"] = state_val.clone();
                 touch(thread);
                 updated_state = Some(state_val);
+                emitted_state = Some(state);
             }
         }
     }
 
-    if let Some(ref state_val) = updated_state {
-        emit_subagent_event(json!({
-            "kind": "swarmStateUpdated",
-            "threadId": thread_id,
-            "swarmState": state_val,
-        }));
+    if let Some(ref state) = emitted_state {
+        emit_swarm_event(thread_id, state);
     }
     updated_state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::build_acp_tool_call;
+
+    struct CleanupThread(String);
+    impl Drop for CleanupThread {
+        fn drop(&mut self) {
+            threads()
+                .lock()
+                .unwrap()
+                .retain(|t| t.get("id").and_then(Value::as_str) != Some(self.0.as_str()));
+        }
+    }
+
+    #[test]
+    fn record_swarm_tool_call_sets_and_preserves_engine() {
+        let tid_native = format!("rec-native-{}", uuid::Uuid::new_v4().simple());
+        let tid_kite = format!("rec-kite-{}", uuid::Uuid::new_v4().simple());
+        let _c1 = CleanupThread(tid_native.clone());
+        let _c2 = CleanupThread(tid_kite.clone());
+
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(blank_thread(&tid_native, None, "Native", "antigravity", None));
+            all.push(blank_thread(&tid_kite, None, "Kite", "claude", None));
+        }
+
+        let native_item = acp_tool_to_chat_item(&build_acp_tool_call(
+            "sw-n1".into(),
+            "swarm",
+            json!({ "action": "title", "title": "Native Board" }),
+            "completed".into(),
+            None, None, None, None, None, None, None, None,
+        ));
+        let state_n = record_swarm_tool_call(&tid_native, &native_item).expect("native state");
+        assert_eq!(state_n["engine"], "native");
+
+        let kite_item = acp_tool_to_chat_item(&build_acp_tool_call(
+            "sw-k1".into(),
+            "kite_swarm",
+            json!({ "action": "title", "title": "Kite Board" }),
+            "completed".into(),
+            None, None, None, None, None, None, None, None,
+        ));
+        let state_k = record_swarm_tool_call(&tid_kite, &kite_item).expect("kite state");
+        assert_eq!(state_k["engine"], "kite");
+
+        // Subsequent tool item lacking engine must never overwrite already-set "kite" with None.
+        let mut no_engine_item = acp_tool_to_chat_item(&build_acp_tool_call(
+            "sw-k2".into(),
+            "kite_swarm",
+            json!({ "action": "status" }),
+            "completed".into(),
+            None, None, None, None, None, None, None, None,
+        ));
+        if let Some(meta_obj) = no_engine_item
+            .get_mut("swarmMeta")
+            .and_then(Value::as_object_mut)
+        {
+            meta_obj.remove("engine");
+        }
+        let state_k2 = record_swarm_tool_call(&tid_kite, &no_engine_item).expect("preserved kite state");
+        assert_eq!(state_k2["engine"], "kite");
+    }
 }
 

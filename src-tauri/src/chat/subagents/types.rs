@@ -88,6 +88,8 @@ pub struct SwarmMember {
     pub name: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_role: Option<String>, // "worker" | "narrator" | "monitor"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -110,6 +112,12 @@ pub struct SwarmMember {
     pub last_read_seq: u64,
     #[serde(default)]
     pub pending_wake: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_unix_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>, // "error" | "quota"
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,9 +144,26 @@ pub struct SwarmChannel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SwarmSystemAttentionItem {
+    pub id: String,
+    pub kind: String, // "error" | "quota" | "stuck"
+    pub member: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_thread_id: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SwarmState {
     pub swarm_id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinator_model: Option<String>,
     #[serde(default)]
@@ -149,13 +174,53 @@ pub struct SwarmState {
     pub channels: Vec<SwarmChannel>,
     #[serde(default)]
     pub last_coordinator_wake_seq: u64,
+    #[serde(default)]
+    pub human_last_read_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_json: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_html: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_updated_at_unix_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_attention: Vec<SwarmSystemAttentionItem>,
+}
+
+pub fn is_safe_swarm_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn sanitize_swarm_id(raw: &str, fallback_thread_id: &str) -> String {
+    let trimmed = raw.trim();
+    if is_safe_swarm_id(trimmed) {
+        return trimmed.to_string();
+    }
+    let safe_fallback: String = fallback_thread_id
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        .take(110)
+        .map(char::from)
+        .collect();
+    if safe_fallback.is_empty() {
+        "swarm_default".to_string()
+    } else {
+        format!("swarm_{safe_fallback}")
+    }
 }
 
 impl SwarmState {
     pub fn empty_for(thread_id: &str, coordinator_model: Option<String>) -> Self {
         Self {
-            swarm_id: format!("swarm_{thread_id}"),
+            swarm_id: sanitize_swarm_id(&format!("swarm_{thread_id}"), thread_id),
             title: "Swarm".to_string(),
+            engine: None,
             coordinator_model,
             members: Vec::new(),
             posts: Vec::new(),
@@ -165,6 +230,12 @@ impl SwarmState {
                 archived: false,
             }],
             last_coordinator_wake_seq: 0,
+            human_last_read_seq: 0,
+            view_json: None,
+            view_html: None,
+            view_updated_at_unix_ms: None,
+            view_error: None,
+            system_attention: Vec::new(),
         }
     }
 }

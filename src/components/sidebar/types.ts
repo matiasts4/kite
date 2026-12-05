@@ -1,6 +1,8 @@
 import React from 'react';
-import type { ActiveSubagentSummary, Workspace, AgentProfile } from '../../types';
+import type { ActiveSubagentSummary, Workspace, AgentProfile, ProviderSlashCommand } from '../../types';
 import type { RosterChildCandidate } from '../views/chat/threadInteraction';
+import type { ModRuntimeDataContext } from '../mods/DeclarativeModRenderer';
+import type { ModWidgetAction } from '../../lib/mods/modTypes';
 
 export interface SidebarChildSubagentItem extends RosterChildCandidate {
   latestActivity?: string | null;
@@ -12,11 +14,14 @@ export type WorkMode = 'agent' | 'code' | 'chat';
 
 export interface ChatThreadSummary {
   id: string;
+  profileId?: string | null;
   title: string;
+  titleOrigin?: string | null;
   workspaceId?: string | null;
   createdAtUnixMs?: number;
   updatedAtUnixMs?: number;
   lastTurnAtUnixMs?: number | null;
+  lastCompletedAtUnixMs?: number | null;
   isPinned?: boolean;
   pinned?: boolean;
   status?: 'idle' | 'running' | 'waiting' | 'error';
@@ -26,6 +31,7 @@ export interface ChatThreadSummary {
   sessionState?: string;
   isWarm?: boolean;
   isSettled?: boolean;
+  availableCommands?: ProviderSlashCommand[];
   parentThreadId?: string | null;
   parentToolCallId?: string | null;
   startedByAgent?: boolean;
@@ -35,6 +41,9 @@ export interface ChatThreadSummary {
   swarmId?: string | null;
   swarmMemberName?: string | null;
   activeSubagents?: ActiveSubagentSummary[];
+  subagentCount?: number;
+  liveSubagentCount?: number;
+  waitingSubagentCount?: number;
   pendingApproval?: {
     requestId?: string;
     toolName?: string;
@@ -63,7 +72,7 @@ export interface WorkspaceSessionPaneInfo {
   label?: string;
   engine?: string;
   agentName?: string;
-  status?: 'idle' | 'running' | 'waiting' | 'error';
+  status?: 'idle' | 'running' | 'working' | 'waiting' | 'needsInput' | 'done' | 'error' | 'failed';
   isFocused?: boolean;
 }
 
@@ -71,7 +80,7 @@ export interface WorkspaceSessionTab {
   id: string;
   title: string;
   paneCount?: number;
-  status?: 'idle' | 'running' | 'waiting' | 'error';
+  status?: 'idle' | 'running' | 'working' | 'waiting' | 'needsInput' | 'done' | 'error' | 'failed';
   isActive?: boolean;
   panes?: WorkspaceSessionPaneInfo[];
 }
@@ -147,6 +156,8 @@ export interface SidebarProps {
   workspaceGitSummaries?: Record<string, { branch: string | null; changedCount: number }>;
   runningAgentsCount?: number;
   onRailActivitySummaryChange?: (summary: { runningCount: number; needsYouCount: number }) => void;
+  modRuntimeData?: ModRuntimeDataContext;
+  onModAction?: (action: ModWidgetAction) => void;
 }
 
 export interface AgentRailChildRun {
@@ -158,6 +169,7 @@ export interface AgentRailChildRun {
 
 export interface AgentRailActivity {
   runningCount?: number;
+  unreadCount?: number;
   needsYou?: boolean;
   needsYouCount?: number;
   usageLimited?: boolean;

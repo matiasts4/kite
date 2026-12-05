@@ -858,6 +858,183 @@
   color: var(--text-tertiary);
 }
 
+/* Unread reply indicator: solid green dot reserved exclusively for unread replies.
+   Compound selector (0,2,0) out-ranks bundle.css `.chat-thread-row__dot` loaded later via index.css. */
+.chat-thread-row__dot.chat-thread-row__dot--unread {
+  background: var(--status-running);
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--status-running) 35%, transparent);
+}
+
+.chat-thread-row__dot.chat-thread-row__dot--warm {
+  background: var(--status-idle);
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   Sidebar Folder Drag-to-Reorder Feedback
+   ========================================================================== */
+
+.workspace-branch,
+.chat-rail__workspace-branch {
+  position: relative;
+}
+
+.workspace-branch[data-dragging='true'],
+.chat-rail__workspace-branch[data-dragging='true'] {
+  opacity: 0.45;
+}
+
+.workspace-branch[data-drop-position='before']::before,
+.chat-rail__workspace-branch[data-drop-position='before']::before,
+.workspace-branch[data-drop-position='after']::after,
+.chat-rail__workspace-branch[data-drop-position='after']::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: var(--pill-radius);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.workspace-branch[data-drop-position='before']::before,
+.chat-rail__workspace-branch[data-drop-position='before']::before {
+  top: -1px;
+}
+
+.workspace-branch[data-drop-position='after']::after,
+.chat-rail__workspace-branch[data-drop-position='after']::after {
+  bottom: -1px;
+}
+
+.chat-rail[data-workspace-dragging='true'] .workspace-item:hover {
+  background: transparent;
+}
+
+.chat-rail[data-workspace-dragging='true'] .workspace-item__actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+html[data-pointer-dragging='true'],
+html[data-pointer-dragging='true'] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.workspace-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 900;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  height: var(--control-row);
+  padding: 0 var(--space-2);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke-strong);
+  background: var(--menu-plate, var(--pane));
+  box-shadow: var(--vl-shadow-overlay);
+  color: var(--text-primary);
+  font-size: var(--text-row);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.workspace-drag-ghost__icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.workspace-drag-ghost__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Sidebar Thread Drag-to-Reorder Feedback
+   ========================================================================== */
+
+.chat-thread-item {
+  position: relative;
+}
+
+.chat-thread-item[data-dragging='true'] {
+  opacity: 0.45;
+}
+
+.chat-thread-item[data-drop-position='before']::before,
+.chat-thread-item[data-drop-position='after']::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: var(--pill-radius);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.chat-thread-item[data-drop-position='before']::before {
+  top: -1px;
+}
+
+.chat-thread-item[data-drop-position='after']::after {
+  bottom: -1px;
+}
+
+.chat-rail[data-thread-dragging='true'] .chat-thread-row:hover {
+  background: transparent;
+}
+
+.chat-rail[data-thread-dragging='true'] .chat-thread-row__actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.thread-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 900;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: var(--control-row);
+  padding: 0 var(--space-2);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke-strong);
+  background: var(--menu-plate, var(--pane));
+  box-shadow: var(--vl-shadow-overlay);
+  color: var(--text-primary);
+  font-size: var(--text-row);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.thread-drag-ghost__icon {
+  flex: none;
+}
+
+.thread-drag-ghost__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-thread-row__children-chevron {
     transition: none;

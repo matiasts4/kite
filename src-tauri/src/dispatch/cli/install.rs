@@ -496,7 +496,7 @@ function evaluateDispatchHook(tool: string, args: Record<string, unknown>): Reco
     const out = execFileSync(
       "kite",
       ["dispatch", "hook-subagent", "--agent", "opencode", "--input", payload],
-      { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "pipe"] }
+      { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
     );
     const parsed = JSON.parse(out.trim() || "{}");
     if (parsed && typeof parsed.overwrite === "object" && parsed.overwrite !== null) {
@@ -1501,6 +1501,14 @@ mod install_tests {
         assert_eq!(cursor_after_none["mcpServers"]["existing"]["command"], "node");
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn opencode_dispatch_plugin_hides_windows_console_on_hook_exec() {
+        assert!(
+            OPENCODE_DISPATCH_PLUGIN_TS.contains("windowsHide: true"),
+            "OpenCode kite-dispatch plugin must pass windowsHide: true to execFileSync on Windows"
+        );
     }
 }
 

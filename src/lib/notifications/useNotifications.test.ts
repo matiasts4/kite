@@ -296,17 +296,17 @@ describe('useNotifications hook', () => {
       );
 
     const { result, rerender } = renderHook(
-      ({ workMode }: { workMode: 'agent' | 'code' }) =>
+      ({ workMode, selectedAgentThreadId }: { workMode: 'agent' | 'code'; selectedAgentThreadId?: string | null }) =>
         useNotifications({
-          activeContext: { workMode, settingsOpen: false, routinesOpen: false },
+          activeContext: { workMode, selectedAgentThreadId, settingsOpen: false, routinesOpen: false },
           lookups,
         }),
-      { initialProps: { workMode: 'agent' as 'agent' | 'code' } }
+      { initialProps: { workMode: 'agent' as 'agent' | 'code', selectedAgentThreadId: 'at-1' as string | null } }
     );
 
     await waitFor(() => expect(invokeCommand).toHaveBeenCalledTimes(1));
 
-    // Same module ('agent'): chime only, no toast, no OS toast
+    // Exact active target ('agent' viewing 'at-1'): chime only, no toast, no OS toast
     await act(async () => {
       await result.current.refresh();
     });
@@ -315,7 +315,7 @@ describe('useNotifications hook', () => {
     expect(invokeCommand).not.toHaveBeenCalledWith('notifications_send_os', expect.anything());
 
     // Switch to 'code' module without recreating polling (no extra automatic poll on rerender)
-    rerender({ workMode: 'code' });
+    rerender({ workMode: 'code', selectedAgentThreadId: 'at-1' });
     expect(invokeCommand).toHaveBeenCalledTimes(2);
 
     // Different module ('code'): chime + interactive in-app toast with lookups

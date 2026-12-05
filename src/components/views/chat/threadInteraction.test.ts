@@ -1,9 +1,16 @@
 import { createElement, useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { invokeCommand } from '../../../lib/ipc';
+import {
+  consumePendingSidecarRequest,
+  OPEN_RIGHT_DOCK_SIDECAR_EVENT,
+  type OpenRightDockSidecarDetail,
+} from '../../../lib/sidecarNav';
+import { NATIVE_SWARM_SIDECAR_ID } from '../../../lib/ipc/nativeSwarm';
 import { resolvePrimaryAction, queueVisibleRows } from './composerPrimaryAction';
 import { ChatRail } from './ChatRail';
+import { ComposerCommandMenu } from './ComposerCommandMenu';
 import { SingleThreadPane } from './SingleThreadPane';
 import { ThreadGrid } from './ThreadGrid';
 import type { ExtendedChatThread } from './types';
@@ -19,7 +26,12 @@ import {
   groupActiveChildrenByParent,
   handoffChannel,
   handoffMessages,
+  expandCrossProviderSwarmPrompt,
+  isCrossProviderSwarmCommand,
   isFailedThread,
+  isNativeSwarmCommand,
+  setAntigravitySwarmEnginePreference,
+  parentThreadRollupStatus,
   pasteBecomesFile,
   recallPrompt,
   recordShelfUndo,
@@ -27,9 +39,11 @@ import {
   shelfFor,
   shelfPlacement,
   compactSendText,
+  resolveThreadCompletedTimestamp,
   sidebarThreads,
   slashIntent,
   sortThreadsChronologically,
+  sortThreadsForRoster,
   visibleRosterThreads,
   stashDraft,
   stashFileRestorable,
@@ -92,6 +106,8 @@ function rail(props: {
   onArchiveThread?: (threadId: string) => void;
   onRestoredThread?: (threadId: string) => void;
   onRegenerateTitle?: (threadId: string) => void;
+  regeneratingThreadIds?: ReadonlySet<string>;
+  recentlyUpdatedTitleIds?: ReadonlySet<string>;
   titlePending?: boolean;
 }) {
   return createElement(ChatRail, {
@@ -104,6 +120,8 @@ function rail(props: {
     onRenameThread: () => undefined,
     onRestoredThread: props.onRestoredThread,
     onRegenerateTitle: props.onRegenerateTitle,
+    regeneratingThreadIds: props.regeneratingThreadIds,
+    recentlyUpdatedTitleIds: props.recentlyUpdatedTitleIds,
     titlePending: props.titlePending,
   });
 }
@@ -365,6 +383,41 @@ describe('failed threads and side chats', () => {
     }));
     expect(screen.queryByRole('button', { name: 'Regenerate title' })).not.toBeInTheDocument();
   });
+
+  it('supports per-thread regeneratingThreadIds, manual-lock tooltip, and title shimmer in ChatRail', () => {
+    const onRegenerateTitle = vi.fn();
+    const threads = [
+      railThread({ id: 'main', title: 'Main', titleOrigin: 'user' }),
+      railThread({ id: 'other', title: 'Other', titleOrigin: 'llm' }),
+    ];
+    const view = render(
+      rail({
+        threads,
+        selectedThreadId: 'main',
+        onRegenerateTitle,
+        regeneratingThreadIds: new Set(['other']),
+        recentlyUpdatedTitleIds: new Set(['main']),
+      }),
+    );
+
+    const btn = screen.getByRole('button', { name: 'Regenerate title' });
+    expect(btn).toBeEnabled();
+    expect(btn).toHaveAttribute('title', 'Regenerate title (manual title is pinned)');
+    expect(btn.querySelector('svg')).not.toHaveClass('animate-spin');
+    expect(screen.getByText('Main')).toHaveClass('chat-thread-row__title--updated');
+
+    view.rerender(
+      rail({
+        threads,
+        selectedThreadId: 'main',
+        onRegenerateTitle,
+        regeneratingThreadIds: new Set(['main']),
+      }),
+    );
+    const spinningBtn = screen.getByRole('button', { name: 'Regenerate title' });
+    expect(spinningBtn).toBeDisabled();
+    expect(spinningBtn.querySelector('svg')).toHaveClass('animate-spin');
+  });
 });
 
 describe('rail undo toast', () => {
@@ -590,7 +643,9 @@ describe('composer fresh context and compact', () => {
       threadId: 'thread-1',
       freshContext: true,
     });
-    expect(onSend).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalled();
+    });
     expect(screen.getByText('Restore this turn')).toBeInTheDocument();
   });
 });
@@ -780,6 +835,70 @@ describe('file restore on the thread row', () => {
     expect(sorted.map((item) => item.id)).toEqual(['run-b', 'run-a', 'old']);
   });
 
+  it('keeps working threads pinned above finished threads, orders finished by completion time regardless of unread, and preserves manual order below new completions', () => {
+    const roster = sortThreadsForRoster([
+      {
+        id: 'work-older',
+        status: 'running',
+        lastTurnAtUnixMs: 1_000,
+        updatedAtUnixMs: 9_999,
+      },
+      {
+        id: 'done-newer-start-earlier-finish',
+        status: 'idle',
+        lastTurnAtUnixMs: 2_500,
+        lastCompletedAtUnixMs: 2_600,
+        updatedAtUnixMs: 2_600,
+      },
+      {
+        id: 'work-newer',
+        status: 'waiting',
+        lastTurnAtUnixMs: 2_000,
+        updatedAtUnixMs: 2_100,
+      },
+      {
+        id: 'done-earlier-start-later-finish',
+        status: 'idle',
+        lastTurnAtUnixMs: 1_200,
+        lastCompletedAtUnixMs: 3_400,
+        updatedAtUnixMs: 3_400,
+      },
+    ]);
+
+    expect(roster.working.map((t) => t.id)).toEqual(['work-newer', 'work-older']);
+    expect(roster.finished.map((t) => t.id)).toEqual([
+      'done-earlier-start-later-finish',
+      'done-newer-start-earlier-finish',
+    ]);
+    expect(roster.all.map((t) => t.id)).toEqual([
+      'work-newer',
+      'work-older',
+      'done-earlier-start-later-finish',
+      'done-newer-start-earlier-finish',
+    ]);
+    expect(
+      resolveThreadCompletedTimestamp({
+        id: 'fallback',
+        lastTurnAtUnixMs: 4_000,
+        updatedAtUnixMs: 5_000,
+      }),
+    ).toBe(4_000);
+
+    // Manual order inside finished stays respected, while a newly finished turn (> watermark) rises to the top of finished.
+    const withManual = sortThreadsForRoster(
+      [
+        { id: 'f1', status: 'idle', lastCompletedAtUnixMs: 500 },
+        { id: 'f2', status: 'idle', lastCompletedAtUnixMs: 400 },
+        { id: 'f3', status: 'idle', lastCompletedAtUnixMs: 300 },
+        { id: 'f-brand-new', status: 'idle', lastCompletedAtUnixMs: 700 },
+      ],
+      {
+        finishedManualOrder: { ids: ['f3', 'f1', 'f2'], watermarkMs: 500 },
+      },
+    );
+    expect(withManual.finished.map((t) => t.id)).toEqual(['f-brand-new', 'f3', 'f1', 'f2']);
+  });
+
   it('keeps concurrent running active child subagents in stable order despite alternating updatedAtUnixMs ticks', () => {
     const first = groupActiveChildrenByParent([
       {
@@ -886,5 +1005,220 @@ describe('file restore on the thread row', () => {
       'sub-zero-a',
       'sub-zero-b',
     ]);
+  });
+
+  it('collapses unbacked provider call twins onto matching backed child threads while keeping distinct parallel siblings', () => {
+    const map = groupActiveChildrenByParent([
+      {
+        id: 'parent-crm',
+        provider: 'antigravity',
+        status: 'running',
+        activeSubagents: [
+          {
+            subagentId: 'd29d3222-3aed-45ac-98ad-67619a2fea68',
+            childThreadId: 'd29d3222-3aed-45ac-98ad-67619a2fea68',
+            role: 'Onboarding Codebase Explorer',
+            prompt: 'Read-only exploration of onboarding',
+            status: 'running',
+            latestActivity: 'File /app/generated-theme.css',
+            startedAtUnixMs: 1_000,
+          },
+          {
+            subagentId: 't_4e98c9dd-2df6-4484-9c2a-d82519d1bf24_32',
+            childThreadId: null,
+            role: 'Onboarding Codebase Explorer',
+            prompt: 'Read-only exploration of onboarding',
+            status: 'running',
+            startedAtUnixMs: 1_068,
+          },
+        ],
+      },
+      {
+        id: 'd29d3222-3aed-45ac-98ad-67619a2fea68',
+        title: 'Onboarding Codebase Explorer',
+        subagentRole: 'Onboarding Codebase Explorer',
+        parentThreadId: 'parent-crm',
+        startedByAgent: true,
+        sideChat: true,
+        status: 'running',
+        createdAtUnixMs: 1_047,
+      },
+    ]);
+
+    const crmChildren = map.get('parent-crm') ?? [];
+    expect(crmChildren).toHaveLength(1);
+    expect(crmChildren[0]).toMatchObject({
+      id: 'd29d3222-3aed-45ac-98ad-67619a2fea68',
+      latestActivity: 'File /app/generated-theme.css',
+    });
+    expect(parentThreadRollupStatus({ status: 'running' }, crmChildren).rollupBadge).toBe(
+      '1 subagent',
+    );
+
+    // Distinct backed child threads sharing the same role must still both appear.
+    const parallelMap = groupActiveChildrenByParent([
+      {
+        id: 'parent-parallel',
+        provider: 'antigravity',
+        status: 'running',
+        activeSubagents: [
+          { subagentId: 'cid-rev-1', childThreadId: 'cid-rev-1', role: 'reviewer', status: 'running' },
+          { subagentId: 'cid-rev-2', childThreadId: 'cid-rev-2', role: 'reviewer', status: 'running' },
+        ],
+      },
+      {
+        id: 'cid-rev-1',
+        title: 'reviewer',
+        subagentRole: 'reviewer',
+        parentThreadId: 'parent-parallel',
+        startedByAgent: true,
+        status: 'running',
+      },
+      {
+        id: 'cid-rev-2',
+        title: 'reviewer',
+        subagentRole: 'reviewer',
+        parentThreadId: 'parent-parallel',
+        startedByAgent: true,
+        status: 'running',
+      },
+    ]);
+    const parallelChildren = parallelMap.get('parent-parallel') ?? [];
+    expect(parallelChildren).toHaveLength(2);
+    expect(parentThreadRollupStatus({ status: 'running' }, parallelChildren).rollupBadge).toBe(
+      '2 subagents',
+    );
+  });
+
+  it('supports native /swarm on Antigravity and cross-provider /swarm + /kite-swarm across providers', () => {
+    setAntigravitySwarmEnginePreference('native');
+    expect(isNativeSwarmCommand('/swarm audit auth', 'antigravity')).toBe(true);
+    expect(isNativeSwarmCommand('  /swarm  ', 'antigravity')).toBe(true);
+    expect(isNativeSwarmCommand('/swarm audit auth', 'codex')).toBe(false);
+    expect(isNativeSwarmCommand('please /swarm audit auth', 'antigravity')).toBe(false);
+    expect(isCrossProviderSwarmCommand('/swarm audit auth', 'codex')).toBe(true);
+    expect(isCrossProviderSwarmCommand('/swarm audit auth', 'claude')).toBe(true);
+    expect(isCrossProviderSwarmCommand('/kite-swarm audit auth', 'antigravity')).toBe(true);
+    expect(isCrossProviderSwarmCommand('/swarm audit auth', 'antigravity', 'kite')).toBe(true);
+    expect(isNativeSwarmCommand('/swarm audit auth', 'antigravity', 'kite')).toBe(false);
+    expect(slashIntent('/swarm audit auth', 'antigravity')).toBe('message');
+    expect(slashIntent('/swarm audit auth', 'codex')).toBe('message');
+    expect(slashIntent('/kite-swarm audit auth', 'antigravity')).toBe('message');
+
+    const expanded = expandCrossProviderSwarmPrompt('/swarm audit auth', 'codex');
+    expect(expanded).toContain('[Kite Cross-Provider Swarm Mode]');
+    expect(expanded).toContain('La Manada');
+    expect(expanded).toContain('tracker');
+    expect(expanded).toContain('hunter');
+    expect(expanded).toContain('sentinel');
+    expect(expanded).toContain('kite_swarm');
+    expect(expanded).toContain('audit auth');
+    expect(expandCrossProviderSwarmPrompt('/swarm audit auth', 'antigravity', 'native')).toBe(
+      '/swarm audit auth',
+    );
+
+    const { rerender } = render(
+      createElement(ComposerCommandMenu, {
+        query: '/sw',
+        skills: [],
+        provider: 'antigravity',
+        onPick: () => undefined,
+      }),
+    );
+    expect(screen.getByRole('option', { name: '/swarm' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '/kite-swarm' })).toBeInTheDocument();
+
+    rerender(
+      createElement(ComposerCommandMenu, {
+        query: '/sw',
+        skills: [],
+        provider: 'codex',
+        onPick: () => undefined,
+      }),
+    );
+    expect(screen.getByRole('option', { name: '/swarm' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '/kite-swarm' })).toBeNull();
+  });
+
+  it('submits /swarm verbatim via Enter and Send button on Antigravity threads and opens swarm/swarm_board', () => {
+    consumePendingSidecarRequest();
+    const sidecarEvents: OpenRightDockSidecarDetail[] = [];
+    const onSidecar = (ev: Event) => {
+      sidecarEvents.push((ev as CustomEvent<OpenRightDockSidecarDetail>).detail);
+    };
+    window.addEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, onSidecar);
+
+    const onSend = vi.fn();
+    const thread = railThread({
+      id: 'thread-agy-swarm',
+      title: 'AGY Swarm',
+      provider: 'antigravity',
+      workspaceId: 'ws-agy',
+      items: [],
+    });
+
+    function Harness({ initial }: { initial: string }) {
+      const [prompt, setPrompt] = useState(initial);
+      return createElement(SingleThreadPane, {
+        thread,
+        prompt,
+        onChangePrompt: setPrompt,
+        onSend,
+        workspaceId: 'ws-agy',
+        isFocused: true,
+        isMulti: false,
+        running: false,
+        attachments: [],
+        liveRunsCount: 0,
+        dynamicModels: [],
+        editingTitleId: null,
+        titleInput: '',
+        onFocus: () => undefined,
+        onClosePane: () => undefined,
+        onNewThread: () => undefined,
+        onStartRename: () => undefined,
+        onSaveRename: () => undefined,
+        onChangeTitleInput: () => undefined,
+        onCancelRename: () => undefined,
+        onStop: () => undefined,
+        onPickAttachments: () => undefined,
+        onStageFiles: () => undefined,
+        onStagePaths: () => undefined,
+        onRemoveAttachment: () => undefined,
+        onUpdateConfig: () => undefined,
+        onApprovalDecision: () => undefined,
+      });
+    }
+
+    try {
+      const view = render(createElement(Harness, { key: 'enter', initial: '/swarm audit auth' }));
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('textbox')).toHaveValue('/swarm audit auth');
+      expect(sidecarEvents).toEqual([
+        {
+          sidecarId: NATIVE_SWARM_SIDECAR_ID,
+          title: 'Swarm',
+          workspaceId: 'ws-agy',
+        },
+      ]);
+
+      onSend.mockClear();
+      sidecarEvents.length = 0;
+      view.rerender(createElement(Harness, { key: 'click', initial: '/swarm build api' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('textbox')).toHaveValue('/swarm build api');
+      expect(sidecarEvents).toEqual([
+        {
+          sidecarId: NATIVE_SWARM_SIDECAR_ID,
+          title: 'Swarm',
+          workspaceId: 'ws-agy',
+        },
+      ]);
+    } finally {
+      consumePendingSidecarRequest();
+      window.removeEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, onSidecar);
+    }
   });
 });

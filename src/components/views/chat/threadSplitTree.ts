@@ -147,6 +147,7 @@ export function buildTreeFromThreadIds(threadIds: readonly string[]): ThreadSpli
 export interface ValidateThreadTreeOptions {
   stripPickers?: boolean;
   allowedThreadIds?: Set<string>;
+  excludeThreadId?: (threadId: string) => boolean;
   maxPanes?: number;
 }
 
@@ -156,6 +157,7 @@ export function validateAndPruneTree(
 ): ThreadSplitNode | null {
   const stripPickers = options.stripPickers ?? false;
   const allowedThreadIds = options.allowedThreadIds;
+  const excludeThreadId = options.excludeThreadId;
   const maxPanes = options.maxPanes ?? MAX_THREAD_SPLIT_PANES;
   const seenThreadIds = new Set<string>();
   const seenLeafIds = new Set<string>();
@@ -171,6 +173,7 @@ export function validateAndPruneTree(
       const threadId = rawThreadId === '' ? null : rawThreadId;
 
       if (stripPickers && threadId === null) return null;
+      if (threadId !== null && excludeThreadId?.(threadId)) return null;
       if (threadId !== null && allowedThreadIds && !allowedThreadIds.has(threadId)) return null;
       if (threadId !== null) {
         if (seenThreadIds.has(threadId)) return null;

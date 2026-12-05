@@ -3444,3 +3444,63 @@ fn resolve_request_id_generates_unique_ids_when_missing_or_blank_and_preserves_e
     assert_eq!(explicit, "explicit-1");
 }
 
+#[test]
+fn show_action_targets_gui_and_argv_envelope_upserts_and_lists() {
+    assert!(super::server::is_gui_action_payload("show", &json!({})));
+    let payload = json!({
+        "pane": "wire-demo",
+        "title": "Wire Demo",
+        "blocks": [{ "type": "markdown", "text": "Rendered via wire" }]
+    })
+    .to_string();
+    let out = execute_argv_envelope(&json!({
+        "id": "test-show-upsert",
+        "from": "thread:th-wire-show",
+        "argv": ["kite", "dispatch", "agent", "show", "upsert", "--payload", payload],
+    }));
+    assert_eq!(out["exit"], json!(0), "show upsert failed: {out:?}");
+    assert_eq!(out["result"]["view"]["pane"], json!("wire-demo"));
+    assert_eq!(out["result"]["view"]["threadId"], json!("th-wire-show"));
+
+    let list_out = execute_argv_envelope(&json!({
+        "id": "test-show-list",
+        "from": "thread:th-wire-show",
+        "argv": ["kite", "dispatch", "agent", "show", "list"],
+    }));
+    assert_eq!(list_out["exit"], json!(0), "show list failed: {list_out:?}");
+    let views = list_out["result"]["views"].as_array().expect("views array");
+    assert!(views.iter().any(|v| v["pane"] == "wire-demo"));
+}
+
+#[test]
+fn multiplexed_swarm_call_never_falls_back_to_inherited_session_address() {
+    let stray_session = format!("session:dock-term-{}", uuid::Uuid::new_v4().simple());
+    let out = execute_argv_envelope(&json!({
+        "id": "test-mux-no-stray-session",
+        "from": stray_session,
+        "multiplexedDaemon": true,
+        "threadMode": true,
+        "argv": ["kite", "dispatch", "swarm", "post", "@coordinator [done]"],
+    }));
+    assert_ne!(
+        out["exit"],
+        json!(0),
+        "unresolved multiplexed swarm post must fail safely instead of posting into inherited terminal session: {out:?}"
+    );
+    let text = out.to_string();
+    assert!(
+        text.contains("Unable to correlate multiplexed caller thread"),
+        "expected correlation error message, got: {out:?}"
+    );
+    let created_stray = crate::persist::threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|t| t.get("id").and_then(Value::as_str) == Some(stray_session.as_str()));
+    assert!(
+        !created_stray,
+        "must NEVER create a bogus swarm thread for an inherited terminal session"
+    );
+}
+
+

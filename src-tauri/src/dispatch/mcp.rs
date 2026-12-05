@@ -76,6 +76,157 @@ fn normalize_workspace_arg(raw: &str) -> &'static str {
     }
 }
 
+fn kite_android_tool_definition() -> Value {
+    let mut props = serde_json::Map::new();
+    let part_a = json!({
+        "action": {
+            "type": "string",
+            "enum": [
+                "discover",
+                "emulator",
+                "open",
+                "launch",
+                "snapshot",
+                "act",
+                "batch",
+                "save_recipe",
+                "replay",
+                "screenshot",
+                "logs",
+                "errors",
+                "preview",
+                "takeover",
+                "resume",
+                "receipt"
+            ],
+            "description": "Android QA operation. Prefer discover -> open -> replay or batch(auto_save_intent) -> errors -> receipt; use emulator(op='start') for headless RightDock Device Hub mirroring and preview(op='list|session|render|state|settings') for Compose Preview."
+        },
+        "device": { "type": "string", "description": "Target ADB device serial (optional when exactly 1 device is online)." },
+        "avd": { "type": "string", "description": "AVD name for action='emulator' (op='start'|'stop'|'create'|'remove')." },
+        "profile": { "type": "string", "description": "AVD device profile ID for action='emulator' op='create' (discovered via op='profiles')." },
+        "op": {
+            "type": "string",
+            "enum": ["list", "start", "stop", "profiles", "create", "remove", "session", "render", "state", "settings"],
+            "description": "Subcommand for action='emulator' (list|start|stop|profiles|create|remove) or action='preview' (list|session|render|state|settings)."
+        },
+        "headless": { "type": "boolean", "default": true, "description": "Start AVD headless without an external OS window (default: true; mirrors inside RightDock Device Hub)." },
+        "windowed": { "type": "boolean", "default": false, "description": "Opt into an external OS emulator window instead of headless RightDock mirroring (default: false)." },
+        "cold": { "type": "boolean", "default": false, "description": "Cold-boot the emulator without loading a snapshot (action='emulator' op='start')." },
+        "force": { "type": "boolean", "default": false, "description": "Force-remove AVD metadata (action='emulator' op='remove')." },
+        "project_dir": { "type": "string", "description": "Absolute Android project root for action='preview' (op='list'|'session')." },
+        "reference": { "type": "string", "description": "Build reference for action='preview' (e.g. 'gradle://.?:app@debug')." },
+        "fqns": { "type": "array", "items": { "type": "string" }, "description": "Compose @Preview FQNs to render for action='preview' op='session'." },
+        "build_args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra build arguments forwarded to Compose Preview." },
+        "output_dir": { "type": "string", "description": "Optional output directory for rendered Compose Preview PNGs." },
+        "wait": { "type": "boolean", "default": true, "description": "Wait for Compose Preview render completion before returning (default: true)." },
+        "render": { "type": "boolean", "default": true, "description": "Trigger immediate render on action='preview' op='session' (default: true)." },
+        "all": { "type": "boolean", "default": false, "description": "Include local workspace module dependencies on action='preview' op='list'." },
+        "use_daemon": { "type": "boolean", "description": "Toggle Compose Preview renderer daemon setting (action='preview' op='settings')." },
+        "component_tree": { "type": "boolean", "description": "Toggle Compose Preview component tree export setting (action='preview' op='settings')." }
+    });
+    let part_b = json!({
+        "package": { "type": "string", "description": "Android application package ID (e.g. 'dev.kite.mobile')." },
+        "activity": { "type": "string", "description": "Optional Android Activity class name." },
+        "apk_path": { "type": "string", "description": "Local .apk path to install before launching (action='open')." },
+        "uri": { "type": "string", "description": "Deep link URI to open via am start ACTION_VIEW." },
+        "mode": {
+            "type": "string",
+            "enum": ["auto", "diff", "full", "interactive_only", "summary"],
+            "description": "Layout compression mode (default: 'auto' for semantic diff/stub reuse and per-app chrome factoring)."
+        },
+        "scope": { "type": "string", "description": "Optional subtree scope filter (e.g. 'main', 'dialog', '@aN')." },
+        "query": { "type": "string", "description": "Case-insensitive filter substring matching UI text, content-desc, resource-id, or role." },
+        "max_nodes": { "type": "integer", "description": "Hard cap on returned layout nodes (clamped 10..500; overflow spilled to CCR)." },
+        "on_screen_only": { "type": "boolean", "default": true, "description": "Filter layout nodes to on-screen bounds (default: true)." },
+        "fresh": { "type": "boolean", "description": "Bypass layout/screenshot dedup cache and emit a fresh capture." },
+        "background": { "type": "boolean", "default": false, "description": "Set true to skip auto-revealing the Device Hub or Compose Preview panel in RightDock." },
+        "annotate": { "type": "boolean", "default": false, "description": "Overlay numbered #N Set-of-Mark boxes onto the Android PNG screenshot." },
+        "only_errors": { "type": "boolean", "default": false, "description": "Filter logcat output to warning/error/fatal entries (*:W)." },
+        "lines": { "type": "integer", "default": 150, "description": "Maximum recent logcat lines to inspect (clamped 20..500)." },
+        "allow_multiple": { "type": "boolean", "default": false, "description": "Allow starting a second AVD when host RAM permits." },
+        "step": { "type": "object", "description": "Single UI step for action='act' ({ op: tap|long_press|fill|type|key|swipe|scroll|scroll_to|wait_for|assert_text|assert_absent|assert_package|assert_no_crashes|launch|stop_app|deep_link, ref?, resourceId?, contentDesc?, text?, box?, x?, y?, value?, key?, direction?, expected?, timeoutMs? })." },
+        "steps": { "type": "array", "items": { "type": "object" }, "description": "Ordered multi-step Android UI and assertion sequence for action='batch' or 'save_recipe'." },
+        "intent": { "type": "string", "description": "Recipe intent key (for action='replay' or 'save_recipe')." },
+        "auto_save_intent": { "type": "string", "description": "Optional recipe intent key to auto-save a verified Android batch as a parameterized replay recipe." },
+        "params": { "type": "object", "description": "Parameter bindings for action='replay'." },
+        "include_snapshot": { "type": "boolean", "default": true, "description": "Include an initial/post-action compressed Android layout snapshot (default: true)." },
+        "raw_json": { "type": "boolean", "default": false, "description": "Return raw unformatted JSON instead of compact plain-text MCP wire output." }
+    });
+    if let Value::Object(map) = part_a {
+        props.extend(map);
+    }
+    if let Value::Object(map) = part_b {
+        props.extend(map);
+    }
+    json!({
+        "name": "kite_android",
+        "description": "Control connected Android devices, headless AVDs (mirrored inside RightDock Device Hub), and Jetpack Compose Previews via android CLI + adb + plugin sidecars with kite-ctx layout compression, semantic layout diffs, Set-of-Mark #N annotated screenshots, logcat crushing, and deterministic replay recipes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": Value::Object(props),
+            "required": ["action"]
+        }
+    })
+}
+
+fn kite_show_tool_definition() -> Value {
+    json!({
+        "name": "kite_show",
+        "description": "Render interactive visual blocks inside Kite's RightDock Show canvas (or Browser export) for the active thread. Supports 14 block types: markdown, stats (1-8 KPIs), table (up to 5000 rows), chart (line|area|bar|donut), flow (1-60 nodes), sequence, mermaid, blueprint (living Mermaid flowchart synced to <pane>.mmd), image, compare, diff (patch or repo+base), log (user-approved shell tail), choice (>=2 options), and confirm. Reuse the same pane slug to update an existing view in place.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pane": {
+                    "type": "string",
+                    "description": "Lowercase view slug matching ^[a-z0-9][a-z0-9-]{0,39}$ (reusing the same pane updates the view in place)."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Short view title shown in the Show header and tab switcher."
+                },
+                "placement": {
+                    "type": "string",
+                    "enum": ["right", "down", "zoomed", "browser"],
+                    "default": "right",
+                    "description": "Target presentation surface: 'right' (RightDock Show tab), 'down' (compact layout), 'zoomed' (expanded RightDock), or 'browser' (self-contained HTML export)."
+                },
+                "url": {
+                    "type": "string",
+                    "description": "Optional related http(s) URL associated with the view."
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Optional working directory used for log commands."
+                },
+                "thread_id": {
+                    "type": "string",
+                    "description": "Optional target thread ID (defaults to calling KITE_ADDRESS thread:<id> or 'default')."
+                },
+                "blocks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Ordered visual blocks. Supported types: markdown {text}, stats {items:[{label,value,note?,delta?,good?,spark?}]}, table {columns,rows}, chart {kind:line|area|bar|donut,horizontal?,stacked?,percent?,show_values?,unit?,x?,y}, flow {direction?,nodes:[{id,label,kind?:box|round|decision}],edges?:[{from,to,label?}]}, sequence {actors?,messages:[{from,to,label?,reply?}|{note,over}]}, mermaid {text}, blueprint {text (flowchart|graph, max 1 per view)}, image {path|url,width?,caption?}, compare {before,after}, diff {patch|repo,base?}, log {command,every>=1,lines>=1}, choice {question?,options:[{label,preview?}]}, confirm {summary}.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "markdown", "stats", "table", "chart", "flow", "sequence",
+                                    "mermaid", "blueprint", "image", "compare", "diff",
+                                    "log", "choice", "confirm"
+                                ]
+                            }
+                        },
+                        "required": ["type"]
+                    }
+                }
+            },
+            "required": ["pane", "title", "blocks"]
+        }
+    })
+}
+
 /// Return the MCP tool catalog for `tools/list`.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
@@ -87,12 +238,12 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "Task prompt for a single subagent (or shared prompt when n > 1)."
+                        "description": "Task prompt for a single subagent (or shared prompt when n > 1; max 64000 chars)."
                     },
                     "tasks": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Multiple distinct task prompts to spawn in parallel (1..8 subagents)."
+                        "description": "Multiple distinct task prompts to spawn in parallel (1..8 subagents; max 64000 chars per task)."
                     },
                     "n": {
                         "type": "integer",
@@ -120,6 +271,10 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "enum": ["inherit", "share", "branch", "worktree"],
                         "description": "Workspace isolation mode ('inherit' shares current workspace; 'share'/'worktree'/'branch' creates an isolated git worktree)."
+                    },
+                    "workspace_path": {
+                        "type": "string",
+                        "description": "Optional explicit workspace directory path override (normally inherited automatically from the parent thread or workspace; never pass a plugin directory)."
                     },
                     "wait": {
                         "type": "boolean",
@@ -154,7 +309,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "message": {
                         "type": "string",
-                        "description": "Follow-up task or message to deliver to the subagent thread."
+                        "description": "Follow-up task or message to deliver to the subagent thread (max 64000 chars)."
                     },
                     "wait": {
                         "type": "boolean",
@@ -226,7 +381,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["title", "add", "post", "read", "wait", "status", "model", "kill", "channel"],
+                        "enum": ["title", "add", "post", "read", "wait", "status", "model", "kill", "channel", "view"],
                         "description": "Swarm subcommand to execute."
                     },
                     "title": {
@@ -236,6 +391,22 @@ pub fn tool_definitions() -> Vec<Value> {
                     "name": {
                         "type": "string",
                         "description": "Worker roster name (for action='add' | 'model' | 'kill' | 'channel')."
+                    },
+                    "n": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16,
+                        "description": "Number of homogeneous worker copies (<name>-1..n) to spawn for action='add'."
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Per-worker slice targets (<name>-1..k) for action='add', each combined with brief."
+                    },
+                    "system_role": {
+                        "type": "string",
+                        "enum": ["worker", "narrator", "monitor"],
+                        "description": "System role for spawned member (for action='add')."
                     },
                     "provider": {
                         "type": "string",
@@ -262,6 +433,14 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Initial assignment brief for worker (for action='add')."
                     },
+                    "view_json": {
+                        "type": ["object", "string"],
+                        "description": "Structured Overview JSON payload (<= 64 KB) for action='view'."
+                    },
+                    "view_html": {
+                        "type": "string",
+                        "description": "Optional sandboxed HTML Overview payload (<= 64 KB) for action='view'."
+                    },
                     "members": {
                         "type": "array",
                         "description": "Batch worker definitions for action='add'. Each entry is added in order.",
@@ -270,6 +449,9 @@ pub fn tool_definitions() -> Vec<Value> {
                             "properties": {
                                 "name": { "type": "string" },
                                 "role": { "type": "string" },
+                                "system_role": { "type": "string", "enum": ["worker", "narrator", "monitor"] },
+                                "n": { "type": "integer", "minimum": 1, "maximum": 16 },
+                                "tasks": { "type": "array", "items": { "type": "string" } },
                                 "provider": { "type": "string" },
                                 "model": { "type": "string" },
                                 "effort": { "type": "string" },
@@ -310,14 +492,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_thread",
-            "description": "List, search, read, or launch top-level Kite threads without blowing context.",
+            "description": "List, search, or read Kite threads, or launch a separate user-requested top-level conversation. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ["list", "search", "read", "launch"],
-                        "description": "Thread service operation."
+                        "description": "Thread service operation ('launch' creates a visible top-level sidebar thread on the workspace main model and is reserved strictly for explicit user requests for a separate conversation)."
                     },
                     "query": {
                         "type": "string",
@@ -392,28 +574,36 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_memory",
-            "description": "Read, add, or search agent memory.txt (target='agent') or shared user.txt (target='user'), enforcing memory_budget.",
+            "description": "Read, add, search, forget facts, or manage topic markdown notes in agent memory (MEMORY.md / memory/<topic>.md) or shared user.txt, enforcing memory_budget.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read", "add", "search"],
+                        "enum": ["read", "add", "search", "forget_fact", "write_topic", "list_topics"],
                         "description": "Memory operation."
                     },
                     "target": {
                         "type": "string",
                         "enum": ["agent", "user"],
                         "default": "agent",
-                        "description": "Memory target: 'agent' (caller memory.txt) or 'user' (shared user.txt)."
+                        "description": "Memory target: 'agent' (caller memory) or 'user' (shared user.txt)."
                     },
                     "text": {
                         "type": "string",
-                        "description": "Fact or note to append (for action='add')."
+                        "description": "Fact or note to append (for action='add') or topic markdown body (for action='write_topic')."
                     },
                     "query": {
                         "type": "string",
-                        "description": "Search query (for action='search')."
+                        "description": "Search query (for action='search') or fact query to forget (for action='forget_fact')."
+                    },
+                    "slug": {
+                        "type": "string",
+                        "description": "Topic slug for memory/<slug>.md (for action='write_topic')."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Topic markdown content (for action='write_topic')."
                     },
                     "agent_id": {
                         "type": "string",
@@ -425,6 +615,63 @@ pub fn tool_definitions() -> Vec<Value> {
                         "maximum": 200,
                         "description": "Maximum matching lines to return (for action='search')."
                     }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "kite_agent_items",
+            "description": "List, create, update, or answer per-agent work items and structured Needs You decision prompts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "update", "answer"],
+                        "description": "Work item operation."
+                    },
+                    "agent_id": { "type": "string", "description": "Optional agent ID (defaults to caller KITE_AGENT_ID)." },
+                    "item_id": { "type": "string", "description": "Work item ID (for update/answer)." },
+                    "title": { "type": "string", "description": "Deliverable title (for create/update)." },
+                    "description": { "type": "string", "description": "Deliverable summary/details." },
+                    "status": {
+                        "type": "string",
+                        "enum": ["planned", "working", "waiting", "needs_you", "done", "canceled"],
+                        "description": "Work item lifecycle status."
+                    },
+                    "question": { "type": "string", "description": "Decision prompt shown to the builder when status is needs_you." },
+                    "options": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Structured quick-reply choices ({ id, label, description, recommended })."
+                    },
+                    "option_id": { "type": "string", "description": "Selected option ID (for action='answer')." },
+                    "answer": { "type": "string", "description": "Answer text (for action='answer')." },
+                    "wait_note": { "type": "string", "description": "Note explaining external blocker when waiting." },
+                    "linked_thread_id": { "type": "string", "description": "Optional linked thread ID (auto-filled from KITE_ADDRESS on create if omitted)." },
+                    "external_url": { "type": "string", "description": "Optional related PR, issue, or external URL." },
+                    "expected_version": { "type": "integer", "description": "Optimistic concurrency version." }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "kite_agent_suggest",
+            "description": "List, emit, or dismiss proactive Look-Around suggestions for an agent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "dismiss"],
+                        "description": "Suggestion operation."
+                    },
+                    "agent_id": { "type": "string", "description": "Optional agent ID (defaults to caller KITE_AGENT_ID)." },
+                    "suggestion_id": { "type": "string", "description": "Suggestion ID (for dismiss)." },
+                    "title": { "type": "string", "description": "Short suggestion title (for create)." },
+                    "why": { "type": "string", "description": "Rationale explaining why this matters now (for create)." },
+                    "ask": { "type": "string", "description": "Suggested kickoff prompt if accepted (for create)." },
+                    "link": { "type": "string", "description": "Optional related URL or path." }
                 },
                 "required": ["action"]
             }
@@ -603,40 +850,248 @@ pub fn tool_definitions() -> Vec<Value> {
                             "errors",
                             "screenshot",
                             "eval",
+                            "emulate",
+                            "storage",
+                            "metrics",
                             "takeover",
-                            "resume"
+                            "resume",
+                            "receipt"
                         ],
-                        "description": "Browser operation. Prefer discover -> open -> snapshot(mode='auto') -> batch -> errors; use screenshot only for visual checks."
+                        "description": "Browser operation. open returns an initial compressed AX snapshot + availableRecipes in 1 turn; prefer discover -> open -> replay or batch(autoSaveIntent) -> errors -> receipt; use screenshot only for visual checks."
                     },
                     "url": { "type": "string", "description": "Target URL (for action='open')." },
                     "surface_id": { "type": "string", "description": "Target browser tab/surface ID." },
                     "mode": {
                         "type": "string",
-                        "enum": ["auto", "diff", "full", "stub"],
-                        "description": "AX snapshot compression mode (default: 'auto' for semantic diff/stub reuse)."
+                        "enum": ["auto", "diff", "full", "interactive_only", "summary"],
+                        "description": "AX snapshot compression mode (default: 'auto' for semantic diff/stub reuse; use 'interactive_only' for action-heavy views or 'summary' for page orientation)."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional subtree scope for snapshot/open (e.g. 'main', 'dialog', 'navigation', or '@eN')."
+                    },
+                    "viewport_only": {
+                        "type": "boolean",
+                        "description": "Filter AX snapshot nodes to viewport-visible interactive elements plus landmarks (default: false)."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Case-insensitive filter substring matching AX snapshot node name, value, or role."
+                    },
+                    "max_nodes": {
+                        "type": "integer",
+                        "description": "Hard cap on returned AX snapshot nodes (clamped 10..500; overflow spilled to CCR)."
+                    },
+                    "include_headers": {
+                        "type": "boolean",
+                        "description": "Include raw request/response headers in action='network'/'errors' (default: false)."
+                    },
+                    "only_errors": {
+                        "type": "boolean",
+                        "description": "Return only failed or >=400 requests in action='network' (default: false)."
+                    },
+                    "raw_json": {
+                        "type": "boolean",
+                        "description": "Return raw unformatted JSON instead of compact plain-text MCP wire output (default: false)."
+                    },
+                    "color_scheme": {
+                        "type": "string",
+                        "enum": ["dark", "light", "no-preference"],
+                        "description": "Emulated prefers-color-scheme media feature for action='emulate'."
+                    },
+                    "reduced_motion": {
+                        "type": "string",
+                        "enum": ["reduce", "no-preference"],
+                        "description": "Emulated prefers-reduced-motion media feature for action='emulate'."
+                    },
+                    "offline": {
+                        "type": "boolean",
+                        "description": "Simulate offline network state for action='emulate'."
+                    },
+                    "latency_ms": {
+                        "type": "number",
+                        "description": "Simulated network latency in ms for action='emulate'."
+                    },
+                    "download_kbps": {
+                        "type": "number",
+                        "description": "Simulated download throughput cap in Kbps for action='emulate'."
+                    },
+                    "upload_kbps": {
+                        "type": "number",
+                        "description": "Simulated upload throughput cap in Kbps for action='emulate'."
+                    },
+                    "reset": {
+                        "type": "boolean",
+                        "description": "Reset media/network emulation back to defaults for action='emulate'."
+                    },
+                    "op": {
+                        "type": "string",
+                        "enum": ["get", "clear"],
+                        "description": "Operation for action='storage' (default: 'get')."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["all", "cookies", "local", "session"],
+                        "description": "Storage scope for action='storage' (default: 'all')."
                     },
                     "fresh": { "type": "boolean", "description": "Bypass snapshot cache and emit a fresh full AX snapshot." },
+                    "wait_until": {
+                        "type": "string",
+                        "enum": ["none", "domcontentloaded", "load", "networkidle"],
+                        "description": "Deterministic load readiness barrier for action='open' (default: 'load')."
+                    },
                     "step": {
                         "type": "object",
-                        "description": "Single action step for action='act' ({ op: click|fill|type|press|hover|scroll|select|wait_for|assert_text|assert_url|assert_no_errors, ref?, selector?, value?, text?, key? })."
+                        "description": "Single action step for action='act' ({ op: click|right_click|fill|type|press|hover|scroll|select|drag|upload|dialog|extract|wait_for|assert_text|assert_url|assert_no_errors, ref?, selector?, value?, text?, key?, networkIdleMs?, hidden?, loadState? })."
                     },
                     "steps": {
                         "type": "array",
                         "items": { "type": "object" },
-                        "description": "Ordered multi-step action and assertion sequence for action='batch' or 'save_recipe'."
+                        "description": "Ordered multi-step action and assertion sequence (supports click, right_click, fill, type, press, hover, scroll, select, drag, upload, dialog, extract, wait_for, assert_*) for action='batch' or 'save_recipe'."
                     },
                     "intent": { "type": "string", "description": "Recipe intent key (for action='replay' or 'save_recipe')." },
+                    "auto_save_intent": { "type": "string", "description": "Optional recipe intent key to auto-save a verified batch as a reusable 0-token replay recipe." },
                     "params": { "type": "object", "description": "Parameter bindings for action='replay'." },
                     "script": { "type": "string", "description": "JavaScript expression (for action='eval', subject to browser policy)." },
-                    "background": { "type": "boolean", "default": true, "description": "Keep tab in background without stealing user focus (for action='open')." },
-                    "isolated": { "type": "boolean", "default": false, "description": "Use an isolated ephemeral browser profile (for action='open')." },
+                    "wait_for_approval": { "type": "boolean", "default": true, "description": "When blocked by an `ask` policy rule, wait for the user's RightDock approval decision instead of failing immediately." },
+                    "background": { "type": "boolean", "default": false, "description": "Set true to keep tab hidden in background; default false reveals the live tab safely inside RightDock so the user can watch." },
+                    "isolated": { "type": "boolean", "default": false, "description": "Use an isolated InPrivate browser profile (for action='open')." },
+                    "quiet_overlay": { "type": "boolean", "default": false, "description": "Suppress the in-page live agent activity pulse overlay during a batch run." },
                     "format": { "type": "string", "enum": ["jpeg", "png"], "description": "Screenshot encoding format (default: 'jpeg')." },
+                    "annotate": { "type": "boolean", "default": false, "description": "Overlay numbered `@eN` Set-of-Mark boxes onto the captured screenshot." },
+                    "max_edge": { "type": "integer", "default": 1024, "description": "Maximum image dimension in pixels for cost-capped screenshots (default: 1024)." },
                     "width": { "type": "integer", "description": "Viewport emulation width in CSS pixels." },
                     "height": { "type": "integer", "description": "Viewport emulation height in CSS pixels." },
                     "workspace_id": { "type": "string", "description": "Optional workspace identifier." },
-                    "include_snapshot": { "type": "boolean", "default": true, "description": "Include a compressed post-action AX diff snapshot (default: true)." }
+                    "include_snapshot": { "type": "boolean", "default": true, "description": "Include an initial/post-action compressed AX snapshot (default: true)." }
                 },
                 "required": ["action"]
+            }
+        }),
+        kite_android_tool_definition(),
+        kite_show_tool_definition(),
+        json!({
+            "name": "kite_batch_search",
+            "description": "Run up to 20 concurrent text, regex, glob, fuzzy, read-only git, or codegraph queries in one call under an 8.8 KB UTF-8 inline cap with automatic CCR FTS5 spillover.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string", "description": "Optional base working directory." },
+                    "queries": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": { "type": "string", "enum": ["text", "regex", "glob", "fuzzy", "git", "codegraph"] },
+                                "pattern": { "type": "string" },
+                                "path": { "type": "string" },
+                                "glob": { "type": "string" },
+                                "fileType": { "type": "string" },
+                                "multiline": { "type": "boolean" },
+                                "outputMode": { "type": "string", "enum": ["content", "files_with_matches", "count"] },
+                                "sortBy": { "type": "string", "enum": ["path", "mtime"] },
+                                "caseSensitive": { "type": "boolean" },
+                                "contextLines": { "type": "integer", "minimum": 0, "maximum": 10 },
+                                "maxResults": { "type": "integer", "minimum": 1, "maximum": 200 }
+                            },
+                            "required": ["type", "pattern"]
+                        }
+                    },
+                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 }
+                },
+                "required": ["queries"]
+            }
+        }),
+        json!({
+            "name": "kite_outline",
+            "description": "Extract compact [start-end] multi-language symbol outlines across up to 40 files in one call under an 8.8 KB UTF-8 budget with session read_cache deduplication.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string", "description": "Optional base working directory." },
+                    "paths": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 40,
+                        "items": { "type": "string" }
+                    },
+                    "maxBytes": { "type": "integer", "minimum": 1000, "maximum": 8800 },
+                    "fresh": { "type": "boolean", "description": "Bypass session outline cache." }
+                },
+                "required": ["paths"]
+            }
+        }),
+        json!({
+            "name": "kite_read_slices",
+            "description": "Combine multi-file symbol outlines and targeted line slices in one call under an 8.8 KB UTF-8 budget with session read_cache stubs and post-edit unified diff deltas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string", "description": "Optional base working directory." },
+                    "outlines": {
+                        "type": "array",
+                        "maxItems": 40,
+                        "items": { "type": "string" }
+                    },
+                    "slices": {
+                        "type": "array",
+                        "maxItems": 30,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "ranges": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "array",
+                                        "items": { "type": "integer" }
+                                    }
+                                }
+                            },
+                            "required": ["path", "ranges"]
+                        }
+                    },
+                    "lineRanges": {
+                        "type": "array",
+                        "maxItems": 30,
+                        "items": { "type": "string" },
+                        "description": "Shorthand specs like 'src/lib.rs:10-40,80-110'."
+                    },
+                    "maxBytes": { "type": "integer", "minimum": 1000, "maximum": 8800 },
+                    "fresh": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "kite_run_checks",
+            "description": "Run up to 12 independent build, lint, test, or diagnostic commands concurrently with Windows native execution optimization, Head-Tail failure folding under 8.8 KB UTF-8, and automatic CCR FTS5 spill.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string", "description": "Optional default working directory." },
+                    "commands": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 12,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "command": { "type": "string" },
+                                "cwd": { "type": "string" },
+                                "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 }
+                            },
+                            "required": ["command"]
+                        }
+                    },
+                    "concurrency": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 },
+                    "outputMode": { "type": "string", "enum": ["compact", "full"] },
+                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 }
+                },
+                "required": ["commands"]
             }
         }),
     ]
@@ -802,11 +1257,7 @@ impl ToolPermissions {
             })
             .unwrap_or_default();
         let authorized_roots = std::env::var_os("KITE_AUTHORIZED_ROOTS")
-            .map(|raw| {
-                std::env::split_paths(&raw)
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .collect()
-            })
+            .map(|raw| parse_authorized_roots_env(&raw))
             .unwrap_or_default();
         Self {
             agent_id,
@@ -821,13 +1272,19 @@ impl ToolPermissions {
 
     pub fn tool_family_for_name(tool_name: &str) -> &'static str {
         match tool_name {
-            "kite_tasks" => "tasks",
-            "kite_ctx" => "ctx",
+            "kite_tasks" | "kite_agent_items" => "tasks",
+            "kite_ctx"
+            | "kite_batch_search"
+            | "kite_outline"
+            | "kite_read_slices"
+            | "kite_run_checks" => "ctx",
             "kite_diff" => "diff",
             "kite_browser" => "browser",
+            "kite_android" => "android",
+            "kite_show" => "show",
             "kite_memory" => "memory",
             "kite_thread" => "thread",
-            "kite_routine" => "routine",
+            "kite_routine" | "kite_agent_suggest" => "routine",
             "kite_teammate" => "teammate",
             "kite_subagent_run"
             | "kite_subagent_send"
@@ -895,7 +1352,7 @@ impl ToolPermissions {
                 self.is_plugin_disabled("memory")
                     || self.is_plugin_disabled("kite-memory")
             }
-            "kite_routine" => {
+            "kite_routine" | "kite_agent_suggest" => {
                 self.is_plugin_disabled("routine")
                     || self.is_plugin_disabled("routines")
                     || self.is_plugin_disabled("kite-routine")
@@ -905,13 +1362,25 @@ impl ToolPermissions {
                     || self.is_plugin_disabled("teammates")
                     || self.is_plugin_disabled("kite-teammate")
             }
-            "kite_tasks" => {
+            "kite_tasks" | "kite_agent_items" => {
                 self.is_plugin_disabled("tasks") || self.is_plugin_disabled("kite-tasks")
             }
-            "kite_ctx" => self.is_plugin_disabled("ctx") || self.is_plugin_disabled("kite-ctx"),
+            "kite_ctx"
+            | "kite_batch_search"
+            | "kite_outline"
+            | "kite_read_slices"
+            | "kite_run_checks" => {
+                self.is_plugin_disabled("ctx") || self.is_plugin_disabled("kite-ctx")
+            }
             "kite_diff" => self.is_plugin_disabled("diff") || self.is_plugin_disabled("kite-diff"),
             "kite_browser" => {
                 self.is_plugin_disabled("browser") || self.is_plugin_disabled("kite-browser")
+            }
+            "kite_android" => {
+                self.is_plugin_disabled("android") || self.is_plugin_disabled("kite-android")
+            }
+            "kite_show" => {
+                self.is_plugin_disabled("show") || self.is_plugin_disabled("kite-show")
             }
             _ => false,
         };
@@ -975,9 +1444,63 @@ impl ToolPermissions {
 
     pub fn check_call_permissions(&self, tool_name: &str, args: &Value) -> Result<(), String> {
         self.is_tool_allowed(tool_name)?;
-        if matches!(tool_name, "kite_ctx" | "kite_diff") {
+        if matches!(
+            tool_name,
+            "kite_ctx"
+                | "kite_diff"
+                | "kite_batch_search"
+                | "kite_outline"
+                | "kite_read_slices"
+                | "kite_run_checks"
+        ) {
             if let Some(path) = args.get("path").and_then(Value::as_str) {
                 self.validate_path_against_places(path)?;
+            }
+            if let Some(cwd) = args.get("cwd").and_then(Value::as_str) {
+                self.validate_path_against_places(cwd)?;
+            }
+            if let Some(paths) = args.get("paths").and_then(Value::as_array) {
+                for p in paths.iter().filter_map(Value::as_str) {
+                    self.validate_path_against_places(p)?;
+                }
+            }
+            if let Some(outlines) = args.get("outlines").and_then(Value::as_array) {
+                for p in outlines.iter().filter_map(Value::as_str) {
+                    self.validate_path_against_places(p)?;
+                }
+            }
+            if let Some(queries) = args.get("queries").and_then(Value::as_array) {
+                for q in queries {
+                    if let Some(p) = q.get("path").and_then(Value::as_str) {
+                        self.validate_path_against_places(p)?;
+                    }
+                }
+            }
+            if let Some(commands) = args.get("commands").and_then(Value::as_array) {
+                for c in commands {
+                    if let Some(p) = c.get("cwd").and_then(Value::as_str) {
+                        self.validate_path_against_places(p)?;
+                    }
+                }
+            }
+            if let Some(slices) = args.get("slices").and_then(Value::as_array) {
+                for s in slices {
+                    if let Some(p) = s.get("path").and_then(Value::as_str) {
+                        self.validate_path_against_places(p)?;
+                    }
+                }
+            }
+            if let Some(ranges) = args
+                .get("lineRanges")
+                .or_else(|| args.get("line_ranges"))
+                .and_then(Value::as_array)
+            {
+                for raw in ranges.iter().filter_map(Value::as_str) {
+                    let path_to_check = kite_ctx::parse_line_range_spec(raw)
+                        .map(|spec| spec.path)
+                        .unwrap_or_else(|| raw.to_string());
+                    self.validate_path_against_places(&path_to_check)?;
+                }
             }
         }
         Ok(())
@@ -1055,15 +1578,78 @@ pub(crate) fn record_mcp_policy_denial_at(
 }
 
 /// Return the MCP tool catalog filtered by caller [`ToolPermissions`].
-pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
+/// Recursively strip numeric/array range keywords (`minimum`, `maximum`, `minItems`, `maxItems`)
+/// from a JSON Schema object for strict JSON-Schema-subset hosts (`--schema-compat=minimal`).
+pub fn strip_schema_compat_keywords(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            map.remove("minimum");
+            map.remove("maximum");
+            map.remove("minItems");
+            map.remove("maxItems");
+            for child in map.values_mut() {
+                strip_schema_compat_keywords(child);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                strip_schema_compat_keywords(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn tool_definitions_for_with_options(
+    perms: &ToolPermissions,
+    allow_tools: Option<&[String]>,
+    schema_compat_minimal: bool,
+) -> Vec<Value> {
     tool_definitions()
         .into_iter()
         .filter(|tool| {
-            tool.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| perms.is_tool_allowed(name).is_ok())
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                return false;
+            };
+            if perms.is_tool_allowed(name).is_err() {
+                return false;
+            }
+            if let Some(subset) = allow_tools {
+                if !subset.is_empty()
+                    && !subset
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(name))
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|mut tool| {
+            if schema_compat_minimal {
+                if let Some(schema) = tool.get_mut("inputSchema") {
+                    strip_schema_compat_keywords(schema);
+                }
+            }
+            tool
         })
         .collect()
+}
+
+pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
+    let env_subset: Option<Vec<String>> = std::env::var("KITE_MCP_TOOLS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let minimal = std::env::var("KITE_MCP_SCHEMA_COMPAT")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("minimal"));
+    tool_definitions_for_with_options(perms, env_subset.as_deref(), minimal)
 }
 
 fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
@@ -1192,6 +1778,17 @@ pub fn build_subagent_run_argv(args: &Value) -> Result<Vec<String>, String> {
         argv.push("--workspace".to_string());
         argv.push(normalize_workspace_arg(workspace).to_string());
     }
+    if let Some(ws_path) = args
+        .get("workspace_path")
+        .or_else(|| args.get("workspacePath"))
+        .or_else(|| args.get("cwd"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--cwd".to_string());
+        argv.push(ws_path.to_string());
+    }
     if let Some(parent_raw) = args
         .get("parent_thread_id")
         .or_else(|| args.get("parentThreadId"))
@@ -1270,13 +1867,29 @@ fn build_swarm_add_member_argv(member: &Value, default_override_stack: bool) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Swarm member requires a non-empty 'name'.".to_string())?;
+    let tasks: Vec<String> = member
+        .get("tasks")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let brief = member
         .get("brief")
         .or_else(|| member.get("message"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Swarm member '{name}' requires a non-empty 'brief'."))?;
+        .filter(|s| !s.is_empty());
+    if brief.is_none() && tasks.is_empty() {
+        return Err(format!(
+            "Swarm member '{name}' requires a non-empty 'brief' or 'tasks'."
+        ));
+    }
 
     let mut argv = vec![
         "kite".to_string(),
@@ -1331,6 +1944,16 @@ fn build_swarm_add_member_argv(member: &Value, default_override_stack: bool) -> 
         argv.push("--role".to_string());
         argv.push(role.to_string());
     }
+    if let Some(system_role) = member
+        .get("system_role")
+        .or_else(|| member.get("systemRole"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--system-role".to_string());
+        argv.push(system_role.to_string());
+    }
     if let Some(channel) = member
         .get("channel")
         .and_then(Value::as_str)
@@ -1340,6 +1963,27 @@ fn build_swarm_add_member_argv(member: &Value, default_override_stack: bool) -> 
         argv.push("--channel".to_string());
         argv.push(channel.to_string());
     }
+    if let Some(fork) = member
+        .get("fork")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--fork".to_string());
+        argv.push(fork.to_string());
+    }
+    if let Some(n) = member
+        .get("n")
+        .or_else(|| member.get("count"))
+        .and_then(Value::as_u64)
+    {
+        argv.push("--n".to_string());
+        argv.push(n.to_string());
+    }
+    for task in &tasks {
+        argv.push("--task".to_string());
+        argv.push(task.clone());
+    }
     let override_stack = member
         .get("override_stack")
         .or_else(|| member.get("overrideStack"))
@@ -1348,8 +1992,10 @@ fn build_swarm_add_member_argv(member: &Value, default_override_stack: bool) -> 
     if override_stack {
         argv.push("--override-stack".to_string());
     }
-    argv.push("--brief".to_string());
-    argv.push(brief.to_string());
+    if let Some(brief_text) = brief {
+        argv.push("--brief".to_string());
+        argv.push(brief_text.to_string());
+    }
     Ok(argv)
 }
 
@@ -1362,6 +2008,1098 @@ pub fn call_tool_with<'a>(
     call_tool_with_permissions(name, args, &ToolPermissions::default(), runner)
 }
 
+fn format_compact_host_facts(hf: &Value) -> String {
+    let visited = hf
+        .get("visitedOrigins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let blocked = hf
+        .get("blockedOrigins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let ce = hf.get("consoleErrorCount").and_then(Value::as_u64).unwrap_or(0);
+    let ne = hf.get("networkErrorCount").and_then(Value::as_u64).unwrap_or(0);
+    let paused = hf.get("pausedForAuth").and_then(Value::as_bool).unwrap_or(false);
+    let pending = hf.get("pendingApprovals").and_then(Value::as_u64).unwrap_or(0);
+    let shot = hf.get("lastScreenshotSha256").and_then(Value::as_str);
+    let dlg = hf
+        .get("activeDialog")
+        .and_then(|d| d.get("dialogType").or_else(|| d.get("kind")).and_then(Value::as_str));
+
+    let mut line = format!("hostFacts: visited=[{visited}] errors=console:{ce}/net:{ne}");
+    if !blocked.is_empty() {
+        line.push_str(&format!(" blocked=[{blocked}]"));
+    }
+    if paused {
+        line.push_str(" paused=true");
+    }
+    if pending > 0 {
+        line.push_str(&format!(" pendingApprovals={pending}"));
+    }
+    if let Some(dtype) = dlg {
+        line.push_str(&format!(" dialog={dtype}"));
+    }
+    if let Some(sha) = shot {
+        let short_sha: String = sha.chars().take(12).collect();
+        line.push_str(&format!(" shot={short_sha}"));
+    }
+    if let Some(nav_err) = hf.get("navigationError").and_then(|e| e.get("code")).and_then(Value::as_str) {
+        line.push_str(&format!(" navError={nav_err}"));
+    }
+    if let Some(popups) = hf.get("spawnedPopups").and_then(Value::as_array) {
+        let ids: Vec<&str> = popups.iter().filter_map(Value::as_str).collect();
+        if !ids.is_empty() {
+            line.push_str(&format!(" popups=[{}]", ids.join(", ")));
+        }
+    }
+    line
+}
+
+fn format_compact_snapshot_block(snap: &Value) -> String {
+    let outcome = snap.get("outcome").and_then(Value::as_str).unwrap_or("unknown");
+    let url = snap.get("url").and_then(Value::as_str).unwrap_or("");
+    let title = snap.get("title").and_then(Value::as_str).unwrap_or("").trim();
+    let refs = snap.get("refCount").and_then(Value::as_u64).unwrap_or(0);
+    let nodes = snap.get("nodeCount").and_then(Value::as_u64).unwrap_or(0);
+    let raw = snap.get("rawTokens").and_then(Value::as_u64).unwrap_or(0);
+    let deliv = snap.get("deliveredTokens").and_then(Value::as_u64).unwrap_or(0);
+    let pct = if raw > 0 && raw > deliv {
+        ((raw - deliv) * 100) / raw
+    } else {
+        0
+    };
+    let mut header = format!("outcome={outcome} url={url}");
+    if !title.is_empty() {
+        header.push_str(&format!(" title=\"{title}\""));
+    }
+    header.push_str(&format!(" refs={refs} nodes={nodes} tokens={raw}->{deliv} ({pct}% saved)"));
+    if let Some(ccr) = snap.get("ccrHash").and_then(Value::as_str) {
+        header.push_str(&format!(" ccr={ccr}"));
+    }
+    if let Some(body) = snap.get("snapshot").and_then(Value::as_str) {
+        if !body.is_empty() {
+            header.push('\n');
+            header.push_str(body);
+        }
+    }
+    header
+}
+
+fn append_host_facts_line(out: &mut String, parsed: &Value) {
+    if let Some(hf) = parsed.get("hostFacts") {
+        if !hf.is_null() {
+            out.push('\n');
+            out.push_str(&format_compact_host_facts(hf));
+        }
+    }
+}
+
+fn format_compact_android_host_facts(hf: &Value) -> String {
+    let serial = hf.get("deviceSerial").and_then(Value::as_str).unwrap_or("-");
+    let pkg = hf
+        .get("currentPackage")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown.app");
+    let act = hf
+        .get("currentActivity")
+        .and_then(Value::as_str)
+        .unwrap_or("Main");
+    let visited = hf
+        .get("visitedScreens")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let crashes = hf.get("crashCount").and_then(Value::as_u64).unwrap_or(0);
+    let paused = hf
+        .get("pausedForAuth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let takeover = hf
+        .get("takeoverRequested")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let shot = hf.get("lastScreenshotSha256").and_then(Value::as_str);
+
+    let mut line =
+        format!("hostFacts: device={serial} app={pkg}/{act} visited=[{visited}] crashes={crashes}");
+    if paused {
+        let kind = hf
+            .get("sensitiveKind")
+            .and_then(Value::as_str)
+            .unwrap_or("sensitive");
+        line.push_str(&format!(" paused={kind}"));
+    }
+    if takeover {
+        line.push_str(" takeover=true");
+    }
+    if let Some(sha) = shot {
+        let short_sha: String = sha.chars().take(12).collect();
+        line.push_str(&format!(" shot={short_sha}"));
+    }
+    if let Some(nav_err) = hf.get("navigationError").and_then(|e| e.get("code")).and_then(Value::as_str) {
+        line.push_str(&format!(" navError={nav_err}"));
+    }
+    if let Some(popups) = hf.get("spawnedPopups").and_then(Value::as_array) {
+        let ids: Vec<&str> = popups.iter().filter_map(Value::as_str).collect();
+        if !ids.is_empty() {
+            line.push_str(&format!(" popups=[{}]", ids.join(", ")));
+        }
+    }
+    line
+}
+
+fn append_android_host_facts_line(out: &mut String, parsed: &Value) {
+    if let Some(hf) = parsed.get("hostFacts") {
+        if !hf.is_null() {
+            out.push('\n');
+            out.push_str(&format_compact_android_host_facts(hf));
+        }
+    }
+}
+
+fn format_compact_android_snapshot_block(snap: &Value) -> String {
+    let outcome = snap
+        .get("outcome")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let route = snap.get("route").and_then(Value::as_str).unwrap_or("");
+    let pkg = snap.get("package").and_then(Value::as_str).unwrap_or("");
+    let act = snap.get("activity").and_then(Value::as_str).unwrap_or("");
+    let refs = snap.get("refCount").and_then(Value::as_u64).unwrap_or(0);
+    let nodes = snap.get("nodeCount").and_then(Value::as_u64).unwrap_or(0);
+    let raw = snap.get("rawTokens").and_then(Value::as_u64).unwrap_or(0);
+    let deliv = snap
+        .get("deliveredTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let pct = if raw > 0 && raw > deliv {
+        ((raw - deliv) * 100) / raw
+    } else {
+        0
+    };
+    let mut header = format!("outcome={outcome}");
+    if !route.is_empty() {
+        header.push_str(&format!(" route={route}"));
+    } else if !pkg.is_empty() {
+        header.push_str(&format!(" app={pkg}/{act}"));
+    }
+    header.push_str(&format!(
+        " refs={refs} nodes={nodes} tokens={raw}->{deliv} ({pct}% saved)"
+    ));
+    if let Some(ccr) = snap.get("ccrHash").and_then(Value::as_str) {
+        header.push_str(&format!(" ccr={ccr}"));
+    }
+    if let Some(body) = snap.get("snapshot").and_then(Value::as_str) {
+        if !body.is_empty() {
+            header.push('\n');
+            header.push_str(body);
+        }
+    }
+    header
+}
+
+fn format_compact_android_mcp_output(action: &str, parsed: &Value) -> Option<String> {
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let serial = parsed
+        .get("deviceSerial")
+        .and_then(Value::as_str)
+        .unwrap_or("-");
+
+    match action {
+        "discover" => {
+            let devs = parsed.get("devices").and_then(Value::as_array);
+            let avds = parsed.get("avds").and_then(Value::as_array);
+            let mut out = format!(
+                "[android:discover] devices={} avds={} recipes={}",
+                devs.map_or(0, Vec::len),
+                avds.map_or(0, Vec::len),
+                parsed.get("recipeCount").and_then(Value::as_u64).unwrap_or(0),
+            );
+            if let Some(arr) = devs {
+                for d in arr {
+                    let ds = d.get("serial").and_then(Value::as_str).unwrap_or("-");
+                    let st = d.get("state").and_then(Value::as_str).unwrap_or("-");
+                    let model = d.get("model").and_then(Value::as_str).unwrap_or("");
+                    out.push_str(&format!("\n  device {ds} state={st} model={model}"));
+                }
+            }
+            if let Some(arr) = avds {
+                let names: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                if !names.is_empty() {
+                    out.push_str(&format!("\n  avds: {}", names.join(", ")));
+                }
+            }
+            Some(out)
+        }
+        "emulator" => {
+            let op = parsed.get("op").and_then(Value::as_str).unwrap_or("list");
+            let mut out = format!("[android:emulator:{op}] device={serial}");
+            if let Some(avd) = parsed.get("avd").and_then(Value::as_str) {
+                out.push_str(&format!(" avd={avd}"));
+            }
+            if let Some(profile) = parsed.get("profile").and_then(Value::as_str) {
+                out.push_str(&format!(" profile={profile}"));
+            }
+            if let Some(via) = parsed.get("via").and_then(Value::as_str) {
+                out.push_str(&format!(" via={via}"));
+            }
+            if let Some(headless) = parsed.get("headless").and_then(Value::as_bool) {
+                out.push_str(&format!(" headless={headless}"));
+            }
+            if let Some(reused) = parsed.get("reused").and_then(Value::as_bool) {
+                out.push_str(&format!(" reused={reused}"));
+            }
+            if let Some(job) = parsed.get("job").and_then(Value::as_object) {
+                let jid = job
+                    .get("job_id")
+                    .or_else(|| job.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let jst = job.get("status").and_then(Value::as_str).unwrap_or("queued");
+                out.push_str(&format!(" job={jid}({jst})"));
+            }
+            if let Some(arr) = parsed.get("avds").and_then(Value::as_array) {
+                let names: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                out.push_str(&format!(" avds=[{}]", names.join(", ")));
+            }
+            if let Some(arr) = parsed.get("profiles").and_then(Value::as_array) {
+                out.push_str(&format!(" profiles={}", arr.len()));
+                let mut labels: Vec<String> = Vec::new();
+                for item in arr.iter().take(24) {
+                    if let Some(s) = item.as_str() {
+                        labels.push(s.to_string());
+                    } else if let Some(obj) = item.as_object() {
+                        let id = obj
+                            .get("id")
+                            .or_else(|| obj.get("profile"))
+                            .or_else(|| obj.get("name"))
+                            .and_then(Value::as_str);
+                        let name = obj.get("name").and_then(Value::as_str);
+                        match (id, name) {
+                            (Some(i), Some(n)) if i != n => labels.push(format!("{i} ({n})")),
+                            (Some(i), _) => labels.push(i.to_string()),
+                            _ => {}
+                        }
+                    }
+                }
+                if !labels.is_empty() {
+                    out.push_str(&format!("\n  profiles: {}", labels.join(", ")));
+                    if arr.len() > 24 {
+                        out.push_str(&format!(" (+{} more)", arr.len() - 24));
+                    }
+                }
+            }
+            if let Some(output) = parsed
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let snippet: String = output.chars().take(200).collect();
+                out.push_str(&format!("\n  output: {snippet}"));
+            }
+            Some(out)
+        }
+        "preview" => {
+            let op = parsed.get("op").and_then(Value::as_str).unwrap_or("state");
+            let conv = parsed
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let mut out = format!("[android:preview:{op}] conv={conv}");
+            if let Some(reference) = parsed.get("reference").and_then(Value::as_str) {
+                out.push_str(&format!(" ref={reference}"));
+            }
+            if let Some(status) = parsed
+                .pointer("/result/job/status")
+                .or_else(|| parsed.pointer("/result/status"))
+                .or_else(|| parsed.pointer("/state/render/status"))
+                .and_then(Value::as_str)
+            {
+                out.push_str(&format!(" status={status}"));
+            }
+            if let Some(err) = parsed
+                .pointer("/result/job/error")
+                .or_else(|| parsed.pointer("/result/error"))
+                .or_else(|| parsed.pointer("/state/render/error"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.push_str(&format!("\n  error: {err}"));
+            }
+            if let Some(settings) = parsed.get("settings").and_then(Value::as_object) {
+                let daemon = settings
+                    .get("use_daemon")
+                    .and_then(Value::as_bool)
+                    .map(|b| b.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let ctree = settings
+                    .get("component_tree")
+                    .and_then(Value::as_bool)
+                    .map(|b| b.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                out.push_str(&format!(" use_daemon={daemon} component_tree={ctree}"));
+            }
+            let preview_arr = parsed
+                .pointer("/state/previews")
+                .or_else(|| parsed.pointer("/previews/previews"))
+                .or_else(|| parsed.pointer("/previews/items"))
+                .or_else(|| parsed.get("previews"))
+                .and_then(Value::as_array);
+            if let Some(previews) = preview_arr {
+                out.push_str(&format!(" previews={}", previews.len()));
+                for item in previews.iter().take(40) {
+                    if let Some(fqn) = item.as_str() {
+                        out.push_str(&format!("\n  preview {fqn}"));
+                    } else if let Some(obj) = item.as_object() {
+                        let fqn = obj
+                            .get("fqn")
+                            .or_else(|| obj.get("methodFqn"))
+                            .or_else(|| obj.get("method_fqn"))
+                            .or_else(|| obj.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("-");
+                        let st = obj.get("status").and_then(Value::as_str);
+                        let p_err = obj
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        out.push_str(&format!("\n  preview {fqn}"));
+                        if let Some(s) = st {
+                            out.push_str(&format!(" status={s}"));
+                        }
+                        if let Some(imgs) = obj.get("images").and_then(Value::as_array) {
+                            let paths: Vec<&str> = imgs
+                                .iter()
+                                .filter_map(|im| {
+                                    im.as_str()
+                                        .or_else(|| im.get("path").and_then(Value::as_str))
+                                })
+                                .collect();
+                            if !paths.is_empty() {
+                                out.push_str(&format!(" images=[{}]", paths.join(", ")));
+                            }
+                        }
+                        if let Some(e) = p_err {
+                            out.push_str(&format!(" error={e}"));
+                        }
+                    }
+                }
+                if previews.len() > 40 {
+                    out.push_str(&format!("\n  (+{} more previews)", previews.len() - 40));
+                }
+            } else if let Some(raw) = parsed
+                .pointer("/previews/raw")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let snippet: String = raw.chars().take(600).collect();
+                out.push_str(&format!("\n  {snippet}"));
+            }
+            if let Some(images) = parsed
+                .pointer("/result/job/images")
+                .or_else(|| parsed.pointer("/result/images"))
+                .and_then(Value::as_array)
+            {
+                let paths: Vec<&str> = images
+                    .iter()
+                    .filter_map(|im| {
+                        im.as_str()
+                            .or_else(|| im.get("path").and_then(Value::as_str))
+                    })
+                    .collect();
+                out.push_str(&format!(" images={}", images.len()));
+                if !paths.is_empty() {
+                    out.push_str(&format!("\n  images: {}", paths.join(", ")));
+                }
+            }
+            Some(out)
+        }
+        "snapshot" => {
+            let mut out = format!("[android:snapshot] device={serial} ");
+            out.push_str(&format_compact_android_snapshot_block(parsed));
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "open" | "launch" => {
+            let origin = parsed.get("origin").and_then(Value::as_str).unwrap_or("");
+            let mut out = format!("[android:open] device={serial} origin={origin}");
+            if let Some(recipes) = parsed.get("availableRecipes").and_then(Value::as_array) {
+                if !recipes.is_empty() {
+                    let parts: Vec<String> = recipes
+                        .iter()
+                        .filter_map(|r| {
+                            let intent = r.get("intent").and_then(Value::as_str)?;
+                            let slots = r
+                                .get("paramSlots")
+                                .and_then(Value::as_array)
+                                .map(|s| {
+                                    s.iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                })
+                                .unwrap_or_default();
+                            if slots.is_empty() {
+                                Some(intent.to_string())
+                            } else {
+                                Some(format!("{intent}(params:[{slots}])"))
+                            }
+                        })
+                        .collect();
+                    if !parts.is_empty() {
+                        out.push_str(&format!("\nrecipes: {}", parts.join(", ")));
+                    }
+                }
+            }
+            if let Some(atlas) = parsed.get("appAtlas").and_then(Value::as_object) {
+                let screens = atlas
+                    .get("screens")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                if !screens.is_empty() {
+                    out.push_str(&format!("\natlas: screens=[{screens}]"));
+                }
+            }
+            if let Some(snap) = parsed.get("snapshot").filter(|s| !s.is_null()) {
+                out.push('\n');
+                out.push_str(&format_compact_android_snapshot_block(snap));
+            }
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "act" => {
+            let mut out = format!("[android:act] device={serial}");
+            if let Some(res) = parsed.get("result").filter(|v| !v.is_null()) {
+                out.push(' ');
+                out.push_str(&res.to_string());
+            }
+            if let Some(snap) = parsed.get("snapshot").filter(|s| !s.is_null()) {
+                out.push('\n');
+                out.push_str(&format_compact_android_snapshot_block(snap));
+            }
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "batch" => {
+            let completed = parsed
+                .get("completedSteps")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let total = parsed
+                .get("totalSteps")
+                .and_then(Value::as_u64)
+                .unwrap_or(completed);
+            let mut out = format!("[android:batch] device={serial} steps={completed}/{total}");
+            if let Some(k) = parsed.get("autoSavedRecipe").and_then(Value::as_str) {
+                out.push_str(&format!(" savedRecipe={k}"));
+            }
+            if let Some(snap) = parsed.get("snapshot").filter(|s| !s.is_null()) {
+                out.push('\n');
+                out.push_str(&format_compact_android_snapshot_block(snap));
+            }
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "save_recipe" => {
+            let key = parsed
+                .get("recipeKey")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let intent = parsed.get("intent").and_then(Value::as_str).unwrap_or("");
+            let origin = parsed.get("origin").and_then(Value::as_str).unwrap_or("");
+            let steps = parsed.get("steps").and_then(Value::as_u64).unwrap_or(0);
+            Some(format!(
+                "[android:save_recipe] recipe={key} origin={origin} intent={intent} steps={steps}"
+            ))
+        }
+        "replay" => {
+            let intent = parsed.get("intent").and_then(Value::as_str).unwrap_or("");
+            let key = parsed.get("recipeKey").and_then(Value::as_str).unwrap_or("");
+            let exec = parsed
+                .get("stepsExecuted")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let saved = parsed
+                .get("tokensSaved")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let mut out = format!(
+                "[android:replay] device={serial} intent={intent} recipe={key} steps={exec} savedTokens={saved}"
+            );
+            if let Some(healed) = parsed.get("healedSteps").and_then(Value::as_array) {
+                if !healed.is_empty() {
+                    out.push_str(&format!(" healed={}", healed.len()));
+                }
+            }
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "logs" | "errors" => {
+            let crashes = parsed.get("crashes").and_then(Value::as_u64).unwrap_or(0);
+            let raw = parsed.get("rawTokens").and_then(Value::as_u64).unwrap_or(0);
+            let deliv = parsed
+                .get("deliveredTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let mut out = format!(
+                "[android:{action}] device={serial} crashes={crashes} tokens={raw}->{deliv}"
+            );
+            if let Some(ccr) = parsed.get("ccrHash").and_then(Value::as_str) {
+                out.push_str(&format!(" ccr={ccr}"));
+            }
+            if let Some(body) = parsed.get("logs").and_then(Value::as_str) {
+                if !body.is_empty() {
+                    out.push('\n');
+                    out.push_str(body);
+                }
+            }
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "screenshot" => {
+            let dedup = parsed
+                .get("deduplicated")
+                .or_else(|| parsed.get("unchanged"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let sha = parsed.get("sha256").and_then(Value::as_str).unwrap_or("-");
+            let mime = parsed
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png");
+            let ann = parsed
+                .get("annotated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut out = format!(
+                "[android:screenshot] device={serial} unchanged={dedup} annotated={ann} sha256={sha} mime={mime}"
+            );
+            append_android_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "takeover" | "resume" | "receipt" => {
+            let mut out = format!("[android:{action}] device={serial}");
+            append_android_host_facts_line(&mut out, parsed);
+            if let Some(sc) = parsed
+                .get("costSummary")
+                .and_then(|cs| {
+                    cs.get("session")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| cs.get("lifetime"))
+                })
+                .filter(|v| !v.is_null())
+            {
+                let ops = sc.get("actionCount").and_then(Value::as_u64).unwrap_or(0);
+                let raw = sc.get("rawTokens").and_then(Value::as_u64).unwrap_or(0);
+                let deliv = sc
+                    .get("deliveredTokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let saved = sc.get("tokensSaved").and_then(Value::as_u64).unwrap_or(0);
+                let actual_usd = sc.get("actualUsd").and_then(Value::as_f64).unwrap_or(0.0);
+                let saved_usd = sc.get("savedUsd").and_then(Value::as_f64).unwrap_or(0.0);
+                out.push_str(&format!(
+                    "\ncost: ops={ops} tokens={raw}->{deliv} saved={saved} usd=${actual_usd:.4} savedUsd=${saved_usd:.4}"
+                ));
+            }
+            Some(out)
+        }
+        _ => Some(format!("[android:{action}] {parsed}")),
+    }
+}
+
+fn format_compact_browser_mcp_output(action: &str, parsed: &Value) -> Option<String> {
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let sid = parsed.get("surfaceId").and_then(Value::as_str).unwrap_or("-");
+
+    match action {
+        "snapshot" => {
+            let mut out = format!("[browser:snapshot] surface={sid} ");
+            out.push_str(&format_compact_snapshot_block(parsed));
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "open" => {
+            let ready = parsed.get("navigatedReady").and_then(Value::as_bool).unwrap_or(false);
+            let iso = parsed.get("isolated").and_then(Value::as_bool).unwrap_or(false);
+            let url = parsed
+                .get("surface")
+                .and_then(|s| s.get("url"))
+                .or_else(|| parsed.get("snapshot").and_then(|s| s.get("url")))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mut out = format!("[browser:open] surface={sid} ready={ready} isolated={iso} url={url}");
+            if let Some(recipes) = parsed.get("availableRecipes").and_then(Value::as_array) {
+                if !recipes.is_empty() {
+                    let parts: Vec<String> = recipes
+                        .iter()
+                        .filter_map(|r| {
+                            let intent = r.get("intent").and_then(Value::as_str)?;
+                            let slots = r
+                                .get("paramSlots")
+                                .and_then(Value::as_array)
+                                .map(|s| {
+                                    s.iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                })
+                                .unwrap_or_default();
+                            if slots.is_empty() {
+                                Some(intent.to_string())
+                            } else {
+                                Some(format!("{intent}(params:[{slots}])"))
+                            }
+                        })
+                        .collect();
+                    if !parts.is_empty() {
+                        out.push_str(&format!("\nrecipes: {}", parts.join(", ")));
+                    }
+                }
+            }
+            if let Some(atlas) = parsed.get("originAtlas").and_then(Value::as_object) {
+                let routes = atlas
+                    .get("routes")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                let errs = atlas
+                    .get("errorEndpoints")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                if !routes.is_empty() || !errs.is_empty() {
+                    out.push_str(&format!("\natlas: routes=[{routes}]"));
+                    if !errs.is_empty() {
+                        out.push_str(&format!(" errors=[{errs}]"));
+                    }
+                }
+            }
+            if let Some(snap) = parsed.get("snapshot").filter(|s| !s.is_null()) {
+                out.push('\n');
+                out.push_str(&format_compact_snapshot_block(snap));
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "batch" => {
+            let completed = parsed.get("completedSteps").and_then(Value::as_u64).unwrap_or(0);
+            let total = parsed.get("totalSteps").and_then(Value::as_u64).unwrap_or(completed);
+            let mut out = format!("[browser:batch] surface={sid} steps={completed}/{total}");
+            if let Some(k) = parsed
+                .get("savedRecipeKey")
+                .or_else(|| parsed.get("autoMinedRecipe"))
+                .and_then(Value::as_str)
+            {
+                out.push_str(&format!(" savedRecipe={k}"));
+            }
+            if let Some(healed) = parsed.get("healedSteps").and_then(Value::as_array) {
+                if !healed.is_empty() {
+                    out.push_str(&format!(" healed={}", healed.len()));
+                }
+            }
+            if let Some(steps) = parsed.get("steps").and_then(Value::as_array) {
+                for (i, st) in steps.iter().enumerate() {
+                    let step_res = st.get("result").unwrap_or(st);
+                    let step_idx = st.get("index").and_then(Value::as_u64).unwrap_or(i as u64);
+                    let op = step_res.get("op").and_then(Value::as_str).unwrap_or("step");
+                    if let Some(val) = step_res.get("value") {
+                        let ccr = step_res
+                            .get("ccrHash")
+                            .and_then(Value::as_str)
+                            .map(|h| format!(" (ccr={h})"))
+                            .unwrap_or_default();
+                        let text = match val {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        out.push_str(&format!("\n  step#{step_idx} {op}{ccr}: {text}"));
+                    }
+                }
+            }
+            if let Some(snap) = parsed.get("snapshot").filter(|s| !s.is_null()) {
+                out.push('\n');
+                out.push_str(&format_compact_snapshot_block(snap));
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "replay" => {
+            let intent = parsed.get("intent").and_then(Value::as_str).unwrap_or("");
+            let key = parsed.get("recipeKey").and_then(Value::as_str).unwrap_or("");
+            let exec = parsed.get("stepsExecuted").and_then(Value::as_u64).unwrap_or(0);
+            let saved = parsed.get("tokensSaved").and_then(Value::as_u64).unwrap_or(0);
+            let mut out = format!(
+                "[browser:replay] surface={sid} intent={intent} recipe={key} steps={exec} savedTokens={saved}"
+            );
+            if let Some(healed) = parsed.get("healedSteps").and_then(Value::as_array) {
+                if !healed.is_empty() {
+                    out.push_str(&format!(" healed={}", healed.len()));
+                }
+            }
+            if let Some(snap) = parsed.get("snapshot").filter(|s| !s.is_null()) {
+                out.push('\n');
+                out.push_str(&format_compact_snapshot_block(snap));
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "network" => {
+            let comp = parsed.get("compressed").and_then(Value::as_bool).unwrap_or(false);
+            let mut out = format!("[browser:network] surface={sid} compressed={comp}");
+            if let Some(ccr) = parsed.get("ccrHash").and_then(Value::as_str) {
+                out.push_str(&format!(" ccr={ccr}"));
+            }
+            if let Some(crushed) = parsed.get("output").and_then(Value::as_str) {
+                out.push('\n');
+                out.push_str(crushed);
+                return Some(out);
+            }
+            let entries = parsed
+                .get("data")
+                .and_then(|d| d.get("entries").or(Some(d)))
+                .and_then(Value::as_array)
+                .or_else(|| parsed.get("network").and_then(Value::as_array));
+            if let Some(arr) = entries {
+                for e in arr {
+                    let m = e.get("method").and_then(Value::as_str).unwrap_or("GET");
+                    let st = e
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    let rt = e.get("resourceType").and_then(Value::as_str).unwrap_or("-");
+                    let u = e.get("url").and_then(Value::as_str).unwrap_or("");
+                    let err = e
+                        .get("errorText")
+                        .and_then(Value::as_str)
+                        .map(|s| format!(" ERR={s}"))
+                        .unwrap_or_default();
+                    out.push_str(&format!("\n  {m} {st} {rt} {u}{err}"));
+                }
+                if let Some(omitted) = parsed
+                    .get("data")
+                    .and_then(|d| d.get("omittedStaticAssets"))
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n > 0)
+                {
+                    out.push_str(&format!("\n  ({omitted} static assets omitted)"));
+                }
+            }
+            Some(out)
+        }
+        "console" => {
+            let comp = parsed.get("compressed").and_then(Value::as_bool).unwrap_or(false);
+            let mut out = format!("[browser:console] surface={sid} compressed={comp}");
+            if let Some(ccr) = parsed.get("ccrHash").and_then(Value::as_str) {
+                out.push_str(&format!(" ccr={ccr}"));
+            }
+            if let Some(crushed) = parsed.get("output").and_then(Value::as_str) {
+                out.push('\n');
+                out.push_str(crushed);
+                return Some(out);
+            }
+            let entries = parsed
+                .get("data")
+                .and_then(Value::as_array)
+                .or_else(|| parsed.get("console").and_then(Value::as_array));
+            if let Some(arr) = entries {
+                for e in arr {
+                    let lvl = e.get("level").and_then(Value::as_str).unwrap_or("log");
+                    let txt = e.get("text").and_then(Value::as_str).unwrap_or("");
+                    let cnt = e.get("count").and_then(Value::as_u64).unwrap_or(1);
+                    let src = match (
+                        e.get("source").and_then(Value::as_str),
+                        e.get("line").and_then(Value::as_u64),
+                    ) {
+                        (Some(s), Some(l)) => format!(" ({s}:{l})"),
+                        (Some(s), None) => format!(" ({s})"),
+                        _ => String::new(),
+                    };
+                    if cnt > 1 {
+                        out.push_str(&format!("\n  [{lvl}] (x{cnt}) {txt}{src}"));
+                    } else {
+                        out.push_str(&format!("\n  [{lvl}] {txt}{src}"));
+                    }
+                }
+            }
+            Some(out)
+        }
+        "errors" => {
+            let c_arr = parsed
+                .get("data")
+                .and_then(|d| d.get("consoleErrors"))
+                .and_then(Value::as_array);
+            let n_arr = parsed
+                .get("data")
+                .and_then(|d| d.get("networkErrors"))
+                .and_then(Value::as_array);
+            let c_len = c_arr.map_or(0, Vec::len);
+            let n_len = n_arr.map_or(0, Vec::len);
+            let mut out = format!("[browser:errors] surface={sid} console={c_len} network={n_len}");
+            if let Some(arr) = c_arr {
+                for e in arr {
+                    let lvl = e.get("level").and_then(Value::as_str).unwrap_or("error");
+                    let cnt = e.get("count").and_then(Value::as_u64).unwrap_or(1);
+                    let txt = e.get("text").and_then(Value::as_str).unwrap_or("");
+                    out.push_str(&format!("\n  console[{lvl}] x{cnt}: {txt}"));
+                }
+            }
+            if let Some(arr) = n_arr {
+                for e in arr {
+                    let m = e.get("method").and_then(Value::as_str).unwrap_or("GET");
+                    let st = e
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "ERR".to_string());
+                    let u = e.get("url").and_then(Value::as_str).unwrap_or("");
+                    out.push_str(&format!("\n  net[{m} {st}] {u}"));
+                }
+            }
+            Some(out)
+        }
+        "discover" => {
+            let servers = parsed.get("servers").and_then(Value::as_array);
+            let tabs = parsed.get("openTabs").and_then(Value::as_array);
+            let mut out = format!(
+                "[browser:discover] servers={} openTabs={}",
+                servers.map_or(0, Vec::len),
+                tabs.map_or(0, Vec::len)
+            );
+            if let Some(arr) = servers {
+                for s in arr {
+                    let url = s.get("url").and_then(Value::as_str).unwrap_or("");
+                    let src = s.get("source").and_then(Value::as_str).unwrap_or("");
+                    let fw = s
+                        .get("frameworkHint")
+                        .or_else(|| s.get("framework_hint"))
+                        .and_then(Value::as_str)
+                        .map(|f| format!(", {f}"))
+                        .unwrap_or_default();
+                    let routes = s
+                        .get("knownRoutes")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let rc = s.get("recipeCount").and_then(Value::as_u64).unwrap_or(0);
+                    out.push_str(&format!("\n  server {url} ({src}{fw}, routes={routes}, recipes={rc})"));
+                }
+            }
+            if let Some(arr) = tabs {
+                for t in arr {
+                    let tid = t.get("surfaceId").and_then(Value::as_str).unwrap_or("-");
+                    let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+                    let owner = t.get("ownerKind").and_then(Value::as_str).unwrap_or("-");
+                    let vis = t.get("visible").and_then(Value::as_bool).unwrap_or(false);
+                    out.push_str(&format!("\n  tab {tid} owner={owner} visible={vis} {url}"));
+                }
+            }
+            Some(out)
+        }
+        "tabs" => {
+            let tabs = parsed.get("tabs").and_then(Value::as_array);
+            let mut out = format!("[browser:tabs] count={}", tabs.map_or(0, Vec::len));
+            if let Some(arr) = tabs {
+                for t in arr {
+                    let tid = t.get("surfaceId").and_then(Value::as_str).unwrap_or("-");
+                    let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+                    let title = t.get("title").and_then(Value::as_str).unwrap_or("");
+                    let owner = t.get("ownerKind").and_then(Value::as_str).unwrap_or("-");
+                    let vis = t.get("visible").and_then(Value::as_bool).unwrap_or(false);
+                    out.push_str(&format!("\n  {tid} owner={owner} visible={vis} {url} \"{title}\""));
+                }
+            }
+            Some(out)
+        }
+        "act" | "eval" => {
+            let ccr = parsed
+                .get("ccrHash")
+                .or_else(|| parsed.get("result").and_then(|r| r.get("ccrHash")))
+                .and_then(Value::as_str);
+            let mut out = format!("[browser:{action}] surface={sid}");
+            if let Some(h) = ccr {
+                out.push_str(&format!(" ccr={h}"));
+            }
+            if let Some(val) = parsed
+                .get("value")
+                .or_else(|| parsed.get("result").and_then(|r| r.get("value")))
+            {
+                let rendered = match val {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                out.push('\n');
+                out.push_str(&rendered);
+            } else if let Some(res) = parsed.get("result") {
+                out.push(' ');
+                out.push_str(&res.to_string());
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "receipt" => {
+            let mut out = format!("[browser:receipt] surface={sid}");
+            append_host_facts_line(&mut out, parsed);
+            if let Some(sc) = parsed.get("sessionCost").filter(|v| !v.is_null()) {
+                let ops = sc
+                    .get("actionCount")
+                    .or_else(|| sc.get("totalOps"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let raw = sc.get("rawTokens").and_then(Value::as_u64).unwrap_or(0);
+                let deliv = sc.get("deliveredTokens").and_then(Value::as_u64).unwrap_or(0);
+                let saved = sc.get("tokensSaved").and_then(Value::as_u64).unwrap_or(0);
+                let actual_usd = sc
+                    .get("actualUsd")
+                    .or_else(|| sc.get("estimatedUsd"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let saved_usd = sc.get("savedUsd").and_then(Value::as_f64).unwrap_or(0.0);
+                out.push_str(&format!(
+                    "\ncost: ops={ops} tokens={raw}->{deliv} saved={saved} usd=${actual_usd:.4} savedUsd=${saved_usd:.4}"
+                ));
+            }
+            Some(out)
+        }
+        "emulate" => {
+            let applied = parsed
+                .get("applied")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let mut out = format!("[browser:emulate] surface={sid} applied=[{applied}]");
+            if let Some(cs) = parsed.get("colorScheme").and_then(Value::as_str) {
+                out.push_str(&format!(" colorScheme={cs}"));
+            }
+            if let Some(rm) = parsed.get("reducedMotion").and_then(Value::as_str) {
+                out.push_str(&format!(" reducedMotion={rm}"));
+            }
+            if let Some(off) = parsed.get("offline").and_then(Value::as_bool) {
+                out.push_str(&format!(" offline={off}"));
+            }
+            if let Some(lat) = parsed.get("latencyMs").and_then(Value::as_f64) {
+                out.push_str(&format!(" latencyMs={lat:.0}"));
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "storage" => {
+            let op = parsed.get("op").and_then(Value::as_str).unwrap_or("get");
+            let kind = parsed.get("kind").and_then(Value::as_str).unwrap_or("all");
+            let mut out = format!("[browser:storage] surface={sid} op={op} kind={kind}");
+            if op == "clear" {
+                out.push_str(" cleared=true");
+            } else {
+                let cookies = parsed
+                    .get("cookies")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let local = parsed
+                    .get("localStorage")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let sess = parsed
+                    .get("sessionStorage")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                out.push_str(&format!(" cookies={cookies} local={local} session={sess}"));
+                if let Some(arr) = parsed.get("localStorage").and_then(Value::as_array) {
+                    for entry in arr.iter().take(15) {
+                        let k = entry.get("key").and_then(Value::as_str).unwrap_or("");
+                        let v = entry.get("value").and_then(Value::as_str).unwrap_or("");
+                        out.push_str(&format!("\n  local.{k}={v}"));
+                    }
+                }
+                if let Some(arr) = parsed.get("sessionStorage").and_then(Value::as_array) {
+                    for entry in arr.iter().take(15) {
+                        let k = entry.get("key").and_then(Value::as_str).unwrap_or("");
+                        let v = entry.get("value").and_then(Value::as_str).unwrap_or("");
+                        out.push_str(&format!("\n  session.{k}={v}"));
+                    }
+                }
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "metrics" => {
+            let m = parsed.get("metrics").unwrap_or(&Value::Null);
+            let nodes = m.get("domNodes").and_then(Value::as_u64).unwrap_or(0);
+            let heap = m.get("jsHeapUsedMB").and_then(Value::as_f64);
+            let ttfb = m.get("ttfbMs").and_then(Value::as_u64);
+            let dcl = m.get("domContentLoadedMs").and_then(Value::as_u64);
+            let load = m.get("loadEventMs").and_then(Value::as_u64);
+            let lcp = m.get("lcpMs").and_then(Value::as_u64);
+            let mut out = format!("[browser:metrics] surface={sid} domNodes={nodes}");
+            if let Some(h) = heap {
+                out.push_str(&format!(" jsHeapMB={h:.2}"));
+            }
+            if let Some(v) = ttfb {
+                out.push_str(&format!(" ttfb={v}ms"));
+            }
+            if let Some(v) = dcl {
+                out.push_str(&format!(" dcl={v}ms"));
+            }
+            if let Some(v) = load {
+                out.push_str(&format!(" load={v}ms"));
+            }
+            if let Some(v) = lcp {
+                out.push_str(&format!(" lcp={v}ms"));
+            }
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        "screenshot" => {
+            let dedup = parsed
+                .get("deduplicated")
+                .or_else(|| parsed.get("unchanged"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let sha = parsed.get("sha256").and_then(Value::as_str).unwrap_or("-");
+            let mime = parsed.get("mimeType").and_then(Value::as_str).unwrap_or("image/jpeg");
+            let mut out = format!(
+                "[browser:screenshot] surface={sid} unchanged={dedup} sha256={sha} mime={mime}"
+            );
+            append_host_facts_line(&mut out, parsed);
+            Some(out)
+        }
+        _ => Some(format!("[browser:{action}] {parsed}")),
+    }
+}
+
 /// Execute a `tools/call` request enforcing caller [`ToolPermissions`].
 pub fn call_tool_with_permissions<'a>(
     name: &str,
@@ -1371,6 +3109,127 @@ pub fn call_tool_with_permissions<'a>(
 ) -> Value {
     let default_db = default_audit_db_path();
     call_tool_with_permissions_at(name, args, perms, default_db.as_deref(), runner)
+}
+
+fn normalize_agent_scoped_req(
+    args: &Value,
+    perms: &ToolPermissions,
+) -> serde_json::Map<String, Value> {
+    let mut map = args.as_object().cloned().unwrap_or_default();
+    let has_agent_id = map
+        .get("agentId")
+        .or_else(|| map.get("agent_id"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if let Some(aid) = map
+        .get("agentId")
+        .or_else(|| map.get("agent_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if !has_agent_id {
+                perms
+                    .agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        })
+    {
+        map.insert("agentId".to_string(), Value::String(aid));
+    }
+    map
+}
+
+pub(crate) fn call_kite_agent_items_at(
+    root: &std::path::Path,
+    args: &Value,
+    perms: &ToolPermissions,
+) -> Value {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let mut map = normalize_agent_scoped_req(args, perms);
+    if action == "create" {
+        let has_linked_thread = map
+            .get("linkedThreadId")
+            .or_else(|| map.get("linked_thread_id"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_linked_thread {
+            if let Ok(addr) = std::env::var("KITE_ADDRESS") {
+                if let Some(tid) = addr
+                    .trim()
+                    .strip_prefix("thread:")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    map.insert(
+                        "linkedThreadId".to_string(),
+                        Value::String(tid.to_string()),
+                    );
+                }
+            }
+        }
+    }
+    let req = Value::Object(map);
+    let res = match action {
+        "list" => crate::agent_items::list_agent_work_items_at(root, &req),
+        "create" => crate::agent_items::create_agent_work_item_at(root, &req),
+        "update" => crate::agent_items::update_agent_work_item_at(root, &req),
+        "answer" => crate::agent_items::answer_agent_work_item_at(root, &req),
+        other => Err(format!(
+            "Unknown kite_agent_items action '{other}'. Expected: list, create, update, answer."
+        )),
+    };
+    match res {
+        Ok(val) => tool_result(val.to_string(), false),
+        Err(msg) => tool_result(msg, true),
+    }
+}
+
+pub(crate) fn call_kite_agent_suggest_at(
+    root: &std::path::Path,
+    args: &Value,
+    perms: &ToolPermissions,
+) -> Value {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let mut map = normalize_agent_scoped_req(args, perms);
+    if map.get("suggestionId").is_none() {
+        if let Some(sid) = map
+            .get("suggestion_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        {
+            map.insert("suggestionId".to_string(), Value::String(sid));
+        }
+    }
+    let req = Value::Object(map);
+    let res = match action {
+        "list" => crate::agent_suggestions::list_agent_suggestions_at(root, &req),
+        "create" => crate::agent_suggestions::create_agent_suggestion_at(root, &req),
+        "dismiss" => crate::agent_suggestions::dismiss_agent_suggestion_at(root, &req),
+        other => Err(format!(
+            "Unknown kite_agent_suggest action '{other}'. Expected: list, create, dismiss."
+        )),
+    };
+    match res {
+        Ok(val) => tool_result(val.to_string(), false),
+        Err(msg) => tool_result(msg, true),
+    }
 }
 
 pub(crate) fn call_tool_with_permissions_at<'a>(
@@ -1865,9 +3724,57 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
+                "view" => {
+                    let view_json = args
+                        .get("view_json")
+                        .or_else(|| args.get("viewJson"))
+                        .or_else(|| args.get("json"))
+                        .and_then(|v| match v {
+                            Value::String(s) => {
+                                let trimmed = s.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                }
+                            }
+                            Value::Null => None,
+                            other => serde_json::to_string(other).ok(),
+                        });
+                    let view_html = args
+                        .get("view_html")
+                        .or_else(|| args.get("viewHtml"))
+                        .or_else(|| args.get("html"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if view_json.is_none() && view_html.is_none() {
+                        return tool_result(
+                            "kite_swarm action='view' requires 'view_json' and/or 'view_html'.",
+                            true,
+                        );
+                    }
+                    let mut argv = vec![
+                        "kite".to_string(),
+                        "dispatch".to_string(),
+                        "swarm".to_string(),
+                        "view".to_string(),
+                    ];
+                    if let Some(json_str) = view_json {
+                        argv.push("--json".to_string());
+                        argv.push(json_str);
+                    }
+                    if let Some(html_str) = view_html {
+                        argv.push("--html".to_string());
+                        argv.push(html_str);
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
                 other => tool_result(
                     format!(
-                        "Unknown kite_swarm action '{other}'. Expected: title, add, post, read, wait, status, model, kill, channel."
+                        "Unknown kite_swarm action '{other}'. Expected: title, add, post, read, wait, status, model, kill, channel, view."
                     ),
                     true,
                 ),
@@ -2087,8 +3994,68 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
+                "forget_fact" => {
+                    let Some(aid) = agent_id else {
+                        return tool_result("kite_memory action='forget_fact' requires agent_id.", true);
+                    };
+                    let query = args
+                        .get("fact_query")
+                        .or_else(|| args.get("factQuery"))
+                        .or_else(|| args.get("query"))
+                        .or_else(|| args.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    match crate::agent_mind::home::forget_memory_fact_at(
+                        &crate::agent_mind::agents_root(),
+                        aid,
+                        query,
+                    ) {
+                        Ok(res) => tool_result(serde_json::to_string(&res).unwrap_or_default(), false),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                "write_topic" => {
+                    let Some(aid) = agent_id else {
+                        return tool_result("kite_memory action='write_topic' requires agent_id.", true);
+                    };
+                    let slug = args
+                        .get("slug")
+                        .or_else(|| args.get("topic"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let content = args
+                        .get("content")
+                        .or_else(|| args.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    match crate::agent_mind::home::write_agent_memory_topic_at(
+                        &crate::agent_mind::agents_root(),
+                        aid,
+                        slug,
+                        content,
+                        None,
+                    ) {
+                        Ok(doc) => tool_result(serde_json::to_string(&doc).unwrap_or_default(), false),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                "list_topics" => {
+                    let Some(aid) = agent_id else {
+                        return tool_result("kite_memory action='list_topics' requires agent_id.", true);
+                    };
+                    match crate::agent_mind::home::list_agent_memory_topics_at(
+                        &crate::agent_mind::agents_root(),
+                        aid,
+                    ) {
+                        Ok(topics) => tool_result(
+                            json!({ "agentId": aid, "topics": topics }).to_string(),
+                            false,
+                        ),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
                 other => tool_result(
-                    format!("Unknown kite_memory action '{other}'. Expected: read, add, search."),
+                    format!("Unknown kite_memory action '{other}'. Expected: read, add, search, forget_fact, write_topic, list_topics."),
                     true,
                 ),
             }
@@ -2546,8 +4513,12 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                 "errors",
                 "screenshot",
                 "eval",
+                "emulate",
+                "storage",
+                "metrics",
                 "takeover",
                 "resume",
+                "receipt",
             ];
             if !VALID_ACTIONS.contains(&action.as_str()) {
                 return tool_result(
@@ -2570,41 +4541,714 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
             ];
             let (code, output) = runner(&argv);
             let extracted = extract_text_from_cli_output(&output);
-            if code == 0 && action == "screenshot" {
+            let raw_json = args
+                .get("raw_json")
+                .or_else(|| args.get("rawJson"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if code == 0 {
                 if let Ok(mut parsed) = serde_json::from_str::<Value>(&extracted) {
-                    let dedup = parsed
-                        .get("deduplicated")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let b64 = parsed
-                        .get("dataBase64")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let mime = parsed
-                        .get("mimeType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("image/jpeg")
-                        .to_string();
-                    if !dedup {
-                        if let Some(data) = b64.filter(|s| !s.is_empty()) {
-                            if let Some(obj) = parsed.as_object_mut() {
-                                obj.remove("dataBase64");
+                    if action == "screenshot" {
+                        let dedup = parsed
+                            .get("deduplicated")
+                            .or_else(|| parsed.get("unchanged"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let b64 = parsed
+                            .get("dataBase64")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let mime = parsed
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/jpeg")
+                            .to_string();
+                        if let Some(obj) = parsed.as_object_mut() {
+                            obj.remove("dataBase64");
+                        }
+                        let meta_text = if !raw_json {
+                            format_compact_browser_mcp_output("screenshot", &parsed)
+                                .unwrap_or_else(|| parsed.to_string())
+                        } else {
+                            parsed.to_string()
+                        };
+                        if !dedup {
+                            if let Some(data) = b64.filter(|s| !s.is_empty()) {
+                                return json!({
+                                    "content": [
+                                        { "type": "text", "text": meta_text },
+                                        { "type": "image", "data": data, "mimeType": mime }
+                                    ],
+                                    "isError": false
+                                });
                             }
-                            return json!({
-                                "content": [
-                                    { "type": "text", "text": parsed.to_string() },
-                                    { "type": "image", "data": data, "mimeType": mime }
-                                ],
-                                "isError": false
-                            });
+                        }
+                        return tool_result(meta_text, false);
+                    }
+                    if !raw_json {
+                        if let Some(compact) = format_compact_browser_mcp_output(&action, &parsed) {
+                            return tool_result(compact, false);
                         }
                     }
                 }
             }
             tool_result(extracted, code != 0)
         }
+        "kite_android" => {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            const VALID_ACTIONS: &[&str] = &[
+                "discover",
+                "emulator",
+                "open",
+                "launch",
+                "snapshot",
+                "act",
+                "batch",
+                "save_recipe",
+                "replay",
+                "screenshot",
+                "logs",
+                "errors",
+                "preview",
+                "takeover",
+                "resume",
+                "receipt",
+            ];
+            if !VALID_ACTIONS.contains(&action.as_str()) {
+                return tool_result(
+                    format!(
+                        "Unknown kite_android action '{action}'. Expected one of: {}.",
+                        VALID_ACTIONS.join(", ")
+                    ),
+                    true,
+                );
+            }
+            let payload_str = serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
+            let argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "agent".to_string(),
+                "android".to_string(),
+                action.clone(),
+                "--payload".to_string(),
+                payload_str,
+            ];
+            let (code, output) = runner(&argv);
+            let extracted = extract_text_from_cli_output(&output);
+            let raw_json = args
+                .get("raw_json")
+                .or_else(|| args.get("rawJson"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if code == 0 {
+                if let Ok(mut parsed) = serde_json::from_str::<Value>(&extracted) {
+                    if action == "screenshot" {
+                        let dedup = parsed
+                            .get("deduplicated")
+                            .or_else(|| parsed.get("unchanged"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let b64 = parsed
+                            .get("dataBase64")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let mime = parsed
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png")
+                            .to_string();
+                        if let Some(obj) = parsed.as_object_mut() {
+                            obj.remove("dataBase64");
+                        }
+                        let meta_text = if !raw_json {
+                            format_compact_android_mcp_output("screenshot", &parsed)
+                                .unwrap_or_else(|| parsed.to_string())
+                        } else {
+                            parsed.to_string()
+                        };
+                        if !dedup {
+                            if let Some(data) = b64.filter(|s| !s.is_empty()) {
+                                return json!({
+                                    "content": [
+                                        { "type": "text", "text": meta_text },
+                                        { "type": "image", "data": data, "mimeType": mime }
+                                    ],
+                                    "isError": false
+                                });
+                            }
+                        }
+                        return tool_result(meta_text, false);
+                    }
+                    if !raw_json {
+                        if let Some(compact) = format_compact_android_mcp_output(&action, &parsed) {
+                            return tool_result(compact, false);
+                        }
+                    }
+                }
+            }
+            tool_result(extracted, code != 0)
+        }
+        "kite_show" => {
+            let mut payload = match args.as_object() {
+                Some(obj) => obj.clone(),
+                None => {
+                    return tool_result("at /: kite_show arguments must be a JSON object", true);
+                }
+            };
+            let explicit_tid = payload
+                .get("thread_id")
+                .or_else(|| payload.get("threadId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let resolved_tid = explicit_tid.unwrap_or_else(|| {
+                std::env::var("KITE_ADDRESS")
+                    .ok()
+                    .and_then(|addr| {
+                        let trimmed = addr.trim();
+                        trimmed
+                            .strip_prefix("thread:")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "default".to_string())
+            });
+            payload.insert("threadId".to_string(), Value::String(resolved_tid));
+            let payload_val = Value::Object(payload);
+            if let Err(err) = crate::show_canvas::validation::validate_view_input(&payload_val) {
+                return tool_result(err, true);
+            }
+            let payload_str =
+                serde_json::to_string(&payload_val).unwrap_or_else(|_| "{}".to_string());
+            let argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "agent".to_string(),
+                "show".to_string(),
+                "upsert".to_string(),
+                "--payload".to_string(),
+                payload_str,
+            ];
+            let (code, output) = runner(&argv);
+            let extracted = extract_text_from_cli_output(&output);
+            if code == 0 {
+                return tool_result(extracted, false);
+            }
+            let is_offline = extracted.contains("runtime_offline") || extracted.trim().is_empty();
+            if is_offline {
+                return match crate::show_canvas::store::upsert_view(&payload_val) {
+                    Ok(res) => {
+                        let text = serde_json::to_string_pretty(&res)
+                            .unwrap_or_else(|_| res.message.clone());
+                        tool_result(text, false)
+                    }
+                    Err(err) => tool_result(err, true),
+                };
+            }
+            tool_result(extracted, true)
+        }
+        "kite_agent_items" => {
+            call_kite_agent_items_at(&crate::agent_mind::agents_root(), args, perms)
+        }
+        "kite_agent_suggest" => {
+            call_kite_agent_suggest_at(&crate::agent_mind::agents_root(), args, perms)
+        }
+        "kite_batch_search" => call_kite_batch_search_in_process(args, perms),
+        "kite_outline" => call_kite_outline_in_process(args, perms),
+        "kite_read_slices" => call_kite_read_slices_in_process(args, perms),
+        "kite_run_checks" => call_kite_run_checks_in_process(args, perms),
         other => tool_result(format!("Unknown tool '{other}'."), true),
     }
+}
+
+fn env_opt_str(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn parse_authorized_roots_env(raw: &std::ffi::OsStr) -> Vec<std::path::PathBuf> {
+    if let Some(text) = raw.to_str() {
+        let trimmed = text.trim();
+        if trimmed.starts_with('[') {
+            if let Ok(entries) = serde_json::from_str::<Vec<String>>(trimmed) {
+                return entries
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect();
+            }
+        }
+    }
+    std::env::split_paths(raw)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect()
+}
+
+fn is_usable_workspace_dir(path: &std::path::Path) -> bool {
+    path.is_dir() && !super::is_plugin_config_directory(path)
+}
+
+fn lookup_workspace_folder_in_sqlite(db_path: &std::path::Path, workspace_id: &str) -> Option<String> {
+    if workspace_id.trim().is_empty() || !db_path.is_file() {
+        return None;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(db_path, flags).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
+    let folder: String = conn
+        .query_row(
+            "SELECT folder_path FROM workspaces WHERE id = ?1 LIMIT 1",
+            rusqlite::params![workspace_id.trim()],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(trimmed);
+    if is_usable_workspace_dir(path) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn lookup_workspace_folder_by_id(workspace_id: &str) -> Option<String> {
+    let primary_dir = crate::persist::roaming_app_dir();
+    if let Some(found) = lookup_workspace_folder_in_sqlite(&primary_dir.join("kite.sqlite"), workspace_id) {
+        return Some(found);
+    }
+    #[cfg(not(test))]
+    if let Some(parent) = primary_dir.parent() {
+        let alt_folder = if crate::persist::app_data_folder() == "Kite Code" {
+            "Kite Code Dev"
+        } else {
+            "Kite Code"
+        };
+        if let Some(found) =
+            lookup_workspace_folder_in_sqlite(&parent.join(alt_folder).join("kite.sqlite"), workspace_id)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn infer_root_from_tool_args(args: &Value) -> Option<String> {
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(arr) = args.get("queries").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                candidates.push(p);
+            }
+        }
+    }
+    if let Some(arr) = args.get("paths").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.as_str() {
+                candidates.push(p);
+            }
+        }
+    }
+    if let Some(arr) = args.get("outlines").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.as_str() {
+                candidates.push(p);
+            }
+        }
+    }
+    if let Some(arr) = args.get("slices").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                candidates.push(p);
+            }
+        }
+    }
+    if let Some(arr) = args
+        .get("lineRanges")
+        .or_else(|| args.get("line_ranges"))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(raw) = item.as_str() {
+                if let Some(parsed) = kite_ctx::parse_line_range_spec(raw) {
+                    let p = std::path::Path::new(&parsed.path);
+                    if p.is_absolute() {
+                        let start = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+                        if let Some(found) = find_git_root_or_dir(start) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(arr) = args.get("commands").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.get("cwd").and_then(Value::as_str) {
+                candidates.push(p);
+            }
+        }
+    }
+    for raw in candidates {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = std::path::Path::new(trimmed);
+        if !p.is_absolute() {
+            continue;
+        }
+        let start = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+        if let Some(found) = find_git_root_or_dir(start) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_git_root_or_dir(start: &std::path::Path) -> Option<String> {
+    if !is_usable_workspace_dir(start) {
+        return None;
+    }
+    let mut cur = Some(start);
+    for _ in 0..12 {
+        let Some(dir) = cur else {
+            break;
+        };
+        if dir.join(".git").exists() && is_usable_workspace_dir(dir) {
+            return Some(dir.to_string_lossy().to_string());
+        }
+        cur = dir.parent();
+    }
+    Some(start.to_string_lossy().to_string())
+}
+
+fn resolve_mcp_default_cwd_with<F>(
+    args: &Value,
+    perms: &ToolPermissions,
+    env_workspace_dirs: &[Option<String>],
+    env_workspace_ids: &[Option<String>],
+    current_dir: Option<&std::path::Path>,
+    lookup_ws: F,
+) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(explicit) = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(explicit.to_string());
+    }
+    let is_allowed_dir = |candidate: &str| -> bool {
+        let p = std::path::Path::new(candidate);
+        is_usable_workspace_dir(p) && perms.validate_path_against_places(candidate).is_ok()
+    };
+    for candidate in env_workspace_dirs.iter().flatten() {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && is_allowed_dir(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+    for root in &perms.authorized_roots {
+        if is_usable_workspace_dir(root) {
+            return Some(root.to_string_lossy().to_string());
+        }
+    }
+    for ws_id in env_workspace_ids.iter().flatten() {
+        let trimmed = ws_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_allowed_dir(trimmed) {
+            return Some(trimmed.to_string());
+        }
+        if let Some(folder) = lookup_ws(trimmed) {
+            if is_allowed_dir(&folder) {
+                return Some(folder);
+            }
+        }
+    }
+    if let Some(cur) = current_dir {
+        let cur_str = cur.to_string_lossy();
+        if is_usable_workspace_dir(cur) && perms.validate_path_against_places(&cur_str).is_ok() {
+            return None;
+        }
+    }
+    infer_root_from_tool_args(args).filter(|cand| is_allowed_dir(cand))
+}
+
+fn resolve_mcp_default_cwd(args: &Value, perms: &ToolPermissions) -> Option<String> {
+    let env_dirs = [
+        env_opt_str("KITE_WORKSPACE_DIR"),
+        env_opt_str("KITE_WORKSPACE_PATH"),
+        env_opt_str("KITE_CWD"),
+    ];
+    let env_ids = [
+        env_opt_str("KITE_WORKSPACE_ID"),
+        env_opt_str("KITE_PROJECT"),
+    ];
+    let current = std::env::current_dir().ok();
+    resolve_mcp_default_cwd_with(
+        args,
+        perms,
+        &env_dirs,
+        &env_ids,
+        current.as_deref(),
+        lookup_workspace_folder_by_id,
+    )
+}
+
+fn open_mcp_ctx_engine() -> Option<kite_ctx::ContextEngine> {
+    if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
+        kite_ctx::ContextEngine::open_in_memory().ok()
+    } else {
+        kite_ctx::ContextEngine::open_default().ok()
+    }
+}
+
+fn call_kite_batch_search_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+    let queries_val = match args.get("queries").and_then(Value::as_array) {
+        Some(arr) if !arr.is_empty() => arr,
+        _ => return tool_result("kite_batch_search requires a non-empty 'queries' array.", true),
+    };
+    let mut queries = Vec::with_capacity(queries_val.len());
+    for item in queries_val {
+        let qtype = item
+            .get("type")
+            .or_else(|| item.get("query_type"))
+            .and_then(Value::as_str)
+            .unwrap_or("text")
+            .to_string();
+        let pattern = item
+            .get("pattern")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if pattern.trim().is_empty() {
+            return tool_result("kite_batch_search query item requires non-empty 'pattern'.", true);
+        }
+        queries.push(kite_ctx::SearchQueryItem {
+            query_type: qtype,
+            pattern,
+            path: item.get("path").and_then(Value::as_str).map(str::to_string),
+            glob: item.get("glob").and_then(Value::as_str).map(str::to_string),
+            file_type: item
+                .get("fileType")
+                .or_else(|| item.get("file_type"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            multiline: item.get("multiline").and_then(Value::as_bool),
+            output_mode: item
+                .get("outputMode")
+                .or_else(|| item.get("output_mode"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            sort_by: item
+                .get("sortBy")
+                .or_else(|| item.get("sort_by"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            case_sensitive: item
+                .get("caseSensitive")
+                .or_else(|| item.get("case_sensitive"))
+                .and_then(Value::as_bool),
+            context_lines: item
+                .get("contextLines")
+                .or_else(|| item.get("context_lines"))
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
+            max_results: item
+                .get("maxResults")
+                .or_else(|| item.get("max_results"))
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
+        });
+    }
+    let req = kite_ctx::BatchSearchRequest {
+        cwd: resolve_mcp_default_cwd(args, perms),
+        queries,
+        max_bytes: args
+            .get("maxBytes")
+            .or_else(|| args.get("max_bytes"))
+            .or_else(|| args.get("maxChars"))
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
+        session_id: env_opt_str("KITE_SESSION_ID"),
+        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
+        model: env_opt_str("KITE_MODEL"),
+    };
+    let engine = open_mcp_ctx_engine();
+    let res = kite_ctx::execute_batch_search(engine.as_ref(), &req);
+    tool_result(res.text, false)
+}
+
+fn call_kite_outline_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+    let paths: Vec<String> = args
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if paths.is_empty() {
+        return tool_result("kite_outline requires a non-empty 'paths' array.", true);
+    }
+    let req = kite_ctx::OutlineRequest {
+        cwd: resolve_mcp_default_cwd(args, perms),
+        paths,
+        max_bytes: args
+            .get("maxBytes")
+            .or_else(|| args.get("max_bytes"))
+            .or_else(|| args.get("maxChars"))
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
+        fresh: args.get("fresh").and_then(Value::as_bool),
+        session_id: env_opt_str("KITE_SESSION_ID"),
+        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
+        model: env_opt_str("KITE_MODEL"),
+    };
+    let engine = open_mcp_ctx_engine();
+    let res = kite_ctx::execute_outline(engine.as_ref(), &req);
+    tool_result(res.text, false)
+}
+
+fn call_kite_read_slices_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+    let outlines = args.get("outlines").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    });
+    let line_ranges = args
+        .get("lineRanges")
+        .or_else(|| args.get("line_ranges"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        });
+    let slices = args.get("slices").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(|item| {
+                let path = item.get("path").and_then(Value::as_str)?.to_string();
+                let ranges = item
+                    .get("ranges")
+                    .and_then(Value::as_array)?
+                    .iter()
+                    .filter_map(|pair| {
+                        let a = pair.as_array()?;
+                        let s = a.first()?.as_u64()? as usize;
+                        let e = a.get(1)?.as_u64()? as usize;
+                        Some([s, e])
+                    })
+                    .collect::<Vec<_>>();
+                Some(kite_ctx::FileSliceSpec { path, ranges })
+            })
+            .collect::<Vec<_>>()
+    });
+    let req = kite_ctx::ReadSlicesRequest {
+        cwd: resolve_mcp_default_cwd(args, perms),
+        outlines,
+        slices,
+        line_ranges,
+        max_bytes: args
+            .get("maxBytes")
+            .or_else(|| args.get("max_bytes"))
+            .or_else(|| args.get("maxChars"))
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
+        fresh: args.get("fresh").and_then(Value::as_bool),
+        session_id: env_opt_str("KITE_SESSION_ID"),
+        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
+        model: env_opt_str("KITE_MODEL"),
+    };
+    let engine = open_mcp_ctx_engine();
+    let res = kite_ctx::execute_read_slices(engine.as_ref(), &req);
+    tool_result(res.text, false)
+}
+
+fn call_kite_run_checks_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+    let cmds_val = match args.get("commands").and_then(Value::as_array) {
+        Some(arr) if !arr.is_empty() => arr,
+        _ => return tool_result("kite_run_checks requires a non-empty 'commands' array.", true),
+    };
+    let mut commands = Vec::with_capacity(cmds_val.len());
+    for item in cmds_val {
+        let command = item
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if command.is_empty() {
+            return tool_result("kite_run_checks command item requires non-empty 'command'.", true);
+        }
+        commands.push(kite_ctx::CheckCommandItem {
+            name: item.get("name").and_then(Value::as_str).map(str::to_string),
+            command,
+            cwd: item.get("cwd").and_then(Value::as_str).map(str::to_string),
+            timeout_sec: item
+                .get("timeoutSec")
+                .or_else(|| item.get("timeout_sec"))
+                .and_then(Value::as_u64),
+        });
+    }
+    let req = kite_ctx::RunChecksRequest {
+        cwd: resolve_mcp_default_cwd(args, perms),
+        commands,
+        concurrency: args
+            .get("concurrency")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
+        timeout_sec: args
+            .get("timeoutSec")
+            .or_else(|| args.get("timeout_sec"))
+            .and_then(Value::as_u64),
+        output_mode: args
+            .get("outputMode")
+            .or_else(|| args.get("output_mode"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        max_bytes: args
+            .get("maxBytes")
+            .or_else(|| args.get("max_bytes"))
+            .or_else(|| args.get("maxChars"))
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
+        session_id: env_opt_str("KITE_SESSION_ID"),
+        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
+        model: env_opt_str("KITE_MODEL"),
+    };
+    let engine = open_mcp_ctx_engine();
+    let res = kite_ctx::execute_run_checks(engine.as_ref(), &req);
+    tool_result(res.text, res.failed > 0 && res.passed == 0)
 }
 
 /// Handle a single JSON-RPC 2.0 request or notification message using env permissions.
@@ -2649,7 +5293,8 @@ pub fn handle_jsonrpc_message_with_permissions<'a>(
                     "serverInfo": {
                         "name": SERVER_NAME,
                         "version": SERVER_VERSION
-                    }
+                    },
+                    "instructions": "Use `kite_show` proactively to render KPIs (`stats`), trends (`chart`), structured datasets (`table`), architecture/workflows (`flow`, `sequence`, `mermaid`), living plans (`blueprint`), code reviews (`diff`), media (`image`, `compare`), tail commands (`log`), and interactive decisions (`choice`, `confirm`) in RightDock Show instead of raw Markdown tables or ad-hoc HTML files. Reuse the same `pane` slug to update an existing view in place."
                 }
             }))
         }
@@ -2779,7 +5424,27 @@ pub fn default_cli_runner(argv: &[String]) -> (i32, String) {
     super::execute_cli_captured(argv, None)
 }
 
-pub fn run_mcp_cli(_args: &[String]) -> i32 {
+pub fn run_mcp_cli(args: &[String]) -> i32 {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--tools" {
+            i += 1;
+            if let Some(val) = args.get(i) {
+                std::env::set_var("KITE_MCP_TOOLS", val);
+            }
+        } else if let Some(val) = arg.strip_prefix("--tools=") {
+            std::env::set_var("KITE_MCP_TOOLS", val);
+        } else if arg == "--schema-compat" {
+            i += 1;
+            if let Some(val) = args.get(i) {
+                std::env::set_var("KITE_MCP_SCHEMA_COMPAT", val);
+            }
+        } else if let Some(val) = arg.strip_prefix("--schema-compat=") {
+            std::env::set_var("KITE_MCP_SCHEMA_COMPAT", val);
+        }
+        i += 1;
+    }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -2806,7 +5471,7 @@ mod tests {
         });
         let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 21);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -2821,18 +5486,43 @@ mod tests {
                 "kite_swarm",
                 "kite_thread",
                 "kite_memory",
+                "kite_agent_items",
+                "kite_agent_suggest",
                 "kite_routine",
                 "kite_teammate",
                 "kite_tasks",
                 "kite_ctx",
                 "kite_diff",
                 "kite_browser",
+                "kite_android",
+                "kite_show",
+                "kite_batch_search",
+                "kite_outline",
+                "kite_read_slices",
+                "kite_run_checks",
             ]
         );
         for tool in tools {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(tool["inputSchema"]["properties"].is_object());
         }
+
+        // Verify --tools subset + --schema-compat=minimal stripping
+        let subset = vec![
+            "kite_batch_search".to_string(),
+            "kite_outline".to_string(),
+        ];
+        let minimal_tools = tool_definitions_for_with_options(
+            &ToolPermissions::default(),
+            Some(&subset),
+            true,
+        );
+        assert_eq!(minimal_tools.len(), 2);
+        let serialized = serde_json::to_string(&minimal_tools).unwrap();
+        assert!(!serialized.contains("\"minimum\""));
+        assert!(!serialized.contains("\"maximum\""));
+        assert!(!serialized.contains("\"minItems\""));
+        assert!(!serialized.contains("\"maxItems\""));
     }
 
     #[test]
@@ -3648,6 +6338,7 @@ mod tests {
         assert!(actions.iter().any(|v| v.as_str() == Some("discover")));
         assert!(actions.iter().any(|v| v.as_str() == Some("batch")));
         assert!(actions.iter().any(|v| v.as_str() == Some("replay")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("receipt")));
 
         // Verify disabled plugin gating
         let mut perms = ToolPermissions::default();
@@ -3684,5 +6375,895 @@ mod tests {
         assert_eq!(res["content"][1]["mimeType"], "image/jpeg");
         assert_eq!(captured_argv.borrow()[3], "browser");
         assert_eq!(captured_argv.borrow()[4], "screenshot");
+
+        // Verify unchanged/deduped screenshot does not emit redundant image block
+        let unchanged_runner = |_argv: &[String]| -> (i32, String) {
+            (
+                0,
+                json!({
+                    "ok": true,
+                    "action": "screenshot",
+                    "surfaceId": "tab-1",
+                    "unchanged": true,
+                    "sha256": "deadbeef",
+                    "dataBase64": "SHOULD_NOT_EMIT"
+                })
+                .to_string(),
+            )
+        };
+        let dedup_res = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "screenshot", "surface_id": "tab-1" }),
+            &unchanged_runner,
+        );
+        assert_eq!(dedup_res["isError"], false);
+        assert_eq!(dedup_res["content"].as_array().unwrap().len(), 1);
+        assert_eq!(dedup_res["content"][0]["type"], "text");
+        assert!(!dedup_res["content"][0]["text"].as_str().unwrap().contains("SHOULD_NOT_EMIT"));
+    }
+
+    #[test]
+    fn kite_browser_mcp_exposes_scoping_params_and_formats_compact_unescaped_output() {
+        let defs = tool_definitions();
+        let browser_def = defs
+            .iter()
+            .find(|d| d.get("name").and_then(Value::as_str) == Some("kite_browser"))
+            .unwrap();
+        let props = browser_def["inputSchema"]["properties"].as_object().unwrap();
+        for key in [
+            "scope",
+            "viewport_only",
+            "query",
+            "max_nodes",
+            "include_headers",
+            "only_errors",
+            "raw_json",
+        ] {
+            assert!(props.contains_key(key), "missing schema property {key}");
+        }
+        let modes = props["mode"]["enum"].as_array().unwrap();
+        assert!(modes.iter().any(|v| v.as_str() == Some("interactive_only")));
+        assert!(modes.iter().any(|v| v.as_str() == Some("summary")));
+
+        let sample_open = json!({
+            "ok": true,
+            "action": "open",
+            "surfaceId": "tab-42",
+            "isolated": false,
+            "navigatedReady": true,
+            "surface": { "url": "http://localhost:5173/deals" },
+            "availableRecipes": [{ "intent": "filter_deals", "paramSlots": ["stage"] }],
+            "originAtlas": { "routes": ["/deals", "/leads"], "errorEndpoints": [] },
+            "snapshot": {
+                "ok": true,
+                "surfaceId": "tab-42",
+                "url": "http://localhost:5173/deals",
+                "title": "Deals",
+                "outcome": "diff",
+                "snapshot": "main \"Workspace\"\n  button \"New Deal\" [@e1]\n  textbox \"Filter\" [@e2]",
+                "rawTokens": 200,
+                "deliveredTokens": 40,
+                "nodeCount": 2,
+                "refCount": 2
+            },
+            "hostFacts": {
+                "visitedOrigins": ["http://localhost:5173"],
+                "blockedOrigins": [],
+                "consoleErrorCount": 0,
+                "networkErrorCount": 0
+            }
+        });
+        let runner_open = |_argv: &[String]| -> (i32, String) { (0, sample_open.to_string()) };
+
+        let compact = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "open", "url": "http://localhost:5173/deals" }),
+            &runner_open,
+        );
+        let compact_text = compact["content"][0]["text"].as_str().unwrap();
+        assert!(compact_text.contains("[browser:open] surface=tab-42"));
+        assert!(compact_text.contains("recipes: filter_deals(params:[stage])"));
+        assert!(compact_text.contains("atlas: routes=[/deals, /leads]"));
+        assert!(compact_text.contains("tokens=200->40 (80% saved)"));
+        assert!(compact_text.contains("\n  button \"New Deal\" [@e1]"));
+        assert!(!compact_text.contains("\\\"New Deal\\\""));
+        assert_eq!(compact_text.matches("hostFacts:").count(), 1);
+
+        let raw = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "open", "url": "http://localhost:5173/deals", "raw_json": true }),
+            &runner_open,
+        );
+        let raw_text = raw["content"][0]["text"].as_str().unwrap();
+        let parsed_back: Value = serde_json::from_str(raw_text).expect("raw_json preserves valid JSON");
+        assert_eq!(parsed_back["surfaceId"], "tab-42");
+
+        // Error/blocked responses stay full structured JSON even when raw_json is false.
+        let blocked_runner = |_argv: &[String]| -> (i32, String) {
+            (
+                0,
+                json!({ "ok": false, "blocked": true, "decision": "deny", "reason": "Origin blocked" }).to_string(),
+            )
+        };
+        let blocked = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "open", "url": "https://blocked.example" }),
+            &blocked_runner,
+        );
+        let blocked_json: Value = serde_json::from_str(blocked["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(blocked_json["blocked"], true);
+
+        // Verify compact `batch` unwraps nested `steps[i].result` extract values + `ccrHash`.
+        let batch_runner = |_argv: &[String]| -> (i32, String) {
+            (
+                0,
+                json!({
+                    "ok": true,
+                    "surfaceId": "tab-42",
+                    "completedSteps": 1,
+                    "totalSteps": 1,
+                    "steps": [
+                        {
+                            "index": 0,
+                            "result": {
+                                "op": "extract",
+                                "value": "Revenue: $42,000",
+                                "ccrHash": "abc12345"
+                            }
+                        }
+                    ]
+                })
+                .to_string(),
+            )
+        };
+        let compact_batch = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "batch", "surface_id": "tab-42", "steps": [{ "op": "extract" }] }),
+            &batch_runner,
+        );
+        let batch_text = compact_batch["content"][0]["text"].as_str().unwrap();
+        assert!(
+            batch_text.contains("step#0 extract (ccr=abc12345): Revenue: $42,000"),
+            "batch_text={batch_text}"
+        );
+
+        // Verify compact `receipt` reads BrowserCostTotals fields cleanly.
+        let receipt_runner = |_argv: &[String]| -> (i32, String) {
+            (
+                0,
+                json!({
+                    "ok": true,
+                    "action": "receipt",
+                    "surfaceId": "tab-42",
+                    "hostFacts": {
+                        "visitedOrigins": ["http://localhost:5173"],
+                        "blockedOrigins": [],
+                        "consoleErrorCount": 0,
+                        "networkErrorCount": 0
+                    },
+                    "sessionCost": {
+                        "actionCount": 12,
+                        "rawTokens": 8000,
+                        "deliveredTokens": 1600,
+                        "tokensSaved": 6400,
+                        "actualUsd": 0.0125,
+                        "savedUsd": 0.05
+                    }
+                })
+                .to_string(),
+            )
+        };
+        let compact_receipt = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "receipt", "surface_id": "tab-42" }),
+            &receipt_runner,
+        );
+        let receipt_text = compact_receipt["content"][0]["text"].as_str().unwrap();
+        assert!(
+            receipt_text.contains("cost: ops=12 tokens=8000->1600 saved=6400 usd=$0.0125 savedUsd=$0.0500"),
+            "receipt_text={receipt_text}"
+        );
+
+        // Verify new emulate / storage / metrics actions are registered and compact-formatted.
+        let actions = browser_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("kite_browser action enum");
+        for expected_action in ["emulate", "storage", "metrics"] {
+            assert!(
+                actions.iter().any(|v| v.as_str() == Some(expected_action)),
+                "missing kite_browser action {expected_action}"
+            );
+        }
+        let metrics_runner = |_argv: &[String]| -> (i32, String) {
+            (
+                0,
+                json!({
+                    "ok": true,
+                    "action": "metrics",
+                    "surfaceId": "tab-42",
+                    "metrics": {
+                        "domNodes": 312,
+                        "jsHeapUsedMB": 14.5,
+                        "ttfbMs": 22,
+                        "lcpMs": 410
+                    },
+                    "hostFacts": {
+                        "visitedOrigins": ["http://localhost:5173"],
+                        "blockedOrigins": [],
+                        "consoleErrorCount": 0,
+                        "networkErrorCount": 0,
+                        "navigationError": { "code": "ERR_CONNECTION_REFUSED" },
+                        "spawnedPopups": ["agent-tab-9"]
+                    }
+                })
+                .to_string(),
+            )
+        };
+        let compact_metrics = call_tool_with(
+            "kite_browser",
+            &json!({ "action": "metrics", "surface_id": "tab-42" }),
+            &metrics_runner,
+        );
+        let metrics_text = compact_metrics["content"][0]["text"].as_str().unwrap();
+        assert!(metrics_text.contains("[browser:metrics] surface=tab-42 domNodes=312 jsHeapMB=14.50 ttfb=22ms lcp=410ms"));
+        assert!(metrics_text.contains("navError=ERR_CONNECTION_REFUSED"));
+        assert!(metrics_text.contains("popups=[agent-tab-9]"));
+    }
+
+    #[test]
+    fn v4_memory_items_and_suggestions_mcp_tools_are_registered_and_guarded() {
+        let defs = tool_definitions();
+        let mem_def = defs
+            .iter()
+            .find(|d| d.get("name").and_then(Value::as_str) == Some("kite_memory"))
+            .expect("kite_memory schema registered");
+        let mem_actions = mem_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("kite_memory action enum");
+        assert!(mem_actions.iter().any(|v| v.as_str() == Some("forget_fact")));
+        assert!(mem_actions.iter().any(|v| v.as_str() == Some("write_topic")));
+        assert!(mem_actions.iter().any(|v| v.as_str() == Some("list_topics")));
+
+        for tool_name in ["kite_agent_items", "kite_agent_suggest"] {
+            let def = defs
+                .iter()
+                .find(|d| d.get("name").and_then(Value::as_str) == Some(tool_name))
+                .expect("v4 MCP tool registered");
+            assert!(def["inputSchema"]["properties"].get("approved").is_none());
+        }
+
+        assert_eq!(ToolPermissions::tool_family_for_name("kite_agent_items"), "tasks");
+        assert_eq!(ToolPermissions::tool_family_for_name("kite_agent_suggest"), "routine");
+
+        let mut perms = ToolPermissions::default();
+        perms.disabled_plugins.push("tasks".to_string());
+        assert!(perms.is_tool_allowed("kite_agent_items").is_err());
+
+        let runner = |_argv: &[String]| -> (i32, String) { (0, "{}".to_string()) };
+        let bad_item = call_tool_with(
+            "kite_agent_items",
+            &json!({ "action": "unknown" }),
+            &runner,
+        );
+        assert_eq!(bad_item["isError"], true);
+        let bad_sug = call_tool_with(
+            "kite_agent_suggest",
+            &json!({ "action": "unknown" }),
+            &runner,
+        );
+        assert_eq!(bad_sug["isError"], true);
+    }
+
+    #[test]
+    fn subagent_run_supports_optional_workspace_path_and_thread_launch_warns_against_subtask_misuse() {
+        let defs = tool_definitions();
+        let sub_def = defs.iter().find(|t| t["name"] == "kite_subagent_run").unwrap();
+        assert!(
+            sub_def["inputSchema"]["properties"].get("workspace_path").is_some(),
+            "kite_subagent_run schema must expose optional workspace_path"
+        );
+        let thread_def = defs.iter().find(|t| t["name"] == "kite_thread").unwrap();
+        let thread_desc = thread_def["description"].as_str().unwrap_or("");
+        assert!(
+            thread_desc.contains("NEVER use action='launch' for subtasks"),
+            "kite_thread description must forbid subtask/fallback misuse: {thread_desc}"
+        );
+
+        let argv_default = build_subagent_run_argv(&json!({
+            "role": "Worker",
+            "task": "Inspect files",
+            "wait": false
+        }))
+        .unwrap();
+        assert!(
+            !argv_default.iter().any(|a| a == "--cwd"),
+            "default subagent run must omit --cwd when workspace_path is not provided: {argv_default:?}"
+        );
+
+        let argv_with_cwd = build_subagent_run_argv(&json!({
+            "role": "Worker",
+            "task": "Inspect files",
+            "workspace_path": r"C:\Users\PC\Desktop\Proyectos\kite",
+            "wait": false
+        }))
+        .unwrap();
+        assert!(
+            argv_with_cwd
+                .windows(2)
+                .any(|w| w[0] == "--cwd" && w[1] == r"C:\Users\PC\Desktop\Proyectos\kite"),
+            "expected --cwd flag in argv: {argv_with_cwd:?}"
+        );
+    }
+
+    #[test]
+    fn mcp_agent_items_and_suggest_accept_snake_case_and_autofill_linked_thread() {
+        let root = std::env::temp_dir().join(format!(
+            "kite-mcp-agent-tools-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let prev_addr = std::env::var("KITE_ADDRESS").ok();
+        std::env::set_var("KITE_ADDRESS", "thread:thr-mcp-99");
+
+        let perms = ToolPermissions {
+            agent_id: Some("agent-mcp-1".to_string()),
+            ..ToolPermissions::default()
+        };
+
+        let created_item = call_kite_agent_items_at(
+            &root,
+            &json!({
+                "action": "create",
+                "title": "Confirm release tag",
+                "status": "needs_you",
+                "question": "Tag v4.0 now?",
+                "options": [{ "id": "yes", "label": "Tag now", "recommended": true }],
+                "wait_note": "Waiting on builder"
+            }),
+            &perms,
+        );
+        if let Some(prev) = prev_addr {
+            std::env::set_var("KITE_ADDRESS", prev);
+        } else {
+            std::env::remove_var("KITE_ADDRESS");
+        }
+
+        if created_item["isError"] == true
+            && created_item["content"][0]["text"].as_str()
+                == Some("kite_agent_items requires the Kite Code desktop runtime.")
+        {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        assert_eq!(created_item["isError"], false, "res={created_item:?}");
+        let created_payload: Value =
+            serde_json::from_str(created_item["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(created_payload["item"]["linkedThreadId"], "thr-mcp-99");
+        assert_eq!(created_payload["item"]["waitNote"], "Waiting on builder");
+        let item_id = created_payload["item"]["id"].as_str().unwrap().to_string();
+
+        let answered_item = call_kite_agent_items_at(
+            &root,
+            &json!({
+                "action": "answer",
+                "agent_id": "agent-mcp-1",
+                "item_id": item_id,
+                "expected_version": 1,
+                "option_id": "yes"
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(answered_item["isError"], false, "res={answered_item:?}");
+        let answered_payload: Value =
+            serde_json::from_str(answered_item["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(answered_payload["answered"], true);
+        assert_eq!(answered_payload["item"]["selectedOptionId"], "yes");
+
+        let created_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "create",
+                "agent_id": "agent-mcp-1",
+                "title": "Add MCP snake_case test",
+                "why": "Ensures snake_case arguments round-trip cleanly",
+                "ask": "Run cargo test"
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(created_sug["isError"], false, "res={created_sug:?}");
+        let sug_payload: Value =
+            serde_json::from_str(created_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        let sug_id = sug_payload["suggestion"]["id"].as_str().unwrap().to_string();
+
+        let dismissed_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "dismiss",
+                "agent_id": "agent-mcp-1",
+                "suggestion_id": sug_id
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(dismissed_sug["isError"], false, "res={dismissed_sug:?}");
+        let dismissed_payload: Value =
+            serde_json::from_str(dismissed_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(dismissed_payload["dismissed"], true);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kite_android_tool_definition_routes_actions_and_formats_compact_output_and_screenshots() {
+        let defs = tool_definitions();
+        let android_def = defs
+            .iter()
+            .find(|d| d.get("name").and_then(Value::as_str) == Some("kite_android"))
+            .expect("kite_android tool must be registered in tools/list");
+        let actions = android_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("kite_android action enum");
+        assert!(actions.iter().any(|v| v.as_str() == Some("discover")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("emulator")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("open")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("replay")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("screenshot")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("errors")));
+        assert!(actions.iter().any(|v| v.as_str() == Some("preview")));
+
+        let props = android_def["inputSchema"]["properties"]
+            .as_object()
+            .expect("kite_android properties");
+        assert!(props.contains_key("headless"));
+        assert!(props.contains_key("windowed"));
+        assert!(props.contains_key("profile"));
+        assert!(props.contains_key("project_dir"));
+        assert!(props.contains_key("reference"));
+        assert!(props.contains_key("fqns"));
+
+        let mut perms = ToolPermissions::default();
+        perms.disabled_plugins = vec!["kite-android".to_string()];
+        assert!(perms.is_tool_allowed("kite_android").is_err());
+
+        let sample_snap = json!({
+            "ok": true,
+            "action": "snapshot",
+            "deviceSerial": "emulator-5554",
+            "package": "dev.kite.mobile",
+            "activity": "MainActivity",
+            "route": "android://dev.kite.mobile/MainActivity",
+            "outcome": "diff",
+            "snapshot": "main\n  button \"Connect\" [@a1]",
+            "rawTokens": 240,
+            "deliveredTokens": 30,
+            "nodeCount": 1,
+            "refCount": 1,
+            "hostFacts": {
+                "deviceSerial": "emulator-5554",
+                "currentPackage": "dev.kite.mobile",
+                "currentActivity": "MainActivity",
+                "visitedScreens": ["android://dev.kite.mobile/MainActivity"],
+                "crashCount": 0,
+                "pausedForAuth": false
+            }
+        });
+        let runner_snap = |_argv: &[String]| -> (i32, String) { (0, sample_snap.to_string()) };
+        let compact = call_tool_with(
+            "kite_android",
+            &json!({ "action": "snapshot", "device": "emulator-5554" }),
+            &runner_snap,
+        );
+        let compact_text = compact["content"][0]["text"].as_str().unwrap();
+        assert!(compact_text.contains("[android:snapshot] device=emulator-5554"));
+        assert!(compact_text.contains("tokens=240->30 (87% saved)"));
+        assert!(compact_text.contains("button \"Connect\" [@a1]"));
+        assert!(compact_text.contains("hostFacts: device=emulator-5554 app=dev.kite.mobile/MainActivity"));
+
+        let shot_payload = json!({
+            "ok": true,
+            "action": "screenshot",
+            "deviceSerial": "emulator-5554",
+            "deduplicated": false,
+            "annotated": true,
+            "sha256": "deadbeef12345678",
+            "mimeType": "image/png",
+            "dataBase64": "iVBORw0KGgo="
+        });
+        let runner_shot = |_argv: &[String]| -> (i32, String) { (0, shot_payload.to_string()) };
+        let shot_res = call_tool_with(
+            "kite_android",
+            &json!({ "action": "screenshot", "annotate": true }),
+            &runner_shot,
+        );
+        assert_eq!(shot_res["isError"], false);
+        assert_eq!(shot_res["content"][1]["type"], "image");
+        assert_eq!(shot_res["content"][1]["mimeType"], "image/png");
+        assert_eq!(shot_res["content"][1]["data"], "iVBORw0KGgo=");
+        assert!(!shot_res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("iVBORw0KGgo="));
+
+        let preview_payload = json!({
+            "ok": true,
+            "action": "preview",
+            "op": "session",
+            "conversationId": "conv-42",
+            "reference": "gradle://.?:app@debug",
+            "result": {
+                "job": {
+                    "status": "completed",
+                    "images": ["/tmp/HomePreview_0.png"]
+                }
+            }
+        });
+        let runner_preview = |_argv: &[String]| -> (i32, String) { (0, preview_payload.to_string()) };
+        let preview_res = call_tool_with(
+            "kite_android",
+            &json!({ "action": "preview", "op": "session", "reference": "gradle://.?:app@debug" }),
+            &runner_preview,
+        );
+        let preview_text = preview_res["content"][0]["text"].as_str().unwrap();
+        assert!(preview_text.contains("[android:preview:session] conv=conv-42"));
+        assert!(preview_text.contains("status=completed"));
+        assert!(preview_text.contains("images=1"));
+        assert!(preview_text.contains("/tmp/HomePreview_0.png"));
+
+        let profiles_payload = json!({
+            "ok": true,
+            "action": "emulator",
+            "op": "profiles",
+            "profiles": [
+                { "id": "medium_phone", "name": "Medium Phone" },
+                { "id": "pixel_8", "name": "Pixel 8" }
+            ]
+        });
+        let runner_profiles = |_argv: &[String]| -> (i32, String) { (0, profiles_payload.to_string()) };
+        let profiles_res = call_tool_with(
+            "kite_android",
+            &json!({ "action": "emulator", "op": "profiles" }),
+            &runner_profiles,
+        );
+        let profiles_text = profiles_res["content"][0]["text"].as_str().unwrap();
+        assert!(profiles_text.contains("medium_phone (Medium Phone)"));
+        assert!(profiles_text.contains("pixel_8 (Pixel 8)"));
+
+        let list_payload = json!({
+            "ok": true,
+            "action": "preview",
+            "op": "list",
+            "reference": "gradle://.?:app@debug",
+            "previews": {
+                "previews": [
+                    { "fqn": "com.example.HomeScreenKt.HomePreview" }
+                ]
+            }
+        });
+        let runner_list = |_argv: &[String]| -> (i32, String) { (0, list_payload.to_string()) };
+        let list_res = call_tool_with(
+            "kite_android",
+            &json!({ "action": "preview", "op": "list" }),
+            &runner_list,
+        );
+        let list_text = list_res["content"][0]["text"].as_str().unwrap();
+        assert!(list_text.contains("com.example.HomeScreenKt.HomePreview"));
+
+        let settings_payload = json!({
+            "ok": true,
+            "action": "preview",
+            "op": "settings",
+            "settings": { "use_daemon": true, "component_tree": true }
+        });
+        let runner_settings = |_argv: &[String]| -> (i32, String) { (0, settings_payload.to_string()) };
+        let settings_res = call_tool_with(
+            "kite_android",
+            &json!({ "action": "preview", "op": "settings" }),
+            &runner_settings,
+        );
+        let settings_text = settings_res["content"][0]["text"].as_str().unwrap();
+        assert!(settings_text.contains("use_daemon=true component_tree=true"));
+    }
+
+    #[test]
+    fn parse_authorized_roots_env_supports_json_array_and_path_list() {
+        let json_raw = std::ffi::OsString::from(r#"["C:\\repo\\alpha", " C:\\repo\\beta ", ""]"#);
+        let parsed_json = parse_authorized_roots_env(&json_raw);
+        assert_eq!(
+            parsed_json,
+            vec![
+                std::path::PathBuf::from(r"C:\repo\alpha"),
+                std::path::PathBuf::from(r"C:\repo\beta"),
+            ]
+        );
+
+        let joined = std::env::join_paths([
+            std::path::Path::new(r"C:\repo\one"),
+            std::path::Path::new(r"C:\repo\two"),
+        ])
+        .unwrap();
+        let parsed_paths = parse_authorized_roots_env(&joined);
+        assert_eq!(
+            parsed_paths,
+            vec![
+                std::path::PathBuf::from(r"C:\repo\one"),
+                std::path::PathBuf::from(r"C:\repo\two"),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_mcp_default_cwd_prefers_explicit_then_env_roots_workspace_id_over_plugin_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "kite_mcp_cwd_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let ws_a = base.join("ws-alpha");
+        let ws_b = base.join("ws-beta");
+        let plugin_dir = base.join(".gemini").join("config").join("plugins").join("kite-dispatch");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let ws_a_str = ws_a.to_string_lossy().to_string();
+        let ws_b_str = ws_b.to_string_lossy().to_string();
+
+        // 1. Explicit args.cwd always wins
+        let perms_with_root = ToolPermissions {
+            authorized_roots: vec![ws_a.clone()],
+            ..ToolPermissions::default()
+        };
+        assert_eq!(
+            resolve_mcp_default_cwd_with(
+                &json!({ "cwd": ws_b_str }),
+                &perms_with_root,
+                &[],
+                &[Some("ws-1".to_string())],
+                Some(&plugin_dir),
+                |_| Some(ws_a_str.clone()),
+            ),
+            Some(ws_b_str.clone())
+        );
+
+        // 2. Authorized roots win over workspace_id, unauthorized env dir, and plugin_dir
+        assert_eq!(
+            resolve_mcp_default_cwd_with(
+                &json!({}),
+                &perms_with_root,
+                &[Some(ws_b_str.clone())],
+                &[Some("ws-1".to_string())],
+                Some(&plugin_dir),
+                |_| Some(ws_b_str.clone()),
+            ),
+            Some(ws_a_str.clone())
+        );
+
+        // 3. Workspace ID lookup resolves when process CWD is inside plugin directory
+        let empty_perms = ToolPermissions::default();
+        assert_eq!(
+            resolve_mcp_default_cwd_with(
+                &json!({}),
+                &empty_perms,
+                &[],
+                &[Some("ws-id-123".to_string())],
+                Some(&plugin_dir),
+                |id| if id == "ws-id-123" { Some(ws_b_str.clone()) } else { None },
+            ),
+            Some(ws_b_str.clone())
+        );
+
+        // 4. Standalone host spawned in plugin dir infers workspace from absolute query path
+        let nested_file = ws_a.join("src").join("lib.rs");
+        std::fs::create_dir_all(nested_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(ws_a.join(".git")).unwrap();
+        std::fs::write(&nested_file, "pub fn hi() {}\n").unwrap();
+        assert_eq!(
+            resolve_mcp_default_cwd_with(
+                &json!({ "paths": [nested_file.to_string_lossy().to_string()] }),
+                &empty_perms,
+                &[],
+                &[],
+                Some(&plugin_dir),
+                |_| None,
+            ),
+            Some(ws_a_str.clone())
+        );
+
+        // 5. SQLite lookup helper reads workspaces.folder_path cleanly
+        let db_file = base.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_file).unwrap();
+            conn.execute(
+                "CREATE TABLE workspaces (id TEXT PRIMARY KEY, folder_path TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workspaces (id, folder_path) VALUES (?1, ?2), (?3, ?4)",
+                rusqlite::params![
+                    "ws-real",
+                    ws_a_str,
+                    "ws-plugin",
+                    plugin_dir.to_string_lossy().to_string()
+                ],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            lookup_workspace_folder_in_sqlite(&db_file, "ws-real"),
+            Some(ws_a_str.clone())
+        );
+        assert_eq!(lookup_workspace_folder_in_sqlite(&db_file, "ws-plugin"), None);
+        assert_eq!(lookup_workspace_folder_in_sqlite(&db_file, "ws-missing"), None);
+
+        // 6. End-to-end in-process call uses authorized_roots when cwd is omitted
+        let res = call_tool_with_permissions(
+            "kite_batch_search",
+            &json!({
+                "queries": [{ "type": "text", "pattern": "pub fn hi" }]
+            }),
+            &perms_with_root,
+            &|_| (0, String::new()),
+        );
+        assert_eq!(res["isError"], json!(false));
+        let text = res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("lib.rs"), "expected match inside authorized root, got: {text}");
+
+        // 7. Places enforcement must block unauthorized paths in kite_read_slices slices & lineRanges
+        let outside_file = ws_b.join("secret.rs");
+        std::fs::write(&outside_file, "const SECRET: &str = \"no\";\n").unwrap();
+        let outside_str = outside_file.to_string_lossy().to_string();
+
+        let err_slices = perms_with_root
+            .check_call_permissions(
+                "kite_read_slices",
+                &json!({ "slices": [{ "path": outside_str, "ranges": [[1, 1]] }] }),
+            )
+            .expect_err("slices[].path outside authorized_roots must be rejected");
+        assert!(err_slices.contains("Path rejected"));
+
+        let err_line_ranges = perms_with_root
+            .check_call_permissions(
+                "kite_read_slices",
+                &json!({ "lineRanges": [format!("{outside_str}:1-1")] }),
+            )
+            .expect_err("lineRanges outside authorized_roots must be rejected");
+        assert!(err_line_ranges.contains("Path rejected"));
+
+        let err_traversal = perms_with_root
+            .check_call_permissions(
+                "kite_read_slices",
+                &json!({ "line_ranges": ["../ws-beta/secret.rs:1-1"] }),
+            )
+            .expect_err("relative traversal in line_ranges must be rejected");
+        assert!(err_traversal.contains("Path rejected"));
+
+        // Authorized file inside ws_a passes check_call_permissions cleanly
+        assert!(perms_with_root
+            .check_call_permissions(
+                "kite_read_slices",
+                &json!({
+                    "slices": [{ "path": nested_file.to_string_lossy().to_string(), "ranges": [[1, 1]] }],
+                    "lineRanges": ["src/lib.rs:1-1"]
+                }),
+            )
+            .is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kite_show_routes_validates_gates_and_falls_back_when_offline() {
+        // 1. initialize returns proactive drawing instructions
+        let init_resp = handle_jsonrpc_message(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            &|_| (0, String::new()),
+        )
+        .unwrap();
+        let instructions = init_resp["result"]["instructions"].as_str().unwrap_or("");
+        assert!(instructions.contains("kite_show"), "got: {instructions}");
+
+        // 2. Disabled plugin gating blocks kite_show
+        let disabled_perms = ToolPermissions {
+            disabled_plugins: vec!["show".to_string()],
+            ..ToolPermissions::default()
+        };
+        assert!(disabled_perms.is_tool_allowed("kite_show").is_err());
+
+        // 3. Invalid payload reports exact JSON pointer without invoking runner
+        let called = RefCell::new(false);
+        let bad_res = call_tool_with_permissions(
+            "kite_show",
+            &json!({
+                "pane": "Bad_Pane",
+                "title": "Demo",
+                "blocks": [{ "type": "markdown", "text": "hi" }]
+            }),
+            &ToolPermissions::default(),
+            &|_| {
+                *called.borrow_mut() = true;
+                (0, "{}".to_string())
+            },
+        );
+        assert_eq!(bad_res["isError"], json!(true));
+        assert!(!*called.borrow());
+        assert!(bad_res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("at /pane:"));
+
+        // 4. Valid payload routes through runner and falls back cleanly when runtime_offline
+        let captured_argv: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let offline_res = call_tool_with_permissions(
+            "kite_show",
+            &json!({
+                "pane": "latency-kpis",
+                "title": "Latency KPIs",
+                "thread_id": "th-mcp-test",
+                "blocks": [{ "type": "stats", "items": [{ "label": "P95", "value": "42ms" }] }]
+            }),
+            &ToolPermissions::default(),
+            &|argv| {
+                *captured_argv.borrow_mut() = argv.to_vec();
+                (1, r#"{"error":"runtime_offline"}"#.to_string())
+            },
+        );
+        assert_eq!(
+            &captured_argv.borrow()[..5],
+            &["kite", "dispatch", "agent", "show", "upsert"]
+        );
+        assert_eq!(offline_res["isError"], json!(false));
+        let txt = offline_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(txt.contains("latency-kpis"), "got: {txt}");
+    }
+
+    #[test]
+    fn kite_swarm_supports_n_tasks_system_role_and_view_action() {
+        let recorded: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
+        let runner = |argv: &[String]| -> (i32, String) {
+            recorded.borrow_mut().push(argv.to_vec());
+            (0, r#"{"receipt":{"status":"settled","text":"ok"}}"#.to_string())
+        };
+
+        let add_res = call_tool_with(
+            "kite_swarm",
+            &json!({
+                "action": "add",
+                "name": "slice",
+                "n": 2,
+                "tasks": ["part one", "part two"],
+                "system_role": "narrator",
+                "brief": "Summarize"
+            }),
+            &runner,
+        );
+        assert_eq!(add_res["isError"], json!(false));
+
+        let view_res = call_tool_with(
+            "kite_swarm",
+            &json!({
+                "action": "view",
+                "view_json": { "headline": "All green", "version": 1 },
+                "view_html": "<div>Green</div>"
+            }),
+            &runner,
+        );
+        assert_eq!(view_res["isError"], json!(false));
+
+        let calls = recorded.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains(&"--system-role".to_string()));
+        assert!(calls[0].contains(&"narrator".to_string()));
+        assert!(calls[0].contains(&"--n".to_string()));
+        assert!(calls[0].contains(&"2".to_string()));
+        assert!(calls[0].contains(&"--task".to_string()));
+        assert!(calls[0].contains(&"part one".to_string()));
+        assert!(calls[0].contains(&"part two".to_string()));
+        assert_eq!(&calls[1][..4], &["kite", "dispatch", "swarm", "view"]);
+        assert!(calls[1].contains(&"--json".to_string()));
+        assert!(calls[1].contains(&"--html".to_string()));
     }
 }

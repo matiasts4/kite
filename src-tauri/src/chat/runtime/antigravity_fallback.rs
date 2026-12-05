@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -31,6 +32,7 @@ pub const IMMEDIATE_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(8);
 pub const TRANSIENT_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(30);
 pub const API_RETRY_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(120);
 pub const ACTIVE_PRIOR_TASK_LOG_WINDOW: Duration = Duration::from_secs(120);
+pub const ACTIVE_NATIVE_SWARM_WINDOW: Duration = Duration::from_secs(300);
 
 const BACKGROUND_TASK_MARKER: &str = "Tool is running as a background task with task id:";
 const INTERRUPTED_TOOL_TEXT: &str = "Interrupted before completion; retried in subsequent steps.";
@@ -84,6 +86,7 @@ pub struct TranscriptCatchupState {
     pub pending_bg_task_tools: HashMap<String, (i64, String, TranscriptToolCall)>,
     pub has_open_async_work: bool,
     pub prior_task_log_guard_active: bool,
+    pub native_swarm_guard_active: bool,
     pub catchup_activated: bool,
     pub last_verdict_key: Option<(i64, u8, Instant)>,
     pub last_verdict: Option<TranscriptVerdict>,
@@ -852,6 +855,209 @@ fn has_recently_active_task_log(
     false
 }
 
+fn is_file_modified_within(path: &Path, now: SystemTime, max_age: Duration) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    match now.duration_since(modified) {
+        Ok(age) => age <= max_age,
+        Err(_) => true,
+    }
+}
+
+fn is_valid_brain_cid(cid: &str) -> bool {
+    !cid.is_empty()
+        && cid.len() <= 128
+        && cid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn read_last_non_empty_line(path: &Path) -> Option<String> {
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    if len > TAIL_BYTES {
+        file.seek(SeekFrom::End(-(TAIL_BYTES as i64))).ok()?;
+        let mut buf = Vec::with_capacity(TAIL_BYTES as usize);
+        file.read_to_end(&mut buf).ok()?;
+        let chunk = String::from_utf8_lossy(&buf);
+        if let Some((_, after_first_nl)) = chunk.split_once('\n') {
+            if let Some(last) = after_first_nl.lines().rev().find(|l| !l.trim().is_empty()) {
+                return Some(last.to_string());
+            }
+        }
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    raw.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::to_string)
+}
+
+fn has_native_swarm_manifest(logs_dir: &Path) -> bool {
+    logs_dir
+        .parent()
+        .is_some_and(|sys_gen| sys_gen.join("swarm").join("members.json").is_file())
+}
+
+fn is_worker_transcript_actively_running(worker_logs_dir: &Path) -> bool {
+    let Some(path) = resolve_transcript_file(worker_logs_dir) else {
+        return false;
+    };
+    let Some(last_line) = read_last_non_empty_line(&path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&last_line) else {
+        return false;
+    };
+    let step_type = val
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let status = val
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("DONE")
+        .to_ascii_uppercase();
+    if matches!(
+        status.as_str(),
+        "CANCELLED" | "CANCELED" | "ERROR" | "FAILED" | "ABORTED"
+    ) || step_type == "ERROR_MESSAGE"
+    {
+        return false;
+    }
+    if matches!(
+        status.as_str(),
+        "RUNNING" | "PENDING" | "IN_PROGRESS" | "GENERATING"
+    ) {
+        return true;
+    }
+    if step_type == "PLANNER_RESPONSE" {
+        let has_tool_calls = val
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        return has_tool_calls || status != "DONE";
+    }
+    matches!(step_type.as_str(), "GENERIC" | "USER_INPUT")
+}
+
+/// Returns `true` when the Antigravity conversation owns a native `/swarm`
+/// (`<brain>/<cid>/.system_generated/swarm/members.json`) with at least one
+/// non-coordinator worker actively running/working (with fresh activity on
+/// `members.json`, `board.jsonl`, or the worker's transcript/task logs).
+///
+/// Prevents fallback force-settle (`manager.stop`) from sending `session/cancel`
+/// while the coordinator pauses waiting for native swarm worker board wakeups.
+pub(crate) fn has_active_native_swarm_workers(logs_dir: &Path, max_age: Duration) -> bool {
+    let Some(sys_gen_dir) = logs_dir.parent() else {
+        return false;
+    };
+    let swarm_dir = sys_gen_dir.join("swarm");
+    let members_path = swarm_dir.join("members.json");
+    let Ok(raw) = fs::read_to_string(&members_path) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(members) = parsed.get("members").and_then(Value::as_object) else {
+        return false;
+    };
+
+    let now = SystemTime::now();
+    let board_path = swarm_dir.join("board.jsonl");
+    let swarm_files_fresh = is_file_modified_within(&members_path, now, max_age)
+        || is_file_modified_within(&board_path, now, max_age);
+    let brain_root = sys_gen_dir.parent().and_then(Path::parent);
+
+    for (name, entry) in members {
+        let role = entry
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if name.eq_ignore_ascii_case("coordinator") || role.eq_ignore_ascii_case("coordinator") {
+            continue;
+        }
+        let phase = entry
+            .get("phase")
+            .and_then(Value::as_str)
+            .unwrap_or("RUNNING")
+            .trim();
+        let desired_state = entry
+            .get("desired_state")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let killed = entry.get("killed").and_then(Value::as_bool).unwrap_or(false)
+            || desired_state.eq_ignore_ascii_case("KILLED")
+            || phase.eq_ignore_ascii_case("KILLED");
+        if killed || phase.eq_ignore_ascii_case("STOPPED") {
+            continue;
+        }
+
+        let wake_mode = entry
+            .get("wake_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let member_working = wake_mode.eq_ignore_ascii_case("working")
+            || (wake_mode.is_empty() && desired_state.eq_ignore_ascii_case("RUNNING"));
+
+        let worker_cid = entry
+            .get("conversation_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|cid| is_valid_brain_cid(cid));
+
+        let worker_logs_dir = brain_root
+            .zip(worker_cid)
+            .map(|(root, cid)| root.join(cid).join(".system_generated").join("logs"));
+        let worker_transcript_fresh = match (brain_root, worker_cid) {
+            (Some(root), Some(cid)) => {
+                let worker_sys_gen = root.join(cid).join(".system_generated");
+                let worker_logs = worker_sys_gen.join("logs");
+                if resolve_transcript_file(&worker_logs)
+                    .is_some_and(|p| is_file_modified_within(&p, now, max_age))
+                {
+                    true
+                } else {
+                    let worker_tasks = worker_sys_gen.join("tasks");
+                    fs::read_dir(&worker_tasks).ok().is_some_and(|entries| {
+                        entries.flatten().any(|e| {
+                            e.path().extension().and_then(|s| s.to_str()) == Some("log")
+                                && is_file_modified_within(&e.path(), now, max_age)
+                        })
+                    })
+                }
+            }
+            _ => false,
+        };
+
+        if member_working && (swarm_files_fresh || worker_transcript_fresh) {
+            return true;
+        }
+        if !member_working
+            && worker_transcript_fresh
+            && worker_logs_dir
+                .as_deref()
+                .is_some_and(is_worker_transcript_actively_running)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn analyze_turn_state(
     turn_slice: &[TranscriptStep],
     last_stdout_step_index: Option<i64>,
@@ -1315,7 +1521,14 @@ pub(crate) fn verify_completed_turn_on_disk_in_dir(
     let raw = fs::read_to_string(&transcript_path).ok()?;
     let steps = parse_transcript_steps(&raw);
     let turn_slice = slice_active_turn_steps(&steps, baseline_step_index, turn_started_at_ms);
-    match analyze_turn_verdict(turn_slice, last_stdout_step_index, true) {
+    let empty_daemons = HashSet::new();
+    let analyzed = analyze_turn_state(turn_slice, last_stdout_step_index, true, &empty_daemons);
+    if !analyzed.all_tasks_torndown
+        && has_active_native_swarm_workers(logs_dir, ACTIVE_NATIVE_SWARM_WINDOW)
+    {
+        return None;
+    }
+    match analyzed.verdict {
         TranscriptVerdict::Completed { step_index } => Some(step_index),
         _ => None,
     }
@@ -1349,6 +1562,8 @@ pub fn poll_transcript_catchup_in_dir(
     if !force_read
         && state.catchup_activated
         && !state.prior_task_log_guard_active
+        && !state.native_swarm_guard_active
+        && !has_native_swarm_manifest(logs_dir)
         && len == state.last_file_len
         && modified == state.last_modified
     {
@@ -1395,11 +1610,13 @@ pub fn poll_transcript_catchup_in_dir(
     }
     let prior_log_live = !prior_open_bg.is_empty()
         && has_recently_active_task_log(logs_dir, &prior_open_bg, ACTIVE_PRIOR_TASK_LOG_WINDOW);
+    let native_swarm_live = !analyzed.all_tasks_torndown
+        && has_active_native_swarm_workers(logs_dir, ACTIVE_NATIVE_SWARM_WINDOW);
+    let external_async_live = prior_log_live || native_swarm_live;
 
     let mut verdict = analyzed.verdict;
     let mut has_open_async_work = analyzed.has_open_async_work;
-    let mut prior_guard_active = false;
-    if prior_log_live
+    if external_async_live
         && matches!(
             verdict,
             TranscriptVerdict::NoCatchupNeeded | TranscriptVerdict::Completed { .. }
@@ -1407,14 +1624,13 @@ pub fn poll_transcript_catchup_in_dir(
     {
         verdict = TranscriptVerdict::ActiveProgress;
         has_open_async_work = true;
-        prior_guard_active = true;
-    } else if prior_log_live {
+    } else if external_async_live {
         has_open_async_work = true;
-        prior_guard_active = true;
     }
 
     state.has_open_async_work = has_open_async_work;
-    state.prior_task_log_guard_active = prior_guard_active;
+    state.prior_task_log_guard_active = prior_log_live;
+    state.native_swarm_guard_active = native_swarm_live;
 
     if matches!(verdict, TranscriptVerdict::NoCatchupNeeded) {
         return CatchupPollResult {
@@ -3506,5 +3722,322 @@ mod tests {
             analyze_turn_verdict(&killed_steps, None, false),
             TranscriptVerdict::Completed { step_index: 9 }
         );
+    }
+
+    #[test]
+    fn native_swarm_running_workers_prevent_fallback_force_settle_until_parked_or_killed() {
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let brain_root = std::env::temp_dir().join(format!("kite-native-swarm-fb-{unique}"));
+        let coord_cid = format!("coord-{unique}");
+        let worker_cid = format!("worker-{unique}");
+        let coord_sys_gen = brain_root.join(&coord_cid).join(".system_generated");
+        let coord_logs = coord_sys_gen.join("logs");
+        let coord_swarm = coord_sys_gen.join("swarm");
+        let worker_logs = brain_root.join(&worker_cid).join(".system_generated").join("logs");
+        fs::create_dir_all(&coord_logs).unwrap();
+        fs::create_dir_all(&coord_swarm).unwrap();
+        fs::create_dir_all(&worker_logs).unwrap();
+
+        let tid = format!("tid-native-swarm-{unique}");
+        let run_id = format!("run-native-swarm-{unique}");
+        let assistant_id = format!("a-native-swarm-{unique}");
+        let _cleanup = CleanupGuard {
+            tid: tid.clone(),
+            rid: run_id.clone(),
+            dir: brain_root.clone(),
+        };
+        {
+            let mut list = threads().lock().unwrap();
+            let mut thread = crate::chat::threads::blank_thread(
+                &tid,
+                None,
+                "Native Swarm Audit",
+                "antigravity",
+                None,
+            );
+            thread["items"] = json!([crate::chat::threads::chat_item(
+                &assistant_id,
+                "assistant",
+                "",
+                true
+            )]);
+            list.push(thread);
+        }
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), run_id.clone());
+            live.runs.insert(
+                run_id.clone(),
+                TurnRun {
+                    revision: "rev-1".to_string(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: assistant_id.clone(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: 1_000,
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: HashMap::new(),
+                },
+            );
+        }
+
+        // Coordinator spawned native swarm worker and ended its turn waiting for @coordinator board wakeup.
+        let coord_transcript = [
+            json!({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-05T19:20:00Z",
+                "content": "/swarm audit"
+            }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "swarm", "args": { "action": "\"add\"", "name": "\"ag-protocol\"" } }],
+                "content": ""
+            }),
+            json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "{\"status\":\"added\",\"name\":\"ag-protocol\"}"
+            }),
+            json!({
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Launched the native swarm; waiting for worker reports."
+            }),
+        ]
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        fs::write(coord_logs.join("transcript.jsonl"), &coord_transcript).unwrap();
+
+        let members_running = json!({
+            "title": "Native Audit",
+            "members": {
+                "coordinator": {
+                    "conversation_id": &coord_cid,
+                    "role": "coordinator",
+                    "phase": "RUNNING",
+                    "wake_mode": "mentions",
+                    "killed": false
+                },
+                "ag-protocol": {
+                    "conversation_id": &worker_cid,
+                    "role": "worker",
+                    "desired_state": "RUNNING",
+                    "phase": "RUNNING",
+                    "wake_mode": "working",
+                    "killed": false
+                }
+            }
+        });
+        fs::write(
+            coord_swarm.join("members.json"),
+            serde_json::to_string_pretty(&members_running).unwrap(),
+        )
+        .unwrap();
+
+        let mut state = TranscriptCatchupState::default();
+        let res1 = poll_transcript_catchup_in_dir(
+            &tid,
+            &run_id,
+            &assistant_id,
+            Some(&coord_cid),
+            &coord_logs,
+            0,
+            Some(2),
+            &mut state,
+            false,
+        );
+        assert_eq!(
+            res1.verdict,
+            TranscriptVerdict::ActiveProgress,
+            "active native swarm worker must prevent fallback from marking coordinator turn Completed"
+        );
+        assert!(state.has_open_async_work());
+        assert!(state.native_swarm_guard_active);
+        assert!(
+            verify_completed_turn_on_disk_in_dir(&coord_logs, None, 0, Some(2)).is_none(),
+            "spurious-interruption disk verifier must also treat active native swarm as incomplete"
+        );
+        assert!(
+            state
+                .ready_to_settle(&res1.verdict, Instant::now() + Duration::from_secs(60), Duration::from_secs(60))
+                .is_none(),
+            "ready_to_settle must NEVER trigger manager.stop while native swarm worker is running"
+        );
+
+        // Even if wake_mode flips to "mentions", an actively running worker transcript still keeps guard alive.
+        let members_mentions = json!({
+            "title": "Native Audit",
+            "members": {
+                "coordinator": {
+                    "conversation_id": &coord_cid,
+                    "role": "coordinator",
+                    "phase": "RUNNING",
+                    "wake_mode": "mentions",
+                    "killed": false
+                },
+                "ag-protocol": {
+                    "conversation_id": &worker_cid,
+                    "role": "worker",
+                    "desired_state": "RUNNING",
+                    "phase": "RUNNING",
+                    "wake_mode": "mentions",
+                    "killed": false
+                }
+            }
+        });
+        fs::write(
+            coord_swarm.join("members.json"),
+            serde_json::to_string_pretty(&members_mentions).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            worker_logs.join("transcript.jsonl"),
+            json!({
+                "step_index": 4,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "reading files..."
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let res_woken = poll_transcript_catchup_in_dir(
+            &tid,
+            &run_id,
+            &assistant_id,
+            Some(&coord_cid),
+            &coord_logs,
+            0,
+            Some(2),
+            &mut state,
+            false,
+        );
+        assert_eq!(res_woken.verdict, TranscriptVerdict::ActiveProgress);
+        assert!(state.native_swarm_guard_active);
+
+        // A cancelled/errored worker transcript while parked must NOT keep the guard alive.
+        fs::write(
+            worker_logs.join("transcript.jsonl"),
+            json!({
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "CANCELLED",
+                "content": "user force cancellation"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let res_cancelled = poll_transcript_catchup_in_dir(
+            &tid,
+            &run_id,
+            &assistant_id,
+            Some(&coord_cid),
+            &coord_logs,
+            0,
+            Some(2),
+            &mut state,
+            false,
+        );
+        assert_eq!(res_cancelled.verdict, TranscriptVerdict::Completed { step_index: 3 });
+        assert!(!state.native_swarm_guard_active);
+
+        // Once the worker settles its transcript AND is parked (wake_mode=mentions), fallback may settle cleanly.
+        fs::write(
+            worker_logs.join("transcript.jsonl"),
+            json!({
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Posted report to board."
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let res_done = poll_transcript_catchup_in_dir(
+            &tid,
+            &run_id,
+            &assistant_id,
+            Some(&coord_cid),
+            &coord_logs,
+            0,
+            Some(2),
+            &mut state,
+            false,
+        );
+        assert_eq!(res_done.verdict, TranscriptVerdict::Completed { step_index: 3 });
+        assert!(!state.native_swarm_guard_active);
+        assert!(!state.has_open_async_work());
+        assert_eq!(
+            verify_completed_turn_on_disk_in_dir(&coord_logs, None, 0, Some(2)),
+            Some(3)
+        );
+
+        // If a parked swarm wakes a worker back up during the settle grace window, the cache must NOT serve stale Completed.
+        fs::write(
+            coord_swarm.join("members.json"),
+            serde_json::to_string_pretty(&members_running).unwrap(),
+        )
+        .unwrap();
+        let res_rewoken = poll_transcript_catchup_in_dir(
+            &tid,
+            &run_id,
+            &assistant_id,
+            Some(&coord_cid),
+            &coord_logs,
+            0,
+            Some(2),
+            &mut state,
+            false,
+        );
+        assert_eq!(res_rewoken.verdict, TranscriptVerdict::ActiveProgress);
+        assert!(state.native_swarm_guard_active);
+
+        // SystemTeardown in coordinator transcript must also clear the guard even if members.json is stale.
+        let torn_down_transcript = format!(
+            "{coord_transcript}\n{}\n{}",
+            json!({
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T19:30:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>"
+            }),
+            json!({
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [],
+                "content": "Swarm stopped after restart."
+            })
+        );
+        fs::write(coord_logs.join("transcript.jsonl"), torn_down_transcript).unwrap();
+        let res_teardown = poll_transcript_catchup_in_dir(
+            &tid,
+            &run_id,
+            &assistant_id,
+            Some(&coord_cid),
+            &coord_logs,
+            0,
+            Some(2),
+            &mut state,
+            true,
+        );
+        assert_eq!(res_teardown.verdict, TranscriptVerdict::Completed { step_index: 5 });
+        assert!(!state.native_swarm_guard_active);
     }
 }

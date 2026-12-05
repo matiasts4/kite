@@ -821,6 +821,7 @@ describe('T17 / S9-S10 — Spoken summary separation & real Thread/Subagent/Agen
       supportedSchemaVersion: 1,
       threadId: 'delegated-thread-99',
       title: 'ODD de Notificaciones',
+      origin: 'provisional',
     });
     expect(invokeCommand).toHaveBeenCalledWith(
       'dispatch_send',

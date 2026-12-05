@@ -145,6 +145,9 @@ async function assertZeroForcedInteractions() {
 
 async function runViewportGeometryAudit(page, artifactsDir, tag, width, height) {
   await page.setViewportSize({ width, height });
+  // Wait for any transient startup routine toast at bottom-right to auto-dismiss cleanly
+  await page.getByText('Orion finished').waitFor({ state: 'hidden', timeout: 12_000 }).catch(() => {});
+  await page.getByText('Daily Project Health Check').waitFor({ state: 'hidden', timeout: 12_000 }).catch(() => {});
   await page.waitForTimeout(180);
 
   await captureArtifactScreenshot(page, artifactsDir, `${tag}-${width}x${height}`);
@@ -342,12 +345,34 @@ export async function run(ctx) {
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('LAYOUT_BETA_OK'),
       ) &&
-      document.querySelectorAll('.chat-rail__band--settled .chat-thread-row').length >= 2,
+      Boolean(document.querySelector('.chat-rail__band--settled .chat-rail__settled-toggle')),
     null,
     { timeout: 15_000 },
   );
 
-  // Immediately inspect Settled band before transition settle, then allow motion settle for full audit.
+  // Verify Settled band starts collapsed by default before explicitly expanding it.
+  const settledToggle = page.locator('.chat-rail__band--settled .chat-rail__settled-toggle').first();
+  const initialSettledExpanded = await settledToggle.getAttribute('aria-expanded');
+  if (initialSettledExpanded !== 'false') {
+    throw new Error(
+      `Expected Settled band to start collapsed (aria-expanded="false"), got "${initialSettledExpanded}"`,
+    );
+  }
+  const collapsedSettledRows = await page.locator('.chat-rail__band--settled .chat-thread-row').count();
+  if (collapsedSettledRows !== 0) {
+    throw new Error(
+      `Expected 0 visible rows inside collapsed Settled band, got ${collapsedSettledRows}`,
+    );
+  }
+
+  await settledToggle.click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('.chat-rail__band--settled .chat-thread-row').length >= 2,
+    null,
+    { timeout: 5_000 },
+  );
+
+  // Immediately inspect Settled band after expanding, then allow motion settle for full audit.
   await captureArtifactScreenshot(page, artifactsDir, '00-settled-immediate');
   await assertNoSiblingOverlap(
     page.locator('.chat-rail__band--settled .chat-thread-row'),

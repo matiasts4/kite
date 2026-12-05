@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::chat::acp_engine::pool::SHARED_DAEMON_STRIP_ENV_KEYS;
 use crate::chat::drivers::{declaration, DriverProbe, SystemDriverProbe};
 use crate::chat::runtime::bounded_notice;
 use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
-use crate::hidden_exec::{spawn_streaming_with_owned_env, HiddenChild};
+use crate::hidden_exec::{spawn_streaming_with_owned_env_and_strips, HiddenChild};
 
 use super::controls::{
     grok_permission_mode, grok_session_args, push_bounded, read_tail, tail_detail,
@@ -818,13 +819,19 @@ fn spawn_real_grok_daemon(
     extra_env: &[(String, String)],
 ) -> Result<DaemonPipe, String> {
     let args_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut child = spawn_streaming_with_owned_env(program, &args_refs, cwd, extra_env)
-        .map_err(|error| {
-            format!(
-                "could not start the grok daemon with {}: {error}",
-                program.display()
-            )
-        })?;
+    let mut child = spawn_streaming_with_owned_env_and_strips(
+        program,
+        &args_refs,
+        cwd,
+        extra_env,
+        SHARED_DAEMON_STRIP_ENV_KEYS,
+    )
+    .map_err(|error| {
+        format!(
+            "could not start the grok daemon with {}: {error}",
+            program.display()
+        )
+    })?;
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         return Err("the grok daemon started without a readable stdout".to_string());

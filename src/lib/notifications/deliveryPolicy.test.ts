@@ -33,14 +33,20 @@ function makeContext(overrides: Partial<ActiveNotificationContext> = {}): Active
 }
 
 describe('notifications/deliveryPolicy', () => {
-  it('plays audio only when settled notification matches active focused module without overlays', () => {
+  it('plays audio only when settled notification matches the exact active target without overlays', () => {
     const agentRec = makeRecord({
       target: { source: 'agentChat', id: 't1' },
       profileId: 'a1',
       kind: { kind: 'settled', outcome: 'completed' },
     });
 
-    expect(evaluateNotificationDelivery(agentRec, makeContext({ workMode: 'agent' }), defaultPrefs)).toEqual({
+    expect(
+      evaluateNotificationDelivery(
+        agentRec,
+        makeContext({ workMode: 'chat', threadSurface: 'agent', selectedAgentThreadId: 't1' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
       playSound: 'completion_success',
       showInAppToast: false,
       showOsNotification: false,
@@ -53,8 +59,104 @@ describe('notifications/deliveryPolicy', () => {
       kind: { kind: 'settled', outcome: 'failed' },
     });
 
-    expect(evaluateNotificationDelivery(failedAgentRec, makeContext({ workMode: 'agent' }), defaultPrefs)).toEqual({
+    expect(
+      evaluateNotificationDelivery(
+        failedAgentRec,
+        makeContext({ workMode: 'agent', selectedAgentThreadId: 't1' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
       playSound: 'completion_error',
+      showInAppToast: false,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
+  });
+
+  it('shows in-app toast when another thread, agent chat, or terminal finishes inside the same focused module', () => {
+    const otherThreadRec = makeRecord({
+      target: { source: 'codeThread', id: 'thread-2' },
+      kind: { kind: 'settled', outcome: 'completed' },
+    });
+
+    expect(
+      evaluateNotificationDelivery(
+        otherThreadRec,
+        makeContext({ workMode: 'chat', threadSurface: 'thread', selectedThreadId: 'thread-1' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'completion_success',
+      showInAppToast: true,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
+
+    // If that thread is visible in a split pane, suppress toast
+    expect(
+      evaluateNotificationDelivery(
+        otherThreadRec,
+        makeContext({
+          workMode: 'chat',
+          threadSurface: 'thread',
+          selectedThreadId: 'thread-1',
+          openThreadIds: ['thread-1', 'thread-2'],
+        }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'completion_success',
+      showInAppToast: false,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
+
+    // Different agent chat inside unified chat/agent surface still notifies
+    const otherAgentRec = makeRecord({
+      target: { source: 'agentChat', id: 'agent-thread-2' },
+      profileId: 'a2',
+      kind: { kind: 'settled', outcome: 'completed' },
+    });
+    expect(
+      evaluateNotificationDelivery(
+        otherAgentRec,
+        makeContext({ workMode: 'chat', threadSurface: 'agent', selectedAgentThreadId: 'agent-thread-1' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'completion_success',
+      showInAppToast: true,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
+
+    // Different terminal inside Code mode still notifies
+    const otherTermRec = makeRecord({
+      target: { source: 'terminal', id: 'term-2' },
+      kind: { kind: 'settled', outcome: 'completed' },
+    });
+    expect(
+      evaluateNotificationDelivery(
+        otherTermRec,
+        makeContext({ workMode: 'code', activeTerminalSessionId: 'term-1' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'completion_success',
+      showInAppToast: true,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
+
+    // Active terminal in Code mode suppresses toast
+    expect(
+      evaluateNotificationDelivery(
+        otherTermRec,
+        makeContext({ workMode: 'code', activeTerminalSessionId: 'term-2' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'completion_success',
       showInAppToast: false,
       showOsNotification: false,
       osToastSilent: true,
@@ -164,10 +266,30 @@ describe('notifications/deliveryPolicy', () => {
       isWaitingForInput: true,
     });
 
-    // Same module ('chat')
-    expect(evaluateNotificationDelivery(approvalRec, makeContext({ workMode: 'chat' }), defaultPrefs)).toEqual({
+    // Same exact viewed thread ('thread-1')
+    expect(
+      evaluateNotificationDelivery(
+        approvalRec,
+        makeContext({ workMode: 'chat', threadSurface: 'thread', selectedThreadId: 'thread-1' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
       playSound: 'approval',
       showInAppToast: false,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
+
+    // Different thread in same module ('thread-2') shows in-app approval toast
+    expect(
+      evaluateNotificationDelivery(
+        approvalRec,
+        makeContext({ workMode: 'chat', threadSurface: 'thread', selectedThreadId: 'thread-2' }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'approval',
+      showInAppToast: true,
       showOsNotification: false,
       osToastSilent: true,
     });

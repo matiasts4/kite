@@ -1115,6 +1115,59 @@ class VoiceSessionStore {
     this.notify();
   }
 
+  /**
+   * Rebinds an active voice session and migrates any voice turns stored under
+   * an ephemeral draft ID onto its newly materialized persistent thread ID.
+   */
+  rebindThread(oldThreadId: string, newThreadId: string) {
+    if (!oldThreadId || !newThreadId || oldThreadId === newThreadId) return;
+    const oldTurns = this.getThreadVoiceTurns(oldThreadId);
+    const existingNewTurns = this.getThreadVoiceTurns(newThreadId);
+    if (oldTurns.length > 0) {
+      const mergedById = new Map<string, VoiceTurnRecord>();
+      for (const turn of existingNewTurns) {
+        mergedById.set(turn.turnId, turn);
+      }
+      for (const turn of oldTurns) {
+        mergedById.set(turn.turnId, turn);
+      }
+      const merged = Array.from(mergedById.values()).sort(
+        (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
+      );
+      this.turnsByThread[newThreadId] = merged;
+      this.touchAndPruneVoiceTurnsLru(newThreadId);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(`kite.voiceTurns.${newThreadId}`, JSON.stringify(merged));
+        }
+      } catch {}
+    }
+    delete this.turnsByThread[oldThreadId];
+    this.voiceTurnsLruOrder = this.voiceTurnsLruOrder.filter((id) => id !== oldThreadId);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(`kite.voiceTurns.${oldThreadId}`);
+      }
+    } catch {}
+    if (this.pendingDisambiguationByScope[oldThreadId]) {
+      this.pendingDisambiguationByScope[newThreadId] = this.pendingDisambiguationByScope[oldThreadId];
+      delete this.pendingDisambiguationByScope[oldThreadId];
+    }
+    if (this.draftProposalByScope[oldThreadId]) {
+      this.draftProposalByScope[newThreadId] = this.draftProposalByScope[oldThreadId];
+      delete this.draftProposalByScope[oldThreadId];
+    }
+    const rebindBound = this.state.boundThreadId === oldThreadId;
+    if (rebindBound || oldTurns.length > 0) {
+      this.state = {
+        ...this.state,
+        ...(rebindBound ? { boundThreadId: newThreadId } : {}),
+        turnsVersion: (this.state.turnsVersion || 0) + 1,
+      };
+      this.notify();
+    }
+  }
+
   markTurnInterrupted(
     threadId: string | null | undefined,
     turnId?: string,

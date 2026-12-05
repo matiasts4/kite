@@ -359,7 +359,7 @@ pub fn should_prefer_gui_endpoint_with_thread_mode(
             .is_some_and(|v| v.starts_with("thread:"));
 
     match sub {
-        "swarm" | "providers" | "models" | "agent" | "browser" => true,
+        "swarm" | "providers" | "models" | "agent" | "browser" | "android" | "show" => true,
         "run" => {
             if let Some(via) = flag_value(&rest, "--via") {
                 return via.eq_ignore_ascii_case("thread");

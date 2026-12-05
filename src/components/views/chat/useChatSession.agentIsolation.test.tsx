@@ -121,20 +121,31 @@ describe('useChatSession agent vs thread isolation', () => {
         expect(result.current.threadsMap['agent-t-1']?.items?.length).toBeGreaterThan(0);
       });
 
-      // Creates a second thread (agent-t-2) because agent-t-1 already has messages
+      // Opens an in-memory ephemeral draft (zero create_agent_chat IPC) because agent-t-1 already has messages
+      let draftId: string | undefined;
       await act(async () => {
-        await result.current.handleCreateNewThread('ws-1');
+        draftId = await result.current.handleCreateNewThread('ws-1');
       });
+      expect(draftId?.startsWith('draft-')).toBe(true);
+      expect(
+        vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'create_agent_chat')
+      ).toHaveLength(1);
+      expect(result.current.knownThreadsList.some((t) => t.id === draftId)).toBe(false);
 
-      // Reusing empty draft agent-t-2 still stays in agent mode
+      // Reusing the open ephemeral draft stays in agent mode and still triggers zero IPC
+      let reusedId: string | undefined;
       await act(async () => {
-        await result.current.handleCreateNewThread('ws-1');
+        reusedId = await result.current.handleCreateNewThread('ws-1');
       });
+      expect(reusedId).toBe(draftId);
+      expect(
+        vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'create_agent_chat')
+      ).toHaveLength(1);
 
       expect(selectEvents).toEqual([
         { threadId: 'agent-t-1', agentId: 'ship-guard', mode: 'agent' },
-        { threadId: 'agent-t-2', agentId: 'ship-guard', mode: 'agent' },
-        { threadId: 'agent-t-2', agentId: 'ship-guard', mode: 'agent' },
+        { threadId: draftId, agentId: 'ship-guard', mode: 'agent' },
+        { threadId: draftId, agentId: 'ship-guard', mode: 'agent' },
       ]);
       expect(
         vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'save_thread_grid')

@@ -1,17 +1,40 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { invokeCommand } from '../../../lib/ipc';
+import {
+  invokeCommand,
+  isTauriEnvironment,
+  regenerateChatThreadTitle,
+  type ChatThreadTitleUpdatedPayload,
+} from '../../../lib/ipc';
+import type { ProviderSlashCommand } from '../../../types';
+import { toast } from '../../../lib/toast';
 import { voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
+import {
+  THREAD_SPLIT_ACTION_EVENT,
+  consumePendingThreadSplit,
+  type ThreadSplitActionDetail,
+} from '../../../lib/threadSplitNav';
 import {
   ChatProvider,
   ChatMode,
   ChatAttachment,
   QueuedRunItem,
   ExtendedChatThread,
+  OrchestratorSelection,
   engineToChatProvider,
 } from './types';
+import {
+  buildTreeFromThreadIds,
+  createThreadLeaf,
+  findLeafById,
+  findLeafByThreadId,
+  getAllThreadLeaves,
+  getThreadIdsInTree,
+  replaceLeafThread,
+  validateAndPruneTree,
+} from './threadSplitTree';
 import { expandCitations } from './citationChip';
-import { reconcileEffortForModel } from './driverDeclaration';
+import { mergeOrchestratorSelection, reconcileEffortForModel } from './driverDeclaration';
 import { useChatAttachments } from './hooks/useChatAttachments';
 import { useChatModels } from './hooks/useChatModels';
 import { useChatAgents } from './hooks/useChatAgents';
@@ -23,7 +46,17 @@ import {
   type ChatDraftConfig,
 } from './hooks/useChatDraftConfig';
 import { getSavedSelectedProvider, saveSelectedEffort } from './modelPersistence';
-import { holdThreadSelection, registerNewThreadHandler } from '../../../lib/newThreadRequest';
+import {
+  clearHeldThreadSelection,
+  holdThreadSelection,
+  registerNewThreadHandler,
+} from '../../../lib/newThreadRequest';
+import {
+  buildEphemeralDraftThread,
+  isDefaultDraftTitle,
+  isEphemeralDraftId,
+} from './ephemeralDraft';
+import type { PlanActionPayload } from './ChatPlanPanel';
 import {
   useChatConnectionBindings,
   readThreadSendBinding,
@@ -84,6 +117,22 @@ export function areSubagentRunsEquivalent(
   return true;
 }
 
+function areOrchestratorSelectionsEqual(
+  a: OrchestratorSelection | null | undefined,
+  b: OrchestratorSelection | null | undefined
+): boolean {
+  const ap = a?.planner ?? null;
+  const bp = b?.planner ?? null;
+  const ae = a?.executor ?? null;
+  const be = b?.executor ?? null;
+  return (
+    (ap?.modelId ?? null) === (bp?.modelId ?? null) &&
+    (ap?.effort ?? null) === (bp?.effort ?? null) &&
+    (ae?.modelId ?? null) === (be?.modelId ?? null) &&
+    (ae?.effort ?? null) === (be?.effort ?? null)
+  );
+}
+
 function areThreadSnapshotsEquivalent(
   current: ExtendedChatThread | undefined,
   incoming: ExtendedChatThread
@@ -95,6 +144,7 @@ function areThreadSnapshotsEquivalent(
     current.model !== incoming.model ||
     current.mode !== incoming.mode ||
     current.effort !== incoming.effort ||
+    !areOrchestratorSelectionsEqual(current.orchestrator, incoming.orchestrator) ||
     current.plan !== incoming.plan ||
     current.provider !== incoming.provider ||
     current.workspaceId !== incoming.workspaceId ||
@@ -257,10 +307,15 @@ export function useChatSession({
   const [showHistoryPopover, setShowHistoryPopover] = useState(false);
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
   const [titleInput, setTitleInput] = useState('');
+  const [regeneratingThreadIds, setRegeneratingThreadIds] = useState<Set<string>>(() => new Set());
+  const [recentlyUpdatedTitleIds, setRecentlyUpdatedTitleIds] = useState<Set<string>>(() => new Set());
+  const recentlyUpdatedTitleTimersRef = useRef<Map<string, number>>(new Map());
   const [activeDropdown, setActiveDropdown] = useState<{ threadId: string; type: 'provider' | 'model' | 'mode' } | null>(null);
 
   // Composer inputs per thread
   const [promptMap, setPromptMap] = useState<Record<string, string>>({});
+  const promptMapRef = useRef(promptMap);
+  promptMapRef.current = promptMap;
 
   const {
     attachmentsMap,
@@ -275,6 +330,7 @@ export function useChatSession({
   const {
     dynamicModelsMap,
     catalogStateMap,
+    orchestratorConfig,
     isRefreshingModels,
     fetchDynamicModels,
     refreshModels,
@@ -317,12 +373,41 @@ export function useChatSession({
       isMountedRef.current = false;
       activePollRunsRef.current.clear();
       activePollThreadsRef.current.clear();
+      for (const timer of recentlyUpdatedTitleTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      recentlyUpdatedTitleTimersRef.current.clear();
     };
+  }, []);
+
+  const markRecentlyUpdatedTitle = useCallback((threadId: string) => {
+    const prevTimer = recentlyUpdatedTitleTimersRef.current.get(threadId);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+    }
+    setRecentlyUpdatedTitleIds((prev) => {
+      if (prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      recentlyUpdatedTitleTimersRef.current.delete(threadId);
+      if (!isMountedRef.current) return;
+      setRecentlyUpdatedTitleIds((prev) => {
+        if (!prev.has(threadId)) return prev;
+        const next = new Set(prev);
+        next.delete(threadId);
+        return next;
+      });
+    }, 1200);
+    recentlyUpdatedTitleTimersRef.current.set(threadId, timer);
   }, []);
 
   useSubagentEvents({ setThreadsMap, isMountedRef });
 
   const {
+    threadConnectionsRef,
     threadWithResolvedBinding,
     selectThreadConnection,
   } = useChatConnectionBindings({
@@ -332,18 +417,36 @@ export function useChatSession({
   });
 
   const {
+    splitTree,
+    splitTreeRef,
+    focusedLeafId,
+    focusedLeafIdRef,
+    maximizedLeafId,
     gridThreadIds,
     setGridThreadIds,
     focusedThreadId,
     setFocusedThreadId,
+    commitSplitState,
     persistGrid,
     persistAgentTabOrder,
+    handleFocusLeaf,
+    handleSplitLeaf,
+    handleOpenThreadInSplit,
+    handleAssignThreadToLeaf,
+    handleResizeSplit,
+    handleCommitSplitLayout,
+    handleEqualizePanes,
+    handleSwapPane,
+    handleToggleMaximizePane,
     handleToggleSplit,
+    handleDropThreadOnLeaf,
     handleDropThread,
+    handleCloseLeaf,
     handleClosePane,
   } = useChatGridPersistence({
     agentId,
     workspaceId,
+    embedded,
     draftConfig,
     threadsMap,
     setThreadsMap,
@@ -368,6 +471,60 @@ export function useChatSession({
   const switchRequestSeqRef = useRef(0);
   const pendingQueuedRunsRef = useRef<Record<string, QueuedRunItem[] | undefined>>({});
   const autoDispatchingQueueRef = useRef<Set<string>>(new Set());
+  const materializingDraftsRef = useRef<Map<string, Promise<ExtendedChatThread | null>>>(new Map());
+  const sendingDraftsRef = useRef<Set<string>>(new Set());
+
+  const discardEphemeralDraft = useCallback(
+    (draftId: string) => {
+      if (!isEphemeralDraftId(draftId)) return;
+      const staged = attachmentsMapRef.current[draftId] || [];
+      for (const item of staged) {
+        if (item?.resourceId) {
+          void invokeCommand('release_chat_attachment', {
+            threadId: draftId,
+            resourceId: item.resourceId,
+          });
+        }
+      }
+      if (staged.length > 0) {
+        writeAttachments(draftId, []);
+      }
+      if (threadConnectionsRef.current[draftId]) {
+        void selectThreadConnection(draftId, null);
+      }
+      setPromptMap((prev) => {
+        if (!(draftId in prev)) return prev;
+        const next = { ...prev };
+        delete next[draftId];
+        return next;
+      });
+      if (threadsMapRef.current[draftId]) {
+        const nextRef = { ...threadsMapRef.current };
+        delete nextRef[draftId];
+        threadsMapRef.current = nextRef;
+      }
+      setThreadsMap((prev) => {
+        if (!(draftId in prev)) return prev;
+        const next = { ...prev };
+        delete next[draftId];
+        return next;
+      });
+    },
+    [attachmentsMapRef, selectThreadConnection, threadConnectionsRef, writeAttachments]
+  );
+
+  useEffect(() => {
+    const activeIds = new Set(getThreadIdsInTree(splitTree));
+    for (const id of Object.keys(threadsMapRef.current)) {
+      if (
+        isEphemeralDraftId(id) &&
+        !activeIds.has(id) &&
+        !materializingDraftsRef.current.has(id)
+      ) {
+        discardEphemeralDraft(id);
+      }
+    }
+  }, [splitTree, discardEphemeralDraft]);
 
   const applySwitchedThread = (
     threadId: string,
@@ -411,40 +568,111 @@ export function useChatSession({
       const updated = { ...rest, [threadId]: merged };
       const protectedIds = [
         ...gridThreadIdsRef.current,
+        ...(splitTreeRef.current ? getThreadIdsInTree(splitTreeRef.current) : []),
         ...(focusedThreadIdRef.current ? [focusedThreadIdRef.current] : []),
         threadId,
       ];
       return pruneThreadsMapLru(updated, protectedIds);
     });
-    const summaryThread = toThreadSummary(boundThread);
-    setKnownThreadsList((prev) => {
-      const existing = prev.find((t) => t.id === threadId);
-      if (existing && areThreadSnapshotsEquivalent(existing, summaryThread)) {
-        return prev;
-      }
-      return existing
-        ? prev.map((t) => (t.id === threadId ? summaryThread : t))
-        : [summaryThread, ...prev];
-    });
+    if (!isEphemeralDraftId(threadId)) {
+      const summaryThread = toThreadSummary(boundThread);
+      setKnownThreadsList((prev) => {
+        const existing = prev.find((t) => t.id === threadId);
+        if (existing && areThreadSnapshotsEquivalent(existing, summaryThread)) {
+          return prev;
+        }
+        return existing
+          ? prev.map((t) => (t.id === threadId ? summaryThread : t))
+          : [summaryThread, ...prev];
+      });
+    }
     if (updateLayout) {
-      const currentGrid = gridThreadIdsRef.current;
-      const nextGrid = currentGrid.includes(threadId) ? currentGrid : [threadId];
-      if (!currentGrid.includes(threadId)) {
-        gridThreadIdsRef.current = nextGrid;
-        setGridThreadIds(nextGrid);
-      }
-      focusedThreadIdRef.current = threadId;
-      setFocusedThreadId(threadId);
-      if (persistLayout) {
-        void persistGrid(nextGrid, threadId);
+      if (agentId) {
+        const currentGrid = gridThreadIdsRef.current;
+        const nextGrid = currentGrid.includes(threadId) ? currentGrid : [threadId];
+        if (!currentGrid.includes(threadId)) {
+          gridThreadIdsRef.current = nextGrid;
+          setGridThreadIds(nextGrid);
+        }
+        focusedThreadIdRef.current = threadId;
+        setFocusedThreadId(threadId);
+        if (persistLayout) {
+          void persistGrid(nextGrid, threadId);
+        }
+      } else {
+        const currentTree = splitTreeRef.current;
+        const existingLeaf = findLeafByThreadId(currentTree, threadId);
+        if (existingLeaf) {
+          focusedThreadIdRef.current = threadId;
+          commitSplitState(currentTree, existingLeaf.id, {
+            clearMaximize: Boolean(maximizedLeafId && maximizedLeafId !== existingLeaf.id),
+            persist: persistLayout,
+          });
+          gridThreadIdsRef.current = getThreadIdsInTree(currentTree);
+        } else {
+          const leaves = getAllThreadLeaves(currentTree);
+          const targetLeafId = focusedLeafIdRef.current ?? leaves[0]?.id ?? null;
+          const nextTree =
+            currentTree && targetLeafId && (leaves.length > 1 || leaves[0]?.threadId === null)
+              ? replaceLeafThread(currentTree, targetLeafId, threadId)
+              : createThreadLeaf(threadId);
+          const nextLeafId =
+            currentTree && targetLeafId && (leaves.length > 1 || leaves[0]?.threadId === null)
+              ? targetLeafId
+              : nextTree.id;
+          gridThreadIdsRef.current = getThreadIdsInTree(nextTree);
+          focusedThreadIdRef.current = threadId;
+          commitSplitState(nextTree, nextLeafId, {
+            clearMaximize: false,
+            persist: persistLayout,
+          });
+        }
       }
     }
     setIsLoadingInitial(false);
   };
 
+  const ensureThreadLoaded = useCallback(
+    async (threadId: string) => {
+      if (!threadId || isEphemeralDraftId(threadId)) return;
+      const rawCached = threadsMapRef.current[threadId] ?? readCachedThread(threadId);
+      const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
+      if (cached && cached.id && !threadsMapRef.current[threadId]) {
+        applySwitchedThread(threadId, cached, {
+          updateLayout: false,
+          persistLayout: false,
+        });
+      }
+      try {
+        const fresh = await loadThreadWithFallback(threadId, agentId);
+        if (!isMountedRef.current) return;
+        if (fresh && fresh.id && threadMatchesAgentScope(fresh, agentId)) {
+          applySwitchedThread(threadId, fresh, {
+            updateLayout: false,
+            persistLayout: false,
+          });
+        }
+      } catch (err) {
+        console.warn('[ChatView] ensureThreadLoaded notice:', err);
+      }
+    },
+    [agentId]
+  );
+
   const switchToThread = async (threadId: string) => {
     const requestSeq = ++switchRequestSeqRef.current;
     setShowHistoryPopover(false);
+
+    if (isEphemeralDraftId(threadId)) {
+      const existingDraft = threadsMapRef.current[threadId];
+      if (existingDraft && threadMatchesAgentScope(existingDraft, agentId)) {
+        applySwitchedThread(threadId, existingDraft, {
+          updateLayout: true,
+          persistLayout: false,
+        });
+      }
+      return;
+    }
 
     const rawCached = threadsMapRef.current[threadId] ?? readCachedThread(threadId);
     const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
@@ -480,6 +708,7 @@ export function useChatSession({
   const getProtectedThreadIds = useCallback(
     (extraId?: string | null): string[] => [
       ...gridThreadIdsRef.current,
+      ...(splitTreeRef.current ? getThreadIdsInTree(splitTreeRef.current) : []),
       ...(focusedThreadIdRef.current ? [focusedThreadIdRef.current] : []),
       ...(extraId ? [extraId] : []),
     ],
@@ -496,7 +725,7 @@ export function useChatSession({
     attachPollRun,
     handleApproval,
     handleCancelTurn,
-    handleSendPrompt,
+    handleSendPrompt: rawHandleSendPrompt,
     handleUserInputResponse,
   } = useChatTurnActions({
     agentId,
@@ -515,8 +744,284 @@ export function useChatSession({
     getProtectedThreadIds,
   });
 
+  const materializeEphemeralDraft = useCallback(
+    async (
+      draftId: string,
+      options?: { preserveComposerState?: boolean }
+    ): Promise<ExtendedChatThread | null> => {
+      if (!isEphemeralDraftId(draftId)) {
+        return threadsMapRef.current[draftId] ?? null;
+      }
+      const existingInFlight = materializingDraftsRef.current.get(draftId);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+
+      const work = (async (): Promise<ExtendedChatThread | null> => {
+        const draft = threadsMapRef.current[draftId];
+        if (!draft) return null;
+
+        const draftAgent = (draft as { agent?: string | null; workMode?: string | null }).agent
+          ?? (draft as { workMode?: string | null }).workMode
+          ?? null;
+        const draftCfg: ChatDraftConfig = {
+          provider: draft.provider,
+          mode: draft.mode,
+          model: draft.model ?? null,
+          effort: draft.effort ?? null,
+          orchestrator: draft.orchestrator ?? null,
+          agent: draftAgent,
+          plan: draft.plan,
+        };
+        const request = draftThreadRequest(draftCfg, agentId);
+        let created = agentId
+          ? await invokeCommand<ExtendedChatThread>('create_agent_chat', {
+              ...request,
+              ...(draft.workspaceId ? { workspaceId: draft.workspaceId } : {}),
+            })
+          : await invokeCommand<ExtendedChatThread>('create_general_chat', {
+              ...request,
+              workspaceId: draft.workspaceId ?? null,
+            });
+        if (!isMountedRef.current || !created?.id) return null;
+
+        const realId = created.id;
+
+        if (!agentId && draftAgent) {
+          try {
+            const configured = await invokeCommand<ExtendedChatThread>('update_chat_configuration', {
+              threadId: realId,
+              provider: draftCfg.provider,
+              mode: draftCfg.mode,
+              model: draftCfg.model,
+              effort: draftCfg.effort,
+              ...(draftCfg.orchestrator ? { orchestrator: draftCfg.orchestrator } : {}),
+              plan: draft.plan,
+              agent: draftAgent,
+              workspaceId: draft.workspaceId ?? null,
+            });
+            if (configured?.id) {
+              created = configured;
+            }
+          } catch (err) {
+            console.warn('[ChatView] Failed applying draft agent config:', err);
+          }
+        }
+
+        if (!isDefaultDraftTitle(draft.title)) {
+          try {
+            const renamed = agentId
+              ? await invokeCommand<ExtendedChatThread>('rename_agent_chat_thread', {
+                  agentId,
+                  threadId: realId,
+                  title: draft.title.trim(),
+                })
+              : await invokeCommand<ExtendedChatThread>('rename_chat_thread', {
+                  threadId: realId,
+                  title: draft.title.trim(),
+                });
+            if (renamed?.id) {
+              created = renamed;
+            }
+          } catch (err) {
+            console.warn('[ChatView] Failed applying draft custom title:', err);
+          }
+        }
+
+        const explicitConnectionId = threadConnectionsRef.current[draftId] ?? null;
+        if (explicitConnectionId) {
+          await selectThreadConnection(realId, explicitConnectionId);
+          await selectThreadConnection(draftId, null);
+        }
+
+        if (!isMountedRef.current) return null;
+
+        const boundThread = threadWithResolvedBinding({
+          ...created,
+          ...(draft.effort !== undefined && created.effort === undefined ? { effort: draft.effort } : {}),
+          ...(draft.orchestrator !== undefined && created.orchestrator === undefined
+            ? { orchestrator: draft.orchestrator }
+            : {}),
+          ...(draftAgent && !(created as { agent?: string | null }).agent ? { agent: draftAgent } : {}),
+        });
+        const summaryThread = toThreadSummary(boundThread);
+        // Rebind any active voice session/turns before updating React state so
+        // SingleThreadPane never observes a transient draft->real mismatch frame.
+        voiceSessionStore.rebindThread(draftId, realId);
+        holdThreadSelection(realId);
+
+        const currentTree = splitTreeRef.current;
+        const existingLeaf = findLeafByThreadId(currentTree, draftId);
+        const nextTree = existingLeaf && currentTree
+          ? replaceLeafThread(currentTree, existingLeaf.id, realId)
+          : createThreadLeaf(realId, agentId ? realId : undefined);
+        const resolvedLeafId = existingLeaf ? existingLeaf.id : nextTree.id;
+        const nextGridIds = getThreadIdsInTree(nextTree);
+
+        const nextMapRef = { ...threadsMapRef.current };
+        delete nextMapRef[draftId];
+        nextMapRef[realId] = boundThread;
+        threadsMapRef.current = nextMapRef;
+
+        setThreadsMap((prev) => {
+          const { [draftId]: _droppedDraft, [realId]: _reordered, ...rest } = prev;
+          const updated = { ...rest, [realId]: boundThread };
+          return pruneThreadsMapLru(updated, [...nextGridIds, realId]);
+        });
+        setKnownThreadsList((prev) => [summaryThread, ...prev.filter((t) => t.id !== realId)]);
+
+        if (options?.preserveComposerState !== false) {
+          const draftPrompt = promptMapRef.current[draftId];
+          if (draftPrompt !== undefined) {
+            setPromptMap((prev) => {
+              const next = { ...prev };
+              if (draftPrompt) {
+                next[realId] = draftPrompt;
+              }
+              delete next[draftId];
+              return next;
+            });
+          }
+          const draftAtts = attachmentsMapRef.current[draftId];
+          if (draftAtts && draftAtts.length > 0) {
+            writeAttachments(realId, draftAtts);
+            writeAttachments(draftId, []);
+          }
+        }
+
+        gridThreadIdsRef.current = nextGridIds;
+        if (focusedThreadIdRef.current === draftId || !focusedThreadIdRef.current) {
+          focusedThreadIdRef.current = realId;
+        }
+        commitSplitState(nextTree, resolvedLeafId, { persist: false });
+
+        if (agentId) {
+          void persistAgentTabOrder([
+            realId,
+            ...knownThreadsListRef.current.map((t) => t.id).filter((id) => id !== realId),
+          ]);
+          window.dispatchEvent(
+            new CustomEvent('kite:select-thread', { detail: { threadId: realId, agentId, mode: 'agent' } })
+          );
+        } else {
+          void persistGrid(nextTree, resolvedLeafId);
+          window.dispatchEvent(
+            new CustomEvent('kite:select-thread', { detail: { threadId: realId, mode: 'chat' } })
+          );
+        }
+        if (boundThread.workspaceId) {
+          window.dispatchEvent(
+            new CustomEvent('kite:thread-workspace-assigned', {
+              detail: { threadId: realId, workspaceId: boundThread.workspaceId },
+            })
+          );
+        }
+        notifyThreadsChanged();
+        return boundThread;
+      })();
+
+      materializingDraftsRef.current.set(draftId, work);
+      try {
+        return await work;
+      } catch (err) {
+        console.error('[ChatView] Failed to materialize ephemeral draft:', err);
+        return null;
+      } finally {
+        if (materializingDraftsRef.current.get(draftId) === work) {
+          materializingDraftsRef.current.delete(draftId);
+        }
+      }
+    },
+    [
+      agentId,
+      attachmentsMapRef,
+      commitSplitState,
+      isMountedRef,
+      persistAgentTabOrder,
+      persistGrid,
+      selectThreadConnection,
+      threadConnectionsRef,
+      threadWithResolvedBinding,
+      writeAttachments,
+    ]
+  );
+
+  const ensurePersistedThread = useCallback(
+    async (threadId: string): Promise<string | null> => {
+      if (!threadId) return null;
+      if (!isEphemeralDraftId(threadId)) return threadId;
+      const materialized = await materializeEphemeralDraft(threadId, { preserveComposerState: true });
+      return materialized?.id ?? null;
+    },
+    [materializeEphemeralDraft]
+  );
+
+  const handleSendPrompt = useCallback(
+    async (
+      threadId: string,
+      overridePrompt?: string,
+      overrideThread?: ExtendedChatThread,
+      planAction?: PlanActionPayload,
+      overrideAttachments?: ChatAttachment[]
+    ): Promise<boolean> => {
+      if (!isEphemeralDraftId(threadId)) {
+        return rawHandleSendPrompt(
+          threadId,
+          overridePrompt,
+          overrideThread,
+          planAction,
+          overrideAttachments
+        );
+      }
+
+      const rawPrompt = overridePrompt !== undefined ? overridePrompt : promptMapRef.current[threadId] || '';
+      const trimmedPrompt = rawPrompt.trim();
+      const currentAttachments =
+        overrideAttachments !== undefined
+          ? overrideAttachments
+          : attachmentsMapRef.current[threadId] || [];
+
+      if ((!trimmedPrompt && currentAttachments.length === 0) || trimmedPrompt.length > 120_000) {
+        return false;
+      }
+      if (sendingDraftsRef.current.has(threadId)) {
+        return false;
+      }
+
+      sendingDraftsRef.current.add(threadId);
+      try {
+        const materialized = await materializeEphemeralDraft(threadId, {
+          preserveComposerState: false,
+        });
+        if (!materialized) return false;
+        if (overridePrompt === undefined) {
+          setPromptMap((prev) => {
+            if (!(threadId in prev)) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+        }
+        if (overrideAttachments === undefined && currentAttachments.length > 0) {
+          writeAttachments(threadId, []);
+        }
+        return await rawHandleSendPrompt(
+          materialized.id,
+          rawPrompt,
+          materialized,
+          planAction,
+          currentAttachments
+        );
+      } finally {
+        sendingDraftsRef.current.delete(threadId);
+      }
+    },
+    [attachmentsMapRef, materializeEphemeralDraft, rawHandleSendPrompt, writeAttachments]
+  );
+
   const reconcileThread = useCallback(
     async (threadId: string) => {
+      if (!threadId || isEphemeralDraftId(threadId)) return;
       try {
         const configSeqAtStart = configUpdateSeqRef.current[threadId] ?? 0;
         const fresh = await loadThreadWithFallback(threadId, agentId);
@@ -554,6 +1059,7 @@ export function useChatSession({
           const updated = { ...rest, [threadId]: bound };
           const protectedIds = [
             ...gridThreadIdsRef.current,
+            ...(splitTreeRef.current ? getThreadIdsInTree(splitTreeRef.current) : []),
             ...(focusedThreadIdRef.current ? [focusedThreadIdRef.current] : []),
             threadId,
           ];
@@ -864,6 +1370,163 @@ export function useChatSession({
   }, [stageDroppedAttachments]);
 
   useEffect(() => {
+    const tauriInternals = (
+      window as unknown as { __TAURI_INTERNALS__?: { transformCallback?: unknown } }
+    ).__TAURI_INTERNALS__;
+    if (!isTauriEnvironment() || typeof tauriInternals?.transformCallback !== 'function') return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<ChatThreadTitleUpdatedPayload>('chat-thread-title-updated', (event) => {
+          if (cancelled || !isMountedRef.current) return;
+          const payload = event.payload;
+          if (!payload?.threadId || typeof payload.title !== 'string') return;
+          const {
+            threadId: targetId,
+            title: nextTitle,
+            titleOrigin: nextOriginRaw,
+            updatedAtUnixMs,
+          } = payload;
+          const nextOrigin = typeof nextOriginRaw === 'string' ? nextOriginRaw : undefined;
+          let matched = false;
+
+          setThreadsMap((prev) => {
+            const existing = prev[targetId];
+            if (!existing) return prev;
+            matched = true;
+            const nextUpdated =
+              typeof updatedAtUnixMs === 'number' ? updatedAtUnixMs : existing.updatedAtUnixMs;
+            const resolvedOrigin = nextOrigin ?? existing.titleOrigin;
+            if (
+              existing.title === nextTitle &&
+              existing.titleOrigin === resolvedOrigin &&
+              existing.updatedAtUnixMs === nextUpdated
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [targetId]: {
+                ...existing,
+                title: nextTitle,
+                ...(nextOrigin !== undefined ? { titleOrigin: nextOrigin } : {}),
+                ...(typeof updatedAtUnixMs === 'number'
+                  ? { updatedAtUnixMs }
+                  : {}),
+              },
+            };
+          });
+
+          setKnownThreadsList((prev) => {
+            let changed = false;
+            const next = prev.map((t) => {
+              if (t.id !== targetId) return t;
+              matched = true;
+              const nextUpdated =
+                typeof updatedAtUnixMs === 'number' ? updatedAtUnixMs : t.updatedAtUnixMs;
+              const resolvedOrigin = nextOrigin ?? t.titleOrigin;
+              if (
+                t.title === nextTitle &&
+                t.titleOrigin === resolvedOrigin &&
+                t.updatedAtUnixMs === nextUpdated
+              ) {
+                return t;
+              }
+              changed = true;
+              return {
+                ...t,
+                title: nextTitle,
+                ...(nextOrigin !== undefined ? { titleOrigin: nextOrigin } : {}),
+                ...(typeof updatedAtUnixMs === 'number'
+                  ? { updatedAtUnixMs }
+                  : {}),
+              };
+            });
+            return changed ? next : prev;
+          });
+
+          if (matched) {
+            markRecentlyUpdatedTitle(targetId);
+          }
+        })
+      )
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch((err) => {
+        console.warn('[ChatView] Failed to subscribe to chat-thread-title-updated:', err);
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [isMountedRef, markRecentlyUpdatedTitle]);
+
+  useEffect(() => {
+    const tauriInternals = (
+      window as unknown as { __TAURI_INTERNALS__?: { transformCallback?: unknown } }
+    ).__TAURI_INTERNALS__;
+    if (!isTauriEnvironment() || typeof tauriInternals?.transformCallback !== 'function') return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ threadId?: string; availableCommands?: ProviderSlashCommand[] }>(
+          'chat-thread-commands-updated',
+          (event) => {
+            if (cancelled || !isMountedRef.current) return;
+            const payload = event.payload;
+            if (!payload?.threadId || !Array.isArray(payload.availableCommands)) return;
+            const targetId = payload.threadId;
+            const nextCommands = payload.availableCommands;
+
+            setThreadsMap((prev) => {
+              const existing = prev[targetId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [targetId]: {
+                  ...existing,
+                  availableCommands: nextCommands,
+                },
+              };
+            });
+
+            setKnownThreadsList((prev) => {
+              let changed = false;
+              const next = prev.map((t) => {
+                if (t.id !== targetId) return t;
+                changed = true;
+                return {
+                  ...t,
+                  availableCommands: nextCommands,
+                };
+              });
+              return changed ? next : prev;
+            });
+          }
+        )
+      )
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch((err) => {
+        console.warn('[ChatView] Failed to subscribe to chat-thread-commands-updated:', err);
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [isMountedRef]);
+
+  useEffect(() => {
     let cancelled = false;
     let seq = 0;
     const handleThreadsChanged = () => {
@@ -879,12 +1542,14 @@ export function useChatSession({
               if (!existing) continue;
               if (
                 existing.title !== summary.title ||
+                existing.titleOrigin !== summary.titleOrigin ||
                 (existing.workspaceId ?? null) !== (summary.workspaceId ?? null) ||
                 existing.pinned !== summary.pinned
               ) {
                 next[summary.id] = {
                   ...existing,
                   title: summary.title,
+                  titleOrigin: summary.titleOrigin,
                   workspaceId: summary.workspaceId,
                   pinned: summary.pinned,
                 };
@@ -904,6 +1569,22 @@ export function useChatSession({
   }, [agentId, isMountedRef]);
 
   const hasInitializedRef = useRef(false);
+  const initialThreadIdRef = useRef(initialThreadId);
+  initialThreadIdRef.current = initialThreadId;
+
+  const syncFocusedThreadToApp = useCallback(
+    (nextThreadId: string | null) => {
+      if (agentId || embedded || !nextThreadId) return;
+      focusedThreadIdRef.current = nextThreadId;
+      if (nextThreadId === initialThreadIdRef.current) return;
+      window.dispatchEvent(
+        new CustomEvent('kite:select-thread', {
+          detail: { threadId: nextThreadId, mode: 'chat' },
+        })
+      );
+    },
+    [agentId, embedded]
+  );
 
   // Initial load reconciles once with the backend (or when switching agents).
   // Use layout timing so switching modes/threads hydrates cached state before first paint.
@@ -925,9 +1606,12 @@ export function useChatSession({
           return pruneThreadsMapLru(merged, protectedIds);
         });
         gridThreadIdsRef.current = nextHydration.grid.threadIds;
-        setGridThreadIds(nextHydration.grid.threadIds);
         focusedThreadIdRef.current = nextHydration.grid.focusedThreadId;
-        setFocusedThreadId(nextHydration.grid.focusedThreadId);
+        commitSplitState(
+          nextHydration.grid.root ?? buildTreeFromThreadIds(nextHydration.grid.threadIds),
+          nextHydration.grid.focusedLeafId ?? null,
+          { clearMaximize: true, persist: false }
+        );
         setIsLoadingInitial(!nextHydration.hydrated);
       }
       void initChatView();
@@ -990,10 +1674,10 @@ export function useChatSession({
                 const updated = { ...rest, [thread.id]: boundThread };
                 return pruneThreadsMapLru(updated, [thread.id]);
               });
+              const agentLeaf = createThreadLeaf(thread.id, thread.id);
               gridThreadIdsRef.current = [thread.id];
-              setGridThreadIds([thread.id]);
               focusedThreadIdRef.current = thread.id;
-              setFocusedThreadId(thread.id);
+              commitSplitState(agentLeaf, agentLeaf.id, { clearMaximize: true, persist: false });
               setIsLoadingInitial(false);
               return;
             }
@@ -1001,9 +1685,8 @@ export function useChatSession({
         }
         if (isMountedRef.current && switchRequestSeqRef.current === requestSeq) {
           gridThreadIdsRef.current = [];
-          setGridThreadIds([]);
           focusedThreadIdRef.current = null;
-          setFocusedThreadId(null);
+          commitSplitState(null, null, { clearMaximize: true, persist: false });
           setIsLoadingInitial(false);
         }
         return;
@@ -1030,18 +1713,26 @@ export function useChatSession({
           }
         }
 
-        const validIds = loadedIds.filter((id) => Boolean(loadedMap[id]));
+        const validSet = new Set(Object.keys(loadedMap));
+        const validIds = loadedIds.filter((id) => validSet.has(id));
         if (!isMountedRef.current) return;
         if (switchRequestSeqRef.current !== requestSeq) {
           setIsLoadingInitial(false);
           return;
         }
-        const nextFocused =
-          validIds.length > 0
-            ? (validIds.includes(focused!) ? focused : validIds[0])
-            : null;
+        const prunedRoot =
+          savedGrid?.root
+            ? validateAndPruneTree(savedGrid.root, { stripPickers: true, allowedThreadIds: validSet })
+            : buildTreeFromThreadIds(validIds);
+        const resolvedIds = getThreadIdsInTree(prunedRoot);
+        const preferredLeaf =
+          (savedGrid?.focusedLeafId ? findLeafById(prunedRoot, savedGrid.focusedLeafId) : null) ??
+          (focused ? findLeafByThreadId(prunedRoot, focused) : null) ??
+          getAllThreadLeaves(prunedRoot)[0] ??
+          null;
+        const nextFocused = preferredLeaf?.threadId ?? resolvedIds[0] ?? null;
         const protectedIds = [
-          ...validIds,
+          ...resolvedIds,
           ...(nextFocused ? [nextFocused] : []),
         ];
         setThreadsMap((prev) => {
@@ -1062,14 +1753,16 @@ export function useChatSession({
           }
           return pruneThreadsMapLru(next, protectedIds);
         });
-        if (validIds.length > 0) {
-          if (!areStringArraysEqual(gridThreadIdsRef.current, validIds)) {
-            gridThreadIdsRef.current = validIds;
-            setGridThreadIds(validIds);
-          }
-          if (focusedThreadIdRef.current !== nextFocused) {
+        if (resolvedIds.length > 0 && prunedRoot) {
+          const sameIds = areStringArraysEqual(gridThreadIdsRef.current, resolvedIds);
+          const sameFocus = focusedThreadIdRef.current === nextFocused;
+          const sameTree =
+            Boolean(splitTreeRef.current) &&
+            JSON.stringify(splitTreeRef.current) === JSON.stringify(prunedRoot);
+          if (!sameIds || !sameFocus || !sameTree) {
+            gridThreadIdsRef.current = resolvedIds;
             focusedThreadIdRef.current = nextFocused;
-            setFocusedThreadId(nextFocused);
+            commitSplitState(prunedRoot, preferredLeaf?.id ?? null, { persist: false });
           }
           setIsLoadingInitial(false);
           return;
@@ -1079,9 +1772,8 @@ export function useChatSession({
       // No open threads -> render Chat Home
       if (isMountedRef.current && switchRequestSeqRef.current === requestSeq) {
         gridThreadIdsRef.current = [];
-        setGridThreadIds([]);
         focusedThreadIdRef.current = null;
-        setFocusedThreadId(null);
+        commitSplitState(null, null, { clearMaximize: true, persist: false });
         setIsLoadingInitial(false);
       }
     } catch (e) {
@@ -1089,9 +1781,8 @@ export function useChatSession({
       if (isMountedRef.current) {
         if (!hydratedOnMount && switchRequestSeqRef.current === requestSeq) {
           gridThreadIdsRef.current = [];
-          setGridThreadIds([]);
           focusedThreadIdRef.current = null;
-          setFocusedThreadId(null);
+          commitSplitState(null, null, { clearMaximize: true, persist: false });
         }
         setIsLoadingInitial(false);
       }
@@ -1133,10 +1824,10 @@ export function useChatSession({
         return pruneThreadsMapLru(updated, [tid]);
       });
       setKnownThreadsList((prev) => [summaryThread, ...prev.filter((t) => t.id !== tid)]);
+      const singleLeaf = createThreadLeaf(tid, agentId ? tid : undefined);
       gridThreadIdsRef.current = [tid];
-      setGridThreadIds([tid]);
       focusedThreadIdRef.current = tid;
-      setFocusedThreadId(tid);
+      commitSplitState(singleLeaf, singleLeaf.id, { clearMaximize: true, persist: false });
       setIsLoadingInitial(false);
       if (agentId) {
         void persistAgentTabOrder([
@@ -1147,7 +1838,7 @@ export function useChatSession({
           new CustomEvent('kite:select-thread', { detail: { threadId: tid, agentId, mode: 'agent' } })
         );
       } else {
-        void persistGrid([tid], tid);
+        void persistGrid(singleLeaf, singleLeaf.id);
         window.dispatchEvent(
           new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
         );
@@ -1175,8 +1866,11 @@ export function useChatSession({
     return () => window.removeEventListener('kite:open-task-in-chat', handleOpenTask);
   }, [draftConfig, agentId, workspaceId, embedded]);
 
-  const handleCreateNewThread = async (targetWorkspaceId?: string | null | unknown): Promise<string | undefined> => {
-    const requestSeq = ++switchRequestSeqRef.current;
+  const handleCreateNewThread = async (
+    targetWorkspaceId?: string | null | unknown,
+    options?: { targetLeafId?: string; forceNew?: boolean }
+  ): Promise<string | undefined> => {
+    ++switchRequestSeqRef.current;
     const activeFocusedId = focusedThreadIdRef.current ?? focusedThreadId;
     const activeFocusedThread = activeFocusedId ? threadsMapRef.current[activeFocusedId] ?? threadsMap[activeFocusedId] : null;
     const fallbackWorkspaceId = (workspaceId ?? null) !== null
@@ -1204,7 +1898,7 @@ export function useChatSession({
     );
 
     // Reuse the open draft ONLY if the currently focused thread in this pane is already
-    // a blank conversation (zero messages, zero voice turns) in the requested scope.
+    // a blank ephemeral draft (zero messages, zero voice turns) in the requested scope.
     const currentThread = activeFocusedThread;
     const currentScopeMatches = currentThread
       ? (agentId
@@ -1212,7 +1906,9 @@ export function useChatSession({
           : (currentThread.workspaceId ?? null) === (scopeWorkspaceId ?? null))
       : false;
     const isCurrentEmptyDraft = Boolean(
-      currentThread &&
+      !options?.forceNew &&
+        currentThread &&
+        isEphemeralDraftId(currentThread.id) &&
         currentScopeMatches &&
         currentThread.status !== 'running' &&
         !isRunningRef.current[currentThread.id] &&
@@ -1222,18 +1918,27 @@ export function useChatSession({
     );
 
     if (isCurrentEmptyDraft && currentThread) {
-      await invokeCommand('update_chat_configuration', {
-        threadId: currentThread.id,
+      const refreshedDraft = threadWithResolvedBinding({
+        ...currentThread,
         provider: latest.provider,
-        model: latest.model,
-        effort: latest.effort,
         mode: latest.mode,
-        ...(latest.plan !== undefined ? { plan: latest.plan } : {}),
-        ...(latest.agent ? { agent: latest.agent } : {}),
+        plan: latest.plan ?? (latest.mode === 'readOnly'),
+        model: latest.model ?? null,
+        effort: latest.effort ?? null,
+        orchestrator: latest.orchestrator ?? null,
+        agent: latest.agent ?? null,
+        updatedAtUnixMs: Date.now(),
       });
-      if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) return currentThread.id;
+      threadsMapRef.current = {
+        ...threadsMapRef.current,
+        [currentThread.id]: refreshedDraft,
+      };
+      setThreadsMap((prev) => ({
+        ...prev,
+        [currentThread.id]: refreshedDraft,
+      }));
       setIsLoadingInitial(false);
-      holdThreadSelection(currentThread.id);
+      clearHeldThreadSelection();
       window.dispatchEvent(
         new CustomEvent('kite:select-thread', {
           detail: agentId
@@ -1249,61 +1954,65 @@ export function useChatSession({
       return currentThread.id;
     }
 
-    try {
-      const request = draftThreadRequest(latest, agentId);
-      const thread = agentId
-        ? await invokeCommand<ExtendedChatThread>('create_agent_chat', {
-            ...request,
-            ...(scopeWorkspaceId ? { workspaceId: scopeWorkspaceId } : {}),
-          })
-        : await invokeCommand<ExtendedChatThread>('create_general_chat', {
-            ...request,
-            workspaceId: scopeWorkspaceId ?? null,
-          });
-      if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) return;
-      const tid = thread.id;
-      const boundThread = threadWithResolvedBinding(thread);
-      const summaryThread = toThreadSummary(boundThread);
-      holdThreadSelection(tid);
-      setThreadsMap((prev) => {
-        const { [tid]: _reordered, ...rest } = prev;
-        const updated = { ...rest, [tid]: boundThread };
-        return pruneThreadsMapLru(updated, [tid]);
-      });
-      setKnownThreadsList((prev) => [summaryThread, ...prev.filter((t) => t.id !== tid)]);
+    const draftThread = buildEphemeralDraftThread({
+      agentId,
+      workspaceId: scopeWorkspaceId ?? null,
+      draftConfig: latest,
+    });
+    const boundThread = threadWithResolvedBinding(draftThread);
+    const tid = boundThread.id;
+    clearHeldThreadSelection();
 
-      const nextGrid = [tid];
-      gridThreadIdsRef.current = nextGrid;
-      setGridThreadIds(nextGrid);
-      focusedThreadIdRef.current = tid;
-      setFocusedThreadId(tid);
-      setIsLoadingInitial(false);
-      setShowHistoryPopover(false);
-      if (agentId) {
-        void persistAgentTabOrder([
-          tid,
-          ...knownThreadsListRef.current.map((t) => t.id).filter((id) => id !== tid),
-        ]);
-        window.dispatchEvent(
-          new CustomEvent('kite:select-thread', { detail: { threadId: tid, agentId, mode: 'agent' } })
-        );
-      } else {
-        void persistGrid(nextGrid, tid);
-        window.dispatchEvent(
-          new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
-        );
-      }
-      if (scopeWorkspaceId && (embedded || agentId)) {
-        window.dispatchEvent(
-          new CustomEvent('kite:select-workspace', { detail: { workspaceId: scopeWorkspaceId } })
-        );
-      }
-      notifyThreadsChanged();
-      return tid;
-    } catch (err) {
-      console.error('[ChatView] Failed to create new chat:', err);
-      return undefined;
+    const currentTree = splitTreeRef.current;
+    const currentLeaves = getAllThreadLeaves(currentTree);
+    const isSplitInsertion =
+      !agentId && (Boolean(options?.targetLeafId) || currentLeaves.length > 1);
+    const targetLeafId =
+      options?.targetLeafId ?? focusedLeafIdRef.current ?? currentLeaves[0]?.id ?? null;
+    const nextTree = isSplitInsertion
+      ? (currentTree && targetLeafId
+          ? replaceLeafThread(currentTree, targetLeafId, tid)
+          : createThreadLeaf(tid))
+      : createThreadLeaf(tid, agentId ? tid : undefined);
+    const resolvedLeafId =
+      isSplitInsertion && targetLeafId && findLeafById(nextTree, targetLeafId)
+        ? targetLeafId
+        : nextTree.id;
+    const nextGridIds = getThreadIdsInTree(nextTree);
+
+    threadsMapRef.current = {
+      ...threadsMapRef.current,
+      [tid]: boundThread,
+    };
+    setThreadsMap((prev) => {
+      const { [tid]: _reordered, ...rest } = prev;
+      const updated = { ...rest, [tid]: boundThread };
+      return pruneThreadsMapLru(updated, [...nextGridIds, tid]);
+    });
+
+    gridThreadIdsRef.current = nextGridIds;
+    focusedThreadIdRef.current = tid;
+    commitSplitState(nextTree, resolvedLeafId, {
+      clearMaximize: !isSplitInsertion || Boolean(maximizedLeafId && maximizedLeafId !== resolvedLeafId),
+      persist: false,
+    });
+    setIsLoadingInitial(false);
+    setShowHistoryPopover(false);
+    if (agentId) {
+      window.dispatchEvent(
+        new CustomEvent('kite:select-thread', { detail: { threadId: tid, agentId, mode: 'agent' } })
+      );
+    } else {
+      window.dispatchEvent(
+        new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
+      );
     }
+    if (scopeWorkspaceId && (embedded || agentId)) {
+      window.dispatchEvent(
+        new CustomEvent('kite:select-workspace', { detail: { workspaceId: scopeWorkspaceId } })
+      );
+    }
+    return tid;
   };
 
   const createNewThreadRef = useRef(handleCreateNewThread);
@@ -1316,10 +2025,141 @@ export function useChatSession({
     });
   }, [ownsNewThreadRequests]);
 
+  const handleFocusLeafWithSync = useCallback(
+    (leafId: string) => {
+      handleFocusLeaf(leafId);
+      const target = findLeafById(splitTreeRef.current, leafId);
+      if (target?.threadId) {
+        syncFocusedThreadToApp(target.threadId);
+      }
+    },
+    [handleFocusLeaf, syncFocusedThreadToApp]
+  );
+
+  const handleCloseLeafWithSync = useCallback(
+    (leafId: string) => {
+      handleCloseLeaf(leafId);
+      const nextLeaf = focusedLeafIdRef.current
+        ? findLeafById(splitTreeRef.current, focusedLeafIdRef.current)
+        : null;
+      if (nextLeaf?.threadId) {
+        syncFocusedThreadToApp(nextLeaf.threadId);
+      }
+    },
+    [handleCloseLeaf, syncFocusedThreadToApp]
+  );
+
+  const handleClosePaneWithSync = useCallback(
+    (threadId: string) => {
+      handleClosePane(threadId);
+      const nextLeaf = focusedLeafIdRef.current
+        ? findLeafById(splitTreeRef.current, focusedLeafIdRef.current)
+        : null;
+      if (nextLeaf?.threadId) {
+        syncFocusedThreadToApp(nextLeaf.threadId);
+      }
+    },
+    [handleClosePane, syncFocusedThreadToApp]
+  );
+
+  const handleOpenThreadInSplitWithSync = useCallback(
+    (threadId: string, axis: 'vertical' | 'horizontal') => {
+      const openedLeafId = handleOpenThreadInSplit(threadId, axis);
+      if (openedLeafId) {
+        void ensureThreadLoaded(threadId);
+        syncFocusedThreadToApp(threadId);
+      }
+      return openedLeafId;
+    },
+    [handleOpenThreadInSplit, ensureThreadLoaded, syncFocusedThreadToApp]
+  );
+
+  const handleAssignThreadToLeafWithSync = useCallback(
+    (leafId: string, threadId: string) => {
+      handleAssignThreadToLeaf(leafId, threadId);
+      void ensureThreadLoaded(threadId);
+      syncFocusedThreadToApp(threadId);
+    },
+    [handleAssignThreadToLeaf, ensureThreadLoaded, syncFocusedThreadToApp]
+  );
+
+  const handleDropThreadOnLeafWithSync = useCallback(
+    (targetLeafId: string, droppedThreadId: string, zone: 'left' | 'right' | 'top' | 'bottom' | 'replace') => {
+      handleDropThreadOnLeaf(targetLeafId, droppedThreadId, zone);
+      void ensureThreadLoaded(droppedThreadId);
+      syncFocusedThreadToApp(droppedThreadId);
+    },
+    [handleDropThreadOnLeaf, ensureThreadLoaded, syncFocusedThreadToApp]
+  );
+
+  const handleCreateNewThreadInLeaf = useCallback(
+    async (leafId: string) => {
+      await createNewThreadRef.current(undefined, { targetLeafId: leafId, forceNew: true });
+    },
+    []
+  );
+
+  const splitActionHandlerRef = useRef<(detail: ThreadSplitActionDetail) => void>(() => {});
+  splitActionHandlerRef.current = (detail: ThreadSplitActionDetail) => {
+    if (agentId || embedded) return;
+    if (detail.action === 'split-picker') {
+      const targetLeafId =
+        detail.targetLeafId ??
+        focusedLeafIdRef.current ??
+        getAllThreadLeaves(splitTreeRef.current)[0]?.id;
+      if (targetLeafId) {
+        handleSplitLeaf(targetLeafId, detail.axis, null);
+      }
+      return;
+    }
+    if (detail.action === 'open-in-split') {
+      handleOpenThreadInSplitWithSync(detail.threadId, detail.axis);
+      return;
+    }
+    if (detail.action === 'close-focused') {
+      const leaves = getAllThreadLeaves(splitTreeRef.current);
+      if (leaves.length <= 1) return;
+      const targetLeafId = focusedLeafIdRef.current ?? leaves[0]?.id;
+      if (targetLeafId) {
+        handleCloseLeafWithSync(targetLeafId);
+      }
+      return;
+    }
+    if (detail.action === 'equalize') {
+      handleEqualizePanes();
+      return;
+    }
+    if (detail.action === 'remove-thread') {
+      const leaf = findLeafByThreadId(splitTreeRef.current, detail.threadId);
+      if (leaf) {
+        handleCloseLeafWithSync(leaf.id);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (agentId || embedded) return;
+    const pending = consumePendingThreadSplit();
+    if (pending) {
+      splitActionHandlerRef.current(pending);
+    }
+    const onSplitAction = (event: Event) => {
+      const detail = (event as CustomEvent<ThreadSplitActionDetail>).detail;
+      if (!detail) return;
+      consumePendingThreadSplit();
+      splitActionHandlerRef.current(detail);
+    };
+    window.addEventListener(THREAD_SPLIT_ACTION_EVENT, onSplitAction);
+    return () => {
+      window.removeEventListener(THREAD_SPLIT_ACTION_EVENT, onSplitAction);
+    };
+  }, [agentId, embedded]);
+
   const handleLoadThread = (threadId: string) => switchToThread(threadId);
 
   const handlePinThread = async (threadId: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isEphemeralDraftId(threadId)) return;
     const thread = threadsMap[threadId];
     if (!thread) return;
     const nextPinned = !thread.pinned;
@@ -1340,6 +2180,13 @@ export function useChatSession({
 
   const handleArchiveThread = async (threadId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (isEphemeralDraftId(threadId)) {
+      if (gridThreadIds.includes(threadId)) {
+        handleClosePane(threadId);
+      }
+      discardEphemeralDraft(threadId);
+      return;
+    }
     try {
       if (agentId) {
         await invokeCommand<{ deleted: boolean }>('archive_agent_chat_thread', { agentId, threadId });
@@ -1360,6 +2207,23 @@ export function useChatSession({
   const handleRenameThread = async (threadId: string, newTitle?: string) => {
     const finalTitle = (newTitle ?? titleInput).trim();
     if (!finalTitle) {
+      setEditingTitleId(null);
+      return;
+    }
+    if (isEphemeralDraftId(threadId)) {
+      const existing = threadsMapRef.current[threadId];
+      if (existing) {
+        const updatedDraft: ExtendedChatThread = {
+          ...existing,
+          title: finalTitle,
+          updatedAtUnixMs: Date.now(),
+        };
+        threadsMapRef.current = {
+          ...threadsMapRef.current,
+          [threadId]: updatedDraft,
+        };
+        setThreadsMap((prev) => ({ ...prev, [threadId]: updatedDraft }));
+      }
       setEditingTitleId(null);
       return;
     }
@@ -1384,6 +2248,44 @@ export function useChatSession({
       console.error('[ChatView] rename_chat_thread failed:', err);
     } finally {
       if (isMountedRef.current) setEditingTitleId(null);
+    }
+  };
+
+  const handleRegenerateThreadTitle = async (threadId: string) => {
+    if (!threadId || isEphemeralDraftId(threadId)) return;
+    setRegeneratingThreadIds((prev) => {
+      if (prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+    try {
+      const updated = await regenerateChatThreadTitle(threadId, agentId ?? null);
+      if (!isMountedRef.current) return;
+      if (updated?.titleOrigin === 'generated') {
+        toast.info('Title updated using local fallback');
+      }
+      if (updated) {
+        const summaryUpdated = toThreadSummary(updated);
+        setThreadsMap((prev) => ({
+          ...prev,
+          [threadId]: prev[threadId] ? { ...prev[threadId], ...updated } : updated,
+        }));
+        setKnownThreadsList((prev) => prev.map((t) => (t.id === threadId ? summaryUpdated : t)));
+        markRecentlyUpdatedTitle(threadId);
+        notifyThreadsChanged();
+      }
+    } catch (err) {
+      console.error('[ChatView] regenerate_chat_thread_title failed:', err);
+    } finally {
+      if (isMountedRef.current) {
+        setRegeneratingThreadIds((prev) => {
+          if (!prev.has(threadId)) return prev;
+          const next = new Set(prev);
+          next.delete(threadId);
+          return next;
+        });
+      }
     }
   };
 
@@ -1412,6 +2314,7 @@ export function useChatSession({
       mode?: ChatMode;
       model?: string | null;
       effort?: string | null;
+      orchestrator?: OrchestratorSelection | null;
       plan?: boolean;
       agent?: string | null;
       connectionId?: string | null;
@@ -1427,9 +2330,17 @@ export function useChatSession({
       mode: thread.mode,
       model: thread.model ?? null,
       effort: thread.effort ?? null,
+      orchestrator: thread.orchestrator ?? null,
       agent: (thread as any).agent || (thread as any).workMode || null,
     };
-    const { provider, mode, model, effort: patchedEffort, agent } = applyDraftPatch(currentConfig, patch);
+    const {
+      provider,
+      mode,
+      model,
+      effort: patchedEffort,
+      agent,
+      orchestrator,
+    } = applyDraftPatch(currentConfig, patch);
     const effort =
       patch.model !== undefined || patch.provider !== undefined || patch.effort !== undefined
         ? reconcileEffortForSelection(provider, model, patchedEffort)
@@ -1438,12 +2349,17 @@ export function useChatSession({
       saveSelectedEffort(provider, model, effort);
     }
     const providerChanged = provider !== thread.provider;
+    const nextOrchestrator =
+      patch.orchestrator !== undefined
+        ? mergeOrchestratorSelection(thread.orchestrator, patch.orchestrator)
+        : orchestrator ?? null;
     const connectionOnly =
       patch.connectionId !== undefined &&
       patch.provider === undefined &&
       patch.mode === undefined &&
       patch.model === undefined &&
       patch.effort === undefined &&
+      patch.orchestrator === undefined &&
       patch.plan === undefined &&
       patch.agent === undefined &&
       patch.workspaceId === undefined;
@@ -1463,6 +2379,61 @@ export function useChatSession({
       return;
     }
 
+    if (isEphemeralDraftId(threadId)) {
+      const nextWorkspaceId =
+        patch.workspaceId !== undefined ? patch.workspaceId : (thread.workspaceId ?? null);
+      const nextAgent = agent ?? (thread as { agent?: string | null; workMode?: string | null }).agent ?? (thread as { workMode?: string | null }).workMode ?? null;
+      const nextPlan =
+        patch.plan !== undefined
+          ? patch.plan
+          : patch.mode !== undefined
+            ? mode === 'readOnly'
+            : thread.plan;
+      const updatedDraft = threadWithResolvedBinding({
+        ...thread,
+        provider,
+        mode,
+        model,
+        effort: effort ?? null,
+        orchestrator: nextOrchestrator,
+        plan: nextPlan,
+        agent: nextAgent,
+        workspaceId: nextWorkspaceId,
+        updatedAtUnixMs: Date.now(),
+      });
+      threadsMapRef.current = {
+        ...threadsMapRef.current,
+        [threadId]: updatedDraft,
+      };
+      setThreadsMap((prev) => ({
+        ...prev,
+        [threadId]: updatedDraft,
+      }));
+      setDraftConfig({
+        provider,
+        mode,
+        model,
+        effort: effort ?? null,
+        orchestrator: nextOrchestrator,
+        agent: nextAgent,
+        plan: nextPlan,
+      });
+      if (patch.workspaceId !== undefined) {
+        window.dispatchEvent(
+          new CustomEvent('kite:thread-workspace-assigned', {
+            detail: { threadId, workspaceId: nextWorkspaceId },
+          })
+        );
+      }
+      void fetchDynamicModels(provider);
+      void ensureDynamicAgents(provider);
+      if (isMountedRef.current) setActiveDropdown(null);
+      return;
+    }
+
+    const shouldSendOrchestrator =
+      patch.orchestrator !== undefined || thread.orchestrator !== undefined || providerChanged;
+
     try {
       let updated = await invokeCommand<ExtendedChatThread>('update_chat_configuration', {
         threadId,
@@ -1470,6 +2441,7 @@ export function useChatSession({
         mode,
         model,
         effort: effort ?? null,
+        ...(shouldSendOrchestrator ? { orchestrator: nextOrchestrator } : {}),
         plan: patch.plan !== undefined ? patch.plan : thread.plan,
         agent: agent ?? (thread as any).agent ?? (thread as any).workMode,
         providerOptions: effort ? [{ id: 'effort', value: effort }] : [],
@@ -1498,9 +2470,14 @@ export function useChatSession({
       if (updated.effort !== undefined && updated.effort !== effort) {
         saveSelectedEffort(provider, model, updated.effort);
       }
+      const resolvedBackendOrchestrator =
+        updated.orchestrator !== undefined ? updated.orchestrator : nextOrchestrator;
       const mergedThread = threadWithResolvedBinding({
         ...updated,
         effort: resolvedBackendEffort,
+        ...(resolvedBackendOrchestrator !== undefined
+          ? { orchestrator: resolvedBackendOrchestrator }
+          : {}),
       });
       const pendingQueue = pendingQueuedRunsRef.current[threadId];
       const currentSnapshot = threadsMapRef.current[threadId];
@@ -1584,6 +2561,9 @@ export function useChatSession({
   return {
     defaultProvider,
     draftConfig,
+    splitTree,
+    focusedLeafId,
+    maximizedLeafId,
     gridThreadIds,
     focusedThreadId,
     threadsMap,
@@ -1604,6 +2584,7 @@ export function useChatSession({
     attachmentsMap,
     dynamicModelsMap,
     catalogStateMap,
+    orchestratorConfig,
     dynamicAgentsMap,
     ensureDynamicAgents,
     refreshAgents,
@@ -1613,13 +2594,28 @@ export function useChatSession({
     persistGrid,
     handleStartThreadFromHome,
     handleCreateNewThread,
+    handleCreateNewThreadInLeaf,
     handleLoadThread,
+    handleFocusLeaf: handleFocusLeafWithSync,
+    handleSplitLeaf,
+    handleOpenThreadInSplit: handleOpenThreadInSplitWithSync,
+    handleAssignThreadToLeaf: handleAssignThreadToLeafWithSync,
+    handleResizeSplit,
+    handleCommitSplitLayout,
+    handleEqualizePanes,
+    handleSwapPane,
+    handleToggleMaximizePane,
     handleToggleSplit,
+    handleDropThreadOnLeaf: handleDropThreadOnLeafWithSync,
     handleDropThread,
-    handleClosePane,
+    handleCloseLeaf: handleCloseLeafWithSync,
+    handleClosePane: handleClosePaneWithSync,
     handlePinThread,
     handleArchiveThread,
     handleRenameThread,
+    handleRegenerateThreadTitle,
+    regeneratingThreadIds,
+    recentlyUpdatedTitleIds,
     handleDraftConfigChange,
     handleUpdateConfig,
     handleApproval,
@@ -1634,6 +2630,7 @@ export function useChatSession({
     handleSendNowQueuedRun,
     handleSteerPrompt,
     handleSendPrompt,
+    ensurePersistedThread,
     handleUserInputResponse,
     setKnownThreadsList,
     persistAgentTabOrder,

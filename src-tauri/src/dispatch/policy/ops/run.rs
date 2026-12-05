@@ -13,7 +13,7 @@ use crate::dispatch::role::load_role;
 use crate::dispatch::trace::{handoff_event, record, Fields};
 use crate::dispatch::types::{
     Caller, DispatchError, Family, Receipt, ReceiptStatus, BODY_LIMIT, DEFAULT_READ_LINES,
-    QUEUE_DEPTH, STALL_MS,
+    QUEUE_DEPTH, STALL_MS, THREAD_BODY_LIMIT,
 };
 
 impl<P: Port> Service<P> {
@@ -78,11 +78,23 @@ impl<P: Port> Service<P> {
         } else {
             return self.finish(rejected(id, "report", "", DispatchError::ParentMissing));
         };
-        if self.resolve(&target).is_err() {
-            return self.finish(rejected(id, "report", &target, DispatchError::ParentMissing));
-        }
+        let target_key = match self.resolve(&target) {
+            Ok(key) => key,
+            Err(_) => {
+                return self.finish(rejected(id, "report", &target, DispatchError::ParentMissing));
+            }
+        };
+        let report_limit = if self
+            .endpoints
+            .get(&target_key)
+            .is_some_and(|ep| ep.family == Family::Thread)
+        {
+            THREAD_BODY_LIMIT
+        } else {
+            BODY_LIMIT
+        };
         let from_label = from.unwrap_or("session:unknown").to_string();
-        let effective_body = if body.chars().count() > 2400 && body.chars().count() <= BODY_LIMIT {
+        let effective_body = if body.chars().count() > 2400 && body.chars().count() <= report_limit {
             let engine = if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
                 kite_ctx::ContextEngine::open_in_memory()
                     .ok()
@@ -195,7 +207,7 @@ impl<P: Port> Service<P> {
                 }
                 _ => raw_opening,
             };
-            if opening.chars().count() > BODY_LIMIT {
+            if opening.chars().count() > THREAD_BODY_LIMIT {
                 return self.finish(rejected(&input.id, "run", "", DispatchError::BodyTooLarge));
             }
             let provider = input

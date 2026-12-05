@@ -331,6 +331,17 @@ CREATE TABLE IF NOT EXISTS threads (
     created_at_unix_ms INTEGER NOT NULL,
     updated_at_unix_ms INTEGER NOT NULL
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS thread_search_fts USING fts5(
+    thread_id UNINDEXED,
+    workspace_id UNINDEXED,
+    profile_id UNINDEXED,
+    archived UNINDEXED,
+    updated_at_unix_ms UNINDEXED,
+    title,
+    provider_model,
+    body,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
 CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -453,6 +464,9 @@ fn open_connection() -> Connection {
         "linked_skill_refs TEXT NOT NULL DEFAULT '[]'",
     ] {
         let _ = conn.execute(&format!("ALTER TABLE agents ADD COLUMN {col}"), []);
+    }
+    if let Err(error) = crate::chat::search_fts::ensure_fts_schema_and_backfill(&conn) {
+        log_trace(&format!("Failed to initialize thread FTS5 schema/backfill: {error}"));
     }
     conn
 }
@@ -709,6 +723,12 @@ pub fn to_thread_stub(thread: &Value) -> Value {
     let item_count = existing_count.max(cur_len);
 
     let mut stub = src.clone();
+    if let Some(ts) = crate::chat::threads::last_turn_at_unix_ms(thread) {
+        stub.insert("lastTurnAtUnixMs".to_string(), json!(ts));
+    }
+    if let Some(ts) = crate::chat::threads::last_completed_at_unix_ms(thread) {
+        stub.insert("lastCompletedAtUnixMs".to_string(), json!(ts));
+    }
     stub.insert("items".to_string(), json!([]));
     stub.insert("_kiteStub".to_string(), json!(true));
     stub.insert("itemCount".to_string(), json!(item_count));
@@ -741,6 +761,112 @@ pub(crate) fn find_thread_from_conn(conn: &Connection, thread_id: &str) -> Optio
 pub fn find_thread_direct(thread_id: &str) -> Option<Value> {
     let conn = db_connection().lock().ok()?;
     find_thread_from_conn(&conn, thread_id)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DockThreadAncestry {
+    is_hidden_child: bool,
+    parent_id: Option<String>,
+}
+
+fn dock_thread_ancestry(thread: &Value) -> DockThreadAncestry {
+    let is_hidden_child = thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+        || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+        || ["swarmParentThreadId", "subagentRole", "swarmMemberName"]
+            .iter()
+            .any(|key| {
+                thread
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            });
+    let parent_id = ["parentThreadId", "swarmParentThreadId"]
+        .iter()
+        .find_map(|key| {
+            thread
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+    DockThreadAncestry {
+        is_hidden_child,
+        parent_id,
+    }
+}
+
+fn resolve_dock_owner_ancestry_with<F>(thread_id: &str, mut lookup: F) -> String
+where
+    F: FnMut(&str) -> Option<DockThreadAncestry>,
+{
+    let cleaned = thread_id
+        .trim()
+        .strip_prefix("thread:")
+        .unwrap_or(thread_id.trim())
+        .trim();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+
+    let mut current = cleaned.to_string();
+    let mut visited = std::collections::HashSet::with_capacity(8);
+    visited.insert(current.clone());
+
+    for _ in 0..8 {
+        let Some(ancestry) = lookup(&current) else {
+            break;
+        };
+        if !ancestry.is_hidden_child {
+            break;
+        }
+        let Some(parent_raw) = ancestry.parent_id else {
+            break;
+        };
+        let parent_clean = parent_raw
+            .strip_prefix("thread:")
+            .unwrap_or(parent_raw.as_str())
+            .trim()
+            .to_string();
+        if parent_clean.is_empty() || !visited.insert(parent_clean.clone()) {
+            break;
+        }
+        current = parent_clean;
+    }
+
+    current
+}
+
+/// Walks hidden subagent, swarm worker, and side-chat ancestry up to the root
+/// visible thread that owns the RightDock scope. Normal top-level threads,
+/// user-visible child threads (`startedByAgent == false && sideChat == false`),
+/// and unknown synthetic IDs are returned unchanged.
+#[cfg(test)]
+pub(crate) fn resolve_dock_owner_thread_id_with<F>(thread_id: &str, mut lookup: F) -> String
+where
+    F: FnMut(&str) -> Option<Value>,
+{
+    resolve_dock_owner_ancestry_with(thread_id, |tid| lookup(tid).map(|t| dock_thread_ancestry(&t)))
+}
+
+/// Resolves the RightDock owner thread ID for `thread_id`, walking hidden subagent,
+/// swarm worker, and side-chat ancestry up to the root visible parent thread.
+/// Never holds `threads()` or `db_connection()` across external calls or nested locks.
+pub fn resolve_dock_owner_thread_id(thread_id: &str) -> String {
+    resolve_dock_owner_ancestry_with(thread_id, |tid| {
+        if !is_daemon_process() {
+            if let Ok(list) = threads().lock() {
+                if let Some(ancestry) = list
+                    .iter()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+                    .map(dock_thread_ancestry)
+                {
+                    return Some(ancestry);
+                }
+            }
+        }
+        find_thread_direct(tid).map(|t| dock_thread_ancestry(&t))
+    })
 }
 
 pub(crate) fn list_threads_summaries_from_conn(conn: &Connection) -> Vec<Value> {
@@ -1112,8 +1238,15 @@ fn load_or_migrate_sqlite() -> DiskState {
     if ws_count == 0 {
         // SQLite is empty, check if state.json exists for one-time migration
         log_trace("SQLite database empty, checking for state.json migration");
-        let mut initial_state = if let Some(legacy) = load_legacy_state_json() {
+        let mut initial_state = if let Some(mut legacy) = load_legacy_state_json() {
             log_trace("Migrating data from state.json into studio.sqlite");
+            let pruned = prune_abandoned_empty_threads(&mut legacy.threads, &mut legacy.grid);
+            if !pruned.is_empty() {
+                log_trace(&format!(
+                    "Pruned {} untouched empty thread(s) during state.json migration",
+                    pruned.len()
+                ));
+            }
             legacy
         } else {
             log_trace("Initializing fresh seed data in studio.sqlite");
@@ -1155,7 +1288,7 @@ fn load_or_migrate_sqlite() -> DiskState {
         Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
     }).expect("failed to query threads");
     let mut threads: Vec<Value> = th_rows.flatten().filter(|v| !v.is_null()).collect();
-    let healed_thread_ids = heal_loaded_threads(&mut threads);
+    let mut healed_thread_ids = heal_loaded_threads(&mut threads);
 
     let mut last_provider = "claude".to_string();
     let mut last_model: Option<String> = None;
@@ -1183,6 +1316,17 @@ fn load_or_migrate_sqlite() -> DiskState {
             "notificationsSeeded" => notifications_seeded = v == "1",
             _ => {}
         }
+    }
+
+    let pruned_empty_ids = prune_abandoned_empty_threads(&mut threads, &mut grid);
+    if !pruned_empty_ids.is_empty() {
+        for id in &pruned_empty_ids {
+            healed_thread_ids.remove(id);
+        }
+        log_trace(&format!(
+            "Pruned {} untouched empty thread(s) on startup",
+            pruned_empty_ids.len()
+        ));
     }
 
     let mut rt_stmt = conn.prepare("SELECT data FROM routines").expect("failed to prepare routines query");
@@ -1223,13 +1367,21 @@ fn load_or_migrate_sqlite() -> DiskState {
         notifications,
     };
     seed_persisted_thread_revs(&state.threads, &healed_thread_ids);
-    if seed_routines_now || seed_notifications_now || !healed_thread_ids.is_empty() || healed_routines {
+    if seed_routines_now
+        || seed_notifications_now
+        || !healed_thread_ids.is_empty()
+        || healed_routines
+        || !pruned_empty_ids.is_empty()
+    {
         drop(th_stmt);
         drop(app_stmt);
         drop(rt_stmt);
         drop(notif_stmt);
         drop(conn_guard);
         save_disk_to_sqlite(&state);
+        if !pruned_empty_ids.is_empty() {
+            cleanup_pruned_thread_artifacts(&pruned_empty_ids);
+        }
     }
     state.threads = state.threads.into_iter().map(|t| to_thread_stub(&t)).collect();
     state
@@ -1341,6 +1493,282 @@ fn heal_loaded_threads(threads: &mut [Value]) -> std::collections::HashSet<Strin
         }
     }
     healed_ids
+}
+
+fn non_empty_str_field(value: &Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn non_empty_array_field(value: &Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+}
+
+fn is_default_empty_thread_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "New Chat" | "New Agent Chat" | "Chat" | "Chat Thread"
+        )
+}
+
+/// Returns `true` only for completely untouched blank threads that carry no
+/// user messages, no user customization (rename/pin/archive), no provider
+/// session, and no orchestration/routine/subagent ownership.
+pub(crate) fn is_abandoned_empty_thread(thread: &Value) -> bool {
+    if !non_empty_str_field(thread, "id") {
+        return false;
+    }
+    if non_empty_array_field(thread, "items") {
+        return false;
+    }
+    if thread.get("hasContent").and_then(Value::as_bool).unwrap_or(false) {
+        return false;
+    }
+    if thread.get("itemCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        return false;
+    }
+    if thread.get("pinned").and_then(Value::as_bool).unwrap_or(false) {
+        return false;
+    }
+    if thread.get("archivedAtUnixMs").is_some_and(|v| !v.is_null())
+        || thread.get("archived").and_then(Value::as_bool).unwrap_or(false)
+    {
+        return false;
+    }
+    if thread.get("startedByAgent").and_then(Value::as_bool).unwrap_or(false)
+        || thread.get("sideChat").and_then(Value::as_bool).unwrap_or(false)
+    {
+        return false;
+    }
+    if let Some(status) = thread.get("status").and_then(Value::as_str) {
+        if !status.trim().is_empty() && status != "idle" {
+            return false;
+        }
+    }
+    for key in [
+        "providerSessionId",
+        "parentThreadId",
+        "parentToolCallId",
+        "swarmId",
+        "routineId",
+        "routine_id",
+    ] {
+        if non_empty_str_field(thread, key) {
+            return false;
+        }
+    }
+    for key in ["pendingApproval", "pendingUserInput", "swarmState", "turnFailure"] {
+        if thread.get(key).is_some_and(|v| !v.is_null()) {
+            return false;
+        }
+    }
+    for key in ["queuedRuns", "plans", "subagentRuns"] {
+        if non_empty_array_field(thread, key) {
+            return false;
+        }
+    }
+    let title = thread.get("title").and_then(Value::as_str).unwrap_or("");
+    is_default_empty_thread_title(title)
+}
+
+fn prune_split_tree_node(
+    node: &Value,
+    removed: &std::collections::HashSet<String>,
+) -> Option<Value> {
+    let kind = node.get("type").and_then(Value::as_str)?;
+    match kind {
+        "leaf" => {
+            if let Some(tid) = node.get("threadId").and_then(Value::as_str) {
+                if removed.contains(tid) {
+                    return None;
+                }
+            }
+            Some(node.clone())
+        }
+        "split" => {
+            let children = node.get("children").and_then(Value::as_array)?;
+            let raw_ratios = node.get("ratios").and_then(Value::as_array);
+            let mut kept_children = Vec::with_capacity(children.len());
+            let mut kept_ratios = Vec::with_capacity(children.len());
+            for (idx, child) in children.iter().enumerate() {
+                if let Some(next_child) = prune_split_tree_node(child, removed) {
+                    kept_children.push(next_child);
+                    let ratio = raw_ratios
+                        .and_then(|arr| arr.get(idx))
+                        .and_then(Value::as_f64)
+                        .filter(|r| r.is_finite() && *r > 0.0)
+                        .unwrap_or(1.0);
+                    kept_ratios.push(ratio);
+                }
+            }
+            match kept_children.len() {
+                0 => None,
+                1 => kept_children.into_iter().next(),
+                n => {
+                    let sum: f64 = kept_ratios.iter().sum();
+                    let normalized: Vec<f64> = if sum > 0.0 {
+                        kept_ratios.into_iter().map(|r| r / sum).collect()
+                    } else {
+                        vec![1.0 / (n as f64); n]
+                    };
+                    let mut next = node.clone();
+                    if let Some(obj) = next.as_object_mut() {
+                        obj.insert("children".to_string(), Value::Array(kept_children));
+                        obj.insert("ratios".to_string(), json!(normalized));
+                    }
+                    Some(next)
+                }
+            }
+        }
+        _ => Some(node.clone()),
+    }
+}
+
+fn collect_split_leaves(node: &Value, out: &mut Vec<(Option<String>, Option<String>)>) {
+    match node.get("type").and_then(Value::as_str) {
+        Some("leaf") => {
+            let leaf_id = node.get("id").and_then(Value::as_str).map(str::to_string);
+            let thread_id = node.get("threadId").and_then(Value::as_str).map(str::to_string);
+            out.push((leaf_id, thread_id));
+        }
+        Some("split") => {
+            if let Some(children) = node.get("children").and_then(Value::as_array) {
+                for child in children {
+                    collect_split_leaves(child, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn prune_grid_thread_ids(
+    grid: &mut Value,
+    removed: &std::collections::HashSet<String>,
+) -> bool {
+    if removed.is_empty() {
+        return false;
+    }
+    let Some(obj) = grid.as_object() else {
+        return false;
+    };
+    let before = grid.clone();
+    let had_root = obj.get("root").is_some_and(|v| !v.is_null());
+    let next_root = obj
+        .get("root")
+        .filter(|v| !v.is_null())
+        .and_then(|root| prune_split_tree_node(root, removed));
+
+    let mut leaves: Vec<(Option<String>, Option<String>)> = Vec::new();
+    if let Some(ref root) = next_root {
+        collect_split_leaves(root, &mut leaves);
+    }
+
+    let mut next_ids: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if had_root {
+        for (_, tid_opt) in &leaves {
+            if let Some(tid) = tid_opt {
+                if !tid.is_empty() && !removed.contains(tid) && seen.insert(tid.clone()) {
+                    next_ids.push(tid.clone());
+                }
+            }
+        }
+    } else if let Some(arr) = obj.get("threadIds").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(tid) = item.as_str() {
+                if !tid.is_empty() && !removed.contains(tid) && seen.insert(tid.to_string()) {
+                    next_ids.push(tid.to_string());
+                }
+            }
+        }
+    }
+
+    if let Some(map) = grid.as_object_mut() {
+        if had_root {
+            map.insert("root".to_string(), next_root.unwrap_or(Value::Null));
+        }
+        if map.contains_key("threadIds") || had_root {
+            map.insert(
+                "threadIds".to_string(),
+                Value::Array(next_ids.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        let focused_removed = map
+            .get("focusedThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| removed.contains(id));
+        if focused_removed {
+            let fallback = next_ids
+                .first()
+                .cloned()
+                .map(Value::String)
+                .unwrap_or(Value::Null);
+            map.insert("focusedThreadId".to_string(), fallback);
+        }
+        if map.contains_key("focusedLeafId") {
+            let current_leaf = map.get("focusedLeafId").and_then(Value::as_str);
+            let leaf_still_present = current_leaf.is_some_and(|lid| {
+                leaves.iter().any(|(candidate, _)| candidate.as_deref() == Some(lid))
+            });
+            if !leaf_still_present {
+                let fallback_leaf = leaves
+                    .iter()
+                    .find_map(|(lid, _)| lid.clone())
+                    .map(Value::String)
+                    .unwrap_or(Value::Null);
+                map.insert("focusedLeafId".to_string(), fallback_leaf);
+            }
+        }
+    }
+
+    *grid != before
+}
+
+pub(crate) fn prune_abandoned_empty_threads(
+    threads: &mut Vec<Value>,
+    grid: &mut Value,
+) -> Vec<String> {
+    let removed_ids: Vec<String> = threads
+        .iter()
+        .filter(|t| is_abandoned_empty_thread(t))
+        .filter_map(|t| json_row_id(t).map(str::to_string))
+        .collect();
+    if removed_ids.is_empty() {
+        return removed_ids;
+    }
+    let removed_set: std::collections::HashSet<String> = removed_ids.iter().cloned().collect();
+    threads.retain(|t| !json_row_id(t).is_some_and(|id| removed_set.contains(id)));
+    prune_grid_thread_ids(grid, &removed_set);
+    removed_ids
+}
+
+fn cleanup_pruned_thread_artifacts(removed_ids: &[String]) {
+    let attachments_root = roaming_app_dir().join("chat-attachments");
+    for id in removed_ids {
+        let is_safe_segment = !id.is_empty()
+            && id.len() <= 80
+            && id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+        if is_safe_segment {
+            let att_dir = attachments_root.join(id);
+            if att_dir.exists() {
+                let _ = fs::remove_dir_all(&att_dir);
+            }
+        }
+        let log_path = crate::chat::ThreadEventLog::default_path(id);
+        if log_path.exists() {
+            let _ = fs::remove_file(&log_path);
+        }
+    }
 }
 
 fn flag(value: bool) -> i64 {
@@ -1602,6 +2030,7 @@ fn upsert_threads_into_tx(
         let updated = thread.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
         let data = serde_json::to_string(thread).unwrap_or_default();
         stmt.execute(params![id, data, created, updated])?;
+        crate::chat::search_fts::upsert_thread_fts_in_tx(tx, thread)?;
         serialized_count += 1;
         if let Some(cache) = rev_cache.as_deref_mut() {
             if let Some(stamp_val) = stamp {
@@ -2076,11 +2505,28 @@ fn prune_absent_threads(
     live_ids: &[String],
     rev_cache: Option<&mut ThreadRevCache>,
 ) -> Result<(), rusqlite::Error> {
+    let payload = serde_json::to_string(live_ids).expect("row ids serialize");
+    let mut absent_ids: Vec<String> = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM threads WHERE id NOT IN (SELECT value FROM json_each(?1))
+             UNION
+             SELECT DISTINCT thread_id FROM thread_search_fts
+             WHERE thread_id NOT IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = stmt.query_map([&payload], |row| row.get::<_, String>(0))?;
+        for id in rows.flatten() {
+            absent_ids.push(id);
+        }
+    }
     delete_absent(
         tx,
         "DELETE FROM threads WHERE id NOT IN (SELECT value FROM json_each(?1))",
         live_ids,
     )?;
+    for id in &absent_ids {
+        crate::chat::search_fts::delete_thread_fts_in_tx(tx, id)?;
+    }
     if let Some(cache) = rev_cache {
         let live_set: std::collections::HashSet<&str> = live_ids.iter().map(String::as_str).collect();
         cache.retain(|k, _| live_set.contains(k.as_str()));

@@ -8,6 +8,7 @@ import {
 } from '../../lib/sidebarAgentPrefs';
 import { AgentAvatar } from '../AgentAvatar';
 import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
+import { RosterRowDecoratorBadges } from '../mods/RosterRowDecoratorBadges';
 import {
   buildAgentContextMenuState,
   isAgentEngineInstalled,
@@ -52,8 +53,9 @@ export interface SelectVisibleSidebarAgentsResult {
 
 function agentAttentionScore(act?: AgentRailActivity): number {
   if (!act) return 0;
-  if ((act.runningCount ?? 0) > 0) return 2;
-  if (act.needsYou || (act.needsYouCount ?? 0) > 0) return 1;
+  if ((act.runningCount ?? 0) > 0) return 3;
+  if (act.needsYou || (act.needsYouCount ?? 0) > 0) return 2;
+  if ((act.unreadCount ?? 0) > 0) return 1;
   return 0;
 }
 
@@ -426,8 +428,10 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               {visibleAgents.map((agent) => {
                 const act = shownActivity[agent.id];
                 const runningCount = act?.runningCount ?? 0;
+                const unreadCount = act?.unreadCount ?? 0;
                 const needsYouCount = act?.needsYouCount ?? 0;
                 const needsYou = runningCount === 0 && Boolean(act?.needsYou || needsYouCount > 0);
+                const hasUnreadReply = runningCount === 0 && !needsYou && unreadCount > 0;
                 const usageLimited = Boolean(act?.usageLimited);
                 const isInstalled = isAgentEngineInstalled(agent, shownAvailability);
                 const isSelected = isAgentSurfaceActive && selectedAgentId === agent.id;
@@ -467,6 +471,13 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                           <AgentStatusIndicator status="running" size={13} />
                           <span className="sidebar-agent-row__count">{runningCount}</span>
                         </span>
+                      ) : hasUnreadReply ? (
+                        <i
+                          aria-hidden="true"
+                          data-testid="agent-row-unread-dot"
+                          className="sidebar-agent-row__unread-dot"
+                          title={unreadCount === 1 ? 'New reply' : `${unreadCount} unread replies`}
+                        />
                       ) : usageLimited ? (
                         <span
                           className="sidebar-agent-row__paused"
@@ -478,6 +489,12 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         <span className="sidebar-agent-row__missing">Missing</span>
                       ) : null}
                     </button>
+
+                    <RosterRowDecoratorBadges
+                      slot="agent-row.badge"
+                      entityId={agent.id}
+                      mode="chat"
+                    />
 
                     {needsYou && (
                       <button

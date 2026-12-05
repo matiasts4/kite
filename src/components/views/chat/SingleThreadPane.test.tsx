@@ -145,6 +145,57 @@ describe('SingleThreadPane component', () => {
     expect(onSaveRename).toHaveBeenCalled();
   });
 
+  it('renders header Regenerate title button with spin state, manual-lock tooltip, and shimmer class', () => {
+    const onRegenerateTitle = vi.fn();
+    const persisted = createThread({ id: 'thread-42', title: 'Smart Title', titleOrigin: 'user' });
+    const view = render(
+      createElement(SingleThreadPane, {
+        thread: persisted,
+        ...defaultProps,
+        onRegenerateTitle,
+        regeneratingTitle: false,
+        titleRecentlyUpdated: true,
+      }),
+    );
+
+    const regenBtn = screen.getByRole('button', { name: 'Regenerate title' });
+    expect(regenBtn).toBeEnabled();
+    expect(regenBtn).toHaveAttribute('title', 'Regenerate title (manual title is pinned)');
+    expect(regenBtn.querySelector('svg')).not.toHaveClass('animate-spin');
+    expect(screen.getByText('Smart Title')).toHaveClass('chat-thread-header__title-text--updated');
+
+    fireEvent.click(regenBtn);
+    expect(onRegenerateTitle).toHaveBeenCalledTimes(1);
+    expect(onRegenerateTitle).toHaveBeenCalledWith('thread-42');
+
+    onRegenerateTitle.mockClear();
+    view.rerender(
+      createElement(SingleThreadPane, {
+        thread: createThread({ id: 'thread-42', title: 'Smart Title', titleOrigin: 'llm' }),
+        ...defaultProps,
+        onRegenerateTitle,
+        regeneratingTitle: true,
+        titleRecentlyUpdated: false,
+      }),
+    );
+    const pendingBtn = screen.getByRole('button', { name: 'Regenerate title' });
+    expect(pendingBtn).toBeDisabled();
+    expect(pendingBtn).toHaveAttribute('title', 'Regenerate title');
+    expect(pendingBtn.querySelector('svg')).toHaveClass('animate-spin');
+    fireEvent.click(pendingBtn);
+    expect(onRegenerateTitle).not.toHaveBeenCalled();
+
+    // Ephemeral draft omits header Regenerate title button
+    view.rerender(
+      createElement(SingleThreadPane, {
+        thread: createThread({ id: 'draft-1', title: 'New Chat' }),
+        ...defaultProps,
+        onRegenerateTitle,
+      }),
+    );
+    expect(screen.queryByRole('button', { name: 'Regenerate title' })).not.toBeInTheDocument();
+  });
+
   it('opens Diffs focused on turn changes when clicking Open diff or a file row', () => {
     const listener = vi.fn();
     const onEvent = (e: Event) => listener((e as CustomEvent<DiffPreviewRequest>).detail);
@@ -650,7 +701,14 @@ describe('SingleThreadPane component', () => {
       });
       expect(within(hero).getByTestId('zed-orb')).toHaveAttribute('data-figure', 'silk-wave');
 
-      // Quick-action chips trigger voice turn cleanly
+      // Quick-action chips render semantic leading icon + trailing arrow cue and trigger voice turn cleanly (S3)
+      const quickPrompts = screen.getByTestId('thread-voice-quick-prompts');
+      const quickButtons = within(quickPrompts).getAllByRole('button');
+      expect(quickButtons).toHaveLength(3);
+      for (const btn of quickButtons) {
+        expect(btn.querySelector('.chat-voice-prompt-chip__icon svg')).not.toBeNull();
+        expect(btn.querySelector('.chat-voice-prompt-chip__arrow')).not.toBeNull();
+      }
       const chip = screen.getByRole('button', { name: '¿Qué agentes están activos?' });
       fireEvent.click(chip);
       await waitFor(() => {

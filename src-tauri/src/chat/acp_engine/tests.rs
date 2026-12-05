@@ -1189,3 +1189,115 @@ fn shared_daemon_env_scrubs_per_thread_identity_and_fingerprint_isolates_pool() 
     g2.stop().unwrap();
     pool.lock().unwrap().shutdown_all();
 }
+
+#[test]
+fn pre_turn_available_commands_update_is_buffered_for_isolated_and_pooled_acp_sessions() {
+    use crate::chat::session::SlashCommandInfo;
+
+    let handler: ServerHandler = Arc::new(|req, writer, _trace| {
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let id = req.get("id").cloned().unwrap_or(json!(0));
+        match method {
+            "initialize" => {
+                let line = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "protocolVersion": 1 }
+                })
+                .to_string()
+                    + "\n";
+                let _ = writer.write_all(line.as_bytes());
+            }
+            "session/new" => {
+                let cmd_line = json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-cmd-1",
+                        "update": {
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [
+                                { "name": "review", "description": "Review changes", "input": { "hint": "target" } }
+                            ]
+                        }
+                    }
+                })
+                .to_string()
+                    + "\n";
+                let _ = writer.write_all(cmd_line.as_bytes());
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "sessionId": "acp-cmd-1" }
+                })
+                .to_string()
+                    + "\n";
+                let _ = writer.write_all(resp.as_bytes());
+            }
+            "session/prompt" => {
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "stopReason": "end_turn" }
+                })
+                .to_string()
+                    + "\n";
+                let _ = writer.write_all(resp.as_bytes());
+            }
+            _ => {
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string() + "\n";
+                let _ = writer.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let expected = vec![SlashCommandInfo {
+        name: "/review".to_string(),
+        description: Some("Review changes".to_string()),
+        input_hint: Some("target".to_string()),
+    }];
+
+    // 1) Isolated GenericAcpSession
+    let mut isolated = GenericAcpSession::with_spawner(
+        acp_spec("grok").unwrap(),
+        PersistentControls::default(),
+        Some(std::path::PathBuf::from("mock-grok")),
+        Arc::new(MockAcpSpawner::new(Arc::clone(&handler))),
+    );
+    isolated
+        .spawn(&test_transport_spec("grok", Some("/repo"), None))
+        .unwrap();
+    isolated.write_turn("hi").unwrap();
+    let iso_events = wait_for_events(&mut isolated, |evs| {
+        evs.iter().any(|e| matches!(e, TransportEvent::TurnEnded))
+    });
+    assert!(
+        iso_events.contains(&TransportEvent::AvailableCommands(expected.clone())),
+        "isolated ACP session must deliver pre-turn available_commands_update: {iso_events:?}"
+    );
+    isolated.stop().unwrap();
+
+    // 2) Multiplexed PooledAcpSessionHandle
+    let pool = Arc::new(Mutex::new(GenericAcpDaemonPool::with_spawner(Arc::new(
+        MockAcpSpawner::new(handler),
+    ))));
+    let mut pooled = PooledAcpSessionHandle::with_pool(
+        acp_spec("grok").unwrap(),
+        PersistentControls::default(),
+        Arc::clone(&pool),
+        Some(std::path::PathBuf::from("mock-grok")),
+    );
+    pooled
+        .spawn(&test_transport_spec("grok", Some("/repo"), None))
+        .unwrap();
+    pooled.write_turn("hi").unwrap();
+    let pool_events = wait_for_events(&mut pooled, |evs| {
+        evs.iter().any(|e| matches!(e, TransportEvent::TurnEnded))
+    });
+    assert!(
+        pool_events.contains(&TransportEvent::AvailableCommands(expected)),
+        "pooled ACP session must deliver pre-turn available_commands_update: {pool_events:?}"
+    );
+    pooled.stop().unwrap();
+    pool.lock().unwrap().shutdown_all();
+}

@@ -17,7 +17,9 @@ import {
   ChevronDownIcon,
   SearchIcon,
   PencilIcon,
+  RefreshIcon,
 } from '../ChatIcons';
+import { isEphemeralDraftId } from '../ephemeralDraft';
 import { BrandLogo } from '../../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
 import type { ExtendedChatThread } from '../types';
@@ -36,6 +38,9 @@ export interface SingleThreadHeaderProps {
   onSaveRename: () => void;
   onChangeTitleInput: (val: string) => void;
   onCancelRename: () => void;
+  onRegenerateTitle?: (threadId: string) => void;
+  regeneratingTitle?: boolean;
+  titleRecentlyUpdated?: boolean;
   providerMeta: { engineId?: string; label: string; [key: string]: any };
   currentModelName: string;
   usageCard?: React.ReactNode;
@@ -64,6 +69,9 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   onSaveRename,
   onChangeTitleInput,
   onCancelRename,
+  onRegenerateTitle,
+  regeneratingTitle = false,
+  titleRecentlyUpdated = false,
   providerMeta,
   currentModelName,
   usageCard,
@@ -401,9 +409,35 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
             onClick={() => onStartRename(thread.id, thread.title)}
             title={canDragTitle ? 'Click to rename chat · Drag to reorder pane' : 'Click to rename chat'}
           >
-            <span className="chat-thread-header__title-text">{thread.title || 'Chat Thread'}</span>
+            <span
+              className={`chat-thread-header__title-text${
+                titleRecentlyUpdated ? ' chat-thread-header__title-text--updated' : ''
+              }`}
+            >
+              {thread.title || 'Chat Thread'}
+            </span>
             <PencilIcon size={11} className="chat-thread-header__title-icon" />
           </div>
+        )}
+        {editingTitleId !== thread.id && !isEphemeralDraftId(thread.id) && onRegenerateTitle && (
+          <button
+            type="button"
+            className="chat-thread-header__regen-btn"
+            aria-label="Regenerate title"
+            title={
+              thread.titleOrigin === 'user'
+                ? 'Regenerate title (manual title is pinned)'
+                : 'Regenerate title'
+            }
+            disabled={regeneratingTitle}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (regeneratingTitle) return;
+              onRegenerateTitle(thread.id);
+            }}
+          >
+            <RefreshIcon size={12} className={regeneratingTitle ? 'animate-spin' : undefined} />
+          </button>
         )}
       </div>
 

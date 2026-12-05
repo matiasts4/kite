@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Search } from 'lucide-react';
+import { FolderKanban, Radar, Search } from 'lucide-react';
 import { usePresence } from '../../motion/usePresence';
 import { MOTION_EXIT_MS } from '../../motion/contract';
 import { surfaceMotion } from '../../motion/standard/surfaces';
@@ -9,7 +9,31 @@ import { SunIcon, MoonIcon, SettingsIcon } from './sidebarIcons';
 import type { ContextMenuState } from './types';
 import { UpdateDetailCard, UpdateCircularButton } from './UpdatePill';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
+import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
+import type { ModWidgetAction } from '../../lib/mods/modTypes';
+import { SidebarFooterSlot } from '../mods/SidebarFooterSlot';
+import {
+  OPEN_WORKSPACE_STAGE_EVENT,
+  getWorkspaceStageDefinition,
+  isCustomWorkspaceStageId,
+  openWorkspaceStage,
+  type CustomWorkspaceStageId,
+  type OpenWorkspaceStageEventDetail,
+  type WorkspaceStageId,
+} from '../../lib/stages/stageRegistry';
 import './sidebar-pro.css';
+import './sidebar-layout-modes.css';
+
+export const WORKSPACE_STAGE_SYNCED_EVENT = 'kite:workspace-stage-synced';
+
+function readDocumentSyncedWorkspaceStage(fallback: WorkspaceStageId): WorkspaceStageId {
+  if (typeof document === 'undefined') return fallback;
+  const raw = document.documentElement.getAttribute('data-active-workspace-stage');
+  if (raw === 'default' || isCustomWorkspaceStageId(raw)) {
+    return raw;
+  }
+  return fallback;
+}
 
 export interface SidebarFooterProps {
   accountName?: string;
@@ -24,6 +48,11 @@ export interface SidebarFooterProps {
   onOpenSettings: () => void;
   onOpenCommandPalette?: () => void;
   runningAgentsCount?: number;
+  workspaceId?: string | null;
+  effectiveMode?: 'code' | 'chat';
+  onModAction?: (action: ModWidgetAction) => void;
+  activeWorkspaceStage?: WorkspaceStageId;
+  onReturnToStageHome?: (stageId: CustomWorkspaceStageId) => void;
 }
 
 export const SidebarFooter: React.FC<SidebarFooterProps> = ({
@@ -33,9 +62,35 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   onOpenSettings,
   onOpenCommandPalette,
   runningAgentsCount = 0,
+  workspaceId,
+  effectiveMode,
+  onModAction,
+  activeWorkspaceStage,
+  onReturnToStageHome,
 }) => {
   const { state } = useAppUpdater();
   const [showUpdateDetails, setShowUpdateDetails] = useState(false);
+  const { stagePreset } = useEffectiveLayoutStructure();
+  const [syncedStage, setSyncedStage] = useState<WorkspaceStageId>(() =>
+    readDocumentSyncedWorkspaceStage(stagePreset)
+  );
+
+  useEffect(() => {
+    if (activeWorkspaceStage !== undefined || typeof window === 'undefined') return;
+    const syncFromDetail = (event: Event) => {
+      const next = (event as CustomEvent<OpenWorkspaceStageEventDetail | undefined>).detail?.stageId;
+      if (next === 'default' || isCustomWorkspaceStageId(next)) {
+        setSyncedStage(next);
+      }
+    };
+    setSyncedStage(readDocumentSyncedWorkspaceStage(stagePreset));
+    window.addEventListener(OPEN_WORKSPACE_STAGE_EVENT, syncFromDetail);
+    window.addEventListener(WORKSPACE_STAGE_SYNCED_EVENT, syncFromDetail);
+    return () => {
+      window.removeEventListener(OPEN_WORKSPACE_STAGE_EVENT, syncFromDetail);
+      window.removeEventListener(WORKSPACE_STAGE_SYNCED_EVENT, syncFromDetail);
+    };
+  }, [activeWorkspaceStage, stagePreset]);
 
   // Auto-expand details card when an update is available or ready, collapse on idle/uptodate
   useEffect(() => {
@@ -46,12 +101,44 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
     }
   }, [state.status]);
 
+  const effectiveActiveStage = activeWorkspaceStage ?? syncedStage;
+  const stageHomeDef =
+    isCustomWorkspaceStageId(stagePreset) && effectiveActiveStage !== stagePreset
+      ? getWorkspaceStageDefinition(stagePreset)
+      : null;
+
   return (
     <footer className="sidebar__footer">
       <UpdateDetailCard
         isOpen={showUpdateDetails}
         onClose={() => setShowUpdateDetails(false)}
       />
+      {stageHomeDef && (
+        <button
+          type="button"
+          className="sidebar-footer__stage-home-pill"
+          data-testid="sidebar-stage-home-pill"
+          aria-label={`Return to ${stageHomeDef.title} (Stage Home)`}
+          title={`Return to ${stageHomeDef.title}`}
+          onClick={() => {
+            if (onReturnToStageHome) {
+              onReturnToStageHome(stageHomeDef.id);
+            } else {
+              openWorkspaceStage(stageHomeDef.id);
+            }
+          }}
+        >
+          <span className="sidebar-footer__stage-home-left">
+            {stageHomeDef.iconName === 'radar' ? (
+              <Radar size={13} aria-hidden="true" />
+            ) : (
+              <FolderKanban size={13} aria-hidden="true" />
+            )}
+            <span className="sidebar-footer__stage-home-label">{stageHomeDef.title}</span>
+          </span>
+          <span className="sidebar-footer__stage-home-tag">Stage Home</span>
+        </button>
+      )}
       <div className="account-row">
         <button
           aria-label="Account"
@@ -87,6 +174,12 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
             <span>{runningAgentsCount}</span>
           </span>
         )}
+
+        <SidebarFooterSlot
+          workspaceId={workspaceId}
+          effectiveMode={effectiveMode}
+          onAction={onModAction}
+        />
 
         {onOpenCommandPalette && (
           <button

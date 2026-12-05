@@ -2,7 +2,7 @@ use crate::chat::{
     apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
     load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
     release_staged_attachment, remove_thread, rename_thread, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_binding, touch,
+    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_display_prompt, touch,
     SendBinding, ThreadEventLog,
 };
 use crate::persist::{body, load_grid, persist, save_grid, threads};
@@ -19,6 +19,10 @@ pub fn list_chat_provider_models(request: Option<Value>) -> Value {
         .and_then(|r| r.get("connectionId").or_else(|| r.get("connection_id")))
         .and_then(|v| v.as_str());
     provider_models_for(provider, connection_id, force_refresh)
+}
+
+pub fn list_chat_providers(_request: Option<Value>) -> Value {
+    crate::chat::models::list_chat_providers_snapshot()
 }
 
 pub fn list_provider_agents(request: Option<Value>) -> Value {
@@ -85,6 +89,17 @@ pub fn list_live_chat_runs(_request: Option<Value>) -> Vec<Value> {
         let needs_you = thread
             .map(|t| t.get("pendingApproval").is_some() && !t["pendingApproval"].is_null())
             .unwrap_or(false);
+        let parent_thread_id = thread
+            .and_then(|t| t.get("parentThreadId").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let started_by_agent = thread
+            .and_then(|t| t.get("startedByAgent").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        let side_chat = thread
+            .and_then(|t| t.get("sideChat").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
 
         active.push(json!({
             "runId": run_id,
@@ -94,6 +109,9 @@ pub fn list_live_chat_runs(_request: Option<Value>) -> Vec<Value> {
             "provider": provider,
             "title": title,
             "needsYou": needs_you,
+            "parentThreadId": parent_thread_id,
+            "startedByAgent": started_by_agent,
+            "sideChat": side_chat,
             "startedAtUnixMs": started_at_ms,
             "nextSequence": next_sequence,
             "line": line
@@ -216,12 +234,13 @@ pub fn start_chat_turn(request: Option<Value>) -> Value {
     let req = body(&request);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let prompt = req.and_then(|r| r.get("prompt")).and_then(|v| v.as_str()).unwrap_or("");
+    let display_prompt = req.and_then(|r| r.get("displayPrompt")).and_then(|v| v.as_str());
     apply_launch_choices(thread_id, req);
     handle_plan_action(thread_id, req.and_then(|r| r.get("planAction")));
     let attachments = parse_attachments(req);
     crate::chat::consume_staged_attachments(&attachments);
     let binding = send_binding(req);
-    start_turn_with_binding(thread_id, None, prompt, attachments, None, Some(&binding))
+    start_turn_with_display_prompt(thread_id, None, prompt, display_prompt, attachments, None, Some(&binding))
 }
 
 pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
@@ -229,12 +248,13 @@ pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
     let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let prompt = req.and_then(|r| r.get("prompt")).and_then(|v| v.as_str()).unwrap_or("");
+    let display_prompt = req.and_then(|r| r.get("displayPrompt")).and_then(|v| v.as_str());
     apply_launch_choices(thread_id, req);
     handle_plan_action(thread_id, req.and_then(|r| r.get("planAction")));
     let attachments = parse_attachments(req);
     crate::chat::consume_staged_attachments(&attachments);
     let binding = send_binding(req);
-    start_turn_with_binding(thread_id, Some(agent_id), prompt, attachments, None, Some(&binding))
+    start_turn_with_display_prompt(thread_id, Some(agent_id), prompt, display_prompt, attachments, None, Some(&binding))
 }
 
 pub fn read_chat_turn_updates(request: Option<Value>) -> Value {

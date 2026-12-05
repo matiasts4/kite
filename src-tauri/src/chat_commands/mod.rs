@@ -6,6 +6,7 @@ mod threads_cmd;
 mod turns_cmd;
 
 pub(crate) use threads_cmd::forget_thread;
+pub(crate) use threads_cmd::mark_chat_thread_read as mark_chat_thread_read_direct;
 
 #[tauri::command]
 pub async fn create_general_chat(request: Option<Value>) -> Value {
@@ -64,10 +65,24 @@ pub async fn regenerate_chat_thread_title(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
+pub async fn search_chat_threads(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || threads_cmd::search_chat_threads(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "query": "", "matches": [] }))
+}
+
+#[tauri::command]
 pub async fn set_chat_thread_pinned(request: Option<Value>) -> Value {
     tokio::task::spawn_blocking(move || threads_cmd::set_chat_thread_pinned(request))
         .await
         .unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+pub async fn mark_chat_thread_read(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || threads_cmd::mark_chat_thread_read(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "changed": false }))
 }
 
 #[tauri::command]
@@ -164,6 +179,13 @@ pub async fn reorder_agent_chat_tabs(request: Option<Value>) -> Value {
 #[tauri::command]
 pub async fn list_chat_provider_models(request: Option<Value>) -> Value {
     tokio::task::spawn_blocking(move || turns_cmd::list_chat_provider_models(request))
+        .await
+        .unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+pub async fn list_chat_providers(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || turns_cmd::list_chat_providers(request))
         .await
         .unwrap_or(Value::Null)
 }
@@ -323,6 +345,24 @@ pub async fn get_thread_swarm_state(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
+pub async fn chat_get_thread_native_swarm_info(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        subagents_ui::chat_get_thread_native_swarm_info(request)
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn chat_open_native_swarm_conversation(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        subagents_ui::chat_open_native_swarm_conversation(request)
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
 pub async fn send_subagent_message(request: Option<Value>) -> Value {
     tauri::async_runtime::spawn_blocking(move || subagents_ui::send_subagent_message(request))
         .await
@@ -353,6 +393,29 @@ pub async fn swarm_switch_worker_model(request: Option<Value>) -> Value {
 #[tauri::command]
 pub async fn swarm_kill_worker_from_ui(request: Option<Value>) -> Value {
     tauri::async_runtime::spawn_blocking(move || subagents_ui::swarm_kill_worker_from_ui(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn swarm_mark_read_from_ui(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || subagents_ui::swarm_mark_read_from_ui(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn swarm_channel_action_from_ui(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        subagents_ui::swarm_channel_action_from_ui(request)
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn swarm_save_overview_from_ui(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || subagents_ui::swarm_save_overview_from_ui(request))
         .await
         .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
 }

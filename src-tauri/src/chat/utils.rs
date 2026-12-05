@@ -53,8 +53,10 @@ pub(crate) fn chat_log(msg: &str) {
     eprintln!("[Kite:Chat] {}", msg);
 }
 
+pub const MAX_ARGV_CHARS: usize = 12_000;
+
 pub fn clip_argv(prompt: &str) -> String {
-    prompt.chars().take(12_000).collect()
+    prompt.chars().take(MAX_ARGV_CHARS).collect()
 }
 
 pub fn clip_title(title: &str) -> String {

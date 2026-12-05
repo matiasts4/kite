@@ -4884,3 +4884,180 @@
         super::pipeline::upsert_tool_snapshot(&tid_b, "run-b", &settled_b);
         crate::chat::runtime::clear_in_flight_dispatch_calls_for_test();
     }
+
+    #[test]
+    fn start_turn_with_display_prompt_persists_visible_text_and_dedups_turn1_context() {
+        let tid: &'static str = Box::leak(
+            format!("display-prompt-thread-{}", uuid::Uuid::new_v4().simple()).into_boxed_str(),
+        );
+        let _cleanup = HeadlessProbe {
+            thread_id: tid,
+            run_id: "display-prompt-unused-run",
+        };
+        {
+            let mut items = threads().lock().unwrap();
+            items.push(json!({
+                "id": tid,
+                "status": "idle",
+                "title": "New thread",
+                "provider": "unknown-test-provider",
+                "items": []
+            }));
+        }
+
+        let clean_display = "/kite-swarm Build auth flow";
+        let expanded_prompt = "[Kite Cross-Provider Swarm Mode]\nYou are the Alpha coordinator of KiteSwarm.\n\nUser goal:\nBuild auth flow";
+        let started = super::turn::start_turn_with_display_prompt(
+            tid,
+            None,
+            expanded_prompt,
+            Some(clean_display),
+            Vec::new(),
+            None,
+            None,
+        );
+        let started_run_id = started["runId"].as_str().unwrap_or("").to_string();
+        cancel_turn(tid);
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&started_run_id);
+            live.by_thread.remove(tid);
+        }
+
+        let stored_turn1 = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .cloned()
+            .expect("thread after turn 1");
+        let items_t1 = stored_turn1["items"].as_array().expect("items");
+        let user_item_t1 = items_t1
+            .iter()
+            .find(|it| it["kind"] == "user")
+            .expect("user item");
+        assert_eq!(user_item_t1["text"], json!(clean_display));
+        assert_eq!(user_item_t1["promptExpanded"], json!(true));
+        let title = stored_turn1["title"].as_str().unwrap_or("");
+        assert!(
+            !title.contains("Kite Cross-Provider Swarm Mode"),
+            "provisional title must derive from display_prompt, got: {title}"
+        );
+
+        let ctx_turn1 = assemble_thread_context(&stored_turn1, expanded_prompt);
+        assert!(
+            !ctx_turn1.contains("--- Previous Conversation History ---"),
+            "turn 1 context must deduplicate expanded trailing user item: {ctx_turn1}"
+        );
+        assert_eq!(ctx_turn1, expanded_prompt);
+
+        // Simulate assistant reply and turn 2 follow-up: turn 1 stays in history, turn 2 deduplicates.
+        {
+            let mut items = threads().lock().unwrap();
+            if let Some(t) = items.iter_mut().find(|t| t["id"] == tid) {
+                let arr = t["items"].as_array_mut().unwrap();
+                arr.push(json!({
+                    "id": "a-swarm-1",
+                    "kind": "assistant",
+                    "text": "Swarm workers spawned.",
+                    "streaming": false
+                }));
+                arr.push(json!({
+                    "id": "u-swarm-2",
+                    "kind": "user",
+                    "text": "Summarize findings",
+                    "streaming": false
+                }));
+            }
+        }
+        let stored_turn2 = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .cloned()
+            .expect("thread after turn 2");
+        let ctx_turn2 = assemble_thread_context(&stored_turn2, "Summarize findings");
+        assert!(
+            ctx_turn2.contains("--- Previous Conversation History ---"),
+            "turn 2 must include previous history: {ctx_turn2}"
+        );
+        assert!(
+            ctx_turn2.contains(clean_display),
+            "turn 2 history must preserve turn 1 clean display prompt: {ctx_turn2}"
+        );
+        assert!(
+            !ctx_turn2.contains("Kite Cross-Provider Swarm Mode"),
+            "turn 2 history must not inject expanded turn 1 prompt: {ctx_turn2}"
+        );
+        assert_eq!(
+            ctx_turn2.matches("Summarize findings").count(),
+            1,
+            "turn 2 current prompt must not duplicate: {ctx_turn2}"
+        );
+    }
+
+    #[test]
+    fn emit_deltas_includes_utf16_offset_for_idempotent_streaming() {
+        let tid = format!("tid-delta-offset-{}", uuid::Uuid::new_v4().simple());
+        let run_id = format!("run-delta-offset-{}", uuid::Uuid::new_v4().simple());
+        let assistant_id = format!("a{}", uuid::Uuid::new_v4().simple());
+        {
+            let mut list = threads().lock().unwrap();
+            let mut thread =
+                crate::chat::threads::blank_thread(&tid, None, "Delta Offset", "antigravity", None);
+            thread["items"] =
+                json!([crate::chat::threads::chat_item(&assistant_id, "assistant", "", true)]);
+            list.push(thread);
+        }
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), run_id.clone());
+            live.runs.insert(
+                run_id.clone(),
+                TurnRun {
+                    revision: "rev-1".to_string(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: assistant_id.clone(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: now_ms(),
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: std::collections::HashMap::new(),
+                },
+            );
+        }
+
+        // First chunk has surrogate-pair emoji (2 UTF-16 code units) + accented Spanish chars
+        emit_deltas(&tid, &run_id, &assistant_id, "🚀 Línea 1\n");
+        emit_deltas(&tid, &run_id, &assistant_id, "Línea 2\n");
+
+        let updates = read_turn_updates(&run_id, 0, 0);
+        let events = updates["events"].as_array().expect("delta events");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["kind"], json!("delta"));
+        assert_eq!(events[0]["offset"], json!(0));
+        assert_eq!(events[0]["text"], json!("🚀 Línea 1\n"));
+        assert_eq!(events[1]["kind"], json!("delta"));
+        assert_eq!(
+            events[1]["offset"],
+            json!("🚀 Línea 1\n".encode_utf16().count())
+        );
+        assert_eq!(events[1]["text"], json!("Línea 2\n"));
+
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.remove(&tid);
+            live.runs.remove(&run_id);
+        }
+        threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(tid.as_str()));
+    }

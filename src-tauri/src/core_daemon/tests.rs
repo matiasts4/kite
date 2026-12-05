@@ -658,3 +658,15 @@ fn persistent_client_routes_early_frames_and_extended_rpcs() {
         &mut channels,
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn core_daemon_creation_flags_keeps_create_no_window_effective() {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let flags = core_daemon_creation_flags();
+    assert_ne!(flags & CREATE_NO_WINDOW, 0);
+    assert_ne!(flags & CREATE_NEW_PROCESS_GROUP, 0);
+    assert_eq!(flags & DETACHED_PROCESS, 0);
+}

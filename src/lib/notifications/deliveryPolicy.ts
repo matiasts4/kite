@@ -3,10 +3,13 @@ import { resolveNotificationModule } from './presentation';
 
 export interface ActiveNotificationContext {
   workMode: 'agent' | 'code' | 'chat';
+  threadSurface?: 'thread' | 'agent';
   selectedAgentId?: string | null;
   selectedAgentThreadId?: string | null;
   selectedThreadId?: string | null;
+  openThreadIds?: readonly string[];
   selectedWorkspaceId?: string | null;
+  activeTerminalSessionId?: string | null;
   settingsOpen?: boolean;
   routinesOpen?: boolean;
   isWindowFocused: boolean;
@@ -65,6 +68,58 @@ function computeModuleDeliveryPlan(
   };
 }
 
+function isViewingNotificationTarget(
+  rec: NotificationRecord,
+  context: ActiveNotificationContext | null | undefined,
+  isWindowFocused: boolean,
+): boolean {
+  if (!isWindowFocused) return false;
+  if (context == null) return true;
+  if (context.settingsOpen || context.routinesOpen) return false;
+
+  const targetModule = resolveNotificationModule(rec);
+  if (targetModule === null) return true;
+
+  const targetId = rec.target?.id?.trim() || null;
+
+  if (targetModule === 'chat') {
+    const onThreadSurface =
+      context.workMode === 'chat' && (context.threadSurface ?? 'thread') === 'thread';
+    if (!onThreadSurface) return false;
+    if (!targetId) return true;
+    if (context.selectedThreadId === targetId) return true;
+    if (Array.isArray(context.openThreadIds) && context.openThreadIds.includes(targetId)) {
+      return true;
+    }
+    return false;
+  }
+
+  if (targetModule === 'agent') {
+    const onAgentSurface =
+      context.workMode === 'agent' ||
+      (context.workMode === 'chat' && context.threadSurface === 'agent');
+    if (!onAgentSurface) return false;
+    if (!targetId) return true;
+    if (context.selectedAgentThreadId === targetId) return true;
+    if (
+      context.selectedAgentThreadId === undefined &&
+      rec.profileId &&
+      context.selectedAgentId === rec.profileId
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (targetModule === 'code') {
+    if (context.workMode !== 'code') return false;
+    if (!targetId) return true;
+    return context.activeTerminalSessionId === targetId;
+  }
+
+  return false;
+}
+
 /**
  * Evaluates which delivery channels (Web Audio cue, in-app toast, native OS toast)
  * should fire for a newly arrived unread notification given the active Kite context.
@@ -98,13 +153,7 @@ export function evaluateNotificationDelivery(
     };
   }
 
-  const targetModule = resolveNotificationModule(rec);
-  const inSameModule =
-    isWindowFocused &&
-    (context == null ||
-      (!context.settingsOpen &&
-        !context.routinesOpen &&
-        (targetModule === null || targetModule === context.workMode)));
+  const inSameModule = isViewingNotificationTarget(rec, context, isWindowFocused);
 
   if (rec.isWaitingForInput === true && kindName === 'needsInput') {
     if (!inputRequestsEnabled) {

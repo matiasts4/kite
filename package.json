@@ -1,6 +1,6 @@
 {
   "name": "kite-code",
-  "version": "0.1.103",
+  "version": "0.1.106",
   "description": "Kite Code — Autonomous agentic development environment and native multi-model terminal desktop application",
   "main": "server/server.mjs",
   "type": "module",
@@ -31,6 +31,8 @@
     "verify:desktop:e2e": "node scripts/e2e/run.mjs",
     "verify:ipc": "node scripts/quality/verify-ipc.mjs",
     "verify:design": "node scripts/quality/verify-design.mjs",
+    "verify:templates": "node scripts/quality/verify-template-bundle.mjs",
+    "templates:build-catalog": "node scripts/templates/build-template-catalog.mjs",
     "verify:quality:test": "node --test scripts/quality/quality.test.mjs",
     "verify:gate": "node scripts/quality/verify-gate.mjs",
     "verify:gate:fast": "node scripts/quality/verify-gate.mjs --profile fast",

@@ -1,6 +1,9 @@
 import React, { useState, useRef } from 'react';
+import { ArrowUp } from 'lucide-react';
 import { useAgentUpdates } from '../../lib/agentUpdates';
+import { Icon } from '../ui/Icon';
 import { AgentUpdatesPopover } from './AgentUpdatesPopover';
+import './AgentUpdatesBadge.css';
 
 export interface AgentUpdatesBadgeProps {
   className?: string;
@@ -29,58 +32,27 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
   };
 
   return (
-    <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }} className={className}>
+    <div className={`agent-updates-container ${className}`.trim()}>
       <button
         ref={buttonRef}
         type="button"
         data-agent-updates-badge=""
+        className="agent-updates-badge"
         aria-label={`${outdatedCount} actualizaciones de agentes disponibles`}
         title={`${outdatedCount} actualizaciones de agentes disponibles`}
         aria-expanded={isOpen}
+        aria-haspopup="dialog"
         onClick={handleToggle}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '5px',
-          height: 'var(--control-row, 28px)',
-          minHeight: 'var(--control-row, 28px)',
-          padding: '0 8px',
-          borderRadius: 'var(--control-radius, 8px)',
-          backgroundColor: 'color-mix(in srgb, var(--accent, #5c8fff) 12%, transparent)',
-          border: '1px solid color-mix(in srgb, var(--accent, #5c8fff) 30%, transparent)',
-          color: 'var(--text-primary, #e2e8f0)',
-          fontSize: '11px',
-          fontWeight: 600,
-          cursor: 'pointer',
-          transition: 'all 0.15s ease',
-          outline: 'none',
-        }}
       >
-        {/* Animated up-arrow glyph */}
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'var(--accent, #5c8fff)',
-          }}
-          aria-hidden="true"
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 19V5" />
-            <polyline points="5 12 12 5 19 12" />
-          </svg>
+        <span className="agent-updates-badge__icon-wrap" aria-hidden="true">
+          <Icon icon={ArrowUp} size={12} strokeWidth={2.25} className="agent-updates-badge__icon" />
         </span>
 
-        {/* Count chip */}
-        <span
-          style={{
-            fontSize: '11px',
-            fontVariantNumeric: 'tabular-nums',
-            color: 'var(--text-primary)',
-            letterSpacing: '0.01em',
-          }}
-        >
+        <span className="agent-updates-badge__label" aria-hidden="true">
+          Updates
+        </span>
+
+        <span className="agent-updates-badge__count">
           {outdatedCount}
         </span>
       </button>

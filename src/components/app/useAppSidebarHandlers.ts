@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import type React from 'react';
+import { toast } from '../../lib/toast';
 import {
   addWorkspace,
   copyWorkspacePath,
@@ -21,6 +22,13 @@ import { setSidebarAgentHidden } from '../../lib/sidebarAgentPrefs';
 import type { Workspace, AgentProfile } from '../../types';
 import type { WorkMode } from '../Sidebar';
 import { requestThreadSplit } from '../../lib/threadSplitNav';
+import {
+  deleteDockScopeState,
+  resolveDockScopeKey,
+} from '../dock/dockScopeStore';
+import { collectTerminalSessionIds } from '../dock/dockConfig';
+import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
+import { closeBrowserScopeSurfaces } from '../views/browser/browserSurfaceRegistry';
 
 export interface UseAppSidebarHandlersOptions {
   setWorkspaces: React.Dispatch<React.SetStateAction<Workspace[]>>;
@@ -57,7 +65,7 @@ export function useAppSidebarHandlers({
   setSettingsOpen,
   setNewSessionRequest,
 }: UseAppSidebarHandlersOptions) {
-  const [regeneratingThreadId, setRegeneratingThreadId] = useState<string | null>(null);
+  const [regeneratingThreadIds, setRegeneratingThreadIds] = useState<Set<string>>(() => new Set());
 
   const handleAddWorkspace = useCallback(async (targetThreadId?: string | unknown) => {
     const targetTid = typeof targetThreadId === 'string' ? targetThreadId : undefined;
@@ -189,15 +197,28 @@ export function useAppSidebarHandlers({
   }, [loadThreads]);
 
   const handleRegenerateTitle = useCallback(async (id: string) => {
-    setRegeneratingThreadId(id);
+    setRegeneratingThreadIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
-      await regenerateChatThreadTitle(id, workMode === 'agent' ? selectedAgentId : null);
+      const updated = await regenerateChatThreadTitle(id, workMode === 'agent' ? selectedAgentId : null);
+      if (updated?.titleOrigin === 'generated') {
+        toast.info('Title updated using local fallback');
+      }
       await loadThreads();
       window.dispatchEvent(new CustomEvent('kite:threads-changed'));
     } catch (e) {
       console.error(e);
     } finally {
-      setRegeneratingThreadId((curr) => (curr === id ? null : curr));
+      setRegeneratingThreadIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   }, [loadThreads, workMode, selectedAgentId]);
 
@@ -228,6 +249,14 @@ export function useAppSidebarHandlers({
     try {
       await deleteChatThread(id);
       requestThreadSplit({ action: 'remove-thread', threadId: id });
+      const threadScope = resolveDockScopeKey('chat', id);
+      const removedDockScope = deleteDockScopeState(threadScope);
+      if (removedDockScope) {
+        for (const sid of collectTerminalSessionIds(removedDockScope.tabs)) {
+          releaseTerminal(sid);
+        }
+      }
+      void closeBrowserScopeSurfaces(null, threadScope);
       await loadThreads();
       if (selectedThreadId === id) {
         setSelectedThreadId(null);
@@ -266,7 +295,8 @@ export function useAppSidebarHandlers({
     handleTogglePinThread,
     handleRenameThread,
     handleRegenerateTitle,
-    titlePending: regeneratingThreadId !== null,
+    regeneratingThreadIds,
+    titlePending: regeneratingThreadIds.size > 0,
     handleArchiveThread,
     handleRestoreThread,
     handleDeleteThread,

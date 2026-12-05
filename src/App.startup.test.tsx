@@ -15,6 +15,7 @@ vi.mock('./lib/ipc', () => ({
   getCreditsBalance: mockGetCreditsBalance,
   listChatSummaries: mockListChatSummaries,
   listArchivedChats: mockListArchivedChats,
+  markChatThreadRead: vi.fn().mockResolvedValue({ changed: false }),
   isTauriEnvironment: () => true,
   invokeCommand: vi.fn().mockResolvedValue(null),
   subscribeEvent: vi.fn().mockResolvedValue(() => {}),
@@ -71,16 +72,19 @@ vi.mock('./components/RightDock', () => ({
 vi.mock('./components/app/AppMainStage', () => ({
   AppMainStage: ({
     workMode,
+    threadSurface,
     hasOpenedChat,
     routinesOpen,
   }: {
     workMode: string;
+    threadSurface?: string;
     hasOpenedChat: boolean;
     routinesOpen?: boolean;
   }) => (
     <div
       data-testid="mock-main-stage"
       data-work-mode={workMode}
+      data-thread-surface={threadSurface ?? 'thread'}
       data-has-opened-chat={String(hasOpenedChat)}
       data-routines-open={String(Boolean(routinesOpen))}
     />
@@ -155,13 +159,14 @@ describe('App startup workMode persistence and single bootstrap', () => {
     await waitFor(() => expect(mockGetBootstrap).toHaveBeenCalled());
   });
 
-  it('reopens in Agent when kite.workMode was last saved as agent', async () => {
+  it('normalizes legacy kite.workMode=agent into unified Thread mode with agent surface active', async () => {
     localStorage.setItem('kite.workMode', 'agent');
 
     render(<App />);
 
     const stage = screen.getByTestId('mock-main-stage');
-    expect(stage.getAttribute('data-work-mode')).toBe('agent');
+    expect(stage.getAttribute('data-work-mode')).toBe('chat');
+    expect(stage.getAttribute('data-thread-surface')).toBe('agent');
     expect(stage.getAttribute('data-has-opened-chat')).toBe('false');
     await waitFor(() => expect(mockGetBootstrap).toHaveBeenCalled());
   });
@@ -180,7 +185,7 @@ describe('App startup workMode persistence and single bootstrap', () => {
     });
   });
 
-  it('persists mode changes to kite.workMode immediately and runs bootstrap only once across startup and mode switches', async () => {
+  it('persists mode changes to kite.workMode immediately, maps agent selection inside Thread, and runs bootstrap only once', async () => {
     localStorage.setItem('kite.workMode', 'code');
 
     render(<App />);
@@ -189,11 +194,20 @@ describe('App startup workMode persistence and single bootstrap', () => {
       expect(mockGetBootstrap).toHaveBeenCalledTimes(1);
     });
 
+    const stage = screen.getByTestId('mock-main-stage');
+
     fireEvent.click(screen.getByText('Switch Chat'));
     expect(localStorage.getItem('kite.workMode')).toBe('chat');
+    expect(stage.getAttribute('data-work-mode')).toBe('chat');
 
-    fireEvent.click(screen.getByText('Switch Agent'));
-    expect(localStorage.getItem('kite.workMode')).toBe('agent');
+    fireEvent.click(screen.getByText('Sidebar Agent'));
+    expect(localStorage.getItem('kite.workMode')).toBe('chat');
+    expect(stage.getAttribute('data-work-mode')).toBe('chat');
+    expect(stage.getAttribute('data-thread-surface')).toBe('agent');
+
+    fireEvent.click(screen.getByText('Sidebar Thread'));
+    expect(stage.getAttribute('data-work-mode')).toBe('chat');
+    expect(stage.getAttribute('data-thread-surface')).toBe('thread');
 
     await new Promise((r) => setTimeout(r, 20));
     expect(mockGetBootstrap).toHaveBeenCalledTimes(1);

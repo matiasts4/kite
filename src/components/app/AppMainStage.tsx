@@ -5,7 +5,16 @@ import type { WorkMode } from '../Sidebar';
 import type { AgentViewMode } from '../views/AgentsView';
 import type { AgentsHubTab } from '../views/agents/AgentsEnvironmentHub';
 import type { Workspace, AgentProfile } from '../../types';
-import type { WorkspaceSessionTab } from '../sidebar/types';
+import type { ChatThreadSummary, WorkspaceSessionTab } from '../sidebar/types';
+import type { WorkspaceStageId } from '../../lib/stages/stageRegistry';
+import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
+import { requestThreadSplit } from '../../lib/threadSplitNav';
+import { readCachedSavedGrid } from '../views/chat/hooks/useChatGridPersistence';
+import { WORKSPACE_STAGE_SYNCED_EVENT } from '../sidebar/SidebarFooter';
+import '../sidebar/sidebar-layout-modes.css';
+
+export const STAGE_ARRANGEMENT_CHANGED_EVENT = 'kite:stage-arrangement-changed';
+const COMPACT_SPLIT_FOLD_WIDTH_PX = 960;
 
 const loadAgentsView = () =>
   import('../views/AgentsView').then((m) => ({ default: m.AgentsView }));
@@ -15,11 +24,21 @@ const loadChatView = () =>
   import('../views/ChatView').then((m) => ({ default: m.ChatView }));
 const loadRoutinesView = () =>
   import('../views/RoutinesView').then((m) => ({ default: m.RoutinesView }));
+const loadCommandCenterStage = () =>
+  import('../views/stages/CommandCenterStage').then((m) => ({
+    default: m.CommandCenterStage,
+  }));
+const loadPlansBoardStage = () =>
+  import('../views/stages/PlansBoardStage').then((m) => ({
+    default: m.PlansBoardStage,
+  }));
 
 const AgentsView = lazy(loadAgentsView);
 const CodeWorkspace = lazy(loadCodeWorkspace);
 const ChatView = lazy(loadChatView);
 const RoutinesView = lazy(loadRoutinesView);
+const CommandCenterStage = lazy(loadCommandCenterStage);
+const PlansBoardStage = lazy(loadPlansBoardStage);
 
 const StageLoadingFallback: React.FC = () => (
   <div
@@ -73,6 +92,10 @@ export interface AppMainStageProps {
   requestedCodeTabId: string | null;
   setRequestedCodeTabId: (id: string | null) => void;
   newSessionRequest: number;
+  activeWorkspaceStage?: WorkspaceStageId;
+  threads?: ChatThreadSummary[];
+  onOpenWorkspaceStage?: (stage: WorkspaceStageId) => void;
+  onCloseWorkspaceStage?: () => void;
 }
 
 const AppMainStageInner: React.FC<AppMainStageProps> = ({
@@ -112,6 +135,10 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   requestedCodeTabId,
   setRequestedCodeTabId,
   newSessionRequest,
+  activeWorkspaceStage = 'default',
+  threads = [],
+  onOpenWorkspaceStage,
+  onCloseWorkspaceStage,
 }) => {
   const effectiveThreadSurface: 'thread' | 'agent' =
     threadSurface ?? (workMode === 'agent' ? 'agent' : 'thread');
@@ -443,14 +470,106 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     }
   };
 
-  const isAgentLayerVisible = isAgentSurfaceSelected && !routinesOpen;
-  const isCodeLayerVisible = isCodeSurfaceSelected && !routinesOpen;
-  const isChatLayerVisible = isChatSurfaceSelected && !routinesOpen;
+  const isCustomStageActive =
+    !routinesOpen &&
+    (activeWorkspaceStage === 'command-center' || activeWorkspaceStage === 'plans-board');
+  const isAgentLayerVisible = isAgentSurfaceSelected && !routinesOpen && !isCustomStageActive;
+  const isCodeLayerVisible = isCodeSurfaceSelected && !routinesOpen && !isCustomStageActive;
+  const isChatLayerVisible = isChatSurfaceSelected && !routinesOpen && !isCustomStageActive;
+
+  const activeWorkspace = workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? workspaces[0] ?? null;
+
+  const handleOpenThreadFromStage = useCallback(
+    (threadId: string) => {
+      onCloseWorkspaceStage?.();
+      setSelectedThreadId?.(threadId);
+      setWorkMode('chat');
+    },
+    [onCloseWorkspaceStage, setSelectedThreadId, setWorkMode]
+  );
+
+  const { stageArrangement, readingMeasure } = useEffectiveLayoutStructure();
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366
+  );
+  const lastSeededSplitPairRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const isFocusedMeasure = readingMeasure === 'focused';
+  const isSplitPair = stageArrangement === 'split-pair';
+  const isSplitPairFolded = isSplitPair && viewportWidth <= COMPACT_SPLIT_FOLD_WIDTH_PX;
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-active-workspace-stage', activeWorkspaceStage);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(WORKSPACE_STAGE_SYNCED_EVENT, {
+          detail: { stageId: activeWorkspaceStage },
+        })
+      );
+    }
+  }, [activeWorkspaceStage]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent(STAGE_ARRANGEMENT_CHANGED_EVENT, {
+        detail: {
+          arrangement: stageArrangement,
+          readingMeasure,
+          folded: isSplitPairFolded,
+          workMode,
+        },
+      })
+    );
+  }, [stageArrangement, readingMeasure, isSplitPairFolded, workMode]);
+
+  useEffect(() => {
+    if (!isSplitPair || isSplitPairFolded) {
+      lastSeededSplitPairRef.current = false;
+      return;
+    }
+    if (lastSeededSplitPairRef.current || !isChatLayerVisible) return;
+    const openCount = readCachedSavedGrid()?.threadIds?.length ?? 0;
+    if (openCount >= 2) {
+      lastSeededSplitPairRef.current = true;
+      return;
+    }
+    const candidate = threads.find(
+      (t) =>
+        t.id !== selectedThreadId &&
+        !t.sideChat &&
+        !(t.parentThreadId && t.startedByAgent)
+    );
+    if (candidate) {
+      lastSeededSplitPairRef.current = true;
+      requestThreadSplit({
+        action: 'open-in-split',
+        threadId: candidate.id,
+        axis: 'vertical',
+      });
+    }
+  }, [isSplitPair, isSplitPairFolded, isChatLayerVisible, threads, selectedThreadId]);
 
   return (
     <main
-      className="main-pane main-pane--stacked"
+      className={`main-pane main-pane--stacked${
+        isFocusedMeasure ? ' main-pane--focused-measure' : ''
+      }${isSplitPair ? ' main-pane--split-pair' : ''}${
+        isSplitPairFolded ? ' main-pane--split-pair-folded' : ''
+      }`}
       data-transition-dir={transitionDirection ?? undefined}
+      data-reading-measure={isFocusedMeasure ? 'focused' : undefined}
+      data-stage-arrangement={isSplitPair ? 'split-pair' : undefined}
+      data-stage-split-folded={isSplitPairFolded ? 'true' : undefined}
     >
       {isTauriEnvironment() &&
       !(loading && workspaces.length === 0 && agents.length === 0) &&
@@ -540,6 +659,34 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                       onBack={handleCloseRoutines}
                       onOpenThread={handleOpenRoutineThread}
                     />
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
+            </div>
+          )}
+          {isCustomStageActive && (
+            <div className="mode-layer mode-layer--visible" data-testid="workspace-stage-layer">
+              <div className="main-pane__surface">
+                <ErrorBoundary name="WorkspaceStage">
+                  <Suspense fallback={<StageLoadingFallback />}>
+                    {activeWorkspaceStage === 'command-center' ? (
+                      <CommandCenterStage
+                        workspaces={workspaces}
+                        agents={agents}
+                        threads={threads}
+                        onSelectThread={handleOpenThreadFromStage}
+                        onOpenPlansBoard={() => onOpenWorkspaceStage?.('plans-board')}
+                        onCloseStage={() => onCloseWorkspaceStage?.()}
+                      />
+                    ) : (
+                      <PlansBoardStage
+                        workspacePath={activeWorkspace?.id ?? null}
+                        workspaceName={activeWorkspace?.displayName || null}
+                        onOpenThread={handleOpenThreadFromStage}
+                        onOpenCommandCenter={() => onOpenWorkspaceStage?.('command-center')}
+                        onCloseStage={() => onCloseWorkspaceStage?.()}
+                      />
+                    )}
                   </Suspense>
                 </ErrorBoundary>
               </div>

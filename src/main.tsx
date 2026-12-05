@@ -3,10 +3,13 @@ import '@fontsource-variable/geist';
 import { App } from './App';
 import { MotionProvider } from './motion/standard/context';
 import { preseedThemeCustomizationsOnBoot } from './lib/themeCustomizations';
+import { preseedTemplateOnBoot } from './lib/templates/templateRuntime';
 import './index.css';
+import './styles/shell-layout-variants.css';
 
-// Preseed saved theme, palette, and surface customizations before the first paint
+// Preseed saved theme, palette, template, and surface customizations before the first paint
 preseedThemeCustomizationsOnBoot();
+preseedTemplateOnBoot();
 document.documentElement.setAttribute('data-renderer-state', 'ready');
 document.documentElement.setAttribute('lang', 'en');
 document.body.classList.add('kite-app');

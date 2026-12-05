@@ -2,9 +2,13 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Bot,
   Columns2,
+  Gauge,
+  Kanban,
   Mic,
   PanelLeft,
   PanelRight,
+  Puzzle,
+  Radar,
   Rows2,
   Save,
   Search,
@@ -16,6 +20,15 @@ import {
 import { getShortcuts, getPlatform } from '../../lib/shortcuts/shortcutsRegistry';
 import { SupportedPlatform } from '../../lib/shortcuts/types';
 import { CODE_LAUNCH_ENGINES, engineLogo } from '../code/engineCatalog';
+import { openWorkspaceStage } from '../../lib/stages/stageRegistry';
+import { dispatchPanelCommand } from '../../lib/panels/panelCommands';
+import {
+  evaluateModShowWhen,
+  getModHostSnapshot,
+} from '../../lib/mods/modHostContext';
+import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
+import { modAllowsDock } from '../../lib/mods/modRegistry';
+import { useRegionModsForSlot } from '../../lib/mods/useRegionMods';
 import type { AgentProfile } from '../../types';
 import { Icon } from '../ui/Icon';
 import './commandPalette.css';
@@ -24,7 +37,7 @@ export interface CommandPaletteItem {
   id: string;
   label: string;
   subtitle?: string;
-  category: 'Spawn Agent' | 'Agents' | 'Modes' | 'Navigation' | 'Terminal' | 'Voice';
+  category: 'Spawn Agent' | 'Agents' | 'Modes' | 'Navigation' | 'Terminal' | 'Voice' | 'Mods';
   shortcutId?: string;
   iconUrl?: string | null;
   glyph?: React.ReactNode;
@@ -35,6 +48,7 @@ export interface CommandPaletteItem {
 export interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
+  workspaceId?: string | null;
   agents?: AgentProfile[];
   onLaunchAgent?: (engineId: string, displayName: string) => void;
   onSelectAgent?: (agentId: string) => void;
@@ -72,6 +86,7 @@ const ENGINE_SEARCH_ALIASES: Record<string, string[]> = {
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
+  workspaceId,
   agents = [],
   onLaunchAgent,
   onSelectAgent,
@@ -94,6 +109,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
 
   const shortcuts = useMemo(() => getShortcuts(platform), [platform, isOpen]);
+  const { enabledMods: paletteMods, getConfig: getPaletteModConfig } = useRegionModsForSlot(
+    'command-palette.commands',
+    { workspaceId }
+  );
 
   const allItems: CommandPaletteItem[] = useMemo(() => {
     const list: CommandPaletteItem[] = [];
@@ -166,6 +185,42 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         glyph: <Icon icon={Sparkles} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
         keywords: ['chat', 'conversation', 'thread'],
         run: () => onSelectMode?.('chat'),
+      },
+      {
+        id: 'stage-command-center',
+        label: 'Open Command Center Stage',
+        subtitle: 'Live subagents, provider quotas, and active threads overview',
+        category: 'Modes',
+        glyph: <Icon icon={Radar} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
+        keywords: ['command center', 'stage', 'mission', 'overview', 'subagents', 'quotas'],
+        run: () => openWorkspaceStage('command-center'),
+      },
+      {
+        id: 'stage-plans-board',
+        label: 'Open Plans & Tasks Board Stage',
+        subtitle: 'Kanban board over workspace tasks and ODD specifications',
+        category: 'Modes',
+        glyph: <Icon icon={Kanban} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
+        keywords: ['plans', 'board', 'kanban', 'tasks', 'odd', 'stage'],
+        run: () => openWorkspaceStage('plans-board'),
+      },
+      {
+        id: 'open-dock-quotas',
+        label: 'Open Quotas & Cost Telemetry Panel',
+        subtitle: 'Inspect provider quota gauges and reset countdowns in Dock',
+        category: 'Navigation',
+        glyph: <Icon icon={Gauge} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
+        keywords: ['quotas', 'cost', 'telemetry', 'usage', 'gauges', 'panel'],
+        run: () => dispatchPanelCommand({ type: 'panel.open', panelId: 'quotas' }),
+      },
+      {
+        id: 'open-dock-skills',
+        label: 'Open Skills & Quick Actions Panel',
+        subtitle: 'Search installed plugin skills and quick workspace actions in Dock',
+        category: 'Navigation',
+        glyph: <Icon icon={Sparkles} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
+        keywords: ['skills', 'quick actions', 'plugins', 'prompts', 'panel'],
+        run: () => dispatchPanelCommand({ type: 'panel.open', panelId: 'skills' }),
       },
       {
         id: 'toggle-sidebar',
@@ -278,9 +333,108 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     );
 
+    // 4. Contributed Mod Commands (`command-palette.commands`, zero layout-switching commands)
+    if (paletteMods.length > 0) {
+      const hostSnapshot = getModHostSnapshot();
+      for (const activeMod of paletteMods) {
+        const { manifest } = activeMod;
+        const modConfig = getPaletteModConfig(manifest.id, workspaceId);
+        let contributed = 0;
+        let hiddenByShowWhen = false;
+
+        for (const widget of manifest.widgets) {
+          if (
+            widget.slots &&
+            widget.slots.length > 0 &&
+            !widget.slots.includes('command-palette.commands')
+          ) {
+            continue;
+          }
+          if (widget.showWhen && !evaluateModShowWhen(widget.showWhen, hostSnapshot, modConfig)) {
+            hiddenByShowWhen = true;
+            continue;
+          }
+          const intent = widget.intent ?? widget.action;
+          if (!intent) continue;
+          if (
+            typeof intent === 'object' &&
+            intent.type === 'command.run' &&
+            /^layout[.:_-]/i.test(intent.commandId)
+          ) {
+            continue;
+          }
+          const cmdLabel = widget.actionLabel ?? widget.label;
+          contributed += 1;
+          list.push({
+            id: `mod-${manifest.id}-${widget.id}`,
+            label: cmdLabel,
+            subtitle: `${manifest.name} · ${widget.label !== cmdLabel ? widget.label : manifest.description}`,
+            category: 'Mods',
+            glyph: (
+              <Icon
+                icon={Puzzle}
+                size={14}
+                strokeWidth={1.75}
+                className="command-palette-item__glyph"
+              />
+            ),
+            keywords: [
+              'mod',
+              'mods',
+              manifest.id,
+              manifest.name.toLowerCase(),
+              widget.id,
+              widget.label.toLowerCase(),
+              ...manifest.tags.map((t) => t.toLowerCase()),
+            ],
+            run: () => {
+              dispatchModIntent(intent, {
+                explicitUserGesture: true,
+                sourceModId: manifest.id,
+              });
+            },
+          });
+        }
+
+        if (contributed === 0 && !hiddenByShowWhen && modAllowsDock(manifest)) {
+          list.push({
+            id: `mod-${manifest.id}-open`,
+            label: `Open ${manifest.name}`,
+            subtitle: `${manifest.name} · ${manifest.description}`,
+            category: 'Mods',
+            glyph: (
+              <Icon
+                icon={Puzzle}
+                size={14}
+                strokeWidth={1.75}
+                className="command-palette-item__glyph"
+              />
+            ),
+            keywords: [
+              'mod',
+              'mods',
+              manifest.id,
+              manifest.name.toLowerCase(),
+              ...manifest.tags.map((t) => t.toLowerCase()),
+            ],
+            run: () => {
+              dispatchModIntent(
+                { type: 'mod.openDock', modId: manifest.id },
+                { explicitUserGesture: true, sourceModId: manifest.id }
+              );
+            },
+          });
+        }
+      }
+    }
+
     return list;
   }, [
     agents,
+    isOpen,
+    paletteMods,
+    getPaletteModConfig,
+    workspaceId,
     onLaunchAgent,
     onSelectAgent,
     onSelectMode,
@@ -409,7 +563,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
         <div className="command-palette-list" ref={listRef} role="listbox">
           {filtered.length === 0 ? (
-            <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-faint)' }}>
+            <div className="px-4 py-6 text-center" style={{ color: 'var(--text-faint)' }}>
               No agents or commands found for &ldquo;{query}&rdquo;.
             </div>
           ) : (

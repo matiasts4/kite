@@ -25,9 +25,11 @@ import {
   NotebookPen,
   Pilcrow,
   Plus,
+  Presentation,
   Rows2,
   Search,
   Sparkles,
+  SquareTerminal,
   Timer,
   Trash2,
   Waypoints,
@@ -96,3 +98,5 @@ export const CheckGlyph = createDockGlyph(Check, 12, 2);
 export const SubagentsGlyph = createDockGlyph(Waypoints, 12, 1.65);
 export const PilcrowGlyph = createDockGlyph(Pilcrow, 12, 1.75);
 export const HideTestsGlyph = createDockGlyph(FlaskConicalOff, 12, 1.75);
+export const TerminalGlyph = createDockGlyph(SquareTerminal, 12, 1.5);
+export const PresentationGlyph = createDockGlyph(Presentation, 12, 1.6);

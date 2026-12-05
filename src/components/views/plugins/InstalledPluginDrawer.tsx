@@ -347,7 +347,10 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                         <button
                           type="button"
                           className="primary-button installed-drawer__action-btn"
-                          onClick={() => dispatchOpenRightDockSidecar(sidecar)}
+                          onClick={() => {
+                            dispatchOpenRightDockSidecar(sidecar);
+                            onClose();
+                          }}
                         >
                           Abrir panel
                         </button>

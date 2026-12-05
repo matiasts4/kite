@@ -27,7 +27,7 @@
 
 ## 2. HTTP Endpoints (`http://<host>:<port>`)
 
-CORS headers (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: Content-Type, Authorization`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`) are returned on all responses, and `OPTIONS /*` returns `204 No Content`.
+CORS headers (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are returned on all responses, and `OPTIONS /*` returns `204 No Content`.
 
 ### `GET /api/v1/health`
 Returns `200 OK`:
@@ -74,6 +74,17 @@ Responses:
 - `400 Bad Request`: Malformed JSON, empty `deviceName`, or unsupported `platform`.
 - `401 Unauthorized`: Invalid `code` or `secret` (constant-time comparison).
 - `410 Gone`: No active pairing session, expired TTL, or pairing code already consumed.
+
+### `GET /api/v1/mobile/update`
+Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Optional query `?currentVersionCode=<u32>`.
+Returns `200 OK` with `{ "available": boolean, "updateAvailable": boolean, "currentVersionCode": number | null, "downloadPath": "/api/v1/mobile/update/apk", "manifest": MobileUpdateManifest | null, "latest": MobileUpdateManifest | null }`.
+
+### `GET | HEAD /api/v1/mobile/update/apk`
+Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Streams the published APK binary with `Content-Type: application/vnd.android.package-archive`, `Accept-Ranges: bytes`, `ETag: "<sha256>"`, `X-Kite-Apk-Sha256: <sha256>`, `Content-Disposition: attachment; filename="<filename>"`, and `Cache-Control: no-store`.
+- **`If-Match` (optional, RFC 9110)**: Evaluated before `Range`. If present and neither `*` nor matching the current APK `ETag` (quoted `"<sha256>"` or unquoted `<sha256>`), returns `412 Precondition Failed` with current `ETag` and `X-Kite-Apk-Sha256` headers.
+- **`Range` + `If-Range` (optional, RFC 9110)**: When `Range` is present without `If-Range`, or when `If-Range` matches the current APK `ETag` (strong match against `"<sha256>"` or unquoted `<sha256>`), returns `206 Partial Content` with `Content-Range: bytes <start>-<end>/<total>`. When `If-Range` does not match, `Range` is ignored and the full APK is returned with `200 OK`, fresh `ETag`, and `X-Kite-Apk-Sha256`.
+- **`416 Range Not Satisfiable`**: Returned for unsatisfiable byte ranges when `Range` is evaluated, including `Content-Range: bytes */<total>`, `Accept-Ranges: bytes`, `ETag: "<sha256>"`, and `X-Kite-Apk-Sha256: <sha256>`.
+- **`404 Not Found`**: No published mobile APK manifest or binary is available.
 
 ---
 
@@ -142,8 +153,10 @@ Responses:
 - **`provider.models`** `{ "provider": string, "forceRefresh"?: boolean, "connectionId"?: string }` -> `{ "provider": string, "models": [ProviderModelOption], "cached": boolean, "catalogState": "ready" | "missing-binary" | "signed-out" }`
 
 ### Threads & Approvals
-- **`thread.list`** `{ "workspaceId"?: string, "agentId"?: string, "includeArchived"?: boolean }` -> `{ "summaries": [ThreadSummary], "liveRuns": [LiveChatRun] }`
-- **`thread.load`** `{ "threadId": string, "agentId"?: string }` -> Full projected `ExtendedChatThread` JSON (auto-subscribes caller to live updates if active or when requested)
+- **`thread.list`** `{ "workspaceId"?: string, "agentId"?: string, "allAgents"?: boolean, "includeArchived"?: boolean }` -> `{ "summaries": [ThreadSummary], "liveRuns": [LiveChatRun] }`
+  - When `allAgents: true` (and `agentId` is omitted), returns all agent profile threads and their live runs in a single RPC call without N+1 per-agent fan-out.
+  - Each `ThreadSummary` includes `revision` (`string | number | null`) and `itemCount` (`number`) so remote clients can detect transcript changes without reloading full payloads.
+- **`thread.load`** `{ "threadId": string, "agentId"?: string, "subscribe"?: boolean, "knownRevision"?: string | number }` -> Full projected `ExtendedChatThread` JSON, OR `{ "notModified": true, "threadId": string, "revision": string | number }` when `knownRevision` matches the thread's current revision (auto-subscribes caller to live updates if active or when `subscribe: true` in both cases).
 - **`thread.create`** `{ "kind": "general" | "agent", "workspaceId"?: string, "provider"?: string, "agentId"?: string, "model"?: string, "mode"?: string, "plan"?: boolean }` -> Created `ExtendedChatThread` JSON
 - **`thread.send`** `{ "threadId": string, "prompt": string, "agentId"?: string, "provider"?: string, "model"?: string, "mode"?: string, "plan"?: boolean, "clientMessageId"?: string }` -> Starts turn via `start_chat_turn` / `start_agent_chat_turn`, auto-subscribes caller to `threadId`, returns `{ "schemaVersion": 1, "runId": string, "thread": ExtendedChatThread, "clientMessageId"?: string }`
 - **`thread.cancel`** `{ "threadId": string, "agentId"?: string }` -> `{ "ok": true, "threadId": string }`

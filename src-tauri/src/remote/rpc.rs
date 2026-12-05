@@ -122,11 +122,28 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
     }
 }
 
+fn is_child_subagent_entry(entry: &Value) -> bool {
+    let side_chat = entry
+        .get("sideChat")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let started_by_agent = entry
+        .get("startedByAgent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_parent = entry
+        .get("parentThreadId")
+        .and_then(Value::as_str)
+        .is_some_and(|p| !p.trim().is_empty());
+    side_chat || (started_by_agent && has_parent)
+}
+
 async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "system.ping" => Ok(json!({ "ok": true, "serverTimeMs": now_unix_ms(), "connectedClients": ctx.events.connected_clients() })),
         "system.bootstrap" => {
-            let live_runs = crate::chat_commands::list_live_chat_runs(None).await;
+            let mut live_runs = crate::chat_commands::list_live_chat_runs(None).await;
+            live_runs.retain(|r| !is_child_subagent_entry(r));
             blocking(move || build_bootstrap_payload(live_runs)).await
         }
         "workspace.list" => Ok(json!({ "workspaces": blocking(crate::persist::list_workspaces_snapshot).await? })),
@@ -163,6 +180,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
         crate::voice_realtime::RealtimeProviderKind::Xai,
         crate::voice_realtime::RealtimeProviderKind::OpenAi,
         crate::voice_realtime::RealtimeProviderKind::GeminiLive,
+        crate::voice_realtime::RealtimeProviderKind::ElevenLabs,
     ].iter().any(|&p| !crate::voice_realtime::resolve_realtime_api_key(p, None).is_empty());
     let grok_stt_configured = crate::remote::voice::has_grok_stt_key();
     let openai_stt_configured = crate::remote::voice::has_openai_stt_key();
@@ -193,7 +211,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
             "offlineSttReady": offline_ready,
             "elevenLabsTtsConfigured": elevenlabs_configured,
             "realtimeConfigured": realtime_ready,
-            "realtimeProviders": ["xai", "openai", "gemini_live"],
+            "realtimeProviders": ["xai", "openai", "gemini_live", "elevenlabs"],
             "defaultSttProvider": "auto",
             "defaultTtsProvider": voice_settings.default_tts_provider(),
             "elevenLabsVoiceId": voice_settings.elevenlabs_voice_id,
@@ -208,13 +226,49 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
     payload
 }
 
+fn parse_revision_u64(val: &Value) -> Option<u64> {
+    if let Some(n) = val.as_u64() {
+        return Some(n);
+    }
+    let s = val.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        u64::from_str_radix(s, 16).ok()
+    } else {
+        s.parse::<u64>().ok()
+    }
+}
+
+fn revisions_match(known: &Value, current: &Value) -> bool {
+    if known.is_null() || current.is_null() {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (known.as_str(), current.as_str()) {
+        let a = a.trim();
+        let b = b.trim();
+        return !a.is_empty() && a == b;
+    }
+    if let (Some(a), Some(b)) = (known.as_u64(), current.as_u64()) {
+        return a == b;
+    }
+    if let (Some(a), Some(b)) = (parse_revision_u64(known), parse_revision_u64(current)) {
+        return a == b;
+    }
+    false
+}
+
 async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "thread.list" => {
             let (ws_f, ag_f) = (opt_str(&params, "workspaceId"), opt_str(&params, "agentId"));
+            let all_agents = params.get("allAgents").and_then(Value::as_bool).unwrap_or(false);
             let include_archived = params.get("includeArchived").and_then(Value::as_bool).unwrap_or(false);
             let res = if let Some(ref aid) = ag_f {
                 crate::chat_commands::list_agent_chat_summaries(Some(json!({ "agentId": aid }))).await
+            } else if all_agents {
+                crate::chat_commands::list_agent_chat_summaries(Some(json!({ "allAgents": true }))).await
             } else {
                 crate::chat_commands::list_chat_summaries(None).await
             };
@@ -224,10 +278,12 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                 summaries.extend(blocking(move || {
                     let items = crate::persist::threads().lock().unwrap_or_else(|e| e.into_inner());
                     items.iter().filter(|t| crate::chat::archived_at_ms(t).is_some())
+                        .filter(|t| !is_child_subagent_entry(t))
                         .filter(|t| {
                             let pid = t.get("profileId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
                             match ag_c.as_deref() {
                                 Some(a) => pid == Some(a),
+                                None if all_agents => pid.is_some(),
                                 None => pid.is_none(),
                             }
                         })
@@ -239,14 +295,21 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                         }).collect::<Vec<Value>>()
                 }).await?);
             }
+            summaries.retain(|s| !is_child_subagent_entry(s));
             if let Some(ref wid) = ws_f { summaries.retain(|s| s.get("workspaceId").and_then(Value::as_str) == Some(wid.as_str())); }
             if ag_f.is_none() {
-                summaries.retain(|s| s.get("profileId").and_then(Value::as_str).is_none_or(|p| p.trim().is_empty()));
+                if all_agents {
+                    summaries.retain(|s| s.get("profileId").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()));
+                } else {
+                    summaries.retain(|s| s.get("profileId").and_then(Value::as_str).is_none_or(|p| p.trim().is_empty()));
+                }
             }
             let mut live_runs = crate::chat_commands::list_live_chat_runs(None).await;
+            live_runs.retain(|r| !is_child_subagent_entry(r));
             if let Some(ref wid) = ws_f { live_runs.retain(|r| r.get("workspaceId").and_then(Value::as_str) == Some(wid.as_str())); }
             match ag_f.as_deref() {
                 Some(aid) => live_runs.retain(|r| r.get("profileId").and_then(Value::as_str) == Some(aid)),
+                None if all_agents => live_runs.retain(|r| r.get("profileId").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty())),
                 None => live_runs.retain(|r| r.get("profileId").and_then(Value::as_str).is_none_or(|p| p.trim().is_empty())),
             }
             Ok(json!({ "summaries": summaries, "liveRuns": live_runs }))
@@ -254,6 +317,7 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
         "thread.load" => {
             let tid = req_str(&params, "threadId")?;
             let subscribe_req = params.get("subscribe").and_then(Value::as_bool).unwrap_or(false);
+            let known_revision = params.get("knownRevision").filter(|v| !v.is_null());
             let tid_c = tid.clone();
             let (running, cursor) = blocking(move || {
                 (crate::chat::is_turn_running(&tid_c), active_run_cursor(&tid_c))
@@ -265,6 +329,15 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
             };
             if running || subscribe_req {
                 ctx.subscribe_thread(&tid, cursor);
+            }
+            if let (Some(known), Some(current_rev)) = (known_revision, thread.get("revision")) {
+                if revisions_match(known, current_rev) {
+                    return Ok(json!({
+                        "notModified": true,
+                        "threadId": tid,
+                        "revision": current_rev.clone(),
+                    }));
+                }
             }
             Ok(thread)
         }

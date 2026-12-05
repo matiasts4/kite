@@ -102,10 +102,22 @@ pub async fn handle_workspace_file_preview(params: Value) -> Result<Value, RpcEr
     let relative_to = opt_str(&params, "relativeTo");
 
     blocking(move || {
-        build_preview_payload(workspace_id.as_deref(), &raw_path, relative_to.as_deref())
+        build_preview_payload_inner(workspace_id.as_deref(), &raw_path, relative_to.as_deref(), true)
     })
     .await?
     .map_err(PreviewResolveError::into_rpc_error)
+}
+
+/// Resolves an HTTP `GET /api/v1/workspace/file/preview` metadata/Markdown request.
+pub fn build_preview_payload_for_http(
+    workspace_id: Option<&str>,
+    raw_path: &str,
+    relative_to: Option<&str>,
+) -> Result<Value, RawPreviewHttpError> {
+    let ws = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    let rel = relative_to.map(str::trim).filter(|s| !s.is_empty());
+    build_preview_payload_inner(ws, raw_path, rel, false)
+        .map_err(PreviewResolveError::into_http_error)
 }
 
 /// Resolves an HTTP `GET /api/v1/workspace/file/raw` request to a verified, contained file.
@@ -138,12 +150,13 @@ pub fn resolve_preview_file(
         .map_err(PreviewResolveError::into_rpc_error)
 }
 
-fn build_preview_payload(
+fn build_preview_payload_inner(
     workspace_id: Option<&str>,
     raw_path: &str,
     relative_to: Option<&str>,
+    decode_percent: bool,
 ) -> Result<Value, PreviewResolveError> {
-    let resolved = resolve_preview_file_inner(workspace_id, raw_path, relative_to, true)?;
+    let resolved = resolve_preview_file_inner(workspace_id, raw_path, relative_to, decode_percent)?;
 
     match resolved.kind {
         PreviewKind::Markdown => {
@@ -311,7 +324,7 @@ fn resolve_preview_file_inner(
         }
     }
 
-    // 3. Allowed non-workspace roots (`roaming_app_dir`, `temp_dir`, `$USERPROFILE/.gemini/antigravity/brain`).
+    // 3. Allowed non-workspace roots (`roaming_app_dir`, `temp_dir`, `$HOME/.kite`, `$HOME/.gemini/antigravity/brain`, `$HOME/.gemini/antigravity-cli/brain`).
     if is_abs {
         for canon_allowed in allowed_non_workspace_roots() {
             if let Some(canon_file) = verify_contained_file(&canon_allowed, candidate_path) {
@@ -653,12 +666,10 @@ fn allowed_non_workspace_roots() -> Vec<PathBuf> {
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let trimmed = home.trim();
         if !trimmed.is_empty() {
-            push_canon(
-                PathBuf::from(trimmed)
-                    .join(".gemini")
-                    .join("antigravity")
-                    .join("brain"),
-            );
+            let home_path = PathBuf::from(trimmed);
+            push_canon(home_path.join(".kite"));
+            push_canon(home_path.join(".gemini").join("antigravity").join("brain"));
+            push_canon(home_path.join(".gemini").join("antigravity-cli").join("brain"));
         }
     }
     roots

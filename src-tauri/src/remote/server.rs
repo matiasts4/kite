@@ -5,10 +5,11 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -20,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_PAIR_BODY_BYTES: usize = 64 * 1024;
 const HEARTBEAT_SECS: u64 = 25;
+const ENDPOINT_WATCHER_INTERVAL_SECS: u64 = 15;
 const MAX_IN_FLIGHT_RPCS: usize = 16;
 
 pub struct ServerHandle {
@@ -41,6 +43,8 @@ pub async fn start_server(
         .map_err(|e| format!("Failed reading local address: {e}"))?;
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     crate::remote::mobile_update::spawn_update_watcher(Arc::clone(&events), shutdown_rx.clone());
+    #[cfg(not(test))]
+    spawn_endpoint_watcher(Arc::clone(&events), shutdown_rx.clone());
 
     let join_handle = tokio::spawn(async move {
         loop {
@@ -69,6 +73,75 @@ pub async fn start_server(
     });
 
     Ok(ServerHandle { local_addr, shutdown_tx, join_handle })
+}
+
+#[cfg(not(test))]
+fn spawn_endpoint_watcher(
+    events: Arc<RemoteEventBus>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    spawn_endpoint_watcher_with(
+        events,
+        shutdown_rx,
+        Duration::from_secs(ENDPOINT_WATCHER_INTERVAL_SECS),
+        crate::remote::current_candidate_urls,
+    )
+}
+
+pub(crate) fn spawn_endpoint_watcher_with<F>(
+    events: Arc<RemoteEventBus>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    interval: Duration,
+    probe: F,
+) -> tokio::task::JoinHandle<()>
+where
+    F: Fn() -> Vec<String> + Send + Sync + 'static,
+{
+    let probe = Arc::new(probe);
+    tokio::spawn(async move {
+        let initial_probe = Arc::clone(&probe);
+        let mut last_urls: Option<Vec<String>> = tokio::task::spawn_blocking(move || initial_probe())
+            .await
+            .ok()
+            .filter(|urls| !urls.is_empty());
+
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if events.connected_clients() == 0 {
+                        continue;
+                    }
+                    let tick_probe = Arc::clone(&probe);
+                    let current = tokio::task::spawn_blocking(move || tick_probe())
+                        .await
+                        .ok()
+                        .unwrap_or_default();
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if !current.is_empty() && last_urls.as_ref() != Some(&current) {
+                        last_urls = Some(current.clone());
+                        events.publish(
+                            "gateway.endpoints_changed",
+                            json!({ "candidateUrls": current }),
+                        );
+                    }
+                }
+            }
+        }
+    })
 }
 
 async fn handle_connection(
@@ -362,11 +435,20 @@ async fn handle_http_connection(
 
     let mut content_len: usize = 0;
     let mut auth_header: Option<String> = None;
+    let mut range_header: Option<String> = None;
+    let mut if_range_header: Option<String> = None;
+    let mut if_match_header: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim();
             if key.eq_ignore_ascii_case("authorization") {
                 auth_header = Some(v.trim().to_string());
+            } else if key.eq_ignore_ascii_case("range") {
+                range_header = Some(v.trim().to_string());
+            } else if key.eq_ignore_ascii_case("if-range") {
+                if_range_header = Some(v.trim().to_string());
+            } else if key.eq_ignore_ascii_case("if-match") {
+                if_match_header = Some(v.trim().to_string());
             } else if key.eq_ignore_ascii_case("content-length") {
                 match v.trim().parse::<usize>() {
                     Ok(len) if len <= MAX_PAIR_BODY_BYTES => content_len = len,
@@ -443,7 +525,7 @@ async fn handle_http_connection(
             };
             let _ = write_http(&mut stream, 200, "OK", Some(payload)).await;
         }
-        ("GET", "/api/v1/mobile/update/apk") => {
+        ("GET" | "HEAD", "/api/v1/mobile/update/apk") => {
             if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query).await.is_none() {
                 return;
             }
@@ -481,29 +563,190 @@ async fn handle_http_connection(
                 .await;
                 return;
             };
+            let total_len = meta.len();
+            let is_head = method == "HEAD";
             let safe_sha256: String = manifest
                 .sha256
                 .chars()
-                .filter(|c| !matches!(c, '\r' | '\n'))
+                .filter(|c| !matches!(c, '\r' | '\n' | '"'))
                 .collect();
-            let headers = format!(
-                "HTTP/1.1 200 OK\r\n\
-                 Content-Type: application/vnd.android.package-archive\r\n\
-                 Content-Length: {}\r\n\
-                 Content-Disposition: attachment; filename=\"{}\"\r\n\
-                 X-Kite-Apk-Sha256: {}\r\n\
-                 Cache-Control: no-store\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
-                 Connection: close\r\n\r\n",
-                meta.len(),
-                manifest.filename,
-                safe_sha256,
-            );
-            if stream_http_file(&mut stream, &headers, &mut file).await.is_err() {
-                return;
+            let safe_filename: String = manifest
+                .filename
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '"'))
+                .collect();
+
+            if let Some(raw_if_match) = if_match_header.as_deref() {
+                if !if_match_satisfied(raw_if_match, &safe_sha256) {
+                    let headers = format!(
+                        "HTTP/1.1 412 Precondition Failed\r\n\
+                         Accept-Ranges: bytes\r\n\
+                         ETag: \"{}\"\r\n\
+                         X-Kite-Apk-Sha256: {}\r\n\
+                         Cache-Control: no-store\r\n\
+                         Content-Length: 0\r\n\
+                         Access-Control-Allow-Origin: *\r\n\
+                         Connection: close\r\n\r\n",
+                        safe_sha256,
+                        safe_sha256,
+                    );
+                    let _ = stream.write_all(headers.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+            }
+
+            let effective_range_header = match (range_header.as_deref(), if_range_header.as_deref()) {
+                (Some(range_raw), Some(if_range_raw)) => {
+                    if etag_matches_sha256(if_range_raw, &safe_sha256) {
+                        Some(range_raw)
+                    } else {
+                        None
+                    }
+                }
+                (Some(range_raw), None) => Some(range_raw),
+                (None, _) => None,
+            };
+
+            match effective_range_header.map(|raw| parse_http_byte_range(raw, total_len)) {
+                Some(Err(())) => {
+                    let headers = format!(
+                        "HTTP/1.1 416 Range Not Satisfiable\r\n\
+                         Content-Range: bytes */{}\r\n\
+                         Accept-Ranges: bytes\r\n\
+                         ETag: \"{}\"\r\n\
+                         X-Kite-Apk-Sha256: {}\r\n\
+                         Cache-Control: no-store\r\n\
+                         Content-Length: 0\r\n\
+                         Access-Control-Allow-Origin: *\r\n\
+                         Connection: close\r\n\r\n",
+                        total_len,
+                        safe_sha256,
+                        safe_sha256,
+                    );
+                    let _ = stream.write_all(headers.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+                Some(Ok(Some((start, end)))) => {
+                    let range_len = end - start + 1;
+                    let headers = format!(
+                        "HTTP/1.1 206 Partial Content\r\n\
+                         Content-Type: application/vnd.android.package-archive\r\n\
+                         Content-Length: {}\r\n\
+                         Content-Range: bytes {}-{}/{}\r\n\
+                         Accept-Ranges: bytes\r\n\
+                         ETag: \"{}\"\r\n\
+                         Content-Disposition: attachment; filename=\"{}\"\r\n\
+                         X-Kite-Apk-Sha256: {}\r\n\
+                         Cache-Control: no-store\r\n\
+                         Access-Control-Allow-Origin: *\r\n\
+                         Connection: close\r\n\r\n",
+                        range_len,
+                        start,
+                        end,
+                        total_len,
+                        safe_sha256,
+                        safe_filename,
+                        safe_sha256,
+                    );
+                    if is_head {
+                        let _ = stream.write_all(headers.as_bytes()).await;
+                        let _ = stream.flush().await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                    if file.seek(SeekFrom::Start(start)).await.is_err() {
+                        return;
+                    }
+                    if stream_http_file_len(&mut stream, &headers, &mut file, range_len).await.is_err() {
+                        return;
+                    }
+                }
+                None | Some(Ok(None)) => {
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\n\
+                         Content-Type: application/vnd.android.package-archive\r\n\
+                         Content-Length: {}\r\n\
+                         Accept-Ranges: bytes\r\n\
+                         ETag: \"{}\"\r\n\
+                         Content-Disposition: attachment; filename=\"{}\"\r\n\
+                         X-Kite-Apk-Sha256: {}\r\n\
+                         Cache-Control: no-store\r\n\
+                         Access-Control-Allow-Origin: *\r\n\
+                         Connection: close\r\n\r\n",
+                        total_len,
+                        safe_sha256,
+                        safe_filename,
+                        safe_sha256,
+                    );
+                    if is_head {
+                        let _ = stream.write_all(headers.as_bytes()).await;
+                        let _ = stream.flush().await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                    if stream_http_file(&mut stream, &headers, &mut file).await.is_err() {
+                        return;
+                    }
+                }
             }
         }
-        ("GET", "/api/v1/workspace/file/raw") => {
+        ("GET", "/api/v1/workspace/file/preview") => {
+            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
+                .await
+                .is_none()
+            {
+                return;
+            }
+            let Some(raw_path) = parse_query_str(raw_query, "path") else {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "path query parameter is required", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            };
+            let workspace_id = parse_query_str(raw_query, "workspaceId");
+            let relative_to = parse_query_str(raw_query, "relativeTo");
+            let payload_res = tokio::task::spawn_blocking(move || {
+                crate::remote::file_preview::build_preview_payload_for_http(
+                    workspace_id.as_deref(),
+                    &raw_path,
+                    relative_to.as_deref(),
+                )
+            })
+            .await;
+            let Ok(res) = payload_res else {
+                let _ = write_http(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    Some(json!({ "error": "File preview resolution failed", "code": "internal_error" })),
+                )
+                .await;
+                return;
+            };
+            match res {
+                Ok(payload) => {
+                    let _ = write_http(&mut stream, 200, "OK", Some(payload)).await;
+                }
+                Err(err) => {
+                    let _ = write_http(
+                        &mut stream,
+                        err.status,
+                        err.reason,
+                        Some(json!({ "error": err.message, "code": err.code })),
+                    )
+                    .await;
+                }
+            }
+        }
+        ("GET" | "HEAD", "/api/v1/workspace/file/raw") => {
             if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
                 .await
                 .is_none()
@@ -583,10 +826,12 @@ async fn handle_http_connection(
                 .await;
                 return;
             }
+            let is_head = method == "HEAD";
             let headers = format!(
                 "HTTP/1.1 200 OK\r\n\
                  Content-Type: {}\r\n\
                  Content-Length: {}\r\n\
+                 Accept-Ranges: bytes\r\n\
                  X-Content-Type-Options: nosniff\r\n\
                  Content-Security-Policy: default-src 'none'\r\n\
                  Cache-Control: private, max-age=30\r\n\
@@ -595,7 +840,13 @@ async fn handle_http_connection(
                 resolved.mime_type,
                 meta.len(),
             );
-            let _ = stream_http_file(&mut stream, &headers, &mut file).await;
+            if is_head {
+                let _ = stream.write_all(headers.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            } else {
+                let _ = stream_http_file(&mut stream, &headers, &mut file).await;
+            }
         }
         ("POST", "/api/v1/pair") => {
             let Ok(req) = serde_json::from_slice::<PairBody>(&body) else {
@@ -729,6 +980,97 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+fn etag_matches_sha256(raw: &str, current_sha256: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || current_sha256.is_empty() {
+        return false;
+    }
+    // RFC 9110 strong comparison rejects weak entity-tags (`W/"..."`).
+    if trimmed.len() >= 2 && trimmed[..2].eq_ignore_ascii_case("w/") {
+        return false;
+    }
+    let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    !unquoted.is_empty() && unquoted.eq_ignore_ascii_case(current_sha256)
+}
+
+fn if_match_satisfied(raw_header: &str, current_sha256: &str) -> bool {
+    raw_header.split(',').any(|entry| {
+        let item = entry.trim();
+        item == "*" || etag_matches_sha256(item, current_sha256)
+    })
+}
+
+fn parse_http_byte_range(raw: &str, total_len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some((unit, spec)) = raw.trim().split_once('=') else {
+        return Ok(None);
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return Ok(None);
+    }
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return Ok(None);
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Err(());
+    };
+    if total_len == 0 {
+        return Err(());
+    }
+    match (start_s.trim(), end_s.trim()) {
+        ("", "") => Err(()),
+        ("", suffix_s) => {
+            let suffix = suffix_s.parse::<u64>().map_err(|_| ())?;
+            if suffix == 0 {
+                return Err(());
+            }
+            let start = total_len.saturating_sub(suffix);
+            Ok(Some((start, total_len - 1)))
+        }
+        (start_s, "") => {
+            let start = start_s.parse::<u64>().map_err(|_| ())?;
+            if start >= total_len {
+                return Err(());
+            }
+            Ok(Some((start, total_len - 1)))
+        }
+        (start_s, end_s) => {
+            let start = start_s.parse::<u64>().map_err(|_| ())?;
+            let end = end_s.parse::<u64>().map_err(|_| ())?;
+            if start >= total_len || end < start {
+                return Err(());
+            }
+            Ok(Some((start, end.min(total_len - 1))))
+        }
+    }
+}
+
+async fn stream_http_file_len(
+    stream: &mut TcpStream,
+    headers: &str,
+    file: &mut tokio::fs::File,
+    mut remaining: u64,
+) -> std::io::Result<()> {
+    stream.write_all(headers.as_bytes()).await?;
+    let mut chunk = vec![0u8; 65536];
+    while remaining > 0 {
+        let to_read = (chunk.len() as u64).min(remaining) as usize;
+        let n = file.read(&mut chunk[..to_read]).await?;
+        if n == 0 {
+            break;
+        }
+        stream.write_all(&chunk[..n]).await?;
+        remaining -= n as u64;
+    }
+    stream.flush().await?;
+    let _ = stream.shutdown().await;
+    Ok(())
+}
+
 async fn stream_http_file(
     stream: &mut TcpStream,
     headers: &str,
@@ -754,8 +1096,8 @@ async fn write_http(stream: &mut TcpStream, status: u16, reason: &str, json_body
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\n{content_type}Content-Length: {}\r\n\
          Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match\r\n\
+         Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n\
          Connection: close\r\n\r\n",
         body_bytes.len()
     );

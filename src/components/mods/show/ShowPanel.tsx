@@ -1,0 +1,852 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  History,
+  Layers,
+  Maximize2,
+  Minimize2,
+  Presentation,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  exportShowBrowserPage,
+  getShowVersion,
+  listShowVersions,
+  submitShowAnswer,
+  subscribeShowUpdated,
+} from '../../../lib/ipc/showCanvas';
+import { useThreadShowViews } from '../../../lib/show/showStore';
+import {
+  formatRelativeTime,
+  hasPendingQuestion,
+  isBrowserExportable,
+  type ShowAnswerRequest,
+  type ShowAnswerResult,
+  type ShowBlock,
+  type ShowViewSpec,
+  type ShowViewVersionSummary,
+} from '../../../lib/show/types';
+import { ShowBlockFrame } from './ShowBlockRenderer';
+import './show-blocks-data.css';
+import './show-panel.css';
+
+export interface ShowPanelProps {
+  threadId?: string | null;
+  onOpenBrowserUrl?: (url: string, title?: string) => void;
+}
+
+interface ToastState {
+  message: string;
+  isError?: boolean;
+  undeliveredText?: string;
+}
+
+interface StageState {
+  open: boolean;
+  blockIndex: number | null;
+}
+
+const EMPTY_QUICK_PROMPTS: ReadonlyArray<{ id: string; label: string; prompt: string }> = [
+  {
+    id: 'diagram',
+    label: 'Diagramar arquitectura',
+    prompt: 'Dibuja en Show un diagrama de arquitectura del flujo actual.',
+  },
+  {
+    id: 'metrics',
+    label: 'Tabla y gráfico de métricas',
+    prompt: 'Muestra en Show una tabla y un gráfico con las métricas principales.',
+  },
+  {
+    id: 'blueprint',
+    label: 'Armar plan vivo (blueprint)',
+    prompt: 'Crea un plan vivo (blueprint) en Show con los pasos e hitos del trabajo.',
+  },
+];
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
+}
+
+function isResultDelivered(res: ShowAnswerResult): boolean {
+  const extended = res as ShowAnswerResult & { deliveredToThread?: boolean };
+  if (extended.deliveredToThread === false) return false;
+  return res.dispatched !== false;
+}
+
+export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl }) => {
+  const {
+    views,
+    loading,
+    error,
+    refresh,
+    activePane,
+    setActivePane,
+    removeView,
+    updateViewLocal,
+  } = useThreadShowViews(threadId);
+
+  const activeView = useMemo(() => {
+    if (views.length === 0) return null;
+    return views.find((v) => v.pane === activePane) ?? views[0];
+  }, [activePane, views]);
+
+  const [stageState, setStageState] = useState<StageState>({ open: false, blockIndex: null });
+  const [focusedBlockIdx, setFocusedBlockIdx] = useState(0);
+  const [collapsedBlocks, setCollapsedBlocks] = useState<Record<string, boolean>>({});
+  const [versions, setVersions] = useState<ShowViewVersionSummary[]>([]);
+  const [inspectedVersionView, setInspectedVersionView] = useState<ShowViewSpec | null>(null);
+  const [loadingVersion, setLoadingVersion] = useState(false);
+  const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const [exportingBrowser, setExportingBrowser] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [copiedToastText, setCopiedToastText] = useState(false);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const pendingScrollIdxRef = useRef<number | null>(null);
+  const versionsReqRef = useRef(0);
+
+  const displayedView = inspectedVersionView ?? activeView;
+  const latestVersion = activeView?.version ?? versions[0]?.version ?? 1;
+  const displayedVersion = displayedView?.version ?? latestVersion;
+  const isHistorical = Boolean(
+    inspectedVersionView && activeView && displayedVersion < latestVersion
+  );
+  const zoomed = stageState.open;
+
+  const showToast = useCallback((next: ToastState) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setCopiedToastText(false);
+    setToast(next);
+    if (!next.undeliveredText) {
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 3200);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const loadVersionsForPane = useCallback(async (tid: string, pane: string) => {
+    const reqId = versionsReqRef.current + 1;
+    versionsReqRef.current = reqId;
+    const list = await listShowVersions(tid, pane);
+    if (versionsReqRef.current !== reqId) return;
+    setVersions(list);
+  }, []);
+
+  useEffect(() => {
+    setFocusedBlockIdx(0);
+    pendingScrollIdxRef.current = null;
+    setInspectedVersionView(null);
+    setCollapsedBlocks({});
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+    if (activeView?.placement === 'zoomed') {
+      setStageState({ open: true, blockIndex: null });
+    } else {
+      setStageState((prev) => (prev.open ? { open: true, blockIndex: null } : prev));
+    }
+  }, [activeView?.threadId, activeView?.pane, activeView?.placement]);
+
+  useEffect(() => {
+    if (!activeView) {
+      setVersions([]);
+      setInspectedVersionView(null);
+      return;
+    }
+    if ((activeView.versionCount ?? 1) > 1 || (activeView.version ?? 1) > 1) {
+      void loadVersionsForPane(activeView.threadId, activeView.pane);
+    } else {
+      setVersions([]);
+    }
+  }, [
+    activeView?.threadId,
+    activeView?.pane,
+    activeView?.version,
+    activeView?.versionCount,
+    activeView?.updatedAt,
+    loadVersionsForPane,
+  ]);
+
+  useEffect(() => {
+    if (!activeView) return undefined;
+    const tid = activeView.threadId;
+    const pane = activeView.pane;
+    return subscribeShowUpdated((payload) => {
+      if (payload.threadId !== tid || payload.pane !== pane) return;
+      if (
+        payload.action === 'upsert' ||
+        payload.action === 'created' ||
+        payload.action === 'updated' ||
+        payload.action === 'blueprint_sync' ||
+        payload.action === 'answer' ||
+        payload.action === 'answered'
+      ) {
+        setInspectedVersionView(null);
+        void loadVersionsForPane(tid, pane);
+      }
+    });
+  }, [activeView?.threadId, activeView?.pane, loadVersionsForPane]);
+
+  useEffect(() => {
+    if (pendingScrollIdxRef.current !== focusedBlockIdx) return;
+    pendingScrollIdxRef.current = null;
+    const el = blockRefs.current[focusedBlockIdx];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [focusedBlockIdx]);
+
+  useEffect(() => {
+    if (!stageState.open) return undefined;
+    const onEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        setStageState({ open: false, blockIndex: null });
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [stageState.open]);
+
+  const handleSelectVersion = useCallback(
+    async (version: number) => {
+      if (!activeView) return;
+      if (version === latestVersion) {
+        setInspectedVersionView(null);
+        setFocusedBlockIdx(0);
+        return;
+      }
+      setLoadingVersion(true);
+      try {
+        const snapshot = await getShowVersion(activeView.threadId, activeView.pane, version);
+        if (snapshot) {
+          setInspectedVersionView(snapshot);
+          setFocusedBlockIdx(0);
+        } else {
+          showToast({
+            message: `No se encontró la versión v${version}.`,
+            isError: true,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[ShowPanel] Failed loading Show version:', err);
+        showToast({ message: `Error cargando v${version}: ${msg}`, isError: true });
+      } finally {
+        setLoadingVersion(false);
+      }
+    },
+    [activeView, latestVersion, showToast]
+  );
+
+  const dispatchAnswer = useCallback(
+    async (blockIndex: number, request: Omit<ShowAnswerRequest, 'threadId' | 'pane' | 'blockIndex'>) => {
+      if (!activeView || isHistorical) return;
+      const key = `${activeView.pane}:${blockIndex}:${request.kind}`;
+      setSubmittingKey(key);
+      try {
+        const res = await submitShowAnswer({
+          ...request,
+          threadId: activeView.threadId,
+          pane: activeView.pane,
+          blockIndex,
+        });
+        updateViewLocal(res.view);
+        if (isResultDelivered(res)) {
+          showToast({ message: 'Respuesta enviada al hilo.' });
+        } else {
+          showToast({
+            message: 'Guardado localmente (no entregado al hilo activo).',
+            undeliveredText: res.formattedMessage,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[ShowPanel] Failed submitting Show answer:', err);
+        showToast({ message: `No se pudo enviar: ${msg}`, isError: true });
+      } finally {
+        setSubmittingKey(null);
+      }
+    },
+    [activeView, isHistorical, showToast, updateViewLocal]
+  );
+
+  useEffect(() => {
+    if (!displayedView || displayedView.blocks.length === 0) return undefined;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isEditableEventTarget(event.target)) return;
+
+      const count = displayedView.blocks.length;
+      if (event.key === 'j') {
+        event.preventDefault();
+        setFocusedBlockIdx((idx) => {
+          const next = Math.min(count - 1, idx + 1);
+          pendingScrollIdxRef.current = next;
+          return next;
+        });
+        return;
+      }
+      if (event.key === 'k') {
+        event.preventDefault();
+        setFocusedBlockIdx((idx) => {
+          const next = Math.max(0, idx - 1);
+          pendingScrollIdxRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      if (!isHistorical && /^[1-9]$/.test(event.key)) {
+        const block = displayedView.blocks[focusedBlockIdx];
+        if (block && block.type === 'choice' && !block.answered) {
+          const optIdx = Number(event.key) - 1;
+          const opt = block.options[optIdx];
+          if (opt) {
+            event.preventDefault();
+            void dispatchAnswer(focusedBlockIdx, {
+              kind: 'choice',
+              optionIndex: optIdx,
+              optionId: opt.id,
+              optionLabel: opt.label,
+            });
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dispatchAnswer, displayedView, focusedBlockIdx, isHistorical]);
+
+  const handleOpenInBrowser = async () => {
+    if (!activeView) return;
+    setExportingBrowser(true);
+    try {
+      const exported = await exportShowBrowserPage(activeView.threadId, activeView.pane);
+      if (onOpenBrowserUrl) {
+        onOpenBrowserUrl(exported.url, activeView.title);
+      } else {
+        window.open(exported.url, '_blank', 'noopener,noreferrer');
+      }
+      showToast({ message: 'Abierto en navegador.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[ShowPanel] Failed exporting browser page:', err);
+      showToast({ message: `Error al abrir en navegador: ${msg}`, isError: true });
+    } finally {
+      setExportingBrowser(false);
+    }
+  };
+
+  const handleOpenExternalUrl = () => {
+    if (!activeView?.url) return;
+    if (onOpenBrowserUrl) {
+      onOpenBrowserUrl(activeView.url, activeView.title);
+    } else {
+      window.open(activeView.url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleCopyToastText = async () => {
+    if (!toast?.undeliveredText) return;
+    try {
+      await navigator.clipboard?.writeText(toast.undeliveredText);
+      setCopiedToastText(true);
+    } catch (err) {
+      console.warn('[ShowPanel] Failed copying formatted answer:', err);
+      setCopiedToastText(true);
+    }
+  };
+
+  const handleInsertComposer = () => {
+    if (!toast?.undeliveredText) return;
+    window.dispatchEvent(
+      new CustomEvent('kite:insert-prompt', {
+        detail: { text: toast.undeliveredText, sourceModId: 'show', threadId: threadId ?? undefined },
+      })
+    );
+    setToast(null);
+  };
+
+  const handleQuickPromptClick = (promptText: string) => {
+    window.dispatchEvent(
+      new CustomEvent('kite:insert-composer-text', {
+        detail: { text: promptText },
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent('kite:insert-prompt', {
+        detail: { text: promptText, sourceModId: 'show', threadId: threadId ?? undefined },
+      })
+    );
+    showToast({ message: 'Prompt insertado en el chat.' });
+  };
+
+  const toggleBlockCollapsed = (idx: number) => {
+    if (!displayedView) return;
+    const key = `${displayedView.pane}:${idx}`;
+    setCollapsedBlocks((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const versionItems = useMemo<ShowViewVersionSummary[]>(() => {
+    if (!activeView) return [];
+    if (versions.length > 1) return versions;
+    const count = Math.max(activeView.versionCount ?? 1, activeView.version ?? 1);
+    if (count <= 1) return [];
+    return Array.from({ length: count }, (_, idx) => {
+      const v = count - idx;
+      return {
+        version: v,
+        title: activeView.title,
+        updatedAt: activeView.updatedAt,
+        blockCount: activeView.blocks.length,
+        blockTypes: [],
+      };
+    });
+  }, [activeView, versions]);
+
+  const renderVersionStrip = () => {
+    if (versionItems.length <= 1) return null;
+    return (
+      <div
+        className="show-version-strip"
+        role="group"
+        aria-label="Historial de versiones"
+        data-testid="show-version-switcher"
+      >
+        <span className="show-version-strip__icon" aria-hidden="true">
+          <History size={11} />
+        </span>
+        {versionItems.map((item) => {
+          const isSelected = displayedVersion === item.version;
+          return (
+            <button
+              key={item.version}
+              type="button"
+              className={`show-version-pill${isSelected ? ' show-version-pill--active' : ''}`}
+              aria-pressed={isSelected}
+              disabled={loadingVersion}
+              onClick={() => void handleSelectVersion(item.version)}
+              title={`${item.title || activeView?.title || 'Versión'} · ${formatRelativeTime(item.updatedAt)}`}
+              data-testid={`show-version-pill-${item.version}`}
+            >
+              {`v${item.version}`}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderHistoricalBanner = () => {
+    if (!isHistorical || !inspectedVersionView) return null;
+    return (
+      <div
+        className="show-historical-banner"
+        role="status"
+        data-testid="show-historical-banner"
+      >
+        <div className="show-row">
+          <History size={13} aria-hidden="true" />
+          <span>
+            {`Viendo versión v${displayedVersion} (${formatRelativeTime(inspectedVersionView.updatedAt)}) · Solo lectura`}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="show-btn show-btn--primary"
+          onClick={() => setInspectedVersionView(null)}
+          data-testid="show-version-return-latest"
+        >
+          <RotateCcw size={12} aria-hidden="true" />
+          <span>{`Volver a la última (v${latestVersion})`}</span>
+        </button>
+      </div>
+    );
+  };
+
+  const renderBlockFrame = (
+    block: ShowBlock,
+    idx: number,
+    options?: { inStage?: boolean }
+  ) => {
+    if (!displayedView) return null;
+    const isCollapsed = !options?.inStage && Boolean(collapsedBlocks[`${displayedView.pane}:${idx}`]);
+    return (
+      <ShowBlockFrame
+        key={`${displayedView.pane}-v${displayedVersion}-block-${idx}-${block.type}${options?.inStage ? '-stage' : ''}`}
+        block={block}
+        idx={idx}
+        displayedView={displayedView}
+        displayedVersion={displayedVersion}
+        isFocused={focusedBlockIdx === idx}
+        isCollapsed={isCollapsed}
+        isHistorical={isHistorical}
+        submittingKey={submittingKey}
+        inStage={options?.inStage}
+        frameRef={(el) => {
+          blockRefs.current[idx] = el;
+        }}
+        onFocusBlock={setFocusedBlockIdx}
+        onToggleCollapse={toggleBlockCollapsed}
+        onExpandBlockToStage={(blockIdx) => {
+          setFocusedBlockIdx(blockIdx);
+          setStageState({ open: true, blockIndex: blockIdx });
+        }}
+        onDispatchAnswer={dispatchAnswer}
+      />
+    );
+  };
+
+  const renderTabs = () => {
+    if (views.length === 0) return null;
+    return (
+      <nav className="show-tabs" aria-label="Vistas del hilo en Show">
+        {views.map((view) => {
+          const isActive = activeView?.pane === view.pane;
+          const pending = hasPendingQuestion(view);
+          return (
+            <div
+              key={view.pane}
+              className={`show-tab ${isActive ? 'show-tab--active' : ''}`}
+            >
+              <button
+                type="button"
+                className="show-tab__select"
+                aria-pressed={isActive}
+                onClick={() => setActivePane(view.pane)}
+              >
+                {pending ? (
+                  <span
+                    className="show-pending-dot"
+                    aria-label="Pregunta pendiente"
+                  />
+                ) : null}
+                <span>{view.title}</span>
+              </button>
+              <button
+                type="button"
+                className="show-tab__close"
+                aria-label={`Cerrar vista ${view.title}`}
+                onClick={() => void removeView(view.pane)}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            </div>
+          );
+        })}
+      </nav>
+    );
+  };
+
+  const renderStageOverlay = () => {
+    if (!stageState.open || !displayedView || typeof document === 'undefined') return null;
+    const focusedOnlyBlock =
+      stageState.blockIndex !== null ? displayedView.blocks[stageState.blockIndex] ?? null : null;
+
+    return createPortal(
+      <div
+        className="show-stage-overlay"
+        data-escape-layer="nested"
+        role="dialog"
+        aria-modal="true"
+        aria-label={displayedView.title || 'Show Canvas Focus Stage'}
+        data-testid="show-stage-overlay"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            setStageState({ open: false, blockIndex: null });
+          }
+        }}
+      >
+        <div className="show-stage__card">
+          <header className="show-stage__header">
+            <div className="show-panel__identity">
+              <span className="show-panel__brand-icon">
+                <Presentation size={14} aria-hidden="true" />
+              </span>
+              <div className="show-panel__title-wrap">
+                <h2 className="show-panel__title">{displayedView.title}</h2>
+                <div className="show-panel__meta">
+                  <span className="show-panel__pane-chip">{displayedView.pane}</span>
+                  <span>{formatRelativeTime(displayedView.updatedAt)}</span>
+                  <span>
+                    {focusedOnlyBlock
+                      ? `Bloque ${(stageState.blockIndex ?? 0) + 1} de ${displayedView.blocks.length}`
+                      : `${displayedView.blocks.length} ${
+                          displayedView.blocks.length === 1 ? 'bloque' : 'bloques'
+                        }`}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="show-panel__actions">
+              {renderVersionStrip()}
+              {focusedOnlyBlock ? (
+                <button
+                  type="button"
+                  className="show-btn"
+                  onClick={() => setStageState({ open: true, blockIndex: null })}
+                >
+                  <Layers size={12} aria-hidden="true" />
+                  <span>Ver todos los bloques</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="show-btn show-btn--primary"
+                onClick={() => setStageState({ open: false, blockIndex: null })}
+                data-testid="show-stage-close-btn"
+              >
+                <Minimize2 size={12} aria-hidden="true" />
+                <span>Cerrar (Esc)</span>
+              </button>
+            </div>
+          </header>
+
+          {!focusedOnlyBlock && views.length > 1 ? renderTabs() : null}
+          {renderHistoricalBanner()}
+
+          <div className="show-stage__body">
+            {focusedOnlyBlock && stageState.blockIndex !== null ? (
+              <div className="show-stage__single">
+                {renderBlockFrame(focusedOnlyBlock, stageState.blockIndex, { inStage: true })}
+              </div>
+            ) : (
+              <div className="show-stage__grid">
+                {displayedView.blocks.map((block, idx) =>
+                  renderBlockFrame(block, idx, { inStage: true })
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  };
+
+  return (
+    <div
+      className={`show-panel ${zoomed ? 'show-panel--zoomed' : ''}`}
+      data-testid="show-panel"
+    >
+      <header className="show-panel__header">
+        <div className="show-panel__identity">
+          <span className="show-panel__brand-icon">
+            <Presentation size={14} aria-hidden="true" />
+          </span>
+          <div className="show-panel__title-wrap">
+            <h2 className="show-panel__title">
+              {displayedView ? displayedView.title : 'Show Canvas'}
+            </h2>
+            {displayedView ? (
+              <div className="show-panel__meta">
+                <span className="show-panel__pane-chip">{displayedView.pane}</span>
+                <span>{formatRelativeTime(displayedView.updatedAt)}</span>
+                <span>
+                  {displayedView.blocks.length}{' '}
+                  {displayedView.blocks.length === 1 ? 'bloque' : 'bloques'}
+                </span>
+                {displayedView.blocks.length > 1 ? (
+                  <span
+                    className="show-panel__pos-pill"
+                    data-testid="show-block-position"
+                    title="Navegar bloques con j / k"
+                  >
+                    {`${Math.min(focusedBlockIdx + 1, displayedView.blocks.length)} / ${displayedView.blocks.length}`}
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <div className="show-panel__meta">
+                <span>Lienzo visual de la conversación</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="show-panel__actions">
+          {renderVersionStrip()}
+
+          {activeView ? (
+            <>
+              <button
+                type="button"
+                className="show-btn"
+                onClick={() =>
+                  setStageState((prev) =>
+                    prev.open ? { open: false, blockIndex: null } : { open: true, blockIndex: null }
+                  )
+                }
+                aria-pressed={zoomed}
+                data-testid="show-expand-stage-btn"
+              >
+                {zoomed ? (
+                  <Minimize2 size={12} aria-hidden="true" />
+                ) : (
+                  <Maximize2 size={12} aria-hidden="true" />
+                )}
+                <span>{zoomed ? 'Restablecer' : 'Ampliar'}</span>
+              </button>
+
+              {isBrowserExportable(activeView) ? (
+                <button
+                  type="button"
+                  className="show-btn"
+                  disabled={exportingBrowser}
+                  onClick={() => void handleOpenInBrowser()}
+                  data-testid="show-open-browser-btn"
+                >
+                  <Globe size={12} aria-hidden="true" />
+                  <span>Abrir en navegador</span>
+                </button>
+              ) : null}
+
+              {activeView.url ? (
+                <button
+                  type="button"
+                  className="show-btn show-btn--icon"
+                  aria-label="Abrir URL externa"
+                  title={activeView.url}
+                  onClick={handleOpenExternalUrl}
+                >
+                  <ExternalLink size={12} aria-hidden="true" />
+                </button>
+              ) : null}
+            </>
+          ) : null}
+
+          <button
+            type="button"
+            className="show-btn show-btn--icon"
+            aria-label="Actualizar vistas Show"
+            disabled={loading}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      {renderTabs()}
+      {renderHistoricalBanner()}
+
+      {error ? (
+        <div className="show-toast show-toast--error" role="alert">
+          <span>Error cargando Show: {error}</span>
+          <button type="button" className="show-btn" onClick={() => void refresh()}>
+            Reintentar
+          </button>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div
+          className={`show-toast ${toast.isError ? 'show-toast--error' : ''}`}
+          role="status"
+          data-testid="show-panel-toast"
+        >
+          <span>{toast.message}</span>
+          <div className="show-row">
+            {toast.undeliveredText ? (
+              <>
+                <button
+                  type="button"
+                  className="show-btn"
+                  onClick={() => void handleCopyToastText()}
+                >
+                  {copiedToastText ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  <span>{copiedToastText ? 'Copiado' : 'Copiar'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="show-btn show-btn--primary"
+                  onClick={handleInsertComposer}
+                >
+                  <Send size={12} aria-hidden="true" />
+                  <span>Insertar en chat</span>
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              className="show-btn show-btn--icon"
+              aria-label="Cerrar aviso"
+              onClick={() => setToast(null)}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {!displayedView ? (
+        <div className="show-empty" data-testid="show-panel-empty">
+          <div className="show-empty__icon">
+            <Presentation size={18} aria-hidden="true" />
+          </div>
+          <h3 className="show-empty__title">Sin lienzos en este hilo todavía</h3>
+          <p className="show-empty__desc">
+            Los gráficos, tablas, diagramas, planos vivos, diffs y preguntas interactivas
+            que los agentes dibujen en esta conversación aparecerán aquí automáticamente.
+          </p>
+          <div className="show-empty__prompts" aria-label="Sugerencias rápidas para Show">
+            {EMPTY_QUICK_PROMPTS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="show-empty__chip"
+                onClick={() => handleQuickPromptClick(item.prompt)}
+                data-testid={`show-empty-prompt-${item.id}`}
+              >
+                <Sparkles size={12} aria-hidden="true" />
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="show-panel__body" ref={bodyRef}>
+          {displayedView.blocks.map((block, idx) => renderBlockFrame(block, idx))}
+        </div>
+      )}
+
+      {renderStageOverlay()}
+    </div>
+  );
+};

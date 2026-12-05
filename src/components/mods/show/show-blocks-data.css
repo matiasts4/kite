@@ -1,0 +1,571 @@
+@import './show-blocks-visual.css';
+
+/* Show Canvas Table, Diagram & Blueprint Blocks — crafted native visualizations.
+   Complies with AGENTS.md §1 (4-tier radii), §2 (26/28/32px controls), zero hex/rgb/rgba literals. */
+
+/* 3. ShowTableBlock */
+.show-table__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.show-table__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.show-table__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 160px;
+  max-width: 240px;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--show-stroke);
+  background: var(--glass-field-bg, var(--vl-surface-canvas));
+}
+
+.show-table__search:focus-within { border-color: var(--vl-focus, var(--show-accent)); }
+
+.show-table__search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.show-table__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-row, 28px);
+  padding: 0 9px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--show-stroke);
+  background: var(--show-sub);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.show-table__btn:hover {
+  color: var(--text-primary);
+  border-color: var(--show-stroke-strong);
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--show-sub));
+}
+
+.show-table__btn--ok {
+  color: var(--show-ok);
+  border-color: color-mix(in srgb, var(--show-ok) 45%, transparent);
+}
+
+.show-table__scroll {
+  width: 100%;
+  max-height: 360px;
+  overflow: auto;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--show-stroke);
+  background: color-mix(in srgb, var(--vl-surface-canvas, var(--pane)) 55%, transparent);
+}
+
+.show-table__table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11.5px;
+}
+
+.show-table__col { width: var(--show-col-w, auto); }
+
+.show-table__th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 0;
+  border-bottom: 1px solid var(--show-stroke-strong);
+  background: color-mix(in srgb, var(--glass-sticky-pane-bg, var(--show-raised)) 92%, transparent);
+  backdrop-filter: blur(8px);
+  text-align: left;
+  user-select: none;
+}
+
+.show-table__th-inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 10px;
+}
+
+.show-table__sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.show-table__sort-btn:hover,
+.show-table__sort-btn--active { color: var(--text-primary); }
+
+.show-table__th-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.show-table__resizer {
+  position: absolute;
+  top: 3px;
+  right: 0;
+  bottom: 3px;
+  width: 6px;
+  cursor: col-resize;
+  border-right: 2px solid transparent;
+}
+
+.show-table__resizer:hover { border-right-color: var(--show-accent); }
+
+.show-table__tr {
+  border-bottom: 1px solid color-mix(in srgb, var(--show-stroke) 55%, transparent);
+  transition: background-color 120ms ease;
+}
+
+.show-table__tr:nth-child(even) {
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+}
+
+.show-table__tr:hover {
+  background: color-mix(in srgb, var(--show-accent) 6%, transparent);
+}
+
+.show-table__td {
+  padding: 6px 10px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.show-table__td--num,
+.show-table__sort-btn--num {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.show-table__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted, var(--text-secondary));
+}
+
+/* 4 & 5. ShowDiagramBlock & ShowBlueprintBlock */
+.show-diagram__copy-btn {
+  height: var(--vl-control-sm, 26px);
+}
+
+.show-diagram__canvas {
+  width: 100%;
+  max-height: 360px;
+  overflow: auto;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--show-stroke);
+  background-color: color-mix(in srgb, var(--vl-surface-canvas, var(--pane)) 68%, transparent);
+  background-image: radial-gradient(color-mix(in srgb, var(--text-primary) 14%, transparent) 1px, transparent 1px);
+  background-size: 16px 16px;
+  padding: 10px;
+  box-sizing: border-box;
+  cursor: grab;
+  user-select: none;
+}
+
+.show-diagram__canvas--panning {
+  cursor: grabbing;
+}
+
+.show-stage__body .show-table__scroll,
+.show-stage__body .show-diagram__canvas {
+  max-height: min(68vh, 680px);
+}
+
+.show-diagram__svg {
+  display: block;
+  margin: 0 auto;
+}
+
+.show-diagram__svg--fit {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+}
+
+.show-stage__body .show-diagram__svg--fit {
+  width: auto;
+  max-width: 100%;
+  max-height: min(60vh, 560px);
+  height: auto;
+}
+
+.show-diagram__edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-secondary) 58%, transparent);
+  stroke-width: 1.5;
+  transition: stroke 140ms ease, opacity 140ms ease;
+}
+
+.show-diagram__edge--dashed { stroke-dasharray: 5 4; }
+.show-diagram__edge--active { stroke: var(--show-accent); stroke-width: 2; }
+.show-diagram__edge--dim { opacity: 0.35; }
+.show-diagram__arrow-head { fill: color-mix(in srgb, var(--text-secondary) 76%, transparent); }
+
+.show-diagram__edge-pill {
+  fill: var(--vl-surface-raised, var(--pane));
+  stroke: var(--show-stroke-strong);
+  stroke-width: 1;
+}
+
+.show-diagram__edge-label {
+  fill: var(--text-primary);
+  font-size: 10px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.show-diagram__node-shape {
+  fill: var(--vl-surface-raised, var(--pane));
+  stroke: var(--show-stroke-strong);
+  stroke-width: 1.4;
+  filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--bg, var(--pane)) 28%, transparent));
+  transition: stroke 140ms ease, fill 140ms ease;
+}
+
+.show-diagram__status-circle {
+  fill: var(--show-ok);
+  stroke: var(--vl-surface-raised, var(--pane));
+  stroke-width: 1.4;
+}
+
+.show-diagram__status-check {
+  fill: none;
+  stroke: var(--vl-surface-raised, var(--pane));
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.show-diagram__status-dot {
+  fill: var(--show-accent);
+  stroke: var(--vl-surface-raised, var(--pane));
+  stroke-width: 1.4;
+}
+
+.show-diagram__node--done .show-diagram__node-shape {
+  fill: color-mix(in srgb, var(--show-ok) 11%, var(--vl-surface-raised, var(--pane)));
+  stroke: color-mix(in srgb, var(--show-ok) 58%, transparent);
+}
+
+.show-diagram__node--active .show-diagram__node-shape {
+  fill: color-mix(in srgb, var(--show-accent) 13%, var(--vl-surface-raised, var(--pane)));
+  stroke: var(--show-accent);
+  stroke-width: 1.8;
+}
+
+.show-diagram__node--todo .show-diagram__node-shape {
+  fill: var(--show-sub);
+  stroke-dasharray: 4 3;
+}
+
+.show-diagram__node--error .show-diagram__node-shape {
+  fill: color-mix(in srgb, var(--show-danger) 12%, var(--vl-surface-raised, var(--pane)));
+  stroke: var(--show-danger);
+}
+
+.show-diagram__node--selected .show-diagram__node-shape {
+  stroke: var(--vl-focus, var(--show-accent));
+  stroke-width: 2.2;
+}
+
+.show-diagram__node-halo {
+  fill: none;
+  stroke: color-mix(in srgb, var(--show-accent) 34%, transparent);
+  stroke-width: 3.5;
+  animation: show-pulse 2s ease-in-out infinite;
+}
+
+.show-diagram__node-title {
+  fill: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.show-diagram__node-sub {
+  fill: var(--text-muted, var(--text-secondary));
+  font-size: 10px;
+  text-anchor: middle;
+}
+
+.show-diagram__node-btn { cursor: pointer; }
+
+.show-seq__actor-box {
+  fill: var(--vl-surface-raised, var(--pane));
+  stroke: var(--show-stroke-strong);
+  stroke-width: 1.3;
+}
+
+.show-seq__lifeline {
+  stroke: color-mix(in srgb, var(--text-primary) 18%, transparent);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 4;
+}
+
+.show-seq__msg-line {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+}
+
+.show-seq__msg-line--reply { stroke-dasharray: 5 3; }
+
+.show-seq__note-box {
+  fill: color-mix(in srgb, var(--show-warn) 10%, var(--vl-surface-raised, var(--pane)));
+  stroke: color-mix(in srgb, var(--show-warn) 42%, transparent);
+  stroke-width: 1;
+}
+
+/* Blueprint living-plan additions */
+.show-blueprint__brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--show-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--show-accent) 34%, transparent);
+  color: var(--show-accent);
+  flex-shrink: 0;
+}
+
+.show-blueprint__meta {
+  font-size: 11px;
+  color: var(--text-muted, var(--text-secondary));
+}
+
+.show-blueprint__status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.show-blueprint__legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.show-blueprint__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.show-blueprint__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  display: inline-block;
+}
+
+.show-blueprint__dot--done { background: var(--show-ok); }
+.show-blueprint__dot--active { background: var(--show-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--show-accent) 22%, transparent); }
+.show-blueprint__dot--todo { border: 1.5px solid var(--text-muted, var(--text-secondary)); }
+
+.show-blueprint__progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 140px;
+  max-width: 240px;
+}
+
+.show-blueprint__progress-track {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  overflow: hidden;
+}
+
+.show-blueprint__progress-fill {
+  display: block;
+  height: 100%;
+  width: var(--show-progress, 0%);
+  border-radius: var(--pill-radius, 9999px);
+  background: linear-gradient(90deg, var(--show-accent), var(--show-ok));
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.show-blueprint__progress-pct {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.show-blueprint__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--show-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--show-accent) 6%, var(--show-sub));
+}
+
+.show-blueprint__composer-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.show-blueprint__composer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.show-blueprint__composer-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: var(--vl-control-md, 32px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--show-stroke-strong);
+  background: var(--glass-field-bg, var(--vl-surface-canvas));
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.show-blueprint__composer-input:focus {
+  outline: 2px solid var(--vl-focus, var(--show-accent));
+  outline-offset: 1px;
+}
+
+.show-blueprint__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--show-stroke);
+  background: var(--show-sub);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.show-blueprint__btn--primary {
+  border-color: color-mix(in srgb, var(--show-accent) 48%, transparent);
+  background: color-mix(in srgb, var(--show-accent) 18%, transparent);
+  color: var(--text-primary);
+}
+
+.show-blueprint__btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--show-accent) 28%, transparent);
+}
+
+.show-blueprint__btn:disabled { opacity: 0.48; cursor: default; }
+
+.show-blueprint__error {
+  margin: 0;
+  font-size: 11px;
+  color: var(--show-danger);
+}
+
+.show-diagram__fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px dashed var(--show-stroke-strong);
+  background: var(--show-sub);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.show-diagram__fallback-code {
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--glass-code-bg, var(--vl-surface-canvas));
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  overflow-x: auto;
+  color: var(--text-primary);
+}
+
+.show-zoom-btn:focus-visible,
+.show-chart__legend-pill:focus-visible,
+.show-chart__donut-row:focus-visible,
+.show-table__btn:focus-visible,
+.show-table__sort-btn:focus-visible,
+.show-blueprint__btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--show-accent));
+  outline-offset: 1px;
+}
+
+@keyframes show-pulse {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .show-diagram__node-halo { animation: none; }
+  .show-blueprint__progress-fill,
+  .show-stats__tile,
+  .show-chart__legend-pill,
+  .show-chart__bar,
+  .show-chart__donut-arc { transition: none; }
+}

@@ -1,36 +1,42 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+  DEFAULT_TABS,
   TAB_CONFIGS,
   STANDARD_MENU_TABS,
   STORAGE_KEY_TABS,
   loadInitialTabs,
   persistTabs,
   resolveTabDef,
+  createTerminalDockTab,
+  collectTerminalSessionIds,
   type DockTabItem,
 } from './dockConfig';
 
-describe('dockConfig subagents registration', () => {
+describe('dockConfig agents anchor registration & migration', () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
-  it('registers subagents in TAB_CONFIGS and STANDARD_MENU_TABS with Ctrl+Alt+S shortcut', () => {
-    expect(TAB_CONFIGS.subagents).toBeDefined();
-    expect(TAB_CONFIGS.subagents.label).toBe('Subagents');
-    expect(TAB_CONFIGS.subagents.closable).toBe(true);
+  it('pins agents as the non-closable default anchor tab with Ctrl+Alt+S tooltip and removes dashboard', () => {
+    expect(DEFAULT_TABS).toEqual([{ id: 'agents', kind: 'agents' }]);
+    expect(TAB_CONFIGS.dashboard).toBeUndefined();
+    expect(TAB_CONFIGS.subagents).toBeUndefined();
+    expect(TAB_CONFIGS.agents).toBeDefined();
+    expect(TAB_CONFIGS.agents.label).toBe('Agents');
+    expect(TAB_CONFIGS.agents.closable).toBe(false);
+    expect(TAB_CONFIGS.agents.tooltip).toContain('Ctrl+Alt+S');
 
-    const menuEntry = STANDARD_MENU_TABS.find((t) => t.kind === 'subagents');
-    expect(menuEntry).toBeDefined();
-    expect(menuEntry?.label).toBe('Subagents');
-    expect(menuEntry?.shortcut).toBe('Ctrl+Alt+S');
+    expect(STANDARD_MENU_TABS.some((t) => (t.kind as string) === 'dashboard')).toBe(false);
+    expect(STANDARD_MENU_TABS.some((t) => (t.kind as string) === 'subagents')).toBe(false);
   });
 
-  it('restores persisted subagents tab from localStorage', () => {
+  it('migrates persisted dashboard and subagents tabs from localStorage into a single pinned agents tab', () => {
     localStorage.setItem(
       STORAGE_KEY_TABS,
       JSON.stringify({
         tabs: [
           { id: 'dashboard', kind: 'dashboard' },
+          { id: 'diffs', kind: 'diffs' },
           { id: 'subagents', kind: 'subagents' },
         ],
         selectedId: 'subagents',
@@ -38,8 +44,28 @@ describe('dockConfig subagents registration', () => {
     );
 
     const restored = loadInitialTabs();
-    expect(restored.tabs.some((t) => t.kind === 'subagents')).toBe(true);
-    expect(restored.activeTabId).toBe('subagents');
+    expect(restored.tabs.map((t) => ({ id: t.id, kind: t.kind }))).toEqual([
+      { id: 'agents', kind: 'agents' },
+      { id: 'diffs', kind: 'diffs' },
+    ]);
+    expect(restored.activeTabId).toBe('agents');
+  });
+
+  it('maps legacy dashboard selectedId to agents on restore', () => {
+    localStorage.setItem(
+      STORAGE_KEY_TABS,
+      JSON.stringify({
+        tabs: [
+          { id: 'dashboard', kind: 'dashboard' },
+          { id: 'files', kind: 'files' },
+        ],
+        selectedId: 'dashboard',
+      }),
+    );
+
+    const restored = loadInitialTabs();
+    expect(restored.tabs.map((t) => t.id)).toEqual(['agents', 'files']);
+    expect(restored.activeTabId).toBe('agents');
   });
 });
 
@@ -50,7 +76,7 @@ describe('dockConfig sidecar and mcp-app schema v5 persistence', () => {
 
   it('persists schemaVersion 5 and restores sidecar and mcp-app tabs', () => {
     const tabs: DockTabItem[] = [
-      { id: 'dashboard', kind: 'dashboard' },
+      { id: 'agents', kind: 'agents' },
       {
         id: 'sidecar:android-cli-plugin/device-hub',
         kind: 'sidecar',
@@ -101,7 +127,7 @@ describe('dockConfig sidecar and mcp-app schema v5 persistence', () => {
     });
   });
 
-  it('skips malformed sidecar and mcp-app entries on load while keeping dashboard', () => {
+  it('skips malformed sidecar and mcp-app entries on load while keeping agents anchor', () => {
     localStorage.setItem(
       STORAGE_KEY_TABS,
       JSON.stringify({
@@ -115,8 +141,8 @@ describe('dockConfig sidecar and mcp-app schema v5 persistence', () => {
     );
 
     const restored = loadInitialTabs();
-    expect(restored.tabs).toEqual([{ id: 'dashboard', kind: 'dashboard' }]);
-    expect(restored.activeTabId).toBe('dashboard');
+    expect(restored.tabs).toEqual([{ id: 'agents', kind: 'agents' }]);
+    expect(restored.activeTabId).toBe('agents');
   });
 
   it('resolves dynamic labels, tooltips, and icons for sidecar and mcp-app tabs', () => {
@@ -151,5 +177,72 @@ describe('dockConfig sidecar and mcp-app schema v5 persistence', () => {
     expect(mcpDef.tooltip).toBe('show_radar (weather)');
     expect(mcpDef.closable).toBe(true);
     expect(mcpDef.renderIcon()).toBeTruthy();
+  });
+
+  it('derives menu tabs, valid kinds, and tab configs directly from builtInPanelRegistry', async () => {
+    const { VALID_TAB_KINDS } = await import('./dockConfig');
+    const { builtInPanelRegistry } = await import('../../lib/panels/builtInPanels');
+
+    expect(STANDARD_MENU_TABS.map((t) => t.kind)).toEqual(
+      builtInPanelRegistry.getStandardMenuPanels().map((p) => p.kind)
+    );
+    expect(Array.from(VALID_TAB_KINDS).sort()).toEqual(
+      Array.from(builtInPanelRegistry.getValidTabKinds()).sort()
+    );
+  });
+
+  it('creates sequential multi-instance terminal tabs and round-trips them through storage', () => {
+    const first = createTerminalDockTab(DEFAULT_TABS, { sessionId: 'dock-term-1' });
+    expect(first).toMatchObject({
+      id: 'terminal:dock-term-1',
+      kind: 'terminal',
+      title: 'Terminal',
+      terminalSessionId: 'dock-term-1',
+      terminalEngine: 'powershell',
+    });
+
+    const second = createTerminalDockTab([...DEFAULT_TABS, first], {
+      sessionId: 'dock-term-2',
+      engine: 'gentle-shell',
+    });
+    expect(second).toMatchObject({
+      id: 'terminal:dock-term-2',
+      kind: 'terminal',
+      title: 'Terminal 2',
+      terminalSessionId: 'dock-term-2',
+      terminalEngine: 'gentle-shell',
+    });
+
+    const third = createTerminalDockTab([...DEFAULT_TABS, first, second], {
+      sessionId: 'dock-term-3',
+    });
+    expect(third.title).toBe('Terminal 3');
+
+    // Closing Terminal 2 reuses the lowest available sequential label on the next creation
+    const reused = createTerminalDockTab([...DEFAULT_TABS, first, third], {
+      sessionId: 'dock-term-4',
+    });
+    expect(reused.title).toBe('Terminal 2');
+
+    const tabs: DockTabItem[] = [...DEFAULT_TABS, first, second];
+    expect(collectTerminalSessionIds(tabs)).toEqual(['dock-term-1', 'dock-term-2']);
+
+    persistTabs(tabs, second.id);
+    const restored = loadInitialTabs();
+    expect(restored.activeTabId).toBe(second.id);
+    expect(restored.tabs.filter((t) => t.kind === 'terminal')).toEqual([
+      expect.objectContaining({
+        id: 'terminal:dock-term-1',
+        title: 'Terminal',
+        terminalSessionId: 'dock-term-1',
+        terminalEngine: 'powershell',
+      }),
+      expect.objectContaining({
+        id: 'terminal:dock-term-2',
+        title: 'Terminal 2',
+        terminalSessionId: 'dock-term-2',
+        terminalEngine: 'gentle-shell',
+      }),
+    ]);
   });
 });

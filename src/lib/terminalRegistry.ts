@@ -73,7 +73,6 @@ function setBoundedMapEntry<K, V>(
 
 // Timing constants (ms) for terminalRuntime & paneActivity
 const SETTLE_DELAY_MS = 2000; // Silence required before evaluating if agent is paused at user prompt
-const QUIET_IDLE_MS = 6000;   // Silence threshold to transition from completed turn to idle
 
 interface InternalSessionTracker {
   sessionId: string;
@@ -82,11 +81,19 @@ interface InternalSessionTracker {
   settleTimer: any | null;
   state: 'waitingForYou' | 'working' | 'done' | 'idle' | 'exited';
   sawWorking?: boolean;
+  hasSeenPrompt?: boolean;
   alias?: string;
   latestLine: string | null;
   engine: string;
   who: string | null;
   title: string;
+}
+
+const PLAIN_SHELL_ENGINES = new Set(['', 'terminal', 'powershell', 'cmd', 'bash', 'zsh', 'sh', 'pwsh']);
+
+export function isPlainShellEngine(engine?: string | null): boolean {
+  const norm = (engine ?? '').trim().toLowerCase();
+  return PLAIN_SHELL_ENGINES.has(norm);
 }
 
 const sessionStates = new Map<string, InternalSessionTracker>();
@@ -253,24 +260,37 @@ export function hasWorkingMarkers(text: string): boolean {
     return true;
   }
 
-  // 2. Action verbs across Antigravity, Claude Code, Codex, Grok, OpenCode
+  // 2. Action verbs across Antigravity, Claude Code, Codex, Grok, OpenCode (EN + ES)
   if (
     lower.includes('analyzing') ||
+    lower.includes('analizando') ||
     lower.includes('searching') ||
+    lower.includes('buscando') ||
     lower.includes('writing') ||
+    lower.includes('escribiendo') ||
     lower.includes('editing') ||
+    lower.includes('editando') ||
     lower.includes('executing') ||
+    lower.includes('ejecutando') ||
     lower.includes('generating') ||
+    lower.includes('generando') ||
     lower.includes('installing') ||
     lower.includes('building') ||
     lower.includes('compiling') ||
+    lower.includes('compilando') ||
     lower.includes('inspecting') ||
     lower.includes('evaluating') ||
     lower.includes('calling tool') ||
     lower.includes('tool call') ||
+    lower.includes('running tool') ||
     lower.includes('fetching') ||
     lower.includes('testing') ||
-    lower.includes('applying edit')
+    lower.includes('probando') ||
+    lower.includes('applying edit') ||
+    lower.includes('patching') ||
+    lower.includes('processing') ||
+    lower.includes('working…') ||
+    lower.includes('working...')
   ) {
     return true;
   }
@@ -281,7 +301,7 @@ export function hasWorkingMarkers(text: string): boolean {
   }
 
   // 3. Spinner glyphs (active dynamic animation frames)
-  if (/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]/.test(text)) {
+  if (/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒◴◷◶◵]/.test(text)) {
     return true;
   }
 
@@ -703,19 +723,24 @@ export function recordTerminalOutput(
     // Keep resting state intact, do not start bounce settle timer
   } else {
     const hasWork = hasWorkingMarkers(clean);
+    const substantiveReplyBurst =
+      Boolean(tracker.hasSeenPrompt) &&
+      !isPlainShellEngine(tracker.engine) &&
+      !isChromeFooterLine(clean) &&
+      Boolean(meaningful && meaningful.length >= 24);
+
     if (tracker.state === 'working') {
       // While already working, continue in working state
       tracker.sawWorking = true;
       tracker.state = 'working';
-    } else if (hasWork && !isChromeFooterLine(clean) && !clean.trim().endsWith('>')) {
-      // Transition to working only on bona-fide active work indicators
+    } else if ((hasWork && !isChromeFooterLine(clean) && !clean.trim().endsWith('>')) || substantiveReplyBurst) {
+      // Transition to working on bona-fide active work indicators or post-prompt agent output
       tracker.sawWorking = true;
       tracker.state = 'working';
     }
 
-    // Fast-path prompt detection: if incoming output clearly contains an active prompt
-    // (e.g. `>` or `❯` or `$` or `?`), transition immediately to waitingForYou so listeners
-    // and flight animations don't have to wait for the 2s debounced settle timer!
+    // Fast-path prompt readiness: emit kite:terminal-ready without misclassifying a normal
+    // closing/boot prompt as a blocked approval (`waitingForYou`).
     const cleanTrimmed = clean.trim();
     const isPromptMarker =
       cleanTrimmed.endsWith('>') ||
@@ -725,7 +750,9 @@ export function recordTerminalOutput(
       isWaitingForUserInput(tracker.rollingBuffer);
 
     if (isPromptMarker && tracker.state !== 'working') {
-      tracker.state = 'waitingForYou';
+      tracker.hasSeenPrompt = true;
+      const blocked = isBlockedOnQuestionOrApproval(tracker.rollingBuffer);
+      tracker.state = blocked ? 'waitingForYou' : tracker.sawWorking ? 'done' : 'idle';
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('kite:terminal-ready', { detail: { sessionId } })
@@ -734,7 +761,8 @@ export function recordTerminalOutput(
     }
 
     // State Transition Rule 2: Debounced Settle
-    // Once output stops for SETTLE_DELAY_MS (2000ms), evaluate whether agent is waiting on user input or done
+    // Once output stops for SETTLE_DELAY_MS (2000ms), classify strictly:
+    // blocked approval/question -> 'waitingForYou'; completed turn -> 'done'; otherwise -> 'idle'.
     tracker.settleTimer = setTimeout(() => {
       const currentTracker = sessionStates.get(sessionId);
       if (!currentTracker || exitedSessionIds.has(sessionId)) return;
@@ -742,8 +770,16 @@ export function recordTerminalOutput(
       const timeSinceOutput = Date.now() - currentTracker.lastOutputAt;
       if (timeSinceOutput < SETTLE_DELAY_MS - 100) return;
 
-      const waiting = isWaitingForUserInput(currentTracker.rollingBuffer);
-      const nextState = waiting ? 'waitingForYou' : timeSinceOutput >= QUIET_IDLE_MS ? 'idle' : 'done';
+      const blocked = isBlockedOnQuestionOrApproval(currentTracker.rollingBuffer);
+      const hasPrompt = isWaitingForUserInput(currentTracker.rollingBuffer);
+      if (hasPrompt) {
+        currentTracker.hasSeenPrompt = true;
+      }
+      const nextState: ActiveAgentTerminal['state'] = blocked
+        ? 'waitingForYou'
+        : currentTracker.sawWorking
+          ? 'done'
+          : 'idle';
 
       if (currentTracker.state !== nextState) {
         currentTracker.state = nextState;
@@ -760,7 +796,7 @@ export function recordTerminalOutput(
         };
         terminalsMap.set(sessionId, updatedTerm);
         notifyTerminalUpdate(updatedTerm);
-        if (nextState === 'waitingForYou' && typeof window !== 'undefined') {
+        if ((hasPrompt || nextState === 'waitingForYou' || nextState === 'done') && typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('kite:terminal-ready', { detail: { sessionId } })
           );
@@ -1023,6 +1059,100 @@ export function markTerminalPromptInjected(sessionId: string): void {
     terminalsMap.set(sessionId, updatedTerm);
     notifyTerminalUpdate(updatedTerm);
   }
+}
+
+/**
+ * Records that the user submitted input (Enter) in an agent terminal so the
+ * turn enters 'working' reliably even when the CLI prints no magic spinner keywords.
+ */
+export function markTerminalInputSubmitted(
+  sessionId: string,
+  meta?: {
+    engine?: string | null;
+    workspaceId?: string | null;
+    workspaceName?: string;
+    title?: string;
+    agentName?: string;
+  },
+): void {
+  if (!sessionId || exitedSessionIds.has(sessionId)) return;
+  const existingTracker = sessionStates.get(sessionId);
+  const existingTerm = terminalsMap.get(sessionId);
+  const resolvedEngine = existingTracker?.engine || existingTerm?.engine || meta?.engine || '';
+  if (isPlainShellEngine(resolvedEngine)) return;
+
+  const normEngine = normalizeTerminalEngine(resolvedEngine);
+  const now = Date.now();
+  let tracker = existingTracker;
+  if (!tracker) {
+    const detected = detectEngineFromText('', normEngine);
+    tracker = {
+      sessionId,
+      rollingBuffer: '',
+      lastOutputAt: now,
+      settleTimer: null,
+      state: 'working',
+      sawWorking: true,
+      hasSeenPrompt: true,
+      alias: meta?.agentName || undefined,
+      latestLine: null,
+      engine: normEngine,
+      who: meta?.agentName || existingTerm?.who || detected.who,
+      title: meta?.title || existingTerm?.title || detected.title,
+    };
+    sessionStates.set(sessionId, tracker);
+  } else {
+    if (tracker.settleTimer) {
+      clearTimeout(tracker.settleTimer);
+      tracker.settleTimer = null;
+    }
+    tracker.sawWorking = true;
+    tracker.hasSeenPrompt = true;
+    tracker.state = 'working';
+    tracker.lastOutputAt = now;
+  }
+
+  const updatedTerm: ActiveAgentTerminal = {
+    sessionId,
+    workspaceId: meta?.workspaceId ?? existingTerm?.workspaceId ?? null,
+    workspaceName: meta?.workspaceName ?? existingTerm?.workspaceName ?? 'Workspace',
+    engine: tracker.engine,
+    title: tracker.title,
+    who: tracker.who,
+    state: 'working',
+    latestLine: tracker.latestLine,
+    branch: existingTerm?.branch ?? null,
+    updatedAt: now,
+  };
+  terminalsMap.set(sessionId, updatedTerm);
+  notifyTerminalUpdate(updatedTerm);
+}
+
+/**
+ * Marks a finished ('done') agent terminal as read/seen by the user, clearing
+ * its solid green unread dot back to 'idle'.
+ */
+export function markTerminalRead(sessionId: string): boolean {
+  if (!sessionId) return false;
+  const tracker = sessionStates.get(sessionId);
+  const term = terminalsMap.get(sessionId);
+  const isDone = tracker?.state === 'done' || term?.state === 'done';
+  if (!isDone) return false;
+
+  if (tracker) {
+    tracker.state = 'idle';
+    tracker.sawWorking = false;
+  }
+  if (term) {
+    const updatedTerm: ActiveAgentTerminal = {
+      ...term,
+      state: 'idle',
+      updatedAt: Date.now(),
+    };
+    terminalsMap.set(sessionId, updatedTerm);
+    notifyTerminalUpdate(updatedTerm);
+  }
+  return true;
 }
 
 

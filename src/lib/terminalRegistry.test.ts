@@ -9,6 +9,8 @@ import {
   isTerminalReadyForInput,
   waitForTerminalReady,
   markTerminalPromptInjected,
+  markTerminalInputSubmitted,
+  markTerminalRead,
   recordTerminalOutput,
   getActiveAgentTerminals,
   resetTerminalExitStatus,
@@ -173,6 +175,55 @@ describe('terminalRegistry — Prompt readiness & startup decontamination', () =
         (window as any).__TAURI_INTERNALS__ = prevTauriInternals;
       }
       invokeSpy.mockRestore();
+    }
+  });
+
+  it('tracks agent turn submission -> working -> done on closing prompt and clears to idle via markTerminalRead', () => {
+    vi.useFakeTimers();
+    try {
+      const sid = 'agent-turn-done-test';
+      registerSpawnedTerminal(sid, { engine: 'claude-code', who: 'Claude Code', workspaceId: 'ws-1' });
+      recordTerminalOutput(sid, 'Welcome to Claude Code\n❯ ', { engine: 'claude-code', workspaceId: 'ws-1' });
+
+      // Fresh boot at prompt is idle (not waitingForYou / blocked)
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.state).toBe('idle');
+
+      // Submitting user input enters working even if output has no magic keywords
+      markTerminalInputSubmitted(sid, { engine: 'claude-code', workspaceId: 'ws-1' });
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.state).toBe('working');
+
+      // Agent replies cleanly and returns to prompt
+      recordTerminalOutput(sid, 'Updated auth middleware and fixed the edge case.\n❯ ', {
+        engine: 'claude-code',
+        workspaceId: 'ws-1',
+      });
+      vi.advanceTimersByTime(2200);
+
+      // Settles into 'done' (solid green unread dot), NOT 'waitingForYou'
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.state).toBe('done');
+
+      // Focusing/reading the terminal clears 'done' -> 'idle'
+      expect(markTerminalRead(sid)).toBe(true);
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.state).toBe('idle');
+      expect(markTerminalRead(sid)).toBe(false);
+
+      // Real confirmation prompt settles into 'waitingForYou'
+      markTerminalInputSubmitted(sid, { engine: 'claude-code', workspaceId: 'ws-1' });
+      recordTerminalOutput(sid, 'Apply database migration now? (y/n)', {
+        engine: 'claude-code',
+        workspaceId: 'ws-1',
+      });
+      vi.advanceTimersByTime(2200);
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.state).toBe('waitingForYou');
+
+      // Plain shells stay ignored by markTerminalInputSubmitted
+      const shellSid = 'plain-shell-test';
+      markTerminalInputSubmitted(shellSid, { engine: 'powershell', workspaceId: 'ws-1' });
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === shellSid)).toBeUndefined();
+
+      markTerminalExited(sid);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

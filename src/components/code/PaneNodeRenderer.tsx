@@ -211,15 +211,11 @@ export const PaneNodeRenderer: React.FC<PaneNodeRendererProps> = ({
                 title={occupant.label}
                 isFocused={isFocused}
                 onStatusChange={(status) => {
-                  const mapped: TerminalStatus =
-                    status === 'running' || status === 'connecting'
-                      ? 'working'
-                      : status === 'exited'
-                      ? 'done'
-                      : status === 'terminated'
-                      ? 'failed'
-                      : 'idle';
-                  onSetTerminalStatus(occupant.sessionId, mapped);
+                  if (status === 'terminated') {
+                    onSetTerminalStatus(occupant.sessionId, 'failed');
+                  } else if (status === 'exited') {
+                    onSetTerminalStatus(occupant.sessionId, 'idle');
+                  }
                 }}
               />
             )

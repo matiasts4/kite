@@ -1,0 +1,280 @@
+/* ==========================================================================
+   Kite Code — Bottom Drawer Host (5-Region Shell Grid)
+   Follows AGENTS.md §1–§2: semantic surface tokens, 4-tier radii, 3-tier
+   control heights (26px compact actions, 32px header/peek strip).
+   ========================================================================== */
+
+.bottom-drawer-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--pane);
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  overflow: visible;
+  z-index: 3;
+}
+
+.bottom-drawer-host--peek {
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  max-height: var(--vl-control-md, 32px);
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 92%, transparent);
+}
+
+.bottom-drawer-host--open {
+  min-height: 140px;
+  max-height: 55vh;
+}
+
+.bottom-drawer-host--resizing {
+  user-select: none;
+}
+
+/* Top ns-resize drag grip centered over the 1px hairline top seam */
+.bottom-drawer__grip {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  outline: none;
+}
+
+.bottom-drawer__grip::after {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 1px;
+  background: transparent;
+  transition: background-color 120ms ease, height 120ms ease;
+}
+
+.bottom-drawer__grip:hover::after {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.bottom-drawer__grip:active::after,
+.bottom-drawer__grip[data-dragging='true']::after,
+.bottom-drawer__grip:focus-visible::after {
+  height: 2px;
+  background: var(--accent);
+}
+
+.bottom-drawer__drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  cursor: ns-resize;
+  user-select: none;
+}
+
+/* Shared 32px header / peek-strip bar */
+.bottom-drawer__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 8px;
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 90%, transparent);
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.bottom-drawer-host--open > .bottom-drawer__bar {
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+}
+
+.bottom-drawer__tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bottom-drawer__tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.bottom-drawer__empty-label {
+  font-size: var(--text-caption, 11.5px);
+  color: var(--text-secondary);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+.bottom-drawer__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  background: transparent;
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.bottom-drawer__tab:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.bottom-drawer__tab--selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text-primary);
+}
+
+.bottom-drawer__tab-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  background: transparent;
+  color: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bottom-drawer__tab-select:focus-visible,
+.bottom-drawer__tab-close:focus-visible,
+.bottom-drawer__action-btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.bottom-drawer__tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.bottom-drawer__tab-close:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+/* Trailing compact controls */
+.bottom-drawer__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  position: relative;
+}
+
+.bottom-drawer__action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.bottom-drawer__action-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.bottom-drawer__action-btn--on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+/* Upward add-panel popover menu */
+.bottom-drawer__menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 184px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--card-radius, var(--vl-radius-lg, 12px));
+  border: 1px solid var(--vl-stroke);
+  background: var(--menu-plate, var(--pane));
+  box-shadow: var(--vl-shadow-overlay);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bottom-drawer__menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-row, 12px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.bottom-drawer__menu-row:hover {
+  background: var(--hover-fill);
+}
+
+/* Open drawer body */
+.bottom-drawer__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--pane);
+}
+
+.bottom-drawer__fallback {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 12px);
+  padding: 12px;
+}

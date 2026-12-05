@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Waypoints } from 'lucide-react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { ChevronRight, Waypoints } from 'lucide-react';
 import type { GlobalSubagentEntry } from '../../../lib/ipc/chat';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
@@ -30,10 +30,30 @@ interface ThreadSubagentGroup {
   parentProvider: string | null;
   parentModelLabel: string | null;
   activeCount: number;
+  waitingCount: number;
   entries: GlobalSubagentEntry[];
 }
 
-/** Unified cross-thread overview grouping subagents under their parent orchestrator threads. */
+const MemoGlobalSubagentCard = React.memo<{
+  entry: GlobalSubagentEntry;
+  stopping: boolean;
+  onInspect: (entry: GlobalSubagentEntry) => void;
+  onStop: (entry: GlobalSubagentEntry) => void;
+}>(({ entry, stopping, onInspect, onStop }) => {
+  const handleInspect = useCallback(() => onInspect(entry), [entry, onInspect]);
+  const handleStop = useCallback(() => onStop(entry), [entry, onStop]);
+  return (
+    <SubagentRunCard
+      run={entry.run}
+      hasPendingApproval={Boolean(entry.hasPendingApproval)}
+      stopping={stopping}
+      onInspect={handleInspect}
+      onStop={handleStop}
+    />
+  );
+});
+
+/** Unified cross-thread overview grouping subagents under collapsed-by-default parent orchestrator threads. */
 export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
   workspaceId,
   selectedThreadId = null,
@@ -51,6 +71,16 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'live'>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<'all' | 'current'>('all');
+  const [expandedThreadIds, setExpandedThreadIds] = useState<Set<string>>(() => new Set());
+
+  const handleToggleGroup = useCallback((threadId: string) => {
+    setExpandedThreadIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
+  }, []);
 
   const hasCurrentWorkspaceRuns = useMemo(
     () => Boolean(workspaceId && entries.some((e) => e.workspaceId === workspaceId)),
@@ -123,11 +153,15 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
               ? formatInspectorModelName(entry.parentModel, entry.parentProvider)
               : null,
           activeCount: 0,
+          waitingCount: 0,
           entries: [],
         };
         map.set(entry.threadId, group);
       }
-      if (entry.hasPendingApproval || isRunBlocked(entry.run.status) || isRunActive(entry.run.status)) {
+      if (entry.hasPendingApproval || isRunBlocked(entry.run.status)) {
+        group.waitingCount += 1;
+        group.activeCount += 1;
+      } else if (isRunActive(entry.run.status)) {
         group.activeCount += 1;
       }
       group.entries.push(entry);
@@ -283,6 +317,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
         <div className="subagent-global__groups">
           {groups.map((group) => {
             const isCurrentThread = selectedThreadId === group.threadId;
+            const isExpanded = expandedThreadIds.has(group.threadId);
             return (
               <section
                 key={group.threadId}
@@ -313,29 +348,57 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                     {group.parentModelLabel && (
                       <span className="subagent-badge">{group.parentModelLabel}</span>
                     )}
-                    <span className="subagent-global__group-count">
-                      {group.activeCount > 0
-                        ? `${group.activeCount} live · ${group.entries.length}`
-                        : `${group.entries.length} ${group.entries.length === 1 ? 'run' : 'runs'}`}
-                    </span>
+                    {group.waitingCount > 0 && (
+                      <span className="subagent-badge subagent-badge--waiting">
+                        {group.waitingCount} waiting
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className={`subagent-global__expand-btn${
+                        isExpanded ? ' subagent-global__expand-btn--open' : ''
+                      }`}
+                      data-testid="global-subagent-group-toggle"
+                      aria-expanded={isExpanded}
+                      aria-label={
+                        isExpanded
+                          ? `Collapse sub-agents for ${group.threadTitle}`
+                          : `Expand sub-agents for ${group.threadTitle}`
+                      }
+                      onClick={() => handleToggleGroup(group.threadId)}
+                    >
+                      <span className="subagent-global__group-count">
+                        {group.activeCount > 0
+                          ? `${group.activeCount} live · ${group.entries.length}`
+                          : `${group.entries.length} ${group.entries.length === 1 ? 'run' : 'runs'}`}
+                      </span>
+                      <ChevronRight
+                        size={12}
+                        aria-hidden="true"
+                        className={`subagent-global__chevron${
+                          isExpanded ? ' subagent-global__chevron--open' : ''
+                        }`}
+                      />
+                    </button>
                   </div>
                 </div>
 
-                <div className="subagent-global__group-cards">
-                  {group.entries.map((entry) => {
-                    const key = `${entry.threadId}:${entry.run.subagentId}`;
-                    return (
-                      <SubagentRunCard
-                        key={key}
-                        run={entry.run}
-                        hasPendingApproval={Boolean(entry.hasPendingApproval)}
-                        stopping={stoppingRunKey === key}
-                        onInspect={() => onInspectEntry(entry)}
-                        onStop={() => onStopEntry(entry)}
-                      />
-                    );
-                  })}
-                </div>
+                {isExpanded && (
+                  <div className="subagent-global__group-cards">
+                    {group.entries.map((entry) => {
+                      const key = `${entry.threadId}:${entry.run.subagentId}`;
+                      return (
+                        <MemoGlobalSubagentCard
+                          key={key}
+                          entry={entry}
+                          stopping={stoppingRunKey === key}
+                          onInspect={onInspectEntry}
+                          onStop={onStopEntry}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             );
           })}

@@ -1,8 +1,19 @@
-import React, { useMemo, useRef } from 'react';
-import { Waypoints } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  CheckCheck,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import { resolvePackCharacter } from '../../../lib/packCharacters';
 import { useTranscriptLiveEdge } from '../../../motion/useTranscriptMotion';
-import type { SwarmBoardPost, SwarmMember } from '../../../types';
-import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import type { SwarmBoardPost, SwarmChannel, SwarmMember } from '../../../types';
+import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
+import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import {
   authorToneIndex,
   formatPostTime,
@@ -10,8 +21,15 @@ import {
   isStallPost,
   TOKEN_SPLIT_RE,
 } from './swarmBoardHelpers';
+import './swarm-overview-board.css';
 
-interface SwarmBoardFeedProps {
+const ALL_FILTER = '__all__';
+const GROUP_WINDOW_MS = 10 * 60 * 1000;
+const COLLAPSE_CHAR_LIMIT = 420;
+const COLLAPSE_LINE_LIMIT = 8;
+const PAGE_STEP = 50;
+
+export interface SwarmBoardFeedProps {
   channels: string[];
   selectedChannel: string;
   onSelectChannel: (channel: string) => void;
@@ -22,6 +40,33 @@ interface SwarmBoardFeedProps {
   onInspectWorker: (member: SwarmMember) => void;
   onInsertTarget: (rawTarget: string) => void;
   onScrollToPost: (seq: number) => void;
+  allPosts?: SwarmBoardPost[];
+  swarmChannels?: SwarmChannel[];
+  members?: SwarmMember[];
+  humanLastReadSeq?: number;
+  onMarkRead?: (seq: number) => Promise<void> | void;
+  onCreateChannel?: (name: string, topic?: string) => Promise<void> | void;
+  onToggleArchiveChannel?: (name: string, archived: boolean) => Promise<void> | void;
+}
+
+function postMentionsTarget(post: SwarmBoardPost, targetLower: string): boolean {
+  if ((post.mentions ?? []).some((m) => m.replace(/^@#?/, '').toLowerCase() === targetLower)) return true;
+  const matches = post.text.match(/@#?[A-Za-z0-9_.-]+/g) ?? [];
+  return matches.some((m) => m.replace(/^@#?/, '').toLowerCase() === targetLower);
+}
+
+function isLongPost(text: string): boolean {
+  return text.length > COLLAPSE_CHAR_LIMIT || text.split('\n').length > COLLAPSE_LINE_LIMIT;
+}
+
+function canGroupWithPrevious(prev: SwarmBoardPost | null, post: SwarmBoardPost, isUnreadBoundary: boolean): boolean {
+  if (!prev || isUnreadBoundary || isStallPost(post.text) || isStallPost(prev.text)) return false;
+  const authorA = (prev.author || 'coordinator').toLowerCase();
+  const authorB = (post.author || 'coordinator').toLowerCase();
+  const chanA = (prev.channel || 'main').replace(/^#/, '').toLowerCase();
+  const chanB = (post.channel || 'main').replace(/^#/, '').toLowerCase();
+  const delta = post.createdAtUnixMs - prev.createdAtUnixMs;
+  return authorA === authorB && chanA === chanB && delta >= 0 && delta < GROUP_WINDOW_MS;
 }
 
 export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
@@ -35,22 +80,186 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
   onInspectWorker,
   onInsertTarget,
   onScrollToPost,
+  allPosts,
+  swarmChannels,
+  members,
+  humanLastReadSeq,
+  onMarkRead,
+  onCreateChannel,
+  onToggleArchiveChannel,
 }) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [fromFilter, setFromFilter] = useState(ALL_FILTER);
+  const [toFilter, setToFilter] = useState(ALL_FILTER);
+  const [hiddenMembers, setHiddenMembers] = useState<Set<string>>(() => new Set());
+  const [followLive, setFollowLive] = useState(true);
+  const [atBottom, setAtBottom] = useState(true);
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
+  const [expandedSeqs, setExpandedSeqs] = useState<Set<number>>(() => new Set());
+  const [showArchivedChannels, setShowArchivedChannels] = useState(false);
+  const [creatingChannel, setCreatingChannel] = useState(false);
+  const [newChannelName, setNewChannelName] = useState('');
+  const [newChannelTopic, setNewChannelTopic] = useState('');
+  const [channelBusy, setChannelBusy] = useState(false);
+  const [channelError, setChannelError] = useState<string | null>(null);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const atBottomRef = useRef(true);
-  const feedContentKey = useMemo(() => {
-    const last = filteredPosts[filteredPosts.length - 1];
-    return `${selectedChannel}:${filteredPosts.length}:${last?.seq ?? 0}:${last?.text.length ?? 0}`;
-  }, [selectedChannel, filteredPosts]);
-  const { handleScroll } = useTranscriptLiveEdge(scrollRef, selectedChannel, atBottomRef, {
-    contentKey: feedContentKey,
-    columnSelector: ':self',
-    edgeThresholdPx: 28,
-  });
 
-  const renderPostBody = (post: SwarmBoardPost) => {
-    const parts = post.text.split(TOKEN_SPLIT_RE);
-    return parts.map((part, idx) => {
+  const basePosts = useMemo(() => {
+    const source = allPosts ?? filteredPosts;
+    if (!allPosts || selectedChannel === 'all') return source;
+    return source.filter((p) => (p.channel ?? 'main').replace(/^#/, '') === selectedChannel);
+  }, [allPosts, filteredPosts, selectedChannel]);
+
+  const matchingPosts = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return basePosts.filter((post) => {
+      const authorKey = (post.author || 'coordinator').toLowerCase();
+      if (hiddenMembers.has(authorKey)) return false;
+      if (fromFilter !== ALL_FILTER && authorKey !== fromFilter) return false;
+      if (toFilter !== ALL_FILTER && !postMentionsTarget(post, toFilter)) return false;
+      if (query) {
+        const hay = `#${post.seq} @${authorKey} #${(post.channel ?? 'main').toLowerCase()} ${post.text.toLowerCase()}`;
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [basePosts, hiddenMembers, fromFilter, toFilter, searchQuery]);
+
+  useEffect(() => {
+    if (highlightedSeq === null) return;
+    const idx = matchingPosts.findIndex((p) => p.seq === highlightedSeq);
+    if (idx === -1) return;
+    const needed = matchingPosts.length - idx;
+    setVisibleLimit((prev) => (needed > prev ? needed + 10 : prev));
+  }, [highlightedSeq, matchingPosts]);
+
+  const hiddenEarlierCount = Math.max(0, matchingPosts.length - visibleLimit);
+  const visiblePosts = useMemo(
+    () => (hiddenEarlierCount > 0 ? matchingPosts.slice(hiddenEarlierCount) : matchingPosts),
+    [matchingPosts, hiddenEarlierCount],
+  );
+
+  const feedContentKey = useMemo(() => {
+    if (!followLive) return 'paused';
+    const last = visiblePosts[visiblePosts.length - 1];
+    return `${selectedChannel}:${visiblePosts.length}:${last?.seq ?? 0}:${last?.text.length ?? 0}`;
+  }, [followLive, selectedChannel, visiblePosts]);
+
+  const { handleScroll: handleLiveEdgeScroll } = useTranscriptLiveEdge(
+    scrollRef,
+    selectedChannel,
+    atBottomRef,
+    { contentKey: feedContentKey, columnSelector: ':self', edgeThresholdPx: 28 },
+  );
+
+  const handleFeedScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    handleLiveEdgeScroll(e);
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+    atBottomRef.current = followLive && nearBottom;
+    setAtBottom(nearBottom);
+  };
+
+  const scrollToLatest = () => {
+    setFollowLive(true);
+    atBottomRef.current = true;
+    setAtBottom(true);
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    else el.scrollTop = el.scrollHeight;
+  };
+
+  const participantNames = useMemo(() => {
+    const seen = new Set<string>(['coordinator']);
+    for (const m of members ?? Array.from(memberByName.values())) seen.add(m.name.toLowerCase());
+    for (const p of allPosts ?? filteredPosts) if (p.author) seen.add(p.author.toLowerCase());
+    return Array.from(seen);
+  }, [members, memberByName, allPosts, filteredPosts]);
+
+  const fromRows: SelectMenuRow[] = useMemo(
+    () => [{ id: ALL_FILTER, title: 'All posters' }, ...participantNames.map((n) => ({ id: n, title: `@${n}` }))],
+    [participantNames],
+  );
+  const toRows: SelectMenuRow[] = useMemo(
+    () => [{ id: ALL_FILTER, title: 'All recipients' }, { id: 'all', title: '@all' }, ...participantNames.map((n) => ({ id: n, title: `@${n}` }))],
+    [participantNames],
+  );
+  const channelRows: SelectMenuRow[] = useMemo(
+    () => [{ id: 'all', title: 'All channels' }, ...channels.map((ch) => ({ id: ch, title: `#${ch}` }))],
+    [channels],
+  );
+
+  const archivedSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const ch of swarmChannels ?? []) if (ch.archived) set.add(ch.name.replace(/^#/, ''));
+    return set;
+  }, [swarmChannels]);
+
+  const activeChannels = useMemo(() => channels.filter((ch) => !archivedSet.has(ch)), [channels, archivedSet]);
+  const archivedChannels = useMemo(() => channels.filter((ch) => archivedSet.has(ch)), [channels, archivedSet]);
+  const activeFilterCount = (fromFilter !== ALL_FILTER ? 1 : 0) + (toFilter !== ALL_FILTER ? 1 : 0) + hiddenMembers.size;
+
+  const maxSeq = useMemo(
+    () => (allPosts ?? filteredPosts).reduce((max, p) => (p.seq > max ? p.seq : max), 0),
+    [allPosts, filteredPosts],
+  );
+  const hasUnread = typeof humanLastReadSeq === 'number' && humanLastReadSeq >= 0 && maxSeq > humanLastReadSeq;
+  const firstUnreadSeq = useMemo(() => {
+    if (typeof humanLastReadSeq !== 'number' || humanLastReadSeq <= 0) return null;
+    return visiblePosts.find((p) => p.seq > humanLastReadSeq)?.seq ?? null;
+  }, [visiblePosts, humanLastReadSeq]);
+
+  const handleToggleHideMember = (name: string) => {
+    setHiddenMembers((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const handleCreateChannelSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateChannel || channelBusy) return;
+    const clean = newChannelName.trim().replace(/^#/, '');
+    if (!clean) return;
+    setChannelBusy(true);
+    setChannelError(null);
+    try {
+      await onCreateChannel(clean, newChannelTopic.trim() || undefined);
+      setNewChannelName('');
+      setNewChannelTopic('');
+      setCreatingChannel(false);
+    } catch (err) {
+      console.warn('[SwarmBoardFeed] Failed to create channel:', err);
+      setChannelError(err instanceof Error ? err.message : 'Failed to create channel');
+    } finally {
+      setChannelBusy(false);
+    }
+  };
+
+  const handleToggleArchive = async (name: string, archived: boolean) => {
+    if (!onToggleArchiveChannel || channelBusy) return;
+    setChannelBusy(true);
+    setChannelError(null);
+    try {
+      await onToggleArchiveChannel(name, archived);
+      if (archived && selectedChannel === name) onSelectChannel('all');
+    } catch (err) {
+      console.warn('[SwarmBoardFeed] Failed to update channel archive state:', err);
+      setChannelError(err instanceof Error ? err.message : 'Failed to update channel');
+    } finally {
+      setChannelBusy(false);
+    }
+  };
+
+  const renderPostBody = (post: SwarmBoardPost) =>
+    post.text.split(TOKEN_SPLIT_RE).map((part, idx) => {
       if (part.startsWith('@')) {
         const cleanName = part.replace(/^@#?/, '').toLowerCase();
         const targetMember = memberByName.get(cleanName);
@@ -60,13 +269,9 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
             type="button"
             className="swarm-mention-pill"
             onClick={() => {
-              if (targetMember) {
-                onInspectWorker(targetMember);
-              } else if (cleanName === 'coordinator' || cleanName === 'all') {
-                onInsertTarget(`@${cleanName}`);
-              } else {
-                onInsertTarget(part);
-              }
+              if (targetMember) onInspectWorker(targetMember);
+              else if (cleanName === 'coordinator' || cleanName === 'all') onInsertTarget(`@${cleanName}`);
+              else onInsertTarget(part);
             }}
           >
             {part}
@@ -76,119 +281,264 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
       if (/^#\d+$/.test(part)) {
         const seqNum = Number(part.slice(1));
         return (
-          <button
-            key={`${post.seq}-s-${idx}`}
-            type="button"
-            className="swarm-seq-pill"
-            onClick={() => onScrollToPost(seqNum)}
-          >
+          <button key={`${post.seq}-s-${idx}`} type="button" className="swarm-seq-pill" onClick={() => onScrollToPost(seqNum)}>
             {part}
           </button>
         );
       }
       return <React.Fragment key={`${post.seq}-t-${idx}`}>{part}</React.Fragment>;
     });
-  };
 
   return (
-    <>
-      <div className="swarm-board__channels" aria-label="Swarm channels">
-        <button
-          type="button"
-          className={`swarm-channel-pill${selectedChannel === 'all' ? ' swarm-channel-pill--active' : ''}`}
-          onClick={() => onSelectChannel('all')}
-        >
-          All
-        </button>
-        {channels.map((ch) => (
+    <div className="swarm-feed">
+      <div className="swarm-feed__sticky-top">
+        <div className="swarm-feed__toolbar" data-testid="swarm-board-toolbar">
+          <div className="swarm-feed__search-wrap">
+            <Search size={12} strokeWidth={1.8} className="swarm-feed__search-icon" aria-hidden="true" />
+            <input
+              type="text"
+              data-testid="swarm-board-search"
+              aria-label="Search board posts"
+              className="swarm-feed__search-input"
+              placeholder="Search posts, @mentions, #seq…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery && (
+              <button type="button" className="swarm-feed__search-clear" aria-label="Clear search" onClick={() => setSearchQuery('')}>
+                <X size={11} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
           <button
-            key={ch}
             type="button"
-            className={`swarm-channel-pill${selectedChannel === ch ? ' swarm-channel-pill--active' : ''}`}
-            onClick={() => onSelectChannel(ch)}
+            data-testid="swarm-board-filters-toggle"
+            aria-expanded={filtersOpen}
+            className={`swarm-feed__tool-btn${filtersOpen || activeFilterCount > 0 ? ' swarm-feed__tool-btn--active' : ''}`}
+            onClick={() => setFiltersOpen((prev) => !prev)}
           >
-            #{ch}
+            <SlidersHorizontal size={11} strokeWidth={1.8} aria-hidden="true" />
+            <span>{activeFilterCount > 0 ? `Filters (${activeFilterCount})` : 'Filters'}</span>
           </button>
-        ))}
+          <button
+            type="button"
+            data-testid="swarm-board-follow-toggle"
+            aria-pressed={followLive}
+            className={`swarm-feed__tool-btn${followLive ? ' swarm-feed__tool-btn--active' : ''}`}
+            onClick={() => {
+              const next = !followLive;
+              setFollowLive(next);
+              atBottomRef.current = next;
+              if (next) scrollToLatest();
+            }}
+          >
+            <span>Follow</span>
+          </button>
+          {onMarkRead && hasUnread && (
+            <button type="button" data-testid="swarm-board-mark-read" className="swarm-feed__tool-btn" onClick={() => void onMarkRead(maxSeq)}>
+              <CheckCheck size={11} strokeWidth={1.8} aria-hidden="true" />
+              <span>Mark read</span>
+            </button>
+          )}
+        </div>
+
+        {filtersOpen && (
+          <div className="swarm-feed__filters" data-testid="swarm-board-filters-panel">
+            <div className="swarm-feed__filter-grid">
+              <SelectMenu label="Filter by poster" variant="field" className="swarm-feed__filter-select" value={fromFilter} triggerLabel={fromFilter === ALL_FILTER ? 'From: All' : `From: @${fromFilter}`} rows={fromRows} onSelect={setFromFilter} />
+              <SelectMenu label="Filter by recipient" variant="field" className="swarm-feed__filter-select" value={toFilter} triggerLabel={toFilter === ALL_FILTER ? 'To: All' : `To: @${toFilter}`} rows={toRows} onSelect={setToFilter} />
+              <SelectMenu label="Filter by channel" variant="field" className="swarm-feed__filter-select" value={selectedChannel} triggerLabel={selectedChannel === 'all' ? 'Channel: All' : `#${selectedChannel}`} rows={channelRows} onSelect={onSelectChannel} />
+              {activeFilterCount > 0 && (
+                <button type="button" className="swarm-feed__tool-btn" onClick={() => { setFromFilter(ALL_FILTER); setToFilter(ALL_FILTER); setHiddenMembers(new Set()); }}>
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="swarm-feed__hide-row" data-testid="swarm-board-hide-chips">
+              <span className="swarm-feed__hide-label">Hide:</span>
+              {participantNames.map((name) => {
+                const isHidden = hiddenMembers.has(name);
+                const chipMember = memberByName.get(name);
+                return (
+                  <button key={name} type="button" aria-pressed={isHidden} className={`swarm-feed__hide-chip${isHidden ? ' swarm-feed__hide-chip--hidden' : ''}`} onClick={() => handleToggleHideMember(name)}>
+                    <PackCharacterAvatar
+                      isCoordinator={name === 'coordinator'}
+                      name={name}
+                      role={chipMember?.role}
+                      systemRole={chipMember?.systemRole}
+                      state={chipMember?.state}
+                      size="xs"
+                    />
+                    <span>@{name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="swarm-board__channels" aria-label="Swarm channels">
+          <button type="button" className={`swarm-channel-pill${selectedChannel === 'all' ? ' swarm-channel-pill--active' : ''}`} onClick={() => onSelectChannel('all')}>
+            All
+          </button>
+          {activeChannels.map((ch) => (
+            <span key={ch} className="swarm-feed__channel-group">
+              <button type="button" className={`swarm-channel-pill${selectedChannel === ch ? ' swarm-channel-pill--active' : ''}`} onClick={() => onSelectChannel(ch)}>
+                #{ch}
+              </button>
+              {onToggleArchiveChannel && ch !== 'main' && selectedChannel === ch && (
+                <button type="button" className="swarm-feed__channel-action" aria-label={`Archive #${ch}`} disabled={channelBusy} onClick={() => void handleToggleArchive(ch, true)}>
+                  <Archive size={11} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              )}
+            </span>
+          ))}
+          {archivedChannels.length > 0 && (
+            <button type="button" className={`swarm-channel-pill${showArchivedChannels ? ' swarm-channel-pill--active' : ''}`} onClick={() => setShowArchivedChannels((prev) => !prev)}>
+              Archived ({archivedChannels.length})
+            </button>
+          )}
+          {showArchivedChannels && archivedChannels.map((ch) => (
+            <span key={`arch-${ch}`} className="swarm-feed__channel-group">
+              <button type="button" className={`swarm-channel-pill${selectedChannel === ch ? ' swarm-channel-pill--active' : ''}`} onClick={() => onSelectChannel(ch)}>
+                #{ch}
+              </button>
+              {onToggleArchiveChannel && (
+                <button type="button" className="swarm-feed__channel-action" aria-label={`Unarchive #${ch}`} disabled={channelBusy} onClick={() => void handleToggleArchive(ch, false)}>
+                  <ArchiveRestore size={11} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              )}
+            </span>
+          ))}
+          {onCreateChannel && (
+            <button type="button" data-testid="swarm-board-new-channel-btn" className="swarm-channel-pill" onClick={() => setCreatingChannel((prev) => !prev)}>
+              <Plus size={10} strokeWidth={2} aria-hidden="true" /> Channel
+            </button>
+          )}
+        </div>
+
+        {creatingChannel && onCreateChannel && (
+          <form className="swarm-feed__new-channel-form" data-testid="swarm-board-new-channel-form" onSubmit={(e) => void handleCreateChannelSubmit(e)}>
+            <input type="text" aria-label="New channel name" className="swarm-feed__new-channel-input" placeholder="channel-name" value={newChannelName} disabled={channelBusy} onChange={(e) => setNewChannelName(e.target.value)} />
+            <input type="text" aria-label="New channel topic" className="swarm-feed__new-channel-input" placeholder="Optional topic" value={newChannelTopic} disabled={channelBusy} onChange={(e) => setNewChannelTopic(e.target.value)} />
+            <button type="submit" className="swarm-feed__tool-btn swarm-feed__tool-btn--active" disabled={channelBusy || !newChannelName.trim()}>Create</button>
+            <button type="button" className="swarm-feed__tool-btn" onClick={() => { setCreatingChannel(false); setChannelError(null); }}>Cancel</button>
+          </form>
+        )}
+        {channelError && <div className="subagent-inspector__error" role="alert">{channelError}</div>}
       </div>
 
-      <div className="swarm-board__scroll" ref={scrollRef} onScroll={handleScroll}>
-        {filteredPosts.length === 0 ? (
+      <div className="swarm-board__scroll" ref={scrollRef} onScroll={handleFeedScroll}>
+        {hiddenEarlierCount > 0 && (
+          <button type="button" data-testid="swarm-board-show-earlier" className="swarm-feed__earlier-btn" onClick={() => setVisibleLimit((prev) => prev + PAGE_STEP)}>
+            Show earlier posts ({hiddenEarlierCount})
+          </button>
+        )}
+
+        {visiblePosts.length === 0 ? (
           <div className="subagent-inspector__empty">
             <strong>No board posts yet</strong>
-            <span>Posts matching this channel will stream here chronologically.</span>
+            <span>{basePosts.length > 0 ? 'No posts match the active search or filter criteria.' : 'Posts matching this channel will stream here chronologically.'}</span>
           </div>
         ) : (
-          filteredPosts.map((post) => {
+          visiblePosts.map((post, idx) => {
+            const prev = idx > 0 ? visiblePosts[idx - 1] : null;
             const authorKey = (post.author || 'coordinator').toLowerCase();
+            const channelKey = (post.channel || 'main').replace(/^#/, '').toLowerCase();
+            const stallFlagged = isStallPost(post.text);
+            const isUnreadBoundary = firstUnreadSeq === post.seq;
+            const isGrouped = canGroupWithPrevious(prev, post, isUnreadBoundary);
+
             const isCoordinator = authorKey === 'coordinator';
             const authorMember = memberByName.get(authorKey);
-            const toneClass = `swarm-author-tone--${authorToneIndex(authorKey)}`;
-            const stallFlagged = isStallPost(post.text);
-            const replyLinked = hasSeqReference(post.text);
-            const roleStatus =
-              authorMember?.state === 'working'
-                ? 'running'
-                : authorMember?.state === 'killed'
-                  ? 'killed'
-                  : authorMember?.state;
-
+            const packChar = resolvePackCharacter({
+              isCoordinator,
+              name: post.author,
+              role: authorMember?.role,
+              systemRole: authorMember?.systemRole,
+            });
+            const longPost = isLongPost(post.text);
+            const isExpanded = !longPost || expandedSeqs.has(post.seq) || highlightedSeq === post.seq || Boolean(searchQuery.trim());
             const cardClass = [
               'swarm-post-card',
-              toneClass,
+              `swarm-author-tone--${authorToneIndex(authorKey)}`,
+              packChar.toneClass,
+              isGrouped ? 'swarm-post-card--grouped' : '',
               highlightedSeq === post.seq ? 'swarm-post-card--highlighted' : '',
-              stallFlagged
-                ? 'swarm-post-card--stall'
-                : replyLinked
-                  ? 'swarm-post-card--reply'
-                  : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
+              stallFlagged ? 'swarm-post-card--stall' : hasSeqReference(post.text) ? 'swarm-post-card--reply' : '',
+            ].filter(Boolean).join(' ');
 
             return (
-              <article
-                key={post.seq}
-                data-testid={`swarm-post-${post.seq}`}
-                data-swarm-seq={post.seq}
-                ref={(el) => {
-                  if (el) postRefs.current.set(post.seq, el);
-                  else postRefs.current.delete(post.seq);
-                }}
-                className={cardClass}
-              >
-                <div className="swarm-post-card__meta">
-                  <div className="swarm-post-card__author-group">
-                    <span className="swarm-post-card__seq">#{post.seq}</span>
-                    {isCoordinator ? (
-                      <span className="swarm-post-card__author-icon" aria-hidden="true">
-                        <Waypoints size={12} strokeWidth={1.7} />
-                      </span>
-                    ) : (
-                      <SubagentRoleIcon
-                        role={authorMember?.role}
-                        name={post.author}
-                        status={roleStatus}
-                        size={12}
-                      />
-                    )}
-                    <span className="swarm-post-card__author">@{post.author}</span>
-                    {post.channel && (
-                      <span className="subagent-badge">
-                        #{post.channel.replace(/^#/, '')}
-                      </span>
-                    )}
+              <React.Fragment key={post.seq}>
+                {isUnreadBoundary && (
+                  <div className="swarm-feed__unread-divider" data-testid="swarm-board-unread-divider">
+                    <span>New</span>
                   </div>
-                  <span className="swarm-post-card__time">
-                    {formatPostTime(post.createdAtUnixMs)}
-                  </span>
-                </div>
-                <div className="swarm-post-card__body">{renderPostBody(post)}</div>
-              </article>
+                )}
+                <article
+                  data-testid={`swarm-post-${post.seq}`}
+                  data-swarm-seq={post.seq}
+                  ref={(el) => {
+                    if (el) postRefs.current.set(post.seq, el);
+                    else postRefs.current.delete(post.seq);
+                  }}
+                  className={cardClass}
+                >
+                  <div className="swarm-post-card__meta">
+                    <div className="swarm-post-card__author-group">
+                      <span className="swarm-post-card__seq">#{post.seq}</span>
+                      {!isGrouped && (
+                        <>
+                          <PackCharacterAvatar
+                            isCoordinator={isCoordinator}
+                            name={post.author}
+                            role={authorMember?.role}
+                            systemRole={authorMember?.systemRole}
+                            state={authorMember?.state}
+                            failureKind={authorMember?.failureKind}
+                            size="sm"
+                            showStateDot
+                          />
+                          <span className="swarm-post-card__author">@{post.author}</span>
+                          {post.channel && <span className="subagent-badge">#{channelKey}</span>}
+                        </>
+                      )}
+                    </div>
+                    <span className="swarm-post-card__time">{formatPostTime(post.createdAtUnixMs)}</span>
+                  </div>
+                  <div className={`swarm-post-card__body${!isExpanded ? ' swarm-post-card__body--collapsed' : ''}`}>
+                    {renderPostBody(post)}
+                  </div>
+                  {longPost && (
+                    <button
+                      type="button"
+                      data-testid={`swarm-post-expand-${post.seq}`}
+                      className="swarm-post-card__expand-btn"
+                      onClick={() => {
+                        setExpandedSeqs((prevSet) => {
+                          const next = new Set(prevSet);
+                          if (next.has(post.seq)) next.delete(post.seq);
+                          else next.add(post.seq);
+                          return next;
+                        });
+                      }}
+                    >
+                      {isExpanded ? 'Show less' : 'Show more'}
+                    </button>
+                  )}
+                </article>
+              </React.Fragment>
             );
           })
         )}
       </div>
-    </>
+
+      {visiblePosts.length > 0 && !atBottom && (
+        <button type="button" data-testid="swarm-board-latest" className="swarm-feed__latest-btn" onClick={scrollToLatest}>
+          <ArrowDown size={11} strokeWidth={2} aria-hidden="true" />
+          <span>Latest</span>
+        </button>
+      )}
+    </div>
   );
 };

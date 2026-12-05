@@ -1,0 +1,313 @@
+/* La Manada (The Pack) — Shared Avatar, Pose Stage & Archetype Tone Primitives */
+
+.pack-tone--alpha {
+  --pack-tone: var(--accent);
+}
+
+.pack-tone--tracker {
+  --pack-tone: var(--status-running);
+}
+
+.pack-tone--hunter {
+  --pack-tone: var(--status-waiting, var(--accent));
+}
+
+.pack-tone--sentinel {
+  --pack-tone: var(--status-idle, var(--text-secondary));
+}
+
+.pack-tone--scout {
+  --pack-tone: var(--info-ink, var(--accent));
+}
+
+.pack-tone--watcher {
+  --pack-tone: var(--danger-ink);
+}
+
+/* Framed Set A Bust Medallion */
+.pack-avatar-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.pack-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--pack-tone, var(--accent)) 14%, var(--background));
+  border: 1px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 32%, var(--block-stroke));
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+
+.pack-avatar--xs {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--vl-radius-sm);
+}
+
+.pack-avatar--sm {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--vl-radius-sm);
+}
+
+.pack-avatar--md {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--control-radius);
+}
+
+.pack-avatar--lg {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--control-radius);
+}
+
+.pack-avatar--hero {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--card-radius);
+}
+
+.pack-avatar__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pack-avatar--state-working {
+  border-color: color-mix(in srgb, var(--status-running) 62%, var(--pack-tone, var(--accent)));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-running) 26%, transparent);
+}
+
+.pack-avatar--state-alert {
+  border-color: color-mix(in srgb, var(--danger-ink) 68%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger-ink) 28%, transparent);
+}
+
+.pack-avatar--state-killed {
+  opacity: 0.56;
+  filter: grayscale(0.75);
+}
+
+.pack-avatar__dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--background);
+  background: var(--text-faint);
+}
+
+.pack-avatar__dot--working {
+  background: var(--status-running);
+  animation: pack-dot-pulse 1.8s ease-in-out infinite;
+}
+
+.pack-avatar__dot--alert {
+  background: var(--danger-ink);
+}
+
+.pack-archetype-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--vl-radius-xs);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: color-mix(in srgb, var(--pack-tone, var(--accent)) 42%, var(--text-primary));
+  background: color-mix(in srgb, var(--pack-tone, var(--accent)) 14%, var(--block-fill));
+  border: 1px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 32%, transparent);
+  white-space: nowrap;
+}
+
+/* Full-body Set B Pose & Live 60 FPS PackRigCanvas Stage */
+.pack-pose-stage {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  overflow: visible;
+  padding: 0;
+}
+
+.pack-pose-stage--floating {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  overflow: visible;
+  padding: 0;
+}
+
+.pack-pose-stage--framed {
+  border-radius: var(--control-radius);
+  background: radial-gradient(
+    ellipse at 50% 82%,
+    color-mix(in srgb, var(--pack-tone, var(--accent)) 18%, transparent) 0%,
+    color-mix(in srgb, var(--background) 88%, var(--pane)) 72%
+  );
+  border: 1px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 22%, var(--block-stroke));
+  overflow: hidden;
+  padding: 3px;
+}
+
+.pack-pose-stage--sm {
+  width: 60px;
+  min-height: 52px;
+}
+
+.pack-pose-stage--md {
+  width: 82px;
+  min-height: 70px;
+}
+
+.pack-pose-stage--stage {
+  width: 108px;
+  min-height: 92px;
+}
+
+.pack-pose-stage--framed.pack-pose-stage--stage {
+  border-radius: var(--card-radius);
+}
+
+.pack-pose-stage--framed.pack-pose-stage--alert {
+  border-color: color-mix(in srgb, var(--danger-ink) 52%, transparent);
+  background: radial-gradient(
+    ellipse at 50% 82%,
+    color-mix(in srgb, var(--danger-ink) 22%, transparent) 0%,
+    color-mix(in srgb, var(--background) 86%, var(--pane)) 72%
+  );
+}
+
+.pack-pose-stage--floating.pack-pose-stage--alert .pack-pose-stage__ground {
+  background: color-mix(in srgb, var(--danger-ink) 42%, transparent);
+}
+
+.pack-pose-stage--killed {
+  opacity: 0.55;
+  filter: grayscale(0.8);
+}
+
+.pack-pose-stage__media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.pack-pose-stage__img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 92px;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pack-pose-stage--floating .pack-pose-stage__img,
+.pack-pose-stage--floating .pack-pose-stage__canvas {
+  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--background) 62%, transparent));
+}
+
+.pack-pose-stage--sm .pack-pose-stage__img {
+  max-height: 54px;
+}
+
+.pack-pose-stage--md .pack-pose-stage__img {
+  max-height: 74px;
+}
+
+.pack-pose-stage__canvas {
+  display: block;
+  margin: -6px auto -10px;
+  pointer-events: none;
+}
+
+.pack-pose-stage__ground {
+  width: 58%;
+  height: 4px;
+  border-radius: var(--pill-radius);
+  background: color-mix(in srgb, var(--pack-tone, var(--accent)) 22%, transparent);
+  filter: blur(3px);
+  margin-top: -2px;
+  pointer-events: none;
+}
+
+.pack-pose-stage__caption {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+/* Shared live activity shimmer text */
+.pack-shimmer-text {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--text-secondary);
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0%,
+    var(--text-secondary) 36%,
+    var(--text-primary) 50%,
+    var(--text-secondary) 64%,
+    var(--text-secondary) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: pack-shimmer 2s linear infinite;
+}
+
+@keyframes pack-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+@keyframes pack-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.82);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pack-shimmer-text,
+  .pack-avatar__dot--working {
+    animation: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}

@@ -314,3 +314,118 @@ html[data-window-state='minimized'] .sidecar-status-dot--starting {
 .sidecar-panel__logs-empty {
   color: var(--text-faint);
 }
+
+/* Android Agent Control UX (Browser parity inside RightDock) */
+.sidecar-panel__icon-btn {
+  position: relative;
+}
+
+.sidecar-panel__icon-btn--active {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.sidecar-panel__icon-btn--has-data::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--status-running);
+}
+
+.sidecar-panel__pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: none;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.sidecar-panel__pill--stop {
+  border-color: var(--danger-fill-hover);
+  background: var(--danger-fill);
+  color: var(--danger-ink);
+}
+
+.sidecar-panel__pill--resume {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.sidecar-panel__pill:hover:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.sidecar-panel__pill:disabled {
+  opacity: var(--disabled-opacity, 0.45);
+  cursor: default;
+}
+
+.sidecar-panel__agent-banner {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--control-row, 28px);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--warning) 10%, var(--pane));
+  font-size: var(--text-caption, 11px);
+  color: var(--text-primary);
+}
+
+.sidecar-panel__agent-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.sidecar-panel__agent-banner-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.sidecar-panel__agent-banner-detail {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidecar-panel__body--agent-controlled::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  box-shadow:
+    inset 0 0 36px 6px color-mix(in srgb, var(--accent) 28%, transparent),
+    inset 0 0 0 2px color-mix(in srgb, var(--accent) 72%, transparent);
+}

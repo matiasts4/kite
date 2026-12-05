@@ -1,4 +1,5 @@
 import type { SidecarStatusSnapshot } from './ipc/pluginRuntime';
+import { dispatchPanelCommand, runWithLegacyShimEvent } from './panels/panelCommands';
 
 export interface OpenRightDockSidecarDetail {
   sidecarId: string;
@@ -112,12 +113,22 @@ export function parseSidecarUri(
 
 export function openSidecarInRightDock(detail: OpenRightDockSidecarDetail): void {
   pendingSidecarRequest = { ...detail };
+  dispatchPanelCommand({
+    type: 'panel.open',
+    panelId: 'sidecar',
+    tabId: `sidecar:${detail.sidecarId}`,
+    region: 'right-dock',
+    source: 'legacy-nav',
+    payload: pendingSidecarRequest as unknown as Record<string, unknown>,
+  });
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent<OpenRightDockSidecarDetail>(OPEN_RIGHT_DOCK_SIDECAR_EVENT, {
-        detail: pendingSidecarRequest,
-      }),
-    );
+    runWithLegacyShimEvent(OPEN_RIGHT_DOCK_SIDECAR_EVENT, () => {
+      window.dispatchEvent(
+        new CustomEvent<OpenRightDockSidecarDetail>(OPEN_RIGHT_DOCK_SIDECAR_EVENT, {
+          detail: pendingSidecarRequest ?? undefined,
+        }),
+      );
+    });
   }
 }
 

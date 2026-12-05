@@ -93,6 +93,11 @@ describe('themeCustomizations engine', () => {
       'tokyo-rain',
       'misty-forest',
       'cloud-sea',
+      'pack-moon-ridge',
+      'pack-mist-trail',
+      'pack-boreal-summit',
+      'pack-twilight-steppe',
+      'pack-frost-dawn',
       'custom-image',
     ]);
     expect(BACKDROP_PRESETS.map((p) => p.label)).toEqual([
@@ -107,6 +112,11 @@ describe('themeCustomizations engine', () => {
       'Tokio Sakura',
       'Bosque de Niebla',
       'Pradera Celeste',
+      'Luna de la Manada',
+      'Senda de Niebla',
+      'Cumbre Boreal',
+      'Estepa al Crepúsculo',
+      'Nieve de Alba',
       'Imagen personalizada',
     ]);
     expect(Object.keys(BACKDROP_WALLPAPER_URLS)).toEqual([
@@ -119,6 +129,11 @@ describe('themeCustomizations engine', () => {
       'tokyo-rain',
       'misty-forest',
       'cloud-sea',
+      'pack-moon-ridge',
+      'pack-mist-trail',
+      'pack-boreal-summit',
+      'pack-twilight-steppe',
+      'pack-frost-dawn',
     ]);
     expect(HERO_FIGURE_OPTIONS.map((f) => ({ id: f.id, label: f.label, family: f.family }))).toEqual([
       { id: 'theme-default', label: 'Predeterminado del tema', family: 'default' },
@@ -380,75 +395,82 @@ describe('themeCustomizations engine', () => {
     expect(document.documentElement.style.getPropertyValue('--accent-tint')).toContain('color-mix');
   });
 
-  it('exposes the 4 bespoke Argos Hound & Eye variations plus 2 visible prototypes, auto-migrates retired Ghosty/Sentinel IDs to argos-hound, and round-trips export/import', () => {
+  it('exposes Argos Perfil plus the 6 Matte Editorial Pack profiles, auto-migrates retired Argos/Ghosty/Sentinel IDs to argos-hound-profile, and round-trips export/import', () => {
     expect(HERO_CHARACTER_OPTIONS.map((c) => c.id)).toEqual([
-      'argos-hound',
       'argos-hound-profile',
-      'argos-eye-eclipse',
-      'argos-eye-prism',
-      'argos-hound-minimal',
-      'argos-sigil-abstract',
+      'argos-pack-alpha',
+      'argos-pack-tracker',
+      'argos-pack-hunter',
+      'argos-pack-sentinel',
+      'argos-pack-arctic',
+      'argos-pack-watcher',
     ]);
-    expect(ARGOS_FIGURE_OPTIONS).toHaveLength(6);
-    expect(DEFAULT_THEME_CUSTOMIZATIONS.figure.character).toBe('argos-hound');
+    expect(ARGOS_FIGURE_OPTIONS).toHaveLength(7);
+    expect(DEFAULT_THEME_CUSTOMIZATIONS.figure.character).toBe('argos-hound-profile');
 
-    expect(normalizeHeroCharacterId(undefined)).toBe('argos-hound');
-    expect(normalizeHeroCharacterId('unknown-char')).toBe('argos-hound');
-    expect(normalizeHeroCharacterId('ghosty')).toBe('argos-hound');
-    expect(normalizeHeroCharacterId('sentinel-scanner')).toBe('argos-hound');
-    expect(normalizeHeroCharacterId('sentinel-v-visor')).toBe('argos-hound');
-    expect(normalizeHeroCharacterId('argos-hound')).toBe('argos-hound');
+    expect(normalizeHeroCharacterId(undefined)).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('unknown-char')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('ghosty')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('sentinel-scanner')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('sentinel-v-visor')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('argos-hound')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('argos-eye-eclipse')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('argos-eye-prism')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('argos-hound-minimal')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('argos-sigil-abstract')).toBe('argos-hound-profile');
     expect(normalizeHeroCharacterId('argos-hound-profile')).toBe('argos-hound-profile');
-    expect(normalizeHeroCharacterId('argos-eye-eclipse')).toBe('argos-eye-eclipse');
-    expect(normalizeHeroCharacterId('argos-eye-prism')).toBe('argos-eye-prism');
-    expect(normalizeHeroCharacterId('argos-hound-minimal')).toBe('argos-hound-minimal');
-    expect(normalizeHeroCharacterId('argos-sigil-abstract')).toBe('argos-sigil-abstract');
+    expect(normalizeHeroCharacterId('argos-pack-alpha')).toBe('argos-pack-alpha');
+    expect(normalizeHeroCharacterId('argos-pack-tracker')).toBe('argos-pack-tracker');
+    expect(normalizeHeroCharacterId('argos-pack-hunter')).toBe('argos-pack-hunter');
+    expect(normalizeHeroCharacterId('argos-pack-sentinel')).toBe('argos-pack-sentinel');
+    expect(normalizeHeroCharacterId('argos-pack-arctic')).toBe('argos-pack-arctic');
+    expect(normalizeHeroCharacterId('argos-pack-watcher')).toBe('argos-pack-watcher');
 
-    // Legacy IDs migrate cleanly
-    expect(normalizeHeroCharacterId('argos-sentinel')).toBe('argos-hound');
-    expect(normalizeHeroCharacterId('argos-optic')).toBe('argos-eye-eclipse');
-    expect(getHeroCharacterDescriptor('argos-eye-prism').label).toBe('4 · Ojo Prisma');
-    expect(getHeroCharacterDescriptor('argos-hound-minimal').badge).toBe('Prototipo');
-    expect(getHeroCharacterDescriptor('argos-sigil-abstract').badge).toBe('Prototipo');
+    // Legacy IDs migrate cleanly to Argos Perfil
+    expect(normalizeHeroCharacterId('argos-sentinel')).toBe('argos-hound-profile');
+    expect(normalizeHeroCharacterId('argos-optic')).toBe('argos-hound-profile');
+    expect(getHeroCharacterDescriptor('argos-hound-profile').label).toBe('1 · Argos Perfil');
+    expect(getHeroCharacterDescriptor('argos-pack-alpha').label).toBe('2 · Lobo Alfa');
+    expect(getHeroCharacterDescriptor('argos-pack-arctic').label).toBe('6 · Lobo Ártico');
 
-    // Persisted legacy localStorage profile referencing Ghosty or Sentinel boots directly into Argos Guardián
+    // Persisted legacy localStorage profile referencing retired figures boots directly into Argos Perfil
     localStorage.setItem(
       'kite.themeCustomizations',
       JSON.stringify({
         ...DEFAULT_THEME_CUSTOMIZATIONS,
-        figure: { character: 'sentinel-v-visor', style: 'ghost-wizard', color: null, showWatermark: false },
+        figure: { character: 'argos-eye-eclipse', style: 'ghost-wizard', color: null, showWatermark: false },
       })
     );
     const booted = readThemeCustomizations();
-    expect(booted.figure.character).toBe('argos-hound');
+    expect(booted.figure.character).toBe('argos-hound-profile');
     expect(booted.figure.style).toBe('argos-presence');
 
     const presenceOption = HERO_FIGURE_OPTIONS.find((o) => o.id === 'argos-presence')!;
-    expect(getHeroFigureDisplayForCharacter(presenceOption, 'argos-eye-eclipse').label).toBe(
-      'Ojo Eclipse'
+    expect(getHeroFigureDisplayForCharacter(presenceOption, 'argos-pack-alpha').label).toBe(
+      'Lobo Alfa'
     );
 
     const argosState = sanitizeThemeCustomizations({
       ...DEFAULT_THEME_CUSTOMIZATIONS,
       figure: {
-        character: 'argos-eye-prism',
+        character: 'argos-pack-arctic',
         style: 'argos-presence',
         color: '#2dd4bf',
         showWatermark: false,
       },
     });
-    expect(argosState.figure.character).toBe('argos-eye-prism');
+    expect(argosState.figure.character).toBe('argos-pack-arctic');
 
     applyThemeCustomizationsToDocument(argosState);
     expect(document.documentElement.getAttribute('data-figure-character')).toBe(
-      'argos-eye-prism'
+      'argos-pack-arctic'
     );
 
     const exported = exportThemeString(argosState);
     const imported = importThemePayload(exported);
     expect(imported.ok).toBe(true);
     if (imported.ok) {
-      expect(imported.state.figure.character).toBe('argos-eye-prism');
+      expect(imported.state.figure.character).toBe('argos-pack-arctic');
       expect(imported.state.figure.color).toBe('#2dd4bf');
     }
   });

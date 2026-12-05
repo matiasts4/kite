@@ -40,10 +40,13 @@ export function useSubagentInspectorThread({
   onAutoSwarmMode,
 }: UseSubagentInspectorThreadArgs) {
   const [thread, setThread] = useState<ExtendedChatThread | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [fetching, setFetching] = useState(() => Boolean(activeThreadId));
+  const [resolvedThreadId, setResolvedThreadId] = useState<string | null>(null);
   const [childApproval, setChildApproval] = useState<ApprovalRequest | null>(null);
   const hydratedKeyRef = useRef<string | null>(null);
   const loadedThreadIdRef = useRef<string | null>(null);
+
+  const loading = Boolean(activeThreadId) && (fetching || resolvedThreadId !== activeThreadId);
 
   useEffect(() => {
     hydratedKeyRef.current = null;
@@ -51,10 +54,13 @@ export function useSubagentInspectorThread({
       loadedThreadIdRef.current = null;
       setThread(null);
       setChildApproval(null);
-      setLoading(false);
+      setResolvedThreadId(null);
+      setFetching(false);
       return;
     }
     if (loadedThreadIdRef.current === activeThreadId && !requestedTarget) {
+      setResolvedThreadId(activeThreadId);
+      setFetching(false);
       return;
     }
     if (loadedThreadIdRef.current !== activeThreadId) {
@@ -63,7 +69,7 @@ export function useSubagentInspectorThread({
     setThread((prev) => (prev?.id === activeThreadId ? prev : null));
     setChildApproval(null);
     let cancelled = false;
-    setLoading(true);
+    setFetching(true);
     void loadChatThread(activeThreadId)
       .then((loaded) => {
         if (cancelled || !loaded) return;
@@ -77,7 +83,10 @@ export function useSubagentInspectorThread({
         if (!cancelled) setThread(null);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setResolvedThreadId(activeThreadId);
+          setFetching(false);
+        }
       });
 
     return () => {

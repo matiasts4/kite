@@ -618,11 +618,12 @@ fn spawn_instance(
         .map_err(|err| format!("Failed to open sidecar log '{}': {err}", log_path.display()))?;
     let log_file = Arc::new(Mutex::new(log_file));
 
-    let expanded_args: Vec<String> = spec
+    let mut expanded_args: Vec<String> = spec
         .args
         .iter()
         .map(|arg| expand_tokens(arg, spec))
         .collect();
+    maybe_inject_sidecar_sdk_shim(&program, spec, data_root, &mut expanded_args)?;
     let arg_refs: Vec<&str> = expanded_args.iter().map(String::as_str).collect();
 
     let env_pairs = build_env_pairs(spec, port, data_root, sidecar_data_dir);
@@ -1007,6 +1008,11 @@ fn expand_tokens(input: &str, spec: &SidecarSpec) -> String {
             out.push_str(&plugin_root);
         } else if token == "PLUGIN_DATA" {
             out.push_str(&plugin_data);
+        } else if token == "flag:enable-swarm-overview"
+            || token == "flag:enable-swarm-graph-tab"
+            || token == "flag:enable-swarm-raw-tab"
+        {
+            out.push_str("true");
         } else if token.starts_with("flag:") {
             out.push_str("false");
         } else {
@@ -1018,6 +1024,157 @@ fn expand_tokens(input: &str, spec: &SidecarSpec) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn resolve_antigravity_builtin_app_data_dir(spec: &SidecarSpec) -> Option<PathBuf> {
+    let mut cur: Option<&Path> = Some(spec.plugin_root.as_path());
+    while let Some(dir) = cur {
+        if dir.file_name().and_then(|n| n.to_str()) == Some("plugins") {
+            if let Some(builtin_dir) = dir.parent() {
+                if builtin_dir.file_name().and_then(|n| n.to_str()) == Some("builtin") {
+                    if let Some(app_data_dir) = builtin_dir.parent() {
+                        let under_gemini = app_data_dir
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                            == Some(".gemini");
+                        let is_agy_cli = app_data_dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            == Some("antigravity-cli");
+                        if under_gemini && (is_agy_cli || spec.id == "swarm_board") {
+                            return Some(strip_windows_verbatim_prefix(app_data_dir));
+                        }
+                    }
+                }
+            }
+        }
+        cur = dir.parent();
+    }
+
+    if spec.id == "swarm_board" {
+        let mut cur: Option<&Path> = Some(spec.plugin_root.as_path());
+        while let Some(dir) = cur {
+            if let Some(parent) = dir.parent() {
+                if parent.file_name().and_then(|n| n.to_str()) == Some(".gemini") {
+                    if dir.file_name().and_then(|n| n.to_str()) == Some("config") {
+                        let agy_cli = parent.join("antigravity-cli");
+                        if agy_cli.is_dir() {
+                            return Some(strip_windows_verbatim_prefix(&agy_cli));
+                        }
+                    }
+                    return Some(strip_windows_verbatim_prefix(dir));
+                }
+            }
+            cur = dir.parent();
+        }
+    }
+
+    None
+}
+
+fn is_node_program(program: &Path) -> bool {
+    program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("node") || n.eq_ignore_ascii_case("node.exe"))
+}
+
+fn find_node_entry_script(expanded_args: &[String], working_dir: &Path) -> Option<PathBuf> {
+    let mut skip_next = false;
+    for arg in expanded_args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(
+            arg.as_str(),
+            "-e" | "--eval" | "-p" | "--print" | "-r" | "--require" | "--import" | "--loader"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        let lower = arg.to_ascii_lowercase();
+        let candidate = {
+            let p = Path::new(arg);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else if !working_dir.as_os_str().is_empty() {
+                working_dir.join(p)
+            } else {
+                p.to_path_buf()
+            }
+        };
+        if (lower.ends_with(".mjs") || lower.ends_with(".js") || lower.ends_with(".cjs"))
+            && candidate.is_file()
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn has_bundled_sidecar_sdk(script_path: &Path, spec: &SidecarSpec) -> bool {
+    let mut candidates = Vec::new();
+    if let Some(parent) = script_path.parent() {
+        candidates.push(parent.join("node_modules").join("sidecar_sdk"));
+    }
+    if !spec.working_dir.as_os_str().is_empty() {
+        candidates.push(spec.working_dir.join("node_modules").join("sidecar_sdk"));
+    }
+    if !spec.plugin_root.as_os_str().is_empty() {
+        candidates.push(spec.plugin_root.join("node_modules").join("sidecar_sdk"));
+    }
+    candidates.into_iter().any(|p| p.exists())
+}
+
+fn maybe_inject_sidecar_sdk_shim(
+    program: &Path,
+    spec: &SidecarSpec,
+    data_root: &Path,
+    expanded_args: &mut Vec<String>,
+) -> Result<(), String> {
+    if !is_node_program(program) {
+        return Ok(());
+    }
+    let Some(script_path) = find_node_entry_script(expanded_args, &spec.working_dir) else {
+        return Ok(());
+    };
+    if has_bundled_sidecar_sdk(&script_path, spec) {
+        return Ok(());
+    }
+    let Ok(content) = fs::read_to_string(&script_path) else {
+        return Ok(());
+    };
+    if !content.contains("'sidecar_sdk'") && !content.contains("\"sidecar_sdk\"") {
+        return Ok(());
+    }
+    let loader_path =
+        crate::plugin_runtime::sidecar_sdk_shim::ensure_sidecar_sdk_shim(data_root)?;
+    let loader_url = crate::plugin_runtime::sidecar_sdk_shim::path_to_file_url(&loader_path);
+    let mut prefixed = Vec::with_capacity(expanded_args.len() + 2);
+    prefixed.push("--import".to_string());
+    prefixed.push(loader_url);
+    prefixed.append(expanded_args);
+    *expanded_args = prefixed;
+    Ok(())
 }
 
 fn build_env_pairs(
@@ -1049,10 +1206,17 @@ fn build_env_pairs(
         "KITE_EXECUTABLE_DATA_DIR".to_string(),
         data_root.to_string_lossy().into_owned(),
     ));
-    env_pairs.push((
-        "ANTIGRAVITY_EXECUTABLE_DATA_DIR".to_string(),
-        sidecar_data_dir.to_string_lossy().into_owned(),
-    ));
+    if let Some(app_data_dir) = resolve_antigravity_builtin_app_data_dir(spec) {
+        env_pairs.push((
+            "ANTIGRAVITY_SIDECAR_APP_DATA_DIR".to_string(),
+            app_data_dir.to_string_lossy().into_owned(),
+        ));
+    } else {
+        env_pairs.push((
+            "ANTIGRAVITY_EXECUTABLE_DATA_DIR".to_string(),
+            sidecar_data_dir.to_string_lossy().into_owned(),
+        ));
+    }
     env_pairs
 }
 
@@ -1272,15 +1436,135 @@ mod tests {
             false,
         );
         let expanded = expand_tokens(
-            "--root=${PLUGIN_ROOT}/dist --data=${PLUGIN_DATA} --flag=${flag:experimental_ui} --keep=${OTHER} ${UNCLOSED",
+            "--root=${PLUGIN_ROOT}/dist --data=${PLUGIN_DATA} --flag=${flag:experimental_ui} --ov=${flag:enable-swarm-overview} --gr=${flag:enable-swarm-graph-tab} --raw=${flag:enable-swarm-raw-tab} --keep=${OTHER} ${UNCLOSED",
             &spec,
         );
         let expected = format!(
-            "--root={}/dist --data={} --flag=false --keep=${{OTHER}} ${{UNCLOSED",
+            "--root={}/dist --data={} --flag=false --ov=true --gr=true --raw=true --keep=${{OTHER}} ${{UNCLOSED",
             spec.plugin_root.display(),
             spec.plugin_data.display()
         );
         assert_eq!(expanded, expected);
+    }
+
+    #[test]
+    fn build_env_pairs_sets_antigravity_sidecar_app_data_dir_for_builtin_swarm() {
+        let tmp = TempTestDir::new("agy-env");
+        let app_data = tmp.path.join(".gemini").join("antigravity-cli");
+        let plugin_root = app_data.join("builtin").join("plugins").join("swarm");
+        let working_dir = plugin_root.join("sidecars").join("swarm_board");
+        let plugin_data = tmp.path.join("roaming").join("plugin_data").join("swarm");
+        let sidecar_data_dir = tmp.path.join("roaming").join("sidecar_data").join("swarm").join("swarm_board").join("data");
+        fs::create_dir_all(&working_dir).unwrap();
+        fs::create_dir_all(&plugin_data).unwrap();
+
+        let mut env = BTreeMap::new();
+        env.insert("SWARM_OVERVIEW".to_string(), "${flag:enable-swarm-overview}".to_string());
+        env.insert("SWARM_GRAPH_TAB".to_string(), "${flag:enable-swarm-graph-tab}".to_string());
+        env.insert("SWARM_RAW_TAB".to_string(), "${flag:enable-swarm-raw-tab}".to_string());
+
+        let spec = SidecarSpec {
+            id: "swarm_board".to_string(),
+            namespaced_id: "swarm/swarm_board".to_string(),
+            plugin_id: "swarm".to_string(),
+            plugin_name: "swarm".to_string(),
+            display_name: "Swarm".to_string(),
+            description: "Swarm board".to_string(),
+            command: "node".to_string(),
+            args: vec!["main.mjs".to_string()],
+            env,
+            builtin: None,
+            restart_policy: SidecarRestartPolicy::Always,
+            has_web_ui: true,
+            views: Vec::new(),
+            working_dir,
+            plugin_root,
+            plugin_data,
+            allows_user_interactions: false,
+        };
+
+        let pairs = build_env_pairs(&spec, 4567, &tmp.path.join("roaming"), &sidecar_data_dir);
+        let map: BTreeMap<String, String> = pairs.into_iter().collect();
+        assert_eq!(
+            map.get("ANTIGRAVITY_SIDECAR_APP_DATA_DIR").map(String::as_str),
+            Some(app_data.to_string_lossy().as_ref())
+        );
+        assert!(!map.contains_key("ANTIGRAVITY_EXECUTABLE_DATA_DIR"));
+        assert_eq!(map.get("SWARM_OVERVIEW").map(String::as_str), Some("true"));
+        assert_eq!(map.get("SWARM_GRAPH_TAB").map(String::as_str), Some("true"));
+        assert_eq!(map.get("SWARM_RAW_TAB").map(String::as_str), Some("true"));
+    }
+
+    #[test]
+    fn maybe_inject_sidecar_sdk_shim_prepends_import_when_unbundled() {
+        let tmp = TempTestDir::new("inject-shim");
+        let data_root = tmp.path.join("roaming");
+        let spec = make_spec(
+            &tmp.path,
+            "swarm",
+            "swarm_board",
+            "node",
+            vec!["main.mjs".to_string()],
+            SidecarRestartPolicy::Never,
+            true,
+        );
+        let entry = spec.working_dir.join("main.mjs");
+        fs::write(&entry, "import { SidecarApp } from 'sidecar_sdk';\n").unwrap();
+
+        let mut args = vec!["main.mjs".to_string()];
+        maybe_inject_sidecar_sdk_shim(Path::new("node.exe"), &spec, &data_root, &mut args)
+            .expect("inject shim");
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], "--import");
+        assert!(args[1].starts_with("file:///"));
+        assert!(args[1].ends_with("/sidecar_sdk_shim/register_loader.mjs"));
+        assert_eq!(args[2], "main.mjs");
+
+        // When bundled node_modules/sidecar_sdk exists, do not inject shim.
+        fs::create_dir_all(spec.working_dir.join("node_modules").join("sidecar_sdk")).unwrap();
+        let mut bundled_args = vec!["main.mjs".to_string()];
+        maybe_inject_sidecar_sdk_shim(Path::new("node"), &spec, &data_root, &mut bundled_args)
+            .expect("skip shim when bundled");
+        assert_eq!(bundled_args, vec!["main.mjs".to_string()]);
+    }
+
+    #[test]
+    fn supervisor_starts_node_sidecar_importing_sidecar_sdk_via_shim() {
+        let tmp = TempTestDir::new("supervisor-shim");
+        let data_root = tmp.path.join("roaming");
+        let supervisor = SidecarSupervisor::with_data_root(data_root);
+        let spec = make_spec(
+            &tmp.path,
+            "shim-swarm",
+            "board",
+            "node",
+            vec!["main.mjs".to_string()],
+            SidecarRestartPolicy::Never,
+            true,
+        );
+        fs::write(
+            spec.working_dir.join("main.mjs"),
+            r#"
+import { SidecarApp } from 'sidecar_sdk';
+const app = new SidecarApp();
+app.page('/', () => '<html>ok</html>');
+app.api('/api/ping', (d) => ({ pong: d.x || 'none' }));
+app.run();
+"#,
+        )
+        .unwrap();
+        let id = spec.namespaced_id.clone();
+
+        supervisor.sync_plugins(&[make_plugin(spec, true)], false);
+        supervisor.start_sidecar(&id).expect("start sidecar with shim");
+
+        let running = wait_until(Duration::from_secs(6), || {
+            supervisor
+                .snapshot(&id)
+                .is_some_and(|s| s.state == SidecarStateKind::Running)
+        });
+        assert!(running, "expected Node sidecar with sidecar_sdk shim to become Running; logs: {:?}", supervisor.read_logs(&id, 20));
+        supervisor.shutdown_all();
     }
 
     #[test]

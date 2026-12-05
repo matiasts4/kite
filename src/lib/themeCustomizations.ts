@@ -15,19 +15,25 @@ export type BackdropPresetId =
   | 'tokyo-rain'
   | 'misty-forest'
   | 'cloud-sea'
+  | 'pack-moon-ridge'
+  | 'pack-mist-trail'
+  | 'pack-boreal-summit'
+  | 'pack-twilight-steppe'
+  | 'pack-frost-dawn'
   | 'custom-image';
 
 export type ConcreteBackdropPresetId = Exclude<BackdropPresetId, 'theme-default'>;
 
 export type HeroCharacterId =
-  | 'argos-hound'
   | 'argos-hound-profile'
-  | 'argos-eye-eclipse'
-  | 'argos-eye-prism'
-  | 'argos-hound-minimal'
-  | 'argos-sigil-abstract';
+  | 'argos-pack-alpha'
+  | 'argos-pack-tracker'
+  | 'argos-pack-hunter'
+  | 'argos-pack-sentinel'
+  | 'argos-pack-arctic'
+  | 'argos-pack-watcher';
 
-export const DEFAULT_HERO_CHARACTER: HeroCharacterId = 'argos-hound';
+export const DEFAULT_HERO_CHARACTER: HeroCharacterId = 'argos-hound-profile';
 
 export type HeroFigureFamily = 'default' | 'companion' | 'none';
 
@@ -683,6 +689,36 @@ export const BACKDROP_PRESETS: readonly BackdropPresetDescriptor[] = [
     previewGradient: 'linear-gradient(180deg, #38bdf8 0%, #bae6fd 54%, #4ade80 100%)',
   },
   {
+    id: 'pack-moon-ridge',
+    label: 'Luna de la Manada',
+    blurb: 'Luna llena plateada sobre crestas boreales y pinos oscuros con silueta lejana de vigía',
+    previewGradient: 'radial-gradient(circle at 52% 28%, #cbd5e1 0%, #1e293b 46%, #070a12 100%)',
+  },
+  {
+    id: 'pack-mist-trail',
+    label: 'Senda de Niebla',
+    blurb: 'Bosque boreal nocturno envuelto en bruma esmeralda con haces lunares sobre el sendero',
+    previewGradient: 'linear-gradient(180deg, #133534 0%, #0b2224 54%, #060f12 100%)',
+  },
+  {
+    id: 'pack-boreal-summit',
+    label: 'Cumbre Boreal',
+    blurb: 'Picos nevados de obsidiana bajo aurora ártica sutil en cian y amatista',
+    previewGradient: 'radial-gradient(circle at 50% 24%, #2dd4bf 0%, #312e81 48%, #070b14 100%)',
+  },
+  {
+    id: 'pack-twilight-steppe',
+    label: 'Estepa al Crepúsculo',
+    blurb: 'Horizonte amplio de estepa oscura con resplandor ámbar-cobre y luna creciente',
+    previewGradient: 'linear-gradient(180deg, #0b1020 0%, #1e1b3a 56%, #9a3412 100%)',
+  },
+  {
+    id: 'pack-frost-dawn',
+    label: 'Nieve de Alba',
+    blurb: 'Cordillera nevada luminosa en porcelana y azul escarcha, diseñada para temas claros',
+    previewGradient: 'linear-gradient(180deg, #e0f2fe 0%, #f1f5f9 55%, #cbd5e1 100%)',
+  },
+  {
     id: 'custom-image',
     label: 'Imagen personalizada',
     blurb: 'Tu propia URL de fondo o una imagen local subida',
@@ -692,48 +728,53 @@ export const BACKDROP_PRESETS: readonly BackdropPresetDescriptor[] = [
 
 export const HERO_CHARACTER_OPTIONS: readonly HeroCharacterDescriptor[] = [
   {
-    id: 'argos-hound',
-    label: '1 · Argos Guardián',
-    shortLabel: 'Argos Guardián',
-    blurb: 'Sabueso nocturno en obsidiana y plata con ojos ópticos reactivos al cursor',
-    family: 'argos',
-  },
-  {
     id: 'argos-hound-profile',
-    label: '2 · Argos Perfil',
+    label: '1 · Argos Perfil',
     shortLabel: 'Argos Perfil',
-    blurb: 'Perfil geométrico facetado en obsidiana, cobalto y oro con ojo luminoso',
+    blurb: 'Perfil geométrico escultórico en obsidiana, cobalto y oro con ojo óptico reactivo',
     family: 'argos',
   },
   {
-    id: 'argos-eye-eclipse',
-    label: '3 · Ojo Eclipse',
-    shortLabel: 'Ojo Eclipse',
-    blurb: 'Astrolabio óptico en obsidiana y oro con iris concéntrico y retícula viva',
+    id: 'argos-pack-alpha',
+    label: '2 · Lobo Alfa',
+    shortLabel: 'Lobo Alfa',
+    blurb: 'Perfil de lobo gris en pelaje mate editorial con melena esculpida y mirada ámbar',
     family: 'argos',
   },
   {
-    id: 'argos-eye-prism',
-    label: '4 · Ojo Prisma',
-    shortLabel: 'Ojo Prisma',
-    blurb: 'Ojo arquitectónico facetado en titanio y oro con núcleo óptico y haz escáner',
+    id: 'argos-pack-tracker',
+    label: '3 · Galgo Rastreador',
+    shortLabel: 'Galgo Rastreador',
+    blurb: 'Perfil aerodinámico de galgo plateado en pelaje mate con óptica cian de rastreo',
     family: 'argos',
   },
   {
-    id: 'argos-hound-minimal',
-    label: '5 · Sabueso Minimal',
-    shortLabel: 'Sabueso Minimal',
-    blurb: 'Prototipo vectorial minimalista alineado con el perfil geométrico de Argos',
+    id: 'argos-pack-hunter',
+    label: '4 · Dóberman Cazador',
+    shortLabel: 'Dóberman Cazador',
+    blurb: 'Perfil anguloso de dóberman carbón en pelaje mate con enfoque óptico índigo',
     family: 'argos',
-    badge: 'Prototipo',
   },
   {
-    id: 'argos-sigil-abstract',
-    label: '6 · Argos Abstracto',
-    shortLabel: 'Argos Abstracto',
-    blurb: 'Prototipo simbólico con rasgos sutiles reactivos a reposo, escucha y pensamiento',
+    id: 'argos-pack-sentinel',
+    label: '5 · Pastor Centinela',
+    shortLabel: 'Pastor Centinela',
+    blurb: 'Perfil vigilante de pastor belga oscuro en pelaje mate con mirada esmeralda',
     family: 'argos',
-    badge: 'Prototipo',
+  },
+  {
+    id: 'argos-pack-arctic',
+    label: '6 · Lobo Ártico',
+    shortLabel: 'Lobo Ártico',
+    blurb: 'Perfil invernal en pelaje blanco-plata con óptica cian-violeta, ideal en temas claros y oscuros',
+    family: 'argos',
+  },
+  {
+    id: 'argos-pack-watcher',
+    label: '7 · Lobo Vigía',
+    shortLabel: 'Lobo Vigía',
+    blurb: 'Perfil nocturno elevado en aullido con reflejo lunar y mirada ámbar reactiva',
+    family: 'argos',
   },
 ] as const;
 
@@ -875,6 +916,11 @@ export const BACKDROP_WALLPAPER_URLS: Partial<Record<ConcreteBackdropPresetId, s
   'tokyo-rain': '/wallpapers/tokyo-rain.jpg',
   'misty-forest': '/wallpapers/misty-forest.jpg',
   'cloud-sea': '/wallpapers/cloud-sea.jpg',
+  'pack-moon-ridge': '/wallpapers/pack-moon-ridge.jpg',
+  'pack-mist-trail': '/wallpapers/pack-mist-trail.jpg',
+  'pack-boreal-summit': '/wallpapers/pack-boreal-summit.jpg',
+  'pack-twilight-steppe': '/wallpapers/pack-twilight-steppe.jpg',
+  'pack-frost-dawn': '/wallpapers/pack-frost-dawn.jpg',
 };
 
 export const DEFAULT_THEME_CUSTOMIZATIONS: KiteThemeCustomizations = {
@@ -929,23 +975,28 @@ const VALID_HERO_CHARACTERS = new Set<HeroCharacterId>(
 );
 
 const LEGACY_HERO_CHARACTER_MIGRATIONS: Record<string, HeroCharacterId> = {
-  ghosty: 'argos-hound',
-  'sentinel-scanner': 'argos-hound',
-  'sentinel-v-visor': 'argos-hound',
-  'sentinel-dual-slit': 'argos-hound',
-  'sentinel-panoptes': 'argos-hound',
-  'sentinel-monolith': 'argos-hound',
-  'argos-sentinel': 'argos-hound',
-  'argos-sentinel-crested': 'argos-hound',
-  'argos-sculpt-owl': 'argos-hound',
-  'argos-optic': 'argos-eye-eclipse',
-  'argos-optic-3d': 'argos-eye-eclipse',
-  'argos-owl': 'argos-hound',
-  'argos-peacock': 'argos-hound',
-  'argos-hooded': 'argos-hound',
-  'argos-mantle': 'argos-hound',
-  'argos-crown': 'argos-hound',
-  'argos-spirit': 'argos-hound',
+  ghosty: 'argos-hound-profile',
+  'argos-hound': 'argos-hound-profile',
+  'argos-eye-eclipse': 'argos-hound-profile',
+  'argos-eye-prism': 'argos-hound-profile',
+  'argos-hound-minimal': 'argos-hound-profile',
+  'argos-sigil-abstract': 'argos-hound-profile',
+  'sentinel-scanner': 'argos-hound-profile',
+  'sentinel-v-visor': 'argos-hound-profile',
+  'sentinel-dual-slit': 'argos-hound-profile',
+  'sentinel-panoptes': 'argos-hound-profile',
+  'sentinel-monolith': 'argos-hound-profile',
+  'argos-sentinel': 'argos-hound-profile',
+  'argos-sentinel-crested': 'argos-hound-profile',
+  'argos-sculpt-owl': 'argos-hound-profile',
+  'argos-optic': 'argos-hound-profile',
+  'argos-optic-3d': 'argos-hound-profile',
+  'argos-owl': 'argos-hound-profile',
+  'argos-peacock': 'argos-hound-profile',
+  'argos-hooded': 'argos-hound-profile',
+  'argos-mantle': 'argos-hound-profile',
+  'argos-crown': 'argos-hound-profile',
+  'argos-spirit': 'argos-hound-profile',
 };
 
 export function normalizeHeroCharacterId(

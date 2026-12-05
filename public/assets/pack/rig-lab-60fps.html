@@ -1,0 +1,1348 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kite Pack — Laboratorio de Animación 60 FPS</title>
+    <style>
+      :root {
+        --bg: #0b0d12;
+        --surface: #121620;
+        --surface-elevated: #181e2c;
+        --border: rgba(148, 163, 184, 0.16);
+        --border-strong: rgba(148, 163, 184, 0.28);
+        --text: #edf2f7;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --accent-soft: rgba(56, 189, 248, 0.14);
+        --stage-dark: #0b0d12;
+        --stage-light: #f1f5f9;
+        --control-radius: 8px;
+        --card-radius: 12px;
+        --pill-radius: 9999px;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+        line-height: 1.45;
+      }
+
+      .app {
+        max-width: 1260px;
+        margin: 0 auto;
+        padding: 20px 24px 36px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--card-radius);
+      }
+
+      .title-block h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .title-block p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .telemetry {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: var(--pill-radius);
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--surface-elevated);
+        border: 1px solid var(--border);
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .pill--live {
+        border-color: rgba(56, 189, 248, 0.45);
+        background: var(--accent-soft);
+        color: #7dd3fc;
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #38bdf8;
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+      }
+
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 340px;
+        gap: 16px;
+      }
+
+      @media (max-width: 960px) {
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .stage-card,
+      .controls-card,
+      .pack-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--card-radius);
+      }
+
+      .stage-card {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      .stage-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .stage-label {
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .role-tag {
+        font-size: 11px;
+        font-weight: 500;
+        padding: 2px 8px;
+        border-radius: var(--pill-radius);
+        background: rgba(148, 163, 184, 0.14);
+        color: var(--muted);
+      }
+
+      .stage-viewport {
+        min-height: 360px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 24px;
+        padding: 24px;
+        background: var(--stage-dark);
+        transition: background-color 180ms ease;
+        position: relative;
+      }
+
+      .stage-viewport.is-light {
+        background: var(--stage-light);
+      }
+
+      .stage-slot {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .stage-slot-caption {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+
+      .stage-viewport.is-light .stage-slot-caption {
+        color: #475569;
+      }
+
+      .stage-canvas-frame {
+        border-radius: var(--card-radius);
+        border: 1px dashed rgba(148, 163, 184, 0.2);
+        padding: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .stage-viewport.is-light .stage-canvas-frame {
+        border-color: rgba(15, 23, 42, 0.15);
+      }
+
+      .controls-card {
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .section {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .section-title {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--muted);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      .segmented {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .segmented--two {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .segmented--four {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+
+      .btn {
+        height: 32px;
+        padding: 0 10px;
+        border-radius: var(--control-radius);
+        border: 1px solid var(--border);
+        background: var(--surface-elevated);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+
+      .btn--compact {
+        height: 28px;
+        font-size: 12px;
+      }
+
+      .btn:hover {
+        border-color: var(--border-strong);
+      }
+
+      .btn.is-active {
+        background: var(--accent-soft);
+        border-color: rgba(56, 189, 248, 0.65);
+        color: #7dd3fc;
+        font-weight: 600;
+      }
+
+      .breed-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: var(--control-radius);
+        background: var(--surface-elevated);
+        border: 1px solid var(--border);
+        font-size: 12px;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .toggle-row input {
+        accent-color: var(--accent);
+        width: 15px;
+        height: 15px;
+        cursor: pointer;
+      }
+
+      .range-wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .range-wrap input[type="range"] {
+        flex: 1;
+        accent-color: var(--accent);
+      }
+
+      .range-val {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        color: var(--text);
+        min-width: 40px;
+        text-align: right;
+      }
+
+      .pack-card {
+        padding: 14px 16px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .pack-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .pack-header h2 {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .pack-header span {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .pack-grid {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      @media (max-width: 1080px) {
+        .pack-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 640px) {
+        .pack-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      .pack-tile {
+        border-radius: var(--card-radius);
+        border: 1px solid var(--border);
+        background: var(--stage-dark);
+        padding: 10px 8px 8px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        transition: border-color 140ms ease, transform 140ms ease, background-color 180ms ease;
+      }
+
+      .pack-tile.is-light {
+        background: var(--stage-light);
+        color: #0f172a;
+      }
+
+      .pack-tile:hover {
+        border-color: var(--border-strong);
+        transform: translateY(-1px);
+      }
+
+      .pack-tile.is-selected {
+        border-color: rgba(56, 189, 248, 0.8);
+        box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+      }
+
+      .pack-tile-name {
+        font-size: 11px;
+        font-weight: 600;
+        text-align: center;
+      }
+
+      .pack-tile-role {
+        font-size: 10px;
+        color: var(--muted);
+      }
+
+      .error-banner {
+        padding: 14px 16px;
+        border-radius: var(--control-radius);
+        background: rgba(239, 68, 68, 0.14);
+        border: 1px solid rgba(239, 68, 68, 0.4);
+        color: #fca5a5;
+        font-size: 13px;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="title-block">
+          <h1>La Manada — Estudio de Animación 2D en Vivo (60 FPS)</h1>
+          <p>
+            Cola de 2 huesos soldada al cuarto trasero, patas articuladas de 3 huesos y Opción 3 de cabeza separada con estabilización gimbal.
+          </p>
+        </div>
+        <div class="telemetry">
+          <span class="pill pill--live"><span class="dot"></span><span id="fpsReadout">-- FPS</span></span>
+          <span class="pill" id="modeReadout">Run · Cabeza separada</span>
+          <span class="pill" id="phaseReadout">Fase 0.00</span>
+        </div>
+      </header>
+
+      <div id="errorBanner" class="error-banner"></div>
+
+      <main class="workspace">
+        <section class="stage-card">
+          <div class="stage-toolbar">
+            <div class="stage-label">
+              <span id="stageBreedTitle">B1 · Lobo Acecho</span>
+              <span class="role-tag" id="stageBreedRole">Worker</span>
+            </div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button class="btn btn--compact" id="pauseBtn" type="button">Pausar</button>
+              <button class="btn btn--compact" id="stepBtn" type="button">+1 Frame</button>
+              <button class="btn btn--compact" id="surfaceBtn" type="button">Fondo: Oscuro</button>
+            </div>
+          </div>
+
+          <div class="stage-viewport" id="stageViewport">
+            <div class="stage-slot" id="primarySlot">
+              <div class="stage-canvas-frame">
+                <canvas id="heroCanvas"></canvas>
+              </div>
+              <span class="stage-slot-caption" id="primaryCaption">Cabeza separada · Gimbal</span>
+            </div>
+
+            <div class="stage-slot" id="compareSlot" style="display: none;">
+              <div class="stage-canvas-frame">
+                <canvas id="compareCanvas"></canvas>
+              </div>
+              <span class="stage-slot-caption">Op. 3 · Cabeza separada (Gimbal)</span>
+            </div>
+          </div>
+        </section>
+
+        <aside class="controls-card">
+          <div class="section">
+            <div class="section-title"><span>1. Animación y presupuesto FPS</span></div>
+            <div class="segmented" id="gaitGroup">
+              <button class="btn" data-gait="walk" type="button">Walk</button>
+              <button class="btn is-active" data-gait="run" type="button">Run</button>
+              <button class="btn" data-gait="idle" type="button">Idle</button>
+            </div>
+            <div class="segmented segmented--four" id="fpsCapGroup">
+              <button class="btn btn--compact is-active" data-fps="auto" type="button">Auto</button>
+              <button class="btn btn--compact" data-fps="20" type="button">20</button>
+              <button class="btn btn--compact" data-fps="30" type="button">30</button>
+              <button class="btn btn--compact" data-fps="60" type="button">60</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title"><span>2. Opción 3 — Cabeza independiente</span></div>
+            <div class="segmented segmented--two" id="headGroup">
+              <button class="btn" data-head="fixed" type="button">Torso único</button>
+              <button class="btn is-active" data-head="gimbal" type="button">Cabeza separada</button>
+            </div>
+            <label class="toggle-row">
+              <span>Comparar Fija vs Gimbal lado a lado</span>
+              <input id="compareToggle" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>Seguir cursor con la cabeza (Op. 3)</span>
+              <input id="gazeToggle" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div class="section">
+            <div class="section-title"><span>3. Raza activa</span></div>
+            <div class="breed-list" id="breedButtons"></div>
+          </div>
+
+          <div class="section">
+            <div class="section-title">
+              <span>4. Velocidad (auditoría de acople)</span>
+              <span class="range-val" id="speedValue">1.00x</span>
+            </div>
+            <div class="range-wrap">
+              <input id="speedSlider" type="range" min="0.2" max="1.8" step="0.05" value="1" />
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title"><span>5. Escala de vista</span></div>
+            <div class="segmented" id="sizeGroup">
+              <button class="btn" data-size="64" type="button">64px</button>
+              <button class="btn" data-size="140" type="button">140px</button>
+              <button class="btn is-active" data-size="280" type="button">280px</button>
+            </div>
+            <label class="toggle-row">
+              <span>Mostrar línea de suelo</span>
+              <input id="groundToggle" type="checkbox" checked />
+            </label>
+          </div>
+        </aside>
+      </main>
+
+      <section class="pack-card">
+        <div class="pack-header">
+          <h2>Formación completa — Las 6 razas en vivo a 60 FPS</h2>
+          <span>Haz clic en cualquier integrante para inspeccionarlo arriba</span>
+        </div>
+        <div class="pack-grid" id="packGrid"></div>
+      </section>
+    </div>
+
+    <!-- Zero-CORS local manifest (works both over file:/// and http://localhost) -->
+    <script src="./rig/rig-manifest.js"></script>
+    <script>
+      (function () {
+        const GAIT_CYCLE_SECONDS = { idle: 2.6, walk: 1.32, run: 0.72 };
+
+        function smoothStep(x) {
+          const t = Math.max(0, Math.min(1, x));
+          return t * t * (3 - 2 * t);
+        }
+
+        function earlySwingBell(s) {
+          if (s <= 0 || s >= 1) return 0;
+          return Math.min(1, (Math.pow(s, 0.78) * Math.pow(1 - s, 1.55)) / 0.236);
+        }
+
+        function wrap01(v) {
+          const m = v % 1;
+          return m < 0 ? m + 1 : m;
+        }
+
+        function evalFrontWalk(p) {
+          const stanceEnd = 0.6;
+          if (p < stanceEnd) {
+            const u = p / stanceEnd;
+            const upper = -14.5 + u * 30;
+            const mid = 3 * Math.sin(u * Math.PI);
+            const flat = -(upper + mid) * 0.92;
+            const roll =
+              u < 0.15
+                ? 8 * (1 - u / 0.15)
+                : u > 0.76
+                  ? -16 * smoothStep((u - 0.76) / 0.24)
+                  : 0;
+            return { upperDeg: upper, midDeg: mid, pawDeg: flat + roll };
+          }
+          const s = (p - stanceEnd) / (1 - stanceEnd);
+          const ease = 0.5 - 0.5 * Math.cos(s * Math.PI);
+          const upper = 15.5 - ease * 30;
+          const mid = 38 * earlySwingBell(s);
+          const pawDrop = Math.sin(Math.pow(s, 0.8) * Math.PI);
+          const flat = -(upper + mid) * 0.92;
+          return { upperDeg: upper, midDeg: mid, pawDeg: flat * (1 - pawDrop) + 46 * pawDrop };
+        }
+
+        function evalHindWalk(p) {
+          const stanceEnd = 0.6;
+          if (p < stanceEnd) {
+            const u = p / stanceEnd;
+            const upper = -13 + u * 29;
+            const mid = -4 * Math.sin(u * Math.PI);
+            const flat = -(upper + mid) * 0.88;
+            const roll = u > 0.74 ? -14 * smoothStep((u - 0.74) / 0.26) : 0;
+            return { upperDeg: upper, midDeg: mid, pawDeg: flat + roll };
+          }
+          const s = (p - stanceEnd) / (1 - stanceEnd);
+          const ease = 0.5 - 0.5 * Math.cos(s * Math.PI);
+          const upper = 16 - ease * 29;
+          const mid = 30 * earlySwingBell(s);
+          const pawDrop = Math.sin(Math.pow(s, 0.8) * Math.PI);
+          const flat = -(upper + mid) * 0.88;
+          return { upperDeg: upper, midDeg: mid, pawDeg: flat * (1 - pawDrop) + 36 * pawDrop };
+        }
+
+        function evalFrontRun(p) {
+          const stanceEnd = 0.38;
+          if (p < stanceEnd) {
+            const u = p / stanceEnd;
+            const upper = -27 + u * 55;
+            const mid = 8 * Math.sin(u * Math.PI);
+            const flat = -(upper + mid) * 0.88;
+            const push = u > 0.65 ? -20 * smoothStep((u - 0.65) / 0.35) : 0;
+            return { upperDeg: upper, midDeg: mid, pawDeg: flat + push };
+          }
+          const s = (p - stanceEnd) / (1 - stanceEnd);
+          const ease = 0.5 - 0.5 * Math.cos(s * Math.PI);
+          const upper = 28 - ease * 55;
+          const mid = 52 * earlySwingBell(s);
+          const pawWhip = Math.sin(Math.pow(s, 0.75) * Math.PI);
+          const flat = -(upper + mid) * 0.88;
+          return { upperDeg: upper, midDeg: mid, pawDeg: flat * (1 - pawWhip) + 52 * pawWhip };
+        }
+
+        function evalHindRun(p) {
+          const stanceEnd = 0.38;
+          if (p < stanceEnd) {
+            const u = p / stanceEnd;
+            const upper = -25 + u * 55;
+            const mid = -8 * Math.sin(u * Math.PI);
+            const flat = -(upper + mid) * 0.85;
+            const push = u > 0.6 ? -22 * smoothStep((u - 0.6) / 0.4) : 0;
+            return { upperDeg: upper, midDeg: mid, pawDeg: flat + push };
+          }
+          const s = (p - stanceEnd) / (1 - stanceEnd);
+          const ease = 0.5 - 0.5 * Math.cos(s * Math.PI);
+          const upper = 30 - ease * 55;
+          const mid = 40 * earlySwingBell(s);
+          const pawWhip = Math.sin(Math.pow(s, 0.75) * Math.PI);
+          const flat = -(upper + mid) * 0.85;
+          return { upperDeg: upper, midDeg: mid, pawDeg: flat * (1 - pawWhip) + 42 * pawWhip };
+        }
+
+        function evaluatePackRigPose(phase, gait) {
+          const t = wrap01(phase);
+          if (gait === "idle") {
+            const breath = Math.sin(t * 2 * Math.PI);
+            return {
+              frontNear: { upperDeg: -3, midDeg: 2, pawDeg: 1 },
+              frontFar: { upperDeg: 3, midDeg: -1, pawDeg: -2 },
+              hindNear: { upperDeg: 2, midDeg: -1, pawDeg: -1 },
+              hindFar: { upperDeg: 0, midDeg: 0, pawDeg: 0 },
+              bobNormY: (-1.4 * breath) / 256,
+              pitchDeg: 0.65 * breath,
+              tailBaseDeg: 4.5 * Math.sin((t - 0.12) * 2 * Math.PI),
+              tailTipDeg: 7.5 * Math.sin((t - 0.3) * 2 * Math.PI),
+              headWorldDeg: -1.4 * Math.sin((t - 0.08) * 2 * Math.PI),
+            };
+          }
+          if (gait === "run") {
+            return {
+              frontNear: evalFrontRun(wrap01(t + 0.0)),
+              frontFar: evalFrontRun(wrap01(t + 0.13)),
+              hindNear: evalHindRun(wrap01(t + 0.5)),
+              hindFar: evalHindRun(wrap01(t + 0.63)),
+              bobNormY: (-4.6 * Math.sin(t * 2 * Math.PI) - 7.5) / 256,
+              pitchDeg: 4.8 * Math.cos(t * 2 * Math.PI),
+              tailBaseDeg: 9 * Math.sin((t - 0.18) * 2 * Math.PI) + 10,
+              tailTipDeg: 14 * Math.sin((t - 0.38) * 2 * Math.PI),
+              headWorldDeg: 0.6 * Math.sin(t * 2 * Math.PI),
+            };
+          }
+          return {
+            frontNear: evalFrontWalk(wrap01(t + 0.0)),
+            hindFar: evalHindWalk(wrap01(t + 0.25)),
+            frontFar: evalFrontWalk(wrap01(t + 0.5)),
+            hindNear: evalHindWalk(wrap01(t + 0.75)),
+            bobNormY: (-1.5 * Math.cos((t - 0.3) * 4 * Math.PI)) / 256,
+            pitchDeg: 0.8 * Math.sin(t * 2 * Math.PI),
+            tailBaseDeg: 5 * Math.sin((t - 0.14) * 2 * Math.PI),
+            tailTipDeg: 8.5 * Math.sin((t - 0.34) * 2 * Math.PI),
+            headWorldDeg: 1.2 * Math.sin((t - 0.2) * 4 * Math.PI),
+          };
+        }
+
+        function lerp(a, b, k) {
+          return a + (b - a) * k;
+        }
+
+        function blendLeg(a, b, k) {
+          return {
+            upperDeg: lerp(a.upperDeg, b.upperDeg, k),
+            midDeg: lerp(a.midDeg, b.midDeg, k),
+            pawDeg: lerp(a.pawDeg, b.pawDeg, k),
+          };
+        }
+
+        function blendPackRigPoses(a, b, alpha) {
+          const k = smoothStep(alpha);
+          return {
+            frontNear: blendLeg(a.frontNear, b.frontNear, k),
+            frontFar: blendLeg(a.frontFar, b.frontFar, k),
+            hindNear: blendLeg(a.hindNear, b.hindNear, k),
+            hindFar: blendLeg(a.hindFar, b.hindFar, k),
+            bobNormY: lerp(a.bobNormY, b.bobNormY, k),
+            pitchDeg: lerp(a.pitchDeg, b.pitchDeg, k),
+            tailBaseDeg: lerp(a.tailBaseDeg, b.tailBaseDeg, k),
+            tailTipDeg: lerp(a.tailTipDeg, b.tailTipDeg, k),
+            headWorldDeg: lerp(a.headWorldDeg, b.headWorldDeg, k),
+          };
+        }
+
+        function transformTorsoSocket(worldPivX, worldPivY, torsoW, torsoH, pitchDeg, nx, ny) {
+          const rad = (pitchDeg * Math.PI) / 180;
+          const cosA = Math.cos(rad);
+          const sinA = Math.sin(rad);
+          const lx = (nx - 0.45) * torsoW;
+          const ly = (ny - 0.5) * torsoH;
+          return {
+            x: worldPivX + lx * cosA - ly * sinA,
+            y: worldPivY + lx * sinA + ly * cosA,
+          };
+        }
+
+        function drawRotatedImg(ctx, img, worldX, worldY, pivNormX, pivNormY, scale, deg, srcW, srcH) {
+          if (!img) return;
+          ctx.save();
+          ctx.translate(worldX, worldY);
+          ctx.rotate((deg * Math.PI) / 180);
+          const dw = srcW * scale;
+          const dh = srcH * scale;
+          ctx.drawImage(img, -dw * pivNormX, -dh * pivNormY, dw, dh);
+          ctx.restore();
+        }
+
+        function draw3BoneLeg(ctx, images, leg, sockX, sockY, scale, pose) {
+          const upperImg = images[leg.upper];
+          const midImg = images[leg.mid];
+          const pawImg = images[leg.paw];
+          if (!upperImg || !midImg || !pawImg) return;
+
+          ctx.save();
+          ctx.translate(sockX, sockY);
+          ctx.rotate((pose.upperDeg * Math.PI) / 180);
+
+          const j1x = (leg.midPivX - leg.topPivX) * scale;
+          const j1y = (leg.midPivY - leg.topPivY) * scale;
+
+          ctx.save();
+          ctx.translate(j1x, j1y);
+          ctx.rotate((pose.midDeg * Math.PI) / 180);
+
+          const j2x = (leg.pawPivX - leg.midPivX) * scale;
+          const j2y = (leg.pawPivY - leg.midPivY) * scale;
+
+          ctx.save();
+          ctx.translate(j2x, j2y);
+          ctx.rotate((pose.pawDeg * Math.PI) / 180);
+          ctx.drawImage(
+            pawImg,
+            -leg.pawPivX * scale,
+            -(leg.pawPivY - leg.pawOffsetY) * scale,
+            leg.pawW * scale,
+            leg.pawH * scale
+          );
+          ctx.restore();
+
+          ctx.drawImage(
+            midImg,
+            -leg.midPivX * scale,
+            -(leg.midPivY - leg.midOffsetY) * scale,
+            leg.midW * scale,
+            leg.midH * scale
+          );
+          ctx.restore();
+
+          ctx.drawImage(
+            upperImg,
+            -leg.topPivX * scale,
+            -leg.topPivY * scale,
+            leg.upperW * scale,
+            leg.upperH * scale
+          );
+          ctx.restore();
+        }
+
+        function draw2BoneTail(ctx, images, tail, worldX, worldY, scale, baseDeg, tipDeg) {
+          const baseImg = images[tail.base];
+          const tipImg = images[tail.tip];
+          if (!baseImg || !tipImg) return;
+
+          ctx.save();
+          ctx.translate(worldX, worldY);
+          ctx.rotate((baseDeg * Math.PI) / 180);
+
+          const jx = (tail.midX - tail.rootX) * scale;
+          const jy = (tail.midY - tail.rootY) * scale;
+
+          ctx.save();
+          ctx.translate(jx, jy);
+          ctx.rotate((tipDeg * Math.PI) / 180);
+          ctx.drawImage(
+            tipImg,
+            -(tail.midX - tail.tipOffsetX) * scale,
+            -(tail.midY - tail.tipOffsetY) * scale,
+            tail.tipW * scale,
+            tail.tipH * scale
+          );
+          ctx.restore();
+
+          ctx.drawImage(
+            baseImg,
+            -(tail.rootX - tail.baseOffsetX) * scale,
+            -(tail.rootY - tail.baseOffsetY) * scale,
+            tail.baseW * scale,
+            tail.baseH * scale
+          );
+          ctx.restore();
+        }
+
+        function renderPackRigFrame(ctx, breed, images, canvasSize, pose, options) {
+          const scale = breed.normTorsoScale * canvasSize;
+          const legScale = breed.normLegScale * canvasSize;
+          const tailScale = breed.normTailScale * canvasSize;
+          const torsoW = breed.torsoW * scale;
+          const torsoH = breed.torsoH * scale;
+
+          const baseX = breed.baseTorsoX * canvasSize;
+          const baseY = (breed.baseTorsoY + pose.bobNormY) * canvasSize;
+          const worldPivX = baseX + torsoW * 0.45;
+          const worldPivY = baseY + torsoH * 0.5;
+
+          const sock = (pair) =>
+            transformTorsoSocket(worldPivX, worldPivY, torsoW, torsoH, pose.pitchDeg, pair[0], pair[1]);
+
+          const pTail = sock(breed.sockets.tail);
+          const pHF = sock(breed.sockets.hindFar);
+          const pFF = sock(breed.sockets.frontFar);
+          const pHN = sock(breed.sockets.hindNear);
+          const pFN = sock(breed.sockets.frontNear);
+
+          ctx.clearRect(0, 0, canvasSize, canvasSize);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+
+          draw3BoneLeg(ctx, images, breed.legs.hindFar, pHF.x, pHF.y, legScale, pose.hindFar);
+          draw3BoneLeg(ctx, images, breed.legs.frontFar, pFF.x, pFF.y, legScale, pose.frontFar);
+          draw2BoneTail(
+            ctx,
+            images,
+            breed.tail,
+            pTail.x,
+            pTail.y,
+            tailScale,
+            pose.pitchDeg + pose.tailBaseDeg,
+            pose.tailTipDeg
+          );
+
+          if (options.separateHead && images["body.png"] && images["head.png"]) {
+            drawRotatedImg(
+              ctx,
+              images["body.png"],
+              worldPivX,
+              worldPivY,
+              0.45,
+              0.5,
+              scale,
+              pose.pitchDeg,
+              breed.torsoW,
+              breed.torsoH
+            );
+            const neckNx = breed.neckPivX / breed.torsoW;
+            const neckNy = breed.neckPivY / breed.torsoH;
+            const pNeck = transformTorsoSocket(
+              worldPivX,
+              worldPivY,
+              torsoW,
+              torsoH,
+              pose.pitchDeg,
+              neckNx,
+              neckNy
+            );
+            drawRotatedImg(
+              ctx,
+              images["head.png"],
+              pNeck.x,
+              pNeck.y,
+              neckNx,
+              neckNy,
+              scale,
+              pose.headWorldDeg + (options.headExtraDeg || 0),
+              breed.torsoW,
+              breed.torsoH
+            );
+          } else {
+            drawRotatedImg(
+              ctx,
+              images["torso.png"],
+              worldPivX,
+              worldPivY,
+              0.45,
+              0.5,
+              scale,
+              pose.pitchDeg,
+              breed.torsoW,
+              breed.torsoH
+            );
+          }
+
+          draw3BoneLeg(ctx, images, breed.legs.hindNear, pHN.x, pHN.y, legScale, pose.hindNear);
+          draw3BoneLeg(ctx, images, breed.legs.frontNear, pFN.x, pFN.y, legScale, pose.frontNear);
+
+          if (options.showGroundGuide) {
+            ctx.save();
+            ctx.strokeStyle = options.isLight
+              ? "rgba(2, 132, 199, 0.45)"
+              : "rgba(56, 189, 248, 0.45)";
+            ctx.setLineDash([4, 4]);
+            ctx.lineWidth = 1;
+            const gy = canvasSize * 0.815;
+            ctx.beginPath();
+            ctx.moveTo(canvasSize * 0.06, gy);
+            ctx.lineTo(canvasSize * 0.94, gy);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        function loadImage(src) {
+          return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.decoding = "async";
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error("No se pudo cargar " + src));
+            img.src = src;
+          });
+        }
+
+        function loadBreedAssets(breed) {
+          const base = "./rig/" + breed.id + "/parts/";
+          const files = [
+            "torso.png",
+            "body.png",
+            "head.png",
+            breed.tail.base,
+            breed.tail.tip,
+            breed.legs.frontNear.upper,
+            breed.legs.frontNear.mid,
+            breed.legs.frontNear.paw,
+            breed.legs.frontFar.upper,
+            breed.legs.frontFar.mid,
+            breed.legs.frontFar.paw,
+            breed.legs.hindNear.upper,
+            breed.legs.hindNear.mid,
+            breed.legs.hindNear.paw,
+            breed.legs.hindFar.upper,
+            breed.legs.hindFar.mid,
+            breed.legs.hindFar.paw,
+          ];
+          return Promise.all(
+            files.map((f) => loadImage(base + f).then((img) => [f, img]))
+          ).then((entries) => Object.fromEntries(entries));
+        }
+
+        const manifest = window.KITE_PACK_RIG_MANIFEST;
+        const errorBanner = document.getElementById("errorBanner");
+        if (!manifest || !Array.isArray(manifest.breeds) || manifest.breeds.length === 0) {
+          errorBanner.style.display = "block";
+          errorBanner.textContent =
+            "No se pudo cargar ./rig/rig-manifest.js. Verifica que el archivo exista junto a este laboratorio.";
+          return;
+        }
+
+        const state = {
+          breedId: manifest.breeds[0].id,
+          gait: "run",
+          prevGait: "run",
+          blend: 1,
+          fpsMode: "auto",
+          separateHead: true,
+          compareMode: false,
+          gazeFollow: true,
+          speed: 1,
+          size: 280,
+          paused: false,
+          showGround: true,
+          isLight: false,
+          phase: 0,
+          targetHeadExtraDeg: 0,
+          currentHeadExtraDeg: 0,
+          lastDrawTs: null,
+          fpsAccum: 0,
+          fpsFrames: 0,
+          imagesByBreed: {},
+        };
+
+        function resolveTargetFps() {
+          const adaptive =
+            state.gait === "idle" ? 15 : state.gait === "run" || state.size >= 160 ? 60 : 30;
+          if (state.fpsMode === "auto") return adaptive;
+          const cap = Math.max(1, Math.min(60, Number(state.fpsMode) || 60));
+          return Math.min(adaptive, cap);
+        }
+
+        const heroCanvas = document.getElementById("heroCanvas");
+        const compareCanvas = document.getElementById("compareCanvas");
+        const compareSlot = document.getElementById("compareSlot");
+        const primaryCaption = document.getElementById("primaryCaption");
+        const stageViewport = document.getElementById("stageViewport");
+        const stageBreedTitle = document.getElementById("stageBreedTitle");
+        const stageBreedRole = document.getElementById("stageBreedRole");
+        const fpsReadout = document.getElementById("fpsReadout");
+        const modeReadout = document.getElementById("modeReadout");
+        const phaseReadout = document.getElementById("phaseReadout");
+        const breedButtonsEl = document.getElementById("breedButtons");
+        const packGridEl = document.getElementById("packGrid");
+        const pauseBtn = document.getElementById("pauseBtn");
+        const stepBtn = document.getElementById("stepBtn");
+        const surfaceBtn = document.getElementById("surfaceBtn");
+        const speedSlider = document.getElementById("speedSlider");
+        const speedValue = document.getElementById("speedValue");
+        const compareToggle = document.getElementById("compareToggle");
+        const gazeToggle = document.getElementById("gazeToggle");
+        const groundToggle = document.getElementById("groundToggle");
+
+        const tileCanvases = new Map();
+        const tileElements = new Map();
+
+        function setupHiDpiCanvas(canvas, cssSize) {
+          const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+          canvas.width = Math.round(cssSize * dpr);
+          canvas.height = Math.round(cssSize * dpr);
+          canvas.style.width = cssSize + "px";
+          canvas.style.height = cssSize + "px";
+          return dpr;
+        }
+
+        function syncCanvasSizes() {
+          const effectiveSize = state.compareMode ? Math.min(state.size, 240) : state.size;
+          setupHiDpiCanvas(heroCanvas, effectiveSize);
+          setupHiDpiCanvas(compareCanvas, effectiveSize);
+        }
+
+        function getActiveBreed() {
+          return manifest.breeds.find((b) => b.id === state.breedId) || manifest.breeds[0];
+        }
+
+        function updateUiChrome() {
+          const breed = getActiveBreed();
+          stageBreedTitle.textContent = breed.label;
+          stageBreedRole.textContent = breed.role;
+
+          const gaitLabel =
+            state.gait === "walk" ? "Walk" : state.gait === "run" ? "Run" : "Idle";
+          const headLabel = state.compareMode
+            ? "Comparación Fija vs Gimbal"
+            : state.separateHead
+              ? "Op. 3 · Cabeza separada"
+              : "Torso único";
+          modeReadout.textContent = gaitLabel + " · " + headLabel;
+
+          compareSlot.style.display = state.compareMode ? "flex" : "none";
+          primaryCaption.textContent = state.compareMode
+            ? "Torso único (Cabeza fija)"
+            : state.separateHead
+              ? "Op. 3 · Cabeza separada (Gimbal)"
+              : "Torso único (Cabeza fija)";
+
+          stageViewport.classList.toggle("is-light", state.isLight);
+          surfaceBtn.textContent = state.isLight ? "Fondo: Claro" : "Fondo: Oscuro";
+          pauseBtn.textContent = state.paused ? "Reanudar" : "Pausar";
+
+          document.querySelectorAll("#gaitGroup .btn").forEach((btn) => {
+            btn.classList.toggle("is-active", btn.dataset.gait === state.gait);
+          });
+          document.querySelectorAll("#fpsCapGroup .btn").forEach((btn) => {
+            btn.classList.toggle("is-active", btn.dataset.fps === state.fpsMode);
+          });
+          document.querySelectorAll("#headGroup .btn").forEach((btn) => {
+            btn.classList.toggle(
+              "is-active",
+              (btn.dataset.head === "gimbal") === state.separateHead
+            );
+          });
+          document.querySelectorAll("#sizeGroup .btn").forEach((btn) => {
+            btn.classList.toggle("is-active", Number(btn.dataset.size) === state.size);
+          });
+          document.querySelectorAll("#breedButtons .btn").forEach((btn) => {
+            btn.classList.toggle("is-active", btn.dataset.breed === state.breedId);
+          });
+          tileElements.forEach((el, id) => {
+            el.classList.toggle("is-selected", id === state.breedId);
+            el.classList.toggle("is-light", state.isLight);
+          });
+
+          syncCanvasSizes();
+        }
+
+        // Build breed selector buttons and 6-pack live formation grid
+        manifest.breeds.forEach((breed) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn--compact";
+          btn.dataset.breed = breed.id;
+          btn.textContent = breed.label.split("·")[0].trim() + " · " + breed.role;
+          btn.addEventListener("click", () => {
+            state.breedId = breed.id;
+            updateUiChrome();
+          });
+          breedButtonsEl.appendChild(btn);
+
+          const tile = document.createElement("div");
+          tile.className = "pack-tile";
+          tile.addEventListener("click", () => {
+            state.breedId = breed.id;
+            updateUiChrome();
+          });
+
+          const c = document.createElement("canvas");
+          setupHiDpiCanvas(c, 132);
+          tile.appendChild(c);
+
+          const name = document.createElement("div");
+          name.className = "pack-tile-name";
+          name.textContent = breed.label;
+          tile.appendChild(name);
+
+          const role = document.createElement("div");
+          role.className = "pack-tile-role";
+          role.textContent = breed.role;
+          tile.appendChild(role);
+
+          packGridEl.appendChild(tile);
+          tileCanvases.set(breed.id, c);
+          tileElements.set(breed.id, tile);
+        });
+
+        // Wire controls
+        document.getElementById("gaitGroup").addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-gait]");
+          if (!btn) return;
+          const next = btn.dataset.gait;
+          if (next !== state.gait) {
+            state.prevGait = state.gait;
+            state.gait = next;
+            state.blend = 0;
+            updateUiChrome();
+          }
+        });
+
+        document.getElementById("fpsCapGroup").addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-fps]");
+          if (!btn) return;
+          state.fpsMode = btn.dataset.fps;
+          state.lastDrawTs = null;
+          state.fpsAccum = 0;
+          state.fpsFrames = 0;
+          updateUiChrome();
+        });
+
+        document.addEventListener("visibilitychange", () => {
+          state.lastDrawTs = null;
+        });
+
+        document.getElementById("headGroup").addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-head]");
+          if (!btn) return;
+          state.separateHead = btn.dataset.head === "gimbal";
+          updateUiChrome();
+        });
+
+        document.getElementById("sizeGroup").addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-size]");
+          if (!btn) return;
+          state.size = Number(btn.dataset.size);
+          updateUiChrome();
+        });
+
+        compareToggle.addEventListener("change", () => {
+          state.compareMode = compareToggle.checked;
+          updateUiChrome();
+        });
+
+        gazeToggle.addEventListener("change", () => {
+          state.gazeFollow = gazeToggle.checked;
+          if (!state.gazeFollow) state.targetHeadExtraDeg = 0;
+        });
+
+        groundToggle.addEventListener("change", () => {
+          state.showGround = groundToggle.checked;
+        });
+
+        speedSlider.addEventListener("input", () => {
+          state.speed = Number(speedSlider.value);
+          speedValue.textContent = state.speed.toFixed(2) + "x";
+        });
+
+        pauseBtn.addEventListener("click", () => {
+          state.paused = !state.paused;
+          updateUiChrome();
+        });
+
+        stepBtn.addEventListener("click", () => {
+          state.paused = true;
+          const cycleSec = GAIT_CYCLE_SECONDS[state.gait] / Math.max(0.2, state.speed);
+          state.phase = (state.phase + (1 / 60) / cycleSec) % 1;
+          updateUiChrome();
+        });
+
+        surfaceBtn.addEventListener("click", () => {
+          state.isLight = !state.isLight;
+          updateUiChrome();
+        });
+
+        stageViewport.addEventListener("mousemove", (e) => {
+          if (!state.gazeFollow) return;
+          const rect = stageViewport.getBoundingClientRect();
+          const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+          state.targetHeadExtraDeg = Math.max(-14, Math.min(14, ny * 14));
+        });
+
+        stageViewport.addEventListener("mouseleave", () => {
+          state.targetHeadExtraDeg = 0;
+        });
+
+        updateUiChrome();
+
+        Promise.all(
+          manifest.breeds.map((breed) =>
+            loadBreedAssets(breed).then((imgs) => {
+              state.imagesByBreed[breed.id] = imgs;
+            })
+          )
+        )
+          .then(() => {
+            function tick(ts) {
+              if (document.visibilityState === "hidden") {
+                state.lastDrawTs = null;
+                window.requestAnimationFrame(tick);
+                return;
+              }
+
+              const targetFps = resolveTargetFps();
+              const minIntervalMs = 1000 / targetFps;
+              if (state.lastDrawTs !== null && ts - state.lastDrawTs < minIntervalMs - 0.5) {
+                window.requestAnimationFrame(tick);
+                return;
+              }
+
+              const dt =
+                state.lastDrawTs === null
+                  ? 0
+                  : Math.min(0.05, Math.max(0, (ts - state.lastDrawTs) / 1000));
+              state.lastDrawTs = ts;
+
+              // Measure live rendered FPS alongside active budget cap
+              if (dt > 0) {
+                state.fpsAccum += dt;
+                state.fpsFrames += 1;
+                if (state.fpsAccum >= 0.4) {
+                  const fps = Math.round(state.fpsFrames / state.fpsAccum);
+                  fpsReadout.textContent = fps + " / " + targetFps + " FPS";
+                  state.fpsAccum = 0;
+                  state.fpsFrames = 0;
+                }
+              }
+
+              if (!state.paused) {
+                const cycleSec = GAIT_CYCLE_SECONDS[state.gait] / Math.max(0.2, state.speed);
+                state.phase = (state.phase + dt / cycleSec) % 1;
+                if (state.blend < 1) {
+                  state.blend = Math.min(1, state.blend + dt / 0.22);
+                }
+              }
+
+              // Smooth spring-like damping for interactive gaze follow
+              const gazeTarget = state.gazeFollow ? state.targetHeadExtraDeg : 0;
+              state.currentHeadExtraDeg += (gazeTarget - state.currentHeadExtraDeg) * Math.min(1, dt * 10 || 0.2);
+              phaseReadout.textContent = "Fase " + state.phase.toFixed(2);
+
+              const poseAt = (ph) => {
+                const targetPose = evaluatePackRigPose(ph, state.gait);
+                return state.blend < 1
+                  ? blendPackRigPoses(evaluatePackRigPose(ph, state.prevGait), targetPose, state.blend)
+                  : targetPose;
+              };
+
+              const activeBreed = getActiveBreed();
+              const activeImgs = state.imagesByBreed[activeBreed.id];
+              const effectiveSize = state.compareMode ? Math.min(state.size, 240) : state.size;
+              const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+
+              if (activeImgs) {
+                const heroPose = poseAt(state.phase);
+                const hCtx = heroCanvas.getContext("2d");
+                hCtx.save();
+                hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                renderPackRigFrame(hCtx, activeBreed, activeImgs, effectiveSize, heroPose, {
+                  separateHead: state.compareMode ? false : state.separateHead,
+                  headExtraDeg: state.compareMode ? 0 : state.currentHeadExtraDeg,
+                  showGroundGuide: state.showGround,
+                  isLight: state.isLight,
+                });
+                hCtx.restore();
+
+                if (state.compareMode) {
+                  const cCtx = compareCanvas.getContext("2d");
+                  cCtx.save();
+                  cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                  renderPackRigFrame(cCtx, activeBreed, activeImgs, effectiveSize, heroPose, {
+                    separateHead: true,
+                    headExtraDeg: state.currentHeadExtraDeg,
+                    showGroundGuide: state.showGround,
+                    isLight: state.isLight,
+                  });
+                  cCtx.restore();
+                }
+              }
+
+              // Render all 6 breeds simultaneously in formation strip at 60 FPS
+              manifest.breeds.forEach((breed, idx) => {
+                const imgs = state.imagesByBreed[breed.id];
+                const canvas = tileCanvases.get(breed.id);
+                if (!imgs || !canvas) return;
+                const ctx = canvas.getContext("2d");
+                const tilePose = poseAt(wrap01(state.phase + idx * 0.14));
+                ctx.save();
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                renderPackRigFrame(ctx, breed, imgs, 132, tilePose, {
+                  separateHead: state.separateHead,
+                  headExtraDeg: 0,
+                  showGroundGuide: state.showGround,
+                  isLight: state.isLight,
+                });
+                ctx.restore();
+              });
+
+              window.requestAnimationFrame(tick);
+            }
+
+            window.requestAnimationFrame(tick);
+          })
+          .catch((err) => {
+            errorBanner.style.display = "block";
+            errorBanner.textContent = "Error cargando las piezas del rig: " + err.message;
+          });
+      })();
+    </script>
+  </body>
+</html>

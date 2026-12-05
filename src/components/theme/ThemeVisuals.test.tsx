@@ -96,14 +96,14 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     expect(screen.queryByTestId('stage-backdrop-watermark')).toBeNull();
   });
 
-  it('migrates legacy, Ghosty & Sentinel IDs directly to Argos Guardián, supports custom color and fallbackFigure, and returns null for none', () => {
+  it('migrates retired Argos, Ghosty & Sentinel IDs directly to Argos Perfil, supports custom color and fallbackFigure, and returns null for none', () => {
     const { rerender, container } = render(
       <ThemeHeroFigure color="#eef2ff" figure="argos-presence" status="thinking" variant="hero" voiceLevel={0.4} voiceState="listening" />
     );
 
     const fig = screen.getByTestId('theme-hero-figure-argos-presence');
     expect(fig).toBeTruthy();
-    expect(fig).toHaveAttribute('data-figure-character', 'argos-hound');
+    expect(fig).toHaveAttribute('data-figure-character', 'argos-hound-profile');
     expect(fig).toHaveAttribute('data-figure-style', 'argos-presence');
     expect(fig).toHaveAttribute('data-figure-family', 'companion');
     expect(fig).toHaveAttribute('data-figure-color', '#eef2ff');
@@ -113,15 +113,27 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     expect(fig.querySelector('.kite-hc__sentinel-stage')).not.toBeNull();
     expect(fig.querySelector('.kite-hc__sculpture-tilt')).toBeNull();
 
-    // Legacy & retired Ghosty / Sentinel IDs normalize directly to Argos Guardián
+    // Retired Argos, Ghosty & Sentinel IDs normalize directly to Argos Perfil
+    rerender(<ThemeHeroFigure character={'argos-hound' as never} figure="argos-presence" variant="hero" />);
+    expect(screen.getByTestId('theme-hero-figure-argos-presence')).toHaveAttribute(
+      'data-figure-character',
+      'argos-hound-profile'
+    );
+
+    rerender(<ThemeHeroFigure character={'argos-eye-eclipse' as never} figure="argos-presence" variant="hero" />);
+    expect(screen.getByTestId('theme-hero-figure-argos-presence')).toHaveAttribute(
+      'data-figure-character',
+      'argos-hound-profile'
+    );
+
     rerender(<ThemeHeroFigure character={'ghosty' as never} figure={'ghost-wizard' as never} variant="hero" />);
     const migratedGhosty = screen.getByTestId('theme-hero-figure-argos-presence');
-    expect(migratedGhosty).toHaveAttribute('data-figure-character', 'argos-hound');
+    expect(migratedGhosty).toHaveAttribute('data-figure-character', 'argos-hound-profile');
 
     rerender(<ThemeHeroFigure character={'sentinel-v-visor' as never} figure={'argos-sentinel' as never} variant="hero" />);
     expect(screen.getByTestId('theme-hero-figure-argos-presence')).toHaveAttribute(
       'data-figure-character',
-      'argos-hound'
+      'argos-hound-profile'
     );
 
     rerender(<ThemeHeroFigure figure="none" fallbackFigure="argos-presence" variant="hero" />);
@@ -131,27 +143,32 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     expect(container.querySelector('[data-testid^="theme-hero-figure-"]')).toBeNull();
   });
 
-  it('renders all 4 bespoke Argos Hound & Eye variations with rigid sculpture stage, live scanner beam, voice bars, and persisted ChatHome hero', () => {
-    const argosVariations = [
-      'argos-hound',
+  it('renders Argos Perfil plus all 6 Matte Editorial Pack profiles with rigid sculpture stage, listening ripples, live scanner beam, voice bars, and persisted ChatHome hero', () => {
+    const packProfiles = [
       'argos-hound-profile',
-      'argos-eye-eclipse',
-      'argos-eye-prism',
+      'argos-pack-alpha',
+      'argos-pack-tracker',
+      'argos-pack-hunter',
+      'argos-pack-sentinel',
+      'argos-pack-arctic',
+      'argos-pack-watcher',
     ] as const;
 
     const { rerender, unmount } = render(
-      <ThemeHeroFigure character="argos-hound" figure="argos-presence" variant="hero" />
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" variant="hero" />
     );
 
-    for (const character of argosVariations) {
-      // Thinking state runs optical scanner sweep inside the fixed emblem
+    for (const character of packProfiles) {
+      // Listening state renders calibrated acoustic ripples
       rerender(
         <ThemeHeroFigure
           character={character}
           color="#2dd4bf"
           figure="argos-presence"
-          status="thinking"
+          status="idle"
           variant="hero"
+          voiceLevel={0.56}
+          voiceState="listening"
         />
       );
       const fig = screen.getByTestId('theme-hero-figure-argos-presence');
@@ -160,9 +177,23 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
       expect(fig.querySelector(`.kite-hc--${character}`)).not.toBeNull();
       expect(fig.querySelector('.kite-hc__sentinel-stage')).not.toBeNull();
       expect(fig.querySelector('.kite-hc__sculpture-img')).not.toBeNull();
+      expect(fig.querySelectorAll('.kite-hc__listen-wave').length).toBeGreaterThanOrEqual(2);
+      expect(fig.querySelector('.kite-hc__listen-attune')).not.toBeNull();
+
+      // Thinking state runs optical scanner sweep inside the fixed emblem
+      rerender(
+        <ThemeHeroFigure
+          character={character}
+          color="#2dd4bf"
+          figure="argos-presence"
+          status="thinking"
+          variant="hero"
+          voiceState="idle"
+        />
+      );
       expect(fig.querySelector('.kite-hc__scanner-beam')).not.toBeNull();
 
-      // Speaking state renders live voice bars inside the eye/aperture
+      // Speaking state renders live voice bars anchored on the eye
       rerender(
         <ThemeHeroFigure
           character={character}
@@ -182,7 +213,7 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     writeThemeCustomizations({
       ...DEFAULT_THEME_CUSTOMIZATIONS,
       figure: {
-        character: 'argos-eye-eclipse',
+        character: 'argos-pack-alpha',
         style: 'argos-presence',
         color: '#38bdf8',
         showWatermark: false,
@@ -191,91 +222,14 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
 
     render(<ChatHome onStartThread={() => {}} />);
     const homeFig = screen.getByTestId('theme-hero-figure-argos-presence');
-    expect(homeFig).toHaveAttribute('data-figure-character', 'argos-eye-eclipse');
-    expect(homeFig.querySelector('.kite-hc--argos-eye-eclipse')).not.toBeNull();
+    expect(homeFig).toHaveAttribute('data-figure-character', 'argos-pack-alpha');
+    expect(homeFig.querySelector('.kite-hc--argos-pack-alpha')).not.toBeNull();
   });
 
-  it('renders both pure-vector Argos prototypes with distinct reposo, escuchando, pensando, and speaking optical states', () => {
-    const prototypes = [
-      { id: 'argos-hound-minimal', gazeClass: '.kite-hc__eye-gaze' },
-      { id: 'argos-sigil-abstract', gazeClass: '.kite-hc__iris-gaze' },
-    ] as const;
-
-    const { rerender } = render(
-      <ThemeHeroFigure character="argos-hound-minimal" figure="argos-presence" status="idle" variant="hero" />
-    );
-
-    for (const proto of prototypes) {
-      // Reposo (idle)
-      rerender(
-        <ThemeHeroFigure
-          character={proto.id}
-          color="#38bdf8"
-          figure="argos-presence"
-          status="idle"
-          variant="hero"
-          voiceState="idle"
-        />
-      );
-      const fig = screen.getByTestId('theme-hero-figure-argos-presence');
-      expect(fig).toHaveAttribute('data-figure-character', proto.id);
-      expect(fig.querySelector('.kite-hc__vector-emblem')).not.toBeNull();
-      expect(fig.querySelector('.kite-hc__sculpture-img')).toBeNull();
-      expect(fig.querySelector(proto.gazeClass)).not.toBeNull();
-      expect(fig.querySelector('.kite-hc__idle-breath')).not.toBeNull();
-      expect(fig.querySelector('.kite-hc__listen-wave')).toBeNull();
-
-      // Escuchando (listening)
-      rerender(
-        <ThemeHeroFigure
-          character={proto.id}
-          color="#38bdf8"
-          figure="argos-presence"
-          status="idle"
-          variant="hero"
-          voiceLevel={0.56}
-          voiceState="listening"
-        />
-      );
-      expect(fig).toHaveAttribute('data-voice-state', 'listening');
-      expect(fig.querySelectorAll('.kite-hc__listen-wave').length).toBeGreaterThanOrEqual(2);
-      expect(fig.querySelector('.kite-hc__listen-attune')).not.toBeNull();
-
-      // Pensando (thinking)
-      rerender(
-        <ThemeHeroFigure
-          character={proto.id}
-          color="#38bdf8"
-          figure="argos-presence"
-          status="thinking"
-          variant="hero"
-          voiceState="idle"
-        />
-      );
-      expect(fig).toHaveAttribute('data-status', 'thinking');
-      expect(fig.querySelector('.kite-hc__scanner-beam')).not.toBeNull();
-      expect(fig.querySelectorAll('.kite-hc__think-node').length).toBeGreaterThanOrEqual(3);
-
-      // Voz (speaking)
-      rerender(
-        <ThemeHeroFigure
-          character={proto.id}
-          color="#38bdf8"
-          figure="argos-presence"
-          status="idle"
-          variant="hero"
-          voiceLevel={0.72}
-          voiceState="speaking"
-        />
-      );
-      expect(fig.querySelector('.theme-hero-figure__bars')).not.toBeNull();
-    }
-  });
-
-  it('plays optical-only ignition on mount/click and tracks cursor gaze inside rigid Argos Hound and Eye optics', async () => {
+  it('plays optical-only ignition on mount/click and tracks cursor gaze inside rigid Argos Perfil and Pack profile optics', async () => {
     const { fireEvent } = await import('@testing-library/react');
     const { rerender } = render(
-      <ThemeHeroFigure character="argos-hound" figure="argos-presence" variant="hero" triggerKey="chat-1" />
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" variant="hero" triggerKey="chat-1" />
     );
 
     const fig = screen.getByTestId('theme-hero-figure-argos-presence');
@@ -292,7 +246,7 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     // Passing curious mood (e.g. composer typing) activates the smooth scanner beam
     rerender(
       <ThemeHeroFigure
-        character="argos-hound"
+        character="argos-hound-profile"
         figure="argos-presence"
         variant="hero"
         triggerKey="chat-1"
@@ -304,10 +258,10 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     expect(fig).toHaveAttribute('data-status', 'writing');
     expect(fig.querySelector('.kite-hc__scanner-beam')).not.toBeNull();
 
-    // Eye variations track 2D cursor gaze via .kite-hc__iris-gaze
+    // Pack profiles track cursor gaze and play ignition cleanly
     rerender(
       <ThemeHeroFigure
-        character="argos-eye-prism"
+        character="argos-pack-arctic"
         figure="argos-presence"
         variant="hero"
         triggerKey="chat-2"
@@ -315,7 +269,8 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
       />
     );
     expect(fig).toHaveAttribute('data-reaction', 'greeting');
-    expect(fig.querySelector('.kite-hc__iris-gaze')).not.toBeNull();
+    expect(fig.querySelector('.kite-hc__eye-gaze')).not.toBeNull();
+    expect(fig.querySelector('.kite-hc__visor-ignition')).not.toBeNull();
 
     // Card variant remains non-interactive by default
     rerender(<ThemeHeroFigure figure="argos-presence" variant="card" />);
@@ -358,6 +313,11 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
       'tokyo-rain',
       'misty-forest',
       'cloud-sea',
+      'pack-moon-ridge',
+      'pack-mist-trail',
+      'pack-boreal-summit',
+      'pack-twilight-steppe',
+      'pack-frost-dawn',
       'custom-image',
     ];
 
@@ -489,7 +449,7 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     const resumeHostTsx = fs.readFileSync('src/components/modals/ResumeHost.tsx', 'utf8');
     const routinesTsx = fs.readFileSync('src/components/views/RoutinesView.tsx', 'utf8');
 
-    expect(appTsx).toContain('<Toaster position="bottom-right" theme={appearance}');
+    expect(appTsx).toMatch(/<Toaster[\s\S]*?position="bottom-right"[\s\S]*?theme=\{appearance\}/);
     expect(toastCss).toContain("html[data-surface-glass='true']");
     expect(mermaidTsx).toContain('kite:theme-changed');
     expect(mermaidTsx).not.toContain("background: '#16181d'");

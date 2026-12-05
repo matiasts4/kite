@@ -50,12 +50,21 @@ vi.mock('../../../lib/ipc/chat', () => ({
   getThreadSubagentDetail: (...args: unknown[]) => getThreadSubagentDetailMock(...args),
   getThreadSwarmState: (...args: unknown[]) => getThreadSwarmStateMock(...args),
   listAllSubagentRuns: (...args: unknown[]) => listAllSubagentRunsMock(...args),
+  listChatSummaries: vi.fn(async () => []),
+  listAgentChatSummaries: vi.fn(async () => []),
+  listAllAgentChatSummaries: vi.fn(async () => []),
+  listLiveChatRuns: vi.fn(async () => []),
+  cancelChatTurn: vi.fn(async () => undefined),
   sendSubagentMessage: (...args: unknown[]) => sendSubagentMessageMock(...args),
   stopSubagentRun: (...args: unknown[]) => stopSubagentRunMock(...args),
   respondChatApproval: (...args: unknown[]) => respondChatApprovalMock(...args),
   swarmPostFromUi: (...args: unknown[]) => swarmPostFromUiMock(...args),
   swarmSwitchWorkerModel: (...args: unknown[]) => swarmSwitchWorkerModelMock(...args),
   swarmKillWorkerFromUi: (...args: unknown[]) => swarmKillWorkerFromUiMock(...args),
+}));
+
+vi.mock('../../../lib/ipc/agents', () => ({
+  listAgents: vi.fn(async () => []),
 }));
 
 function makeItem(overrides: Partial<ChatItem> & { id: string; kind: ChatItem['kind'] }): ChatItem {
@@ -211,7 +220,13 @@ describe('SubagentInspectorView', () => {
       makeThread({ subagentRuns: [], swarmState: null }),
     );
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        initialScope="thread"
+      />,
+    );
 
     await waitFor(() => {
       expect(screen.getByTestId('subagent-inspector-empty')).toBeInTheDocument();
@@ -303,16 +318,68 @@ describe('SubagentInspectorView', () => {
       expect(screen.getByTestId('swarm-board-inspector')).toBeInTheDocument();
     });
 
-    // Open Roster tab inside SwarmBoardInspector and drill down into @parser
-    fireEvent.click(screen.getByRole('tab', { name: /Roster/i }));
+    // Open Members tab inside SwarmBoardInspector and drill down into @parser
+    fireEvent.click(screen.getByRole('tab', { name: /Members/i }));
     fireEvent.click(screen.getByRole('button', { name: /Inspect @parser/i }));
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Back to Swarm Roster/i })).toBeInTheDocument();
     });
 
+    const headerAvatar = document.querySelector(
+      '.subagent-inspector__header [data-testid="pack-character-avatar"]',
+    );
+    expect(headerAvatar).toHaveAttribute('data-pack-archetype', 'tracker');
+    expect(
+      document.querySelector('.subagent-inspector__header [data-testid="pack-archetype-pill"]'),
+    ).toHaveTextContent('Tracker');
+
     fireEvent.click(screen.getByRole('button', { name: /Back to Swarm Roster/i }));
     expect(screen.getByTestId('swarm-board-inspector')).toBeInTheDocument();
+  });
+
+  it('renders PackCharacterAvatar with archetype pill in SubagentInspectorHeader when swarmMemberName is set', async () => {
+    const swarmWorkerThread = makeThread({
+      id: 'thread-swarm-worker',
+      swarmState: null,
+      subagentRuns: [
+        {
+          subagentId: 'sub-sw-1',
+          parentThreadId: 'thread-swarm-worker',
+          parentToolCallId: 'call-sw-1',
+          swarmMemberName: 'sentinel-1',
+          role: 'Security Reviewer',
+          provider: 'claude',
+          model: 'claude-sonnet-4-6',
+          workspaceMode: 'share',
+          status: 'running',
+          prompt: 'Audit token rotation.',
+          stepCount: 1,
+          startedAtUnixMs: Date.now() - 4_000,
+          updatedAtUnixMs: Date.now() - 1_000,
+          items: [],
+        },
+      ],
+    });
+    loadChatThreadMock.mockResolvedValueOnce(swarmWorkerThread);
+
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-swarm-worker"
+        initialScope="thread"
+      />,
+    );
+
+    await waitFor(() => {
+      const headerAvatar = document.querySelector(
+        '.subagent-inspector__header [data-testid="pack-character-avatar"]',
+      );
+      expect(headerAvatar).toHaveAttribute('data-pack-archetype', 'sentinel');
+      expect(
+        document.querySelector('.subagent-inspector__header [data-testid="pack-archetype-pill"]'),
+      ).toHaveTextContent('Sentinel');
+    });
   });
 
   it('renders a read-only subagent footer without direct messaging and stops an active subagent run', async () => {
@@ -473,7 +540,11 @@ describe('SubagentInspectorView', () => {
     loadChatThreadMock.mockResolvedValueOnce(traceThread);
 
     const { container } = render(
-      <SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />,
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        initialScope="thread"
+      />,
     );
 
     await waitFor(() => {
@@ -552,7 +623,11 @@ describe('SubagentInspectorView', () => {
     window.addEventListener('kite:select-thread', listener);
 
     const { container } = render(
-      <SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />,
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        initialScope="thread"
+      />,
     );
 
     await waitFor(() => {
@@ -613,7 +688,13 @@ describe('SubagentInspectorView', () => {
       .mockResolvedValueOnce(waitingChild);
     respondChatApprovalMock.mockResolvedValueOnce(waitingChild);
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        initialScope="thread"
+      />,
+    );
 
     const briefToggle = await screen.findByRole('button', { name: /Task Brief/i });
     expect(briefToggle.getAttribute('aria-expanded')).toBe('true');
@@ -632,7 +713,13 @@ describe('SubagentInspectorView', () => {
     const thread = makeThread({ swarmState: null });
     loadChatThreadMock.mockResolvedValueOnce(thread);
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        initialScope="thread"
+      />,
+    );
 
     const overview = await screen.findByTestId('subagent-runs-overview');
     expect(overview).toHaveTextContent('2 subagents');
@@ -691,11 +778,21 @@ describe('SubagentInspectorView', () => {
     });
 
     const { rerender } = render(
-      <SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-a" />,
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-a"
+        initialScope="thread"
+      />,
     );
     await screen.findByTestId('subagent-runs-overview');
 
-    rerender(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-b" />);
+    rerender(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-b"
+        initialScope="thread"
+      />,
+    );
     await waitFor(() => {
       expect(screen.getByText('Database Reviewer')).toBeInTheDocument();
     });
@@ -765,7 +862,13 @@ describe('SubagentInspectorView', () => {
       ],
     });
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-empty" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-empty"
+        initialScope="thread"
+      />,
+    );
 
     const cta = await screen.findByRole('button', { name: /View 1 live across all threads/i });
     fireEvent.click(cta);
@@ -780,18 +883,22 @@ describe('SubagentInspectorView', () => {
     expect(screen.getAllByTestId('global-subagent-thread-group')).toHaveLength(1);
     fireEvent.click(screen.getByRole('tab', { name: /All projects/i }));
 
-    // Clicking a card in global view drills into its detail stream with Back to All Subagents
+    // Thread groups start collapsed by default; expand on demand before drilling into detail stream
+    expect(screen.queryByRole('button', { name: /Inspect Codebase Researcher/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Expand sub-agents for Other Feature/i }));
+
+    // Clicking a card in Sub-agents view drills into its detail stream with Back to Sub-agents
     fireEvent.click(screen.getByRole('button', { name: /Inspect Codebase Researcher/i }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /← All Subagents/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /← Sub-agents/i })).toBeInTheDocument();
       expect(screen.getByTestId('subagent-transcript-column')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /← All Subagents/i }));
+    fireEvent.click(screen.getByRole('button', { name: /← Sub-agents/i }));
     expect(screen.getByTestId('global-subagents-view')).toBeInTheDocument();
   });
 
-  it('scopes All Threads to the current session by default, allows toggling previous history, and keeps This Thread populated', async () => {
+  it('scopes Sub-agents to the current session lazily on tab open, allows toggling previous history, and keeps This Thread populated', async () => {
     const olderThread = makeThread({ id: 'thread-older-1', title: 'Previous Session Work', swarmState: null });
     loadChatThreadMock.mockResolvedValue(olderThread);
     listAllSubagentRunsMock.mockImplementation(async (params?: { includeHistory?: boolean }) => {
@@ -827,16 +934,25 @@ describe('SubagentInspectorView', () => {
       };
     });
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-older-1" />);
-
-    // Opened historical thread still renders its own subagents in This Thread.
-    expect(await screen.findByText('Codebase Researcher')).toBeInTheDocument();
-    expect(listAllSubagentRunsMock).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 120, includeHistory: false }),
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-older-1"
+        initialScope="thread"
+      />,
     );
 
-    // Switching to All Threads defaults to current app session (empty) with an on-demand history toggle.
-    fireEvent.click(screen.getByRole('tab', { name: /All Threads/i }));
+    // Opened historical thread renders its own subagents without eagerly scanning global runs.
+    expect(await screen.findByText('Codebase Researcher')).toBeInTheDocument();
+    expect(listAllSubagentRunsMock).not.toHaveBeenCalled();
+
+    // Switching to Sub-agents triggers lazy session-scoped load with an on-demand history toggle.
+    fireEvent.click(screen.getByRole('tab', { name: /Sub-agents/i }));
+    await waitFor(() => {
+      expect(listAllSubagentRunsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ limit: 120, includeHistory: false }),
+      );
+    });
     expect(await screen.findByText('No subagents in this session yet')).toBeInTheDocument();
     const showPrevBtn = await screen.findByRole('button', { name: /Show previous sessions \(3\)/i });
     fireEvent.click(showPrevBtn);
@@ -895,7 +1011,13 @@ describe('SubagentInspectorView', () => {
 
     loadChatThreadMock.mockResolvedValueOnce(initialThread);
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-inherit" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-inherit"
+        initialScope="thread"
+      />,
+    );
 
     const hierarchy = await screen.findByTestId('subagent-model-hierarchy');
     expect(hierarchy).toHaveTextContent('Main: Opus 4.6 ➔ Subagent: Opus 4.6');
@@ -960,7 +1082,13 @@ describe('SubagentInspectorView', () => {
     });
     loadChatThreadMock.mockResolvedValueOnce(runningThread);
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-icons-1" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-icons-1"
+        initialScope="thread"
+      />,
+    );
 
     const overview = await screen.findByTestId('subagent-runs-overview');
     const roleIcons = overview.querySelectorAll('[data-testid="subagent-role-icon"]');
@@ -1049,7 +1177,11 @@ describe('SubagentInspectorView', () => {
     loadChatThreadMock.mockResolvedValueOnce(manyRunsThread);
 
     const { container } = render(
-      <SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-many-1" />,
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-many-1"
+        initialScope="thread"
+      />,
     );
 
     const overview = await screen.findByTestId('subagent-runs-overview');
@@ -1293,7 +1425,13 @@ describe('SubagentInspectorView', () => {
     loadChatThreadMock.mockResolvedValueOnce(thread);
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 
-    render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-stable-order" />);
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-stable-order"
+        initialScope="thread"
+      />,
+    );
 
     const cardIds = () =>
       screen
@@ -1354,7 +1492,13 @@ describe('SubagentInspectorView', () => {
     window.addEventListener('kite:open-settings', listener);
 
     try {
-      render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-main-1" />);
+      render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        initialScope="thread"
+      />,
+    );
       const emptyState = await screen.findByTestId('subagent-inspector-empty');
       expect(emptyState.querySelector('.subagent-inspector__empty-emblem')).not.toBeNull();
       const configureBtn = screen.getByRole('button', { name: /Configure subagents/i });
@@ -1474,7 +1618,13 @@ describe('SubagentInspectorView', () => {
     window.addEventListener('kite:open-right-dock-diffs', onDiffEvent);
 
     try {
-      render(<SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-rich-1" />);
+      render(
+        <SubagentInspectorView
+          workspaceId="ws-1"
+          selectedThreadId="thread-rich-1"
+          initialScope="thread"
+        />,
+      );
 
       const overview = await screen.findByTestId('subagent-runs-overview');
       expect(overview.querySelectorAll('.subagent-role-icon--badge')).toHaveLength(2);
@@ -1502,9 +1652,9 @@ describe('SubagentInspectorView', () => {
         focusPaths: ['src/components/views/subagents/SubagentStepStream.tsx'],
       });
 
-      // Switch to All Threads and check live summary strip + group header logo
+      // Switch to Sub-agents and check live summary strip + group header logo
       fireEvent.click(screen.getByRole('button', { name: /← Subagents \(2\)/i }));
-      fireEvent.click(screen.getByRole('tab', { name: /All Threads/i }));
+      fireEvent.click(screen.getByRole('tab', { name: /Sub-agents/i }));
       const globalSummary = await screen.findByTestId('global-subagents-summary');
       expect(globalSummary).toHaveTextContent('2 total');
       expect(globalSummary).toHaveTextContent('1 live');
@@ -1541,7 +1691,11 @@ describe('SubagentInspectorView', () => {
   it('renders loading placeholder while loading thread and forwards parentProvider to SwarmBoardInspector', async () => {
     loadChatThreadMock.mockReturnValueOnce(new Promise(() => {}));
     const { rerender } = render(
-      <SubagentInspectorView workspaceId="ws-1" selectedThreadId="thread-loading-1" />,
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-loading-1"
+        initialScope="thread"
+      />,
     );
     expect(screen.getByTestId('subagent-inspector-loading')).toBeInTheDocument();
 
@@ -1555,7 +1709,76 @@ describe('SubagentInspectorView', () => {
       />,
     );
 
-    const coordinatorBadge = await screen.findByText(/Coordinator:/i);
-    expect(coordinatorBadge.closest('.subagent-badge--hierarchy')?.querySelector('.brand-logo')).not.toBeNull();
+    await waitFor(() => {
+      expect(screen.getByTestId('swarm-board-inspector')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: /Members/i }));
+    const coordinatorCard = await screen.findByTestId('swarm-member-card-coordinator');
+    expect(coordinatorCard.querySelector('.subagent-badge--hierarchy .brand-logo')).not.toBeNull();
+  });
+
+  it('patches matched subagentRunUpdated events locally in Sub-agents view without triggering a full refetch', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    try {
+      const hostThread = makeThread({ id: 'thread-patch-1', title: 'Live Patch Host', swarmState: null });
+      listAllSubagentRunsMock.mockResolvedValue({
+        totalCount: 1,
+        activeCount: 1,
+        waitingCount: 0,
+        historyCount: 0,
+        runs: [
+          {
+            threadId: 'thread-patch-1',
+            threadTitle: 'Live Patch Host',
+            workspaceId: 'ws-1',
+            parentProvider: 'claude',
+            parentModel: 'claude-opus-4-6',
+            hasPendingApproval: false,
+            run: {
+              ...hostThread.subagentRuns![0],
+              status: 'running',
+              latestActivity: 'Reading schema',
+              items: [],
+            },
+          },
+        ],
+      });
+
+      render(
+        <SubagentInspectorView
+          workspaceId="ws-1"
+          selectedThreadId="thread-patch-1"
+          initialScope="subagents"
+        />,
+      );
+
+      await screen.findByTestId('global-subagents-view');
+      fireEvent.click(
+        await screen.findByRole('button', { name: /Expand sub-agents for Live Patch Host/i }),
+      );
+      expect(await screen.findByText('Reading schema')).toBeInTheDocument();
+      expect(listAllSubagentRunsMock).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect((tauriListeners.get('chat-subagent-event')?.size ?? 0) > 0).toBe(true);
+      });
+
+      emitTauriEvent('chat-subagent-event', {
+        kind: 'subagentRunUpdated',
+        threadId: 'thread-patch-1',
+        run: {
+          ...hostThread.subagentRuns![0],
+          status: 'completed',
+          latestActivity: 'Patched locally without refetch',
+          items: [],
+        },
+      });
+
+      expect(await screen.findByText('Patched locally without refetch')).toBeInTheDocument();
+      await new Promise((r) => setTimeout(r, 260));
+      expect(listAllSubagentRunsMock).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
   });
 });

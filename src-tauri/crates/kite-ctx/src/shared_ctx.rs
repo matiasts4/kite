@@ -1,15 +1,28 @@
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::ccr_store::CcrStore;
 use crate::crusher::SmartCrusher;
 use crate::error::{CtxError, Result};
+use crate::ledger::{LedgerEventInput, SavingsLedger};
 use crate::lossless::compact_lossless;
 use crate::pipeline::{detect_content_kind, ContentKind};
 use crate::store::{now_unix_secs, ContextStore};
 use crate::tokens::{estimate_tokens, sha256_hex};
 
 pub const DEFAULT_SHARED_TTL_SECS: i64 = 3600;
+const DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS: u64 = 2_000;
+const MAX_GIT_STATUS_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DIRTY_FILE_CONTENT_HASH_BYTES: u64 = 64 * 1024;
+const MAX_TOTAL_DIRTY_CONTENT_HASH_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Hierarchical scope controlling cross-session and inter-agent visibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +419,29 @@ impl SharedContextStore {
         compressed_output: &str,
         raw_tokens: usize,
     ) -> Result<ToolCacheEntry> {
+        self.put_tool_cache_prebuilt_with_ccr(
+            workspace_root,
+            tree_hash,
+            tool_name,
+            canonical_args,
+            compressed_output,
+            raw_tokens,
+            None,
+        )
+    }
+
+    /// Persist a pre-filtered tool/command output in `tool_cache` with optional CCR hash and exact token counts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_tool_cache_prebuilt_with_ccr(
+        &self,
+        workspace_root: &str,
+        tree_hash: &str,
+        tool_name: &str,
+        canonical_args: &str,
+        compressed_output: &str,
+        raw_tokens: usize,
+        ccr_hash: Option<&str>,
+    ) -> Result<ToolCacheEntry> {
         let args_hash = sha256_hex(canonical_args);
         let cache_key = sha256_hex(&format!(
             "{workspace_root}|{tree_hash}|{tool_name}|{args_hash}"
@@ -419,9 +455,10 @@ impl SharedContextStore {
                 "INSERT INTO tool_cache (
                     cache_key, workspace_root, tree_hash, tool_name, args_hash,
                     compressed_output, ccr_hash, raw_tokens, compressed_tokens, created_at, expires_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                 ON CONFLICT(cache_key) DO UPDATE SET
                     compressed_output = excluded.compressed_output,
+                    ccr_hash = excluded.ccr_hash,
                     raw_tokens = excluded.raw_tokens,
                     compressed_tokens = excluded.compressed_tokens,
                     created_at = excluded.created_at,
@@ -433,6 +470,7 @@ impl SharedContextStore {
                     tool_name,
                     args_hash,
                     compressed_output,
+                    ccr_hash,
                     raw_tokens as i64,
                     compressed_tokens as i64,
                     now,
@@ -448,11 +486,395 @@ impl SharedContextStore {
             tree_hash: tree_hash.to_string(),
             tool_name: tool_name.to_string(),
             compressed_output: compressed_output.to_string(),
-            ccr_hash: None,
+            ccr_hash: ccr_hash.map(str::to_string),
             raw_tokens,
             compressed_tokens,
         })
     }
+
+    /// Record a cross-agent `tool_cache` hit into [`SavingsLedger`], optionally overriding
+    /// delivered token counts when the caller further budgets the output.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_tool_cache_hit(
+        &self,
+        ledger: &SavingsLedger,
+        entry: &ToolCacheEntry,
+        session_id: &str,
+        agent: &str,
+        provider: &str,
+        model: &str,
+        category: &str,
+        command_or_tool: &str,
+        delivered_tokens_override: Option<usize>,
+        overhead_ms: u64,
+    ) -> Result<()> {
+        ledger.record(&LedgerEventInput {
+            session_id: session_id.to_string(),
+            agent: agent.to_string(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+            category: category.to_string(),
+            command_or_tool: command_or_tool.to_string(),
+            raw_tokens: entry.raw_tokens,
+            compressed_tokens: delivered_tokens_override.unwrap_or(entry.compressed_tokens),
+            cache_hit: true,
+            overhead_ms,
+        })
+    }
+}
+
+/// Normalize a path into a canonical slash-separated string without Windows `\\?\` prefix.
+pub fn canonical_workspace_root(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let lex = normalize_lexical_path(&abs);
+    let resolved = std::fs::canonicalize(&lex).unwrap_or_else(|_| {
+        let mut cur = lex.as_path();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !cur.exists() {
+            let Some(name) = cur.file_name() else {
+                break;
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            cur = parent;
+        }
+        let mut base = std::fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        base
+    });
+    let s = resolved.to_string_lossy().replace('\\', "/");
+    let trimmed = s.strip_prefix("//?/").unwrap_or(&s);
+    if trimmed.len() > 1 && !trimmed.ends_with(":/") {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub(crate) fn is_path_within_workspace(target: &Path, canonical_root: &str) -> bool {
+    let norm_target = canonical_workspace_root(target);
+    let root = if canonical_root.len() > 1 && !canonical_root.ends_with(":/") {
+        canonical_root.trim_end_matches('/')
+    } else {
+        canonical_root
+    };
+    if cfg!(windows) {
+        let t_low = norm_target.to_ascii_lowercase();
+        let r_low = root.to_ascii_lowercase();
+        t_low == r_low || t_low.starts_with(&format!("{}/", r_low.trim_end_matches('/')))
+    } else {
+        norm_target == root
+            || norm_target.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    }
+}
+
+/// Serialize a JSON value deterministically with lexicographically sorted object keys.
+pub fn canonical_json_string(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    write_canonical_json(value, &mut out);
+    out
+}
+
+fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Object(map) => {
+            out.push('{');
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (idx, (k, v)) in entries.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                if let Ok(encoded_key) = serde_json::to_string(k) {
+                    out.push_str(&encoded_key);
+                }
+                out.push(':');
+                write_canonical_json(v, out);
+            }
+            out.push('}');
+        }
+        serde_json::Value::Array(arr) => {
+            out.push('[');
+            for (idx, item) in arr.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        other => {
+            if let Ok(encoded) = serde_json::to_string(other) {
+                out.push_str(&encoded);
+            }
+        }
+    }
+}
+
+/// Compute a deterministic SHA-256 hex digest over canonicalized JSON tool arguments.
+pub fn canonical_args_sha256(args: &serde_json::Value) -> String {
+    sha256_hex(&canonical_json_string(args))
+}
+
+/// Compute `(canonical_git_root, tree_fingerprint)` for a git working tree under `cwd`.
+///
+/// Combines canonical repository root, `HEAD` revision, and sorted dirty/untracked
+/// `git status --porcelain --untracked-files=all` entries (including each existing dirty
+/// file's `(relative_path, file_len, modified_unix_nanos)` and missing/deleted markers).
+/// Returns `None` for non-git directories or if `git` fails/times out.
+pub fn resolve_workspace_tree_fingerprint(cwd: &Path) -> Option<(String, String)> {
+    if !cwd.exists() {
+        return None;
+    }
+    let work_dir = if cwd.is_file() { cwd.parent()? } else { cwd };
+    let toplevel_bytes = run_git_bounded(
+        work_dir,
+        &["rev-parse", "--show-toplevel"],
+        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
+    )?;
+    let toplevel_raw = String::from_utf8_lossy(&toplevel_bytes).trim().to_string();
+    if toplevel_raw.is_empty() {
+        return None;
+    }
+    let toplevel_path = PathBuf::from(&toplevel_raw);
+    let canonical_root = canonical_workspace_root(&toplevel_path);
+
+    let head_rev = match run_git_bounded(
+        &toplevel_path,
+        &["rev-parse", "--verify", "HEAD"],
+        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
+    ) {
+        Some(bytes) => {
+            let s = String::from_utf8_lossy(&bytes).trim().to_string();
+            if s.is_empty() {
+                return None;
+            }
+            s
+        }
+        None => {
+            let sym = run_git_bounded(
+                &toplevel_path,
+                &["symbolic-ref", "-q", "HEAD"],
+                DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
+            )?;
+            let s = String::from_utf8_lossy(&sym).trim().to_string();
+            if s.is_empty() {
+                return None;
+            }
+            format!("unborn:{s}")
+        }
+    };
+
+    let status_bytes = run_git_bounded(
+        &toplevel_path,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
+    )?;
+
+    let mut entries: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut tokens = status_bytes.split(|&b| b == 0).peekable();
+    while let Some(rec) = tokens.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        if rec.len() < 4 || rec[2] != b' ' {
+            return None;
+        }
+        let xy = String::from_utf8_lossy(&rec[..2]).into_owned();
+        let rel_path = String::from_utf8_lossy(&rec[3..]).replace('\\', "/");
+        let is_rename_or_copy =
+            matches!(rec[0], b'R' | b'C') || matches!(rec[1], b'R' | b'C');
+        let orig_path = if is_rename_or_copy {
+            tokens
+                .next()
+                .filter(|next| !next.is_empty())
+                .map(|next| String::from_utf8_lossy(next).replace('\\', "/"))
+        } else {
+            None
+        };
+        entries.push((rel_path, xy, orig_path));
+    }
+    entries.sort();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"root:");
+    hasher.update(canonical_root.as_bytes());
+    hasher.update(b"\0head:");
+    hasher.update(head_rev.as_bytes());
+    hasher.update(b"\0");
+
+    let mut remaining_content_budget = MAX_TOTAL_DIRTY_CONTENT_HASH_BYTES;
+    for (rel_path, xy, orig_path) in &entries {
+        hasher.update(b"entry:");
+        hasher.update(xy.as_bytes());
+        hasher.update(b"|");
+        hasher.update(rel_path.as_bytes());
+        if let Some(orig) = orig_path {
+            hasher.update(b"|from:");
+            hasher.update(orig.as_bytes());
+        }
+
+        let clean_rel = rel_path.trim_end_matches('/');
+        let abs_path = toplevel_path.join(clean_rel);
+        match std::fs::symlink_metadata(&abs_path) {
+            Ok(meta) => {
+                let modified_nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let ft = meta.file_type();
+                if ft.is_symlink() {
+                    let target = std::fs::read_link(&abs_path)
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    hasher.update(
+                        format!("|symlink|{}|{modified_nanos}|{target}", meta.len()).as_bytes(),
+                    );
+                } else if ft.is_dir() {
+                    hasher.update(format!("|dir|{modified_nanos}").as_bytes());
+                } else {
+                    let len = meta.len();
+                    hasher.update(format!("|file|{len}|{modified_nanos}").as_bytes());
+                    if len <= MAX_DIRTY_FILE_CONTENT_HASH_BYTES && len <= remaining_content_budget
+                    {
+                        if let Ok(bytes) = std::fs::read(&abs_path) {
+                            remaining_content_budget =
+                                remaining_content_budget.saturating_sub(bytes.len() as u64);
+                            let content_hex = hex::encode(Sha256::digest(&bytes));
+                            hasher.update(b"|sha:");
+                            hasher.update(content_hex.as_bytes());
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                hasher.update(b"|missing");
+            }
+        }
+        hasher.update(b"\0");
+    }
+
+    Some((canonical_root, hex::encode(hasher.finalize())))
+}
+
+/// Compute a workspace tree + dirty/untracked file SHA-256 fingerprint for `cwd`.
+///
+/// Returns `None` outside git repositories or if `git` fails/times out.
+pub fn compute_workspace_tree_fingerprint(cwd: &Path) -> Option<String> {
+    resolve_workspace_tree_fingerprint(cwd).map(|(_, fp)| fp)
+}
+
+fn drain_git_stream<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+    truncated: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let remaining = max_bytes.saturating_sub(buf.len());
+                    if n > remaining {
+                        truncated.store(true, Ordering::Relaxed);
+                    }
+                    if remaining > 0 {
+                        buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    }
+                }
+            }
+        }
+        buf
+    })
+}
+
+fn run_git_bounded(cwd: &Path, args: &[&str], timeout_ms: u64) -> Option<Vec<u8>> {
+    let mut cmd = Command::new("git");
+    cmd.arg("--no-optional-locks")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let truncated = Arc::new(AtomicBool::new(false));
+    let out_handle = child
+        .stdout
+        .take()
+        .map(|s| drain_git_stream(s, MAX_GIT_STATUS_BYTES, truncated.clone()));
+    let err_handle = child
+        .stderr
+        .take()
+        .map(|s| drain_git_stream(s, 64 * 1024, Arc::new(AtomicBool::new(false))));
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(100));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+
+    let stdout_bytes = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let _stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+
+    if !status.success() || truncated.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(stdout_bytes)
 }
 
 #[cfg(test)]
@@ -527,5 +949,143 @@ mod tests {
             .get_tool_cache("/repo/kite", "git-tree-2", "rg", "pattern=hello")
             .unwrap();
         assert!(miss.is_none());
+    }
+
+    fn init_temp_git_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "Kite Test"],
+            vec!["config", "user.email", "kite-test@example.com"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        }
+        std::fs::write(root.join("tracked.rs"), "pub fn base() -> i32 { 1 }\n").unwrap();
+        for args in [
+            vec!["add", "tracked.rs"],
+            vec!["commit", "-m", "initial"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        }
+        dir
+    }
+
+    #[test]
+    fn compute_workspace_tree_fingerprint_detects_dirty_untracked_deletes_and_non_git() {
+        let non_git = tempfile::tempdir().unwrap();
+        assert!(
+            compute_workspace_tree_fingerprint(non_git.path()).is_none(),
+            "non-git directory must return None"
+        );
+
+        let repo = init_temp_git_repo();
+        let root = repo.path();
+        let sub = root.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let fp_clean = compute_workspace_tree_fingerprint(root).expect("clean git repo fingerprint");
+        let fp_clean_again = compute_workspace_tree_fingerprint(root).unwrap();
+        assert_eq!(fp_clean, fp_clean_again);
+
+        // Editing a tracked file changes fingerprint immediately (even with same byte length).
+        std::fs::write(root.join("tracked.rs"), "pub fn base() -> i32 { 2 }\n").unwrap();
+        let fp_dirty_1 = compute_workspace_tree_fingerprint(root).unwrap();
+        assert_ne!(fp_dirty_1, fp_clean);
+
+        std::fs::write(root.join("tracked.rs"), "pub fn base() -> i32 { 3 }\n").unwrap();
+        let fp_dirty_2 = compute_workspace_tree_fingerprint(root).unwrap();
+        assert_ne!(fp_dirty_2, fp_dirty_1);
+
+        // Subdirectory cwd hashes the same workspace state.
+        let fp_from_sub = compute_workspace_tree_fingerprint(&sub).unwrap();
+        assert_eq!(fp_from_sub, fp_dirty_2);
+
+        // Creating an untracked file inside a nested directory changes fingerprint.
+        let untracked = sub.join("untracked_helper.rs");
+        std::fs::write(&untracked, "pub fn helper() {}\n").unwrap();
+        let fp_untracked = compute_workspace_tree_fingerprint(root).unwrap();
+        assert_ne!(fp_untracked, fp_dirty_2);
+
+        // Deleting an untracked file and deleting a tracked file both fold cleanly.
+        std::fs::remove_file(&untracked).unwrap();
+        let fp_untracked_deleted = compute_workspace_tree_fingerprint(root).unwrap();
+        assert_eq!(fp_untracked_deleted, fp_dirty_2);
+
+        std::fs::remove_file(root.join("tracked.rs")).unwrap();
+        let fp_tracked_deleted = compute_workspace_tree_fingerprint(root).unwrap();
+        assert_ne!(fp_tracked_deleted, fp_dirty_2);
+    }
+
+    #[test]
+    fn canonical_args_sha256_is_key_order_independent_and_ledger_records_tool_cache_hit() {
+        let a = serde_json::json!({
+            "b": 2,
+            "a": { "y": "hello", "x": true },
+            "arr": [1, 2, 3]
+        });
+        let b = serde_json::json!({
+            "arr": [1, 2, 3],
+            "a": { "x": true, "y": "hello" },
+            "b": 2
+        });
+        assert_eq!(canonical_args_sha256(&a), canonical_args_sha256(&b));
+
+        let store = ContextStore::open_in_memory().unwrap();
+        let shared = SharedContextStore::new(store.clone());
+        let ledger = SavingsLedger::new(store);
+        let canonical = canonical_json_string(&a);
+        let stored = shared
+            .put_tool_cache_prebuilt_with_ccr(
+                "/repo/kite",
+                "fp-1",
+                "kite_batch_search",
+                &canonical,
+                "compact output",
+                200,
+                Some("ccr123"),
+            )
+            .unwrap();
+        assert_eq!(stored.ccr_hash.as_deref(), Some("ccr123"));
+
+        let hit = shared
+            .get_tool_cache("/repo/kite", "fp-1", "kite_batch_search", &canonical)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.ccr_hash.as_deref(), Some("ccr123"));
+        shared
+            .record_tool_cache_hit(
+                &ledger,
+                &hit,
+                "sess-b",
+                "worker-b",
+                "antigravity",
+                "gemini-4",
+                "search",
+                "kite_batch_search",
+                None,
+                1,
+            )
+            .unwrap();
+
+        let snap = ledger.snapshot(Some("sess-b")).unwrap();
+        assert_eq!(snap.session.cache_hits, 1);
+        assert!(snap.session.tokens_saved > 0);
     }
 }

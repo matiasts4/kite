@@ -611,6 +611,7 @@ fn execute_agent_tool_inner(
                         max_results: Some(capped),
                     }],
                     max_bytes: Some(kite_ctx::DEFAULT_INLINE_MAX_BYTES),
+                    fresh: None,
                     session_id: Some(session_id.to_string()),
                     agent: Some(agent_label),
                     provider: Some("kite".to_string()),

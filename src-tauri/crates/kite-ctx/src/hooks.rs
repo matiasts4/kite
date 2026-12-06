@@ -846,11 +846,17 @@ pub fn apply_agent_setup(
                     actions.push(upsert_skill_file("antigravity", &agy_skill, check_only)?);
                     any = true;
                 }
-                if any || explicit_single {
+                if any || explicit_single || agy_plugin_dir.join("hooks.json").is_file() {
                     if !any {
                         actions.push(upsert_skill_file("antigravity", &agy_skill, check_only)?);
                     }
-                    actions.push(install_antigravity_plugin(&agy_plugin_dir, check_only)?);
+                    let consolidated_with_dispatch =
+                        antigravity_dispatch_handles_ctx_rewrite(home_dir);
+                    actions.push(install_antigravity_plugin(
+                        &agy_plugin_dir,
+                        check_only,
+                        consolidated_with_dispatch,
+                    )?);
                 } else {
                     actions.push(skipped("antigravity", &agy_skill));
                 }
@@ -1190,7 +1196,122 @@ fn install_cursor_hook(hooks_path: &Path, check_only: bool) -> Result<HookInstal
     })
 }
 
-fn install_antigravity_plugin(plugin_dir: &Path, check_only: bool) -> Result<HookInstallAction> {
+fn pre_tool_use_matcher_covers_run_command(entry: &Value) -> bool {
+    let Some(matcher) = entry.get("matcher").and_then(Value::as_str) else {
+        return true;
+    };
+    let trimmed = matcher.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == ".*" {
+        return true;
+    }
+    trimmed.split('|').any(|part| {
+        let p = part.trim().trim_start_matches('^').trim_end_matches('$');
+        matches!(p, "run_command" | "*" | ".*")
+    })
+}
+
+fn hook_entry_has_dispatch_ctx_rewrite(entry: &Value) -> bool {
+    if entry.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    if !pre_tool_use_matcher_covers_run_command(entry) {
+        return false;
+    }
+    let has_flag = |cmd: &str| cmd.contains("--with-ctx-rewrite") && cmd.contains("hook-subagent");
+    if entry
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(has_flag)
+    {
+        return true;
+    }
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hooks| {
+            hooks.iter().any(|h| {
+                h.get("enabled").and_then(Value::as_bool) != Some(false)
+                    && h.get("command").and_then(Value::as_str).is_some_and(has_flag)
+            })
+        })
+}
+
+fn hooks_value_has_dispatch_ctx_rewrite(val: &Value) -> bool {
+    let check_pre = |pre: Option<&Value>| {
+        pre.and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(hook_entry_has_dispatch_ctx_rewrite))
+    };
+
+    if check_pre(val.get("kite-dispatch").and_then(|v| v.get("PreToolUse")))
+        || check_pre(val.get("hooks").and_then(|v| v.get("PreToolUse")))
+        || check_pre(val.get("PreToolUse"))
+    {
+        return true;
+    }
+
+    val.as_object()
+        .is_some_and(|obj| obj.values().any(|v| check_pre(v.get("PreToolUse"))))
+}
+
+fn antigravity_dispatch_handles_ctx_rewrite(home_dir: &Path) -> bool {
+    let dispatch_hooks_path = home_dir
+        .join(".gemini")
+        .join("config")
+        .join("plugins")
+        .join("kite-dispatch")
+        .join("hooks.json");
+    let Ok(raw) = std::fs::read_to_string(&dispatch_hooks_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return false;
+    };
+    hooks_value_has_dispatch_ctx_rewrite(&val)
+}
+
+fn is_kite_ctx_hook_rewrite_command(cmd: &str) -> bool {
+    cmd.contains("kite ctx hook-rewrite") || cmd.contains("hook-rewrite --agent antigravity")
+}
+
+fn pre_tool_use_entry_is_kite_ctx_rewrite(entry: &Value) -> bool {
+    if entry
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(is_kite_ctx_hook_rewrite_command)
+    {
+        return true;
+    }
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hooks| {
+            hooks.iter().any(|h| {
+                h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_kite_ctx_hook_rewrite_command)
+            })
+        })
+}
+
+fn strip_kite_ctx_pretooluse_from_container(container: &mut serde_json::Map<String, Value>) {
+    let Some(pre_val) = container.get_mut("PreToolUse") else {
+        return;
+    };
+    if let Some(arr) = pre_val.as_array_mut() {
+        arr.retain(|entry| !pre_tool_use_entry_is_kite_ctx_rewrite(entry));
+        if arr.is_empty() {
+            container.remove("PreToolUse");
+        }
+    } else {
+        container.remove("PreToolUse");
+    }
+}
+
+fn install_antigravity_plugin(
+    plugin_dir: &Path,
+    check_only: bool,
+    consolidated_with_dispatch: bool,
+) -> Result<HookInstallAction> {
     let plugin_json_path = plugin_dir.join("plugin.json");
     let hooks_json_path = plugin_dir.join("hooks.json");
     let rules_md_path = plugin_dir.join("rules").join("AGENTS.md");
@@ -1205,29 +1326,62 @@ fn install_antigravity_plugin(plugin_dir: &Path, check_only: bool) -> Result<Hoo
         Some(r#"{"decision":"allow"}"#),
     );
     let session_start_cmd = format_fail_open_hook_command("kite ctx session-start", Some("{}"));
-    let hooks_json = serde_json::to_string_pretty(&json!({
-        "kite-ctx": {
-            "SessionStart": [
-                {
-                    "type": "command",
-                    "timeout": 5,
-                    "command": session_start_cmd
-                }
-            ],
-            "PreToolUse": [
-                {
-                    "matcher": "run_command",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "timeout": 5,
-                            "command": hook_cmd
-                        }
-                    ]
-                }
-            ]
+
+    let mut hooks_root: Value = if hooks_json_path.is_file() {
+        std::fs::read_to_string(&hooks_json_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+
+    if let Some(root_obj) = hooks_root.as_object_mut() {
+        strip_kite_ctx_pretooluse_from_container(root_obj);
+        if let Some(hooks_obj) = root_obj.get_mut("hooks").and_then(Value::as_object_mut) {
+            strip_kite_ctx_pretooluse_from_container(hooks_obj);
         }
-    }))?;
+        let kite_ctx_val = root_obj.entry("kite-ctx").or_insert_with(|| json!({}));
+        if !kite_ctx_val.is_object() {
+            *kite_ctx_val = json!({});
+        }
+        if let Some(kite_ctx_obj) = kite_ctx_val.as_object_mut() {
+            kite_ctx_obj.insert(
+                "SessionStart".to_string(),
+                json!([
+                    {
+                        "type": "command",
+                        "timeout": 5,
+                        "command": session_start_cmd
+                    }
+                ]),
+            );
+            strip_kite_ctx_pretooluse_from_container(kite_ctx_obj);
+            if !consolidated_with_dispatch {
+                let pre_val = kite_ctx_obj
+                    .entry("PreToolUse")
+                    .or_insert_with(|| json!([]));
+                if !pre_val.is_array() {
+                    *pre_val = json!([]);
+                }
+                if let Some(pre_arr) = pre_val.as_array_mut() {
+                    pre_arr.push(json!({
+                        "matcher": "run_command",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "timeout": 5,
+                                "command": hook_cmd
+                            }
+                        ]
+                    }));
+                }
+            }
+        }
+    }
+
+    let hooks_json = serde_json::to_string_pretty(&hooks_root)?;
     let rules_body = format!("{KITE_CTX_INSTRUCTION}\n");
 
     let up_to_date = plugin_json_path.is_file()
@@ -1757,6 +1911,179 @@ mod tests {
         assert!(
             OPENCODE_PLUGIN_TS.contains("windowsHide: true"),
             "OpenCode kite-ctx plugin must pass windowsHide: true to execFileSync on Windows"
+        );
+    }
+
+    #[test]
+    fn antigravity_consolidated_mode_omits_duplicate_pretooluse_and_strips_stale_while_keeping_session_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(home.join(".gemini").join("antigravity")).unwrap();
+
+        let dispatch_plugin_dir = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch");
+        std::fs::create_dir_all(&dispatch_plugin_dir).unwrap();
+        std::fs::write(
+            dispatch_plugin_dir.join("hooks.json"),
+            serde_json::to_string_pretty(&json!({
+                "kite-dispatch": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "invoke_subagent|define_subagent|run_command|write_to_file",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "timeout": 5,
+                                    "command": "kite dispatch hook-subagent --agent antigravity --with-ctx-rewrite"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Seed stale kite-ctx/hooks.json containing duplicate PreToolUse hook-rewrite entry.
+        let ctx_plugin_dir = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-ctx");
+        std::fs::create_dir_all(&ctx_plugin_dir).unwrap();
+        let ctx_hooks_path = ctx_plugin_dir.join("hooks.json");
+        std::fs::write(
+            &ctx_hooks_path,
+            serde_json::to_string_pretty(&json!({
+                "kite-ctx": {
+                    "SessionStart": [
+                        {
+                            "type": "command",
+                            "timeout": 5,
+                            "command": "kite ctx session-start"
+                        }
+                    ],
+                    "PreToolUse": [
+                        {
+                            "matcher": "run_command",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "timeout": 5,
+                                    "command": "kite ctx hook-rewrite --agent antigravity"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let check = apply_agent_setup(AgentTarget::Antigravity, &home, &ws, true).unwrap();
+        assert!(check
+            .iter()
+            .any(|a| a.target == "antigravity_plugin" && a.status == "would_install"));
+
+        let actions = apply_agent_setup(AgentTarget::Antigravity, &home, &ws, false).unwrap();
+        assert!(actions
+            .iter()
+            .any(|a| a.target == "antigravity_plugin" && a.status == "installed"));
+
+        let ctx_hooks: Value =
+            serde_json::from_str(&std::fs::read_to_string(&ctx_hooks_path).unwrap()).unwrap();
+        let session_cmd = ctx_hooks["kite-ctx"]["SessionStart"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(session_cmd.contains("kite ctx session-start"));
+        assert!(
+            ctx_hooks["kite-ctx"].get("PreToolUse").is_none(),
+            "stale duplicate PreToolUse must be stripped when kite-dispatch uses --with-ctx-rewrite: {ctx_hooks}"
+        );
+
+        let second = apply_agent_setup(AgentTarget::Antigravity, &home, &ws, false).unwrap();
+        assert!(second
+            .iter()
+            .any(|a| a.target == "antigravity_plugin" && a.status == "already_installed"));
+    }
+
+    #[test]
+    fn antigravity_standalone_fallback_installs_pretooluse_and_session_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(home.join(".gemini").join("antigravity")).unwrap();
+
+        // 1. No kite-dispatch plugin present -> installs both SessionStart and PreToolUse
+        let actions = apply_agent_setup(AgentTarget::Antigravity, &home, &ws, false).unwrap();
+        assert!(actions
+            .iter()
+            .any(|a| a.target == "antigravity_plugin" && a.status == "installed"));
+
+        let ctx_hooks_path = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-ctx")
+            .join("hooks.json");
+        let ctx_hooks: Value =
+            serde_json::from_str(&std::fs::read_to_string(&ctx_hooks_path).unwrap()).unwrap();
+        assert!(ctx_hooks["kite-ctx"]["SessionStart"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("kite ctx session-start"));
+        assert!(ctx_hooks["kite-ctx"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("kite ctx hook-rewrite --agent antigravity"));
+
+        // 2. Legacy kite-dispatch hooks.json WITHOUT --with-ctx-rewrite still keeps PreToolUse
+        let dispatch_plugin_dir = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch");
+        std::fs::create_dir_all(&dispatch_plugin_dir).unwrap();
+        std::fs::write(
+            dispatch_plugin_dir.join("hooks.json"),
+            serde_json::to_string_pretty(&json!({
+                "kite-dispatch": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "invoke_subagent|define_subagent|run_command",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "timeout": 5,
+                                    "command": "kite dispatch hook-subagent --agent antigravity"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let legacy_actions =
+            apply_agent_setup(AgentTarget::Antigravity, &home, &ws, false).unwrap();
+        assert!(legacy_actions
+            .iter()
+            .any(|a| a.target == "antigravity_plugin" && a.status == "already_installed"));
+        let legacy_ctx_hooks: Value =
+            serde_json::from_str(&std::fs::read_to_string(&ctx_hooks_path).unwrap()).unwrap();
+        assert!(
+            legacy_ctx_hooks["kite-ctx"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("kite ctx hook-rewrite --agent antigravity")
         );
     }
 }

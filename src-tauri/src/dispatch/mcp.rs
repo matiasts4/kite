@@ -999,7 +999,8 @@ pub fn tool_definitions() -> Vec<Value> {
                             "required": ["type", "pattern"]
                         }
                     },
-                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 }
+                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 },
+                    "fresh": { "type": "boolean", "description": "Bypass shared workspace tool cache and execute fresh." }
                 },
                 "required": ["queries"]
             }
@@ -1089,7 +1090,8 @@ pub fn tool_definitions() -> Vec<Value> {
                     "concurrency": { "type": "integer", "minimum": 1, "maximum": 8 },
                     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 },
                     "outputMode": { "type": "string", "enum": ["compact", "full"] },
-                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 }
+                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 },
+                    "fresh": { "type": "boolean", "description": "Bypass shared workspace tool cache and re-run commands fresh." }
                 },
                 "required": ["commands"]
             }
@@ -1122,6 +1124,38 @@ pub struct McpCallContext {
 }
 
 impl McpCallContext {
+    /// Builds a default [`McpCallContext`] scoped to `role` via [`tool_subset_for_role`].
+    pub fn for_role(role: &str) -> Self {
+        Self::default().with_role_subset(role)
+    }
+
+    /// Narrows `self.tool_subset` to [`tool_subset_for_role`] when `role` maps to a
+    /// restricted subset, or preserves `self` unchanged for unrestricted roles.
+    pub fn with_role_subset(mut self, role: &str) -> Self {
+        if let Some(role_tools) = tool_subset_for_role(role) {
+            let next: Vec<String> = match self.tool_subset.take() {
+                Some(existing) if !existing.is_empty() => {
+                    let intersected: Vec<String> = existing
+                        .into_iter()
+                        .filter(|name| {
+                            role_tools
+                                .iter()
+                                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+                        })
+                        .collect();
+                    if intersected.is_empty() {
+                        vec!["__kite_no_tools_allowed__".to_string()]
+                    } else {
+                        intersected
+                    }
+                }
+                _ => role_tools.iter().map(|s| (*s).to_string()).collect(),
+            };
+            self.tool_subset = Some(next);
+        }
+        self
+    }
+
     pub fn resolved_session_id(&self) -> Option<String> {
         self.session_id
             .as_deref()
@@ -2028,6 +2062,41 @@ pub fn tool_definitions_for_with_options(
         .collect()
 }
 
+/// Focused read-only MCP tool subset for research, review, and verification workers.
+pub const READ_ONLY_ROLE_TOOLS: &[&str] = &[
+    "kite_ctx",
+    "kite_diff",
+    "kite_memory",
+    "kite_batch_search",
+    "kite_outline",
+    "kite_read_slices",
+    "kite_run_checks",
+];
+
+/// Returns a focused read-only MCP tool subset for roles like `"research"`,
+/// `"researcher"`, `"review"`, `"reviewer"`, and `"verifier"` (case-insensitive, trimmed),
+/// excluding mutating orchestration tools (`kite_subagent_run`, `kite_swarm`, `kite_tasks`, etc.).
+/// Returns `None` (full allowed set per [`ToolPermissions`]) for coordinator/writer/general roles.
+pub fn tool_subset_for_role(role: &str) -> Option<&'static [&'static str]> {
+    let normalized = role.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "research"
+        | "researcher"
+        | "review"
+        | "reviewer"
+        | "verifier"
+        | "code reviewer"
+        | "code-reviewer"
+        | "spec verifier"
+        | "spec-verifier"
+        | "pr reviewer"
+        | "pr-reviewer"
+        | "readonly"
+        | "read-only" => Some(READ_ONLY_ROLE_TOOLS),
+        _ => None,
+    }
+}
+
 fn env_mcp_tool_subset() -> Option<Vec<String>> {
     std::env::var("KITE_MCP_TOOLS")
         .ok()
@@ -2040,17 +2109,43 @@ fn env_mcp_tool_subset() -> Option<Vec<String>> {
         .filter(|v| !v.is_empty())
 }
 
-pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
-    tool_definitions_for_context(perms, &McpCallContext::default())
+fn env_role_tool_subset() -> Option<Vec<String>> {
+    let role = env_opt_str("KITE_SUBAGENT_ROLE").or_else(|| env_opt_str("KITE_ROLE"))?;
+    tool_subset_for_role(&role).map(|tools| tools.iter().map(|s| (*s).to_string()).collect())
 }
 
-fn tool_definitions_for_context(perms: &ToolPermissions, ctx: &McpCallContext) -> Vec<Value> {
-    let subset = ctx
+fn effective_tool_subset(ctx: &McpCallContext) -> Option<Vec<String>> {
+    let base = ctx
         .tool_subset
         .as_ref()
         .filter(|v| !v.is_empty())
         .cloned()
         .or_else(env_mcp_tool_subset);
+    let role_subset = env_role_tool_subset();
+    match (base, role_subset) {
+        (Some(explicit), Some(role_tools)) => {
+            let intersected: Vec<String> = explicit
+                .into_iter()
+                .filter(|name| role_tools.iter().any(|r| r.eq_ignore_ascii_case(name)))
+                .collect();
+            if intersected.is_empty() {
+                Some(vec!["__kite_no_tools_allowed__".to_string()])
+            } else {
+                Some(intersected)
+            }
+        }
+        (Some(explicit), None) => Some(explicit),
+        (None, Some(role_tools)) => Some(role_tools),
+        (None, None) => None,
+    }
+}
+
+pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
+    tool_definitions_for_context(perms, &McpCallContext::default())
+}
+
+pub fn tool_definitions_for_context(perms: &ToolPermissions, ctx: &McpCallContext) -> Vec<Value> {
+    let subset = effective_tool_subset(ctx);
     let minimal = std::env::var("KITE_MCP_SCHEMA_COMPAT")
         .ok()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("minimal"));
@@ -3664,7 +3759,8 @@ fn call_tool_with_permissions_and_context_at<'a>(
     kite_db_path: Option<&std::path::Path>,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Value {
-    if let Some(subset) = ctx.tool_subset.as_ref().filter(|v| !v.is_empty()) {
+    let active_subset = effective_tool_subset(ctx);
+    if let Some(subset) = active_subset.as_ref().filter(|v| !v.is_empty()) {
         if !subset
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(name))
@@ -5684,6 +5780,7 @@ fn call_kite_ctx_offline_fallback(
                     max_results: Some(limit),
                 }],
                 max_bytes: Some(kite_ctx::DEFAULT_INLINE_MAX_BYTES),
+                fresh: args.get("fresh").and_then(Value::as_bool),
                 session_id: resolved_session_id,
                 agent: Some(agent_label),
                 provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
@@ -5918,6 +6015,7 @@ fn call_kite_batch_search_in_process(
             .or_else(|| args.get("maxChars"))
             .and_then(Value::as_u64)
             .map(|v| v as usize),
+        fresh: args.get("fresh").and_then(Value::as_bool),
         session_id: ctx.resolved_session_id(),
         agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
@@ -6087,6 +6185,7 @@ fn call_kite_run_checks_in_process(
             .or_else(|| args.get("maxChars"))
             .and_then(Value::as_u64)
             .map(|v| v as usize),
+        fresh: args.get("fresh").and_then(Value::as_bool),
         session_id: ctx.resolved_session_id(),
         agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
@@ -6348,6 +6447,13 @@ pub fn run_mcp_cli(args: &[String]) -> i32 {
             }
         } else if let Some(val) = arg.strip_prefix("--schema-compat=") {
             std::env::set_var("KITE_MCP_SCHEMA_COMPAT", val);
+        } else if arg == "--role" {
+            i += 1;
+            if let Some(val) = args.get(i) {
+                std::env::set_var("KITE_SUBAGENT_ROLE", val);
+            }
+        } else if let Some(val) = arg.strip_prefix("--role=") {
+            std::env::set_var("KITE_SUBAGENT_ROLE", val);
         }
         i += 1;
     }
@@ -8549,5 +8655,161 @@ mod tests {
             .contains("beta_only"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tool_subset_for_role_scopes_readonly_roles_and_leaves_general_roles_unrestricted() {
+        for role in [
+            "research",
+            " Research ",
+            "RESEARCHER",
+            "review",
+            "Reviewer",
+            "verifier",
+            "  VERIFIER  ",
+        ] {
+            let subset = tool_subset_for_role(role).expect("expected read-only subset");
+            assert!(subset.contains(&"kite_ctx"));
+            assert!(subset.contains(&"kite_batch_search"));
+            assert!(subset.contains(&"kite_outline"));
+            assert!(subset.contains(&"kite_read_slices"));
+            assert!(subset.contains(&"kite_run_checks"));
+            assert!(subset.contains(&"kite_diff"));
+            assert!(subset.contains(&"kite_memory"));
+            assert!(!subset.contains(&"kite_subagent_run"));
+            assert!(!subset.contains(&"kite_subagent_send"));
+            assert!(!subset.contains(&"kite_swarm"));
+            assert!(!subset.contains(&"kite_tasks"));
+            assert!(!subset.contains(&"kite_routine"));
+            assert!(!subset.contains(&"kite_teammate"));
+        }
+
+        for role in ["worker", "coordinator", "writer", "general", "Fast Executor", ""] {
+            assert_eq!(tool_subset_for_role(role), None, "role={role}");
+        }
+    }
+
+    #[test]
+    fn role_scoped_tools_list_and_tools_call_fail_closed_for_disallowed_tools() {
+        let perms = ToolPermissions::default();
+        let runner_calls = std::sync::atomic::AtomicUsize::new(0);
+        let counting_runner = |_argv: &[String]| {
+            runner_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (0, "ok".to_string())
+        };
+
+        // 1. Unrestricted "worker" / "" role preserves all 21 tools in tools/list.
+        for unrestricted in ["worker", ""] {
+            let ctx = McpCallContext::for_role(unrestricted);
+            let list_resp = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+                &perms,
+                &ctx,
+                None,
+                None,
+                &counting_runner,
+            )
+            .unwrap();
+            let names: Vec<&str> = list_resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert_eq!(names.len(), 21);
+            assert!(names.contains(&"kite_subagent_run"));
+            assert!(names.contains(&"kite_swarm"));
+            assert!(names.contains(&"kite_tasks"));
+        }
+
+        // 2. Role-scoped "research" / "reviewer" exposes only the 7 read-only tools in tools/list.
+        for scoped_role in ["research", "reviewer"] {
+            let ctx = McpCallContext::for_role(scoped_role);
+            let list_resp = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+                &perms,
+                &ctx,
+                None,
+                None,
+                &counting_runner,
+            )
+            .unwrap();
+            let names: Vec<&str> = list_resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert_eq!(
+                names,
+                vec![
+                    "kite_memory",
+                    "kite_ctx",
+                    "kite_diff",
+                    "kite_batch_search",
+                    "kite_outline",
+                    "kite_read_slices",
+                    "kite_run_checks",
+                ],
+                "unexpected tools/list for role={scoped_role}"
+            );
+
+            // 3. Fail-closed tools/call rejection for disallowed mutating/orchestration tools.
+            let calls_before = runner_calls.load(std::sync::atomic::Ordering::SeqCst);
+            for forbidden in ["kite_subagent_run", "kite_swarm", "kite_tasks", "kite_browser"] {
+                let call_resp = handle_jsonrpc_message_with_permissions_and_context(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": forbidden,
+                            "arguments": {}
+                        }
+                    }),
+                    &perms,
+                    &ctx,
+                    None,
+                    None,
+                    &counting_runner,
+                )
+                .unwrap();
+                assert_eq!(call_resp["result"]["isError"], true);
+                let msg = call_resp["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("");
+                assert!(
+                    msg.contains("Permission denied") && msg.contains(forbidden),
+                    "expected fail-closed subset rejection for {forbidden}, got: {msg}"
+                );
+            }
+            assert_eq!(
+                runner_calls.load(std::sync::atomic::Ordering::SeqCst),
+                calls_before,
+                "forbidden tools must fail closed before invoking runner"
+            );
+
+            // 4. Allowed read-only tool call succeeds through the subset gate.
+            let allowed_call = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "kite_diff",
+                        "arguments": { "action": "status" }
+                    }
+                }),
+                &perms,
+                &ctx,
+                None,
+                None,
+                &counting_runner,
+            )
+            .unwrap();
+            assert_eq!(allowed_call["result"]["isError"], false);
+            assert_eq!(allowed_call["result"]["content"][0]["text"], "ok");
+        }
+        assert_eq!(runner_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

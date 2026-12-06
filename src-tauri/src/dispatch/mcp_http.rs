@@ -665,6 +665,7 @@ struct ResolvedMcpHttpCallHeaders {
     session_id: Option<String>,
     agent_id: Option<String>,
     multiplexed: bool,
+    tool_subset: Option<Vec<String>>,
 }
 
 fn strip_thread_prefix(raw: &str) -> Option<String> {
@@ -722,6 +723,16 @@ fn resolve_mcp_http_call_headers(
         || headers
             .get("x-kite-multiplexed")
             .is_some_and(|v| v.trim() == "1");
+    let role_hint = headers
+        .get("x-kite-role")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| query_param_value(target, "profile"))
+        .or_else(|| query_param_value(target, "role"));
+    let tool_subset = role_hint
+        .and_then(crate::dispatch::mcp::tool_subset_for_role)
+        .map(|tools| tools.iter().map(|s| (*s).to_string()).collect());
     ResolvedMcpHttpCallHeaders {
         from_override,
         workspace_id_override,
@@ -729,6 +740,7 @@ fn resolve_mcp_http_call_headers(
         session_id,
         agent_id,
         multiplexed,
+        tool_subset,
     }
 }
 
@@ -847,7 +859,7 @@ async fn dispatch_http_request(
                 workspace_id: resolved_headers.workspace_id_override.clone(),
                 workspace_path: resolved_headers.workspace_path_override.clone(),
                 multiplexed: resolved_headers.multiplexed,
-                tool_subset: None,
+                tool_subset: resolved_headers.tool_subset,
             };
             let runner = |argv: &[String]| {
                 crate::dispatch::cli_wire::execute_cli_captured_with_options(
@@ -1591,5 +1603,62 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_mcp_http_call_headers_and_tools_list_respect_role_profile() {
+        let mut hdrs = HashMap::new();
+        hdrs.insert("x-kite-role".to_string(), "research".to_string());
+        let resolved_research = resolve_mcp_http_call_headers("/mcp", &hdrs);
+        let research_subset = resolved_research
+            .tool_subset
+            .expect("research header must scope tools");
+        assert!(research_subset.iter().any(|t| t == "kite_outline"));
+        assert!(!research_subset.iter().any(|t| t == "kite_subagent_run"));
+
+        let resolved_profile =
+            resolve_mcp_http_call_headers("/mcp?profile=reviewer", &HashMap::new());
+        let reviewer_subset = resolved_profile
+            .tool_subset
+            .expect("reviewer query profile must scope tools");
+        assert!(reviewer_subset.iter().any(|t| t == "kite_diff"));
+        assert!(!reviewer_subset.iter().any(|t| t == "kite_swarm"));
+
+        let resolved_worker =
+            resolve_mcp_http_call_headers("/mcp?profile=worker", &HashMap::new());
+        assert_eq!(resolved_worker.tool_subset, None);
+
+        let hub = Arc::new(SharedStdioMcpHub::default());
+        let srv = spawn_test_http_server(hub).await;
+        let auth_hdr = format!("Bearer {}", srv.token);
+        let list_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+        let (st, raw) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp?profile=reviewer",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("X-Kite-Role", "research"),
+            ],
+            &list_body,
+        )
+        .await;
+        assert_eq!(st, 200);
+        let parsed: Value = serde_json::from_slice(&raw).unwrap();
+        let names: Vec<String> = parsed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert!(names.iter().any(|n| n == "kite_batch_search"));
+        assert!(!names.iter().any(|n| n == "kite_subagent_run"));
     }
 }

@@ -101,7 +101,11 @@ pub use read_cache::{
     extract_file_outline, extract_outline_symbols, OutlineSymbol, ReadCache, ReadMode, ReadResult,
     ReadStatus,
 };
-pub use shared_ctx::{ContextScope, SharedContextStore, SharedEntry, ToolCacheEntry};
+pub use shared_ctx::{
+    canonical_args_sha256, canonical_json_string, canonical_workspace_root,
+    compute_workspace_tree_fingerprint, resolve_workspace_tree_fingerprint, ContextScope,
+    SharedContextStore, SharedEntry, ToolCacheEntry,
+};
 pub use snapshot::{
     build_workspace_snapshot, detect_oversized_workspace_rule_files, evaluate_session_start_input,
     format_antigravity_session_start_json, format_rule_limit_notice, is_unsafe_snapshot_dir,

@@ -548,7 +548,22 @@ impl LiveUpstream {
         }
     }
 
+    fn mcp_proxy_compression_enabled() -> bool {
+        !matches!(
+            std::env::var("KITE_MCP_PROXY_COMPRESS")
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("0" | "false" | "off" | "no")
+        )
+    }
+
     fn maybe_compress_response(&self, msg: Value, session_id: &str) -> Value {
+        if !Self::mcp_proxy_compression_enabled() {
+            return msg;
+        }
         let Some(engine) = self.ctx_engine.as_deref() else {
             return msg;
         };
@@ -768,6 +783,11 @@ impl SharedStdioMcpHub {
             ctx_engine: default_context_engine(),
             min_compress_bytes,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ctx_engine(&self) -> Option<&Arc<ContextEngine>> {
+        self.ctx_engine.as_ref()
     }
 
     /// Registers (or updates) a named stdio MCP server definition without spawning it yet.
@@ -1284,6 +1304,212 @@ pub fn reap_idle_upstream_servers(idle_timeout: Duration) -> usize {
 
 pub fn pooled_server_count() -> usize {
     global_stdio_mcp_hub().active_upstream_count()
+}
+
+/// Parsed external stdio MCP server declaration from an MCP JSON config (`mcpServers`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalStdioMcpEntry {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+fn is_self_referential_or_internal_mcp(
+    server_name: &str,
+    command: &str,
+    args: &[String],
+) -> bool {
+    let lower_name = server_name.trim().to_ascii_lowercase();
+    if matches!(lower_name.as_str(), "kite-dispatch" | "kite_dispatch") {
+        return true;
+    }
+
+    let cmd_trim = command.trim();
+    let cmd_stem = Path::new(cmd_trim)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd_trim)
+        .trim()
+        .to_ascii_lowercase();
+    let lower_args: Vec<String> = args
+        .iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+
+    if matches!(cmd_stem.as_str(), "kite-dispatch" | "kite_dispatch") {
+        return true;
+    }
+
+    if matches!(cmd_stem.as_str(), "kite" | "kite-code") {
+        if lower_args.is_empty()
+            || lower_args.iter().any(|a| {
+                a == "mcp-serve"
+                    || a == "mcp"
+                    || a == "mcp-proxy"
+                    || a == "dispatch"
+                    || a == "ctx"
+            })
+        {
+            return true;
+        }
+    }
+
+    if matches!(
+        cmd_stem.as_str(),
+        "cmd" | "powershell" | "pwsh" | "sh" | "bash" | "zsh"
+    ) {
+        let joined = lower_args.join(" ");
+        if joined.contains("kite-dispatch")
+            || joined.contains("kite mcp-serve")
+            || joined.contains("kite.exe mcp-serve")
+            || joined.contains("kite dispatch mcp")
+            || joined.contains("kite.exe dispatch mcp")
+            || joined.contains("kite ctx mcp-proxy")
+            || joined.contains("kite.exe ctx mcp-proxy")
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Parses external stdio MCP server entries from a JSON config payload (`mcpServers` / `mcp_servers`),
+/// skipping disabled entries, HTTP/URL-only endpoints, `kite-dispatch`, and self-referential
+/// `kite` MCP server invocations to prevent pooling recursion.
+pub fn parse_external_stdio_mcp_config(raw: &str) -> Vec<ExternalStdioMcpEntry> {
+    let clean = raw.trim_start_matches('\u{feff}');
+    let Ok(parsed) = serde_json::from_str::<Value>(clean) else {
+        return Vec::new();
+    };
+    let Some(map) = parsed
+        .get("mcpServers")
+        .or_else(|| parsed.get("mcp_servers"))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+
+    let mut entries = Vec::new();
+    for (raw_name, cfg_val) in map {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(obj) = cfg_val.as_object() else {
+            continue;
+        };
+        if obj.get("disabled").and_then(Value::as_bool) == Some(true)
+            || obj.get("enabled").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
+
+        let has_url = obj
+            .get("url")
+            .or_else(|| obj.get("serverUrl"))
+            .or_else(|| obj.get("server_url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let is_remote_type = obj
+            .get("type")
+            .or_else(|| obj.get("transport"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|t| {
+                matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "http" | "sse" | "streamable-http" | "streamable_http"
+                )
+            });
+        if has_url || is_remote_type {
+            continue;
+        }
+
+        let Some(command) = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let args: Vec<String> = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if is_self_referential_or_internal_mcp(name, command, &args) {
+            continue;
+        }
+
+        let mut env: Vec<(String, String)> = obj
+            .get("env")
+            .and_then(Value::as_object)
+            .map(|env_obj| {
+                env_obj
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let key = k.trim();
+                        if key.is_empty() {
+                            return None;
+                        }
+                        let val = match v {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => return None,
+                        };
+                        Some((key.to_string(), val))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        env.sort_by(|a, b| a.0.cmp(&b.0));
+
+        entries.push(ExternalStdioMcpEntry {
+            name: name.to_string(),
+            command: command.to_string(),
+            args,
+            env,
+        });
+    }
+    entries
+}
+
+/// Discovers external stdio MCP servers across `config_paths` (`mcpServers` JSON maps),
+/// explicitly skipping `kite-dispatch`, HTTP `url`-only entries, and self-referential
+/// `kite mcp-serve` invocations, and registers each discovered server into `hub`.
+pub fn discover_and_register_external_stdio_mcp_servers(
+    config_paths: &[PathBuf],
+    hub: &SharedStdioMcpHub,
+) -> Vec<String> {
+    let mut registered = Vec::new();
+    for path in config_paths {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for entry in parse_external_stdio_mcp_config(&raw) {
+            hub.register_server(&entry.name, &entry.command, &entry.args, &entry.env);
+            if !registered.iter().any(|existing| existing == &entry.name) {
+                registered.push(entry.name);
+            }
+        }
+    }
+    registered
 }
 
 #[cfg(test)]
@@ -1947,5 +2173,208 @@ mod tests {
             stub.contains("Screenshot unchanged") && stub.contains("tab:tab-img-1"),
             "second identical screenshot must deduplicate via SHA-256: {stub}"
         );
+    }
+
+    #[test]
+    fn discover_and_register_external_stdio_mcp_servers_skips_recursion_and_http_entries() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kite-mcp-hub-discover-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("mcp_config.json");
+        let cfg_json = serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "kite-dispatch": {
+                    "command": "kite",
+                    "args": ["dispatch", "mcp"]
+                },
+                "self-kite-serve": {
+                    "command": "kite",
+                    "args": ["mcp-serve"]
+                },
+                "self-kite-exe": {
+                    "command": "C:\\Program Files\\Kite\\kite-code.exe",
+                    "args": ["ctx", "mcp-proxy", "--", "npx", "foo"]
+                },
+                "remote-http": {
+                    "type": "http",
+                    "url": "http://127.0.0.1:43210/mcp"
+                },
+                "remote-url-only": {
+                    "serverUrl": "https://mcp.example.com/sse"
+                },
+                "disabled-stdio": {
+                    "command": "npx",
+                    "args": ["-y", "disabled-mcp"],
+                    "disabled": true
+                },
+                "context7": {
+                    "command": "npx",
+                    "args": ["-y", "@upstash/context7-mcp"],
+                    "env": {
+                        "CONTEXT7_API_KEY": "test-key",
+                        "PORT_HINT": 4000
+                    }
+                },
+                "github": {
+                    "command": "github-mcp-server",
+                    "args": ["stdio"]
+                }
+            }
+        }))
+        .unwrap();
+        std::fs::write(&cfg_path, cfg_json).unwrap();
+
+        let missing_path = tmp_dir.join("missing.json");
+        let hub = SharedStdioMcpHub::with_spawner(make_mock_spawner(
+            Arc::new(MockUpstreamMetrics::default()),
+            0,
+        ));
+
+        let registered = discover_and_register_external_stdio_mcp_servers(
+            &[missing_path, cfg_path],
+            &hub,
+        );
+        assert_eq!(registered, vec!["context7".to_string(), "github".to_string()]);
+        assert!(hub.has_registered_server("context7"));
+        assert!(hub.has_registered_server("github"));
+        assert!(!hub.has_registered_server("kite-dispatch"));
+        assert!(!hub.has_registered_server("self-kite-serve"));
+        assert!(!hub.has_registered_server("self-kite-exe"));
+        assert!(!hub.has_registered_server("remote-http"));
+        assert!(!hub.has_registered_server("remote-url-only"));
+        assert!(!hub.has_registered_server("disabled-stdio"));
+        assert_eq!(hub.registered_server_count(), 2);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn external_discovered_stdio_server_pools_six_clients_and_compresses_via_stateful_proxy() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kite-mcp-hub-pool-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("mcp_config.json");
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-dispatch": { "command": "kite", "args": ["mcp-serve"] },
+                    "heavy-docs": {
+                        "command": "npx",
+                        "args": ["-y", "heavy-docs-mcp"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let metrics = Arc::new(MockUpstreamMetrics::default());
+        let hub = Arc::new(SharedStdioMcpHub::with_spawner(make_mock_spawner(
+            Arc::clone(&metrics),
+            5,
+        )));
+        let registered =
+            discover_and_register_external_stdio_mcp_servers(&[cfg_path], &hub);
+        assert_eq!(registered, vec!["heavy-docs".to_string()]);
+
+        // 5 concurrent clients + 1 sequential client share 1 upstream stdio process (pid/spawn == 1).
+        let handles: Vec<_> = (0..5)
+            .map(|idx| {
+                let hub_ref = Arc::clone(&hub);
+                std::thread::spawn(move || {
+                    let cid = format!("ext-client-{idx}");
+                    let init_resp = hub_ref
+                        .forward_jsonrpc_blocking(
+                            "heavy-docs",
+                            &cid,
+                            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+                            Duration::from_secs(5),
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(init_resp["id"], 1);
+
+                    let call_resp = hub_ref
+                        .forward_jsonrpc_blocking(
+                            "heavy-docs",
+                            &cid,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 7,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": "fetch_docs",
+                                    "arguments": { "big_rows": 120 }
+                                }
+                            }),
+                            Duration::from_secs(5),
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(call_resp["id"], 7);
+                    let text = call_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+                    assert!(
+                        text.contains("<<ccr:") || text.len() < 4000,
+                        "expected stateful mcp_proxy compression on big payload, got len={}",
+                        text.len()
+                    );
+                    text.to_string()
+                })
+            })
+            .collect();
+
+        let mut texts = Vec::new();
+        for h in handles {
+            texts.push(h.join().expect("client thread should not panic"));
+        }
+
+        // 6th sequential client also reuses the exact same upstream process.
+        let seq_resp = hub
+            .forward_jsonrpc_blocking(
+                "heavy-docs",
+                "ext-client-seq",
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "tools/call",
+                    "params": { "name": "fetch_docs", "arguments": { "big_rows": 120 } }
+                }),
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(seq_resp["id"], 9);
+        let seq_text = seq_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            seq_text.contains("<<ccr:") || seq_text.len() < 4000,
+            "expected sequential client payload compressed, got len={}",
+            seq_text.len()
+        );
+
+        // Verify CCR spillover actually persisted full payload with <<ccr:HASH>>.
+        let start = texts[0]
+            .find("<<ccr:")
+            .unwrap_or_else(|| panic!("expected <<ccr:HASH>> spillover marker in: {}", texts[0]));
+        let after = &texts[0][start + "<<ccr:".len()..];
+        let end = after.find(">>").expect("closing >> on <<ccr:HASH>>");
+        let hash = after[..end]
+            .split_whitespace()
+            .next()
+            .expect("non-empty ccr hash");
+        let engine = hub.ctx_engine().expect("ctx_engine enabled");
+        let restored = engine.ccr().retrieve(hash).expect("ccr retrieve");
+        assert!(restored.original_text.contains("row 119 from pooled mock server"));
+
+        assert_eq!(metrics.spawn_count.load(Ordering::SeqCst), 1);
+        assert_eq!(metrics.initialize_count.load(Ordering::SeqCst), 1);
+        assert_eq!(metrics.tool_call_count.load(Ordering::SeqCst), 6);
+        assert_eq!(hub.active_upstream_count(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

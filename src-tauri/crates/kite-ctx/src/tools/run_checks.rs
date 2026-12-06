@@ -1,7 +1,8 @@
 //! Parallel build/lint/test runner (`kite_run_checks`) with Windows native exec optimizations.
 
+use std::collections::HashMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -143,6 +144,8 @@ pub struct RunChecksRequest {
     pub output_mode: Option<String>,
     #[serde(default)]
     pub max_bytes: Option<usize>,
+    #[serde(default)]
+    pub fresh: Option<bool>,
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
@@ -675,16 +678,57 @@ fn collapse_passing_to_one_line(summary: &str) -> String {
     }
 }
 
-fn format_section_label(exec: &RawExecution) -> String {
-    let status = if exec.timed_out {
+fn format_section_label_fields(
+    name: &str,
+    exit_code: i32,
+    timed_out: bool,
+    elapsed_ms: u64,
+) -> String {
+    let status = if timed_out {
         "TIMEOUT".to_string()
-    } else if exec.exit_code == 0 {
+    } else if exit_code == 0 {
         "PASS".to_string()
     } else {
-        format!("FAIL exit={}", exec.exit_code)
+        format!("FAIL exit={exit_code}")
     };
-    let short_name = slice_utf8_prefix(&exec.name, MAX_SECTION_NAME_BYTES);
-    format!("[{status}] {short_name} ({} ms)\n", exec.elapsed_ms)
+    let short_name = slice_utf8_prefix(name, MAX_SECTION_NAME_BYTES);
+    format!("[{status}] {short_name} ({elapsed_ms} ms)\n")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedCheckCommand {
+    exit_code: i32,
+    raw_bytes: usize,
+    raw_tokens: usize,
+    output: String,
+    ccr_hash: Option<String>,
+}
+
+enum CommandSlot {
+    Cached {
+        name: String,
+        command: String,
+        cached: CachedCheckCommand,
+    },
+    Executed(RawExecution),
+}
+
+fn is_non_deterministic_timeout_or_invalid(exec: &RawExecution) -> bool {
+    if exec.timed_out || exec.exit_code < 0 || exec.cmd_tokens.is_empty() || exec.command.trim().is_empty() {
+        return true;
+    }
+    if exec.exit_code != 0 {
+        let lower = exec.raw_full.to_ascii_lowercase();
+        if lower.contains("etimedout")
+            || lower.contains("operation timed out")
+            || lower.contains("connection timed out")
+            || lower.contains("shared 150s call budget exhausted")
+            || lower.contains("failed to spawn command:")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Execute up to 12 independent non-interactive shell commands in a bounded worker pool,
@@ -730,109 +774,222 @@ pub fn execute_run_checks(
         .as_deref()
         .map(|m| m.trim().eq_ignore_ascii_case("full"))
         .unwrap_or(false);
+    let fresh = req.fresh.unwrap_or(false);
     let default_cwd = req.cwd.as_deref();
     let shared_deadline = overall_start + Duration::from_secs(SHARED_CALL_BUDGET_SEC);
 
-    let next_idx = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<RawExecution>>> = (0..items.len()).map(|_| Mutex::new(None)).collect();
+    let mut fp_memo: HashMap<PathBuf, Option<(String, String)>> = HashMap::new();
+    let mut per_cmd_cache_ctx: Vec<Option<(String, String, String)>> = Vec::with_capacity(items.len());
+    let mut cached_slots: Vec<Option<CachedCheckCommand>> = vec![None; items.len()];
+    let mut miss_indices: Vec<usize> = Vec::new();
+    let mut cache_hit_count = 0usize;
 
-    std::thread::scope(|scope| {
-        for _ in 0..concurrency {
-            scope.spawn(|| loop {
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= items.len() {
-                    break;
-                }
-                let exec = run_single_command(
-                    &items[idx],
-                    default_cwd,
-                    default_timeout_sec,
-                    shared_deadline,
-                );
-                if let Ok(mut guard) = slots[idx].lock() {
-                    *guard = Some(exec);
-                }
-            });
-        }
-    });
-
-    let executions: Vec<RawExecution> = slots
-        .into_iter()
-        .enumerate()
-        .map(|(i, m)| {
-            m.into_inner().ok().flatten().unwrap_or_else(|| RawExecution {
-                name: items[i].command.clone(),
-                command: items[i].command.clone(),
-                cmd_tokens: Vec::new(),
-                exit_code: -1,
-                timed_out: false,
-                elapsed_ms: 0,
-                stdout: String::new(),
-                stderr: "worker failed".to_string(),
-                raw_full: "worker failed".to_string(),
+    for (idx, item) in items.iter().enumerate() {
+        let effective_cmd = unwrap_trivial_windows_powershell(&item.command)
+            .unwrap_or_else(|| item.command.trim().to_string());
+        let ctx_opt = if engine.is_some() && !effective_cmd.trim().is_empty() {
+            let effective_cwd = item.cwd.as_deref().or(default_cwd);
+            let fp_dir = effective_cwd
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let fp_opt = fp_memo
+                .entry(fp_dir.clone())
+                .or_insert_with(|| crate::shared_ctx::resolve_workspace_tree_fingerprint(&fp_dir))
+                .clone();
+            fp_opt.map(|(ws_root, fingerprint)| {
+                let norm_cwd = crate::shared_ctx::canonical_workspace_root(&fp_dir);
+                let canonical_args = crate::shared_ctx::canonical_json_string(&serde_json::json!({
+                    "command": effective_cmd,
+                    "cwd": norm_cwd,
+                    "output_mode": if is_full_mode { "full" } else { "compact" },
+                    "max_bytes": max_bytes,
+                }));
+                (ws_root, fingerprint, canonical_args)
             })
+        } else {
+            None
+        };
+
+        if !fresh {
+            if let (Some(eng), Some((ws_root, fingerprint, canonical_args))) = (engine, &ctx_opt) {
+                if let Ok(Some(entry)) = eng.shared().get_tool_cache(
+                    ws_root,
+                    fingerprint,
+                    "kite_run_check",
+                    canonical_args,
+                ) {
+                    if let Ok(cached) =
+                        serde_json::from_str::<CachedCheckCommand>(&entry.compressed_output)
+                    {
+                        cached_slots[idx] = Some(cached);
+                        cache_hit_count += 1;
+                        per_cmd_cache_ctx.push(ctx_opt);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        per_cmd_cache_ctx.push(ctx_opt);
+        miss_indices.push(idx);
+    }
+
+    let exec_slots: Vec<Mutex<Option<RawExecution>>> =
+        (0..items.len()).map(|_| Mutex::new(None)).collect();
+
+    if !miss_indices.is_empty() {
+        let next_miss = AtomicUsize::new(0);
+        let worker_count = concurrency.min(miss_indices.len());
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| loop {
+                    let pos = next_miss.fetch_add(1, Ordering::Relaxed);
+                    if pos >= miss_indices.len() {
+                        break;
+                    }
+                    let idx = miss_indices[pos];
+                    let exec = run_single_command(
+                        &items[idx],
+                        default_cwd,
+                        default_timeout_sec,
+                        shared_deadline,
+                    );
+                    if let Ok(mut guard) = exec_slots[idx].lock() {
+                        *guard = Some(exec);
+                    }
+                });
+            }
+        });
+    }
+
+    let slots: Vec<CommandSlot> = cached_slots
+        .into_iter()
+        .zip(exec_slots)
+        .enumerate()
+        .map(|(i, (cached_opt, exec_mutex))| {
+            if let Some(cached) = cached_opt {
+                let name = items[i]
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| items[i].command.trim())
+                    .to_string();
+                CommandSlot::Cached {
+                    name,
+                    command: items[i].command.clone(),
+                    cached,
+                }
+            } else {
+                let exec = exec_mutex.into_inner().ok().flatten().unwrap_or_else(|| {
+                    RawExecution {
+                        name: items[i].command.clone(),
+                        command: items[i].command.clone(),
+                        cmd_tokens: Vec::new(),
+                        exit_code: -1,
+                        timed_out: false,
+                        elapsed_ms: 0,
+                        stdout: String::new(),
+                        stderr: "worker failed".to_string(),
+                        raw_full: "worker failed".to_string(),
+                    }
+                });
+                CommandSlot::Executed(exec)
+            }
         })
         .collect();
 
-    let passed = executions
+    let passed = slots
         .iter()
-        .filter(|e| !e.timed_out && e.exit_code == 0)
+        .filter(|s| match s {
+            CommandSlot::Cached { cached, .. } => cached.exit_code == 0,
+            CommandSlot::Executed(e) => !e.timed_out && e.exit_code == 0,
+        })
         .count();
-    let failed = executions.len() - passed;
-    let total_raw_bytes: usize = executions.iter().map(|e| e.raw_full.len()).sum();
+    let failed = slots.len() - passed;
+    let total_raw_bytes: usize = slots
+        .iter()
+        .map(|s| match s {
+            CommandSlot::Cached { cached, .. } => cached.raw_bytes,
+            CommandSlot::Executed(e) => e.raw_full.len(),
+        })
+        .sum();
 
-    let mut candidates: Vec<String> = Vec::with_capacity(executions.len());
-    let mut labels: Vec<String> = Vec::with_capacity(executions.len());
+    let mut candidates: Vec<String> = Vec::with_capacity(slots.len());
+    let mut labels: Vec<String> = Vec::with_capacity(slots.len());
+    let mut ccr_hashes: Vec<Option<String>> = vec![None; slots.len()];
 
-    for exec in &executions {
-        labels.push(format_section_label(exec));
-        let item_passed = !exec.timed_out && exec.exit_code == 0;
-        let filtered = filter_command_output(
-            &exec.cmd_tokens,
-            &exec.stdout,
-            &exec.stderr,
-            exec.exit_code,
-        );
-        let source_text = if filtered.text.trim().is_empty() && !exec.raw_full.trim().is_empty() {
-            exec.raw_full.as_str()
-        } else {
-            filtered.text.as_str()
-        };
-
-        let body = if is_full_mode {
-            if exec.timed_out {
-                if source_text.trim().is_empty() {
-                    "timed out".to_string()
-                } else {
-                    format!("timed out\n{source_text}")
-                }
-            } else if source_text.trim().is_empty() {
-                if item_passed {
-                    "ok".to_string()
-                } else {
-                    format!("exit code {}", exec.exit_code)
-                }
-            } else {
-                source_text.to_string()
+    for (idx, slot) in slots.iter().enumerate() {
+        match slot {
+            CommandSlot::Cached { name, cached, .. } => {
+                labels.push(format_section_label_fields(
+                    name,
+                    cached.exit_code,
+                    false,
+                    0,
+                ));
+                candidates.push(cached.output.clone());
+                ccr_hashes[idx] = cached.ccr_hash.clone();
             }
-        } else if item_passed {
-            let summary = summarize_passing_output(source_text, max_bytes);
-            collapse_passing_to_one_line(&summary)
-        } else {
-            let failure_src = if exec.timed_out {
-                if source_text.trim().is_empty() {
-                    "command timed out".to_string()
+            CommandSlot::Executed(exec) => {
+                labels.push(format_section_label_fields(
+                    &exec.name,
+                    exec.exit_code,
+                    exec.timed_out,
+                    exec.elapsed_ms,
+                ));
+                let item_passed = !exec.timed_out && exec.exit_code == 0;
+                let filtered = filter_command_output(
+                    &exec.cmd_tokens,
+                    &exec.stdout,
+                    &exec.stderr,
+                    exec.exit_code,
+                );
+                let source_text =
+                    if filtered.text.trim().is_empty() && !exec.raw_full.trim().is_empty() {
+                        exec.raw_full.as_str()
+                    } else {
+                        filtered.text.as_str()
+                    };
+
+                let body = if is_full_mode {
+                    if exec.timed_out {
+                        if source_text.trim().is_empty() {
+                            "timed out".to_string()
+                        } else {
+                            format!("timed out\n{source_text}")
+                        }
+                    } else if source_text.trim().is_empty() {
+                        if item_passed {
+                            "ok".to_string()
+                        } else {
+                            format!("exit code {}", exec.exit_code)
+                        }
+                    } else {
+                        source_text.to_string()
+                    }
+                } else if item_passed {
+                    let summary = summarize_passing_output(source_text, max_bytes);
+                    collapse_passing_to_one_line(&summary)
                 } else {
-                    format!("command timed out\n{source_text}")
-                }
-            } else if source_text.trim().is_empty() {
-                format!("exit code {}", exec.exit_code)
-            } else {
-                source_text.to_string()
-            };
-            compact_failure_output(&failure_src, max_bytes, None)
-        };
-        candidates.push(body);
+                    let failure_src = if exec.timed_out {
+                        if source_text.trim().is_empty() {
+                            "command timed out".to_string()
+                        } else {
+                            format!("command timed out\n{source_text}")
+                        }
+                    } else if source_text.trim().is_empty() {
+                        format!("exit code {}", exec.exit_code)
+                    } else {
+                        source_text.to_string()
+                    };
+                    compact_failure_output(&failure_src, max_bytes, None)
+                };
+                candidates.push(body);
+            }
+        }
     }
 
     let elapsed_ms = overall_start.elapsed().as_millis() as u64;
@@ -843,9 +1000,9 @@ pub fn execute_run_checks(
     };
     let header = format!(
         "Checks: {passed} passed, {failed} failed ({} total, {elapsed_ms} ms){truncated_note}\n",
-        executions.len()
+        slots.len()
     );
-    let sep_bytes = executions.len().saturating_sub(1);
+    let sep_bytes = slots.len().saturating_sub(1);
     let sections_budget = max_bytes.saturating_sub(header.len() + sep_bytes);
     let head_ratio = if failed > 0 && !is_full_mode {
         FAILURE_HEAD_RATIO
@@ -860,11 +1017,13 @@ pub fn execute_run_checks(
         .collect();
     let initial_fitted = fit_sections_to_byte_budget(&initial_pairs, sections_budget, head_ratio);
 
-    let mut ccr_hashes: Vec<Option<String>> = vec![None; executions.len()];
     let mut spilled_any = false;
 
     if let Some(eng) = engine {
-        for (idx, exec) in executions.iter().enumerate() {
+        for (idx, slot) in slots.iter().enumerate() {
+            let CommandSlot::Executed(exec) = slot else {
+                continue;
+            };
             if exec.raw_full.trim().is_empty() {
                 continue;
             }
@@ -872,7 +1031,8 @@ pub fn execute_run_checks(
             let was_truncated = fitted_body.len() < candidates[idx].len();
             let item_failed = exec.timed_out || exec.exit_code != 0;
             let substantial_loss = exec.raw_full.len() > fitted_body.len()
-                && (exec.raw_full.len() > 1_024 || (item_failed && exec.raw_full.len() > max_bytes));
+                && (exec.raw_full.len() > 1_024
+                    || (item_failed && exec.raw_full.len() > max_bytes));
 
             if was_truncated || substantial_loss {
                 if let Ok(hash) =
@@ -891,6 +1051,38 @@ pub fn execute_run_checks(
                 }
             }
         }
+
+        // Persist deterministic non-timeout command executions into shared per-command tool_cache.
+        for (idx, slot) in slots.iter().enumerate() {
+            let CommandSlot::Executed(exec) = slot else {
+                continue;
+            };
+            if is_non_deterministic_timeout_or_invalid(exec) {
+                continue;
+            }
+            if let Some((ws_root, fingerprint, canonical_args)) = &per_cmd_cache_ctx[idx] {
+                let raw_bytes = exec.raw_full.len();
+                let raw_tokens = raw_bytes.div_ceil(4);
+                let cached_entry = CachedCheckCommand {
+                    exit_code: exec.exit_code,
+                    raw_bytes,
+                    raw_tokens,
+                    output: candidates[idx].clone(),
+                    ccr_hash: ccr_hashes[idx].clone(),
+                };
+                if let Ok(payload) = serde_json::to_string(&cached_entry) {
+                    let _ = eng.shared().put_tool_cache_prebuilt_with_ccr(
+                        ws_root,
+                        fingerprint,
+                        "kite_run_check",
+                        canonical_args,
+                        &payload,
+                        raw_tokens,
+                        ccr_hashes[idx].as_deref(),
+                    );
+                }
+            }
+        }
     }
 
     let final_fitted = if spilled_any {
@@ -905,20 +1097,40 @@ pub fn execute_run_checks(
     };
 
     let mut rendered_sections = Vec::with_capacity(final_fitted.len());
-    let mut results = Vec::with_capacity(executions.len());
+    let mut results = Vec::with_capacity(slots.len());
 
-    for (idx, ((label, body), exec)) in final_fitted.into_iter().zip(executions).enumerate() {
+    for (idx, ((label, body), slot)) in final_fitted.into_iter().zip(slots).enumerate() {
         rendered_sections.push(format!("{label}{body}"));
-        results.push(CheckCommandResult {
-            name: exec.name,
-            command: exec.command,
-            exit_code: exec.exit_code,
-            timed_out: exec.timed_out,
-            elapsed_ms: exec.elapsed_ms,
-            raw_bytes: exec.raw_full.len(),
-            output: body,
-            ccr_hash: ccr_hashes[idx].clone(),
-        });
+        match slot {
+            CommandSlot::Cached {
+                name,
+                command,
+                cached,
+            } => {
+                results.push(CheckCommandResult {
+                    name,
+                    command,
+                    exit_code: cached.exit_code,
+                    timed_out: false,
+                    elapsed_ms: 0,
+                    raw_bytes: cached.raw_bytes,
+                    output: body,
+                    ccr_hash: ccr_hashes[idx].clone(),
+                });
+            }
+            CommandSlot::Executed(exec) => {
+                results.push(CheckCommandResult {
+                    name: exec.name,
+                    command: exec.command,
+                    exit_code: exec.exit_code,
+                    timed_out: exec.timed_out,
+                    elapsed_ms: exec.elapsed_ms,
+                    raw_bytes: exec.raw_full.len(),
+                    output: body,
+                    ccr_hash: ccr_hashes[idx].clone(),
+                });
+            }
+        }
     }
 
     let mut text = format!("{header}{}", rendered_sections.join("\n"));
@@ -928,10 +1140,7 @@ pub fn execute_run_checks(
     let delivered_bytes = text.len();
 
     if let Some(eng) = engine {
-        let raw_tokens: usize = results
-            .iter()
-            .map(|r| r.raw_bytes.div_ceil(4))
-            .sum();
+        let raw_tokens: usize = results.iter().map(|r| r.raw_bytes.div_ceil(4)).sum();
         let compressed_tokens = estimate_tokens(&text);
         let session_id = req
             .session_id
@@ -971,7 +1180,7 @@ pub fn execute_run_checks(
             command_or_tool: "kite_run_checks".to_string(),
             raw_tokens,
             compressed_tokens,
-            cache_hit: false,
+            cache_hit: cache_hit_count > 0,
             overhead_ms: overall_start.elapsed().as_millis() as u64,
         });
     }
@@ -1309,5 +1518,271 @@ mod tests {
         assert_eq!(res.passed, 1);
         assert_eq!(res.results[0].output.trim(), "0-never-1");
         assert!(res.delivered_bytes <= DEFAULT_INLINE_MAX_BYTES);
+    }
+
+    fn init_temp_git_repo() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "Kite Test"],
+            vec!["config", "user.email", "kite-test@example.com"],
+        ] {
+            let status = Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        }
+        std::fs::write(root.join("lib.rs"), "pub fn check_v1() -> i32 { 1 }\n").unwrap();
+        for args in [vec!["add", "."], vec!["commit", "-m", "init"]] {
+            let status = Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        }
+        tmp
+    }
+
+    fn shell_append_print_and_exit_cmd(
+        counter_path: &Path,
+        tag: &str,
+        lines: &[&str],
+        exit_code: i32,
+    ) -> String {
+        let p = counter_path.to_string_lossy();
+        if cfg!(windows) {
+            let mut parts = vec![format!(r#"echo {tag}>>"{p}""#)];
+            for l in lines {
+                if l.is_empty() {
+                    parts.push("echo.".to_string());
+                } else {
+                    parts.push(format!("echo {l}"));
+                }
+            }
+            parts.push(format!("exit /b {exit_code}"));
+            parts.join(" & ")
+        } else {
+            let escaped = p.replace('\'', "'\\''");
+            let mut parts = vec![format!("printf '%s\\n' '{tag}' >> '{escaped}'")];
+            for l in lines {
+                parts.push(format!("printf '%s\\n' '{}'", l.replace('\'', "'\\''")));
+            }
+            parts.push(format!("exit {exit_code}"));
+            parts.join("; ")
+        }
+    }
+
+    #[test]
+    fn execute_run_checks_caches_per_command_across_sessions_skips_timeouts_and_invalidates() {
+        let parsed: RunChecksRequest =
+            serde_json::from_str(r#"{"commands":[{"command":"echo ok"}],"fresh":true}"#).unwrap();
+        assert_eq!(parsed.fresh, Some(true));
+
+        let repo = init_temp_git_repo();
+        let root = repo.path();
+        let counter_dir = tempfile::tempdir().unwrap();
+        let counter_a = counter_dir.path().join("count_a.log");
+        let counter_b = counter_dir.path().join("count_b.log");
+        let counter_fail = counter_dir.path().join("count_fail.log");
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let cwd = Some(root.to_string_lossy().into_owned());
+
+        let cmd_a = CheckCommandItem {
+            name: Some("cmd-a".to_string()),
+            command: shell_append_print_and_exit_cmd(
+                &counter_a,
+                "A",
+                &[
+                    "verbose passing log line 1",
+                    "verbose passing log line 2",
+                    "all 12 checks passed cleanly",
+                ],
+                0,
+            ),
+            ..Default::default()
+        };
+        let cmd_b = CheckCommandItem {
+            name: Some("cmd-b".to_string()),
+            command: shell_append_print_and_exit_cmd(&counter_b, "B", &["cmd-b ok"], 0),
+            ..Default::default()
+        };
+        let cmd_fail = CheckCommandItem {
+            name: Some("cmd-fail".to_string()),
+            command: shell_append_print_and_exit_cmd(
+                &counter_fail,
+                "F",
+                &["error: deterministic lint issue"],
+                2,
+            ),
+            ..Default::default()
+        };
+
+        // 1. Session A executes [cmd_a, cmd_fail].
+        let res_a = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: cwd.clone(),
+                commands: vec![cmd_a.clone(), cmd_fail.clone()],
+                session_id: Some("sess-a".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_a.passed, 1);
+        assert_eq!(res_a.failed, 1);
+        assert_eq!(res_a.results[0].exit_code, 0);
+        assert_eq!(res_a.results[1].exit_code, 2);
+        assert_eq!(
+            std::fs::read_to_string(&counter_a).unwrap().lines().count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&counter_fail)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+
+        // 2. Session B runs overlapping batch [cmd_a, cmd_b, cmd_fail]:
+        //    cmd_a and cmd_fail hit per-command tool_cache (NOT re-executed!), while cmd_b runs fresh.
+        let res_b = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: cwd.clone(),
+                commands: vec![cmd_a.clone(), cmd_b, cmd_fail.clone()],
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_b.passed, 2);
+        assert_eq!(res_b.failed, 1);
+        assert_eq!(res_b.results[0].exit_code, 0);
+        assert_eq!(res_b.results[1].exit_code, 0);
+        assert_eq!(res_b.results[2].exit_code, 2);
+        assert!(res_b.results[2].output.contains("deterministic lint issue"));
+        assert!(res_b.text.contains("[PASS] cmd-a"));
+        assert!(res_b.text.contains("[FAIL exit=2] cmd-fail"));
+        assert_eq!(
+            std::fs::read_to_string(&counter_a).unwrap().lines().count(),
+            1,
+            "cmd-a should not re-execute on cross-session cache hit"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&counter_b).unwrap().lines().count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&counter_fail)
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "deterministic non-zero cmd-fail should not re-execute on cross-session cache hit"
+        );
+
+        let snap_b = engine.ledger().snapshot(Some("sess-b")).unwrap();
+        assert_eq!(snap_b.session.cache_hits, 1);
+
+        // 3. `fresh: Some(true)` bypasses cache and re-executes cmd_a.
+        let res_fresh = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: cwd.clone(),
+                commands: vec![cmd_a.clone()],
+                fresh: Some(true),
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_fresh.passed, 1);
+        assert_eq!(
+            std::fs::read_to_string(&counter_a).unwrap().lines().count(),
+            2
+        );
+
+        // 4. Dirtying a file in the git repo invalidates workspace fingerprint immediately.
+        std::fs::write(root.join("lib.rs"), "pub fn check_v2() -> i32 { 2 }\n").unwrap();
+        let res_dirty = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: cwd.clone(),
+                commands: vec![cmd_a.clone()],
+                session_id: Some("sess-c".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_dirty.passed, 1);
+        assert_eq!(
+            std::fs::read_to_string(&counter_a).unwrap().lines().count(),
+            3
+        );
+
+        // 5. Timed-out commands MUST NEVER be cached.
+        let counter_timeout = counter_dir.path().join("count_timeout.log");
+        let slow_cmd_str = if cfg!(windows) {
+            format!(
+                "powershell -NoProfile -Command \"Add-Content -Path '{}' -Value 'T'; Start-Sleep -Seconds 15\"",
+                counter_timeout.display()
+            )
+        } else {
+            format!(
+                "printf 'T\\n' >> '{}'; sleep 15",
+                counter_timeout.to_string_lossy().replace('\'', "'\\''")
+            )
+        };
+        let slow_item = CheckCommandItem {
+            name: Some("slow-timeout".to_string()),
+            command: slow_cmd_str,
+            timeout_sec: Some(1),
+            ..Default::default()
+        };
+        let to_1 = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: cwd.clone(),
+                timeout_sec: Some(1),
+                commands: vec![slow_item.clone()],
+                session_id: Some("sess-to-1".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(to_1.results[0].timed_out);
+        let to_2 = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd,
+                timeout_sec: Some(1),
+                commands: vec![slow_item],
+                session_id: Some("sess-to-2".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(to_2.results[0].timed_out);
+        let tool_cache_timeout_count: i64 = engine
+            .store()
+            .with_conn(|conn| {
+                let cnt = conn.query_row(
+                    "SELECT COUNT(*) FROM tool_cache WHERE tool_name = 'kite_run_check' AND compressed_output LIKE '%slow-timeout%'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok(cnt)
+            })
+            .unwrap();
+        assert_eq!(tool_cache_timeout_count, 0);
+        // Also verify no kite_run_check cache hit happened for sess-to-2.
+        let snap_to2 = engine.ledger().snapshot(Some("sess-to-2")).unwrap();
+        assert_eq!(snap_to2.session.cache_hits, 0);
     }
 }

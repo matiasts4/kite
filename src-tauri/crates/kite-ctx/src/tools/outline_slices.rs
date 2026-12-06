@@ -428,6 +428,142 @@ fn record_outline_ledger(
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    static OUTLINE_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_outline_parse_count() {
+    OUTLINE_PARSE_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn outline_parse_count() -> usize {
+    OUTLINE_PARSE_COUNT.with(|c| c.get())
+}
+
+fn extract_file_outline_tracked(display_path: &str, full_text: &str) -> String {
+    #[cfg(test)]
+    OUTLINE_PARSE_COUNT.with(|c| c.set(c.get() + 1));
+    extract_file_outline(display_path, full_text)
+}
+
+fn resolve_outline_workspace_root(cwd: Option<&str>, resolved_file: &Path) -> String {
+    let probe = cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            resolved_file
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| resolved_file.to_path_buf())
+        });
+    for ancestor in probe.ancestors().take(8) {
+        if ancestor.join(".git").exists() {
+            return crate::shared_ctx::canonical_workspace_root(ancestor);
+        }
+    }
+    if let Some(parent) = resolved_file.parent() {
+        for ancestor in parent.ancestors().take(8) {
+            if ancestor.join(".git").exists() {
+                return crate::shared_ctx::canonical_workspace_root(ancestor);
+            }
+        }
+    }
+    crate::shared_ctx::canonical_workspace_root(&probe)
+}
+
+fn record_fresh_outline_read_with_ccr(
+    eng: &ContextEngine,
+    session_id: &str,
+    canonical_path: &str,
+    file_sha: &str,
+    full_text: &str,
+    outline: &str,
+    existing_ccr_hash: Option<&str>,
+) -> (Option<FreshReadRecord>, Option<String>) {
+    let ccr_hash = match existing_ccr_hash {
+        Some(h) if !h.is_empty() => Some(h.to_string()),
+        _ if !full_text.is_empty() => eng
+            .ccr()
+            .put(
+                full_text,
+                &format!("file:{canonical_path}"),
+                "read_cache",
+                "read",
+            )
+            .ok(),
+        _ => None,
+    };
+
+    let delivered_tokens = estimate_tokens(outline);
+    let now = now_unix_secs();
+    let inserted = eng.store().with_conn(|conn| {
+        let max_turn: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(turn_index), 0)
+                 FROM read_records
+                 WHERE session_id = ?1 AND canonical_path = ?2",
+                params![session_id, canonical_path],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let next_turn = max_turn + 1;
+
+        conn.execute(
+            "UPDATE read_records
+             SET status = 'stale'
+             WHERE session_id = ?1
+               AND canonical_path = ?2
+               AND status = 'fresh'
+               AND sha256 != ?3",
+            params![session_id, canonical_path, file_sha],
+        )?;
+        conn.execute(
+            "UPDATE read_records
+             SET status = 'superseded'
+             WHERE session_id = ?1
+               AND canonical_path = ?2
+               AND status = 'fresh'
+               AND sha256 = ?3
+               AND line_start = 0
+               AND line_end = 0",
+            params![session_id, canonical_path, file_sha],
+        )?;
+        conn.execute(
+            "INSERT INTO read_records (
+                session_id, canonical_path, sha256, mode, line_start, line_end,
+                turn_index, status, ccr_hash, content_snapshot, tokens, created_at
+            ) VALUES (?1, ?2, ?3, 'signatures', 0, 0, ?4, 'fresh', ?5, ?6, ?7, ?8)",
+            params![
+                session_id,
+                canonical_path,
+                file_sha,
+                next_turn,
+                ccr_hash.as_deref(),
+                full_text,
+                delivered_tokens as i64,
+                now
+            ],
+        )?;
+        Ok(())
+    });
+
+    let rec = if inserted.is_ok() {
+        Some(FreshReadRecord {
+            canonical_path: canonical_path.to_string(),
+            mode: "signatures".to_string(),
+            line_start: 0,
+            line_end: 0,
+        })
+    } else {
+        None
+    };
+    (rec, ccr_hash)
+}
+
 fn process_outline_path(
     engine: Option<&ContextEngine>,
     cwd: Option<&str>,
@@ -457,10 +593,48 @@ fn process_outline_path(
     counters.raw_bytes += full_text.len();
 
     let header = format!("## {display_path} ({total_lines} lines)\n");
+    let file_sha = sha256_hex(&full_text);
+    let ws_root = resolve_outline_workspace_root(cwd, &resolved);
+    let cache_args = crate::shared_ctx::canonical_json_string(&serde_json::json!({
+        "path": canonical,
+        "mode": "outline",
+    }));
 
-    let Some(eng) = engine.filter(|_| !meta.skip_read_cache_dedup) else {
-        let outline = extract_file_outline(display_path, &full_text);
+    if meta.skip_read_cache_dedup {
         if let Some(eng) = engine {
+            if !meta.fresh {
+                if let Ok(Some(hit)) = eng
+                    .shared()
+                    .get_tool_cache(&ws_root, &file_sha, "outline", &cache_args)
+                {
+                    let outline = hit.compressed_output.clone();
+                    let _ = eng.shared().record_tool_cache_hit(
+                        eng.ledger(),
+                        &hit,
+                        meta.session_id,
+                        meta.agent,
+                        meta.provider,
+                        meta.model,
+                        "read",
+                        "outline:shared_cache",
+                        Some(estimate_tokens(&outline)),
+                        op_start.elapsed().as_millis() as u64,
+                    );
+                    sections.push((header, outline));
+                    pending_records.push(None);
+                    return;
+                }
+            }
+
+            let outline = extract_file_outline_tracked(display_path, &full_text);
+            let _ = eng.shared().put_tool_cache_prebuilt(
+                &ws_root,
+                &file_sha,
+                "outline",
+                &cache_args,
+                &outline,
+                estimate_tokens(&full_text),
+            );
             record_outline_ledger(
                 eng,
                 meta,
@@ -470,13 +644,23 @@ fn process_outline_path(
                 false,
                 op_start.elapsed().as_millis() as u64,
             );
+            sections.push((header, outline));
+            pending_records.push(None);
+        } else {
+            let outline = extract_file_outline_tracked(display_path, &full_text);
+            sections.push((header, outline));
+            pending_records.push(None);
         }
+        return;
+    }
+
+    let Some(eng) = engine else {
+        let outline = extract_file_outline_tracked(display_path, &full_text);
         sections.push((header, outline));
         pending_records.push(None);
         return;
     };
 
-    let file_sha = sha256_hex(&full_text);
     if !meta.fresh {
         if let Some(turn_index) = find_fresh_outline_hit(eng, meta.session_id, &canonical, &file_sha) {
             counters.cache_hits += 1;
@@ -497,22 +681,62 @@ fn process_outline_path(
             pending_records.push(None);
             return;
         }
+
+        if let Ok(Some(hit)) = eng
+            .shared()
+            .get_tool_cache(&ws_root, &file_sha, "outline", &cache_args)
+        {
+            let outline = hit.compressed_output.clone();
+            // Record in this session's ReadCache without re-parsing symbols so subsequent
+            // repeat calls in the same session still deduplicate cleanly.
+            let (recorded, _) = record_fresh_outline_read_with_ccr(
+                eng,
+                meta.session_id,
+                &canonical,
+                &file_sha,
+                &full_text,
+                &outline,
+                hit.ccr_hash.as_deref(),
+            );
+            let _ = eng.shared().record_tool_cache_hit(
+                eng.ledger(),
+                &hit,
+                meta.session_id,
+                meta.agent,
+                meta.provider,
+                meta.model,
+                "read",
+                "outline:shared_cache",
+                Some(estimate_tokens(&outline)),
+                op_start.elapsed().as_millis() as u64,
+            );
+            sections.push((header, outline));
+            pending_records.push(recorded);
+            return;
+        }
     }
 
-    let outline = extract_file_outline(display_path, &full_text);
+    let outline = extract_file_outline_tracked(display_path, &full_text);
     // Persist as `ReadMode::Signatures` (`line_start = 0, line_end = 0`) so outline reads
     // never falsely satisfy future `Lines`/`Full` body-coverage checks in `ReadCache`.
-    let recorded = eng
-        .reads()
-        .read_file(meta.session_id, &resolved, ReadMode::Signatures, meta.fresh)
-        .ok()
-        .filter(|res| !res.deduplicated && !res.delta_diff)
-        .map(|res| FreshReadRecord {
-            canonical_path: res.path,
-            mode: res.mode,
-            line_start: 0,
-            line_end: 0,
-        });
+    let (recorded, ccr_hash) = record_fresh_outline_read_with_ccr(
+        eng,
+        meta.session_id,
+        &canonical,
+        &file_sha,
+        &full_text,
+        &outline,
+        None,
+    );
+    let _ = eng.shared().put_tool_cache_prebuilt_with_ccr(
+        &ws_root,
+        &file_sha,
+        "outline",
+        &cache_args,
+        &outline,
+        estimate_tokens(&full_text),
+        ccr_hash.as_deref(),
+    );
     record_outline_ledger(
         eng,
         meta,
@@ -1232,6 +1456,163 @@ mod tests {
             })
             .unwrap();
         assert_eq!(default_fresh_after, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_outline_shares_parsed_outlines_across_sessions_without_leaking_unchanged_stubs() {
+        let dir = temp_workspace("cross_session_outline");
+        let rs_path = dir.join("service.rs");
+        let ts_path = dir.join("api.ts");
+        std::fs::write(
+            &rs_path,
+            "pub struct Service {\n    pub id: u64,\n}\n\npub fn handle_v1(x: u64) -> u64 {\n    x + 1\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &ts_path,
+            "export function ping(): string {\n  return 'pong';\n}\n",
+        )
+        .unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let cwd = Some(dir.to_string_lossy().into_owned());
+        let paths = vec!["service.rs".to_string(), "api.ts".to_string()];
+
+        // 1. Session A parses both files and seeds tool_cache + Session A's ReadCache.
+        reset_outline_parse_count();
+        let res_a = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: cwd.clone(),
+                paths: paths.clone(),
+                session_id: Some("sess-a".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_a.files_processed, 2);
+        assert_eq!(res_a.cache_hits, 0);
+        assert_eq!(outline_parse_count(), 2);
+        assert!(res_a.text.contains("pub fn handle_v1"));
+        assert!(res_a.text.contains("export function ping"));
+        assert!(!res_a.text.contains("Unchanged"));
+
+        // 2. Unseen Session B MUST skip re-parsing via tool_cache AND receive FULL outlines
+        //    (never an [Unchanged] stub!), while recording SavingsLedger cache_hits & savings.
+        reset_outline_parse_count();
+        let res_b = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: cwd.clone(),
+                paths: paths.clone(),
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_b.files_processed, 2);
+        assert_eq!(res_b.cache_hits, 0);
+        assert_eq!(
+            outline_parse_count(),
+            0,
+            "Session B must reuse cached symbol outlines without re-parsing"
+        );
+        assert!(res_b.text.contains("pub struct Service"));
+        assert!(res_b.text.contains("pub fn handle_v1"));
+        assert!(res_b.text.contains("export function ping"));
+        assert!(
+            !res_b.text.contains("Unchanged"),
+            "Session B must never receive an [Unchanged] stub on its first read: {}",
+            res_b.text
+        );
+
+        let snap_b = engine.ledger().snapshot(Some("sess-b")).unwrap();
+        assert_eq!(snap_b.session.cache_hits, 2);
+        assert!(snap_b.session.tokens_saved > 0);
+
+        // 3. Session B repeating unchanged files now hits Session B's own ReadCache ([Unchanged outline]).
+        reset_outline_parse_count();
+        let res_b2 = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: cwd.clone(),
+                paths: paths.clone(),
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_b2.cache_hits, 2);
+        assert_eq!(outline_parse_count(), 0);
+        assert!(res_b2.text.contains("Unchanged outline"));
+
+        // 4. `fresh: Some(true)` bypasses both ReadCache and tool_cache.
+        reset_outline_parse_count();
+        let res_b_fresh = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: cwd.clone(),
+                paths: paths.clone(),
+                fresh: Some(true),
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_b_fresh.cache_hits, 0);
+        assert_eq!(outline_parse_count(), 2);
+        assert!(res_b_fresh.text.contains("pub fn handle_v1"));
+
+        // 5. Editing one file invalidates only that file's content_sha256 entry; unchanged sibling still reuses cache.
+        std::fs::write(
+            &rs_path,
+            "pub struct Service {\n    pub id: u64,\n}\n\npub fn handle_v2(x: u64) -> u64 {\n    x + 2\n}\n",
+        )
+        .unwrap();
+        reset_outline_parse_count();
+        let res_c = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: cwd.clone(),
+                paths: paths.clone(),
+                session_id: Some("sess-c".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_c.cache_hits, 0);
+        assert_eq!(outline_parse_count(), 1);
+        assert!(res_c.text.contains("pub fn handle_v2"));
+        assert!(res_c.text.contains("export function ping"));
+        assert!(!res_c.text.contains("Unchanged"));
+
+        // 6. Unattributed multiplexed request (`skip_read_cache_dedup: true`) still skips re-parsing
+        //    and receives full outlines without touching `default` read_records.
+        reset_outline_parse_count();
+        let res_unattr = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd,
+                paths,
+                session_id: None,
+                skip_read_cache_dedup: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_unattr.cache_hits, 0);
+        assert_eq!(outline_parse_count(), 0);
+        assert!(res_unattr.text.contains("pub fn handle_v2"));
+        assert!(!res_unattr.text.contains("Unchanged"));
+
+        let default_rows: i64 = engine
+            .store()
+            .with_conn(|conn| {
+                let count = conn.query_row(
+                    "SELECT COUNT(*) FROM read_records WHERE session_id = 'default'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok(count)
+            })
+            .unwrap();
+        assert_eq!(default_rows, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

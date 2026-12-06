@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.107] - 2026-12-06
+
+> Antigravity ACP Scaling & Kite-Ctx Multi-Agent Expansion
+
+### Added
+- share Antigravity ACP daemons reliably across parallel subagents, roles, and workspaces via sharded pools and Slim customization tier
+- activate default-on loopback MCP HTTP Hub with cross-process daemon sync and per-session ACP header injection
+- expand kite-ctx with cross-session ReadCache safety, workspace-fingerprinted tool_cache, external MCP proxy pooling, and unified PreToolUse hooks
+
+### Changed
+- perf: add lock-free SessionManager polling, config RPC pipelining, Condvar event-driven turn pump, single-pass frame parsing, incremental catchup, and async SQLite flush
+
+### Fixed
+- enforce fail-closed agent Places and authorized roots across multiplexed MCP calls and PreToolUse write hooks
+
+---
+
 ## [0.1.106] - 2026-12-05
 
 > Swarm nativo + cross-provider y Plataforma de Layouts y Mods v2

@@ -19,6 +19,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.107',
+    tag: 'v0.1.107',
+    date: 'Dec 6, 2026',
+    title: 'Antigravity ACP Scaling & Kite-Ctx Multi-Agent Expansion',
+    items: [
+      {
+        kind: 'added',
+        description: 'share Antigravity ACP daemons reliably across parallel subagents, roles, and workspaces via sharded pools and Slim customization tier',
+      },
+      {
+        kind: 'added',
+        description: 'activate default-on loopback MCP HTTP Hub with cross-process daemon sync and per-session ACP header injection',
+      },
+      {
+        kind: 'added',
+        description: 'expand kite-ctx with cross-session ReadCache safety, workspace-fingerprinted tool_cache, external MCP proxy pooling, and unified PreToolUse hooks',
+      },
+      {
+        kind: 'changed',
+        description: 'perf: add lock-free SessionManager polling, config RPC pipelining, Condvar event-driven turn pump, single-pass frame parsing, incremental catchup, and async SQLite flush',
+      },
+      {
+        kind: 'fixed',
+        description: 'enforce fail-closed agent Places and authorized roots across multiplexed MCP calls and PreToolUse write hooks',
+      },
+    ],
+  },
+  {
     version: '0.1.106',
     tag: 'v0.1.106',
     date: 'Dec 5, 2026',

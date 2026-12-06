@@ -863,6 +863,9 @@ pub fn start_idle_reaper() {
                 if crate::operator_runtime::reap_idle_warm_operator() {
                     crate::chat::utils::chat_log("reaped idle warm operator antigravity session");
                 }
+                if crate::chat::title_gen::reap_idle_warm_title_daemon() {
+                    crate::chat::utils::chat_log("reaped idle warm title antigravity daemon");
+                }
                 let idle_ttl = std::time::Duration::from_secs(180);
                 let _ = super::antigravity_acp::reap_idle_agy_acp_daemons(idle_ttl);
                 let _ = super::opencode_pool::reap_idle_opencode_servers(idle_ttl);

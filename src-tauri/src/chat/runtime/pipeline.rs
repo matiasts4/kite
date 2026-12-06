@@ -5,7 +5,7 @@ use crate::chat::normalize::{
 };
 use crate::chat::threads::{chat_item, touch, upsert_item};
 use crate::chat::utils::{chat_log, now_ms};
-use crate::persist::{notifications, persist, threads};
+use crate::persist::{notifications, persist_async, threads};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
@@ -164,7 +164,7 @@ fn settle_host_approval_thread_state(
         }
     }
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
-    persist();
+    persist_async();
     crate::notifications::emit_notifications_updated();
 }
 
@@ -300,7 +300,7 @@ pub fn request_host_tool_approval(
         }
     }
     crate::chat::subagents::sync_child_thread_to_parent(tid);
-    persist();
+    persist_async();
     crate::notifications::emit_notifications_updated();
 
     match rx.recv_timeout(timeout) {
@@ -427,7 +427,7 @@ fn settle_prompt_ui_state(thread_id: &str, request_id: &str, decision: &str) {
             item["isRead"] = json!(true);
         }
     }
-    persist();
+    persist_async();
     crate::notifications::emit_notifications_updated();
 }
 
@@ -1049,7 +1049,7 @@ pub fn set_thread_field(thread_id: &str, field: &str, value: Value) {
         touch(thread);
     }
     drop(items);
-    persist();
+    persist_async();
 }
 
 pub fn append_reasoning_delta(thread_id: &str, run_id: &str, text: &str) {
@@ -1702,7 +1702,7 @@ pub fn project_approval_with_meta(
             }
         }
     }
-    persist();
+    persist_async();
     crate::notifications::emit_notifications_updated();
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
 }

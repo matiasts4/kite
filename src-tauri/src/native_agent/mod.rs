@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::chat::persistent::{agy_acp_pool_stats, grok_pool_stats, opencode_pool_stats};
+use crate::chat::persistent::antigravity_acp::agy_acp_pool_detailed_stats;
+use crate::chat::persistent::{grok_pool_stats, opencode_pool_stats};
 use crate::chat::session::{
     global_process_governor, governor_snapshot, DEFAULT_HEAVY_PROCESS_LIMIT,
     MAX_HEAVY_PROCESS_LIMIT, MIN_HEAVY_PROCESS_LIMIT,
@@ -144,7 +145,7 @@ pub fn get_runtime_resource_settings() -> RuntimeResourceSettings {
 /// Aggregates live multiplexed daemon counts, MCP Hub telemetry, Native Fast Lane
 /// active session counts, ProcessGovernor utilization, and persisted settings.
 pub fn collect_runtime_transport_metrics() -> Value {
-    let (agy_daemons, agy_sessions) = agy_acp_pool_stats();
+    let agy_stats = agy_acp_pool_detailed_stats();
     let (opencode_servers, opencode_leases) = opencode_pool_stats();
     let (grok_daemons, grok_sessions) = grok_pool_stats();
     let (mcp_http_running, mcp_http_port, mcp_http_requests) = mcp_http_hub_stats();
@@ -152,13 +153,17 @@ pub fn collect_runtime_transport_metrics() -> Value {
     let governor = governor_snapshot();
     let active_fast_lane_sessions = transport::active_fast_lane_count();
     let settings = load_runtime_resource_settings();
-    let active_mux_daemons = agy_daemons + opencode_servers + grok_daemons;
+    let active_mux_daemons = agy_stats.daemons + opencode_servers + grok_daemons;
 
     json!({
         "activeMuxDaemons": active_mux_daemons,
         "agyAcp": {
-            "daemons": agy_daemons,
-            "sessions": agy_sessions,
+            "daemons": agy_stats.daemons,
+            "sessions": agy_stats.sessions,
+            "fullDaemons": agy_stats.full_daemons,
+            "slimDaemons": agy_stats.slim_daemons,
+            "drainingDaemons": agy_stats.draining_daemons,
+            "rssMb": agy_stats.total_rss_mb,
         },
         "opencode": {
             "servers": opencode_servers,
@@ -299,6 +304,10 @@ mod tests {
         assert!(metrics["activeMuxDaemons"].is_u64());
         assert!(metrics["agyAcp"]["daemons"].is_u64());
         assert!(metrics["agyAcp"]["sessions"].is_u64());
+        assert!(metrics["agyAcp"]["fullDaemons"].is_u64());
+        assert!(metrics["agyAcp"]["slimDaemons"].is_u64());
+        assert!(metrics["agyAcp"]["drainingDaemons"].is_u64());
+        assert!(metrics["agyAcp"]["rssMb"].is_u64());
         assert!(metrics["opencode"]["servers"].is_u64());
         assert!(metrics["opencode"]["leases"].is_u64());
         assert!(metrics["grok"]["daemons"].is_u64());

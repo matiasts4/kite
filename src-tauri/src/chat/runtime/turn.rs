@@ -24,7 +24,9 @@ use super::state::{
     session_manager, sync_thread_provider_session_id_for_provider, ManagedSendError, SendBinding,
     TurnRun,
 };
-use super::stream_json::{emit_deltas, handle_stream_json_line, record_turn_failure};
+use super::stream_json::{
+    emit_deltas, handle_stream_json_line, handle_stream_json_value, record_turn_failure,
+};
 
 /// Sends one turn through the session manager with a caller-supplied lasting
 /// wire. The manager never picks a driver mode on its own, so a spec that was
@@ -260,6 +262,146 @@ pub(crate) fn record_thread_available_commands(
     live_cv().notify_all();
 }
 
+fn wait_before_next_poll(thread_id: &str, had_events: bool) {
+    let wait_timeout = Duration::from_millis(if had_events { 24 } else { 250 });
+    if !crate::chat::session::wait_for_session_events_lockfree(
+        session_manager(),
+        thread_id,
+        wait_timeout,
+    ) {
+        std::thread::sleep(Duration::from_millis(if had_events { 16 } else { 40 }));
+    }
+}
+
+fn collect_in_flight_bg_cmds(thread_id: &str) -> (bool, std::collections::HashSet<String>) {
+    let mut ids = std::collections::HashSet::new();
+    let Ok(all) = threads().lock() else {
+        return (false, ids);
+    };
+    if let Some(items) = all
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        .and_then(|t| t.get("items").and_then(Value::as_array))
+    {
+        for it in items {
+            if it.get("status").and_then(Value::as_str) == Some("running") {
+                if let Some(tid) = it
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .and_then(super::antigravity_fallback::extract_background_task_id)
+                {
+                    ids.insert(tid);
+                }
+            }
+        }
+    }
+    (!ids.is_empty(), ids)
+}
+
+fn value_contains_str_matching<'a>(val: &'a Value, pred: &mut impl FnMut(&'a str)) {
+    match val {
+        Value::String(s) => pred(s),
+        Value::Array(arr) => {
+            for item in arr {
+                value_contains_str_matching(item, pred);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                value_contains_str_matching(v, pred);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn update_bg_cmd_from_activity(
+    active_bg_task_ids: &mut std::collections::HashSet<String>,
+    has_in_flight_bg_cmd: &mut bool,
+    raw_trimmed: &str,
+    val: &Value,
+) {
+    let has_start_marker =
+        raw_trimmed.contains(super::antigravity_fallback::BACKGROUND_TASK_MARKER);
+    let has_completion_marker = raw_trimmed.contains("finished with result:")
+        || raw_trimmed.contains("canceled with result:")
+        || raw_trimmed.contains("cancelled with result:")
+        || raw_trimmed.contains("All your subagents and background tasks have been stopped")
+        || raw_trimmed.contains("Status: DONE")
+        || raw_trimmed.contains("Status: COMPLETED")
+        || raw_trimmed.contains("Status: KILLED")
+        || raw_trimmed.contains("Status: FAILED");
+    if !has_start_marker && !has_completion_marker {
+        return;
+    }
+    let mut cleared_any = false;
+    let mut torndown = false;
+    value_contains_str_matching(val, &mut |s| {
+        if has_start_marker {
+            if let Some(tid) = super::antigravity_fallback::extract_background_task_id(s) {
+                active_bg_task_ids.insert(tid);
+                *has_in_flight_bg_cmd = true;
+            }
+        }
+        if has_completion_marker {
+            match super::antigravity_fallback::classify_system_message(s) {
+                super::antigravity_fallback::SystemMessageKind::TaskFinished { sender, .. }
+                | super::antigravity_fallback::SystemMessageKind::TaskCanceled { sender, .. } => {
+                    if active_bg_task_ids.remove(&sender) {
+                        cleared_any = true;
+                    }
+                }
+                super::antigravity_fallback::SystemMessageKind::SystemTeardown => {
+                    active_bg_task_ids.clear();
+                    torndown = true;
+                }
+                super::antigravity_fallback::SystemMessageKind::StillRunning { .. }
+                | super::antigravity_fallback::SystemMessageKind::Other => {}
+            }
+            for (tid, is_running) in
+                super::antigravity_fallback::extract_manage_task_status_updates(s)
+            {
+                if is_running {
+                    active_bg_task_ids.insert(tid);
+                    *has_in_flight_bg_cmd = true;
+                } else if active_bg_task_ids.remove(&tid) {
+                    cleared_any = true;
+                }
+            }
+        }
+    });
+    if torndown || (cleared_any && active_bg_task_ids.is_empty()) {
+        *has_in_flight_bg_cmd = false;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_pump_activity_line(
+    thread_id: &str,
+    run_id: &str,
+    assistant_id: &str,
+    line: &str,
+    is_ag_driver: bool,
+    last_stdout_step_index: &mut Option<i64>,
+    active_bg_task_ids: &mut std::collections::HashSet<String>,
+    has_in_flight_bg_cmd: &mut bool,
+) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(step_idx) = val.pointer("/step_update/step_index").and_then(Value::as_i64) {
+                *last_stdout_step_index =
+                    Some(last_stdout_step_index.map_or(step_idx, |prev| prev.max(step_idx)));
+            }
+            if is_ag_driver {
+                update_bg_cmd_from_activity(active_bg_task_ids, has_in_flight_bg_cmd, trimmed, &val);
+            }
+            return handle_stream_json_value(thread_id, run_id, assistant_id, trimmed, &val);
+        }
+    }
+    handle_stream_json_line(thread_id, run_id, assistant_id, line)
+}
+
 /// Reads a lasting session's normalized events into the live chat run. The
 /// pump stops at a completed turn, a provider exit, a failure, or a run the
 /// user already finished.
@@ -312,17 +454,23 @@ pub(crate) fn pump_persistent_session_with_permit(
             .ok()
             .and_then(|mgr| mgr.transport_resume_handle(&thread_id));
         let mut observed_conversation_id: Option<String> = session_handle.or(thread_session_id);
+        let is_ag_driver = super::antigravity_fallback::is_antigravity_driver(&driver_name);
         let mut fallback = super::antigravity_fallback::TranscriptCatchupState::default();
-        if super::antigravity_fallback::is_antigravity_driver(&driver_name) {
+        if is_ag_driver {
             if let Some(ref cid) = observed_conversation_id {
                 fallback.baseline_step_index =
                     super::antigravity_fallback::read_baseline_max_step_for_session(cid);
             }
             fallback.baseline_initialized = true;
         }
+        let (mut has_in_flight_bg_cmd, mut active_bg_task_ids) = if is_ag_driver {
+            collect_in_flight_bg_cmds(&thread_id)
+        } else {
+            (false, std::collections::HashSet::new())
+        };
         let mut had_events = false;
         loop {
-            std::thread::sleep(Duration::from_millis(if had_events { 16 } else { 40 }));
+            wait_before_next_poll(&thread_id, had_events);
             flush_pipeline_deltas(&thread_id, &run_id, &assistant_id);
             let (events, handle, transport_handle) =
                 crate::chat::session::poll_thread_lockfree(session_manager(), &thread_id)
@@ -339,29 +487,9 @@ pub(crate) fn pump_persistent_session_with_permit(
             }
             if events.is_empty() {
                 let has_async_subagent = crate::chat::subagents::has_active_child_subagent(&thread_id);
-                let has_in_flight_bg_cmd = super::antigravity_fallback::is_antigravity_driver(&driver_name)
-                    && threads()
-                        .lock()
-                        .ok()
-                        .and_then(|all| {
-                            all.iter()
-                                .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
-                                .and_then(|t| t.get("items").and_then(Value::as_array))
-                                .map(|items| {
-                                    items.iter().any(|it| {
-                                        it.get("status").and_then(Value::as_str) == Some("running")
-                                            && it
-                                                .get("text")
-                                                .and_then(Value::as_str)
-                                                .and_then(super::antigravity_fallback::extract_background_task_id)
-                                                .is_some()
-                                    })
-                                })
-                        })
-                        .unwrap_or(false);
                 let stalled_long_enough =
                     last_stdout_event.elapsed() >= super::antigravity_fallback::STALL_PROBE_DELAY;
-                if super::antigravity_fallback::is_antigravity_driver(&driver_name)
+                if is_ag_driver
                     && (stalled_long_enough
                         || has_in_flight_bg_cmd
                         || has_async_subagent
@@ -369,6 +497,8 @@ pub(crate) fn pump_persistent_session_with_permit(
                     && last_transcript_probe.elapsed() >= super::antigravity_fallback::STALL_PROBE_INTERVAL
                 {
                     last_transcript_probe = Instant::now();
+                    let prev_open_async = fallback.has_open_async_work();
+                    let mut projected_updates = false;
                     if let Some(ref cid) = observed_conversation_id {
                         let poll_res = super::antigravity_fallback::poll_transcript_catchup_for_session(
                             &thread_id,
@@ -380,6 +510,7 @@ pub(crate) fn pump_persistent_session_with_permit(
                             &mut fallback,
                             false,
                         );
+                        projected_updates = poll_res.projected_updates;
                         if poll_res.projected_updates {
                             last_progress = Instant::now();
                             if quiet_noted {
@@ -406,6 +537,15 @@ pub(crate) fn pump_persistent_session_with_permit(
                                 return;
                             }
                         }
+                    }
+                    let curr_open_async = fallback.has_open_async_work();
+                    if has_in_flight_bg_cmd
+                        || projected_updates
+                        || curr_open_async != prev_open_async
+                    {
+                        let (next_bg, next_ids) = collect_in_flight_bg_cmds(&thread_id);
+                        has_in_flight_bg_cmd = next_bg;
+                        active_bg_task_ids = next_ids;
                     }
                 }
                 let has_open_fallback_async = fallback.has_open_async_work();
@@ -456,14 +596,16 @@ pub(crate) fn pump_persistent_session_with_permit(
                     }
                     "activity" => {
                         if let Some(line) = event.payload.get("line").and_then(Value::as_str) {
-                            if let Some(step_idx) =
-                                super::antigravity_fallback::extract_step_index_from_stream_line(line)
-                            {
-                                last_stdout_step_index = Some(
-                                    last_stdout_step_index.map_or(step_idx, |prev| prev.max(step_idx)),
-                                );
-                            }
-                            handle_stream_json_line(&thread_id, &run_id, &assistant_id, line);
+                            process_pump_activity_line(
+                                &thread_id,
+                                &run_id,
+                                &assistant_id,
+                                line,
+                                is_ag_driver,
+                                &mut last_stdout_step_index,
+                                &mut active_bg_task_ids,
+                                &mut has_in_flight_bg_cmd,
+                            );
                         }
                     }
                     "unhandledRequest" => {
@@ -1938,4 +2080,171 @@ fn compress_thread_segment_cached(
     }
 
     Some(compressed)
+}
+
+#[cfg(test)]
+mod turn_pump_tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn collect_in_flight_bg_cmds_reads_only_running_bg_tasks() {
+        let tid = format!("turn-bg-collect-{}", Uuid::new_v4().simple());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "items": [
+                    {
+                        "id": "done-bg",
+                        "status": "completed",
+                        "text": "Tool is running as a background task with task id: conv-done/task-1\n"
+                    },
+                    {
+                        "id": "live-bg",
+                        "status": "running",
+                        "text": "Tool is running as a background task with task id: conv-live/task-7\n"
+                    }
+                ]
+            }));
+        }
+        let (has_bg, ids) = collect_in_flight_bg_cmds(&tid);
+        assert!(has_bg);
+        assert_eq!(ids, HashSet::from(["conv-live/task-7".to_string()]));
+        threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn process_pump_activity_line_parses_once_tracks_step_index_and_bg_cmd_lifecycle() {
+        let uid = Uuid::new_v4().simple().to_string();
+        let tid = format!("turn-act-th-{uid}");
+        let rid = format!("turn-act-run-{uid}");
+        let aid = format!("turn-act-asst-{uid}");
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "status": "running",
+                "provider": "antigravity",
+                "items": [{ "id": aid, "kind": "assistant", "text": "", "streaming": true }],
+            }));
+        }
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), rid.clone());
+            live.runs.insert(
+                rid.clone(),
+                TurnRun {
+                    revision: "rev".into(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: aid.clone(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: now_ms(),
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: HashMap::new(),
+                },
+            );
+        }
+
+        let mut last_step = None;
+        let mut active_bg = HashSet::new();
+        let mut has_bg = false;
+
+        let text_line = r#"{"event":"step_update","step_update":{"step_index":12,"step_type":"agent_response","text_delta":"Working..."}}"#;
+        assert!(process_pump_activity_line(
+            &tid,
+            &rid,
+            &aid,
+            text_line,
+            true,
+            &mut last_step,
+            &mut active_bg,
+            &mut has_bg,
+        ));
+        assert_eq!(last_step, Some(12));
+        assert!(!has_bg);
+
+        let bg_start = json!({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 13,
+                "step_type": "tool",
+                "state": "RUNNING",
+                "tool_name": "run_command",
+                "tool_info": {
+                    "id": "call-bg-99",
+                    "output": "Tool is running as a background task with task id: conv-t/task-99\n"
+                }
+            }
+        })
+        .to_string();
+        assert!(process_pump_activity_line(
+            &tid,
+            &rid,
+            &aid,
+            &bg_start,
+            true,
+            &mut last_step,
+            &mut active_bg,
+            &mut has_bg,
+        ));
+        assert_eq!(last_step, Some(13));
+        assert!(has_bg);
+        assert!(active_bg.contains("conv-t/task-99"));
+
+        let bg_done = json!({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 14,
+                "step_type": "system_message",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T00:00:00Z sender=conv-t/task-99 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-t/task-99\" finished with result:\nok\n</SYSTEM_MESSAGE>"
+            }
+        })
+        .to_string();
+        let _ = process_pump_activity_line(
+            &tid,
+            &rid,
+            &aid,
+            &bg_done,
+            true,
+            &mut last_step,
+            &mut active_bg,
+            &mut has_bg,
+        );
+        assert_eq!(last_step, Some(14));
+        assert!(!has_bg);
+        assert!(active_bg.is_empty());
+
+        // Non-JSON line falls back cleanly without panicking.
+        assert!(!process_pump_activity_line(
+            &tid,
+            &rid,
+            &aid,
+            "not json",
+            true,
+            &mut last_step,
+            &mut active_bg,
+            &mut has_bg,
+        ));
+
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&rid);
+            live.by_thread.remove(&tid);
+        }
+        threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
 }

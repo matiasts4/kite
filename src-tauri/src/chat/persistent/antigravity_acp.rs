@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -35,9 +35,50 @@ use super::controls::{
     verify_driver_version, ANTIGRAVITY_DRIVER, PersistentControls,
 };
 
+/// Customization tier for multiplexed Antigravity ACP daemons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DaemonTier {
+    #[default]
+    Full,
+    Slim,
+}
+
 /// Observed CLI flags for the multiplexed Antigravity ACP server.
 /// `--process-per-session` is intentionally omitted so sessions multiplex in-process.
 pub const AGY_ACP_ARGS: [&str; 3] = ["acp", "--stdio", "--disable-telemetry"];
+
+/// Observed CLI flags for lightweight/scoped subagent ACP daemons that skip
+/// loading user-installed default customizations and plugins.
+pub const AGY_ACP_SLIM_ARGS: [&str; 4] = [
+    "acp",
+    "--stdio",
+    "--disable-telemetry",
+    "--include-default-customizations=false",
+];
+
+/// Returns the CLI argument slice for the given [`DaemonTier`].
+pub fn agy_acp_args_for_tier(tier: DaemonTier) -> &'static [&'static str] {
+    match tier {
+        DaemonTier::Full => &AGY_ACP_ARGS,
+        DaemonTier::Slim => &AGY_ACP_SLIM_ARGS,
+    }
+}
+
+pub const DEFAULT_AGY_MAX_SESSIONS_PER_SHARD: usize = 5;
+pub const DEFAULT_AGY_MAX_LIFETIME_SESSIONS: usize = 36;
+pub const DEFAULT_AGY_SHARD_RSS_SOFT_MB: u64 = 768;
+
+fn parse_clamped_usize(raw: Option<&str>, default: usize, min: usize, max: usize) -> usize {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(min, max))
+        .unwrap_or(default)
+}
+
+fn parse_clamped_u64(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|n| n.clamp(min, max))
+        .unwrap_or(default)
+}
 
 /// Maximum time to wait for synchronous ACP control requests (`initialize`,
 /// `session/new`, `session/load`, `session/set_config_option`).
@@ -46,8 +87,8 @@ pub const AGY_ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Best-effort bounded wait for `session/close` on explicit `stop()`.
 const AGY_ACP_CLOSE_TIMEOUT: Duration = Duration::from_millis(750);
 
-/// Pool key: `(connection_id_or_default, env_fingerprint)`.
-pub type AgyAcpPoolKey = (String, String);
+/// Pool key: `(connection_id_or_default, tier, env_fingerprint)`.
+pub type AgyAcpPoolKey = (String, DaemonTier, String);
 
 /// Resolves the Antigravity CLI binary for ACP multiplexing.
 pub fn resolve_antigravity_acp_program() -> Result<PathBuf, String> {
@@ -178,9 +219,20 @@ pub fn compute_env_fingerprint(extra_env: &[(String, String)]) -> String {
     hex
 }
 
-/// Derives the pool key `(connection_id_or_default, env_fingerprint)` from a
-/// connection id and environment override list.
+/// Derives the pool key `(connection_id_or_default, DaemonTier::Full, env_fingerprint)`
+/// from a connection id and environment override list.
+#[allow(dead_code)]
 pub fn pool_key_for(connection_id: Option<&str>, extra_env: &[(String, String)]) -> AgyAcpPoolKey {
+    pool_key_for_tier(connection_id, DaemonTier::Full, extra_env)
+}
+
+/// Derives the pool key `(connection_id_or_default, tier, env_fingerprint)` from
+/// a connection id, customization tier, and environment override list.
+pub fn pool_key_for_tier(
+    connection_id: Option<&str>,
+    tier: DaemonTier,
+    extra_env: &[(String, String)],
+) -> AgyAcpPoolKey {
     let conn = connection_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -194,7 +246,7 @@ pub fn pool_key_for(connection_id: Option<&str>, extra_env: &[(String, String)])
         })
         .unwrap_or("default")
         .to_string();
-    (conn, compute_env_fingerprint(extra_env))
+    (conn, tier, compute_env_fingerprint(extra_env))
 }
 
 fn rpc_line(id: u64, method: &str, params: Value) -> String {
@@ -486,32 +538,19 @@ fn extract_update_text(update: &Value) -> String {
     String::new()
 }
 
-/// Normalizes a single NDJSON line from `agy acp --stdio` into `ParsedLine`.
-pub fn parse_agy_acp_line(line: &str, prompt_id: Option<u64>) -> ParsedLine {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return ParsedLine::default();
-    }
-    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-        return ParsedLine {
-            conversation_id: None,
-            events: vec![TransportEvent::Notice(bounded_notice(&format!(
-                "antigravity acp wrote a non-JSON line (schema=non-json): {trimmed}"
-            )))],
-        };
-    };
-
-    let session_id = extract_session_id(&value).map(str::to_string);
+/// Normalizes an already-parsed JSON frame from `agy acp --stdio` into `ParsedLine`.
+pub fn parse_agy_acp_value(value: &Value, trimmed: &str, prompt_id: Option<u64>) -> ParsedLine {
+    let session_id = extract_session_id(value).map(str::to_string);
     let method = value.get("method").and_then(Value::as_str);
 
     if method.is_none() && (value.get("result").is_some() || value.get("error").is_some()) {
-        if prompt_id.is_some() && json_id(&value) == prompt_id {
+        if prompt_id.is_some() && json_id(value) == prompt_id {
             if value.get("error").is_some() {
                 return ParsedLine {
                     conversation_id: session_id,
                     events: vec![TransportEvent::TurnFailed(bounded_notice(&format!(
                         "antigravity acp error: {}",
-                        rpc_error_text(&value)
+                        rpc_error_text(value)
                     )))],
                 };
             }
@@ -684,7 +723,7 @@ pub fn parse_agy_acp_line(line: &str, prompt_id: Option<u64>) -> ParsedLine {
     }
 
     if method.is_some() {
-        if let Some(id) = rpc_request_id(&value) {
+        if let Some(id) = rpc_request_id(value) {
             return ParsedLine {
                 conversation_id: session_id,
                 events: vec![TransportEvent::UnhandledRequest { id }],
@@ -696,8 +735,94 @@ pub fn parse_agy_acp_line(line: &str, prompt_id: Option<u64>) -> ParsedLine {
         conversation_id: session_id,
         events: vec![TransportEvent::Notice(bounded_notice(&format!(
             "antigravity acp sent an unknown frame (schema={})",
-            frame_schema(&value)
+            frame_schema(value)
         )))],
+    }
+}
+
+/// Normalizes a single NDJSON line from `agy acp --stdio` into `ParsedLine`.
+#[allow(dead_code)]
+pub fn parse_agy_acp_line(line: &str, prompt_id: Option<u64>) -> ParsedLine {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return ParsedLine::default();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        return ParsedLine {
+            conversation_id: None,
+            events: vec![TransportEvent::Notice(bounded_notice(&format!(
+                "antigravity acp wrote a non-JSON line (schema=non-json): {trimmed}"
+            )))],
+        };
+    };
+    parse_agy_acp_value(&value, trimmed, prompt_id)
+}
+
+/// Best-effort RSS (Resident Set Size) query in MiB for a live child process.
+pub(crate) fn query_process_rss_mb(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+        #[repr(C)]
+        struct ProcessMemoryCountersEx {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+            private_usage: usize,
+        }
+
+        #[link(name = "kernel32")]
+        #[allow(clashing_extern_declarations)]
+        extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> *mut std::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: isize,
+                ppsmem_counters: *mut ProcessMemoryCountersEx,
+                cb: u32,
+            ) -> i32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let handle_raw = handle as isize;
+            if handle.is_null() || handle_raw == -1 {
+                return None;
+            }
+            let mut counters: ProcessMemoryCountersEx = std::mem::zeroed();
+            counters.cb = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
+            let ok = K32GetProcessMemoryInfo(handle_raw, &mut counters, counters.cb);
+            let _ = CloseHandle(handle_raw);
+            if ok == 0 {
+                return None;
+            }
+            Some((counters.working_set_size as u64) / (1024 * 1024))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+        let resident_pages: u64 = raw.split_whitespace().nth(1)?.parse().ok()?;
+        Some(resident_pages.saturating_mul(4096) / (1024 * 1024))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        None
     }
 }
 
@@ -716,6 +841,16 @@ pub(crate) trait AgyAcpSpawner: Send + Sync + fmt::Debug {
         cwd: Option<&Path>,
         extra_env: &[(String, String)],
     ) -> Result<SpawnedAgyAcpProcess, String>;
+
+    fn spawn_with_tier(
+        &self,
+        program: &Path,
+        cwd: Option<&Path>,
+        extra_env: &[(String, String)],
+        _tier: DaemonTier,
+    ) -> Result<SpawnedAgyAcpProcess, String> {
+        self.spawn(program, cwd, extra_env)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -728,6 +863,16 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
         cwd: Option<&Path>,
         extra_env: &[(String, String)],
     ) -> Result<SpawnedAgyAcpProcess, String> {
+        self.spawn_with_tier(program, cwd, extra_env, DaemonTier::Full)
+    }
+
+    fn spawn_with_tier(
+        &self,
+        program: &Path,
+        cwd: Option<&Path>,
+        extra_env: &[(String, String)],
+        tier: DaemonTier,
+    ) -> Result<SpawnedAgyAcpProcess, String> {
         let mut strip_keys: Vec<&str> = Vec::with_capacity(
             SHARED_DAEMON_STRIP_ENV_KEYS.len() + AGY_EXTRA_STRIP_ENV_KEYS.len(),
         );
@@ -737,9 +882,10 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
                 strip_keys.push(key);
             }
         }
+        let args = agy_acp_args_for_tier(tier);
         let mut child = spawn_streaming_with_owned_env_and_strips(
             program,
-            &AGY_ACP_ARGS,
+            args,
             cwd,
             extra_env,
             &strip_keys,
@@ -781,6 +927,7 @@ struct SessionMailbox {
 #[derive(Default)]
 struct SessionRegistry {
     by_session: HashMap<String, Arc<Mutex<SessionMailbox>>>,
+    notify_by_session: HashMap<String, Arc<Condvar>>,
     prompt_owners: HashMap<u64, String>,
     pre_registered_commands: HashMap<String, Vec<SlashCommandInfo>>,
 }
@@ -795,6 +942,9 @@ struct DaemonLifecycle {
     last_active_at: Instant,
     initialized: bool,
     killed: bool,
+    pid: Option<u32>,
+    #[cfg(test)]
+    rss_override_mb: Option<u64>,
     child: Option<HiddenChild>,
     killer: Option<Box<dyn FnMut() + Send>>,
     stdout_reader: Option<JoinHandle<()>>,
@@ -809,6 +959,9 @@ impl Default for DaemonLifecycle {
             last_active_at: Instant::now(),
             initialized: false,
             killed: false,
+            pid: None,
+            #[cfg(test)]
+            rss_override_mb: None,
             child: None,
             killer: None,
             stdout_reader: None,
@@ -849,6 +1002,8 @@ impl DaemonSharedState {
 pub(crate) struct AgyAcpDaemon {
     init_lock: Mutex<()>,
     session_open_lock: Mutex<()>,
+    total_sessions_opened: AtomicUsize,
+    draining: AtomicBool,
     state: Arc<DaemonSharedState>,
 }
 
@@ -857,6 +1012,8 @@ impl fmt::Debug for AgyAcpDaemon {
         formatter
             .debug_struct("AgyAcpDaemon")
             .field("active_sessions", &self.active_session_count())
+            .field("total_sessions_opened", &self.total_sessions_opened())
+            .field("draining", &self.is_draining())
             .field("eof", &self.is_eof())
             .finish()
     }
@@ -867,6 +1024,8 @@ impl AgyAcpDaemon {
         Arc::new(Self {
             init_lock: Mutex::new(()),
             session_open_lock: Mutex::new(()),
+            total_sessions_opened: AtomicUsize::new(1),
+            draining: AtomicBool::new(false),
             state: Arc::new(DaemonSharedState::new(1)),
         })
     }
@@ -877,6 +1036,41 @@ impl AgyAcpDaemon {
 
     fn is_eof(&self) -> bool {
         self.state.eof.load(Ordering::SeqCst)
+    }
+
+    fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    fn mark_draining(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
+    fn total_sessions_opened(&self) -> usize {
+        self.total_sessions_opened.load(Ordering::SeqCst)
+    }
+
+    fn lease_count(&self) -> usize {
+        self.state
+            .lifecycle
+            .lock()
+            .map(|lc| lc.leases)
+            .unwrap_or(0)
+    }
+
+    fn current_rss_mb(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(overridden) = self
+            .state
+            .lifecycle
+            .lock()
+            .ok()
+            .and_then(|lc| lc.rss_override_mb)
+        {
+            return Some(overridden);
+        }
+        let pid = self.state.lifecycle.lock().ok().and_then(|lc| lc.pid)?;
+        query_process_rss_mb(pid)
     }
 
     fn is_alive(&self) -> bool {
@@ -891,17 +1085,18 @@ impl AgyAcpDaemon {
     }
 
     fn try_acquire_lease(&self) -> bool {
-        if self.is_eof() {
+        if self.is_eof() || self.is_draining() {
             return false;
         }
         let Ok(mut lc) = self.state.lifecycle.lock() else {
             return false;
         };
-        if lc.killed || self.is_eof() {
+        if lc.killed || self.is_eof() || self.is_draining() {
             return false;
         }
         lc.leases += 1;
         lc.last_active_at = Instant::now();
+        self.total_sessions_opened.fetch_add(1, Ordering::SeqCst);
         true
     }
 
@@ -934,8 +1129,12 @@ impl AgyAcpDaemon {
             .unwrap_or(false)
     }
 
-    fn register_session(&self, session_id: &str) -> Arc<Mutex<SessionMailbox>> {
+    fn register_session_with_cv(
+        &self,
+        session_id: &str,
+    ) -> (Arc<Mutex<SessionMailbox>>, Arc<Condvar>) {
         let mailbox = Arc::new(Mutex::new(SessionMailbox::default()));
+        let event_cv = Arc::new(Condvar::new());
         if let Ok(mut reg) = self.state.sessions.lock() {
             if let Some(cmds) = reg.pre_registered_commands.remove(session_id) {
                 if let Ok(mut mb) = mailbox.lock() {
@@ -944,14 +1143,22 @@ impl AgyAcpDaemon {
             }
             reg.by_session
                 .insert(session_id.to_string(), Arc::clone(&mailbox));
+            reg.notify_by_session
+                .insert(session_id.to_string(), Arc::clone(&event_cv));
         }
         self.touch_activity();
-        mailbox
+        (mailbox, event_cv)
+    }
+
+    #[cfg(test)]
+    fn register_session(&self, session_id: &str) -> Arc<Mutex<SessionMailbox>> {
+        self.register_session_with_cv(session_id).0
     }
 
     fn unregister_session(&self, session_id: &str) {
         if let Ok(mut reg) = self.state.sessions.lock() {
             reg.by_session.remove(session_id);
+            reg.notify_by_session.remove(session_id);
             reg.prompt_owners.retain(|_, owner| owner != session_id);
             reg.pre_registered_commands.remove(session_id);
         }
@@ -1145,6 +1352,7 @@ impl AgyAcpDaemon {
         program: &Path,
         cwd: Option<&Path>,
         extra_env: &[(String, String)],
+        tier: DaemonTier,
     ) -> Result<(), String> {
         let _init_guard = self
             .init_lock
@@ -1165,7 +1373,8 @@ impl AgyAcpDaemon {
             }
         }
 
-        let mut spawned = spawner.spawn(program, cwd, extra_env)?;
+        let mut spawned = spawner.spawn_with_tier(program, cwd, extra_env, tier)?;
+        let spawned_pid = spawned.child.as_ref().map(|c| c.id());
         let tail = Arc::new(Mutex::new(String::new()));
         let stderr_reader = spawned.stderr.take().and_then(|mut pipe| {
             let tail_ref = Arc::clone(&tail);
@@ -1218,6 +1427,7 @@ impl AgyAcpDaemon {
                 .lifecycle
                 .lock()
                 .map_err(|_| "the antigravity acp lifecycle lock was poisoned".to_string())?;
+            lc.pid = spawned_pid;
             lc.child = spawned.child;
             lc.killer = spawned.killer;
             lc.stdout_reader = Some(stdout_reader);
@@ -1299,13 +1509,14 @@ impl AgyAcpDaemon {
         if has_sessions {
             return false;
         }
+        let is_draining = self.is_draining();
         let Ok(mut lc) = self.state.lifecycle.lock() else {
             return false;
         };
         if lc.killed || lc.leases > 0 {
             return false;
         }
-        if lc.last_active_at.elapsed() >= idle_timeout {
+        if is_draining || lc.last_active_at.elapsed() >= idle_timeout {
             lc.killed = true;
             true
         } else {
@@ -1354,13 +1565,19 @@ fn handle_daemon_eof(state: &Arc<DaemonSharedState>) {
         )),
     };
 
-    let mailboxes: Vec<Arc<Mutex<SessionMailbox>>> = state
+    let mailboxes: Vec<(Arc<Mutex<SessionMailbox>>, Option<Arc<Condvar>>)> = state
         .sessions
         .lock()
-        .map(|reg| reg.by_session.values().cloned().collect())
+        .map(|reg| {
+            reg.by_session
+                .iter()
+                .map(|(sid, mb)| (Arc::clone(mb), reg.notify_by_session.get(sid).cloned()))
+                .collect()
+        })
         .unwrap_or_default();
 
-    for mb in mailboxes {
+    for (mb, event_cv) in mailboxes {
+        let mut pushed = false;
         if let Ok(mut guard) = mb.lock() {
             if !guard.exit_emitted {
                 guard.exit_emitted = true;
@@ -1371,6 +1588,12 @@ fn handle_daemon_eof(state: &Arc<DaemonSharedState>) {
                         error: error.clone(),
                     },
                 );
+                pushed = true;
+            }
+        }
+        if pushed {
+            if let Some(cv) = event_cv {
+                cv.notify_all();
             }
         }
     }
@@ -1416,10 +1639,13 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                             .ok()
                             .and_then(|mut reg| {
                                 let sid = reg.prompt_owners.remove(&id)?;
-                                reg.by_session.get(&sid).cloned()
+                                let mailbox = reg.by_session.get(&sid).cloned()?;
+                                let cv = reg.notify_by_session.get(&sid).cloned();
+                                Some((mailbox, cv))
                             });
-                        if let Some(mailbox) = prompt_owner {
-                            let parsed = parse_agy_acp_line(trimmed, Some(id));
+                        if let Some((mailbox, event_cv)) = prompt_owner {
+                            let parsed = parse_agy_acp_value(&value, trimmed, Some(id));
+                            let mut pushed = false;
                             if let Ok(mut mb) = mailbox.lock() {
                                 if mb.in_flight_prompt_id == Some(id) {
                                     mb.in_flight_prompt_id = None;
@@ -1428,7 +1654,13 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                     mb.prompt_settled = true;
                                     for ev in parsed.events {
                                         push_bounded(&mut mb.events, ev);
+                                        pushed = true;
                                     }
+                                }
+                            }
+                            if pushed {
+                                if let Some(cv) = event_cv {
+                                    cv.notify_all();
                                 }
                             }
                         }
@@ -1436,15 +1668,15 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                     continue;
                 }
 
-                let session_id = extract_session_id(&value).map(str::to_string);
-                let parsed = parse_agy_acp_line(trimmed, None);
-                if let Some(sid) = session_id {
-                    let mailbox = state
-                        .sessions
-                        .lock()
-                        .ok()
-                        .and_then(|reg| reg.by_session.get(&sid).cloned());
-                    if let Some(mailbox) = mailbox {
+                let parsed = parse_agy_acp_value(&value, trimmed, None);
+                if let Some(sid) = parsed.conversation_id {
+                    let target = state.sessions.lock().ok().and_then(|reg| {
+                        let mailbox = reg.by_session.get(&sid).cloned()?;
+                        let cv = reg.notify_by_session.get(&sid).cloned();
+                        Some((mailbox, cv))
+                    });
+                    if let Some((mailbox, event_cv)) = target {
+                        let mut pushed = false;
                         if let Ok(mut mb) = mailbox.lock() {
                             // Ignore unprompted notifications such as `session/load` history replay
                             // or trailing frames after turn settlement so prior replies cannot leak
@@ -1459,13 +1691,20 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                         mb.in_flight_prompt_id = None;
                                     }
                                     push_bounded(&mut mb.events, ev);
+                                    pushed = true;
                                 }
                             } else {
                                 for ev in parsed.events {
                                     if let TransportEvent::AvailableCommands(cmds) = ev {
                                         mb.pending_available_commands = Some(cmds);
+                                        pushed = true;
                                     }
                                 }
+                            }
+                        }
+                        if pushed {
+                            if let Some(cv) = event_cv {
+                                cv.notify_all();
                             }
                         }
                     } else {
@@ -1501,11 +1740,25 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
     handle_daemon_eof(&state);
 }
 
+/// Detailed snapshot of the shared Antigravity ACP daemon pool across tiers and RSS.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgyAcpPoolDetailedStats {
+    pub daemons: usize,
+    pub sessions: usize,
+    pub full_daemons: usize,
+    pub slim_daemons: usize,
+    pub draining_daemons: usize,
+    pub total_rss_mb: u64,
+}
+
 /// Global pool of multiplexed `agy acp --stdio --disable-telemetry` daemons,
-/// keyed by `(connection_id_or_default, env_fingerprint)`.
+/// keyed by `(connection_id_or_default, tier, env_fingerprint)` with bounded sharding.
 pub struct SharedAgyAcpPool {
-    daemons: HashMap<AgyAcpPoolKey, Arc<AgyAcpDaemon>>,
+    daemons: HashMap<AgyAcpPoolKey, Vec<Arc<AgyAcpDaemon>>>,
     spawner: Arc<dyn AgyAcpSpawner>,
+    max_sessions_per_shard: usize,
+    max_lifetime_sessions: usize,
+    rss_soft_limit_mb: u64,
 }
 
 impl fmt::Debug for SharedAgyAcpPool {
@@ -1515,6 +1768,9 @@ impl fmt::Debug for SharedAgyAcpPool {
             .debug_struct("SharedAgyAcpPool")
             .field("active_daemons", &daemons)
             .field("active_sessions", &sessions)
+            .field("max_sessions_per_shard", &self.max_sessions_per_shard)
+            .field("max_lifetime_sessions", &self.max_lifetime_sessions)
+            .field("rss_soft_limit_mb", &self.rss_soft_limit_mb)
             .finish()
     }
 }
@@ -1531,9 +1787,52 @@ impl SharedAgyAcpPool {
     }
 
     pub(crate) fn with_spawner(spawner: Arc<dyn AgyAcpSpawner>) -> Self {
+        let max_sessions_per_shard = parse_clamped_usize(
+            std::env::var("KITE_AGY_MAX_SESSIONS_PER_SHARD")
+                .ok()
+                .as_deref(),
+            DEFAULT_AGY_MAX_SESSIONS_PER_SHARD,
+            1,
+            16,
+        );
+        let max_lifetime_sessions = parse_clamped_usize(
+            std::env::var("KITE_AGY_MAX_LIFETIME_SESSIONS")
+                .ok()
+                .as_deref(),
+            DEFAULT_AGY_MAX_LIFETIME_SESSIONS,
+            4,
+            256,
+        );
+        let rss_soft_limit_mb = parse_clamped_u64(
+            std::env::var("KITE_AGY_SHARD_RSS_SOFT_MB")
+                .ok()
+                .as_deref(),
+            DEFAULT_AGY_SHARD_RSS_SOFT_MB,
+            128,
+            4096,
+        );
         Self {
             daemons: HashMap::new(),
             spawner,
+            max_sessions_per_shard,
+            max_lifetime_sessions,
+            rss_soft_limit_mb,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_limits(
+        spawner: Arc<dyn AgyAcpSpawner>,
+        max_sessions_per_shard: usize,
+        max_lifetime_sessions: usize,
+        rss_soft_limit_mb: u64,
+    ) -> Self {
+        Self {
+            daemons: HashMap::new(),
+            spawner,
+            max_sessions_per_shard: max_sessions_per_shard.clamp(1, 16),
+            max_lifetime_sessions: max_lifetime_sessions.clamp(4, 256),
+            rss_soft_limit_mb: rss_soft_limit_mb.clamp(128, 4096),
         }
     }
 
@@ -1541,33 +1840,64 @@ impl SharedAgyAcpPool {
     pub fn stats(&self) -> (usize, usize) {
         let mut daemon_count = 0usize;
         let mut session_count = 0usize;
-        for daemon in self.daemons.values() {
-            if daemon.is_alive() {
-                daemon_count += 1;
-                session_count += daemon.active_session_count();
+        for shards in self.daemons.values() {
+            for daemon in shards {
+                if daemon.is_alive() {
+                    daemon_count += 1;
+                    session_count += daemon.active_session_count();
+                }
             }
         }
         (daemon_count, session_count)
+    }
+
+    /// Returns detailed shard, tier, draining, and RSS telemetry across live daemons.
+    pub fn detailed_stats(&self) -> AgyAcpPoolDetailedStats {
+        let mut out = AgyAcpPoolDetailedStats::default();
+        for (key, shards) in &self.daemons {
+            for daemon in shards {
+                if daemon.is_alive() {
+                    out.daemons += 1;
+                    out.sessions += daemon.active_session_count();
+                    match key.1 {
+                        DaemonTier::Full => out.full_daemons += 1,
+                        DaemonTier::Slim => out.slim_daemons += 1,
+                    }
+                    if daemon.is_draining() {
+                        out.draining_daemons += 1;
+                    }
+                    if let Some(rss_mb) = daemon.current_rss_mb() {
+                        out.total_rss_mb = out.total_rss_mb.saturating_add(rss_mb);
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn take_idle_or_dead_daemons(&mut self, idle_timeout: Duration) -> Vec<Arc<AgyAcpDaemon>> {
         let mut keys_to_remove = Vec::new();
         let mut to_shutdown = Vec::new();
 
-        for (key, daemon) in &self.daemons {
-            if daemon.try_mark_idle_for_reap(idle_timeout) {
-                keys_to_remove.push(key.clone());
-                to_shutdown.push(Arc::clone(daemon));
-            } else if daemon.is_eof() {
-                let no_leases = daemon
-                    .state
-                    .lifecycle
-                    .lock()
-                    .map(|lc| lc.leases == 0)
-                    .unwrap_or(false);
-                if no_leases && daemon.active_session_count() == 0 {
-                    keys_to_remove.push(key.clone());
+        for (key, shards) in &mut self.daemons {
+            shards.retain(|daemon| {
+                if daemon.try_mark_idle_for_reap(idle_timeout) {
+                    to_shutdown.push(Arc::clone(daemon));
+                    false
+                } else if daemon.is_eof() {
+                    let no_leases = daemon
+                        .state
+                        .lifecycle
+                        .lock()
+                        .map(|lc| lc.leases == 0)
+                        .unwrap_or(false);
+                    !(no_leases && daemon.active_session_count() == 0)
+                } else {
+                    true
                 }
+            });
+            if shards.is_empty() {
+                keys_to_remove.push(key.clone());
             }
         }
 
@@ -1578,7 +1908,8 @@ impl SharedAgyAcpPool {
         to_shutdown
     }
 
-    /// Reaps daemons with `active_sessions == 0` whose idle duration is `>= idle_timeout`.
+    /// Reaps daemons with `active_sessions == 0` whose idle duration is `>= idle_timeout`,
+    /// plus draining/EOF shards with zero leases immediately.
     pub fn reap_idle_daemons(&mut self, idle_timeout: Duration) -> usize {
         let to_shutdown = self.take_idle_or_dead_daemons(idle_timeout);
         let reaped = to_shutdown.len();
@@ -1592,32 +1923,92 @@ impl SharedAgyAcpPool {
         &mut self,
         key: &AgyAcpPoolKey,
     ) -> (Arc<AgyAcpDaemon>, Arc<dyn AgyAcpSpawner>) {
-        if let Some(existing) = self.daemons.get(key) {
-            if existing.try_acquire_lease() {
-                return (Arc::clone(existing), Arc::clone(&self.spawner));
+        let max_sessions = self.max_sessions_per_shard;
+        let max_lifetime = self.max_lifetime_sessions;
+        let rss_soft_mb = self.rss_soft_limit_mb;
+
+        if let Some(shards) = self.daemons.get(key) {
+            let mut best_idx: Option<(usize, usize)> = None;
+            for (idx, shard) in shards.iter().enumerate() {
+                if !shard.is_alive() || shard.is_draining() {
+                    continue;
+                }
+                let over_lifetime = shard.total_sessions_opened() >= max_lifetime;
+                let over_rss = shard
+                    .current_rss_mb()
+                    .is_some_and(|rss| rss >= rss_soft_mb);
+                if over_lifetime || over_rss {
+                    shard.mark_draining();
+                    continue;
+                }
+                let leases = shard.lease_count();
+                if leases < max_sessions {
+                    match best_idx {
+                        None => best_idx = Some((idx, leases)),
+                        Some((_, best_leases)) if leases < best_leases => {
+                            best_idx = Some((idx, leases));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let Some((idx, _)) = best_idx {
+                if shards[idx].try_acquire_lease() {
+                    return (Arc::clone(&shards[idx]), Arc::clone(&self.spawner));
+                }
             }
         }
+
         let fresh = AgyAcpDaemon::new_with_lease();
-        self.daemons.insert(key.clone(), Arc::clone(&fresh));
+        self.daemons
+            .entry(key.clone())
+            .or_default()
+            .push(Arc::clone(&fresh));
         (fresh, Arc::clone(&self.spawner))
     }
 
     fn remove_if_same(&mut self, key: &AgyAcpPoolKey, candidate: &Arc<AgyAcpDaemon>) {
-        if self
-            .daemons
-            .get(key)
-            .is_some_and(|current| Arc::ptr_eq(current, candidate))
-        {
-            self.daemons.remove(key);
+        if let Some(shards) = self.daemons.get_mut(key) {
+            shards.retain(|current| !Arc::ptr_eq(current, candidate));
+            if shards.is_empty() {
+                self.daemons.remove(key);
+            }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn age_daemon_idle_for_test(&self, key: &AgyAcpPoolKey, age: Duration) {
-        if let Some(daemon) = self.daemons.get(key) {
-            if let Ok(mut lc) = daemon.state.lifecycle.lock() {
-                if let Some(backdated) = Instant::now().checked_sub(age) {
-                    lc.last_active_at = backdated;
+        if let Some(shards) = self.daemons.get(key) {
+            if let Some(backdated) = Instant::now().checked_sub(age) {
+                for daemon in shards {
+                    if let Ok(mut lc) = daemon.state.lifecycle.lock() {
+                        lc.last_active_at = backdated;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shard_session_counts_for(&self, key: &AgyAcpPoolKey) -> Vec<usize> {
+        self.daemons
+            .get(key)
+            .map(|shards| {
+                shards
+                    .iter()
+                    .filter(|d| d.is_alive())
+                    .map(|d| d.active_session_count())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rss_mb_for_test(&self, key: &AgyAcpPoolKey, rss_mb: Option<u64>) {
+        if let Some(shards) = self.daemons.get(key) {
+            for daemon in shards {
+                if let Ok(mut lc) = daemon.state.lifecycle.lock() {
+                    lc.rss_override_mb = rss_mb;
                 }
             }
         }
@@ -1645,7 +2036,7 @@ fn reap_idle_in_pool(pool: &Mutex<SharedAgyAcpPool>, idle_timeout: Duration) -> 
 }
 
 /// Kills all pooled `agy acp` daemons with zero active sessions whose idle
-/// elapsed time meets or exceeds `idle_timeout`.
+/// elapsed time meets or exceeds `idle_timeout`, plus draining/EOF shards with zero leases.
 pub fn reap_idle_agy_acp_daemons(idle_timeout: Duration) -> usize {
     reap_idle_in_pool(global_agy_acp_pool(), idle_timeout)
 }
@@ -1656,6 +2047,14 @@ pub fn agy_acp_pool_stats() -> (usize, usize) {
         .lock()
         .map(|pool| pool.stats())
         .unwrap_or((0, 0))
+}
+
+/// Returns detailed tier, draining, and RSS telemetry for the global Antigravity ACP pool.
+pub fn agy_acp_pool_detailed_stats() -> AgyAcpPoolDetailedStats {
+    global_agy_acp_pool()
+        .lock()
+        .map(|pool| pool.detailed_stats())
+        .unwrap_or_default()
 }
 
 fn acquire_or_create_daemon(
@@ -1672,7 +2071,9 @@ fn acquire_or_create_daemon(
         guard.acquire_leased_slot(key)
     };
 
-    if let Err(err) = daemon.ensure_initialized(spawner.as_ref(), program, cwd, extra_env) {
+    if let Err(err) =
+        daemon.ensure_initialized(spawner.as_ref(), program, cwd, extra_env, key.1)
+    {
         daemon.release_lease();
         if let Ok(mut guard) = pool.lock() {
             guard.remove_if_same(key, &daemon);
@@ -1691,12 +2092,14 @@ pub struct AgyAcpSessionHandle {
     available_models: Vec<String>,
     available_thought_levels: Option<Vec<String>>,
     connection_id: Option<String>,
+    tier: DaemonTier,
     program: Option<PathBuf>,
     probe: Box<dyn DriverProbe>,
     pool: Option<Arc<Mutex<SharedAgyAcpPool>>>,
     daemon: Option<Arc<AgyAcpDaemon>>,
     session_id: Option<String>,
     mailbox: Option<Arc<Mutex<SessionMailbox>>>,
+    event_cv: Option<Arc<Condvar>>,
     resume: Arc<Mutex<Option<String>>>,
     stopping: bool,
     spawns: u32,
@@ -1732,12 +2135,14 @@ impl AgyAcpSessionHandle {
             available_models: Vec::new(),
             available_thought_levels: None,
             connection_id: None,
+            tier: DaemonTier::default(),
             program,
             probe,
             pool: None,
             daemon: None,
             session_id: None,
             mailbox: None,
+            event_cv: None,
             resume: Arc::new(Mutex::new(None)),
             stopping: false,
             spawns: 0,
@@ -1753,6 +2158,33 @@ impl AgyAcpSessionHandle {
 
     pub fn connection_id(&self) -> Option<&str> {
         self.connection_id.as_deref()
+    }
+
+    pub fn with_tier(mut self, tier: DaemonTier) -> Self {
+        self.tier = tier;
+        self
+    }
+
+    pub fn tier(&self) -> DaemonTier {
+        self.tier
+    }
+
+    /// Blocks up to `timeout` waiting for new transport events to arrive in this
+    /// session's mailbox, returning immediately when events are already queued.
+    pub fn wait_for_events_notify(&self, timeout: Duration) {
+        if self.stopping || timeout.is_zero() {
+            return;
+        }
+        let (Some(mailbox), Some(event_cv)) = (&self.mailbox, &self.event_cv) else {
+            return;
+        };
+        let Ok(guard) = mailbox.lock() else {
+            return;
+        };
+        if !guard.events.is_empty() || guard.pending_available_commands.is_some() {
+            return;
+        }
+        let _ = event_cv.wait_timeout(guard, timeout);
     }
 
     #[cfg(test)]
@@ -1980,10 +2412,12 @@ impl AgyAcpSessionHandle {
         let Some(daemon) = self.daemon.take() else {
             self.session_id = None;
             self.mailbox = None;
+            self.event_cv = None;
             return;
         };
         let session_id = self.session_id.take();
         self.mailbox = None;
+        self.event_cv = None;
 
         if let Some(sid) = session_id {
             if !daemon.is_eof() {
@@ -2007,6 +2441,7 @@ impl fmt::Debug for AgyAcpSessionHandle {
             .debug_struct("AgyAcpSessionHandle")
             .field("controls", &self.controls)
             .field("connection_id", &self.connection_id)
+            .field("tier", &self.tier)
             .field("session_id", &self.session_id)
             .field("spawns", &self.spawns)
             .field("stopping", &self.stopping)
@@ -2038,7 +2473,7 @@ impl SessionTransport for AgyAcpSessionHandle {
         };
         verify_driver_version(ANTIGRAVITY_DRIVER, &program, self.probe.as_ref())?;
 
-        let pool_key = pool_key_for(self.connection_id.as_deref(), &spec.extra_env);
+        let pool_key = pool_key_for_tier(self.connection_id.as_deref(), self.tier, &spec.extra_env);
         let daemon_cwd = spec.working_directory.as_deref().map(Path::new);
         let daemon_env = shared_daemon_env(&spec.extra_env);
         let daemon = acquire_or_create_daemon(
@@ -2062,13 +2497,13 @@ impl SessionTransport for AgyAcpSessionHandle {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let (session_id, mailbox, open_response) = {
+        let (session_id, mailbox, event_cv, open_response) = {
             let _open_guard = daemon
                 .session_open_lock
                 .lock()
                 .map_err(|_| "antigravity acp session open lock was poisoned".to_string())?;
             if let Some(ref handle) = requested_resume {
-                let mailbox = daemon.register_session(handle);
+                let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
                 let open_id = daemon.alloc_id();
                 let open_line = agy_acp_session_load_line(open_id, handle, session_cwd);
                 match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
@@ -2076,17 +2511,17 @@ impl SessionTransport for AgyAcpSessionHandle {
                         let resolved_sid = extract_session_id(&resp)
                             .map(str::to_string)
                             .unwrap_or_else(|| handle.clone());
-                        let final_mb = if resolved_sid != *handle {
+                        let (final_mb, final_cv) = if resolved_sid != *handle {
                             daemon.unregister_session(handle);
-                            daemon.register_session(&resolved_sid)
+                            daemon.register_session_with_cv(&resolved_sid)
                         } else {
-                            mailbox
+                            (mailbox, event_cv)
                         };
                         if let Ok(mut mb) = final_mb.lock() {
                             mb.events
                                 .retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
                         }
-                        (resolved_sid, final_mb, resp)
+                        (resolved_sid, final_mb, final_cv, resp)
                     }
                     Ok(resp) => {
                         daemon.unregister_session(handle);
@@ -2144,8 +2579,8 @@ impl SessionTransport for AgyAcpSessionHandle {
                         "antigravity acp session/new did not return a sessionId".to_string()
                     );
                 };
-                let mailbox = daemon.register_session(&sid);
-                (sid, mailbox, resp)
+                let (mailbox, event_cv) = daemon.register_session_with_cv(&sid);
+                (sid, mailbox, event_cv, resp)
             }
         };
 
@@ -2181,6 +2616,7 @@ impl SessionTransport for AgyAcpSessionHandle {
         self.daemon = Some(daemon);
         self.session_id = Some(session_id);
         self.mailbox = Some(mailbox);
+        self.event_cv = Some(event_cv);
         self.available_models = available_models;
         self.available_thought_levels = available_thought_levels;
         self.applied_controls = self.controls.clone();
@@ -2384,6 +2820,26 @@ impl SessionTransport for AgyAcpSessionHandle {
     fn is_multiplexed(&self) -> bool {
         true
     }
+
+    fn event_waiter(&self) -> Option<Arc<dyn Fn(Duration) + Send + Sync>> {
+        if self.stopping {
+            return None;
+        }
+        let mailbox = Arc::clone(self.mailbox.as_ref()?);
+        let event_cv = Arc::clone(self.event_cv.as_ref()?);
+        Some(Arc::new(move |timeout: Duration| {
+            if timeout.is_zero() {
+                return;
+            }
+            let Ok(guard) = mailbox.lock() else {
+                return;
+            };
+            if !guard.events.is_empty() || guard.pending_available_commands.is_some() {
+                return;
+            }
+            let _ = event_cv.wait_timeout(guard, timeout);
+        }))
+    }
 }
 
 impl Drop for AgyAcpSessionHandle {
@@ -2399,7 +2855,6 @@ mod tests {
     use super::*;
     use crate::chat::drivers::DriverVersion;
     use crate::chat::session::SessionMode;
-    use std::sync::atomic::AtomicUsize;
 
     #[derive(Debug)]
     struct FakeAgyProbe {
@@ -3777,8 +4232,6 @@ mod tests {
 
     #[test]
     fn concurrent_session_new_calls_serialize_and_transient_error_retries_once() {
-        use std::sync::atomic::AtomicUsize;
-
         #[derive(Debug)]
         struct SerialCheckSpawner {
             spawns: Arc<AtomicUsize>,
@@ -4289,5 +4742,330 @@ mod tests {
             events.is_empty(),
             "late cancelled turn frames must not leak into warm session: {events:?}"
         );
+    }
+
+    #[test]
+    fn slim_vs_full_tier_separates_pool_keys_and_argv() {
+        assert_eq!(
+            agy_acp_args_for_tier(DaemonTier::Full),
+            &["acp", "--stdio", "--disable-telemetry"]
+        );
+        assert_eq!(
+            agy_acp_args_for_tier(DaemonTier::Slim),
+            &[
+                "acp",
+                "--stdio",
+                "--disable-telemetry",
+                "--include-default-customizations=false",
+            ]
+        );
+        assert_eq!(AGY_ACP_SLIM_ARGS.len(), 4);
+        assert_eq!(
+            pool_key_for(Some("conn-1"), &[]),
+            pool_key_for_tier(Some("conn-1"), DaemonTier::Full, &[])
+        );
+        assert_ne!(
+            pool_key_for_tier(Some("conn-1"), DaemonTier::Full, &[]),
+            pool_key_for_tier(Some("conn-1"), DaemonTier::Slim, &[])
+        );
+
+        #[derive(Debug)]
+        struct TierRecordingSpawner {
+            inner: Arc<MockAgyAcpSpawner>,
+            tiers: Mutex<Vec<DaemonTier>>,
+        }
+
+        impl AgyAcpSpawner for TierRecordingSpawner {
+            fn spawn(
+                &self,
+                program: &Path,
+                cwd: Option<&Path>,
+                extra_env: &[(String, String)],
+            ) -> Result<SpawnedAgyAcpProcess, String> {
+                self.spawn_with_tier(program, cwd, extra_env, DaemonTier::Full)
+            }
+
+            fn spawn_with_tier(
+                &self,
+                program: &Path,
+                cwd: Option<&Path>,
+                extra_env: &[(String, String)],
+                tier: DaemonTier,
+            ) -> Result<SpawnedAgyAcpProcess, String> {
+                self.tiers.lock().unwrap().push(tier);
+                self.inner.spawn(program, cwd, extra_env)
+            }
+        }
+
+        let record = MockServerRecord::new();
+        let spawner = Arc::new(TierRecordingSpawner {
+            inner: MockAgyAcpSpawner::new(Arc::clone(&record), false),
+            tiers: Mutex::new(Vec::new()),
+        });
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(Arc::clone(&spawner) as Arc<dyn AgyAcpSpawner>)));
+
+        let mut h_full = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        )
+        .with_connection_id(Some("conn-tier".to_string()));
+        assert_eq!(h_full.tier(), DaemonTier::Full);
+
+        let mut h_slim = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        )
+        .with_connection_id(Some("conn-tier".to_string()))
+        .with_tier(DaemonTier::Slim);
+        assert_eq!(h_slim.tier(), DaemonTier::Slim);
+
+        h_full.spawn(&spec_for("full-1", None)).unwrap();
+        h_slim.spawn(&spec_for("slim-1", None)).unwrap();
+
+        assert_eq!(
+            *spawner.tiers.lock().unwrap(),
+            vec![DaemonTier::Full, DaemonTier::Slim]
+        );
+        let stats = pool.lock().unwrap().detailed_stats();
+        assert_eq!(stats.daemons, 2);
+        assert_eq!(stats.sessions, 2);
+        assert_eq!(stats.full_daemons, 1);
+        assert_eq!(stats.slim_daemons, 1);
+        assert_eq!(stats.draining_daemons, 0);
+
+        h_full.stop().unwrap();
+        h_slim.stop().unwrap();
+        assert_eq!(reap_idle_in_pool(&pool, Duration::ZERO), 2);
+    }
+
+    #[test]
+    fn shard_overflow_splits_sessions_4_plus_3_and_reuses_freed_slot() {
+        let record = MockServerRecord::new();
+        let spawner = MockAgyAcpSpawner::new(Arc::clone(&record), false);
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_limits(
+            spawner, 4, 36, 768,
+        )));
+
+        let mut handles: Vec<AgyAcpSessionHandle> = (0..7)
+            .map(|i| {
+                let mut h = AgyAcpSessionHandle::with_pool_and_probe(
+                    PersistentControls::default(),
+                    Arc::clone(&pool),
+                    Some(PathBuf::from("mock-agy")),
+                    fake_probe(),
+                );
+                h.spawn(&spec_for(&format!("overflow-{i}"), None)).unwrap();
+                h
+            })
+            .collect();
+
+        assert_eq!(record.spawns.load(Ordering::SeqCst), 2);
+        assert_eq!(pool.lock().unwrap().stats(), (2, 7));
+
+        let key = pool_key_for(None, &[]);
+        assert_eq!(pool.lock().unwrap().shard_session_counts_for(&key), vec![4, 3]);
+
+        // Free two slots on shard 1 (down to 2 active vs 3 on shard 2); next session goes to least-loaded shard 1.
+        handles[0].stop().unwrap();
+        handles[1].stop().unwrap();
+        assert_eq!(pool.lock().unwrap().shard_session_counts_for(&key), vec![2, 3]);
+
+        let mut h_next = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        h_next.spawn(&spec_for("overflow-next", None)).unwrap();
+        assert_eq!(record.spawns.load(Ordering::SeqCst), 2);
+        assert_eq!(pool.lock().unwrap().shard_session_counts_for(&key), vec![3, 3]);
+
+        h_next.stop().unwrap();
+        for h in handles.iter_mut().skip(2) {
+            h.stop().unwrap();
+        }
+        assert_eq!(reap_idle_in_pool(&pool, Duration::ZERO), 2);
+    }
+
+    #[test]
+    fn cumulative_cap_and_rss_breach_gracefully_drain_without_interrupting_siblings() {
+        // 1. Cumulative lifetime cap = 4
+        let record = MockServerRecord::new();
+        let spawner = MockAgyAcpSpawner::new(Arc::clone(&record), false);
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_limits(
+            spawner, 5, 4, 768,
+        )));
+
+        let mut h1 = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        h1.spawn(&spec_for("cap-1", None)).unwrap();
+
+        for i in 2..=4 {
+            let mut transient = AgyAcpSessionHandle::with_pool_and_probe(
+                PersistentControls::default(),
+                Arc::clone(&pool),
+                Some(PathBuf::from("mock-agy")),
+                fake_probe(),
+            );
+            transient.spawn(&spec_for(&format!("cap-{i}"), None)).unwrap();
+            transient.stop().unwrap();
+        }
+        assert_eq!(record.spawns.load(Ordering::SeqCst), 1);
+
+        // 5th session sees total_sessions_opened == 4 >= 4 -> marks shard 1 draining, spawns shard 2.
+        let mut h5 = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        h5.spawn(&spec_for("cap-5", None)).unwrap();
+        assert_eq!(record.spawns.load(Ordering::SeqCst), 2);
+        let detailed = pool.lock().unwrap().detailed_stats();
+        assert_eq!(detailed.daemons, 2);
+        assert_eq!(detailed.sessions, 2);
+        assert_eq!(detailed.draining_daemons, 1);
+
+        // Active sibling h1 blocks reaping and finishes its turn cleanly on shard 1.
+        assert_eq!(reap_idle_in_pool(&pool, Duration::from_secs(3600)), 0);
+        h1.write_turn("finish before drain").unwrap();
+        let ev1 = drain_until_turn_ended(&mut h1);
+        assert!(ev1
+            .iter()
+            .any(|ev| matches!(ev, TransportEvent::Text(t) if t.contains("finish before drain"))));
+
+        // Once h1 stops (leases == 0), draining shard 1 reaps immediately regardless of idle timeout!
+        h1.stop().unwrap();
+        assert_eq!(reap_idle_in_pool(&pool, Duration::from_secs(3600)), 1);
+        assert_eq!(pool.lock().unwrap().stats(), (1, 1));
+        h5.stop().unwrap();
+        assert_eq!(reap_idle_in_pool(&pool, Duration::ZERO), 1);
+
+        // 2. RSS soft limit = 256 MiB
+        assert!(query_process_rss_mb(0).is_none());
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        assert!(query_process_rss_mb(std::process::id()).is_some());
+
+        let rss_record = MockServerRecord::new();
+        let rss_spawner = MockAgyAcpSpawner::new(Arc::clone(&rss_record), false);
+        let rss_pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_limits(
+            rss_spawner, 5, 36, 256,
+        )));
+
+        let mut r1 = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&rss_pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        r1.spawn(&spec_for("rss-1", None)).unwrap();
+        let key = pool_key_for(None, &[]);
+        rss_pool.lock().unwrap().set_rss_mb_for_test(&key, Some(512));
+
+        let mut r2 = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&rss_pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        r2.spawn(&spec_for("rss-2", None)).unwrap();
+        assert_eq!(rss_record.spawns.load(Ordering::SeqCst), 2);
+        let rss_stats = rss_pool.lock().unwrap().detailed_stats();
+        assert_eq!(rss_stats.draining_daemons, 1);
+        assert!(rss_stats.total_rss_mb >= 512);
+
+        r1.write_turn("still works under drain").unwrap();
+        let ev_r1 = drain_until_turn_ended(&mut r1);
+        assert!(ev_r1
+            .iter()
+            .any(|ev| matches!(ev, TransportEvent::Text(t) if t.contains("still works under drain"))));
+
+        r1.stop().unwrap();
+        assert_eq!(reap_idle_in_pool(&rss_pool, Duration::from_secs(3600)), 1);
+        assert_eq!(rss_pool.lock().unwrap().stats(), (1, 1));
+        r2.stop().unwrap();
+        assert_eq!(reap_idle_in_pool(&rss_pool, Duration::ZERO), 1);
+    }
+
+    #[test]
+    fn wait_for_events_notify_wakes_on_pushed_event_and_parse_agy_acp_value_matches() {
+        let record = MockServerRecord::new();
+        let spawner = MockAgyAcpSpawner::new(Arc::clone(&record), false);
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(spawner)));
+
+        let mut handle = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        handle.spawn(&spec_for("notify-1", None)).unwrap();
+
+        let mailbox = Arc::clone(handle.mailbox.as_ref().unwrap());
+        let event_cv = Arc::clone(handle.event_cv.as_ref().unwrap());
+
+        // Pre-queued event returns immediately without waiting the full 2s timeout.
+        mailbox
+            .lock()
+            .unwrap()
+            .events
+            .push_back(TransportEvent::Text("prequeued".to_string()));
+        let t0 = Instant::now();
+        handle.wait_for_events_notify(Duration::from_secs(2));
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert_eq!(
+            handle.drain(),
+            vec![TransportEvent::Text("prequeued".to_string())]
+        );
+
+        // Background push wakes wait_for_events_notify well before the 3s timeout.
+        let mb_for_pusher = Arc::clone(&mailbox);
+        let cv_for_pusher = Arc::clone(&event_cv);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            let pusher = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                {
+                    let mut mb = mb_for_pusher.lock().unwrap();
+                    mb.events
+                        .push_back(TransportEvent::Text("woke-up".to_string()));
+                }
+                cv_for_pusher.notify_all();
+            });
+            handle.wait_for_events_notify(Duration::from_secs(3));
+            pusher.join().unwrap();
+        });
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            handle.drain(),
+            vec![TransportEvent::Text("woke-up".to_string())]
+        );
+        handle.stop().unwrap();
+
+        // Single-pass parse_agy_acp_value parity with parse_agy_acp_line.
+        let sample = r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":8}}}"#;
+        let val: Value = serde_json::from_str(sample).unwrap();
+        assert_eq!(
+            parse_agy_acp_value(&val, sample, Some(7)),
+            parse_agy_acp_line(sample, Some(7))
+        );
+
+        // Pool limit env parsers clamp cleanly to bounded intervals.
+        assert_eq!(parse_clamped_usize(None, 5, 1, 16), 5);
+        assert_eq!(parse_clamped_usize(Some("0"), 5, 1, 16), 1);
+        assert_eq!(parse_clamped_usize(Some("99"), 5, 1, 16), 16);
+        assert_eq!(parse_clamped_usize(Some("bad"), 36, 4, 256), 36);
+        assert_eq!(parse_clamped_usize(Some("2"), 36, 4, 256), 4);
+        assert_eq!(parse_clamped_usize(Some("512"), 36, 4, 256), 256);
+        assert_eq!(parse_clamped_u64(Some("64"), 768, 128, 4096), 128);
+        assert_eq!(parse_clamped_u64(Some("8192"), 768, 128, 4096), 4096);
     }
 }

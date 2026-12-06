@@ -3,7 +3,7 @@ use crate::chat::threads::{
     upsert_item,
 };
 use crate::chat::utils::now_ms;
-use crate::persist::{notifications, persist, threads};
+use crate::persist::{notifications, persist_async, threads};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -121,9 +121,18 @@ pub fn handle_stream_json_line(thread_id: &str, run_id: &str, assistant_id: &str
     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
         return false;
     };
+    handle_stream_json_value(thread_id, run_id, assistant_id, trimmed, &val)
+}
 
-    if let Some(parent_id) = extract_parent_subagent_id(&val) {
-        if crate::chat::subagents::ingest_nested_subagent_frame(thread_id, run_id, &parent_id, &val) {
+pub fn handle_stream_json_value(
+    thread_id: &str,
+    run_id: &str,
+    assistant_id: &str,
+    raw_trimmed: &str,
+    val: &Value,
+) -> bool {
+    if let Some(parent_id) = extract_parent_subagent_id(val) {
+        if crate::chat::subagents::ingest_nested_subagent_frame(thread_id, run_id, &parent_id, val) {
             return true;
         }
     }
@@ -208,7 +217,7 @@ pub fn handle_stream_json_line(thread_id: &str, run_id: &str, assistant_id: &str
         }
     }
 
-    if apply_known_turn_pipeline(thread_id, run_id, assistant_id, &val) {
+    if apply_known_turn_pipeline(thread_id, run_id, assistant_id, val) {
         return true;
     }
 
@@ -269,7 +278,7 @@ pub fn handle_stream_json_line(thread_id: &str, run_id: &str, assistant_id: &str
         }
     }
 
-    if let Some(acp_event) = crate::acp::parse_acp_stream_line(thread_id, run_id, trimmed) {
+    if let Some(acp_event) = crate::acp::parse_acp_stream_value(thread_id, run_id, raw_trimmed, val) {
         match acp_event {
             crate::acp::AcpStreamEvent::Init { conversation_id, model } => {
                 if !conversation_id.is_empty() {
@@ -282,7 +291,7 @@ pub fn handle_stream_json_line(thread_id: &str, run_id: &str, assistant_id: &str
                         touch(thread);
                     }
                     drop(items);
-                    persist();
+                    persist_async();
                 }
                 return true;
             }
@@ -375,7 +384,7 @@ pub fn handle_stream_json_line(thread_id: &str, run_id: &str, assistant_id: &str
                     }
                 }
                 crate::chat::subagents::sync_child_thread_to_parent(thread_id);
-                persist();
+                persist_async();
                 crate::notifications::emit_notifications_updated();
                 return true;
             }
@@ -452,7 +461,7 @@ pub fn handle_stream_json_line(thread_id: &str, run_id: &str, assistant_id: &str
                         touch(thread);
                     }
                 }
-                persist();
+                persist_async();
                 crate::chat::subagents::reconcile_antigravity_subagents_for_thread(
                     thread_id,
                     Some(run_id),
@@ -619,14 +628,22 @@ pub fn record_turn_failure(thread_id: &str, failure: &crate::chat::normalize::Tu
         touch(thread);
     }
     drop(items);
-    persist();
+    persist_async();
 }
 
-fn should_discard_unhandled_json_line(line: &str) -> bool {
+fn process_pipe_line(line: &str, thread_id: &str, run_id: &str, assistant_id: &str) {
     let trimmed = line.trim();
-    trimmed.starts_with('{')
-        && trimmed.ends_with('}')
-        && matches!(serde_json::from_str::<Value>(trimmed), Ok(Value::Object(_)))
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if !handle_stream_json_value(thread_id, run_id, assistant_id, trimmed, &val)
+                && !val.is_object()
+            {
+                emit_deltas(thread_id, run_id, assistant_id, line);
+            }
+            return;
+        }
+    }
+    emit_deltas(thread_id, run_id, assistant_id, line);
 }
 
 pub fn read_pipe(mut pipe: impl Read, thread_id: &str, run_id: &str, assistant_id: &str) {
@@ -642,20 +659,12 @@ pub fn read_pipe(mut pipe: impl Read, thread_id: &str, run_id: &str, assistant_i
         while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line_bytes);
-            if !handle_stream_json_line(thread_id, run_id, assistant_id, &line)
-                && !should_discard_unhandled_json_line(&line)
-            {
-                emit_deltas(thread_id, run_id, assistant_id, &line);
-            }
+            process_pipe_line(&line, thread_id, run_id, assistant_id);
         }
     }
     if !pending.is_empty() {
         let text = String::from_utf8_lossy(&pending);
-        if !handle_stream_json_line(thread_id, run_id, assistant_id, &text)
-            && !should_discard_unhandled_json_line(&text)
-        {
-            emit_deltas(thread_id, run_id, assistant_id, &text);
-        }
+        process_pipe_line(&text, thread_id, run_id, assistant_id);
     }
 }
 
@@ -749,7 +758,7 @@ pub fn open_headless_permission(thread_id: &str, run_id: &str, permission: &str)
             }
         }
     }
-    persist();
+    persist_async();
     crate::notifications::emit_notifications_updated();
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
 }
@@ -1237,5 +1246,85 @@ mod tests {
         let drained = take_run_stderr(&rid);
         assert_eq!(drained.len(), 16_000);
         assert!(!stderr_ring().lock().unwrap().contains_key(&rid));
+    }
+
+    #[test]
+    fn handle_stream_json_value_and_read_pipe_single_pass_parity() {
+        use super::super::state::TurnRun;
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("sj-val-th-{uid}");
+        let rid = format!("sj-val-run-{uid}");
+        let aid = format!("sj-val-asst-{uid}");
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "status": "running",
+                "items": [{ "id": aid, "kind": "assistant", "text": "", "streaming": true }],
+            }));
+        }
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), rid.clone());
+            live.runs.insert(
+                rid.clone(),
+                TurnRun {
+                    revision: "rev".into(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: aid.clone(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: now_ms(),
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: HashMap::new(),
+                },
+            );
+        }
+
+        let raw_init = r#"{"event":"init","init":{"conversation_id":"cid-single-pass","model":"gemini-4"}}"#;
+        let init_val: Value = serde_json::from_str(raw_init).unwrap();
+        assert!(handle_stream_json_value(&tid, &rid, &aid, raw_init, &init_val));
+
+        let payload = concat!(
+            r#"{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"Hello single pass"}}"#,
+            "\n",
+            r#"{"unrecognized_json_object":true}"#,
+            "\n"
+        );
+        read_pipe(Cursor::new(payload.as_bytes()), &tid, &rid, &aid);
+
+        let asst_text = live_turns()
+            .lock()
+            .unwrap()
+            .runs
+            .get(&rid)
+            .map(|r| r.assistant_text.clone())
+            .unwrap_or_default();
+        assert_eq!(asst_text, "Hello single pass");
+
+        let stored_cid = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t.get("providerSessionId").and_then(Value::as_str))
+            .map(str::to_string);
+        assert_eq!(stored_cid.as_deref(), Some("cid-single-pass"));
+
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&rid);
+            live.by_thread.remove(&tid);
+        }
+        threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
     }
 }

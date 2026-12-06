@@ -68,6 +68,19 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
     }
 
     let val = serde_json::from_str::<Value>(trimmed).ok()?;
+    parse_acp_stream_value(thread_id, run_id, trimmed, &val)
+}
+
+/// Parses an already-deserialized JSON stream object without re-running `serde_json::from_str`.
+pub fn parse_acp_stream_value(
+    thread_id: &str,
+    run_id: &str,
+    trimmed_line: &str,
+    val: &Value,
+) -> Option<AcpStreamEvent> {
+    if !val.is_object() {
+        return None;
+    }
 
     // 1. Check for stream-json format from agy (`"event": ...`)
     if let Some(event) = val.get("event").and_then(|v| v.as_str()) {
@@ -120,7 +133,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                         });
                     }
                     return Some(AcpStreamEvent::Raw {
-                        line: trimmed.to_string(),
+                        line: trimmed_line.to_string(),
                     });
                 } else if step_type == "thought" || step_type == "reasoning" {
                     let text = su
@@ -262,7 +275,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                     });
                 }
                 return Some(AcpStreamEvent::Raw {
-                    line: trimmed.to_string(),
+                    line: trimmed_line.to_string(),
                 });
             }
             "result" => {
@@ -314,7 +327,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                             .get("text")
                             .or_else(|| update.pointer("/content/text"))
                             .and_then(|v| v.as_str())?;
-                        return Some(clean_content_delta_or_raw(text, trimmed));
+                        return Some(clean_content_delta_or_raw(text, trimmed_line));
                     }
                     "thought_delta" | "agent_thought_chunk" => {
                         let text = update
@@ -364,7 +377,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                     }
                     "usage_update" | "tool_call_content_chunk" => {
                         return Some(AcpStreamEvent::Raw {
-                            line: line.to_string(),
+                            line: trimmed_line.to_string(),
                         });
                     }
                     _ => {}
@@ -431,7 +444,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
 
     // 3. Check for Claude Code / Codex stream-json (`"type": ...`)
     if let Some(msg_type) = val.get("type").and_then(|v| v.as_str()) {
-        if let Some(text) = extract_thought_text(&val) {
+        if let Some(text) = extract_thought_text(val) {
             return Some(AcpStreamEvent::ThoughtDelta {
                 text,
                 is_done: val.get("done").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -442,7 +455,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                     .and_then(|v| v.as_f64()),
             });
         }
-        if thought_frame_without_text(&val) {
+        if thought_frame_without_text(val) {
             return Some(AcpStreamEvent::UnknownFrame {
                 message: format!("Unrecognized {msg_type} frame"),
             });
@@ -484,7 +497,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                     .or_else(|| val.pointer("/part/text"))
                     .or_else(|| val.get("text"))
                     .and_then(|v| v.as_str())?;
-                return Some(clean_content_delta_or_raw(text, trimmed));
+                return Some(clean_content_delta_or_raw(text, trimmed_line));
             }
             "thinking" | "reasoning" => {
                 let text = val
@@ -517,7 +530,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                             .and_then(|v| v.as_str());
                         if let Some(t) = text {
                             if !t.is_empty() {
-                                return Some(clean_content_delta_or_raw(t, trimmed));
+                                return Some(clean_content_delta_or_raw(t, trimmed_line));
                             }
                         }
                     } else if item_type == "reasoning" {
@@ -681,7 +694,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
             }
             "tool_use" | "tool_call" | "tool-call" | "tool-use" => {
                 let part = val.get("part");
-                let src = part.unwrap_or(&val);
+                let src = part.unwrap_or(val);
                 let tool_id = src
                     .get("callID")
                     .or_else(|| src.get("callId"))
@@ -740,7 +753,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
             }
             "tool_result" | "tool-result" | "tool_output" | "tool-output" => {
                 let part = val.get("part");
-                let src = part.unwrap_or(&val);
+                let src = part.unwrap_or(val);
                 let tool_id = src
                     .get("callID")
                     .or_else(|| src.get("callId"))
@@ -782,7 +795,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
                     || response_indicates_failure("", Some(src), None, output.as_deref())
-                    || response_indicates_failure("", Some(&val), None, None);
+                    || response_indicates_failure("", Some(val), None, None);
                 let status = if is_error { "failed" } else { "completed" };
                 let parent_tool_use_id = src
                     .get("parent_tool_use_id")
@@ -863,7 +876,7 @@ pub fn parse_acp_stream_line(thread_id: &str, run_id: &str, line: &str) -> Optio
                             "text" => {
                                 if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
                                     if !text.is_empty() {
-                                        return Some(clean_content_delta_or_raw(text, trimmed));
+                                        return Some(clean_content_delta_or_raw(text, trimmed_line));
                                     }
                                 }
                             }
@@ -1011,4 +1024,34 @@ pub fn format_acp_approval_response_with_wire(
 /// Formats an approval response payload to write to the child process `stdin` via JSON-RPC 2.0 / ACP.
 pub fn format_acp_approval_response(request_id: &str, decision: &str) -> String {
     format_acp_approval_response_with_wire(request_id, decision, None, &[])
+}
+
+#[cfg(test)]
+mod stream_value_tests {
+    use super::*;
+
+    #[test]
+    fn parse_acp_stream_value_matches_parse_acp_stream_line_without_reparsing() {
+        let frames = [
+            r#"{"event":"init","init":{"conversation_id":"cid-1","model":"gemini-4"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","text_delta":"hello"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":3,"step_type":"thought","detail":"thinking","state":"DONE","duration_seconds":0.4}}"#,
+            r#"{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":10,"output_tokens":20},"duration_seconds":1.2}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"acp chunk"}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":5}}}"#,
+            r#"{"type":"item.completed","item":{"type":"command_execution","id":"cmd-9","command":"cargo test","output":"ok","exit_code":0}}"#,
+        ];
+        for raw in frames {
+            let val: Value = serde_json::from_str(raw).unwrap();
+            let from_line = parse_acp_stream_line("th-1", "run-1", raw);
+            let from_val = parse_acp_stream_value("th-1", "run-1", raw, &val);
+            assert_eq!(
+                format!("{from_val:?}"),
+                format!("{from_line:?}"),
+                "parse_acp_stream_value parity failed for {raw}"
+            );
+        }
+        assert!(parse_acp_stream_value("th-1", "run-1", "[]", &json!([])).is_none());
+        assert!(parse_acp_stream_value("th-1", "run-1", "null", &Value::Null).is_none());
+    }
 }

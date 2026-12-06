@@ -499,6 +499,12 @@ pub trait SessionTransport: fmt::Debug + Send {
     fn is_multiplexed(&self) -> bool {
         false
     }
+    /// Returns a lock-free waiter closure blocking until new events arrive in
+    /// this transport's mailbox or `timeout` elapses, without holding any
+    /// `SessionManager` or `ManagedSession` mutex during the wait.
+    fn event_waiter(&self) -> Option<Arc<dyn Fn(std::time::Duration) + Send + Sync>> {
+        None
+    }
     /// Returns the persistent controls configured for this transport, if any.
     fn controls(&self) -> Option<PersistentControls> {
         None

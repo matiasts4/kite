@@ -170,6 +170,7 @@ Cross-provider subagents (`--via thread` & `kite_subagent_*` MCP tools):
 - Parallel fan-out without `--wait`: launch multiple child threads (use `--workspace share` or `branch` for isolated git worktrees when editing files concurrently; `inherit` shares the workspace), then wait and inspect:
   kite dispatch wait thread:<id>   # or: kite dispatch wait --children all
   kite dispatch read thread:<id> --last
+- Compact handoffs (`kite_ctx` + `<<ccr:HASH>>`): avoid pasting bulky file dumps, diffs, or full logs into subagent prompts or board messages. Store large artifacts once with `kite_ctx` `action=\"share_put\"` (`key`, `content`, `scope=\"workspace\"|\"session\"`) or pass `<<ccr:HASH>>` handles, then pull only needed slices via `kite_ctx` (`share_get`, `ccr_retrieve`), `kite_batch_search`, `kite_outline`, `kite_read_slices`, `kite_run_checks`, or `kite_diff`.
 
 Cross-provider swarm (`kite dispatch swarm`):
 - Coordinate multi-agent teams across providers/models on a monotonic `#seq` board:
@@ -204,7 +205,7 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent teammate send --target <agent_id|name> --message \"<text>\"` (requires `allowAgentMessaging`)
 - `kite agent teammate delegate --target <agent_id|name> --task \"<task>\" [--wait] [--timeout-ms <ms>]` (requires `allowAgentMessaging`)
 - `kite agent tasks <list|get|create|update|move_state> ...` (`kite_tasks`)
-- `kite agent ctx <read_compact|search|share_put|share_get|ccr_retrieve> ...` (`kite_ctx`)
+- `kite agent ctx <read_compact|search|share_put|share_get|ccr_retrieve> ...` (`kite_ctx`; standardize cross-agent handoffs with `share_put`/`share_get` keys and `<<ccr:HASH>>` refs alongside `kite_batch_search`, `kite_outline`, `kite_read_slices`, and `kite_run_checks`)
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
 - `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume|receipt> ...` (`kite_browser`; built-in `--role browser` subagent uses lightweight routing + Kite's embedded RightDock browser with 1-turn `open` snapshots, `kite-ctx` AX diffs, Set-of-Mark screenshots, and 0-token replay recipes)
 - `kite android <discover|emulator|open|launch|snapshot|act|batch|save_recipe|replay|screenshot|logs|errors|takeover|resume|receipt> ...` (`kite_android`; built-in `--role android` subagent reuses lightweight routing + Device Hub mirroring with 1-turn `open` layout compression, `@aN`/`#N` targets, logcat crushing, and replay recipes)
@@ -386,7 +387,8 @@ When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
   - `kite_subagent_read` (`target:\"thread:<id>\"`, `last:true`)
   - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel`, `members`)
   - Native Antigravity `/swarm`: on explicit `/swarm`, use native `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`; use `kite_swarm` for cross-provider swarms.
-  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser`, `kite_android`, `kite_show` (render KPIs/charts/tables/diagrams in RightDock Show)
+  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
+  - Handoffs: `kite_ctx` `share_put`/`share_get` + `<<ccr:HASH>>` vs dumps.
 - CLI:
   - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (`--task`/`--count`)
   - `kite dispatch send thread:<id> \"<task>\" --wait`
@@ -451,6 +453,27 @@ mod tests {
         assert!(manual.contains("kite_swarm"));
         assert!(manual.contains("kite dispatch swarm"));
         assert!(manual.contains("instead of `kite_swarm`"));
+    }
+
+    #[test]
+    fn thread_rules_and_manual_standardize_compact_ctx_handoffs_within_budget() {
+        let settings = crate::subagent_settings::SubagentSettings::default();
+        let rules = compose_thread_rules_markdown_with(&settings, &[]);
+        assert!(rules.contains("share_put"));
+        assert!(rules.contains("share_get"));
+        assert!(rules.contains("<<ccr:HASH>>"));
+        assert!(
+            rules.len() < 2048,
+            "thread rules markdown must stay under 2 KB, got {} bytes",
+            rules.len()
+        );
+
+        let manual = compose_manual_with(&settings, &[]);
+        assert!(manual.contains("share_put"));
+        assert!(manual.contains("share_get"));
+        assert!(manual.contains("<<ccr:HASH>>"));
+        assert!(manual.contains("kite_batch_search"));
+        assert!(manual.contains("kite_read_slices"));
     }
 }
 

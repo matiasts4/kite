@@ -101,6 +101,8 @@ pub struct BatchSearchRequest {
     #[serde(default)]
     pub max_bytes: Option<usize>,
     #[serde(default)]
+    pub fresh: Option<bool>,
+    #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
     pub agent: Option<String>,
@@ -170,13 +172,91 @@ pub fn execute_batch_search(
     }
 
     let base_cwd = resolve_base_cwd(req.cwd.as_deref());
+    let fresh = req.fresh.unwrap_or(false);
+    let session_id = non_empty_or(req.session_id.as_deref(), "default");
+    let agent = non_empty_or(req.agent.as_deref(), "unknown");
+    let provider = non_empty_or(req.provider.as_deref(), "unknown");
+    let model = non_empty_or(req.model.as_deref(), "unknown");
+
+    let cache_ctx = if let Some(eng) = engine {
+        crate::shared_ctx::resolve_workspace_tree_fingerprint(&base_cwd).and_then(
+            |(ws_root, fingerprint)| {
+                let all_inside = req.queries.iter().all(|q| {
+                    let target = resolve_target_path(&base_cwd, q.path.as_deref());
+                    crate::shared_ctx::is_path_within_workspace(&target, &ws_root)
+                });
+                if all_inside {
+                    let canonical_args =
+                        canonical_batch_search_args(&base_cwd, &req.queries, max_bytes);
+                    Some((eng, ws_root, fingerprint, canonical_args))
+                } else {
+                    None
+                }
+            },
+        )
+    } else {
+        None
+    };
+
+    if !fresh {
+        if let Some((eng, ref ws_root, ref fingerprint, ref canonical_args)) = cache_ctx {
+            if let Ok(Some(hit)) = eng.shared().get_tool_cache(
+                ws_root,
+                fingerprint,
+                "kite_batch_search",
+                canonical_args,
+            ) {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let delivered_bytes = hit.compressed_output.len();
+                let raw_bytes = if let Some(ref h) = hit.ccr_hash {
+                    eng.store()
+                        .with_conn(|conn| {
+                            let len: Option<i64> = conn
+                                .query_row(
+                                    "SELECT LENGTH(CAST(original_text AS BLOB)) FROM ccr_entries WHERE hash = ?1",
+                                    rusqlite::params![h],
+                                    |r| r.get(0),
+                                )
+                                .ok();
+                            Ok(len.map(|v| v.max(0) as usize))
+                        })
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| hit.raw_tokens.saturating_mul(4).max(delivered_bytes))
+                } else {
+                    delivered_bytes
+                };
+                let _ = eng.shared().record_tool_cache_hit(
+                    eng.ledger(),
+                    &hit,
+                    &session_id,
+                    &agent,
+                    &provider,
+                    &model,
+                    "search",
+                    "kite_batch_search",
+                    Some(estimate_tokens(&hit.compressed_output)),
+                    elapsed_ms,
+                );
+                return BatchSearchResponse {
+                    text: hit.compressed_output,
+                    query_count: req.queries.len(),
+                    raw_bytes,
+                    delivered_bytes,
+                    ccr_hash: hit.ccr_hash,
+                    elapsed_ms,
+                };
+            }
+        }
+    }
+
     let total = req.queries.len();
-    let results: Vec<Mutex<Option<String>>> = (0..total).map(|_| Mutex::new(None)).collect();
+    let results: Vec<Mutex<Option<(String, bool)>>> = (0..total).map(|_| Mutex::new(None)).collect();
     let next_idx = AtomicUsize::new(0);
     let workers = total.min(MAX_BATCH_CONCURRENCY);
 
     if workers <= 1 {
-        let out = run_single_query(&base_cwd, &req.queries[0]);
+        let out = run_single_query_tracked(&base_cwd, &req.queries[0]);
         *results[0].lock().unwrap() = Some(out);
     } else {
         std::thread::scope(|scope| {
@@ -186,7 +266,7 @@ pub fn execute_batch_search(
                     if idx >= total {
                         break;
                     }
-                    let out = run_single_query(&base_cwd, &req.queries[idx]);
+                    let out = run_single_query_tracked(&base_cwd, &req.queries[idx]);
                     if let Ok(mut slot) = results[idx].lock() {
                         *slot = Some(out);
                     }
@@ -195,6 +275,7 @@ pub fn execute_batch_search(
         });
     }
 
+    let mut any_timed_out = false;
     let sections: Vec<(String, String)> = req
         .queries
         .iter()
@@ -207,11 +288,14 @@ pub fn execute_batch_search(
                 item.query_type,
                 compact_label_pattern(&item.pattern)
             );
-            let body = results[idx]
+            let (body, timed_out) = results[idx]
                 .lock()
                 .ok()
                 .and_then(|mut g| g.take())
-                .unwrap_or_else(|| "[error: query worker did not complete]".to_string());
+                .unwrap_or_else(|| ("[error: query worker did not complete]".to_string(), true));
+            if timed_out {
+                any_timed_out = true;
+            }
             (label, body)
         })
         .collect();
@@ -265,14 +349,28 @@ pub fn execute_batch_search(
         }
     };
 
+    if !any_timed_out {
+        if let Some((eng, ref ws_root, ref fingerprint, ref canonical_args)) = cache_ctx {
+            let _ = eng.shared().put_tool_cache_prebuilt_with_ccr(
+                ws_root,
+                fingerprint,
+                "kite_batch_search",
+                canonical_args,
+                &final_text,
+                estimate_tokens(&raw_combined),
+                ccr_hash.as_deref(),
+            );
+        }
+    }
+
     let elapsed_ms = started.elapsed().as_millis() as u64;
 
     if let Some(eng) = engine {
         let _ = eng.ledger().record(&LedgerEventInput {
-            session_id: non_empty_or(req.session_id.as_deref(), "default"),
-            agent: non_empty_or(req.agent.as_deref(), "unknown"),
-            provider: non_empty_or(req.provider.as_deref(), "unknown"),
-            model: non_empty_or(req.model.as_deref(), "unknown"),
+            session_id,
+            agent,
+            provider,
+            model,
             category: "search".to_string(),
             command_or_tool: "kite_batch_search".to_string(),
             raw_tokens: estimate_tokens(&raw_combined),
@@ -291,6 +389,60 @@ pub fn execute_batch_search(
         ccr_hash,
         elapsed_ms,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BATCH_SEARCH_EXEC_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_batch_search_exec_count() {
+    BATCH_SEARCH_EXEC_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn batch_search_exec_count() -> usize {
+    BATCH_SEARCH_EXEC_COUNT.with(|c| c.get())
+}
+
+fn canonical_batch_search_args(
+    base_cwd: &Path,
+    queries: &[SearchQueryItem],
+    max_bytes: usize,
+) -> String {
+    let norm_cwd = crate::shared_ctx::canonical_workspace_root(base_cwd);
+    let norm_queries: Vec<serde_json::Value> = queries
+        .iter()
+        .map(|q| {
+            let target = resolve_target_path(base_cwd, q.path.as_deref());
+            let norm_target = crate::shared_ctx::canonical_workspace_root(&target);
+            let norm_mode = q
+                .output_mode
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "content".to_string());
+            serde_json::json!({
+                "type": q.query_type.trim().to_ascii_lowercase(),
+                "pattern": q.pattern,
+                "target": norm_target,
+                "glob": q.glob.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                "file_type": q.file_type.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()),
+                "multiline": q.multiline.unwrap_or(false),
+                "output_mode": norm_mode,
+                "sort_by": q.sort_by.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()),
+                "case_sensitive": q.case_sensitive,
+                "context_lines": q.context_lines.map(|c| c.min(20)).filter(|&c| c > 0),
+                "max_results": q.max_results,
+            })
+        })
+        .collect();
+    crate::shared_ctx::canonical_json_string(&serde_json::json!({
+        "cwd": norm_cwd,
+        "max_bytes": max_bytes,
+        "queries": norm_queries,
+    }))
 }
 
 fn non_empty_or(opt: Option<&str>, fallback: &str) -> String {
@@ -338,38 +490,46 @@ fn resolve_target_path(base_cwd: &Path, query_path: Option<&str>) -> PathBuf {
     }
 }
 
-fn run_single_query(base_cwd: &Path, item: &SearchQueryItem) -> String {
+fn run_single_query_tracked(base_cwd: &Path, item: &SearchQueryItem) -> (String, bool) {
+    #[cfg(test)]
+    BATCH_SEARCH_EXEC_COUNT.with(|c| c.set(c.get() + 1));
+
     let target = resolve_target_path(base_cwd, item.path.as_deref());
     if !target.exists() {
-        return format!("Path not found: {}", target.display());
+        return (format!("Path not found: {}", target.display()), false);
     }
     let kind = item.query_type.trim().to_ascii_lowercase();
     match kind.as_str() {
         "text" => execute_text_or_regex(&target, item, false),
         "regex" => execute_text_or_regex(&target, item, true),
-        "glob" => execute_glob_query(&target, item),
-        "fuzzy" => execute_fuzzy_query(&target, item),
+        "glob" => (execute_glob_query(&target, item), false),
+        "fuzzy" => (execute_fuzzy_query(&target, item), false),
         "git" => execute_git_query(&target, item),
         "codegraph" => execute_codegraph_query(&target, item),
-        other => format!("Unsupported query type '{other}' (expected text|regex|glob|fuzzy|git|codegraph)"),
+        other => (
+            format!("Unsupported query type '{other}' (expected text|regex|glob|fuzzy|git|codegraph)"),
+            false,
+        ),
     }
 }
 
-fn execute_text_or_regex(target: &Path, item: &SearchQueryItem, is_regex: bool) -> String {
+fn execute_text_or_regex(target: &Path, item: &SearchQueryItem, is_regex: bool) -> (String, bool) {
     if item.pattern.is_empty() {
-        return "Empty search pattern.".to_string();
+        return ("Empty search pattern.".to_string(), false);
     }
     let sort_mtime = item.sort_by.as_deref() == Some("mtime");
     // When sorting by mtime in content mode, pure-Rust or rg --sortr modified handles it.
     match try_ripgrep(target, item, is_regex, sort_mtime) {
-        Ok(out) => out,
-        Err(RgFallback::NotAvailable) => search_text_or_regex_rust(target, item, is_regex),
-        Err(RgFallback::Error(msg)) => msg,
+        Ok(out) => (out, false),
+        Err(RgFallback::NotAvailable) => (search_text_or_regex_rust(target, item, is_regex), false),
+        Err(RgFallback::TimedOut(msg)) => (msg, true),
+        Err(RgFallback::Error(msg)) => (msg, false),
     }
 }
 
 enum RgFallback {
     NotAvailable,
+    TimedOut(String),
     Error(String),
 }
 
@@ -452,6 +612,7 @@ fn try_ripgrep(
     let (code, stdout, stderr) = match run_command_bounded(cmd, DEFAULT_CMD_TIMEOUT_MS) {
         Ok(res) => res,
         Err(CmdExecError::SpawnNotFound) => return Err(RgFallback::NotAvailable),
+        Err(CmdExecError::TimedOut(e)) => return Err(RgFallback::TimedOut(e)),
         Err(CmdExecError::Other(e)) => return Err(RgFallback::Error(e)),
     };
 
@@ -748,10 +909,10 @@ fn score_subsequence(lower_path: &str, lower_base: &str, token: &str) -> Option<
     Some(score)
 }
 
-fn execute_git_query(target: &Path, item: &SearchQueryItem) -> String {
+fn execute_git_query(target: &Path, item: &SearchQueryItem) -> (String, bool) {
     let argv = match validate_readonly_git_args(&item.pattern) {
         Ok(args) => args,
-        Err(reason) => return format!("[rejected: {reason}]"),
+        Err(reason) => return (format!("[rejected: {reason}]"), false),
     };
 
     let work_dir = if target.is_file() {
@@ -774,11 +935,14 @@ fn execute_git_query(target: &Path, item: &SearchQueryItem) -> String {
         Ok((code, stdout, stderr)) => {
             if code != 0 {
                 let err = stderr.trim();
-                return if err.is_empty() {
-                    format!("git exited with code {code}")
-                } else {
-                    format!("git error: {err}")
-                };
+                return (
+                    if err.is_empty() {
+                        format!("git exited with code {code}")
+                    } else {
+                        format!("git error: {err}")
+                    },
+                    false,
+                );
             }
             let max_lines = item
                 .max_results
@@ -786,18 +950,19 @@ fn execute_git_query(target: &Path, item: &SearchQueryItem) -> String {
                 .clamp(1, 500);
             let lines: Vec<&str> = stdout.lines().take(max_lines).collect();
             if lines.is_empty() {
-                "(clean / no output)".to_string()
+                ("(clean / no output)".to_string(), false)
             } else {
                 let total = stdout.lines().count();
                 let mut out = lines.join("\n");
                 if total > max_lines {
                     out.push_str(&format!("\n... ({total} total lines, capped at {max_lines})"));
                 }
-                out
+                (out, false)
             }
         }
-        Err(CmdExecError::SpawnNotFound) => "git binary not found in PATH.".to_string(),
-        Err(CmdExecError::Other(msg)) => msg,
+        Err(CmdExecError::SpawnNotFound) => ("git binary not found in PATH.".to_string(), false),
+        Err(CmdExecError::TimedOut(msg)) => (msg, true),
+        Err(CmdExecError::Other(msg)) => (msg, false),
     }
 }
 
@@ -981,20 +1146,23 @@ fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn execute_codegraph_query(target: &Path, item: &SearchQueryItem) -> String {
+fn execute_codegraph_query(target: &Path, item: &SearchQueryItem) -> (String, bool) {
     let target_dir = if target.is_file() {
         target.parent().unwrap_or(target)
     } else {
         target
     };
     if !target_dir.join(".codegraph").exists() {
-        return format!(
-            "[codegraph unavailable: no .codegraph index in {}; use text/regex/glob queries]",
-            target_dir.display()
+        return (
+            format!(
+                "[codegraph unavailable: no .codegraph index in {}; use text/regex/glob queries]",
+                target_dir.display()
+            ),
+            false,
         );
     }
     if item.pattern.trim().is_empty() {
-        return "Empty codegraph query pattern.".to_string();
+        return ("Empty codegraph query pattern.".to_string(), false);
     }
 
     let mut cmd = Command::new("codegraph");
@@ -1009,28 +1177,35 @@ fn execute_codegraph_query(target: &Path, item: &SearchQueryItem) -> String {
         Ok((code, stdout, stderr)) => {
             if code != 0 {
                 let err = stderr.trim();
-                return if err.is_empty() {
-                    format!("[codegraph explore failed with exit code {code}]")
-                } else {
-                    format!("[codegraph explore failed: {err}]")
-                };
+                return (
+                    if err.is_empty() {
+                        format!("[codegraph explore failed with exit code {code}]")
+                    } else {
+                        format!("[codegraph explore failed: {err}]")
+                    },
+                    false,
+                );
             }
             let trimmed = stdout.trim();
             if trimmed.is_empty() {
-                "(no codegraph results)".to_string()
+                ("(no codegraph results)".to_string(), false)
             } else {
-                trimmed.to_string()
+                (trimmed.to_string(), false)
             }
         }
-        Err(CmdExecError::SpawnNotFound) => {
-            "[codegraph unavailable: `codegraph` CLI not found in PATH; use text/regex/glob queries]".to_string()
-        }
-        Err(CmdExecError::Other(msg)) => format!("[codegraph unavailable: {msg}]"),
+        Err(CmdExecError::SpawnNotFound) => (
+            "[codegraph unavailable: `codegraph` CLI not found in PATH; use text/regex/glob queries]"
+                .to_string(),
+            false,
+        ),
+        Err(CmdExecError::TimedOut(msg)) => (format!("[codegraph unavailable: {msg}]"), true),
+        Err(CmdExecError::Other(msg)) => (format!("[codegraph unavailable: {msg}]"), false),
     }
 }
 
 enum CmdExecError {
     SpawnNotFound,
+    TimedOut(String),
     Other(String),
 }
 
@@ -1085,7 +1260,7 @@ fn run_command_bounded(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(CmdExecError::Other(format!(
+                    return Err(CmdExecError::TimedOut(format!(
                         "command timed out after {timeout_ms} ms"
                     )));
                 }
@@ -1607,6 +1782,7 @@ mod tests {
                 agent: Some("tester".to_string()),
                 provider: Some("local".to_string()),
                 model: Some("unit".to_string()),
+                ..Default::default()
             },
         );
 
@@ -1696,5 +1872,218 @@ mod tests {
         assert_eq!(resp.query_count, 8);
         assert_eq!(resp.text.matches("a.txt:1:root_a_signal").count(), 4);
         assert_eq!(resp.text.matches("b.txt:1:external_b_signal").count(), 4);
+    }
+
+    fn init_temp_git_repo() -> TempDir {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "Kite Test"],
+            vec!["config", "user.email", "kite-test@example.com"],
+        ] {
+            let status = Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        }
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/alpha.rs"),
+            "pub fn unique_needle_v1() -> usize {\n    42\n}\n",
+        )
+        .unwrap();
+        for args in [vec!["add", "."], vec!["commit", "-m", "init"]] {
+            let status = Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        }
+        tmp
+    }
+
+    #[test]
+    fn execute_batch_search_caches_across_sessions_and_invalidates_on_dirty_or_fresh() {
+        let parsed: BatchSearchRequest =
+            serde_json::from_str(r#"{"queries":[{"type":"text","pattern":"x"}],"fresh":true}"#)
+                .unwrap();
+        assert_eq!(parsed.fresh, Some(true));
+        let parsed_default: BatchSearchRequest =
+            serde_json::from_str(r#"{"queries":[{"type":"text","pattern":"x"}]}"#).unwrap();
+        assert_eq!(parsed_default.fresh, None);
+
+        let repo = init_temp_git_repo();
+        let root = repo.path();
+        let engine = ContextEngine::open_in_memory().unwrap();
+
+        // 1. Session A misses tool_cache, executes query, and populates cache.
+        reset_batch_search_exec_count();
+        let res_a = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(root.to_string_lossy().into_owned()),
+                queries: vec![make_query("text", "unique_needle_")],
+                session_id: Some("sess-a".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 1);
+        assert!(res_a.text.contains("unique_needle_v1"));
+
+        // 2. Session B with equivalent canonical args (trailing slash + explicit default mode)
+        //    hits tool_cache without executing ripgrep/Rust fallback and records SavingsLedger hit.
+        reset_batch_search_exec_count();
+        let mut q_norm = make_query("TEXT", "unique_needle_");
+        q_norm.output_mode = Some("content".to_string());
+        let res_b = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(format!("{}/.", root.display())),
+                queries: vec![q_norm],
+                max_bytes: Some(DEFAULT_INLINE_MAX_BYTES),
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            batch_search_exec_count(),
+            0,
+            "Session B must reuse cached batch_search output without re-running queries"
+        );
+        assert_eq!(res_b.text, res_a.text);
+        assert_eq!(res_b.raw_bytes, res_a.raw_bytes);
+        let snap_b = engine.ledger().snapshot(Some("sess-b")).unwrap();
+        assert_eq!(snap_b.session.cache_hits, 1);
+
+        // 3. `fresh: Some(true)` bypasses cache lookup and re-runs query.
+        reset_batch_search_exec_count();
+        let res_fresh = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(root.to_string_lossy().into_owned()),
+                queries: vec![make_query("text", "unique_needle_")],
+                fresh: Some(true),
+                session_id: Some("sess-b".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 1);
+        assert!(res_fresh.text.contains("unique_needle_v1"));
+
+        // 4. Dirty tracked edit immediately invalidates workspace fingerprint -> misses cache.
+        fs::write(
+            root.join("src/alpha.rs"),
+            "pub fn unique_needle_v2() -> usize {\n    99\n}\n",
+        )
+        .unwrap();
+        reset_batch_search_exec_count();
+        let res_c = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(root.to_string_lossy().into_owned()),
+                queries: vec![make_query("text", "unique_needle_")],
+                session_id: Some("sess-c".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 1);
+        assert!(res_c.text.contains("unique_needle_v2"));
+        assert!(!res_c.text.contains("unique_needle_v1"));
+
+        // 5. Creating an untracked file immediately invalidates workspace fingerprint too.
+        fs::write(
+            root.join("src/untracked_beta.rs"),
+            "pub fn unique_needle_untracked() {}\n",
+        )
+        .unwrap();
+        reset_batch_search_exec_count();
+        let res_d = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(root.to_string_lossy().into_owned()),
+                queries: vec![make_query("text", "unique_needle_")],
+                session_id: Some("sess-d".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 1);
+        assert!(res_d.text.contains("untracked_beta.rs"));
+
+        // 6. CCR-spilled large search preserves ccr_hash and raw_bytes on cross-session cache hit.
+        let mut big = String::new();
+        for i in 0..250 {
+            big.push_str(&format!("big_cache_needle_{i:03} payload line\n"));
+        }
+        fs::write(root.join("src/big.txt"), &big).unwrap();
+        let mut q_big = make_query("text", "big_cache_needle_");
+        q_big.max_results = Some(250);
+        let big_req_a = BatchSearchRequest {
+            cwd: Some(root.to_string_lossy().into_owned()),
+            queries: vec![q_big.clone()],
+            max_bytes: Some(1_000),
+            session_id: Some("sess-big-a".to_string()),
+            ..Default::default()
+        };
+        let big_a = execute_batch_search(Some(&engine), &big_req_a);
+        assert!(big_a.ccr_hash.is_some());
+        assert!(big_a.raw_bytes > 1_000);
+
+        reset_batch_search_exec_count();
+        let big_b = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                session_id: Some("sess-big-b".to_string()),
+                ..big_req_a
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 0);
+        assert_eq!(big_b.ccr_hash, big_a.ccr_hash);
+        assert_eq!(big_b.raw_bytes, big_a.raw_bytes);
+        assert_eq!(big_b.text, big_a.text);
+        let snap_big_b = engine.ledger().snapshot(Some("sess-big-b")).unwrap();
+        assert_eq!(snap_big_b.session.cache_hits, 1);
+        assert!(snap_big_b.session.tokens_saved > 0);
+
+        // 7. Cross-repo absolute path pointing outside git root is NOT cached under workspace fingerprint.
+        let external = TempDir::new().unwrap();
+        fs::write(external.path().join("ext.txt"), "ext_signal_v1").unwrap();
+        let mut q_ext = make_query("text", "ext_signal_");
+        q_ext.path = Some(external.path().to_string_lossy().into_owned());
+        reset_batch_search_exec_count();
+        let ext_1 = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(root.to_string_lossy().into_owned()),
+                queries: vec![q_ext.clone()],
+                session_id: Some("sess-ext-1".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 1);
+        assert!(ext_1.text.contains("ext_signal_v1"));
+
+        fs::write(external.path().join("ext.txt"), "ext_signal_v2").unwrap();
+        reset_batch_search_exec_count();
+        let ext_2 = execute_batch_search(
+            Some(&engine),
+            &BatchSearchRequest {
+                cwd: Some(root.to_string_lossy().into_owned()),
+                queries: vec![q_ext],
+                session_id: Some("sess-ext-2".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(batch_search_exec_count(), 1);
+        assert!(ext_2.text.contains("ext_signal_v2"));
     }
 }

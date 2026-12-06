@@ -663,6 +663,78 @@ pub fn install_dispatch_integrations_at(home: &std::path::Path, rules_markdown: 
     );
 }
 
+fn format_antigravity_unified_run_command_hook(
+    raw_cmd: &str,
+    fallback_json: Option<&str>,
+) -> String {
+    #[cfg(windows)]
+    {
+        let fb_stmt = match fallback_json {
+            Some(fb) => format!("echo {fb}"),
+            None => "ver >nul".to_string(),
+        };
+        let run_stmt = if let Some(sub_args) = raw_cmd.strip_prefix("kite ") {
+            format!(
+                r#"if exist "%APPDATA%\Kite Code\bin\kite.exe" ("%APPDATA%\Kite Code\bin\kite.exe" {sub_args}) else (where /q kite >nul 2>nul & if errorlevel 1 ({fb_stmt}) else ({raw_cmd}))"#
+            )
+        } else {
+            format!(
+                "where /q kite >nul 2>nul & if errorlevel 1 ({fb_stmt}) else ({raw_cmd})"
+            )
+        };
+        format!(
+            r#"set _K=& (if "%KITE_DISPATCH%"=="1" set _K=1) & (if defined KITE_AGENT_ID set _K=1) & (if not "%KITE_CTX_DISABLED%"=="1" set _K=1) & if defined _K ({run_stmt}) else ({fb_stmt})"#
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let fb_stmt = match fallback_json {
+            Some(fb) => format!("printf '%s\\n' '{fb}'"),
+            None => "true".to_string(),
+        };
+        format!(
+            r#"if [ "$KITE_DISPATCH" = "1" ] || [ -n "$KITE_AGENT_ID" ] || [ "$KITE_CTX_DISABLED" != "1" ]; then if command -v kite >/dev/null 2>&1; then {raw_cmd}; else {fb_stmt}; fi; else {fb_stmt}; fi"#
+        )
+    }
+}
+
+fn build_antigravity_hooks_config() -> Value {
+    let agy_policy_hook_cmd = format_dispatch_hook_command(
+        "kite dispatch hook-subagent --agent antigravity",
+        Some(r#"{"decision":"allow"}"#),
+    );
+    let agy_run_cmd_hook = format_antigravity_unified_run_command_hook(
+        "kite dispatch hook-subagent --agent antigravity --with-ctx-rewrite",
+        Some(r#"{"decision":"allow"}"#),
+    );
+    json!({
+        "kite-dispatch": {
+            "PreToolUse": [
+                {
+                    "matcher": "invoke_subagent|define_subagent|write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "timeout": 5,
+                            "command": agy_policy_hook_cmd
+                        }
+                    ]
+                },
+                {
+                    "matcher": "run_command",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "timeout": 5,
+                            "command": agy_run_cmd_hook
+                        }
+                    ]
+                }
+            ]
+        }
+    })
+}
+
 /// Provisions `kite-dispatch` plugin, hooks, rules, and MCP registration according to `profile`.
 pub fn install_dispatch_integrations_with_profile_at(
     home: &std::path::Path,
@@ -696,27 +768,8 @@ pub fn install_dispatch_integrations_with_profile_at(
         "mcpServers": "./mcp_config.json"
     }))
     .unwrap_or_default();
-    let agy_hook_cmd = format_dispatch_hook_command(
-        "kite dispatch hook-subagent --agent antigravity",
-        Some(r#"{"decision":"allow"}"#),
-    );
-    let hooks_json = serde_json::to_string_pretty(&json!({
-        "kite-dispatch": {
-            "PreToolUse": [
-                {
-                    "matcher": "invoke_subagent|define_subagent|run_command|write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "timeout": 5,
-                            "command": agy_hook_cmd
-                        }
-                    ]
-                }
-            ]
-        }
-    }))
-    .unwrap_or_default();
+    let hooks_json = serde_json::to_string_pretty(&build_antigravity_hooks_config())
+        .unwrap_or_default();
     let mcp_config_json = match mcp_entry.as_ref() {
         Some(entry) => {
             let agy_entry = apply_antigravity_tools_to_entry(entry, None);
@@ -1286,16 +1339,35 @@ mod install_tests {
         let agy_matcher = agy_pre["matcher"].as_str().unwrap();
         assert!(agy_matcher.contains("write_to_file"));
         assert!(agy_matcher.contains("edit_file"));
+        assert!(!agy_matcher.contains("run_command"));
         let agy_entry = &agy_pre["hooks"][0];
         assert_eq!(agy_entry["timeout"], 5);
         let agy_cmd = agy_entry["command"].as_str().unwrap();
         assert!(agy_cmd.contains("kite dispatch hook-subagent --agent antigravity"));
+        assert!(!agy_cmd.contains("--with-ctx-rewrite"));
         assert!(agy_cmd.contains("KITE_DISPATCH"));
         assert!(agy_cmd.contains("KITE_AGENT_ID"));
         assert!(agy_cmd.contains("{\"decision\":\"allow\"}"));
         assert!(
             !agy_cmd.contains("|| echo") && !agy_cmd.contains("|| exit /b 0") && !agy_cmd.contains("|| true"),
             "hook wrapper must not swallow exit 2 denials: {agy_cmd}"
+        );
+
+        let agy_run_pre = &agy_hooks_val["kite-dispatch"]["PreToolUse"][1];
+        assert_eq!(agy_run_pre["matcher"].as_str().unwrap(), "run_command");
+        let agy_run_entry = &agy_run_pre["hooks"][0];
+        assert_eq!(agy_run_entry["timeout"], 5);
+        let agy_run_cmd = agy_run_entry["command"].as_str().unwrap();
+        assert!(agy_run_cmd.contains("kite dispatch hook-subagent --agent antigravity --with-ctx-rewrite"));
+        assert!(agy_run_cmd.contains("KITE_DISPATCH"));
+        assert!(agy_run_cmd.contains("KITE_AGENT_ID"));
+        assert!(agy_run_cmd.contains("KITE_CTX_DISABLED"));
+        assert!(agy_run_cmd.contains("{\"decision\":\"allow\"}"));
+        assert!(
+            !agy_run_cmd.contains("|| echo")
+                && !agy_run_cmd.contains("|| exit /b 0")
+                && !agy_run_cmd.contains("|| true"),
+            "unified run_command hook must not swallow exit 2 denials: {agy_run_cmd}"
         );
 
         let claude_hooks: serde_json::Value = serde_json::from_str(&claude_settings).unwrap();
@@ -1765,6 +1837,56 @@ mod install_tests {
             OPENCODE_DISPATCH_PLUGIN_TS.contains("windowsHide: true"),
             "OpenCode kite-dispatch plugin must pass windowsHide: true to execFileSync on Windows"
         );
+    }
+
+    #[test]
+    fn antigravity_hooks_json_enables_unified_with_ctx_rewrite_without_affecting_other_agents() {
+        let home = std::env::temp_dir().join(format!(
+            "kite-dispatch-agy-ctx-hook-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+
+        install_dispatch_integrations_at(
+            &home,
+            "<!-- kite-dispatch:start -->\nrules\n<!-- kite-dispatch:end -->",
+        );
+
+        let agy_hooks_path = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("hooks.json");
+        let agy_hooks: Value =
+            serde_json::from_str(&std::fs::read_to_string(&agy_hooks_path).unwrap()).unwrap();
+        let agy_pre = &agy_hooks["kite-dispatch"]["PreToolUse"][0];
+        assert!(!agy_pre["matcher"]
+            .as_str()
+            .unwrap()
+            .contains("run_command"));
+        let agy_cmd = agy_pre["hooks"][0]["command"].as_str().unwrap();
+        assert!(agy_cmd.contains("kite dispatch hook-subagent --agent antigravity"));
+        assert!(!agy_cmd.contains("--with-ctx-rewrite"));
+
+        let agy_run_pre = &agy_hooks["kite-dispatch"]["PreToolUse"][1];
+        assert_eq!(agy_run_pre["matcher"].as_str().unwrap(), "run_command");
+        let agy_run_cmd = agy_run_pre["hooks"][0]["command"].as_str().unwrap();
+        assert!(agy_run_cmd.contains("kite dispatch hook-subagent --agent antigravity --with-ctx-rewrite"));
+        assert!(agy_run_cmd.contains("KITE_CTX_DISABLED"));
+
+        let claude_settings =
+            std::fs::read_to_string(home.join(".claude").join("settings.json")).unwrap();
+        assert!(!claude_settings.contains("--with-ctx-rewrite"));
+
+        let codex_hooks =
+            std::fs::read_to_string(home.join(".codex").join("hooks.json")).unwrap();
+        assert!(!codex_hooks.contains("--with-ctx-rewrite"));
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 

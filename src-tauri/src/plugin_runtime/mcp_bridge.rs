@@ -1,11 +1,15 @@
 //! Dynamic MCP bridge synchronizing discovered plugin MCP servers with Kite's
 //! Shared Stdio MCP Hub and exposing active stdio/HTTP endpoints to agents and UI.
 
-use crate::dispatch::mcp_hub::{register_pooled_server, unregister_pooled_server, SharedStdioMcpHub};
+use crate::dispatch::mcp_hub::{
+    discover_and_register_external_stdio_mcp_servers, register_pooled_server,
+    unregister_pooled_server, SharedStdioMcpHub,
+};
 use crate::plugin_runtime::types::{DiscoveredPlugin, PluginMcpTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +305,40 @@ pub fn global_plugin_mcp_bridge() -> &'static PluginMcpBridge {
     GLOBAL_PLUGIN_MCP_BRIDGE.get_or_init(PluginMcpBridge::new)
 }
 
+/// Returns `true` when pooling user-configured external Antigravity stdio MCP
+/// servers is explicitly opted in via `KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP`.
+pub fn external_antigravity_mcp_pooling_opted_in() -> bool {
+    std::env::var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+/// Non-destructively discovers external stdio MCP servers from
+/// `home/.gemini/antigravity/mcp_config.json` (strictly read-only; never mutates
+/// `mcp_config.json` on disk) and registers them into `hub` when `opt_in` is `true`.
+pub fn sync_external_antigravity_mcp_servers_opt_in(
+    home: &Path,
+    opt_in: bool,
+    hub: &SharedStdioMcpHub,
+) -> Vec<String> {
+    if !opt_in {
+        return Vec::new();
+    }
+    let config_path = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("mcp_config.json");
+    if !config_path.is_file() {
+        return Vec::new();
+    }
+    discover_and_register_external_stdio_mcp_servers(&[config_path], hub)
+}
+
 /// Reconciles active enabled plugin Stdio servers with `SharedStdioMcpHub` and
 /// updates the active HTTP MCP server list.
 pub fn sync_plugin_mcp_hub(plugins: &[DiscoveredPlugin]) {
@@ -311,6 +349,19 @@ pub fn sync_plugin_mcp_hub(plugins: &[DiscoveredPlugin]) {
             let _ = unregister_pooled_server(name);
         },
     );
+    #[cfg(not(test))]
+    if external_antigravity_mcp_pooling_opted_in() {
+        if let Some(home) = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+        {
+            let _ = sync_external_antigravity_mcp_servers_opt_in(
+                &home,
+                true,
+                crate::dispatch::mcp_hub::global_stdio_mcp_hub(),
+            );
+        }
+    }
 }
 
 /// Lists active plugin MCP servers in `list_provider_mcp_servers_with_home` shape,
@@ -539,5 +590,76 @@ mod tests {
         assert_eq!(without_single.len(), 2);
         assert!(without_single.iter().any(|v| v["id"] == "android-cli_adb"));
         assert!(without_single.iter().any(|v| v["id"] == "figma-ext_api"));
+    }
+
+    #[test]
+    fn external_antigravity_opt_in_discovery_registers_stdio_and_never_mutates_mcp_config() {
+        let home = std::env::temp_dir().join(format!(
+            "kite-ext-agy-mcp-optin-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let agy_dir = home.join(".gemini").join("antigravity");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        let config_path = agy_dir.join("mcp_config.json");
+
+        let original_bytes = serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "kite-dispatch": {
+                    "type": "http",
+                    "url": "http://127.0.0.1:43210/mcp"
+                },
+                "self-kite-serve": {
+                    "command": "kite",
+                    "args": ["mcp-serve"]
+                },
+                "remote-sse": {
+                    "url": "https://example.com/mcp"
+                },
+                "context7": {
+                    "command": "npx",
+                    "args": ["-y", "@upstash/context7-mcp"],
+                    "env": { "API_KEY": "kept-intact" }
+                },
+                "filesystem": {
+                    "command": "mcp-server-filesystem",
+                    "args": ["."]
+                }
+            },
+            "userCommentPreserved": "do-not-touch"
+        }))
+        .unwrap();
+        std::fs::write(&config_path, &original_bytes).unwrap();
+        let original_modified = std::fs::metadata(&config_path).unwrap().modified().unwrap();
+
+        let hub = SharedStdioMcpHub::with_spawner(make_mock_spawner(
+            Arc::new(MockUpstreamMetrics::default()),
+            0,
+        ));
+
+        // 1. Opt-out (default) leaves hub empty and disk untouched.
+        assert!(!external_antigravity_mcp_pooling_opted_in());
+        let skipped = sync_external_antigravity_mcp_servers_opt_in(&home, false, &hub);
+        assert!(skipped.is_empty());
+        assert_eq!(hub.registered_server_count(), 0);
+
+        // 2. Opt-in registers external stdio servers while skipping kite-dispatch/HTTP/self-serve.
+        let registered = sync_external_antigravity_mcp_servers_opt_in(&home, true, &hub);
+        assert_eq!(
+            registered,
+            vec!["context7".to_string(), "filesystem".to_string()]
+        );
+        assert!(hub.has_registered_server("context7"));
+        assert!(hub.has_registered_server("filesystem"));
+        assert!(!hub.has_registered_server("kite-dispatch"));
+        assert!(!hub.has_registered_server("self-kite-serve"));
+        assert!(!hub.has_registered_server("remote-sse"));
+
+        // 3. Verify mcp_config.json bytes and mtime on disk remain completely untouched.
+        let after_bytes = std::fs::read_to_string(&config_path).unwrap();
+        let after_modified = std::fs::metadata(&config_path).unwrap().modified().unwrap();
+        assert_eq!(after_bytes, original_bytes);
+        assert_eq!(after_modified, original_modified);
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

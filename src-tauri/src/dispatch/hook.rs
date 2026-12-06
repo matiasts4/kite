@@ -1295,6 +1295,58 @@ pub fn is_dispatch_disabled_in_list(raw: &str) -> bool {
         .any(|p| p == "kite-dispatch" || p == "dispatch")
 }
 
+pub fn is_ctx_disabled_in_list(raw: &str) -> bool {
+    raw.split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .any(|p| p == "kite-ctx" || p == "ctx")
+}
+
+fn is_ctx_hook_disabled(
+    kite_ctx_disabled: Option<&str>,
+    kite_disabled_plugins: Option<&str>,
+) -> bool {
+    kite_ctx_disabled.map(str::trim) == Some("1")
+        || kite_disabled_plugins.is_some_and(is_ctx_disabled_in_list)
+}
+
+fn resolve_ctx_agent_target(agent_hint: Option<&str>) -> kite_ctx::AgentTarget {
+    match agent_hint.map(canonical_provider) {
+        Some("claude") => kite_ctx::AgentTarget::Claude,
+        Some("codex") => kite_ctx::AgentTarget::Codex,
+        Some("cursor") => kite_ctx::AgentTarget::Cursor,
+        Some("gemini") => kite_ctx::AgentTarget::Gemini,
+        Some("opencode") => kite_ctx::AgentTarget::OpenCode,
+        Some("copilot") => kite_ctx::AgentTarget::Copilot,
+        _ => kite_ctx::AgentTarget::Antigravity,
+    }
+}
+
+fn is_deny_output(output: &Value) -> bool {
+    output.get("decision").and_then(Value::as_str) == Some("deny")
+        || output.get("permission").and_then(Value::as_str) == Some("deny")
+        || output
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(Value::as_str)
+            == Some("deny")
+}
+
+fn ctx_response_has_rewrite(val: &Value) -> bool {
+    val.get("overwrite").is_some()
+        || val.get("updated_input").is_some()
+        || val.get("modifiedArgs").is_some()
+        || val.pointer("/hookSpecificOutput/updatedInput").is_some()
+        || val.pointer("/hookSpecificOutput/tool_input").is_some()
+}
+
+fn build_ctx_rewrite_input(raw_input: &str, outcome_output: &Value) -> Option<String> {
+    let overwrite = outcome_output.get("overwrite")?;
+    let cleaned = raw_input.trim_start_matches('\u{feff}').trim();
+    let mut parsed = serde_json::from_str::<Value>(cleaned).ok()?;
+    let tool_call = parsed.get_mut("toolCall")?.as_object_mut()?;
+    tool_call.insert("args".to_string(), overwrite.clone());
+    serde_json::to_string(&parsed).ok()
+}
+
 pub fn inactive_cli_response(agent_hint: Option<&str>) -> &'static str {
     match agent_hint.map(canonical_provider) {
         Some("antigravity") | Some("gemini") => r#"{"decision":"allow"}"#,
@@ -1480,6 +1532,8 @@ struct HookCliEnv<'a> {
     kite_thread_mode: Option<&'a str>,
     kite_agent_id: Option<&'a str>,
     kite_tool_policies: Option<&'a str>,
+    kite_ctx_disabled: Option<&'a str>,
+    with_ctx_rewrite: bool,
 }
 
 fn evaluate_hook_cli_with_env(
@@ -1586,7 +1640,7 @@ fn evaluate_hook_cli_with_env(
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
 
-    evaluate_hook_with_policies_and_fallback_cwd(
+    let mut outcome = evaluate_hook_with_policies_and_fallback_cwd(
         agent,
         raw_input,
         subagent_hook_active,
@@ -1596,44 +1650,85 @@ fn evaluate_hook_cli_with_env(
         &tool_policies,
         None,
         fallback_ws_path.as_deref(),
-    )
+    );
+
+    if outcome.exit_code == 0
+        && !is_deny_output(&outcome.output)
+        && env.with_ctx_rewrite
+        && !is_ctx_hook_disabled(env.kite_ctx_disabled, env.kite_disabled_plugins)
+    {
+        let target = resolve_ctx_agent_target(agent);
+        let composed_input = build_ctx_rewrite_input(raw_input, &outcome.output);
+        let ctx_input = composed_input.as_deref().unwrap_or(raw_input);
+        if let Some(ctx_raw) = kite_ctx::evaluate_hook_input(Some(target), ctx_input, None) {
+            if let Ok(ctx_val) = serde_json::from_str::<Value>(&ctx_raw) {
+                if ctx_response_has_rewrite(&ctx_val)
+                    || (outcome.output == json!({})
+                        && target == kite_ctx::AgentTarget::Antigravity)
+                {
+                    outcome.output = ctx_val;
+                }
+            }
+        }
+    }
+
+    outcome
 }
 
-pub fn run_hook_cli(args: &[String]) -> i32 {
-    let mut agent: Option<String> = None;
-    let mut input_arg: Option<String> = None;
-    let mut force_active = false;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HookCliArgs {
+    agent: Option<String>,
+    input_arg: Option<String>,
+    force_active: bool,
+    with_ctx_rewrite: bool,
+}
 
+fn parse_hook_cli_args(args: &[String]) -> HookCliArgs {
+    let mut parsed = HookCliArgs::default();
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
         match tok {
             "--agent" => {
                 if let Some(val) = args.get(i + 1) {
-                    agent = Some(val.clone());
+                    parsed.agent = Some(val.clone());
                 }
                 i += 2;
             }
             "--input" => {
                 if let Some(val) = args.get(i + 1) {
-                    input_arg = Some(val.clone());
+                    parsed.input_arg = Some(val.clone());
                 }
                 i += 2;
             }
             "--force-active" => {
-                force_active = true;
+                parsed.force_active = true;
+                i += 1;
+            }
+            "--with-ctx-rewrite" => {
+                parsed.with_ctx_rewrite = true;
                 i += 1;
             }
             _ => {
                 if let Some(val) = tok.strip_prefix("--agent=") {
-                    agent = Some(val.to_string());
+                    parsed.agent = Some(val.to_string());
                 } else if let Some(val) = tok.strip_prefix("--input=") {
-                    input_arg = Some(val.to_string());
+                    parsed.input_arg = Some(val.to_string());
                 }
                 i += 1;
             }
         }
     }
+    parsed
+}
+
+pub fn run_hook_cli(args: &[String]) -> i32 {
+    let HookCliArgs {
+        agent,
+        input_arg,
+        force_active,
+        with_ctx_rewrite,
+    } = parse_hook_cli_args(args);
 
     let kite_disabled_plugins = std::env::var("KITE_DISABLED_PLUGINS").ok();
     let kite_dispatch = std::env::var("KITE_DISPATCH").ok();
@@ -1641,6 +1736,7 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
     let kite_thread_mode = std::env::var("KITE_THREAD_MODE").ok();
     let kite_agent_id = std::env::var("KITE_AGENT_ID").ok();
     let kite_tool_policies = std::env::var("KITE_TOOL_POLICIES").ok();
+    let kite_ctx_disabled = std::env::var("KITE_CTX_DISABLED").ok();
 
     let disabled_by_env = kite_disabled_plugins
         .as_deref()
@@ -1653,11 +1749,16 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
     let env_agent_present = kite_agent_id
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
+    let ctx_rewrite_active = with_ctx_rewrite
+        && !is_ctx_hook_disabled(
+            kite_ctx_disabled.as_deref(),
+            kite_disabled_plugins.as_deref(),
+        );
 
     let (has_explicit_input, raw_input) = match input_arg {
         Some(s) => (true, s),
         None => {
-            if !subagent_hook_active && !env_agent_present {
+            if !subagent_hook_active && !env_agent_present && !ctx_rewrite_active {
                 super::emit_cli_line(inactive_cli_response(agent.as_deref()));
                 return 0;
             }
@@ -1681,6 +1782,8 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
             kite_thread_mode: kite_thread_mode.as_deref(),
             kite_agent_id: kite_agent_id.as_deref(),
             kite_tool_policies: kite_tool_policies.as_deref(),
+            kite_ctx_disabled: kite_ctx_disabled.as_deref(),
+            with_ctx_rewrite,
         },
     );
     if let Some(ref err_msg) = outcome.stderr_message {
@@ -2454,6 +2557,7 @@ mod tests {
                 kite_agent_id: None,
                 kite_tool_policies: None,
                 kite_disabled_plugins: None,
+                ..HookCliEnv::default()
             },
         );
         assert_eq!(shell_outcome.exit_code, 2);
@@ -2477,6 +2581,7 @@ mod tests {
                 kite_agent_id: None,
                 kite_tool_policies: None,
                 kite_disabled_plugins: None,
+                ..HookCliEnv::default()
             },
         );
         assert_eq!(write_outcome.exit_code, 2);
@@ -2501,6 +2606,7 @@ mod tests {
                 kite_agent_id: None,
                 kite_tool_policies: None,
                 kite_disabled_plugins: None,
+                ..HookCliEnv::default()
             },
         );
         assert_eq!(invoke_outcome.exit_code, 0);
@@ -2528,5 +2634,278 @@ mod tests {
         assert_eq!(inactive_outcome.output, json!({ "decision": "allow" }));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_ctx_rewrite_policy_block_exits_2_without_rewriting_command() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-hook-ctx-block-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE threads (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                 CREATE TABLE agent_autonomy_config (
+                     agent_id TEXT PRIMARY KEY,
+                     data TEXT NOT NULL,
+                     updated_at_unix_ms INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agent_autonomy_config (agent_id, data, updated_at_unix_ms) VALUES (?1, ?2, 1000)",
+                rusqlite::params![
+                    "ag-shell-deny",
+                    json!({ "toolPolicies": { "shell": "deny" } }).to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        let payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test -p kite-ctx",
+                    "BypassSandbox": true
+                }
+            }
+        })
+        .to_string();
+
+        let outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload,
+            true,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_agent_id: Some("ag-shell-deny"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(outcome.exit_code, 2);
+        assert_eq!(outcome.output["decision"], "deny");
+        assert!(outcome.output.get("overwrite").is_none());
+        assert!(outcome.stderr_message.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_ctx_rewrite_allowed_command_emits_rewritten_json_in_single_call() {
+        let missing_db = std::env::temp_dir().join(format!(
+            "kite-hook-ctx-allow-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test -p kite-ctx",
+                    "WaitMsBeforeAsync": 5000,
+                    "BypassSandbox": true
+                }
+            }
+        })
+        .to_string();
+
+        let outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload,
+            true,
+            false,
+            &missing_db,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.output["decision"], "allow");
+        assert_eq!(
+            outcome.output["overwrite"]["CommandLine"],
+            "kite ctx exec -- cargo test -p kite-ctx"
+        );
+        assert_eq!(outcome.output["overwrite"]["WaitMsBeforeAsync"], 5000);
+        assert_eq!(outcome.output["overwrite"]["BypassSandbox"], true);
+
+        // Compound command composes hook-subagent `--via thread` normalization and `kite ctx exec --`
+        let compound_payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test -p kite-ctx && kite dispatch run --workspace worktree --wait \"Inspect\"",
+                    "BypassSandbox": true
+                }
+            }
+        })
+        .to_string();
+        let compound_outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &compound_payload,
+            true,
+            false,
+            &missing_db,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_address: "thread:parent-1",
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(compound_outcome.exit_code, 0);
+        assert_eq!(compound_outcome.output["decision"], "allow");
+        assert_eq!(
+            compound_outcome.output["overwrite"]["CommandLine"],
+            "kite ctx exec -- cargo test -p kite-ctx && kite dispatch run --via thread --workspace share --wait \"Inspect\""
+        );
+    }
+
+    #[test]
+    fn with_ctx_rewrite_skips_rewrite_when_kite_ctx_disabled_is_1() {
+        let missing_db = std::env::temp_dir().join(format!(
+            "kite-hook-ctx-disabled-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test -p kite-ctx",
+                    "BypassSandbox": true
+                }
+            }
+        })
+        .to_string();
+
+        let outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload,
+            true,
+            false,
+            &missing_db,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_ctx_disabled: Some("1"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.output, json!({ "decision": "allow" }));
+        assert!(outcome.output.get("overwrite").is_none());
+    }
+
+    #[test]
+    fn without_with_ctx_rewrite_preserves_existing_behavior() {
+        let missing_db = std::env::temp_dir().join(format!(
+            "kite-hook-no-ctx-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test -p kite-ctx",
+                    "BypassSandbox": true
+                }
+            }
+        })
+        .to_string();
+
+        let outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload,
+            true,
+            false,
+            &missing_db,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                with_ctx_rewrite: false,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.output, json!({ "decision": "allow" }));
+        assert!(outcome.output.get("overwrite").is_none());
+    }
+
+    #[test]
+    fn parse_hook_cli_args_parses_with_ctx_rewrite_flag() {
+        let with_flag = parse_hook_cli_args(&[
+            "--agent".to_string(),
+            "antigravity".to_string(),
+            "--with-ctx-rewrite".to_string(),
+        ]);
+        assert_eq!(with_flag.agent.as_deref(), Some("antigravity"));
+        assert!(with_flag.with_ctx_rewrite);
+
+        let without_flag = parse_hook_cli_args(&[
+            "--agent=antigravity".to_string(),
+            "--input={}".to_string(),
+        ]);
+        assert_eq!(without_flag.agent.as_deref(), Some("antigravity"));
+        assert_eq!(without_flag.input_arg.as_deref(), Some("{}"));
+        assert!(!without_flag.with_ctx_rewrite);
+    }
+
+    #[test]
+    fn with_ctx_rewrite_runs_even_when_dispatch_inactive_unless_ctx_disabled() {
+        let missing_db = std::env::temp_dir().join(format!(
+            "kite-hook-inactive-ctx-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test -p kite-ctx",
+                    "BypassSandbox": true
+                }
+            }
+        })
+        .to_string();
+
+        let standalone_out = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload,
+            true,
+            false,
+            &missing_db,
+            HookCliEnv {
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(standalone_out.exit_code, 0);
+        assert_eq!(
+            standalone_out.output["overwrite"]["CommandLine"],
+            "kite ctx exec -- cargo test -p kite-ctx"
+        );
+
+        let plugin_disabled_out = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload,
+            true,
+            false,
+            &missing_db,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_disabled_plugins: Some("kite-ctx"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(plugin_disabled_out.exit_code, 0);
+        assert_eq!(plugin_disabled_out.output, json!({ "decision": "allow" }));
+        assert!(plugin_disabled_out.output.get("overwrite").is_none());
     }
 }

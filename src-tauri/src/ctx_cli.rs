@@ -1362,10 +1362,12 @@ fn cmd_tool(args: &[String]) -> i32 {
             let mut cwd: Option<String> = None;
             let mut cur_path: Option<String> = None;
             let mut max_bytes: Option<usize> = None;
+            let mut fresh = false;
             let mut queries: Vec<SearchQueryItem> = Vec::new();
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
+                    "--fresh" => fresh = true,
                     "--cwd" => {
                         i += 1;
                         cwd = rest.get(i).cloned();
@@ -1425,6 +1427,7 @@ fn cmd_tool(args: &[String]) -> i32 {
                     cwd,
                     queries,
                     max_bytes,
+                    fresh: fresh.then_some(true),
                     session_id: session,
                     agent,
                     provider,
@@ -1536,10 +1539,12 @@ fn cmd_tool(args: &[String]) -> i32 {
             let mut concurrency: Option<usize> = None;
             let mut timeout_sec: Option<u64> = None;
             let mut max_bytes: Option<usize> = None;
+            let mut fresh = false;
             let mut commands = Vec::new();
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
+                    "--fresh" => fresh = true,
                     "--cwd" => {
                         i += 1;
                         cwd = rest.get(i).cloned();
@@ -1580,6 +1585,7 @@ fn cmd_tool(args: &[String]) -> i32 {
                     timeout_sec,
                     output_mode: Some(output_mode),
                     max_bytes,
+                    fresh: fresh.then_some(true),
                     session_id: session,
                     agent,
                     provider,

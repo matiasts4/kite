@@ -790,6 +790,20 @@ impl SharedStdioMcpHub {
         self.ctx_engine.as_ref()
     }
 
+    /// Returns sorted names of all currently registered pooled stdio MCP servers.
+    pub fn registered_server_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .specs_by_name
+            .keys()
+            .cloned()
+            .collect();
+        names.sort();
+        names
+    }
+
     /// Registers (or updates) a named stdio MCP server definition without spawning it yet.
     pub fn register_server(
         &self,

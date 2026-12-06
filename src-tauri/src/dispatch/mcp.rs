@@ -721,6 +721,33 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "kite_campaign",
+            "description": "List, inspect, start, pause, resume, or inspect digest/slices for autonomous Evolution Campaigns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "status", "start", "pause", "resume", "list_slices", "digest"],
+                        "description": "Campaign action to execute."
+                    },
+                    "campaign_id": {
+                        "type": "string",
+                        "description": "Target campaign ID (for status/start/pause/resume/list_slices)."
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Optional owner agent ID filter (for list)."
+                    },
+                    "add_quota_budget_percent": {
+                        "type": "number",
+                        "description": "Optional extra weekly quota budget % to grant on resume."
+                    }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
             "name": "kite_teammate",
             "description": "List teammates, send direct messages (agent:<uuid>), or delegate child threads (requires allowAgentMessaging).",
             "inputSchema": {
@@ -1109,6 +1136,7 @@ pub struct ToolPermissions {
     pub tool_policies: std::collections::HashMap<String, String>,
     pub approved_tools: Vec<String>,
     pub authorized_roots: Vec<std::path::PathBuf>,
+    pub fail_closed_places: bool,
 }
 
 /// Per-call runtime context propagated from loopback HTTP headers/queries or caller handles
@@ -1202,6 +1230,7 @@ impl Default for ToolPermissions {
             tool_policies: std::collections::HashMap::new(),
             approved_tools: Vec::new(),
             authorized_roots: Vec::new(),
+            fail_closed_places: false,
         }
     }
 }
@@ -1607,6 +1636,7 @@ impl ToolPermissions {
             .or(agent_meta.allow_messaging)
             .unwrap_or(true);
 
+        let mut fail_closed_places = false;
         let authorized_roots = if let Some(roots) = env_authorized_roots {
             roots
         } else if let Some(aid) = agent_id.as_deref() {
@@ -1672,6 +1702,7 @@ impl ToolPermissions {
                 push_unique_root(&mut roots, agent_home);
                 roots
             } else {
+                fail_closed_places = true;
                 Vec::new()
             }
         } else {
@@ -1686,6 +1717,7 @@ impl ToolPermissions {
             tool_policies,
             approved_tools,
             authorized_roots,
+            fail_closed_places,
         }
     }
 
@@ -1703,7 +1735,7 @@ impl ToolPermissions {
             "kite_show" => "show",
             "kite_memory" => "memory",
             "kite_thread" => "thread",
-            "kite_routine" | "kite_agent_suggest" => "routine",
+            "kite_routine" | "kite_agent_suggest" | "kite_campaign" => "routine",
             "kite_teammate" => "teammate",
             "kite_subagent_run"
             | "kite_subagent_send"
@@ -1771,7 +1803,7 @@ impl ToolPermissions {
                 self.is_plugin_disabled("memory")
                     || self.is_plugin_disabled("kite-memory")
             }
-            "kite_routine" | "kite_agent_suggest" => {
+            "kite_routine" | "kite_agent_suggest" | "kite_campaign" => {
                 self.is_plugin_disabled("routine")
                     || self.is_plugin_disabled("routines")
                     || self.is_plugin_disabled("kite-routine")
@@ -1828,6 +1860,12 @@ impl ToolPermissions {
     }
 
     pub fn validate_path_against_places(&self, raw_path: &str) -> Result<(), String> {
+        if self.fail_closed_places {
+            return Err(
+                "Path rejected: unable to verify authorized agent Places for this session."
+                    .to_string(),
+            );
+        }
         if self.authorized_roots.is_empty() {
             return Ok(());
         }
@@ -5321,6 +5359,7 @@ fn call_tool_with_permissions_and_context_at<'a>(
         "kite_agent_suggest" => {
             call_kite_agent_suggest_at(&crate::agent_mind::agents_root(), args, perms)
         }
+        "kite_campaign" => call_kite_campaign(args, perms),
         "kite_batch_search" => {
             call_kite_batch_search_in_process(args, perms, ctx, kite_db_path)
         }
@@ -5332,6 +5371,86 @@ fn call_tool_with_permissions_and_context_at<'a>(
             call_kite_run_checks_in_process(args, perms, ctx, kite_db_path)
         }
         other => tool_result(format!("Unknown tool '{other}'."), true),
+    }
+}
+
+fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let cid = args
+        .get("campaign_id")
+        .or_else(|| args.get("campaignId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let aid = args
+        .get("agent_id")
+        .or_else(|| args.get("agentId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(perms.agent_id.as_deref());
+
+    let res = match action {
+        "list" => crate::agent_campaigns::list_agent_campaigns(Some(json!({
+            "request": { "agentId": aid }
+        }))),
+        "status" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='status' requires 'campaign_id'.", true);
+            };
+            crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
+                let found = v
+                    .get("campaigns")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(id)))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                json!({ "campaign": found })
+            })
+        }
+        "start" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='start' requires 'campaign_id'.", true);
+            };
+            crate::agent_campaigns::start_agent_campaign(Some(json!({ "request": { "campaignId": id } })))
+        }
+        "pause" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='pause' requires 'campaign_id'.", true);
+            };
+            crate::agent_campaigns::pause_agent_campaign(Some(json!({ "request": { "campaignId": id } })))
+        }
+        "resume" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='resume' requires 'campaign_id'.", true);
+            };
+            let add_pct = args
+                .get("add_quota_budget_percent")
+                .or_else(|| args.get("addQuotaBudgetPercent"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            crate::agent_campaigns::resume_agent_campaign(Some(json!({
+                "request": { "campaignId": id, "addQuotaBudgetPercent": add_pct }
+            })))
+        }
+        "list_slices" => crate::agent_campaigns::list_campaign_slices(Some(json!({
+            "request": { "campaignId": cid }
+        }))),
+        "digest" => crate::agent_campaigns::get_campaign_review_digest(Some(json!({
+            "request": { "campaignId": cid }
+        }))),
+        other => Err(format!(
+            "Unknown kite_campaign action '{other}'. Expected: list, status, start, pause, resume, list_slices, digest."
+        )),
+    };
+
+    match res {
+        Ok(val) => tool_result(serde_json::to_string(&val).unwrap_or_default(), false),
+        Err(err) => tool_result(err, true),
     }
 }
 
@@ -7646,6 +7765,7 @@ mod tests {
 
         assert_eq!(ToolPermissions::tool_family_for_name("kite_agent_items"), "tasks");
         assert_eq!(ToolPermissions::tool_family_for_name("kite_agent_suggest"), "routine");
+        assert_eq!(ToolPermissions::tool_family_for_name("kite_campaign"), "routine");
 
         let mut perms = ToolPermissions::default();
         perms.disabled_plugins.push("tasks".to_string());
@@ -8698,7 +8818,11 @@ mod tests {
             (0, "ok".to_string())
         };
 
-        // 1. Unrestricted "worker" / "" role preserves all 21 tools in tools/list.
+        // 1. Unrestricted "worker" / "" role preserves the full baseline tool set in tools/list.
+        let baseline_names: Vec<String> = tool_definitions_for(&perms)
+            .into_iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
         for unrestricted in ["worker", ""] {
             let ctx = McpCallContext::for_role(unrestricted);
             let list_resp = handle_jsonrpc_message_with_permissions_and_context(
@@ -8710,16 +8834,16 @@ mod tests {
                 &counting_runner,
             )
             .unwrap();
-            let names: Vec<&str> = list_resp["result"]["tools"]
+            let names: Vec<String> = list_resp["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|t| t["name"].as_str())
+                .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string))
                 .collect();
-            assert_eq!(names.len(), 21);
-            assert!(names.contains(&"kite_subagent_run"));
-            assert!(names.contains(&"kite_swarm"));
-            assert!(names.contains(&"kite_tasks"));
+            assert_eq!(names, baseline_names);
+            assert!(names.iter().any(|n| n == "kite_subagent_run"));
+            assert!(names.iter().any(|n| n == "kite_swarm"));
+            assert!(names.iter().any(|n| n == "kite_tasks"));
         }
 
         // 2. Role-scoped "research" / "reviewer" exposes only the 7 read-only tools in tools/list.
@@ -8811,5 +8935,68 @@ mod tests {
             assert_eq!(allowed_call["result"]["content"][0]["text"], "ok");
         }
         assert_eq!(runner_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn fail_closed_places_blocks_stripped_agent_without_sqlite_record_but_allows_plain_thread() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-mcp-fail-closed-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT, place_display_names TEXT, disabled_plugins TEXT);
+                 CREATE TABLE agent_autonomy_config (agent_id TEXT PRIMARY KEY, data TEXT, updated_at_unix_ms INTEGER);
+                 CREATE TABLE threads (id TEXT PRIMARY KEY, data TEXT);",
+            )
+            .unwrap();
+        }
+
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prev_roots = std::env::var("KITE_AUTHORIZED_ROOTS").ok();
+        let prev_agent = std::env::var("KITE_AGENT_ID").ok();
+        std::env::remove_var("KITE_AUTHORIZED_ROOTS");
+        std::env::remove_var("KITE_AGENT_ID");
+
+        let agent_ctx = McpCallContext {
+            agent_id: Some("missing-agent-id".to_string()),
+            multiplexed: true,
+            ..Default::default()
+        };
+        let agent_perms = ToolPermissions::from_env_and_context_at(
+            &agent_ctx,
+            Some(&db_path),
+            Some(&dir),
+        );
+        assert!(agent_perms.fail_closed_places);
+        let denied = agent_perms
+            .validate_path_against_places("src/lib.rs")
+            .expect_err("explicit agent without SQLite Places metadata must fail closed");
+        assert!(denied.contains("unable to verify authorized agent Places"));
+
+        let plain_ctx = McpCallContext {
+            agent_id: None,
+            multiplexed: true,
+            ..Default::default()
+        };
+        let plain_perms = ToolPermissions::from_env_and_context_at(
+            &plain_ctx,
+            Some(&db_path),
+            Some(&dir),
+        );
+        assert!(!plain_perms.fail_closed_places);
+        assert!(plain_perms.validate_path_against_places("src/lib.rs").is_ok());
+
+        if let Some(v) = prev_roots {
+            std::env::set_var("KITE_AUTHORIZED_ROOTS", v);
+        }
+        if let Some(v) = prev_agent {
+            std::env::set_var("KITE_AGENT_ID", v);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1163,3 +1163,157 @@ fn interrupt_or_stop_lockfree_handles_multiplexed_vs_heavy_sessions() {
         SessionState::Closed
     );
 }
+
+#[ignore]
+#[test]
+fn bench_ab_8_agent_lockfree_poll_during_spawn() {
+    use std::hint::black_box;
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::time::{Duration, Instant};
+
+    fn median_f64(mut vals: Vec<f64>) -> (f64, f64, f64) {
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mid = vals.len() / 2;
+        let med = if vals.len() % 2 == 0 {
+            (vals[mid - 1] + vals[mid]) / 2.0
+        } else {
+            vals[mid]
+        };
+        (med, vals[0], vals[vals.len() - 1])
+    }
+
+    let spawn_delay = Duration::from_millis(200);
+    let run_arm = |lockfree: bool| -> (f64, usize) {
+        let manager = Arc::new(Mutex::new(SessionManager::new()));
+        let mut reader_transports = Vec::with_capacity(7);
+        for idx in 0..7 {
+            let tid = format!("reader-{idx}");
+            let t = ScriptedTransport::new().with_resume_handle(&format!("rh-{idx}"));
+            let mut mgr = manager.lock().unwrap();
+            mgr.attach(
+                spec(&tid, SessionMode::Persistent, None),
+                Box::new(t.clone()),
+            )
+            .unwrap();
+            mgr.start(&tid).unwrap();
+            t.script(TransportEvent::Text(format!("delta-{idx}")));
+            reader_transports.push(t);
+        }
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let slow_spawn = MuxTestTransport::new(true)
+            .with_resume_handle("spawn-handle")
+            .with_spawn_delay(spawn_delay, Some(entered_tx));
+        if !lockfree {
+            manager
+                .lock()
+                .unwrap()
+                .attach(
+                    spec("spawner", SessionMode::Persistent, None),
+                    Box::new(slow_spawn.clone()),
+                )
+                .unwrap();
+        }
+
+        let mgr_spawner = Arc::clone(&manager);
+        let spawner_join = std::thread::spawn(move || {
+            if lockfree {
+                send_turn_lockfree(
+                    &mgr_spawner,
+                    spec("spawner", SessionMode::Persistent, None),
+                    Box::new(slow_spawn),
+                    "cmd-bench-spawn",
+                    "hello bench",
+                    || Ok(()),
+                )
+                .is_err()
+            } else {
+                manager_send_under_global_lock(&mgr_spawner)
+            }
+        });
+
+        fn manager_send_under_global_lock(mgr: &Arc<Mutex<SessionManager>>) -> bool {
+            let mut guard = mgr.lock().unwrap();
+            guard
+                .send_turn("spawner", "cmd-bench-spawn", "hello bench")
+                .is_err()
+        }
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("spawner entered delay");
+
+        let ready = Arc::new(Barrier::new(8));
+        let mut joins = Vec::with_capacity(7);
+        for idx in 0..7 {
+            let mgr_r = Arc::clone(&manager);
+            let ready_r = Arc::clone(&ready);
+            let tid = format!("reader-{idx}");
+            joins.push(std::thread::spawn(move || {
+                ready_r.wait();
+                let t0 = Instant::now();
+                let ok = if lockfree {
+                    match poll_thread_lockfree(&mgr_r, &tid) {
+                        Ok((evs, _, _)) => !evs.is_empty(),
+                        Err(_) => false,
+                    }
+                } else {
+                    match mgr_r.lock().unwrap().poll(&tid) {
+                        Ok(evs) => !evs.is_empty(),
+                        Err(_) => false,
+                    }
+                };
+                black_box(ok);
+                (t0.elapsed().as_secs_f64() * 1000.0, if ok { 0usize } else { 1usize })
+            }));
+        }
+        ready.wait();
+
+        let mut worst_ms = 0.0f64;
+        let mut errors = 0usize;
+        for j in joins {
+            let (ms, err) = j.join().unwrap();
+            if ms > worst_ms {
+                worst_ms = ms;
+            }
+            errors += err;
+        }
+        if spawner_join.join().unwrap() {
+            errors += 1;
+        }
+        black_box(&reader_transports);
+        (worst_ms, errors)
+    };
+
+    // Untimed warmup pair
+    let _ = run_arm(false);
+    let _ = run_arm(true);
+
+    let mut a_ms = Vec::new();
+    let mut b_ms = Vec::new();
+    let mut total_errors = 0usize;
+    for trial in 0..6 {
+        if trial % 2 == 0 {
+            let (ma, ea) = run_arm(false);
+            let (mb, eb) = run_arm(true);
+            a_ms.push(ma);
+            b_ms.push(mb);
+            total_errors += ea + eb;
+        } else {
+            let (mb, eb) = run_arm(true);
+            let (ma, ea) = run_arm(false);
+            a_ms.push(ma);
+            b_ms.push(mb);
+            total_errors += ea + eb;
+        }
+    }
+
+    let (a_med, a_min, a_max) = median_f64(a_ms);
+    let (b_med, b_min, b_max) = median_f64(b_ms);
+    println!(
+        "BENCH_8_AGENT_POLL_STALL: trials=6 A_global_lock_median_ms={a_med:.3} A_range_ms={a_min:.3}..{a_max:.3} B_lockfree_median_ms={b_med:.3} B_range_ms={b_min:.3}..{b_max:.3} speedup={:.1}x errors={total_errors}",
+        a_med / b_med.max(0.001)
+    );
+    assert_eq!(total_errors, 0);
+    assert!(b_med < 25.0 && a_med > 150.0);
+}

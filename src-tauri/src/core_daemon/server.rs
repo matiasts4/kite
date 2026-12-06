@@ -484,8 +484,16 @@ pub fn run_core_daemon_main() {
     if should_start_mcp_http_hub_with(
         &resource_settings,
         crate::dispatch::mcp_http::mcp_hub_enabled_from_env(),
-    ) {
-        crate::dispatch::mcp_http::start_mcp_http_hub_background();
+    ) && crate::dispatch::mcp_http::start_mcp_http_hub_background().is_some()
+    {
+        let _ = std::thread::Builder::new()
+            .name("kite-core-mcp-hub-sync".to_string())
+            .spawn(|| {
+                let count = crate::plugin_runtime::sync_mcp_hub_only(None);
+                log_trace(&format!(
+                    "kite-core synced {count} plugin(s) into SharedStdioMcpHub"
+                ));
+            });
     }
     let pipe_path = get_core_pipe_name();
     let token = get_or_create_core_token();

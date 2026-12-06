@@ -236,14 +236,14 @@ fn normalize_lexical_path_for_roots(path: &Path) -> PathBuf {
     stack.iter().collect()
 }
 
-/// Resolves authorized root path strings for `agent_id` directly from `kite.sqlite`
+/// Resolves `(agent_found_in_sqlite, roots)` for `agent_id` directly from `kite.sqlite`
 /// (`agents.place_display_names`, `workspaces.folder_path`, agent home dir, and `workspace_dir`)
 /// without depending on `crate::agents` or `crate::persist`.
-pub fn load_agent_authorized_roots_from_sqlite(
+pub fn load_agent_authorized_roots_checked_from_sqlite(
     db_path: &Path,
     agent_id: &str,
     workspace_dir: Option<&Path>,
-) -> Vec<String> {
+) -> (bool, Vec<String>) {
     let mut roots: Vec<String> = Vec::new();
     let mut push_root = |p: PathBuf| {
         let norm = normalize_lexical_path_for_roots(&p.canonicalize().unwrap_or(p));
@@ -272,7 +272,7 @@ pub fn load_agent_authorized_roots_from_sqlite(
 
     let aid = agent_id.trim();
     if aid.is_empty() {
-        return roots;
+        return (false, roots);
     }
 
     if let Some(app_dir) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -280,16 +280,18 @@ pub fn load_agent_authorized_roots_from_sqlite(
     }
 
     let Some(conn) = open_sqlite_readonly(db_path) else {
-        return roots;
+        return (false, roots);
     };
 
-    let place_names: Vec<String> = conn
+    let place_row = conn
         .query_row(
             "SELECT place_display_names FROM agents WHERE id = ?1 LIMIT 1",
             rusqlite::params![aid],
             |row| row.get::<_, String>(0),
         )
-        .ok()
+        .ok();
+    let agent_found = place_row.is_some();
+    let place_names: Vec<String> = place_row
         .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
         .unwrap_or_default();
 
@@ -333,7 +335,18 @@ pub fn load_agent_authorized_roots_from_sqlite(
         }
     }
 
-    roots
+    (agent_found, roots)
+}
+
+/// Resolves authorized root path strings for `agent_id` directly from `kite.sqlite`
+/// (`agents.place_display_names`, `workspaces.folder_path`, agent home dir, and `workspace_dir`)
+/// without depending on `crate::agents` or `crate::persist`.
+pub fn load_agent_authorized_roots_from_sqlite(
+    db_path: &Path,
+    agent_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Vec<String> {
+    load_agent_authorized_roots_checked_from_sqlite(db_path, agent_id, workspace_dir).1
 }
 
 pub fn load_thread_subagents_from_sqlite(
@@ -483,6 +496,106 @@ fn is_filesystem_write_tool_name(tool_name: &str) -> bool {
             | "str_replace_based_edit_tool"
             | "filesystem_write"
     )
+}
+
+fn extract_write_target_path(tool_input: &Value) -> Option<String> {
+    for key in [
+        "TargetFile",
+        "Path",
+        "file_path",
+        "path",
+        "AbsolutePath",
+        "target_file",
+    ] {
+        if let Some(raw) = tool_input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(raw.to_string());
+        }
+    }
+    None
+}
+
+fn parse_authorized_roots_env(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') {
+        if let Ok(items) = serde_json::from_str::<Vec<String>>(trimmed) {
+            return items
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    std::env::split_paths(std::ffi::OsStr::new(trimmed))
+        .map(|p| p.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn canonicalize_or_lexical_root_check(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        let s = canon.to_string_lossy().to_string();
+        return PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
+    }
+    let mut probe = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !probe.exists() {
+        let Some(name) = probe.file_name().map(|n| n.to_os_string()) else {
+            return normalize_lexical_path_for_roots(path);
+        };
+        tail.push(name);
+        if !probe.pop() {
+            return normalize_lexical_path_for_roots(path);
+        }
+    }
+    let mut resolved = probe
+        .canonicalize()
+        .map(|c| {
+            let s = c.to_string_lossy().to_string();
+            PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+        })
+        .unwrap_or_else(|_| normalize_lexical_path_for_roots(&probe));
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    normalize_lexical_path_for_roots(&resolved)
+}
+
+fn path_within_authorized_roots(
+    raw_target: &str,
+    roots: &[String],
+    fallback_cwd: Option<&Path>,
+) -> bool {
+    if roots.is_empty() {
+        return true;
+    }
+    let target_path = Path::new(raw_target.trim());
+    let candidate = if target_path.is_absolute() {
+        canonicalize_or_lexical_root_check(target_path)
+    } else if let Some(cwd) = fallback_cwd {
+        canonicalize_or_lexical_root_check(&cwd.join(target_path))
+    } else {
+        let base_root = Path::new(&roots[0]);
+        canonicalize_or_lexical_root_check(&base_root.join(target_path))
+    };
+    let candidate_lower = candidate.to_string_lossy().to_ascii_lowercase();
+    roots.iter().any(|root_raw| {
+        let norm_root = canonicalize_or_lexical_root_check(Path::new(root_raw));
+        if cfg!(windows) {
+            let root_lower = norm_root.to_string_lossy().to_ascii_lowercase();
+            candidate_lower == root_lower
+                || PathBuf::from(&candidate_lower).starts_with(Path::new(&root_lower))
+        } else {
+            candidate.starts_with(&norm_root)
+        }
+    })
 }
 
 fn extract_shell_command_text(tool_input: &Value) -> Option<String> {
@@ -1395,6 +1508,34 @@ fn evaluate_hook_with_policies_and_fallback_cwd(
     repo_root_override: Option<&Path>,
     fallback_cwd: Option<&Path>,
 ) -> HookEvalOutcome {
+    evaluate_hook_with_policies_roots_and_fallback_cwd(
+        agent_hint,
+        raw_json,
+        subagent_hook_active,
+        in_thread_mode,
+        settings,
+        thread_subagents,
+        tool_policies,
+        &[],
+        false,
+        repo_root_override,
+        fallback_cwd,
+    )
+}
+
+fn evaluate_hook_with_policies_roots_and_fallback_cwd(
+    agent_hint: Option<&str>,
+    raw_json: &str,
+    subagent_hook_active: bool,
+    in_thread_mode: bool,
+    settings: &HookSubagentSettings,
+    thread_subagents: Option<&[HookSubagentRunStatus]>,
+    tool_policies: &BTreeMap<String, String>,
+    authorized_roots: &[String],
+    fail_closed_roots: bool,
+    repo_root_override: Option<&Path>,
+    fallback_cwd: Option<&Path>,
+) -> HookEvalOutcome {
     let cleaned = raw_json.trim_start_matches('\u{feff}').trim();
     if cleaned.is_empty() {
         let out = if subagent_hook_active {
@@ -1473,6 +1614,38 @@ fn evaluate_hook_with_policies_and_fallback_cwd(
         };
     }
 
+    if is_filesystem_write_tool_name(&tool_name) {
+        if fail_closed_roots {
+            let reason =
+                "Blocked by agent Places policy: unable to verify authorized roots for this agent."
+                    .to_string();
+            return HookEvalOutcome {
+                output: deny_with_reason(inferred_agent, &reason),
+                exit_code: 2,
+                stderr_message: Some(reason),
+            };
+        }
+        if !authorized_roots.is_empty() {
+            if let Some(target) = extract_write_target_path(&tool_input) {
+                let hook_cwd = extract_hook_cwd(&parsed, &tool_input);
+                if !path_within_authorized_roots(
+                    &target,
+                    authorized_roots,
+                    hook_cwd.as_deref().or(fallback_cwd),
+                ) {
+                    let reason = format!(
+                        "Blocked by agent Places policy: write target '{target}' is outside authorized roots."
+                    );
+                    return HookEvalOutcome {
+                        output: deny_with_reason(inferred_agent, &reason),
+                        exit_code: 2,
+                        stderr_message: Some(reason),
+                    };
+                }
+            }
+        }
+    }
+
     if is_shell_tool_name(&tool_name) {
         if let Some(cmd_val) = extract_shell_command_text(&tool_input) {
             if let Some((_, _, git_cwd, _)) = detect_git_commit_or_push(&cmd_val) {
@@ -1532,6 +1705,7 @@ struct HookCliEnv<'a> {
     kite_thread_mode: Option<&'a str>,
     kite_agent_id: Option<&'a str>,
     kite_tool_policies: Option<&'a str>,
+    kite_authorized_roots: Option<&'a str>,
     kite_ctx_disabled: Option<&'a str>,
     with_ctx_rewrite: bool,
 }
@@ -1640,7 +1814,26 @@ fn evaluate_hook_cli_with_env(
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
 
-    let mut outcome = evaluate_hook_with_policies_and_fallback_cwd(
+    let (authorized_roots, fail_closed_roots) = match env.kite_authorized_roots.map(parse_authorized_roots_env) {
+        Some(env_roots) if !env_roots.is_empty() => (env_roots, false),
+        _ => match resolved_agent_id.as_deref() {
+            Some(aid) => {
+                let (found, roots) = load_agent_authorized_roots_checked_from_sqlite(
+                    db_path,
+                    aid,
+                    fallback_ws_path.as_deref(),
+                );
+                if found {
+                    (roots, false)
+                } else {
+                    (Vec::new(), true)
+                }
+            }
+            None => (Vec::new(), false),
+        },
+    };
+
+    let mut outcome = evaluate_hook_with_policies_roots_and_fallback_cwd(
         agent,
         raw_input,
         subagent_hook_active,
@@ -1648,6 +1841,8 @@ fn evaluate_hook_cli_with_env(
         &settings,
         Some(&thread_subagents),
         &tool_policies,
+        &authorized_roots,
+        fail_closed_roots,
         None,
         fallback_ws_path.as_deref(),
     );
@@ -1736,6 +1931,7 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
     let kite_thread_mode = std::env::var("KITE_THREAD_MODE").ok();
     let kite_agent_id = std::env::var("KITE_AGENT_ID").ok();
     let kite_tool_policies = std::env::var("KITE_TOOL_POLICIES").ok();
+    let kite_authorized_roots = std::env::var("KITE_AUTHORIZED_ROOTS").ok();
     let kite_ctx_disabled = std::env::var("KITE_CTX_DISABLED").ok();
 
     let disabled_by_env = kite_disabled_plugins
@@ -1782,6 +1978,7 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
             kite_thread_mode: kite_thread_mode.as_deref(),
             kite_agent_id: kite_agent_id.as_deref(),
             kite_tool_policies: kite_tool_policies.as_deref(),
+            kite_authorized_roots: kite_authorized_roots.as_deref(),
             kite_ctx_disabled: kite_ctx_disabled.as_deref(),
             with_ctx_rewrite,
         },
@@ -2907,5 +3104,136 @@ mod tests {
         assert_eq!(plugin_disabled_out.exit_code, 0);
         assert_eq!(plugin_disabled_out.output, json!({ "decision": "allow" }));
         assert!(plugin_disabled_out.output.get("overwrite").is_none());
+    }
+
+    #[test]
+    fn write_hook_enforces_sqlite_authorized_roots_and_fails_closed_on_missing_agent() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-hook-roots-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_allowed = dir.join("ws-allowed");
+        let ws_outside = dir.join("ws-outside");
+        std::fs::create_dir_all(&ws_allowed).unwrap();
+        std::fs::create_dir_all(&ws_outside).unwrap();
+
+        let db_path = dir.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE threads (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                 CREATE TABLE workspaces (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, folder_path TEXT NOT NULL);
+                 CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT NOT NULL, place_display_names TEXT NOT NULL, disabled_plugins TEXT NOT NULL);
+                 CREATE TABLE agent_autonomy_config (agent_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at_unix_ms INTEGER NOT NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workspaces (id, display_name, folder_path) VALUES (?1, ?2, ?3)",
+                rusqlite::params![
+                    "ws-1",
+                    "AllowedWS",
+                    ws_allowed.to_string_lossy().to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agents (id, name, place_display_names, disabled_plugins) VALUES (?1, ?2, ?3, '[]')",
+                rusqlite::params!["ag-scoped", "ScopedAgent", json!(["AllowedWS"]).to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, data) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "t-scoped",
+                    json!({
+                        "id": "t-scoped",
+                        "profileId": "ag-scoped",
+                        "workspaceId": "ws-1",
+                        "providerSessionId": "acp-sess-scoped-1",
+                        "updatedAtUnixMs": 9000
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        let inside_file = ws_allowed.join("src").join("ok.rs");
+        let outside_file = ws_outside.join("secret.rs");
+        let payload_for = |target: &Path, sess_id: &str| {
+            json!({
+                "session_id": sess_id,
+                "toolCall": {
+                    "name": "write_to_file",
+                    "args": { "TargetFile": target.to_string_lossy().to_string() }
+                }
+            })
+            .to_string()
+        };
+
+        // 1. Write inside SQLite-resolved root is allowed.
+        let ok_out = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload_for(&inside_file, "acp-sess-scoped-1"),
+            false,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_thread_mode: Some("1"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(ok_out.exit_code, 0);
+        assert_eq!(ok_out.output["decision"], "allow");
+
+        // 2. Write outside SQLite-resolved root fails closed with exit 2.
+        let outside_out = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload_for(&outside_file, "acp-sess-scoped-1"),
+            false,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_thread_mode: Some("1"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(outside_out.exit_code, 2);
+        assert_eq!(outside_out.output["decision"], "deny");
+        assert!(outside_out
+            .stderr_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("outside authorized roots"));
+
+        // 3. Explicit agent ID with stripped KITE_AUTHORIZED_ROOTS and missing SQLite row fails closed.
+        let missing_agent_out = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &payload_for(&inside_file, "unknown-session"),
+            true,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_thread_mode: Some("1"),
+                kite_agent_id: Some("ag-missing-from-db"),
+                with_ctx_rewrite: true,
+                ..HookCliEnv::default()
+            },
+        );
+        assert_eq!(missing_agent_out.exit_code, 2);
+        assert_eq!(missing_agent_out.output["decision"], "deny");
+        assert!(missing_agent_out
+            .stderr_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("unable to verify authorized roots"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2086,4 +2086,187 @@ mod tests {
         assert_eq!(batch_search_exec_count(), 1);
         assert!(ext_2.text.contains("ext_signal_v2"));
     }
+
+    #[ignore]
+    #[test]
+    fn bench_ab_workspace_tool_cache_8_agents() {
+        use crate::tools::{
+            outline_slices::{execute_outline, OutlineRequest},
+            run_checks::{execute_run_checks, CheckCommandItem, RunChecksRequest},
+        };
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn median_f64(mut vals: Vec<f64>) -> (f64, f64, f64) {
+            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mid = vals.len() / 2;
+            let med = if vals.len() % 2 == 0 {
+                (vals[mid - 1] + vals[mid]) / 2.0
+            } else {
+                vals[mid]
+            };
+            (med, vals[0], vals[vals.len() - 1])
+        }
+
+        let repo = init_temp_git_repo();
+        let root = repo.path();
+        for idx in 0..80 {
+            let mut body = String::new();
+            for j in 0..25 {
+                body.push_str(&format!(
+                    "pub fn bench_sym_{idx}_{j}(x: usize) -> usize {{ /* unique_bench_token_{j} */ x + {j} }}\n"
+                ));
+            }
+            fs::write(root.join(format!("src/mod_{idx:02}.rs")), body).unwrap();
+        }
+        for args in [vec!["add", "."], vec!["commit", "-m", "bench fixtures"]] {
+            let st = Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(st.success(), "git fixture commit failed");
+        }
+
+        let cwd_str = root.to_string_lossy().into_owned();
+        let outline_paths: Vec<String> = (0..20).map(|i| format!("src/mod_{i:02}.rs")).collect();
+
+        let run_arm = |use_shared_cache: bool| -> (f64, usize, usize) {
+            let engine = ContextEngine::open_in_memory().unwrap();
+            let t0 = Instant::now();
+            let mut errors = 0usize;
+            for agent_idx in 0..8 {
+                let sid = format!("bench-agent-{agent_idx}");
+                let fresh = if use_shared_cache { None } else { Some(true) };
+
+                let out_res = execute_outline(
+                    Some(&engine),
+                    &OutlineRequest {
+                        cwd: Some(cwd_str.clone()),
+                        paths: outline_paths.clone(),
+                        max_bytes: Some(8_800),
+                        fresh,
+                        session_id: Some(sid.clone()),
+                        agent: Some("bench".to_string()),
+                        provider: Some("antigravity".to_string()),
+                        model: Some("bench".to_string()),
+                        skip_read_cache_dedup: false,
+                    },
+                );
+                if out_res.files_processed != 20 || out_res.text.contains("Unchanged") {
+                    errors += 1;
+                }
+                black_box(&out_res.text);
+
+                let search_res = execute_batch_search(
+                    Some(&engine),
+                    &BatchSearchRequest {
+                        cwd: Some(cwd_str.clone()),
+                        queries: vec![
+                            make_query("text", "unique_bench_token_12"),
+                            make_query("glob", "src/*.rs"),
+                            make_query("git", "status --short"),
+                        ],
+                        max_bytes: Some(8_800),
+                        fresh,
+                        session_id: Some(sid.clone()),
+                        agent: Some("bench".to_string()),
+                        provider: Some("antigravity".to_string()),
+                        model: Some("bench".to_string()),
+                    },
+                );
+                if search_res.query_count != 3 || !search_res.text.contains("unique_bench_token_12") {
+                    errors += 1;
+                }
+                black_box(&search_res.text);
+
+                let chk_res = execute_run_checks(
+                    Some(&engine),
+                    &RunChecksRequest {
+                        cwd: Some(cwd_str.clone()),
+                        commands: vec![
+                            CheckCommandItem {
+                                name: Some("head".to_string()),
+                                command: "git rev-parse --short HEAD".to_string(),
+                                cwd: None,
+                                timeout_sec: Some(10),
+                            },
+                            CheckCommandItem {
+                                name: Some("status".to_string()),
+                                command: "git status --short".to_string(),
+                                cwd: None,
+                                timeout_sec: Some(10),
+                            },
+                        ],
+                        concurrency: Some(2),
+                        timeout_sec: Some(10),
+                        output_mode: Some("compact".to_string()),
+                        max_bytes: Some(8_800),
+                        fresh,
+                        session_id: Some(sid),
+                        agent: Some("bench".to_string()),
+                        provider: Some("antigravity".to_string()),
+                        model: Some("bench".to_string()),
+                    },
+                );
+                if chk_res.failed != 0 || chk_res.passed != 2 {
+                    errors += 1;
+                }
+                black_box(&chk_res.text);
+            }
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut saved_tokens = 0usize;
+            for agent_idx in 1..8 {
+                let sid = format!("bench-agent-{agent_idx}");
+                saved_tokens += engine
+                    .ledger()
+                    .snapshot(Some(&sid))
+                    .map(|s| s.session.tokens_saved)
+                    .unwrap_or(0);
+            }
+            (elapsed_ms, saved_tokens, errors)
+        };
+
+        // Untimed warmup pair (outside reported trials)
+        let _ = black_box(run_arm(false));
+        let _ = black_box(run_arm(true));
+
+        let mut a_ms = Vec::new();
+        let mut b_ms = Vec::new();
+        let mut b_tokens = Vec::new();
+        let mut total_errors = 0usize;
+
+        // 6 alternating A/B trials (even: A then B; odd: B then A)
+        for trial in 0..6 {
+            if trial % 2 == 0 {
+                let (ms_a, _, err_a) = run_arm(false);
+                let (ms_b, tok_b, err_b) = run_arm(true);
+                a_ms.push(ms_a);
+                b_ms.push(ms_b);
+                b_tokens.push(tok_b as f64);
+                total_errors += err_a + err_b;
+            } else {
+                let (ms_b, tok_b, err_b) = run_arm(true);
+                let (ms_a, _, err_a) = run_arm(false);
+                a_ms.push(ms_a);
+                b_ms.push(ms_b);
+                b_tokens.push(tok_b as f64);
+                total_errors += err_a + err_b;
+            }
+        }
+
+        let (a_med, a_min, a_max) = median_f64(a_ms);
+        let (b_med, b_min, b_max) = median_f64(b_ms);
+        let (tok_med, tok_min, tok_max) = median_f64(b_tokens);
+        println!(
+            "BENCH_CTX_8_AGENTS: trials=6 A_median_ms={a_med:.2} A_range_ms={a_min:.2}..{a_max:.2} B_median_ms={b_med:.2} B_range_ms={b_min:.2}..{b_max:.2} speedup={:.2}x B_tokens_saved_agents_1_to_7_median={tok_med:.0} range={tok_min:.0}..{tok_max:.0} errors={total_errors}",
+            a_med / b_med.max(0.001)
+        );
+        assert_eq!(total_errors, 0);
+        assert!(b_med < a_med, "shared tool_cache B ({b_med:.2}ms) should beat cold A ({a_med:.2}ms)");
+        assert!(tok_med > 0.0);
+    }
 }

@@ -440,7 +440,7 @@ fn format_dispatch_hook_command(raw_cmd: &str, fallback_json: Option<&str>) -> S
             )
         };
         format!(
-            r#"set _K=& (if "%KITE_DISPATCH%"=="1" set _K=1) & (if defined KITE_AGENT_ID set _K=1) & if defined _K ({run_stmt}) else ({fb_stmt})"#
+            r#"set _K=& (if "%KITE_DISPATCH%"=="1" set _K=1) & (if "%KITE_THREAD_MODE%"=="1" set _K=1) & (if defined KITE_AGENT_ID set _K=1) & if defined _K ({run_stmt}) else ({fb_stmt})"#
         )
     }
     #[cfg(not(windows))]
@@ -450,7 +450,7 @@ fn format_dispatch_hook_command(raw_cmd: &str, fallback_json: Option<&str>) -> S
             None => "true".to_string(),
         };
         format!(
-            r#"if [ "$KITE_DISPATCH" = "1" ] || [ -n "$KITE_AGENT_ID" ]; then if command -v kite >/dev/null 2>&1; then {raw_cmd}; else {fb_stmt}; fi; else {fb_stmt}; fi"#
+            r#"if [ "$KITE_DISPATCH" = "1" ] || [ "$KITE_THREAD_MODE" = "1" ] || [ -n "$KITE_AGENT_ID" ]; then if command -v kite >/dev/null 2>&1; then {raw_cmd}; else {fb_stmt}; fi; else {fb_stmt}; fi"#
         )
     }
 }
@@ -683,7 +683,7 @@ fn format_antigravity_unified_run_command_hook(
             )
         };
         format!(
-            r#"set _K=& (if "%KITE_DISPATCH%"=="1" set _K=1) & (if defined KITE_AGENT_ID set _K=1) & (if not "%KITE_CTX_DISABLED%"=="1" set _K=1) & if defined _K ({run_stmt}) else ({fb_stmt})"#
+            r#"set _K=& (if "%KITE_DISPATCH%"=="1" set _K=1) & (if "%KITE_THREAD_MODE%"=="1" set _K=1) & (if defined KITE_AGENT_ID set _K=1) & (if not "%KITE_CTX_DISABLED%"=="1" set _K=1) & if defined _K ({run_stmt}) else ({fb_stmt})"#
         )
     }
     #[cfg(not(windows))]
@@ -693,7 +693,7 @@ fn format_antigravity_unified_run_command_hook(
             None => "true".to_string(),
         };
         format!(
-            r#"if [ "$KITE_DISPATCH" = "1" ] || [ -n "$KITE_AGENT_ID" ] || [ "$KITE_CTX_DISABLED" != "1" ]; then if command -v kite >/dev/null 2>&1; then {raw_cmd}; else {fb_stmt}; fi; else {fb_stmt}; fi"#
+            r#"if [ "$KITE_DISPATCH" = "1" ] || [ "$KITE_THREAD_MODE" = "1" ] || [ -n "$KITE_AGENT_ID" ] || [ "$KITE_CTX_DISABLED" != "1" ]; then if command -v kite >/dev/null 2>&1; then {raw_cmd}; else {fb_stmt}; fi; else {fb_stmt}; fi"#
         )
     }
 }
@@ -1346,6 +1346,7 @@ mod install_tests {
         assert!(agy_cmd.contains("kite dispatch hook-subagent --agent antigravity"));
         assert!(!agy_cmd.contains("--with-ctx-rewrite"));
         assert!(agy_cmd.contains("KITE_DISPATCH"));
+        assert!(agy_cmd.contains("KITE_THREAD_MODE"));
         assert!(agy_cmd.contains("KITE_AGENT_ID"));
         assert!(agy_cmd.contains("{\"decision\":\"allow\"}"));
         assert!(
@@ -1360,6 +1361,7 @@ mod install_tests {
         let agy_run_cmd = agy_run_entry["command"].as_str().unwrap();
         assert!(agy_run_cmd.contains("kite dispatch hook-subagent --agent antigravity --with-ctx-rewrite"));
         assert!(agy_run_cmd.contains("KITE_DISPATCH"));
+        assert!(agy_run_cmd.contains("KITE_THREAD_MODE"));
         assert!(agy_run_cmd.contains("KITE_AGENT_ID"));
         assert!(agy_run_cmd.contains("KITE_CTX_DISABLED"));
         assert!(agy_run_cmd.contains("{\"decision\":\"allow\"}"));
@@ -1870,12 +1872,14 @@ mod install_tests {
             .contains("run_command"));
         let agy_cmd = agy_pre["hooks"][0]["command"].as_str().unwrap();
         assert!(agy_cmd.contains("kite dispatch hook-subagent --agent antigravity"));
+        assert!(agy_cmd.contains("KITE_THREAD_MODE"));
         assert!(!agy_cmd.contains("--with-ctx-rewrite"));
 
         let agy_run_pre = &agy_hooks["kite-dispatch"]["PreToolUse"][1];
         assert_eq!(agy_run_pre["matcher"].as_str().unwrap(), "run_command");
         let agy_run_cmd = agy_run_pre["hooks"][0]["command"].as_str().unwrap();
         assert!(agy_run_cmd.contains("kite dispatch hook-subagent --agent antigravity --with-ctx-rewrite"));
+        assert!(agy_run_cmd.contains("KITE_THREAD_MODE"));
         assert!(agy_run_cmd.contains("KITE_CTX_DISABLED"));
 
         let claude_settings =

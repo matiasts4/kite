@@ -185,6 +185,15 @@ pub fn sync_runtime_with_workspace(workspace_dir: Option<&Path>) -> Vec<Discover
     plugins
 }
 
+/// Discovers plugins for `workspace_dir` and synchronizes ONLY `SharedStdioMcpHub`
+/// (skipping UI sidecar processes and proxy pools), for detached headless daemon processes.
+pub fn sync_mcp_hub_only(workspace_dir: Option<&Path>) -> usize {
+    let resolved_ws = workspace_dir.map(Path::to_path_buf).or_else(current_workspace_dir);
+    let plugins = discover_plugins(resolved_ws.as_deref());
+    crate::plugin_runtime::mcp_bridge::sync_plugin_mcp_hub(&plugins);
+    plugins.len()
+}
+
 fn find_plugin_for_dir<'a>(
     plugins: &'a [DiscoveredPlugin],
     dir_id: &str,

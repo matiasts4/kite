@@ -228,6 +228,50 @@ pub fn start_mcp_http_hub_background() -> Option<(u16, String)> {
     Some((port, token))
 }
 
+pub(crate) fn read_live_disk_hub_endpoint_at(path: &Path) -> Option<(u16, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let url = val.get("url").and_then(Value::as_str)?.trim();
+    let token = val
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let port_str = url
+        .strip_prefix("http://127.0.0.1:")
+        .or_else(|| url.strip_prefix("https://127.0.0.1:"))?
+        .split('/')
+        .next()?
+        .trim();
+    let port = port_str.parse::<u16>().ok().filter(|p| *p > 0)?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok() {
+        Some((port, token))
+    } else {
+        None
+    }
+}
+
+/// Returns the currently bound HTTP Hub `(port, token)` when running (checking
+/// in-process state first and falling back to the live detached `mcp-hub.json`
+/// loopback endpoint outside unit tests).
+pub fn active_mcp_http_hub_endpoint() -> Option<(u16, String)> {
+    if let Some((port, token)) = {
+        let guard = hub_state_lock().lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .as_ref()
+            .filter(|s| s.running && s.port > 0 && !s.token.is_empty())
+            .map(|s| (s.port, s.token.clone()))
+    } {
+        return Some((port, token));
+    }
+    if !cfg!(test) && mcp_hub_enabled_from_env() {
+        return read_live_disk_hub_endpoint_at(&mcp_hub_endpoint_path());
+    }
+    None
+}
+
 /// Returns `(port, bearer_token)` if the global MCP HTTP Hub is currently running.
 pub fn current_mcp_hub_info() -> Option<(u16, String)> {
     let guard = hub_state_lock().lock().unwrap_or_else(|p| p.into_inner());
@@ -701,18 +745,18 @@ fn resolve_mcp_http_call_headers(
                 && !crate::dispatch::cli_wire::is_plugin_config_directory(Path::new(s))
         });
     let session_id = headers
-        .get("mcp-session-id")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            headers
-                .get("x-kite-thread-id")
-                .and_then(|s| strip_thread_prefix(s))
-        })
+        .get("x-kite-thread-id")
+        .and_then(|s| strip_thread_prefix(s))
         .or_else(|| {
             headers
                 .get("x-kite-address")
                 .and_then(|s| strip_thread_prefix(s))
+        })
+        .or_else(|| {
+            headers
+                .get("mcp-session-id")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
         })
         .or_else(|| query_param_value(target, "thread").and_then(strip_thread_prefix));
     let agent_id = headers
@@ -949,12 +993,32 @@ async fn dispatch_http_request(
             .map(str::to_string)
             .unwrap_or_else(|| format!("http-conn-{conn_id}"));
 
-        return match state
+        let mut pool_result = state
             .hub
             .as_ref()
             .forward_jsonrpc(server_name, &client_id, &body, DEFAULT_MCP_REQUEST_TIMEOUT)
-            .await
+            .await;
+        if matches!(pool_result, Err(McpHubError::ServerNotRegistered(_)))
+            && matches!(state.hub, HubBackend::Global)
+            && !cfg!(test)
         {
+            let ws_hint = req
+                .headers
+                .get("x-kite-workspace-path")
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| p.is_dir());
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::plugin_runtime::sync_mcp_hub_only(ws_hint.as_deref());
+            })
+            .await;
+            pool_result = state
+                .hub
+                .as_ref()
+                .forward_jsonrpc(server_name, &client_id, &body, DEFAULT_MCP_REQUEST_TIMEOUT)
+                .await;
+        }
+
+        return match pool_result {
             Ok(Some(resp)) => {
                 write_json_response(stream, 200, "OK", &[], &resp, keep_alive).await
             }
@@ -1660,5 +1724,48 @@ mod tests {
             .collect();
         assert!(names.iter().any(|n| n == "kite_batch_search"));
         assert!(!names.iter().any(|n| n == "kite_subagent_run"));
+    }
+
+    #[test]
+    fn read_live_disk_hub_endpoint_at_returns_listening_endpoint_and_rejects_closed_port() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-mcp-hub-disk-live-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub_path = dir.join("mcp-hub.json");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = listener.local_addr().unwrap().port();
+        write_hub_endpoint_file(&hub_path, live_port, "disk-live-tok").unwrap();
+
+        assert_eq!(
+            read_live_disk_hub_endpoint_at(&hub_path),
+            Some((live_port, "disk-live-tok".to_string()))
+        );
+        drop(listener);
+
+        // Once listener stops on that ephemeral port, helper must reject the stale endpoint.
+        assert_eq!(read_live_disk_hub_endpoint_at(&hub_path), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_mcp_http_call_headers_prefers_x_kite_thread_id_over_mcp_session_id() {
+        let mut hdrs = HashMap::new();
+        hdrs.insert("mcp-session-id".to_string(), "random-mcp-uuid-9".to_string());
+        hdrs.insert("x-kite-thread-id".to_string(), "thr-explicit-1".to_string());
+        let resolved = resolve_mcp_http_call_headers("/mcp", &hdrs);
+        assert_eq!(resolved.session_id.as_deref(), Some("thr-explicit-1"));
+        assert_eq!(
+            resolved.from_override.as_deref(),
+            Some("thread:thr-explicit-1")
+        );
+
+        let mut mcp_only = HashMap::new();
+        mcp_only.insert("mcp-session-id".to_string(), "mcp-only-sess".to_string());
+        let resolved_mcp_only = resolve_mcp_http_call_headers("/mcp", &mcp_only);
+        assert_eq!(resolved_mcp_only.session_id.as_deref(), Some("mcp-only-sess"));
     }
 }

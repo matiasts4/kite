@@ -4383,4 +4383,233 @@ mod tests {
             vec![0, 10]
         );
     }
+
+    #[ignore]
+    #[test]
+    fn bench_ab_incremental_seek_and_single_pass_parse() {
+        use crate::chat::persistent::antigravity_acp::parse_agy_acp_value;
+        use std::hint::black_box;
+        use std::io::Write;
+        use std::time::Instant;
+
+        fn median_f64(mut vals: Vec<f64>) -> (f64, f64, f64) {
+            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mid = vals.len() / 2;
+            let med = if vals.len() % 2 == 0 {
+                (vals[mid - 1] + vals[mid]) / 2.0
+            } else {
+                vals[mid]
+            };
+            (med, vals[0], vals[vals.len() - 1])
+        }
+
+        // Part 1: Incremental catchup on a ~2 MB synthetic transcript across 8 poll ticks.
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("bench-fb-inc-{uid}");
+        let rid = format!("bench-fb-inc-r-{uid}");
+        let asst_id = format!("bench-fb-inc-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-bench-inc-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+        seed_thread_and_run(&tid, &rid, &asst_id, 1);
+
+        let tpath = dir.join("transcript_full.jsonl");
+        let turn_start_ms = now_ms() - 5_000;
+        let payload = "y".repeat(1_200);
+        let mut base = String::with_capacity(2_100_000);
+        base.push_str(&json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "bench" }).to_string());
+        base.push('\n');
+        for idx in 1..1_600 {
+            base.push_str(
+                &json!({ "step_index": idx, "type": "GENERIC", "status": "DONE", "content": payload })
+                    .to_string(),
+            );
+            base.push('\n');
+        }
+        let ticks: Vec<String> = (1_600..1_608)
+            .map(|idx| {
+                let status = if idx == 1_607 { "DONE" } else { "RUNNING" };
+                format!(
+                    "{}\n",
+                    json!({
+                        "step_index": idx,
+                        "type": "PLANNER_RESPONSE",
+                        "status": status,
+                        "tool_calls": [],
+                        "content": format!("delta-{idx}")
+                    })
+                )
+            })
+            .collect();
+
+        let run_catchup_arm = |incremental: bool| -> (f64, usize) {
+            fs::write(&tpath, &base).unwrap();
+            let mut state = TranscriptCatchupState::default();
+            let mut errors = 0usize;
+            if incremental {
+                let _ = poll_transcript_catchup_in_dir(
+                    &tid,
+                    &rid,
+                    &asst_id,
+                    None,
+                    &dir,
+                    turn_start_ms,
+                    None,
+                    &mut state,
+                    false,
+                );
+            } else {
+                let initial_raw = fs::read_to_string(&tpath).unwrap();
+                let cnt = initial_raw
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .count();
+                black_box(cnt);
+            }
+
+            let t0 = Instant::now();
+            for (i, line) in ticks.iter().enumerate() {
+                let mut f = fs::OpenOptions::new().append(true).open(&tpath).unwrap();
+                f.write_all(line.as_bytes()).unwrap();
+                drop(f);
+                if incremental {
+                    let r = poll_transcript_catchup_in_dir(
+                        &tid,
+                        &rid,
+                        &asst_id,
+                        None,
+                        &dir,
+                        turn_start_ms,
+                        None,
+                        &mut state,
+                        false,
+                    );
+                    if i + 1 == ticks.len()
+                        && r.verdict != (TranscriptVerdict::Completed { step_index: 1_607 })
+                    {
+                        errors += 1;
+                    }
+                    black_box(r.verdict);
+                } else {
+                    let raw = fs::read_to_string(&tpath).unwrap();
+                    let parsed: Vec<Value> = raw
+                        .lines()
+                        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                        .collect();
+                    if parsed.is_empty() {
+                        errors += 1;
+                    }
+                    black_box(parsed.len());
+                }
+            }
+            (t0.elapsed().as_secs_f64() * 1000.0, errors)
+        };
+
+        let _ = run_catchup_arm(false);
+        let _ = run_catchup_arm(true);
+        let mut inc_a = Vec::new();
+        let mut inc_b = Vec::new();
+        let mut inc_err = 0usize;
+        for trial in 0..6 {
+            if trial % 2 == 0 {
+                let (ma, ea) = run_catchup_arm(false);
+                let (mb, eb) = run_catchup_arm(true);
+                inc_a.push(ma);
+                inc_b.push(mb);
+                inc_err += ea + eb;
+            } else {
+                let (mb, eb) = run_catchup_arm(true);
+                let (ma, ea) = run_catchup_arm(false);
+                inc_a.push(ma);
+                inc_b.push(mb);
+                inc_err += ea + eb;
+            }
+        }
+        let (ia_med, ia_min, ia_max) = median_f64(inc_a);
+        let (ib_med, ib_min, ib_max) = median_f64(inc_b);
+
+        // Part 2: Single-pass parse_agy_acp_value vs 3x re-parse on 2,000 ACP frames.
+        let frames: Vec<String> = (0..2_000)
+            .map(|idx| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-bench-1",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": format!("chunk-{idx} payload") }
+                        }
+                    }
+                })
+                .to_string()
+            })
+            .collect();
+
+        let run_parse_arm = |single_pass: bool| -> (f64, usize) {
+            let t0 = Instant::now();
+            let mut errors = 0usize;
+            for line in &frames {
+                if single_pass {
+                    let val: Value = serde_json::from_str(line).unwrap();
+                    let parsed = parse_agy_acp_value(&val, line, Some(7));
+                    if parsed.events.is_empty() {
+                        errors += 1;
+                    }
+                    black_box(parsed.events);
+                } else {
+                    let v1: Value = serde_json::from_str(line).unwrap();
+                    let v2: Value = serde_json::from_str(line).unwrap();
+                    let v3: Value = serde_json::from_str(line).unwrap();
+                    let parsed = parse_agy_acp_value(&v3, line, Some(7));
+                    if v1.get("method").is_none() || v2.get("params").is_none() || parsed.events.is_empty() {
+                        errors += 1;
+                    }
+                    black_box((v1, v2, parsed.events));
+                }
+            }
+            (t0.elapsed().as_secs_f64() * 1000.0, errors)
+        };
+
+        let _ = run_parse_arm(false);
+        let _ = run_parse_arm(true);
+        let mut p_a = Vec::new();
+        let mut p_b = Vec::new();
+        let mut p_err = 0usize;
+        for trial in 0..6 {
+            if trial % 2 == 0 {
+                let (ma, ea) = run_parse_arm(false);
+                let (mb, eb) = run_parse_arm(true);
+                p_a.push(ma);
+                p_b.push(mb);
+                p_err += ea + eb;
+            } else {
+                let (mb, eb) = run_parse_arm(true);
+                let (ma, ea) = run_parse_arm(false);
+                p_a.push(ma);
+                p_b.push(mb);
+                p_err += ea + eb;
+            }
+        }
+        let (pa_med, pa_min, pa_max) = median_f64(p_a);
+        let (pb_med, pb_min, pb_max) = median_f64(p_b);
+
+        println!(
+            "BENCH_CATCHUP_2MB_8_TICKS: trials=6 file_bytes={} A_full_reread_median_ms={ia_med:.2} A_range_ms={ia_min:.2}..{ia_max:.2} B_seek_median_ms={ib_med:.2} B_range_ms={ib_min:.2}..{ib_max:.2} speedup={:.2}x errors={inc_err}",
+            base.len(),
+            ia_med / ib_med.max(0.001)
+        );
+        println!(
+            "BENCH_ACP_FRAME_PARSE_2K: trials=6 A_3x_reparse_median_ms={pa_med:.2} A_range_ms={pa_min:.2}..{pa_max:.2} B_single_pass_median_ms={pb_med:.2} B_range_ms={pb_min:.2}..{pb_max:.2} speedup={:.2}x errors={p_err}",
+            pa_med / pb_med.max(0.001)
+        );
+        assert_eq!(inc_err, 0);
+        assert_eq!(p_err, 0);
+        assert!(ib_med < ia_med);
+        assert!(pb_med < pa_med);
+    }
 }

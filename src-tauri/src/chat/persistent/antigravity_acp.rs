@@ -270,27 +270,141 @@ pub fn agy_acp_initialize_line(id: u64) -> String {
     )
 }
 
-pub fn agy_acp_session_new_line(id: u64, cwd: &str) -> String {
+fn extract_spec_env(extra_env: &[(String, String)], keys: &[&str]) -> Option<String> {
+    extra_env.iter().rev().find_map(|(k, v)| {
+        if keys.iter().any(|candidate| k.eq_ignore_ascii_case(candidate)) {
+            let trimmed = v.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// Builds per-session `mcpServers` entries for `agy acp --stdio` `session/new` and
+/// `session/load` handshakes so shared daemons propagate per-thread headers
+/// (`X-Kite-Thread-Id`, `X-Kite-Agent-Id`, `X-Kite-Workspace-Id`, `X-Kite-Workspace-Path`,
+/// `X-Kite-Role`) and `Full` tier sessions attach opt-in `/mcp/pool/<server_name>` bridges.
+pub fn build_agy_acp_session_mcp_servers(
+    spec: &TransportSpec,
+    session_cwd: &str,
+    tier: DaemonTier,
+    hub_endpoint: Option<(u16, String)>,
+    pooled_servers: &[String],
+) -> Vec<Value> {
+    let Some((port, token)) = hub_endpoint.filter(|(p, t)| *p > 0 && !t.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let thread_id = extract_spec_env(&spec.extra_env, &["KITE_THREAD_ID", "KITE_ADDRESS"])
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed.strip_prefix("thread:").unwrap_or(trimmed).trim().to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            spec.session_id
+                .split(':')
+                .next()
+                .unwrap_or(spec.session_id.as_str())
+                .trim()
+                .to_string()
+        });
+
+    let mut headers = vec![
+        json!({ "name": "Authorization", "value": format!("Bearer {token}") }),
+        json!({ "name": "X-Kite-Multiplexed", "value": "1" }),
+    ];
+    if !thread_id.is_empty() {
+        headers.push(json!({ "name": "X-Kite-Thread-Id", "value": &thread_id }));
+        headers.push(json!({ "name": "X-Kite-Address", "value": format!("thread:{thread_id}") }));
+    }
+    if let Some(agent_id) = extract_spec_env(&spec.extra_env, &["KITE_AGENT_ID"]) {
+        headers.push(json!({ "name": "X-Kite-Agent-Id", "value": agent_id }));
+    }
+    if let Some(ws_id) = extract_spec_env(&spec.extra_env, &["KITE_WORKSPACE_ID", "KITE_PROJECT"]) {
+        headers.push(json!({ "name": "X-Kite-Workspace-Id", "value": ws_id }));
+    }
+    let clean_cwd = session_cwd.trim();
+    if !clean_cwd.is_empty() && clean_cwd != "." {
+        headers.push(json!({ "name": "X-Kite-Workspace-Path", "value": clean_cwd }));
+    }
+    if let Some(role) =
+        extract_spec_env(&spec.extra_env, &["KITE_SUBAGENT_ROLE", "KITE_ROLE", "KITE_AGENT_NAME"])
+    {
+        headers.push(json!({ "name": "X-Kite-Role", "value": role }));
+    }
+
+    let mut servers = vec![json!({
+        "type": "http",
+        "name": "kite-dispatch",
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+        "headers": headers,
+    })];
+
+    if tier == DaemonTier::Full {
+        for raw_name in pooled_servers {
+            let name = raw_name.trim();
+            if name.is_empty()
+                || name.eq_ignore_ascii_case("kite-dispatch")
+                || name.contains('/')
+            {
+                continue;
+            }
+            let mut pool_headers = vec![
+                json!({ "name": "Authorization", "value": format!("Bearer {token}") }),
+            ];
+            if !thread_id.is_empty() {
+                pool_headers.push(json!({ "name": "Mcp-Session-Id", "value": &thread_id }));
+            }
+            if !clean_cwd.is_empty() && clean_cwd != "." {
+                pool_headers.push(json!({ "name": "X-Kite-Workspace-Path", "value": clean_cwd }));
+            }
+            servers.push(json!({
+                "type": "http",
+                "name": name,
+                "url": format!("http://127.0.0.1:{port}/mcp/pool/{name}"),
+                "headers": pool_headers,
+            }));
+        }
+    }
+
+    servers
+}
+
+pub fn agy_acp_session_new_line_with_mcp(id: u64, cwd: &str, mcp_servers: &[Value]) -> String {
     rpc_line(
         id,
         "session/new",
         json!({
             "cwd": cwd,
-            "mcpServers": []
+            "mcpServers": mcp_servers
         }),
     )
 }
 
-pub fn agy_acp_session_load_line(id: u64, session_id: &str, cwd: &str) -> String {
+pub fn agy_acp_session_load_line_with_mcp(
+    id: u64,
+    session_id: &str,
+    cwd: &str,
+    mcp_servers: &[Value],
+) -> String {
     rpc_line(
         id,
         "session/load",
         json!({
             "sessionId": session_id,
             "cwd": cwd,
-            "mcpServers": []
+            "mcpServers": mcp_servers
         }),
     )
+}
+
+pub fn agy_acp_session_new_line(id: u64, cwd: &str) -> String {
+    agy_acp_session_new_line_with_mcp(id, cwd, &[])
+}
+
+pub fn agy_acp_session_load_line(id: u64, session_id: &str, cwd: &str) -> String {
+    agy_acp_session_load_line_with_mcp(id, session_id, cwd, &[])
 }
 
 /// Observed `agy acp --stdio` `session/set_config_option` payload: `"value"` is
@@ -2496,6 +2610,13 @@ impl SessionTransport for AgyAcpSessionHandle {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let session_mcp_servers = build_agy_acp_session_mcp_servers(
+            spec,
+            session_cwd,
+            self.tier,
+            crate::dispatch::mcp_http::active_mcp_http_hub_endpoint(),
+            &crate::dispatch::mcp_hub::global_stdio_mcp_hub().registered_server_names(),
+        );
 
         let (session_id, mailbox, event_cv, open_response) = {
             let _open_guard = daemon
@@ -2505,7 +2626,12 @@ impl SessionTransport for AgyAcpSessionHandle {
             if let Some(ref handle) = requested_resume {
                 let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
                 let open_id = daemon.alloc_id();
-                let open_line = agy_acp_session_load_line(open_id, handle, session_cwd);
+                let open_line = agy_acp_session_load_line_with_mcp(
+                    open_id,
+                    handle,
+                    session_cwd,
+                    &session_mcp_servers,
+                );
                 match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
                     Ok(resp) if resp.get("error").is_none() => {
                         let resolved_sid = extract_session_id(&resp)
@@ -2542,7 +2668,11 @@ impl SessionTransport for AgyAcpSessionHandle {
                 let mut last_resp: Option<Value> = None;
                 for attempt in 0..2 {
                     let open_id = daemon.alloc_id();
-                    let open_line = agy_acp_session_new_line(open_id, session_cwd);
+                    let open_line = agy_acp_session_new_line_with_mcp(
+                        open_id,
+                        session_cwd,
+                        &session_mcp_servers,
+                    );
                     match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
                         Ok(resp) if resp.get("error").is_none() => {
                             last_resp = Some(resp);
@@ -5067,5 +5197,61 @@ mod tests {
         assert_eq!(parse_clamped_usize(Some("512"), 36, 4, 256), 256);
         assert_eq!(parse_clamped_u64(Some("64"), 768, 128, 4096), 128);
         assert_eq!(parse_clamped_u64(Some("8192"), 768, 128, 4096), 4096);
+    }
+
+    #[test]
+    fn build_agy_acp_session_mcp_servers_injects_per_session_headers_and_tier_pools() {
+        let mut s = spec_for("thr-sess-42", None);
+        s.working_directory = Some("C:\\repo\\alpha".to_string());
+        s.extra_env = vec![
+            ("KITE_AGENT_ID".to_string(), "ag-research-1".to_string()),
+            ("KITE_WORKSPACE_ID".to_string(), "ws-alpha".to_string()),
+            ("KITE_SUBAGENT_ROLE".to_string(), "research".to_string()),
+        ];
+
+        assert!(build_agy_acp_session_mcp_servers(
+            &s,
+            "C:\\repo\\alpha",
+            DaemonTier::Full,
+            None,
+            &["engram".to_string()],
+        )
+        .is_empty());
+
+        let full_servers = build_agy_acp_session_mcp_servers(
+            &s,
+            "C:\\repo\\alpha",
+            DaemonTier::Full,
+            Some((45210, "hub-tok-xyz".to_string())),
+            &["kite-dispatch".to_string(), "engram".to_string(), "context7".to_string()],
+        );
+        assert_eq!(full_servers.len(), 3);
+        assert_eq!(full_servers[0]["name"], "kite-dispatch");
+        assert_eq!(full_servers[0]["url"], "http://127.0.0.1:45210/mcp");
+        let hdrs = full_servers[0]["headers"].as_array().unwrap();
+        let has_hdr = |k: &str, v: &str| {
+            hdrs.iter()
+                .any(|h| h["name"] == k && h["value"] == v)
+        };
+        assert!(has_hdr("Authorization", "Bearer hub-tok-xyz"));
+        assert!(has_hdr("X-Kite-Thread-Id", "thr-sess-42"));
+        assert!(has_hdr("X-Kite-Agent-Id", "ag-research-1"));
+        assert!(has_hdr("X-Kite-Workspace-Id", "ws-alpha"));
+        assert!(has_hdr("X-Kite-Workspace-Path", "C:\\repo\\alpha"));
+        assert!(has_hdr("X-Kite-Role", "research"));
+        assert_eq!(full_servers[1]["name"], "engram");
+        assert_eq!(full_servers[1]["url"], "http://127.0.0.1:45210/mcp/pool/engram");
+        assert_eq!(full_servers[2]["name"], "context7");
+        assert_eq!(full_servers[2]["url"], "http://127.0.0.1:45210/mcp/pool/context7");
+
+        let slim_servers = build_agy_acp_session_mcp_servers(
+            &s,
+            "C:\\repo\\alpha",
+            DaemonTier::Slim,
+            Some((45210, "hub-tok-xyz".to_string())),
+            &["engram".to_string(), "context7".to_string()],
+        );
+        assert_eq!(slim_servers.len(), 1);
+        assert_eq!(slim_servers[0]["name"], "kite-dispatch");
     }
 }

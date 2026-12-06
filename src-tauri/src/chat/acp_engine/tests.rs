@@ -1032,6 +1032,7 @@ fn shared_daemon_env_scrubs_per_thread_identity_and_fingerprint_isolates_pool() 
         ("KITE_THREAD_ID".to_string(), "t-1".to_string()),
         ("KITE_SESSION_ID".to_string(), "s-1".to_string()),
         ("KITE_MODEL".to_string(), "grok-4".to_string()),
+        ("KITE_AGENT_NAME".to_string(), "explore".to_string()),
         ("GROK_HOME".to_string(), "/accounts/a".to_string()),
         ("KITE_CONNECTION_ID".to_string(), "conn-1".to_string()),
     ];
@@ -1040,12 +1041,26 @@ fn shared_daemon_env_scrubs_per_thread_identity_and_fingerprint_isolates_pool() 
         ("KITE_THREAD_ID".to_string(), "t-2".to_string()),
         ("KITE_SESSION_ID".to_string(), "s-2".to_string()),
         ("KITE_MODEL".to_string(), "grok-4-fast".to_string()),
+        ("KITE_AGENT_NAME".to_string(), "review".to_string()),
         ("KITE_CONNECTION_ID".to_string(), "conn-1".to_string()),
         ("GROK_HOME".to_string(), "/accounts/a".to_string()),
     ];
 
+    assert!(
+        pool::SHARED_DAEMON_STRIP_ENV_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("KITE_AGENT_NAME")),
+        "SHARED_DAEMON_STRIP_ENV_KEYS must strip KITE_AGENT_NAME"
+    );
+
     let scrubbed = shared_daemon_env(&thread1_env);
-    for forbidden in ["KITE_ADDRESS", "KITE_THREAD_ID", "KITE_SESSION_ID", "KITE_MODEL"] {
+    for forbidden in [
+        "KITE_ADDRESS",
+        "KITE_THREAD_ID",
+        "KITE_SESSION_ID",
+        "KITE_MODEL",
+        "KITE_AGENT_NAME",
+    ] {
         assert!(
             !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case(forbidden)),
             "{forbidden} must be stripped from shared daemon env"
@@ -1169,6 +1184,7 @@ fn shared_daemon_env_scrubs_per_thread_identity_and_fingerprint_isolates_pool() 
     for env in spawned_envs.iter() {
         assert!(!env.iter().any(|(k, _)| k == "KITE_THREAD_ID"));
         assert!(!env.iter().any(|(k, _)| k == "KITE_ADDRESS"));
+        assert!(!env.iter().any(|(k, _)| k == "KITE_AGENT_NAME"));
         assert!(env.iter().any(|(k, v)| k == "KITE_MULTIPLEXED_DAEMON" && v == "1"));
     }
     drop(spawned_envs);
@@ -1299,5 +1315,76 @@ fn pre_turn_available_commands_update_is_buffered_for_isolated_and_pooled_acp_se
         "pooled ACP session must deliver pre-turn available_commands_update: {pool_events:?}"
     );
     pooled.stop().unwrap();
+    pool.lock().unwrap().shutdown_all();
+}
+
+#[test]
+fn sibling_subagents_with_distinct_agent_names_share_acp_pool_daemon() {
+    let session_counter = Arc::new(AtomicUsize::new(0));
+    let counter_ref = Arc::clone(&session_counter);
+    let spawner = Arc::new(MockAcpSpawner::new(Arc::new(move |frame, writer, _| {
+        let method = frame.get("method").and_then(Value::as_str);
+        let id = frame.get("id").cloned().unwrap_or(Value::Null);
+        match method {
+            Some("initialize") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            Some("session/new") => {
+                let n = counter_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                send_json(
+                    writer,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": format!("sub-{n}") } }),
+                );
+            }
+            Some("session/close") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            _ => {}
+        }
+    })));
+
+    let pool = Arc::new(Mutex::new(GenericAcpDaemonPool::with_spawner(spawner.clone())));
+    let grok_spec = acp_spec("grok").unwrap();
+
+    let env_a = vec![
+        ("KITE_AGENT_NAME".to_string(), "researcher".to_string()),
+        ("KITE_THREAD_ID".to_string(), "sub-a".to_string()),
+    ];
+    let env_b = vec![
+        ("KITE_AGENT_NAME".to_string(), "reviewer".to_string()),
+        ("KITE_THREAD_ID".to_string(), "sub-b".to_string()),
+    ];
+
+    assert_eq!(
+        pool_key_for_spec(&grok_spec, Some("/repo"), &env_a, Some("default")),
+        pool_key_for_spec(&grok_spec, Some("/repo"), &env_b, Some("default"))
+    );
+
+    let mut sub_a = PooledAcpSessionHandle::with_pool(
+        grok_spec,
+        PersistentControls::default(),
+        Arc::clone(&pool),
+        Some(std::path::PathBuf::from("mock-grok")),
+    );
+    let mut sub_b = PooledAcpSessionHandle::with_pool(
+        grok_spec,
+        PersistentControls::default(),
+        Arc::clone(&pool),
+        Some(std::path::PathBuf::from("mock-grok")),
+    );
+
+    let mut spec_a = test_transport_spec("grok", Some("/repo"), None);
+    spec_a.extra_env = env_a;
+    let mut spec_b = test_transport_spec("grok", Some("/repo"), None);
+    spec_b.extra_env = env_b;
+
+    sub_a.spawn(&spec_a).unwrap();
+    sub_b.spawn(&spec_b).unwrap();
+
+    assert_eq!(pool.lock().unwrap().stats(), (1, 2));
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+    sub_a.stop().unwrap();
+    sub_b.stop().unwrap();
     pool.lock().unwrap().shutdown_all();
 }

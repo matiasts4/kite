@@ -13,12 +13,11 @@ use super::pipeline::stream_child;
 use super::settle::finish_run;
 use super::state::{
     emit_notice_item, live_turns, persistent_fallback_notice, persistent_sessions_enabled,
-    select_persistent_transport, send_route, session_manager, ManagedSendError, SendBinding,
-    SendRoute,
+    select_persistent_transport_with_connection, send_route, session_manager, ManagedSendError,
+    SendBinding, SendRoute,
 };
 use super::turn::{
-    apply_agent_recipe, assemble_thread_context, managed_send_prepared, one_shot_notice,
-    pump_persistent_session, starts_new_session,
+    apply_agent_recipe, assemble_thread_context, one_shot_notice, starts_new_session,
 };
 
 pub fn compose_thread_dispatch_env(
@@ -955,42 +954,32 @@ pub fn launch_provider(
                             .unwrap_or(false);
                         let mut persistent_permit = None;
                         let outcome = {
-                            match select_persistent_transport(&active_provider, controls) {
+                            let connection_id = spec.connection_id.clone();
+                            match select_persistent_transport_with_connection(
+                                &active_provider,
+                                connection_id,
+                                controls,
+                            ) {
                                 Ok(selected) => {
                                     chat_log(&format!(
                                         "persistent transport: driver={}, kind={:?}, minimum={}",
                                         selected.driver, selected.kind, selected.version.minimum
                                     ));
-                                    let weight = match selected.kind {
-                                        super::state::TransportKind::Antigravity
-                                        | super::state::TransportKind::OpenCodeServer
-                                        | super::state::TransportKind::GrokAgent => {
-                                            crate::chat::session::SessionWeight::Multiplexed
-                                        }
-                                        super::state::TransportKind::GenericAcp => {
-                                            if crate::chat::acp_engine::acp_spec(&selected.driver)
-                                                .is_some_and(|spec| spec.multiplex)
-                                            {
-                                                crate::chat::session::SessionWeight::Multiplexed
-                                            } else {
-                                                crate::chat::session::SessionWeight::HeavyProcess
-                                            }
-                                        }
-                                        super::state::TransportKind::CodexAppServer
-                                        | super::state::TransportKind::ClaudeStream
-                                        | super::state::TransportKind::PiRpc => {
-                                            crate::chat::session::SessionWeight::HeavyProcess
-                                        }
+                                    let weight = if selected.transport.is_multiplexed() {
+                                        crate::chat::session::SessionWeight::Multiplexed
+                                    } else {
+                                        crate::chat::session::SessionWeight::HeavyProcess
                                     };
                                     persistent_permit = crate::chat::session::global_process_governor()
                                         .acquire(weight, None)
                                         .ok();
-                                    let mut manager = session_manager().lock().unwrap();
                                     if is_ephemeral_subagent {
-                                        manager.set_ephemeral(&thread_id, true);
+                                        if let Ok(mut manager) = session_manager().lock() {
+                                            manager.set_ephemeral(&thread_id, true);
+                                        }
                                     }
-                                    managed_send_prepared(
-                                        &mut manager,
+                                    crate::chat::session::send_turn_lockfree(
+                                        session_manager(),
                                         spec,
                                         selected.transport,
                                         &run_id,
@@ -1006,6 +995,17 @@ pub fn launch_provider(
                                             .map(|_| ())
                                         },
                                     )
+                                    .map_err(|err| match err {
+                                        crate::chat::session::LockfreeSendError::Prepare(
+                                            reason,
+                                        ) => ManagedSendError::Prepare(reason),
+                                        crate::chat::session::LockfreeSendError::Start(error) => {
+                                            ManagedSendError::Start(error.to_string())
+                                        }
+                                        crate::chat::session::LockfreeSendError::Turn(error) => {
+                                            ManagedSendError::Turn(error.to_string())
+                                        }
+                                    })
                                 }
                                 Err(reason) => Err(ManagedSendError::Start(reason)),
                             }

@@ -263,12 +263,33 @@ pub struct SelectedTransport {
     pub transport: Box<dyn SessionTransport>,
 }
 
+/// Returns true when an Antigravity persistent turn runs on the shared
+/// multiplexed ACP daemon (`AgyAcpSessionHandle`) instead of a dedicated
+/// `AntigravitySession` (`stream-json` orchestrator) process.
+pub fn is_antigravity_multiplexed(controls: &PersistentControls) -> bool {
+    use_shared_acp_mux()
+        && !controls
+            .model
+            .as_deref()
+            .is_some_and(crate::chat::models::is_antigravity_orchestrator_model)
+}
+
 /// Chooses the lasting transport for a driver that declared one. A wire this
 /// build does not speak, a declaration without version evidence, and a driver
 /// without an adapter all fail closed before a session is attached. The caller
 /// keeps the one-command path and writes the reason into the thread.
 pub fn select_persistent_transport(
     driver: &str,
+    controls: PersistentControls,
+) -> Result<SelectedTransport, String> {
+    select_persistent_transport_with_connection(driver, None, controls)
+}
+
+/// Chooses the lasting transport for a driver while binding an optional
+/// `connection_id` so multi-account multiplexed daemons remain isolated per account.
+pub fn select_persistent_transport_with_connection(
+    driver: &str,
+    connection_id: Option<String>,
     controls: PersistentControls,
 ) -> Result<SelectedTransport, String> {
     let declared = declaration(driver)
@@ -298,20 +319,18 @@ pub fn select_persistent_transport(
     };
     let transport: Box<dyn SessionTransport> = match kind {
         TransportKind::Antigravity => {
-            let is_orchestrator = controls
-                .model
-                .as_deref()
-                .is_some_and(crate::chat::models::is_antigravity_orchestrator_model);
-            if use_shared_acp_mux() && !is_orchestrator {
-                Box::new(AgyAcpSessionHandle::new(controls))
+            if is_antigravity_multiplexed(&controls) {
+                Box::new(AgyAcpSessionHandle::new(controls).with_connection_id(connection_id))
             } else {
                 Box::new(AntigravitySession::new(controls))
             }
         }
-        TransportKind::OpenCodeServer => Box::new(OpenCodeServerSession::with_controls(controls)),
+        TransportKind::OpenCodeServer => {
+            Box::new(OpenCodeServerSession::with_controls(controls).with_connection_id(connection_id))
+        }
         TransportKind::GrokAgent => {
             if use_shared_grok_mux() {
-                Box::new(GrokPooledSessionHandle::new(controls))
+                Box::new(GrokPooledSessionHandle::new(controls).with_connection_id(connection_id))
             } else {
                 Box::new(GrokSession::new(controls))
             }

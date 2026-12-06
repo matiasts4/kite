@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use super::*;
 use crate::chat::drivers::declaration;
 use crate::chat::utils::now_ms;
@@ -398,8 +400,8 @@ fn reap_idle_sessions_respects_idle_timeout() {
     manager.poll("t2").unwrap();
 
     // Mutate t1's last_active_at_ms to be older than timeout
-    if let Some(session) = manager.sessions.get_mut("t1") {
-        session.record.last_active_at_ms = now_ms() - 100_000;
+    if let Some(session) = manager.sessions.get("t1") {
+        lock_session(session).record.last_active_at_ms = now_ms() - 100_000;
     }
 
     let reaped = manager.reap_idle_sessions(50_000);
@@ -426,14 +428,14 @@ fn enforce_lru_capacity_reaps_oldest_idle_sessions() {
     manager.poll("t2").unwrap();
     manager.poll("t3").unwrap();
 
-    if let Some(session) = manager.sessions.get_mut("t1") {
-        session.record.last_active_at_ms = 100;
+    if let Some(session) = manager.sessions.get("t1") {
+        lock_session(session).record.last_active_at_ms = 100;
     }
-    if let Some(session) = manager.sessions.get_mut("t2") {
-        session.record.last_active_at_ms = 200;
+    if let Some(session) = manager.sessions.get("t2") {
+        lock_session(session).record.last_active_at_ms = 200;
     }
-    if let Some(session) = manager.sessions.get_mut("t3") {
-        session.record.last_active_at_ms = 300;
+    if let Some(session) = manager.sessions.get("t3") {
+        lock_session(session).record.last_active_at_ms = 300;
     }
 
     assert_eq!(manager.warm_count(), 3);
@@ -739,10 +741,425 @@ fn session_events_and_commands_are_bounded_and_reaped_clears_events() {
     let closed_count = manager
         .sessions
         .values()
-        .filter(|s| s.record.state == SessionState::Closed)
+        .filter(|s| lock_session(s).record.state == SessionState::Closed)
         .count();
     assert!(
         closed_count <= 64,
         "expected terminal Closed sessions to be pruned to <= 64, got {closed_count}"
+    );
+}
+
+#[derive(Clone, Debug)]
+struct MuxTestTransport {
+    inner: ScriptedTransport,
+    multiplexed: bool,
+    spawn_delay: std::time::Duration,
+    spawn_entered_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
+    interrupt_count: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl MuxTestTransport {
+    fn new(multiplexed: bool) -> Self {
+        Self {
+            inner: ScriptedTransport::new(),
+            multiplexed,
+            spawn_delay: std::time::Duration::ZERO,
+            spawn_entered_tx: Arc::new(Mutex::new(None)),
+            interrupt_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        }
+    }
+
+    fn with_resume_handle(self, handle: &str) -> Self {
+        let inner = self.inner.with_resume_handle(handle);
+        Self { inner, ..self }
+    }
+
+    fn with_spawn_delay(
+        mut self,
+        delay: std::time::Duration,
+        entered_tx: Option<std::sync::mpsc::Sender<()>>,
+    ) -> Self {
+        self.spawn_delay = delay;
+        *self.spawn_entered_tx.lock().unwrap() = entered_tx;
+        self
+    }
+
+    fn interrupt_count(&self) -> u32 {
+        self.interrupt_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn spawn_count(&self) -> u32 {
+        self.inner.spawn_count()
+    }
+
+    fn stop_count(&self) -> u32 {
+        self.inner.stop_count()
+    }
+
+    fn written_turns(&self) -> Vec<String> {
+        self.inner.written_turns()
+    }
+
+    fn mark_dead(&self) {
+        self.inner.mark_dead();
+    }
+}
+
+impl SessionTransport for MuxTestTransport {
+    fn spawn(&mut self, spec: &TransportSpec) -> Result<(), String> {
+        if let Some(tx) = self.spawn_entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        if !self.spawn_delay.is_zero() {
+            std::thread::sleep(self.spawn_delay);
+        }
+        self.inner.spawn(spec)
+    }
+
+    fn write_turn(&mut self, prompt: &str) -> Result<(), String> {
+        self.inner.write_turn(prompt)
+    }
+
+    fn interrupt(&mut self) -> Result<(), String> {
+        self.interrupt_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.interrupt()
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.inner.stop()
+    }
+
+    fn spawn_count(&self) -> u32 {
+        self.inner.spawn_count()
+    }
+
+    fn resume_handle(&self) -> Option<String> {
+        self.inner.resume_handle()
+    }
+
+    fn drain(&mut self) -> Vec<TransportEvent> {
+        self.inner.drain()
+    }
+
+    fn write_frame(&mut self, frame: &str) -> Result<(), String> {
+        self.inner.write_frame(frame)
+    }
+
+    fn is_alive(&self) -> bool {
+        self.inner.is_alive()
+    }
+
+    fn is_multiplexed(&self) -> bool {
+        self.multiplexed
+    }
+
+    fn controls(&self) -> Option<PersistentControls> {
+        self.inner.controls()
+    }
+
+    fn update_controls(&mut self, next: &PersistentControls) -> bool {
+        self.inner.update_controls(next)
+    }
+}
+
+#[test]
+fn multiplexed_warm_cap_defaults_and_clamping() {
+    assert_eq!(DEFAULT_MAX_WARM_SESSIONS, 1);
+    assert_eq!(DEFAULT_MAX_WARM_MULTIPLEXED_SESSIONS, 8);
+    assert_eq!(parse_max_warm_multiplexed_sessions(None), 8);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some("")), 8);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some("invalid")), 8);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some("0")), 1);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some("1")), 1);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some(" 8 ")), 8);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some("16")), 16);
+    assert_eq!(parse_max_warm_multiplexed_sessions(Some("99")), 32);
+    assert!(!ScriptedTransport::new().is_multiplexed());
+}
+
+#[test]
+fn interrupt_keeps_alive_multiplexed_persistent_session_idle_and_reusable() {
+    let mut manager = SessionManager::new();
+    let mux = MuxTestTransport::new(true).with_resume_handle("mux-conv-1");
+    manager
+        .attach(
+            spec("mux-int-1", SessionMode::Persistent, None),
+            Box::new(mux.clone()),
+        )
+        .unwrap();
+    manager.send_turn("mux-int-1", "cmd-1", "first").unwrap();
+    mux.inner.script(TransportEvent::ApprovalRequest {
+        id: "apr-mux".to_string(),
+        kind: "exec".to_string(),
+    });
+    manager.poll("mux-int-1").unwrap();
+    assert_eq!(
+        manager.status("mux-int-1").unwrap().state,
+        SessionState::Waiting
+    );
+
+    manager.interrupt("mux-int-1").unwrap();
+    let record = manager.status("mux-int-1").unwrap();
+    assert_eq!(record.state, SessionState::Idle);
+    assert!(record.pending_approvals.is_empty());
+    assert_eq!(mux.interrupt_count(), 1);
+    assert_eq!(mux.stop_count(), 0);
+    let events = manager.events_since("mux-int-1", 0);
+    assert!(events.iter().any(|ev| ev.kind == "interrupted"));
+    assert!(events
+        .iter()
+        .any(|ev| ev.kind == "approvalSettled" && ev.payload["requestId"] == "apr-mux"));
+
+    // Follow-up turn reuses the live multiplexed session without respawning.
+    manager
+        .send_turn("mux-int-1", "cmd-2", "follow-up")
+        .unwrap();
+    assert_eq!(mux.spawn_count(), 1);
+    assert_eq!(
+        mux.written_turns(),
+        vec!["first".to_string(), "follow-up".to_string()]
+    );
+
+    // Dead multiplexed transport still transitions to Interrupted on interrupt().
+    mux.mark_dead();
+    manager.interrupt("mux-int-1").unwrap();
+    assert_eq!(
+        manager.status("mux-int-1").unwrap().state,
+        SessionState::Interrupted
+    );
+
+    // Non-multiplexed transport also keeps SessionState::Interrupted.
+    let heavy = ScriptedTransport::new();
+    manager
+        .attach(
+            spec("heavy-int-1", SessionMode::Persistent, None),
+            Box::new(heavy),
+        )
+        .unwrap();
+    manager.start("heavy-int-1").unwrap();
+    manager.interrupt("heavy-int-1").unwrap();
+    assert_eq!(
+        manager.status("heavy-int-1").unwrap().state,
+        SessionState::Interrupted
+    );
+}
+
+#[test]
+fn send_turn_lockfree_slow_spawn_does_not_block_concurrent_poll_thread_lockfree() {
+    let manager = Arc::new(Mutex::new(SessionManager::new()));
+    let transport_b = ScriptedTransport::new().with_resume_handle("handle-b");
+    {
+        let mut mgr = manager.lock().unwrap();
+        mgr.attach(
+            spec("thread-b", SessionMode::Persistent, None),
+            Box::new(transport_b.clone()),
+        )
+        .unwrap();
+        mgr.start("thread-b").unwrap();
+    }
+    transport_b.script(TransportEvent::Text("delta-from-b".to_string()));
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let transport_a = MuxTestTransport::new(true)
+        .with_resume_handle("handle-a")
+        .with_spawn_delay(std::time::Duration::from_millis(300), Some(entered_tx));
+
+    let mgr_a = Arc::clone(&manager);
+    let t_a_handle = transport_a.clone();
+    let join_a = std::thread::spawn(move || {
+        send_turn_lockfree(
+            &mgr_a,
+            spec("thread-a", SessionMode::Persistent, None),
+            Box::new(t_a_handle),
+            "cmd-a-1",
+            "hello slow spawn",
+            || Ok(()),
+        )
+    });
+
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("thread-a should enter slow spawn");
+
+    let poll_start = std::time::Instant::now();
+    let (events_b, record_handle_b, transport_handle_b) =
+        poll_thread_lockfree(&manager, "thread-b").expect("poll thread-b during slow spawn");
+    let poll_elapsed = poll_start.elapsed();
+
+    assert!(
+        poll_elapsed < std::time::Duration::from_millis(100),
+        "expected poll_thread_lockfree on thread-b to finish in < 100ms while thread-a sleeps 300ms in spawn, took {:?}",
+        poll_elapsed
+    );
+    assert_eq!(record_handle_b.as_deref(), Some("handle-b"));
+    assert_eq!(transport_handle_b.as_deref(), Some("handle-b"));
+    assert!(events_b
+        .iter()
+        .any(|ev| ev.kind == "text" && ev.payload["text"] == "delta-from-b"));
+
+    let receipt = join_a.join().unwrap().expect("thread-a send_turn_lockfree");
+    assert!(receipt.accepted);
+    assert_eq!(transport_a.spawn_count(), 1);
+    assert_eq!(transport_a.written_turns(), vec!["hello slow spawn".to_string()]);
+    assert_eq!(
+        manager.lock().unwrap().status("thread-a").unwrap().state,
+        SessionState::Running
+    );
+}
+
+#[test]
+fn send_turn_lockfree_handles_phases_idempotency_and_resurrection() {
+    let manager = Mutex::new(SessionManager::new());
+
+    // 1. Prepare error runs before locking or attaching.
+    let t_prep = ScriptedTransport::new();
+    let prep_err = send_turn_lockfree(
+        &manager,
+        spec("lf-prep", SessionMode::Persistent, None),
+        Box::new(t_prep.clone()),
+        "cmd-prep",
+        "hello",
+        || Err("disk full".to_string()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        prep_err,
+        LockfreeSendError::Prepare("disk full".to_string())
+    );
+    assert!(!prep_err.before_turn());
+    assert_eq!(t_prep.spawn_count(), 0);
+    assert!(manager.lock().unwrap().status("lf-prep").is_none());
+
+    // 2. Spawn error returns Start phase (`before_turn() == true`).
+    let t_spawn_err = ScriptedTransport::new().failing_spawn("binary missing");
+    let start_err = send_turn_lockfree(
+        &manager,
+        spec("lf-spawn-err", SessionMode::Persistent, None),
+        Box::new(t_spawn_err),
+        "cmd-spawn-err",
+        "hello",
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert!(matches!(start_err, LockfreeSendError::Start(_)));
+    assert!(start_err.before_turn());
+
+    // 3. Write error returns Turn phase (`before_turn() == false`).
+    let t_write_err = ScriptedTransport::new().failing_write("write rejected");
+    let turn_err = send_turn_lockfree(
+        &manager,
+        spec("lf-write-err", SessionMode::Persistent, None),
+        Box::new(t_write_err),
+        "cmd-write-err",
+        "hello",
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert!(matches!(turn_err, LockfreeSendError::Turn(_)));
+    assert!(!turn_err.before_turn());
+
+    // 4. Duplicate command_id returns duplicate receipt without writing twice; conflict rejects.
+    let t_ok = MuxTestTransport::new(true).with_resume_handle("lf-handle-1");
+    let first = send_turn_lockfree(
+        &manager,
+        spec("lf-ok", SessionMode::Persistent, None),
+        Box::new(t_ok.clone()),
+        "cmd-ok-1",
+        "ping",
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(!first.duplicate);
+
+    let replay = send_turn_lockfree(
+        &manager,
+        spec("lf-ok", SessionMode::Persistent, None),
+        Box::new(MuxTestTransport::new(true)),
+        "cmd-ok-1",
+        "ping",
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(replay.duplicate);
+    assert_eq!(t_ok.written_turns(), vec!["ping".to_string()]);
+
+    let conflict = send_turn_lockfree(
+        &manager,
+        spec("lf-ok", SessionMode::Persistent, None),
+        Box::new(MuxTestTransport::new(true)),
+        "cmd-ok-1",
+        "different prompt",
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        conflict,
+        LockfreeSendError::Turn(SessionError::CommandConflict("cmd-ok-1".to_string()))
+    );
+
+    // 5. Reaped session resurrection passes resume_handle, then reuses transport.
+    t_ok.inner.script(TransportEvent::TurnEnded);
+    poll_thread_lockfree(&manager, "lf-ok").unwrap();
+    manager.lock().unwrap().reap_session("lf-ok").unwrap();
+    assert_eq!(
+        manager.lock().unwrap().status("lf-ok").unwrap().state,
+        SessionState::Reaped
+    );
+
+    send_turn_lockfree(
+        &manager,
+        spec("lf-ok", SessionMode::Persistent, None),
+        Box::new(MuxTestTransport::new(true)),
+        "cmd-ok-2",
+        "resurrect",
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(t_ok.spawn_count(), 2);
+    assert_eq!(
+        t_ok.inner.spawned_specs()[1].resume_handle.as_deref(),
+        Some("lf-handle-1")
+    );
+}
+
+#[test]
+fn interrupt_or_stop_lockfree_handles_multiplexed_vs_heavy_sessions() {
+    let manager = Mutex::new(SessionManager::new());
+
+    let mux = MuxTestTransport::new(true);
+    send_turn_lockfree(
+        &manager,
+        spec("lf-mux", SessionMode::Persistent, None),
+        Box::new(mux.clone()),
+        "cmd-mux",
+        "work",
+        || Ok(()),
+    )
+    .unwrap();
+    interrupt_or_stop_lockfree(&manager, "lf-mux").unwrap();
+    assert_eq!(mux.interrupt_count(), 1);
+    assert_eq!(mux.stop_count(), 0);
+    assert_eq!(
+        manager.lock().unwrap().status("lf-mux").unwrap().state,
+        SessionState::Idle
+    );
+
+    let heavy = ScriptedTransport::new();
+    send_turn_lockfree(
+        &manager,
+        spec("lf-heavy", SessionMode::Persistent, None),
+        Box::new(heavy.clone()),
+        "cmd-heavy",
+        "work",
+        || Ok(()),
+    )
+    .unwrap();
+    interrupt_or_stop_lockfree(&manager, "lf-heavy").unwrap();
+    assert_eq!(heavy.stop_count(), 1);
+    assert_eq!(
+        manager.lock().unwrap().status("lf-heavy").unwrap().state,
+        SessionState::Closed
     );
 }

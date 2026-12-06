@@ -155,6 +155,187 @@ pub fn find_thread_id_by_provider_session_from_sqlite(
     best.map(|(_, id)| id)
 }
 
+/// Loads `(profile_id, workspace_id, workspace_dir)` for `thread_id` directly from `kite.sqlite`.
+///
+/// Falls back to `workspaces.folder_path` when `worktreePath`/`workingDirectory` is absent on the
+/// thread payload, and safely returns `(None, None, None)` if the database, tables, or thread are missing.
+pub fn load_thread_profile_and_workspace_from_sqlite(
+    db_path: &Path,
+    thread_id: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return (None, None, None);
+    }
+    let Some(conn) = open_sqlite_readonly(db_path) else {
+        return (None, None, None);
+    };
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT data FROM threads WHERE id = ?1 LIMIT 1",
+            rusqlite::params![tid],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(parsed) = raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+        return (None, None, None);
+    };
+    let profile_id = parsed
+        .get("profileId")
+        .or_else(|| parsed.get("profile_id"))
+        .or_else(|| parsed.get("agentId"))
+        .or_else(|| parsed.get("agent_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let workspace_id = parsed
+        .get("workspaceId")
+        .or_else(|| parsed.get("workspace_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let direct_dir = parsed
+        .get("worktreePath")
+        .or_else(|| parsed.get("workingDirectory"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let workspace_dir = direct_dir.or_else(|| {
+        workspace_id.as_deref().and_then(|ws_id| {
+            conn.query_row(
+                "SELECT folder_path FROM workspaces WHERE id = ?1 LIMIT 1",
+                rusqlite::params![ws_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        })
+    });
+    (profile_id, workspace_id, workspace_dir)
+}
+
+fn normalize_lexical_path_for_roots(path: &Path) -> PathBuf {
+    let mut stack: Vec<std::path::Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(stack.last(), Some(std::path::Component::Normal(_))) {
+                    stack.pop();
+                } else {
+                    stack.push(comp);
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    stack.iter().collect()
+}
+
+/// Resolves authorized root path strings for `agent_id` directly from `kite.sqlite`
+/// (`agents.place_display_names`, `workspaces.folder_path`, agent home dir, and `workspace_dir`)
+/// without depending on `crate::agents` or `crate::persist`.
+pub fn load_agent_authorized_roots_from_sqlite(
+    db_path: &Path,
+    agent_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut push_root = |p: PathBuf| {
+        let norm = normalize_lexical_path_for_roots(&p.canonicalize().unwrap_or(p));
+        let raw = norm.to_string_lossy().to_string();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+        if clean.is_empty() {
+            return;
+        }
+        let already = roots.iter().any(|existing| {
+            if cfg!(windows) {
+                existing.eq_ignore_ascii_case(&clean)
+            } else {
+                existing == &clean
+            }
+        });
+        if !already {
+            roots.push(clean);
+        }
+    };
+
+    if let Some(ws) = workspace_dir {
+        if ws.is_dir() {
+            push_root(ws.to_path_buf());
+        }
+    }
+
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return roots;
+    }
+
+    if let Some(app_dir) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        push_root(app_dir.join("agents").join(aid));
+    }
+
+    let Some(conn) = open_sqlite_readonly(db_path) else {
+        return roots;
+    };
+
+    let place_names: Vec<String> = conn
+        .query_row(
+            "SELECT place_display_names FROM agents WHERE id = ?1 LIMIT 1",
+            rusqlite::params![aid],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default();
+
+    if !place_names.is_empty() {
+        let workspaces: Vec<(String, String, String)> = conn
+            .prepare("SELECT id, display_name, folder_path FROM workspaces")
+            .ok()
+            .and_then(|mut stmt| {
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .ok()?;
+                Some(rows.flatten().collect())
+            })
+            .unwrap_or_default();
+
+        for raw in place_names {
+            let place = raw.trim();
+            if place.is_empty() {
+                continue;
+            }
+            if let Some((_, _, folder_path)) = workspaces
+                .iter()
+                .find(|(id, display_name, _)| display_name.eq_ignore_ascii_case(place) || id == place)
+            {
+                let fp = folder_path.trim();
+                if !fp.is_empty() {
+                    push_root(PathBuf::from(fp));
+                }
+            } else {
+                let direct = PathBuf::from(place);
+                if direct.is_dir() {
+                    push_root(direct);
+                }
+            }
+        }
+    }
+
+    roots
+}
+
 pub fn load_thread_subagents_from_sqlite(
     db_path: &Path,
     thread_id: &str,
@@ -1138,6 +1319,30 @@ pub fn evaluate_hook_with_policies(
     tool_policies: &BTreeMap<String, String>,
     repo_root_override: Option<&Path>,
 ) -> HookEvalOutcome {
+    evaluate_hook_with_policies_and_fallback_cwd(
+        agent_hint,
+        raw_json,
+        subagent_hook_active,
+        in_thread_mode,
+        settings,
+        thread_subagents,
+        tool_policies,
+        repo_root_override,
+        None,
+    )
+}
+
+fn evaluate_hook_with_policies_and_fallback_cwd(
+    agent_hint: Option<&str>,
+    raw_json: &str,
+    subagent_hook_active: bool,
+    in_thread_mode: bool,
+    settings: &HookSubagentSettings,
+    thread_subagents: Option<&[HookSubagentRunStatus]>,
+    tool_policies: &BTreeMap<String, String>,
+    repo_root_override: Option<&Path>,
+    fallback_cwd: Option<&Path>,
+) -> HookEvalOutcome {
     let cleaned = raw_json.trim_start_matches('\u{feff}').trim();
     if cleaned.is_empty() {
         let out = if subagent_hook_active {
@@ -1223,7 +1428,10 @@ pub fn evaluate_hook_with_policies(
                 let repo_root = repo_root_override
                     .map(Path::to_path_buf)
                     .or_else(|| {
-                        let start = git_cwd.as_deref().or(hook_cwd.as_deref());
+                        let start = git_cwd
+                            .as_deref()
+                            .or(hook_cwd.as_deref())
+                            .or(fallback_cwd);
                         find_cleanroom_repo_root(start)
                     });
                 if let Some(root) = repo_root {
@@ -1264,6 +1472,133 @@ pub fn evaluate_hook_with_policies(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct HookCliEnv<'a> {
+    kite_disabled_plugins: Option<&'a str>,
+    kite_dispatch: Option<&'a str>,
+    kite_address: &'a str,
+    kite_thread_mode: Option<&'a str>,
+    kite_agent_id: Option<&'a str>,
+    kite_tool_policies: Option<&'a str>,
+}
+
+fn evaluate_hook_cli_with_env(
+    agent: Option<&str>,
+    raw_input: &str,
+    has_explicit_input: bool,
+    force_active: bool,
+    db_path: &Path,
+    env: HookCliEnv<'_>,
+) -> HookEvalOutcome {
+    let disabled_by_env = env
+        .kite_disabled_plugins
+        .is_some_and(is_dispatch_disabled_in_list);
+    let kite_dispatch_on = env
+        .kite_dispatch
+        .map(str::trim)
+        .is_some_and(|v| v == "1");
+    let in_thread_mode =
+        resolve_hook_thread_mode(force_active, env.kite_address, env.kite_thread_mode);
+    let initial_subagent_hook_active =
+        !disabled_by_env && (force_active || kite_dispatch_on || in_thread_mode);
+
+    let env_agent_id = env
+        .kite_agent_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let parsed_raw_input =
+        serde_json::from_str::<Value>(raw_input.trim_start_matches('\u{feff}').trim()).ok();
+    let payload_agent_id = parsed_raw_input.as_ref().and_then(|v| {
+        v.get("agentId")
+            .or_else(|| v.get("agent_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+    let payload_session_id = parsed_raw_input.as_ref().and_then(|v| {
+        v.get("session_id")
+            .or_else(|| v.get("sessionId"))
+            .or_else(|| v.get("conversation_id"))
+            .or_else(|| v.get("conversationId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+
+    let explicit_thread_addr = env
+        .kite_address
+        .trim()
+        .strip_prefix("thread:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let standalone_session_addr = env.kite_address.trim().starts_with("session:");
+
+    let caller_thread_id: Option<String> = explicit_thread_addr.or_else(|| {
+        if !standalone_session_addr
+            && (in_thread_mode || initial_subagent_hook_active || has_explicit_input)
+        {
+            payload_session_id
+                .as_deref()
+                .and_then(|sid| find_thread_id_by_provider_session_from_sqlite(db_path, sid))
+        } else {
+            None
+        }
+    });
+
+    let (thread_profile_id, _thread_workspace_id, thread_workspace_dir) = caller_thread_id
+        .as_deref()
+        .map(|tid| load_thread_profile_and_workspace_from_sqlite(db_path, tid))
+        .unwrap_or((None, None, None));
+
+    let effective_in_thread_mode =
+        in_thread_mode || (!disabled_by_env && !standalone_session_addr && caller_thread_id.is_some());
+    let subagent_hook_active =
+        !disabled_by_env && (force_active || kite_dispatch_on || effective_in_thread_mode);
+
+    let resolved_agent_id = env_agent_id.or(payload_agent_id).or(thread_profile_id);
+
+    let settings = if subagent_hook_active {
+        load_subagent_settings_from_sqlite(db_path)
+    } else {
+        HookSubagentSettings::default()
+    };
+    let thread_subagents = if subagent_hook_active {
+        caller_thread_id
+            .as_deref()
+            .map(|tid| load_thread_subagents_from_sqlite(db_path, tid))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let sqlite_policies = resolved_agent_id
+        .as_deref()
+        .map(|aid| load_agent_tool_policies_from_sqlite(db_path, aid))
+        .unwrap_or_default();
+    let tool_policies = merge_tool_policies_with_env(sqlite_policies, env.kite_tool_policies);
+
+    let fallback_ws_path = thread_workspace_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+
+    evaluate_hook_with_policies_and_fallback_cwd(
+        agent,
+        raw_input,
+        subagent_hook_active,
+        effective_in_thread_mode,
+        &settings,
+        Some(&thread_subagents),
+        &tool_policies,
+        None,
+        fallback_ws_path.as_deref(),
+    )
+}
+
 pub fn run_hook_cli(args: &[String]) -> i32 {
     let mut agent: Option<String> = None;
     let mut input_arg: Option<String> = None;
@@ -1300,102 +1635,53 @@ pub fn run_hook_cli(args: &[String]) -> i32 {
         }
     }
 
-    let disabled_by_env = std::env::var("KITE_DISABLED_PLUGINS")
-        .ok()
-        .is_some_and(|raw| is_dispatch_disabled_in_list(&raw));
-    let kite_dispatch_on = std::env::var("KITE_DISPATCH").ok().as_deref() == Some("1");
+    let kite_disabled_plugins = std::env::var("KITE_DISABLED_PLUGINS").ok();
+    let kite_dispatch = std::env::var("KITE_DISPATCH").ok();
     let kite_address = std::env::var("KITE_ADDRESS").ok().unwrap_or_default();
-    let kite_thread_mode_env = std::env::var("KITE_THREAD_MODE").ok();
+    let kite_thread_mode = std::env::var("KITE_THREAD_MODE").ok();
+    let kite_agent_id = std::env::var("KITE_AGENT_ID").ok();
+    let kite_tool_policies = std::env::var("KITE_TOOL_POLICIES").ok();
+
+    let disabled_by_env = kite_disabled_plugins
+        .as_deref()
+        .is_some_and(is_dispatch_disabled_in_list);
+    let kite_dispatch_on = kite_dispatch.as_deref().map(str::trim) == Some("1");
     let in_thread_mode =
-        resolve_hook_thread_mode(force_active, &kite_address, kite_thread_mode_env.as_deref());
+        resolve_hook_thread_mode(force_active, &kite_address, kite_thread_mode.as_deref());
     let subagent_hook_active =
         !disabled_by_env && (force_active || kite_dispatch_on || in_thread_mode);
+    let env_agent_present = kite_agent_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
 
-    let env_agent_id = std::env::var("KITE_AGENT_ID")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let raw_input = match input_arg {
-        Some(s) => s,
+    let (has_explicit_input, raw_input) = match input_arg {
+        Some(s) => (true, s),
         None => {
-            if !subagent_hook_active && env_agent_id.is_none() {
+            if !subagent_hook_active && !env_agent_present {
                 super::emit_cli_line(inactive_cli_response(agent.as_deref()));
                 return 0;
             }
             let mut buf = String::new();
             let _ = std::io::stdin().read_to_string(&mut buf);
-            buf
+            (false, buf)
         }
     };
 
-    let parsed_raw_input =
-        serde_json::from_str::<Value>(raw_input.trim_start_matches('\u{feff}').trim()).ok();
-    let payload_agent_id = parsed_raw_input.as_ref().and_then(|v| {
-        v.get("agentId")
-            .or_else(|| v.get("agent_id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    });
-    let payload_session_id = parsed_raw_input.as_ref().and_then(|v| {
-        v.get("session_id")
-            .or_else(|| v.get("sessionId"))
-            .or_else(|| v.get("conversation_id"))
-            .or_else(|| v.get("conversationId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    });
-    let resolved_agent_id = env_agent_id.or(payload_agent_id);
-
     let db_path = super::roaming_app_dir().join("kite.sqlite");
-    let caller_thread_id: Option<String> = if in_thread_mode {
-        kite_address
-            .trim()
-            .strip_prefix("thread:")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                payload_session_id
-                    .as_deref()
-                    .and_then(|sid| find_thread_id_by_provider_session_from_sqlite(&db_path, sid))
-            })
-    } else {
-        None
-    };
-    let settings = if subagent_hook_active {
-        load_subagent_settings_from_sqlite(&db_path)
-    } else {
-        HookSubagentSettings::default()
-    };
-    let thread_subagents = if subagent_hook_active {
-        caller_thread_id
-            .as_deref()
-            .map(|tid| load_thread_subagents_from_sqlite(&db_path, tid))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let sqlite_policies = resolved_agent_id
-        .as_deref()
-        .map(|aid| load_agent_tool_policies_from_sqlite(&db_path, aid))
-        .unwrap_or_default();
-    let env_policies = std::env::var("KITE_TOOL_POLICIES").ok();
-    let tool_policies = merge_tool_policies_with_env(sqlite_policies, env_policies.as_deref());
-
-    let outcome = evaluate_hook_with_policies(
+    let outcome = evaluate_hook_cli_with_env(
         agent.as_deref(),
         &raw_input,
-        subagent_hook_active,
-        in_thread_mode,
-        &settings,
-        Some(&thread_subagents),
-        &tool_policies,
-        None,
+        has_explicit_input,
+        force_active,
+        &db_path,
+        HookCliEnv {
+            kite_disabled_plugins: kite_disabled_plugins.as_deref(),
+            kite_dispatch: kite_dispatch.as_deref(),
+            kite_address: &kite_address,
+            kite_thread_mode: kite_thread_mode.as_deref(),
+            kite_agent_id: kite_agent_id.as_deref(),
+            kite_tool_policies: kite_tool_policies.as_deref(),
+        },
     );
     if let Some(ref err_msg) = outcome.stderr_message {
         eprintln!("{err_msg}");
@@ -1977,5 +2263,270 @@ mod tests {
             );
             assert_eq!(out["decision"], "allow", "native swarm tool `{tool}` must stay allowed");
         }
+    }
+
+    #[test]
+    fn sqlite_thread_profile_workspace_and_authorized_roots_lookup_handles_full_and_missing_schemas() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-hook-roots-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("repo-work");
+        let extra_place_dir = dir.join("extra-place");
+        let direct_place_dir = dir.join("direct-place");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&extra_place_dir).unwrap();
+        std::fs::create_dir_all(&direct_place_dir).unwrap();
+        let db_path = dir.join("kite.sqlite");
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE workspaces (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, folder_path TEXT NOT NULL);
+                 CREATE TABLE agents (id TEXT PRIMARY KEY, place_display_names TEXT NOT NULL DEFAULT '[]');
+                 CREATE TABLE threads (id TEXT PRIMARY KEY, data TEXT NOT NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workspaces (id, display_name, folder_path) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["ws-1", "MainRepo", ws_dir.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workspaces (id, display_name, folder_path) VALUES (?1, ?2, ?3)",
+                rusqlite::params![
+                    "ws-2",
+                    "ExtraPlace",
+                    extra_place_dir.to_string_lossy().to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agents (id, place_display_names) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "ag-1",
+                    json!(["extraplace", direct_place_dir.to_string_lossy().to_string()])
+                        .to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, data) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "t-worktree",
+                    json!({
+                        "id": "t-worktree",
+                        "profileId": "ag-1",
+                        "workspaceId": "ws-1",
+                        "worktreePath": extra_place_dir.to_string_lossy().to_string()
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, data) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "t-ws-fallback",
+                    json!({
+                        "id": "t-ws-fallback",
+                        "profileId": "ag-1",
+                        "workspaceId": "ws-1"
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            load_thread_profile_and_workspace_from_sqlite(&db_path, "t-worktree"),
+            (
+                Some("ag-1".to_string()),
+                Some("ws-1".to_string()),
+                Some(extra_place_dir.to_string_lossy().to_string()),
+            )
+        );
+        assert_eq!(
+            load_thread_profile_and_workspace_from_sqlite(&db_path, "t-ws-fallback"),
+            (
+                Some("ag-1".to_string()),
+                Some("ws-1".to_string()),
+                Some(ws_dir.to_string_lossy().to_string()),
+            )
+        );
+        assert_eq!(
+            load_thread_profile_and_workspace_from_sqlite(&db_path, "missing-thread"),
+            (None, None, None)
+        );
+        assert_eq!(
+            load_thread_profile_and_workspace_from_sqlite(&dir.join("nonexistent.sqlite"), "t-worktree"),
+            (None, None, None)
+        );
+
+        let roots = load_agent_authorized_roots_from_sqlite(&db_path, "ag-1", Some(&ws_dir));
+        let norm = |p: &Path| {
+            let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let s = c.to_string_lossy().to_string();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        assert!(roots.iter().any(|r| r.eq_ignore_ascii_case(&norm(&ws_dir))));
+        assert!(roots
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&norm(&dir.join("agents").join("ag-1")))));
+        assert!(roots
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&norm(&extra_place_dir))));
+        assert!(roots
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&norm(&direct_place_dir))));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiplexed_daemon_without_kite_agent_id_or_address_blocks_denied_tools_via_session_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-hook-mux-policy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE threads (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                 CREATE TABLE agent_autonomy_config (
+                     agent_id TEXT PRIMARY KEY,
+                     data TEXT NOT NULL,
+                     updated_at_unix_ms INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, data) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "thread-mux-denied",
+                    json!({
+                        "id": "thread-mux-denied",
+                        "profileId": "ag-locked",
+                        "workspaceId": "ws-mux-1",
+                        "providerSessionId": "acp-sess-locked-1",
+                        "updatedAtUnixMs": 5000
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agent_autonomy_config (agent_id, data, updated_at_unix_ms) VALUES (?1, ?2, 1000)",
+                rusqlite::params![
+                    "ag-locked",
+                    json!({
+                        "toolPolicies": {
+                            "shell": "deny",
+                            "filesystem_write": "deny"
+                        }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        // 1. Multiplexed daemon (`KITE_THREAD_MODE=1`, NO `KITE_AGENT_ID`, NO `KITE_ADDRESS`, NO `KITE_TOOL_POLICIES`)
+        let shell_payload = json!({
+            "session_id": "acp-sess-locked-1",
+            "toolCall": { "name": "run_command", "args": { "CommandLine": "dir" } }
+        })
+        .to_string();
+        let shell_outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &shell_payload,
+            false,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_thread_mode: Some("1"),
+                kite_address: "",
+                kite_agent_id: None,
+                kite_tool_policies: None,
+                kite_disabled_plugins: None,
+            },
+        );
+        assert_eq!(shell_outcome.exit_code, 2);
+        assert_eq!(shell_outcome.output["decision"], "deny");
+
+        let write_payload = json!({
+            "session_id": "acp-sess-locked-1",
+            "toolCall": { "name": "write_to_file", "args": { "TargetFile": "a.rs" } }
+        })
+        .to_string();
+        let write_outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &write_payload,
+            false,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: Some("1"),
+                kite_thread_mode: Some("1"),
+                kite_address: "",
+                kite_agent_id: None,
+                kite_tool_policies: None,
+                kite_disabled_plugins: None,
+            },
+        );
+        assert_eq!(write_outcome.exit_code, 2);
+        assert_eq!(write_outcome.output["decision"], "deny");
+
+        // 2. Even if `KITE_THREAD_MODE=1` wasn't passed, matching `session_id` activates thread policy + redirect checks.
+        let invoke_payload = json!({
+            "session_id": "acp-sess-locked-1",
+            "toolCall": { "name": "invoke_subagent", "args": { "Name": "helper", "Prompt": "Check" } }
+        })
+        .to_string();
+        let invoke_outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &invoke_payload,
+            true,
+            false,
+            &db_path,
+            HookCliEnv {
+                kite_dispatch: None,
+                kite_thread_mode: None,
+                kite_address: "",
+                kite_agent_id: None,
+                kite_tool_policies: None,
+                kite_disabled_plugins: None,
+            },
+        );
+        assert_eq!(invoke_outcome.exit_code, 0);
+        assert_eq!(invoke_outcome.output["decision"], "deny");
+        assert!(invoke_outcome.output["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("kite_subagent_run"));
+
+        // 3. Inactive session without matching thread stays allowed (`{"decision":"allow"}`).
+        let unattributed_payload = json!({
+            "session_id": "unknown-external-sess",
+            "toolCall": { "name": "run_command", "args": { "CommandLine": "dir" } }
+        })
+        .to_string();
+        let inactive_outcome = evaluate_hook_cli_with_env(
+            Some("antigravity"),
+            &unattributed_payload,
+            true,
+            false,
+            &db_path,
+            HookCliEnv::default(),
+        );
+        assert_eq!(inactive_outcome.exit_code, 0);
+        assert_eq!(inactive_outcome.output, json!({ "decision": "allow" }));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

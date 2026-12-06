@@ -129,11 +129,25 @@ fn hub_state_lock() -> &'static Mutex<Option<GlobalHttpHubState>> {
     HUB_STATE.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(test)]
+fn persist_hub_endpoint_and_sync_at(
+    endpoint_path: &Path,
+    home_dir: Option<&Path>,
+    port: u16,
+    token: &str,
+) -> std::io::Result<()> {
+    write_hub_endpoint_file(endpoint_path, port, token)?;
+    if let Some(home) = home_dir {
+        let _ = crate::dispatch::cli::sync_antigravity_mcp_http_hub_config_at(home, port, token);
+    }
+    Ok(())
+}
+
 /// Starts the centralized loopback MCP HTTP Hub in the background (idempotent).
 ///
 /// Binds strictly to `127.0.0.1:0`, writes `mcp-hub.json`, and returns `(port, token)`.
 pub fn start_mcp_http_hub_background() -> Option<(u16, String)> {
-    if !mcp_hub_enabled_from_env() {
+    if !crate::dispatch::cli::use_mcp_http_hub_by_default() {
         return None;
     }
     let mut guard = hub_state_lock().lock().unwrap_or_else(|p| p.into_inner());
@@ -151,6 +165,9 @@ pub fn start_mcp_http_hub_background() -> Option<(u16, String)> {
     let endpoint_path = mcp_hub_endpoint_path();
     if write_hub_endpoint_file(&endpoint_path, port, &token).is_err() {
         return None;
+    }
+    if !cfg!(test) {
+        let _ = crate::dispatch::cli::sync_antigravity_mcp_http_hub_config(port, &token);
     }
 
     let request_count = Arc::new(AtomicUsize::new(0));
@@ -640,10 +657,26 @@ fn query_param_value<'a>(target: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn resolve_mcp_http_loopback_headers(
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ResolvedMcpHttpCallHeaders {
+    from_override: Option<String>,
+    workspace_id_override: Option<String>,
+    workspace_path_override: Option<String>,
+    session_id: Option<String>,
+    agent_id: Option<String>,
+    multiplexed: bool,
+}
+
+fn strip_thread_prefix(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix("thread:").unwrap_or(trimmed).trim();
+    (!stripped.is_empty()).then(|| stripped.to_string())
+}
+
+fn resolve_mcp_http_call_headers(
     target: &str,
     headers: &HashMap<String, String>,
-) -> (Option<String>, Option<String>, Option<String>) {
+) -> ResolvedMcpHttpCallHeaders {
     let from_override = headers
         .get("x-kite-address")
         .and_then(|s| normalize_thread_address(s))
@@ -666,7 +699,50 @@ fn resolve_mcp_http_loopback_headers(
             !s.is_empty()
                 && !crate::dispatch::cli_wire::is_plugin_config_directory(Path::new(s))
         });
-    (from_override, workspace_id_override, workspace_path_override)
+    let session_id = headers
+        .get("mcp-session-id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-kite-thread-id")
+                .and_then(|s| strip_thread_prefix(s))
+        })
+        .or_else(|| {
+            headers
+                .get("x-kite-address")
+                .and_then(|s| strip_thread_prefix(s))
+        })
+        .or_else(|| query_param_value(target, "thread").and_then(strip_thread_prefix));
+    let agent_id = headers
+        .get("x-kite-agent-id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let multiplexed = from_override.is_none()
+        || headers
+            .get("x-kite-multiplexed")
+            .is_some_and(|v| v.trim() == "1");
+    ResolvedMcpHttpCallHeaders {
+        from_override,
+        workspace_id_override,
+        workspace_path_override,
+        session_id,
+        agent_id,
+        multiplexed,
+    }
+}
+
+#[cfg(test)]
+fn resolve_mcp_http_loopback_headers(
+    target: &str,
+    headers: &HashMap<String, String>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let resolved = resolve_mcp_http_call_headers(target, headers);
+    (
+        resolved.from_override,
+        resolved.workspace_id_override,
+        resolved.workspace_path_override,
+    )
 }
 
 async fn dispatch_http_request(
@@ -756,15 +832,22 @@ async fn dispatch_http_request(
             }
         };
 
-        let (from_override, workspace_id_override, workspace_path_override) =
-            resolve_mcp_http_loopback_headers(&req.target, &req.headers);
+        let resolved_headers = resolve_mcp_http_call_headers(&req.target, &req.headers);
         let result = tokio::task::spawn_blocking(move || {
             let options = crate::dispatch::cli_wire::LoopbackCallOptions {
-                from_override: from_override.as_deref(),
-                force_thread_mode: from_override.is_none(),
-                force_multiplexed_daemon: from_override.is_none(),
-                workspace_id_override: workspace_id_override.as_deref(),
-                workspace_path_override: workspace_path_override.as_deref(),
+                from_override: resolved_headers.from_override.as_deref(),
+                force_thread_mode: resolved_headers.from_override.is_none(),
+                force_multiplexed_daemon: resolved_headers.from_override.is_none(),
+                workspace_id_override: resolved_headers.workspace_id_override.as_deref(),
+                workspace_path_override: resolved_headers.workspace_path_override.as_deref(),
+            };
+            let ctx = crate::dispatch::mcp::McpCallContext {
+                session_id: resolved_headers.session_id,
+                agent_id: resolved_headers.agent_id,
+                workspace_id: resolved_headers.workspace_id_override.clone(),
+                workspace_path: resolved_headers.workspace_path_override.clone(),
+                multiplexed: resolved_headers.multiplexed,
+                tool_subset: None,
             };
             let runner = |argv: &[String]| {
                 crate::dispatch::cli_wire::execute_cli_captured_with_options(
@@ -773,7 +856,7 @@ async fn dispatch_http_request(
                     None,
                 )
             };
-            crate::dispatch::mcp::handle_jsonrpc_message(&body, &runner)
+            crate::dispatch::mcp::handle_jsonrpc_message_with_context(&body, &ctx, &runner)
         })
         .await;
 
@@ -1315,5 +1398,198 @@ mod tests {
             q_ws_path, None,
             "plugin config directory in X-Kite-Workspace-Path must be ignored"
         );
+    }
+
+    #[test]
+    fn mcp_http_call_headers_extract_session_agent_multiplexed_and_sync_rotation() {
+        // 1. Mcp-Session-Id takes precedence for session_id while X-Kite-Agent-Id sets agent_id
+        // and missing thread header marks multiplexed = true.
+        let mut hdrs = HashMap::new();
+        hdrs.insert("mcp-session-id".to_string(), "mcp-client-42".to_string());
+        hdrs.insert("x-kite-agent-id".to_string(), "agent-ops".to_string());
+        let resolved = resolve_mcp_http_call_headers("/mcp", &hdrs);
+        assert_eq!(resolved.session_id.as_deref(), Some("mcp-client-42"));
+        assert_eq!(resolved.agent_id.as_deref(), Some("agent-ops"));
+        assert!(resolved.multiplexed);
+        assert_eq!(resolved.from_override, None);
+
+        // 2. X-Kite-Address strips "thread:" prefix for session_id and sets multiplexed = false
+        // unless X-Kite-Multiplexed: 1 is also present.
+        let mut thread_hdrs = HashMap::new();
+        thread_hdrs.insert("x-kite-address".to_string(), "thread:tid-99".to_string());
+        let resolved_thread = resolve_mcp_http_call_headers("/mcp", &thread_hdrs);
+        assert_eq!(resolved_thread.session_id.as_deref(), Some("tid-99"));
+        assert_eq!(resolved_thread.from_override.as_deref(), Some("thread:tid-99"));
+        assert!(!resolved_thread.multiplexed);
+
+        thread_hdrs.insert("x-kite-multiplexed".to_string(), "1".to_string());
+        let resolved_mux_override = resolve_mcp_http_call_headers("/mcp", &thread_hdrs);
+        assert!(resolved_mux_override.multiplexed);
+
+        // 3. ?thread= query param normalizes session_id when headers are absent.
+        let resolved_query = resolve_mcp_http_call_headers("/mcp?thread=thread:q-7", &HashMap::new());
+        assert_eq!(resolved_query.session_id.as_deref(), Some("q-7"));
+        assert_eq!(resolved_query.from_override.as_deref(), Some("thread:q-7"));
+        assert!(!resolved_query.multiplexed);
+
+        // 4. Endpoint persist + Antigravity mcp_config.json sync updates across port/token rotation.
+        let _guard = HUB_ENV_TEST_LOCK.lock().unwrap();
+        let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
+        std::env::remove_var("KITE_MCP_HTTP_HUB");
+        let base = std::env::temp_dir().join(format!(
+            "kite-mcp-http-sync-rot-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let endpoint_file = base.join("mcp-hub.json");
+        let home_dir = base.join("home");
+        std::fs::create_dir_all(&home_dir).unwrap();
+
+        persist_hub_endpoint_and_sync_at(&endpoint_file, Some(&home_dir), 45101, "tok-rot-1")
+            .unwrap();
+        persist_hub_endpoint_and_sync_at(&endpoint_file, Some(&home_dir), 45102, "tok-rot-2")
+            .unwrap();
+
+        let agy_cfg: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                home_dir
+                    .join(".gemini")
+                    .join("config")
+                    .join("plugins")
+                    .join("kite-dispatch")
+                    .join("mcp_config.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_cfg["mcpServers"]["kite-dispatch"]["url"],
+            "http://127.0.0.1:45102/mcp"
+        );
+        assert_eq!(
+            agy_cfg["mcpServers"]["kite-dispatch"]["headers"]["Authorization"],
+            "Bearer tok-rot-2"
+        );
+        if let Some(v) = prev_hub {
+            std::env::set_var("KITE_MCP_HTTP_HUB", v);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn post_mcp_propagates_session_id_and_skips_dedup_when_unattributed() {
+        let hub = Arc::new(SharedStdioMcpHub::with_spawner(make_mock_spawner(
+            Arc::new(MockUpstreamMetrics::default()),
+            0,
+        )));
+        let srv = spawn_test_http_server(hub).await;
+        let auth_hdr = format!("Bearer {}", srv.token);
+
+        let dir = std::env::temp_dir().join(format!(
+            "kite-http-readcache-iso-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = (1..=20)
+            .map(|i| format!("pub fn http_line_{i}() -> usize {{ {i} }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.join("sample.rs"), &src).unwrap();
+
+        let call_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "kite_read_slices",
+                "arguments": {
+                    "cwd": dir.to_string_lossy().to_string(),
+                    "lineRanges": ["sample.rs:4-8"]
+                }
+            }
+        }))
+        .unwrap();
+
+        let sess_a = format!("http-sess-a-{}", uuid::Uuid::new_v4().simple());
+        let sess_b = format!("http-sess-b-{}", uuid::Uuid::new_v4().simple());
+
+        // Session A first call -> full slice; second call -> [Unchanged] stub.
+        let (st_a1, b_a1) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("Mcp-Session-Id", &sess_a),
+            ],
+            &call_body,
+        )
+        .await;
+        assert_eq!(st_a1, 200);
+        let j_a1: Value = serde_json::from_slice(&b_a1).unwrap();
+        assert!(j_a1["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("http_line_4"));
+
+        let (st_a2, b_a2) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("Mcp-Session-Id", &sess_a),
+            ],
+            &call_body,
+        )
+        .await;
+        assert_eq!(st_a2, 200);
+        let j_a2: Value = serde_json::from_slice(&b_a2).unwrap();
+        assert!(j_a2["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Unchanged since read #1"));
+
+        // Session B remains isolated -> gets full content.
+        let (st_b1, b_b1) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("Mcp-Session-Id", &sess_b),
+            ],
+            &call_body,
+        )
+        .await;
+        assert_eq!(st_b1, 200);
+        let j_b1: Value = serde_json::from_slice(&b_b1).unwrap();
+        let t_b1 = j_b1["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(t_b1.contains("http_line_4"));
+        assert!(!t_b1.contains("Unchanged"));
+
+        // Unattributed multiplexed callers (no Mcp-Session-Id, no thread) never collide on "default".
+        for _ in 0..2 {
+            let (st_u, b_u) = send_http_request(
+                srv.port,
+                "POST",
+                "/mcp",
+                &[
+                    ("Content-Type", "application/json"),
+                    ("Authorization", &auth_hdr),
+                ],
+                &call_body,
+            )
+            .await;
+            assert_eq!(st_u, 200);
+            let j_u: Value = serde_json::from_slice(&b_u).unwrap();
+            let t_u = j_u["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(t_u.contains("http_line_4"));
+            assert!(!t_u.contains("Unchanged"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

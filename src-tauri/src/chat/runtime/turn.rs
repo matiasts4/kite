@@ -324,13 +324,9 @@ pub(crate) fn pump_persistent_session_with_permit(
         loop {
             std::thread::sleep(Duration::from_millis(if had_events { 16 } else { 40 }));
             flush_pipeline_deltas(&thread_id, &run_id, &assistant_id);
-            let (events, handle, transport_handle) = {
-                let mut manager = session_manager().lock().unwrap();
-                let events = manager.poll(&thread_id).unwrap_or_default();
-                let handle = manager.status(&thread_id).and_then(|r| r.resume_handle.clone());
-                let transport_handle = manager.transport_resume_handle(&thread_id);
-                (events, handle, transport_handle)
-            };
+            let (events, handle, transport_handle) =
+                crate::chat::session::poll_thread_lockfree(session_manager(), &thread_id)
+                    .unwrap_or_default();
             had_events = !events.is_empty();
             if let Some(active_cid) = transport_handle
                 .as_deref()
@@ -1300,10 +1296,9 @@ pub fn cancel_turn_with_options(thread_id: &str, preserve_children: bool) {
         }
     }
     // A lasting session owns its own process, so the live-run handle is not
-    // enough to stop it. Stopping is a no-op for a thread with no session.
-    if let Ok(mut manager) = session_manager().lock() {
-        let _ = manager.stop(thread_id);
-    }
+    // enough to stop it. Multiplexed ACP sessions cancel in-place without tearing
+    // down the warm session handle.
+    let _ = crate::chat::session::interrupt_or_stop_lockfree(session_manager(), thread_id);
     if !preserve_children {
         cancel_active_child_threads(thread_id);
     }

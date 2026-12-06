@@ -40,6 +40,7 @@ impl SessionMode {
 
 /// Lifecycle state of one session. A thread is readable in every state.
 pub const DEFAULT_MAX_WARM_SESSIONS: usize = 1;
+pub const DEFAULT_MAX_WARM_MULTIPLEXED_SESSIONS: usize = 8;
 pub const DEFAULT_IDLE_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 pub const DEFAULT_MAX_SESSION_EVENTS: usize = 500;
 pub const DEFAULT_MAX_COMMAND_RECORDS: usize = 500;
@@ -53,6 +54,24 @@ pub fn max_warm_sessions() -> usize {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .map(|n| n.clamp(1, 2))
         .unwrap_or(DEFAULT_MAX_WARM_SESSIONS)
+}
+
+/// Parses `KITE_MAX_WARM_MULTIPLEXED_SESSIONS`, clamping valid integers to `1..=32`
+/// and falling back to [`DEFAULT_MAX_WARM_MULTIPLEXED_SESSIONS`] (`8`).
+pub fn parse_max_warm_multiplexed_sessions(raw: Option<&str>) -> usize {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(1, 32))
+        .unwrap_or(DEFAULT_MAX_WARM_MULTIPLEXED_SESSIONS)
+}
+
+/// Returns the effective warm-session limit for lightweight multiplexed transports,
+/// honoring `KITE_MAX_WARM_MULTIPLEXED_SESSIONS` clamped to `1..=32` (default `8`).
+pub fn max_warm_multiplexed_sessions() -> usize {
+    parse_max_warm_multiplexed_sessions(
+        std::env::var("KITE_MAX_WARM_MULTIPLEXED_SESSIONS")
+            .ok()
+            .as_deref(),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +337,43 @@ impl fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
+/// Phase-aware failure returned by [`send_turn_lockfree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockfreeSendError {
+    /// Preparation failed before any session was attached or started.
+    Prepare(String),
+    /// Session attachment or process start failed before any turn was written.
+    Start(SessionError),
+    /// Session started, then refused or failed to write the turn.
+    Turn(SessionError),
+}
+
+impl LockfreeSendError {
+    pub fn reason(&self) -> String {
+        match self {
+            LockfreeSendError::Prepare(reason) => reason.clone(),
+            LockfreeSendError::Start(err) | LockfreeSendError::Turn(err) => err.to_string(),
+        }
+    }
+
+    pub fn before_turn(&self) -> bool {
+        matches!(self, LockfreeSendError::Start(_))
+    }
+}
+
+impl fmt::Display for LockfreeSendError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LockfreeSendError::Prepare(reason) => write!(formatter, "{reason}"),
+            LockfreeSendError::Start(err) | LockfreeSendError::Turn(err) => {
+                fmt::Display::fmt(err, formatter)
+            }
+        }
+    }
+}
+
+impl std::error::Error for LockfreeSendError {}
+
 /// What the transport is told exactly once, before its process starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportSpec {
@@ -437,6 +493,11 @@ pub trait SessionTransport: fmt::Debug + Send {
     /// Whether the backing child process or server can still accept turns.
     fn is_alive(&self) -> bool {
         true
+    }
+    /// Whether this transport multiplexes lightweight sessions over a shared
+    /// long-lived daemon rather than owning a dedicated heavy child process.
+    fn is_multiplexed(&self) -> bool {
+        false
     }
     /// Returns the persistent controls configured for this transport, if any.
     fn controls(&self) -> Option<PersistentControls> {

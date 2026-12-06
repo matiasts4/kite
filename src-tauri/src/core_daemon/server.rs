@@ -467,13 +467,26 @@ pub(crate) fn build_daemon_runtime() -> std::io::Result<tokio::runtime::Runtime>
         .build()
 }
 
+pub(crate) fn should_start_mcp_http_hub_with(
+    settings: &crate::native_agent::RuntimeResourceSettings,
+    env_enabled: bool,
+) -> bool {
+    settings.mcp_http_hub_enabled && env_enabled
+}
+
 /// Starts the standalone daemon server event loop on this build's pipe.
 pub fn run_core_daemon_main() {
     CORE_DAEMON_RUNNING.store(true, Ordering::SeqCst);
     // Loopback agent dispatch lives inside the daemon so an external script can
     // dispatch while no GUI window is open (S5).
     crate::dispatch_wire::start_background();
-    crate::dispatch::mcp_http::start_mcp_http_hub_background();
+    let resource_settings = crate::native_agent::load_runtime_resource_settings();
+    if should_start_mcp_http_hub_with(
+        &resource_settings,
+        crate::dispatch::mcp_http::mcp_hub_enabled_from_env(),
+    ) {
+        crate::dispatch::mcp_http::start_mcp_http_hub_background();
+    }
     let pipe_path = get_core_pipe_name();
     let token = get_or_create_core_token();
 
@@ -923,5 +936,20 @@ mod daemon_runtime_tests {
         let rt = build_daemon_runtime().expect("bounded daemon runtime should build");
         let val = rt.block_on(async { 42usize });
         assert_eq!(val, 42);
+    }
+
+    #[test]
+    fn mcp_http_hub_startup_respects_runtime_resource_settings_and_env_gate() {
+        let enabled_settings = crate::native_agent::RuntimeResourceSettings::default();
+        assert!(enabled_settings.mcp_http_hub_enabled);
+        assert!(should_start_mcp_http_hub_with(&enabled_settings, true));
+        assert!(!should_start_mcp_http_hub_with(&enabled_settings, false));
+
+        let disabled_settings = crate::native_agent::RuntimeResourceSettings {
+            mcp_http_hub_enabled: false,
+            ..enabled_settings
+        };
+        assert!(!should_start_mcp_http_hub_with(&disabled_settings, true));
+        assert!(!should_start_mcp_http_hub_with(&disabled_settings, false));
     }
 }

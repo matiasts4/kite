@@ -416,18 +416,30 @@ pub(crate) fn build_loopback_request_payload(
     args: &[String],
     options: LoopbackCallOptions<'_>,
 ) -> Value {
-    let caller = if std::env::var("KITE_DISPATCH").ok().as_deref() == Some("1") {
-        "agent"
-    } else {
-        "human"
-    };
     let explicit_from = options
         .from_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let env_multiplexed_daemon =
+        std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1");
+    let suppress_stale_env_identity =
+        options.force_multiplexed_daemon || env_multiplexed_daemon;
+    let suppress_stale_env_context = suppress_stale_env_identity || explicit_from.is_some();
+
+    let caller = if std::env::var("KITE_DISPATCH").ok().as_deref() == Some("1")
+        || options.force_thread_mode
+        || suppress_stale_env_identity
+        || explicit_from
+            .as_deref()
+            .is_some_and(|s| s.starts_with("thread:") || s.starts_with("session:"))
+    {
+        "agent"
+    } else {
+        "human"
+    };
     let from_value = explicit_from.clone().unwrap_or_else(|| {
-        if options.force_multiplexed_daemon {
+        if suppress_stale_env_identity {
             String::new()
         } else {
             std::env::var("KITE_ADDRESS").unwrap_or_default()
@@ -436,13 +448,31 @@ pub(crate) fn build_loopback_request_payload(
     let thread_mode = options.force_thread_mode
         || std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1")
         || from_value.trim().starts_with("thread:");
-    let multiplexed_daemon = explicit_from.is_none()
-        && (options.force_multiplexed_daemon
-            || std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1"));
-    let cwd_workspace = std::env::current_dir()
-        .ok()
-        .filter(|p| !is_plugin_config_directory(p))
-        .map(|p| p.display().to_string());
+    let multiplexed_daemon =
+        explicit_from.is_none() && (options.force_multiplexed_daemon || env_multiplexed_daemon);
+
+    let workspace_path = options
+        .workspace_path_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_plugin_config_directory(Path::new(s)));
+    let has_workspace_id_override = options
+        .workspace_id_override
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let cwd_workspace = if let Some(ws_path) = workspace_path {
+        Some(ws_path.to_string())
+    } else if options.force_multiplexed_daemon
+        || explicit_from.is_some()
+        || has_workspace_id_override
+    {
+        None
+    } else {
+        std::env::current_dir()
+            .ok()
+            .filter(|p| !is_plugin_config_directory(p))
+            .map(|p| p.display().to_string())
+    };
+
     let mut payload = json!({
         "token": token,
         "argv": args,
@@ -452,10 +482,6 @@ pub(crate) fn build_loopback_request_payload(
         "workspace": cwd_workspace,
     });
     if let Some(obj) = payload.as_object_mut() {
-        let workspace_path = options
-            .workspace_path_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !is_plugin_config_directory(Path::new(s)));
         if let Some(ws_path) = workspace_path {
             obj.insert("workspacePath".to_string(), json!(ws_path));
         }
@@ -465,10 +491,14 @@ pub(crate) fn build_loopback_request_payload(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| {
-                std::env::var("KITE_WORKSPACE_ID")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                if suppress_stale_env_context {
+                    None
+                } else {
+                    std::env::var("KITE_WORKSPACE_ID")
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                }
             });
         if let Some(ws_id) = workspace_id {
             obj.insert("workspaceId".to_string(), json!(ws_id));
@@ -479,42 +509,44 @@ pub(crate) fn build_loopback_request_payload(
         if multiplexed_daemon {
             obj.insert("multiplexedDaemon".to_string(), json!(true));
         }
-        if let Ok(agent_id) = std::env::var("KITE_AGENT_ID") {
-            let trimmed = agent_id.trim();
-            if !trimmed.is_empty() {
-                obj.insert("agentId".to_string(), json!(trimmed));
+        if !suppress_stale_env_context {
+            if let Ok(agent_id) = std::env::var("KITE_AGENT_ID") {
+                let trimmed = agent_id.trim();
+                if !trimmed.is_empty() {
+                    obj.insert("agentId".to_string(), json!(trimmed));
+                }
             }
-        }
-        if let Ok(raw) = std::env::var("KITE_ALLOW_SCHEDULING") {
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => {
-                    obj.insert("allowAgentScheduling".to_string(), json!(true));
+            if let Ok(raw) = std::env::var("KITE_ALLOW_SCHEDULING") {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => {
+                        obj.insert("allowAgentScheduling".to_string(), json!(true));
+                    }
+                    "false" | "0" | "no" => {
+                        obj.insert("allowAgentScheduling".to_string(), json!(false));
+                    }
+                    _ => {}
                 }
-                "false" | "0" | "no" => {
-                    obj.insert("allowAgentScheduling".to_string(), json!(false));
-                }
-                _ => {}
             }
-        }
-        if let Ok(raw) = std::env::var("KITE_ALLOW_MESSAGING") {
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => {
-                    obj.insert("allowAgentMessaging".to_string(), json!(true));
+            if let Ok(raw) = std::env::var("KITE_ALLOW_MESSAGING") {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => {
+                        obj.insert("allowAgentMessaging".to_string(), json!(true));
+                    }
+                    "false" | "0" | "no" => {
+                        obj.insert("allowAgentMessaging".to_string(), json!(false));
+                    }
+                    _ => {}
                 }
-                "false" | "0" | "no" => {
-                    obj.insert("allowAgentMessaging".to_string(), json!(false));
-                }
-                _ => {}
             }
-        }
-        if let Ok(raw) = std::env::var("KITE_DISABLED_PLUGINS") {
-            let disabled: Vec<String> = raw
-                .split(',')
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !disabled.is_empty() {
-                obj.insert("disabledPluginIds".to_string(), json!(disabled));
+            if let Ok(raw) = std::env::var("KITE_DISABLED_PLUGINS") {
+                let disabled: Vec<String> = raw
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !disabled.is_empty() {
+                    obj.insert("disabledPluginIds".to_string(), json!(disabled));
+                }
             }
         }
     }
@@ -591,7 +623,8 @@ pub fn loopback_cli_response_with_options(
     args: &[String],
     options: LoopbackCallOptions<'_>,
 ) -> Option<Value> {
-    let env_address = if options.force_multiplexed_daemon {
+    let env_multiplexed = std::env::var("KITE_MULTIPLEXED_DAEMON").ok().as_deref() == Some("1");
+    let env_address = if options.force_multiplexed_daemon || env_multiplexed {
         None
     } else {
         std::env::var("KITE_ADDRESS").ok()
@@ -602,7 +635,8 @@ pub fn loopback_cli_response_with_options(
         .filter(|s| !s.is_empty())
         .or(env_address.as_deref());
     let thread_mode = options.force_thread_mode
-        || std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1");
+        || std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1")
+        || effective_address.is_some_and(|a| a.trim().starts_with("thread:"));
     let prefer_gui =
         should_prefer_gui_endpoint_with_thread_mode(args, effective_address, thread_mode);
     let endpoints = if prefer_gui {
@@ -1232,5 +1266,97 @@ mod wire_tests {
             poisoned_override.get("workspacePath").is_none(),
             "plugin config directory override must be dropped: {poisoned_override:?}"
         );
+        assert!(
+            poisoned_override["workspace"].is_null(),
+            "workspace_id_override must avoid leaking daemon cwd into workspace: {poisoned_override:?}"
+        );
+    }
+
+    #[test]
+    fn loopback_options_forward_workspace_and_from_over_tcp_without_daemon_env() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback test port");
+        let port = listener.local_addr().unwrap().port();
+        let endpoint_file = std::env::temp_dir().join(format!(
+            "kite-cli-wire-endpoint-{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(
+            &endpoint_file,
+            json!({ "port": port, "token": "tok-loopback" }).to_string(),
+        )
+        .unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().expect("accept loopback client");
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read loopback request");
+                let req: Value = serde_json::from_str(line.trim()).expect("valid json payload");
+                captured.push(req);
+                let writer = reader.get_mut();
+                let resp = json!({
+                    "exit": 0,
+                    "receipt": { "op": "run", "status": "submitted", "text": "ok" }
+                });
+                writer
+                    .write_all(format!("{resp}\n").as_bytes())
+                    .expect("write response");
+                writer.flush().expect("flush response");
+            }
+            captured
+        });
+
+        let args = owned(&["kite", "dispatch", "run", "Check build"]);
+        let resp_from = loopback_cli_response_from_file_with_options(
+            &endpoint_file,
+            &args,
+            LoopbackCallOptions {
+                from_override: Some("thread:t-mux-99"),
+                force_thread_mode: false,
+                force_multiplexed_daemon: false,
+                workspace_id_override: Some("ws-mux-2"),
+                workspace_path_override: Some(r"C:\Projects\repo-b"),
+            },
+        )
+        .expect("loopback response with from_override");
+        assert_eq!(resp_from["exit"], json!(0));
+
+        let resp_mux = loopback_cli_response_from_file_with_options(
+            &endpoint_file,
+            &args,
+            LoopbackCallOptions {
+                from_override: None,
+                force_thread_mode: true,
+                force_multiplexed_daemon: true,
+                workspace_id_override: Some("ws-mux-3"),
+                workspace_path_override: None,
+            },
+        )
+        .expect("loopback response with force_multiplexed_daemon");
+        assert_eq!(resp_mux["exit"], json!(0));
+
+        let captured = server.join().expect("server thread");
+        let _ = std::fs::remove_file(&endpoint_file);
+
+        let first = &captured[0];
+        assert_eq!(first["from"], json!("thread:t-mux-99"));
+        assert_eq!(first["caller"], json!("agent"));
+        assert_eq!(first["threadMode"], json!(true));
+        assert_eq!(first["workspaceId"], json!("ws-mux-2"));
+        assert_eq!(first["workspacePath"], json!(r"C:\Projects\repo-b"));
+        assert_eq!(first["workspace"], json!(r"C:\Projects\repo-b"));
+        assert!(first.get("agentId").is_none());
+
+        let second = &captured[1];
+        assert_eq!(second["from"], json!(""));
+        assert_eq!(second["caller"], json!("agent"));
+        assert_eq!(second["threadMode"], json!(true));
+        assert_eq!(second["multiplexedDaemon"], json!(true));
+        assert_eq!(second["workspaceId"], json!("ws-mux-3"));
+        assert!(second.get("workspacePath").is_none());
+        assert!(second["workspace"].is_null());
+        assert!(second.get("agentId").is_none());
     }
 }

@@ -5061,3 +5061,66 @@
             .unwrap()
             .retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(tid.as_str()));
     }
+
+    #[test]
+    fn antigravity_multiplexed_classification_and_connection_selection() {
+        let standard = PersistentControls {
+            model: Some("gemini-4-neon".to_string()),
+            ..Default::default()
+        };
+        let default_controls = PersistentControls::default();
+        let orchestrator = PersistentControls {
+            model: Some("gemini-pro-orchestrator-neon".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            is_antigravity_multiplexed(&standard),
+            crate::chat::persistent::use_shared_acp_mux()
+        );
+        assert_eq!(
+            is_antigravity_multiplexed(&default_controls),
+            crate::chat::persistent::use_shared_acp_mux()
+        );
+        assert!(
+            !is_antigravity_multiplexed(&orchestrator),
+            "orchestrator models must never classify as multiplexed ACP"
+        );
+
+        let selected_conn = select_persistent_transport_with_connection(
+            "antigravity",
+            Some("conn-account-2".to_string()),
+            standard.clone(),
+        )
+        .expect("antigravity transport with connection");
+        assert_eq!(selected_conn.kind, TransportKind::Antigravity);
+        let debug_repr = format!("{:?}", selected_conn.transport);
+        assert!(
+            debug_repr.contains("AgyAcpSessionHandle"),
+            "standard antigravity model should select AgyAcpSessionHandle: {debug_repr}"
+        );
+        assert!(
+            debug_repr.contains("conn-account-2"),
+            "connection_id must be preserved on selected AgyAcpSessionHandle: {debug_repr}"
+        );
+
+        let selected_default =
+            select_persistent_transport("antigravity", standard).expect("default selection");
+        let default_debug = format!("{:?}", selected_default.transport);
+        assert!(
+            default_debug.contains("connection_id: None"),
+            "select_persistent_transport must delegate with None connection_id: {default_debug}"
+        );
+
+        let selected_orch = select_persistent_transport_with_connection(
+            "antigravity",
+            Some("conn-account-2".to_string()),
+            orchestrator,
+        )
+        .expect("orchestrator transport");
+        let orch_debug = format!("{:?}", selected_orch.transport);
+        assert!(
+            !orch_debug.contains("AgyAcpSessionHandle"),
+            "orchestrator model must route to AntigravitySession even when connection_id is set: {orch_debug}"
+        );
+    }

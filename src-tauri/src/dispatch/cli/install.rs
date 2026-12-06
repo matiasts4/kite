@@ -43,19 +43,29 @@ pub fn mcp_entry_for_profile_with_http(
     }))
 }
 
+/// Returns `true` unless `KITE_MCP_HTTP_HUB=0` or `RuntimeResourceSettings.mcp_http_hub_enabled` is `false`.
+pub fn use_mcp_http_hub_by_default() -> bool {
+    if std::env::var("KITE_MCP_HTTP_HUB")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        == Some("0")
+    {
+        return false;
+    }
+    crate::native_agent::load_runtime_resource_settings().mcp_http_hub_enabled
+}
+
 /// Builds the `mcpServers["kite-dispatch"]` JSON config entry for the requested [`McpProfile`].
 ///
 /// Emits `{ "type": "http", "url": "http://127.0.0.1:<port>/mcp", "headers": { "Authorization": "Bearer <token>" } }`
-/// when `hub_info` is `Some` and `KITE_MCP_HTTP_HUB=1`, falls back to `{ "command": "kite", "args": ["dispatch", "mcp"] }`
-/// otherwise, or returns `None` for [`McpProfile::None`].
+/// when `hub_info` is `Some` and [`use_mcp_http_hub_by_default()`] is `true`, falls back to
+/// `{ "command": "kite", "args": ["dispatch", "mcp"] }` otherwise, or returns `None` for [`McpProfile::None`].
 pub fn mcp_entry_for_profile(
     profile: McpProfile,
     hub_info: Option<(u16, &str)>,
 ) -> Option<Value> {
-    let use_http_hub = std::env::var("KITE_MCP_HTTP_HUB")
-        .ok()
-        .is_some_and(|v| v.trim() == "1");
-    mcp_entry_for_profile_with_http(profile, hub_info, use_http_hub)
+    mcp_entry_for_profile_with_http(profile, hub_info, use_mcp_http_hub_by_default())
 }
 
 fn read_disk_mcp_hub_info() -> Option<(u16, String)> {
@@ -266,18 +276,118 @@ pub fn cleanup_legacy_dispatch_skills(home: &std::path::Path) {
     }
 }
 
-fn write_if_changed(path: &std::path::Path, content: &str) {
+fn write_if_changed_status(path: &std::path::Path, content: &str) -> bool {
     if path.is_file() {
         if let Ok(existing) = std::fs::read_to_string(path) {
             if existing == content {
-                return;
+                return true;
             }
         }
     }
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
     }
-    let _ = std::fs::write(path, content);
+    std::fs::write(path, content).is_ok()
+}
+
+fn write_if_changed(path: &std::path::Path, content: &str) {
+    let _ = write_if_changed_status(path, content);
+}
+
+fn default_antigravity_eager_tools() -> Value {
+    json!({
+        "kite_batch_search": { "eager": true },
+        "kite_outline": { "eager": true },
+        "kite_read_slices": { "eager": true },
+        "kite_run_checks": { "eager": true },
+        "kite_ctx": { "eager": true }
+    })
+}
+
+fn apply_antigravity_tools_to_entry(entry: &Value, preserved_tools: Option<Value>) -> Value {
+    let mut agy_entry = entry.clone();
+    let lazy_loading = std::env::var("KITE_MCP_TOOL_LOADING")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"));
+    if let Some(obj) = agy_entry.as_object_mut() {
+        if let Some(tools) = preserved_tools {
+            obj.insert("tools".to_string(), tools);
+        } else if !lazy_loading {
+            obj.insert("tools".to_string(), default_antigravity_eager_tools());
+        }
+    }
+    agy_entry
+}
+
+/// Directly updates `home/.gemini/config/plugins/kite-dispatch/mcp_config.json` with the active
+/// loopback MCP HTTP Hub `(port, token)`, preserving any existing `"tools"` eager map on
+/// `"kite-dispatch"` and any sibling `"mcpServers"` entries without being gated by `OnceLock`.
+pub fn sync_antigravity_mcp_http_hub_config_at(
+    home: &std::path::Path,
+    port: u16,
+    token: &str,
+) -> bool {
+    if !use_mcp_http_hub_by_default() {
+        return false;
+    }
+    let Some(entry) = mcp_entry_for_profile_with_http(McpProfile::Full, Some((port, token)), true)
+    else {
+        return false;
+    };
+    if entry.get("type").and_then(Value::as_str) != Some("http") {
+        return false;
+    }
+    let mcp_config_path = home
+        .join(".gemini")
+        .join("config")
+        .join("plugins")
+        .join("kite-dispatch")
+        .join("mcp_config.json");
+    let mut root: Value = if mcp_config_path.is_file() {
+        std::fs::read_to_string(&mcp_config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+    if !root.is_object() {
+        root = json!({});
+    }
+    let servers_val = root
+        .as_object_mut()
+        .expect("object")
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}));
+    if !servers_val.is_object() {
+        *servers_val = json!({});
+    }
+    let servers_obj = servers_val.as_object_mut().expect("mcpServers object");
+    let preserved_tools = servers_obj
+        .get("kite-dispatch")
+        .and_then(|existing| existing.get("tools"))
+        .filter(|v| !v.is_null())
+        .cloned();
+    let agy_entry = apply_antigravity_tools_to_entry(&entry, preserved_tools);
+    servers_obj.insert("kite-dispatch".to_string(), agy_entry);
+    let Ok(serialized) = serde_json::to_string_pretty(&root) else {
+        return false;
+    };
+    write_if_changed_status(&mcp_config_path, &serialized)
+}
+
+/// Directly updates `~/.gemini/config/plugins/kite-dispatch/mcp_config.json` whenever the
+/// loopback MCP HTTP Hub binds or rotates `(port, token)`.
+pub fn sync_antigravity_mcp_http_hub_config(port: u16, token: &str) -> bool {
+    if running_under_test() {
+        return false;
+    }
+    let Some(home) = user_home_dir() else {
+        return false;
+    };
+    sync_antigravity_mcp_http_hub_config_at(&home, port, token)
 }
 
 fn upsert_managed_rule_block(path: &std::path::Path, rules_markdown: &str) {
@@ -537,18 +647,12 @@ export default {
 /// the unified `kite-dispatch` plugin, hooks, MCP config, and `<2 KB` `rules/AGENTS.md`
 /// across all detected agent roots under `home`.
 pub fn install_dispatch_integrations_at(home: &std::path::Path, rules_markdown: &str) {
-    let hub_info = if !running_under_test()
-        && std::env::var("KITE_MCP_HTTP_HUB")
-            .ok()
-            .is_some_and(|v| v.trim() == "1")
-    {
-        read_disk_mcp_hub_info()
+    let use_http_hub = use_mcp_http_hub_by_default();
+    let hub_info = if !running_under_test() && use_http_hub {
+        crate::dispatch::mcp_http::current_mcp_hub_info().or_else(read_disk_mcp_hub_info)
     } else {
         None
     };
-    let use_http_hub = std::env::var("KITE_MCP_HTTP_HUB")
-        .ok()
-        .is_some_and(|v| v.trim() == "1");
     let hub_ref = hub_info.as_ref().map(|(p, t)| (*p, t.as_str()));
     install_dispatch_integrations_with_profile_at(
         home,
@@ -615,24 +719,7 @@ pub fn install_dispatch_integrations_with_profile_at(
     .unwrap_or_default();
     let mcp_config_json = match mcp_entry.as_ref() {
         Some(entry) => {
-            let mut agy_entry = entry.clone();
-            let lazy_loading = std::env::var("KITE_MCP_TOOL_LOADING")
-                .ok()
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"));
-            if !lazy_loading {
-                if let Some(obj) = agy_entry.as_object_mut() {
-                    obj.insert(
-                        "tools".to_string(),
-                        json!({
-                            "kite_batch_search": { "eager": true },
-                            "kite_outline": { "eager": true },
-                            "kite_read_slices": { "eager": true },
-                            "kite_run_checks": { "eager": true },
-                            "kite_ctx": { "eager": true }
-                        }),
-                    );
-                }
-            }
+            let agy_entry = apply_antigravity_tools_to_entry(entry, None);
             serde_json::to_string_pretty(&json!({
                 "mcpServers": {
                     "kite-dispatch": agy_entry
@@ -965,6 +1052,8 @@ mod install_tests {
     use crate::subagent_settings::{
         DefaultDelegation, OverridePolicy, SubagentRoleRecord, SubagentSettings, SubagentStackEntry,
     };
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn install_dispatch_integrations_cleans_legacy_skills_and_provisions_plugin_hooks_mcp_and_concise_rules() {
@@ -1402,19 +1491,186 @@ mod install_tests {
             Some(expected_http.clone())
         );
 
-        // 4. Verify env-backed `mcp_entry_for_profile` with `KITE_MCP_HTTP_HUB=1`
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // 4. Verify env-backed `mcp_entry_for_profile` defaults to HTTP Hub when unset or `"1"`,
+        // and falls back cleanly to stdio on `"0"` or `mcp_http_hub_enabled = false`.
         let _guard = ENV_LOCK.lock().unwrap();
-        let prev = std::env::var_os("KITE_MCP_HTTP_HUB");
-        std::env::set_var("KITE_MCP_HTTP_HUB", "1");
-        let env_http = mcp_entry_for_profile(McpProfile::Full, Some((43210, "secret-token-256")));
+        let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
+        let prev_appdata = std::env::var_os("APPDATA");
+        let isolated_appdata = std::env::temp_dir().join(format!(
+            "kite-install-http-hub-settings-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&isolated_appdata).unwrap();
+        std::env::set_var("APPDATA", &isolated_appdata);
+
         std::env::remove_var("KITE_MCP_HTTP_HUB");
-        let env_stdio = mcp_entry_for_profile(McpProfile::Full, Some((43210, "secret-token-256")));
-        if let Some(old) = prev {
-            std::env::set_var("KITE_MCP_HTTP_HUB", old);
+        assert!(use_mcp_http_hub_by_default());
+        let env_default_http =
+            mcp_entry_for_profile(McpProfile::Full, Some((43210, "secret-token-256")));
+        let env_missing_hub_stdio = mcp_entry_for_profile(McpProfile::Full, None);
+
+        std::env::set_var("KITE_MCP_HTTP_HUB", "1");
+        let env_explicit_http =
+            mcp_entry_for_profile(McpProfile::Full, Some((43210, "secret-token-256")));
+
+        std::env::set_var("KITE_MCP_HTTP_HUB", "0");
+        assert!(!use_mcp_http_hub_by_default());
+        let env_opt_out_stdio =
+            mcp_entry_for_profile(McpProfile::Full, Some((43210, "secret-token-256")));
+
+        std::env::remove_var("KITE_MCP_HTTP_HUB");
+        let settings_path = crate::native_agent::runtime_resource_settings_path();
+        std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string(&crate::native_agent::RuntimeResourceSettings {
+                mcp_http_hub_enabled: false,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!use_mcp_http_hub_by_default());
+        let settings_disabled_stdio =
+            mcp_entry_for_profile(McpProfile::Full, Some((43210, "secret-token-256")));
+
+        match prev_hub {
+            Some(old) => std::env::set_var("KITE_MCP_HTTP_HUB", old),
+            None => std::env::remove_var("KITE_MCP_HTTP_HUB"),
         }
-        assert_eq!(env_http, Some(expected_http));
-        assert_eq!(env_stdio, Some(expected_stdio));
+        match prev_appdata {
+            Some(old) => std::env::set_var("APPDATA", old),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&isolated_appdata);
+
+        assert_eq!(env_default_http, Some(expected_http.clone()));
+        assert_eq!(env_explicit_http, Some(expected_http));
+        assert_eq!(env_missing_hub_stdio, Some(expected_stdio.clone()));
+        assert_eq!(env_opt_out_stdio, Some(expected_stdio.clone()));
+        assert_eq!(settings_disabled_stdio, Some(expected_stdio));
+    }
+
+    #[test]
+    fn sync_antigravity_mcp_http_hub_config_rotates_port_and_token_preserving_eager_tools() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
+        let prev_appdata = std::env::var_os("APPDATA");
+        let isolated_appdata = std::env::temp_dir().join(format!(
+            "kite-sync-agy-appdata-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&isolated_appdata).unwrap();
+        std::env::set_var("APPDATA", &isolated_appdata);
+        std::env::remove_var("KITE_MCP_HTTP_HUB");
+
+        let home = std::env::temp_dir().join(format!(
+            "kite-sync-agy-home-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mcp_cfg_path = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(mcp_cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &mcp_cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-dispatch": {
+                        "command": "kite",
+                        "args": ["dispatch", "mcp"],
+                        "tools": {
+                            "kite_batch_search": { "eager": true },
+                            "custom_preserved_tool": { "eager": true }
+                        }
+                    },
+                    "sibling-mcp": {
+                        "command": "node",
+                        "args": ["sibling.js"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 1. First bind updates stdio -> http and preserves custom eager tools map + sibling server
+        assert!(sync_antigravity_mcp_http_hub_config_at(
+            &home,
+            41001,
+            "token-alpha"
+        ));
+        let first: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg_path).unwrap()).unwrap();
+        assert_eq!(first["mcpServers"]["kite-dispatch"]["type"], "http");
+        assert_eq!(
+            first["mcpServers"]["kite-dispatch"]["url"],
+            "http://127.0.0.1:41001/mcp"
+        );
+        assert_eq!(
+            first["mcpServers"]["kite-dispatch"]["headers"]["Authorization"],
+            "Bearer token-alpha"
+        );
+        assert!(first["mcpServers"]["kite-dispatch"].get("command").is_none());
+        assert_eq!(
+            first["mcpServers"]["kite-dispatch"]["tools"]["custom_preserved_tool"]["eager"],
+            true
+        );
+        assert_eq!(first["mcpServers"]["sibling-mcp"]["command"], "node");
+
+        // 2. Dynamic port/token rotation updates mcp_config.json cleanly
+        assert!(sync_antigravity_mcp_http_hub_config_at(
+            &home,
+            42002,
+            "token-beta"
+        ));
+        let rotated: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            rotated["mcpServers"]["kite-dispatch"]["url"],
+            "http://127.0.0.1:42002/mcp"
+        );
+        assert_eq!(
+            rotated["mcpServers"]["kite-dispatch"]["headers"]["Authorization"],
+            "Bearer token-beta"
+        );
+        assert_eq!(
+            rotated["mcpServers"]["kite-dispatch"]["tools"]["custom_preserved_tool"]["eager"],
+            true
+        );
+
+        // 3. Invalid port/token or KITE_MCP_HTTP_HUB=0 returns false without clobbering config
+        assert!(!sync_antigravity_mcp_http_hub_config_at(&home, 0, "tok"));
+        assert!(!sync_antigravity_mcp_http_hub_config_at(&home, 42003, "   "));
+        std::env::set_var("KITE_MCP_HTTP_HUB", "0");
+        assert!(!sync_antigravity_mcp_http_hub_config_at(
+            &home,
+            42003,
+            "token-gamma"
+        ));
+        let after_opt_out: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            after_opt_out["mcpServers"]["kite-dispatch"]["url"],
+            "http://127.0.0.1:42002/mcp"
+        );
+
+        match prev_hub {
+            Some(old) => std::env::set_var("KITE_MCP_HTTP_HUB", old),
+            None => std::env::remove_var("KITE_MCP_HTTP_HUB"),
+        }
+        match prev_appdata {
+            Some(old) => std::env::set_var("APPDATA", old),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&isolated_appdata);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

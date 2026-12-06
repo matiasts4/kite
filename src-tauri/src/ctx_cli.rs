@@ -1471,6 +1471,7 @@ fn cmd_tool(args: &[String]) -> i32 {
                     agent,
                     provider,
                     model,
+                    skip_read_cache_dedup: false,
                 },
             );
             println!("{}", res.text);
@@ -1522,6 +1523,7 @@ fn cmd_tool(args: &[String]) -> i32 {
                     agent,
                     provider,
                     model,
+                    skip_read_cache_dedup: false,
                 },
             );
             println!("{}", res.text);

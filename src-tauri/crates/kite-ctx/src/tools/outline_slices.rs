@@ -32,6 +32,8 @@ pub struct OutlineRequest {
     pub agent: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub skip_read_cache_dedup: bool,
 }
 
 /// Targeted line ranges (`[start, end]`, 1-based inclusive) within a single file.
@@ -54,6 +56,8 @@ pub struct ReadSlicesRequest {
     pub agent: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub skip_read_cache_dedup: bool,
 }
 
 /// Response returned by both `execute_outline` and `execute_read_slices`.
@@ -82,6 +86,7 @@ struct TelemetryMeta<'a> {
     provider: &'a str,
     model: &'a str,
     fresh: bool,
+    skip_read_cache_dedup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +161,7 @@ pub fn execute_outline(
         provider: non_empty_or(req.provider.as_deref(), "local"),
         model: non_empty_or(req.model.as_deref(), "kite-ctx"),
         fresh: req.fresh.unwrap_or(false),
+        skip_read_cache_dedup: req.skip_read_cache_dedup,
     };
 
     let mut sections: Vec<(String, String)> = Vec::new();
@@ -202,6 +208,7 @@ pub fn execute_read_slices(
         provider: non_empty_or(req.provider.as_deref(), "local"),
         model: non_empty_or(req.model.as_deref(), "kite-ctx"),
         fresh: req.fresh.unwrap_or(false),
+        skip_read_cache_dedup: req.skip_read_cache_dedup,
     };
 
     let mut sections: Vec<(String, String)> = Vec::new();
@@ -451,8 +458,19 @@ fn process_outline_path(
 
     let header = format!("## {display_path} ({total_lines} lines)\n");
 
-    let Some(eng) = engine else {
+    let Some(eng) = engine.filter(|_| !meta.skip_read_cache_dedup) else {
         let outline = extract_file_outline(display_path, &full_text);
+        if let Some(eng) = engine {
+            record_outline_ledger(
+                eng,
+                meta,
+                "read:outline",
+                &full_text,
+                &outline,
+                false,
+                op_start.elapsed().as_millis() as u64,
+            );
+        }
         sections.push((header, outline));
         pending_records.push(None);
         return;
@@ -548,7 +566,21 @@ fn process_slice_spec(
 
         let header = format!("## {display_path}:{start_line}-{end_line}\n");
 
-        let Some(eng) = engine else {
+        let Some(eng) = engine.filter(|_| !meta.skip_read_cache_dedup) else {
+            if let Some(eng) = engine {
+                let _ = eng.ledger().record(&LedgerEventInput {
+                    session_id: meta.session_id.to_string(),
+                    agent: meta.agent.to_string(),
+                    provider: meta.provider.to_string(),
+                    model: meta.model.to_string(),
+                    category: "read".to_string(),
+                    command_or_tool: format!("read:lines:{start_line}-{end_line}"),
+                    raw_tokens: estimate_tokens(&full_text),
+                    compressed_tokens: estimate_tokens(&slice_text),
+                    cache_hit: false,
+                    overhead_ms: 0,
+                });
+            }
             sections.push((header, slice_text));
             pending_records.push(None);
             continue;
@@ -1091,6 +1123,115 @@ mod tests {
         );
         assert_eq!(r3.cache_hits, 1);
         assert!(r3.text.contains("Unchanged"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skip_read_cache_dedup_prevents_default_session_stubs_and_polluting_read_records() {
+        let parsed_outline: OutlineRequest =
+            serde_json::from_str(r#"{"paths":["shared.rs"]}"#).unwrap();
+        assert!(!parsed_outline.skip_read_cache_dedup);
+        let parsed_slices: ReadSlicesRequest = serde_json::from_str("{}").unwrap();
+        assert!(!parsed_slices.skip_read_cache_dedup);
+
+        let dir = temp_workspace("skip_dedup");
+        let file_path = dir.join("shared.rs");
+        let src_v1 = (1..=30)
+            .map(|i| format!("pub fn shared_fn_{i}() -> usize {{ {i} }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file_path, &src_v1).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let cwd = Some(dir.to_string_lossy().into_owned());
+
+        // Seed an interactive "default" session read first to verify unattributed multiplexed calls
+        // neither hit its [Unchanged] stub nor overwrite/supersede its read_records row.
+        let seeded = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd: cwd.clone(),
+                line_ranges: Some(vec!["shared.rs:5-10".to_string()]),
+                session_id: None,
+                skip_read_cache_dedup: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(seeded.cache_hits, 0);
+        assert!(seeded.text.contains("shared_fn_5"));
+
+        let default_rows_before: i64 = engine
+            .store()
+            .with_conn(|conn| {
+                let count = conn.query_row(
+                    "SELECT COUNT(*) FROM read_records WHERE session_id = 'default'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok(count)
+            })
+            .unwrap();
+        assert_eq!(default_rows_before, 1);
+
+        // Two sequential unattributed execute_read_slices calls with skip_read_cache_dedup=true
+        // must both return full slice lines (zero [Unchanged] stubs).
+        let unattributed_slice_req = ReadSlicesRequest {
+            cwd: cwd.clone(),
+            line_ranges: Some(vec!["shared.rs:5-10".to_string()]),
+            session_id: None,
+            skip_read_cache_dedup: true,
+            ..Default::default()
+        };
+        let s1 = execute_read_slices(Some(&engine), &unattributed_slice_req);
+        let s2 = execute_read_slices(Some(&engine), &unattributed_slice_req);
+        for res in [&s1, &s2] {
+            assert_eq!(res.cache_hits, 0);
+            assert_eq!(res.diff_deltas, 0);
+            assert!(res.text.contains("shared_fn_5"));
+            assert!(res.text.contains("shared_fn_10"));
+            assert!(!res.text.contains("Unchanged"));
+        }
+
+        // Two sequential unattributed execute_outline calls with skip_read_cache_dedup=true
+        // must both return full outlines (zero [Unchanged outline] stubs).
+        let unattributed_outline_req = OutlineRequest {
+            cwd: cwd.clone(),
+            paths: vec!["shared.rs".to_string()],
+            session_id: None,
+            skip_read_cache_dedup: true,
+            ..Default::default()
+        };
+        let o1 = execute_outline(Some(&engine), &unattributed_outline_req);
+        let o2 = execute_outline(Some(&engine), &unattributed_outline_req);
+        for res in [&o1, &o2] {
+            assert_eq!(res.cache_hits, 0);
+            assert!(res.text.contains("pub fn shared_fn_1"));
+            assert!(!res.text.contains("Unchanged outline"));
+        }
+
+        // Modifying file and re-reading with skip_read_cache_dedup=true delivers full lines
+        // without marking the seeded "default" read as stale or emitting diff deltas.
+        let src_v2 = src_v1.replace("shared_fn_7() -> usize { 7 }", "shared_fn_7() -> usize { 777 }");
+        std::fs::write(&file_path, &src_v2).unwrap();
+        let s3 = execute_read_slices(Some(&engine), &unattributed_slice_req);
+        assert_eq!(s3.cache_hits, 0);
+        assert_eq!(s3.diff_deltas, 0);
+        assert!(s3.text.contains("shared_fn_7() -> usize { 777 }"));
+        assert!(!s3.text.contains("Modified since read"));
+
+        let default_fresh_after: i64 = engine
+            .store()
+            .with_conn(|conn| {
+                let count = conn.query_row(
+                    "SELECT COUNT(*) FROM read_records WHERE session_id = 'default' AND status = 'fresh'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok(count)
+            })
+            .unwrap();
+        assert_eq!(default_fresh_after, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

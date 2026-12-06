@@ -756,6 +756,10 @@ impl SessionTransport for OpenCodeServerSession {
             .map(|model| opencode_model_arg(model, next.effort.as_deref()));
         true
     }
+
+    fn is_multiplexed(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for OpenCodeServerSession {
@@ -845,15 +849,16 @@ pub fn start_idle_reaper() {
             .name("chat-session-reaper".to_string())
             .spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
-                if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
-                    let reaped = manager.reap_idle_sessions(crate::chat::session::DEFAULT_IDLE_TIMEOUT_MS);
-                    if !reaped.is_empty() {
-                        crate::chat::utils::chat_log(&format!(
-                            "reaped {} idle session(s): {:?}",
-                            reaped.len(),
-                            reaped
-                        ));
-                    }
+                let reaped = crate::chat::session::reap_idle_sessions_lockfree(
+                    crate::chat::runtime::session_manager(),
+                    crate::chat::session::DEFAULT_IDLE_TIMEOUT_MS,
+                );
+                if !reaped.is_empty() {
+                    crate::chat::utils::chat_log(&format!(
+                        "reaped {} idle session(s): {:?}",
+                        reaped.len(),
+                        reaped
+                    ));
                 }
                 if crate::operator_runtime::reap_idle_warm_operator() {
                     crate::chat::utils::chat_log("reaped idle warm operator antigravity session");

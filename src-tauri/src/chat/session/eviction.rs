@@ -1,13 +1,68 @@
-use std::collections::HashMap;
-use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::chat::drivers::DriverDeclaration;
 use crate::chat::utils::now_ms;
 
 use super::*;
+
+pub(super) fn reap_locked_session(
+    session: &mut ManagedSession,
+    require_idle: bool,
+) -> Result<Option<String>, SessionError> {
+    if require_idle
+        && (session.record.mode != SessionMode::Persistent || !session.record.is_idle())
+    {
+        return Err(SessionError::NotResumable(session.record.thread_id.clone()));
+    }
+    capture_resume_handle(session);
+    session.transport.stop().map_err(SessionError::Transport)?;
+    session.record.state = SessionState::Reaped;
+    let handle = session.record.resume_handle.clone();
+    clear_heavy_session_payloads(session);
+    settle_approvals(session, "reaped");
+    push_event(session, "reaped", json!({ "resumeHandle": handle }));
+    Ok(handle)
+}
+
+/// Reaps timed-out idle persistent sessions without holding `Mutex<SessionManager>`
+/// while calling `transport.stop()`.
+pub fn reap_idle_sessions_lockfree(
+    manager: &Mutex<SessionManager>,
+    idle_timeout_ms: i64,
+) -> Vec<String> {
+    let now = now_ms();
+    let candidates: Vec<(String, Arc<Mutex<ManagedSession>>)> = {
+        let mgr = lock_manager(manager);
+        mgr.sessions
+            .iter()
+            .filter_map(|(id, arc)| {
+                let mut session = lock_session(arc);
+                let eligible = !session.reaping
+                    && session.record.mode == SessionMode::Persistent
+                    && session.record.is_idle()
+                    && (now - session.record.last_active_at_ms) >= idle_timeout_ms;
+                if eligible {
+                    session.reaping = true;
+                    Some((id.clone(), Arc::clone(arc)))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let mut reaped = Vec::new();
+    for (thread_id, arc) in candidates {
+        let mut session = lock_session(&arc);
+        let outcome = reap_locked_session(&mut session, true);
+        session.reaping = false;
+        if outcome.is_ok() {
+            reaped.push(thread_id);
+        }
+    }
+    reaped
+}
 
 impl SessionManager {
     /// A provider exit settles pending approvals and ends the turn.
@@ -17,46 +72,31 @@ impl SessionManager {
         code: Option<i32>,
         error: Option<String>,
     ) -> Result<(), SessionError> {
-        let session = self
-            .sessions
-            .get_mut(thread_id)
-            .ok_or_else(|| SessionError::NotAttached(thread_id.to_string()))?;
-        apply_exit(session, code, error);
+        let session_arc = self.session_handle(thread_id)?;
+        let mut session = lock_session(&session_arc);
+        apply_exit(&mut session, code, error);
         Ok(())
     }
 
     pub fn status(&self, thread_id: &str) -> Option<SessionRecord> {
         self.sessions
             .get(thread_id)
-            .map(|session| session.record.clone())
+            .map(|arc| lock_session(arc).record.clone())
     }
 
     /// Returns the active conversation handle from either the session record or its
     /// underlying transport (surviving mid-turn account-switch handle clears on future turns).
     pub fn transport_resume_handle(&self, thread_id: &str) -> Option<String> {
-        self.sessions.get(thread_id).and_then(|session| {
-            session
-                .record
-                .resume_handle
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| {
-                    session
-                        .transport
-                        .resume_handle()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                })
-        })
+        self.sessions
+            .get(thread_id)
+            .and_then(|arc| session_transport_resume_handle(&lock_session(arc)))
     }
 
     pub fn events_since(&self, thread_id: &str, sequence: u64) -> Vec<SessionEvent> {
         self.sessions
             .get(thread_id)
-            .map(|session| {
-                session
+            .map(|arc| {
+                lock_session(arc)
                     .events
                     .iter()
                     .filter(|event| event.sequence > sequence)
@@ -69,7 +109,7 @@ impl SessionManager {
     pub fn active_thread_count(&self) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.record.state != SessionState::Closed)
+            .filter(|arc| lock_session(arc).record.state != SessionState::Closed)
             .count()
     }
 
@@ -81,18 +121,18 @@ impl SessionManager {
             other => other.to_string(),
         };
         let target = norm(canonical_driver);
-        let matching_ids: Vec<String> = self
+        let matching: Vec<(String, Arc<Mutex<ManagedSession>>)> = self
             .sessions
             .iter()
-            .filter(|(_, session)| norm(&session.record.driver) == target)
-            .map(|(id, _)| id.clone())
+            .filter_map(|(id, arc)| {
+                let session = lock_session(arc);
+                (norm(&session.record.driver) == target).then(|| (id.clone(), Arc::clone(arc)))
+            })
             .collect();
 
         let mut evicted = Vec::new();
-        for thread_id in matching_ids {
-            let Some(session) = self.sessions.get_mut(&thread_id) else {
-                continue;
-            };
+        for (thread_id, arc) in matching {
+            let mut session = lock_session(&arc);
             // Always clear persisted resume handle so no subsequent turn passes an old account handle.
             session.record.resume_handle = None;
 
@@ -115,15 +155,16 @@ impl SessionManager {
             }
             if session.record.state != SessionState::Closed {
                 session.record.state = SessionState::Reaped;
-                clear_heavy_session_payloads(session);
-                settle_approvals(session, "accountSwitch");
+                clear_heavy_session_payloads(&mut session);
+                settle_approvals(&mut session, "accountSwitch");
+                let driver = session.record.driver.clone();
                 push_event(
-                    session,
+                    &mut session,
                     "evicted",
-                    json!({ "driver": session.record.driver, "reason": "accountSwitch" }),
+                    json!({ "driver": driver, "reason": "accountSwitch" }),
                 );
             } else {
-                settle_approvals(session, "accountSwitch");
+                settle_approvals(&mut session, "accountSwitch");
             }
             evicted.push(thread_id);
         }
@@ -131,22 +172,9 @@ impl SessionManager {
     }
 
     pub fn reap_session(&mut self, thread_id: &str) -> Result<Option<String>, SessionError> {
-        let session = self
-            .sessions
-            .get_mut(thread_id)
-            .ok_or_else(|| SessionError::NotAttached(thread_id.to_string()))?;
-        if let Some(handle) = session.transport.resume_handle() {
-            if !handle.trim().is_empty() {
-                session.record.resume_handle = Some(handle);
-            }
-        }
-        session.transport.stop().map_err(SessionError::Transport)?;
-        session.record.state = SessionState::Reaped;
-        let handle = session.record.resume_handle.clone();
-        clear_heavy_session_payloads(session);
-        settle_approvals(session, "reaped");
-        push_event(session, "reaped", json!({ "resumeHandle": handle }));
-        Ok(handle)
+        let session_arc = self.session_handle(thread_id)?;
+        let mut session = lock_session(&session_arc);
+        reap_locked_session(&mut session, false)
     }
 
     /// Immediately reaps an ephemeral subagent session once its turn settles,
@@ -158,14 +186,15 @@ impl SessionManager {
         }
         self.ephemeral_threads.remove(thread_id);
 
-        let Some(session) = self.sessions.get_mut(thread_id) else {
+        let Some(session_arc) = self.sessions.get(thread_id).cloned() else {
             return false;
         };
+        let mut session = lock_session(&session_arc);
         if session.record.state == SessionState::Closed {
             return false;
         }
 
-        capture_resume_handle(session);
+        capture_resume_handle(&mut session);
         let should_stop = session.record.state != SessionState::Reaped
             && session.record.state != SessionState::Prepared
             && (session.transport.is_alive()
@@ -184,10 +213,10 @@ impl SessionManager {
 
         session.record.state = SessionState::Reaped;
         let handle = session.record.resume_handle.clone();
-        clear_heavy_session_payloads(session);
-        settle_approvals(session, "ephemeralReap");
+        clear_heavy_session_payloads(&mut session);
+        settle_approvals(&mut session, "ephemeralReap");
         push_event(
-            session,
+            &mut session,
             "reaped",
             json!({ "resumeHandle": handle, "reason": "ephemeralReap" }),
         );
@@ -199,12 +228,13 @@ impl SessionManager {
         let to_reap: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(_, session)| {
-                session.record.mode == SessionMode::Persistent
+            .filter_map(|(id, arc)| {
+                let session = lock_session(arc);
+                let eligible = session.record.mode == SessionMode::Persistent
                     && session.record.is_idle()
-                    && (now - session.record.last_active_at_ms) >= idle_timeout_ms
+                    && (now - session.record.last_active_at_ms) >= idle_timeout_ms;
+                eligible.then(|| id.clone())
             })
-            .map(|(id, _)| id.clone())
             .collect();
 
         let mut reaped = Vec::new();
@@ -219,44 +249,146 @@ impl SessionManager {
     pub fn warm_count(&self) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.record.is_warm())
+            .filter(|arc| lock_session(arc).record.is_warm())
             .count()
     }
 
-    pub fn enforce_lru_capacity(&mut self, max_warm: usize) -> Vec<String> {
-        if self.warm_count() <= max_warm {
+    pub fn heavy_warm_count(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|arc| {
+                let session = lock_session(arc);
+                session.record.is_warm() && !session.transport.is_multiplexed()
+            })
+            .count()
+    }
+
+    pub fn multiplexed_warm_count(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|arc| {
+                let session = lock_session(arc);
+                session.record.is_warm() && session.transport.is_multiplexed()
+            })
+            .count()
+    }
+
+    pub(super) fn pop_tiered_lru_eviction_candidates(
+        &mut self,
+        exclude_thread_id: Option<&str>,
+        max_heavy: usize,
+        max_multiplexed: usize,
+    ) -> Vec<(String, Arc<Mutex<ManagedSession>>)> {
+        let mut heavy_warm = 0usize;
+        let mut mux_warm = 0usize;
+        let mut idle_candidates: Vec<(String, i64, bool, Arc<Mutex<ManagedSession>>)> = Vec::new();
+
+        for (id, arc) in &self.sessions {
+            let session = lock_session(arc);
+            if session.reaping {
+                continue;
+            }
+            let is_excluded = exclude_thread_id.is_some_and(|ex| ex == id);
+            let is_mux = session.transport.is_multiplexed();
+            if session.record.is_warm() && !is_excluded {
+                if is_mux {
+                    mux_warm += 1;
+                } else {
+                    heavy_warm += 1;
+                }
+            }
+            if !is_excluded
+                && session.record.mode == SessionMode::Persistent
+                && session.record.is_idle()
+            {
+                idle_candidates.push((
+                    id.clone(),
+                    session.record.last_active_at_ms,
+                    is_mux,
+                    Arc::clone(arc),
+                ));
+            }
+        }
+
+        if heavy_warm <= max_heavy && mux_warm <= max_multiplexed {
             return Vec::new();
         }
-        let mut idle_sessions: Vec<(String, i64)> = self
-            .sessions
-            .iter()
-            .filter(|(_, session)| {
-                session.record.mode == SessionMode::Persistent && session.record.is_idle()
-            })
-            .map(|(id, session)| (id.clone(), session.record.last_active_at_ms))
-            .collect();
 
-        // Oldest first (smallest timestamp)
-        idle_sessions.sort_by_key(|(_, ts)| *ts);
+        // Oldest first (smallest timestamp, deterministic tie-break on thread_id).
+        idle_candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut reaped = Vec::new();
-        for (thread_id, _) in idle_sessions {
-            if self.warm_count() <= max_warm {
-                break;
+        let mut selected = Vec::new();
+        for (thread_id, _, is_mux, arc) in idle_candidates {
+            if is_mux {
+                if mux_warm <= max_multiplexed {
+                    continue;
+                }
+            } else if heavy_warm <= max_heavy {
+                continue;
             }
-            if self.reap_session(&thread_id).is_ok() {
+            let mut session = lock_session(&arc);
+            if session.reaping
+                || session.record.mode != SessionMode::Persistent
+                || !session.record.is_idle()
+            {
+                continue;
+            }
+            session.reaping = true;
+            drop(session);
+            if is_mux {
+                mux_warm = mux_warm.saturating_sub(1);
+            } else {
+                heavy_warm = heavy_warm.saturating_sub(1);
+            }
+            selected.push((thread_id, arc));
+        }
+
+        selected
+    }
+
+    pub(super) fn enforce_tiered_lru_capacity_excluding(
+        &mut self,
+        exclude_thread_id: Option<&str>,
+        max_heavy: usize,
+        max_multiplexed: usize,
+    ) -> Vec<String> {
+        let candidates = self.pop_tiered_lru_eviction_candidates(
+            exclude_thread_id,
+            max_heavy,
+            max_multiplexed,
+        );
+        let mut reaped = Vec::new();
+        for (thread_id, arc) in candidates {
+            let mut session = lock_session(&arc);
+            let outcome = reap_locked_session(&mut session, true);
+            session.reaping = false;
+            if outcome.is_ok() {
                 reaped.push(thread_id);
             }
         }
         reaped
     }
 
+    pub fn enforce_tiered_lru_capacity(
+        &mut self,
+        max_heavy: usize,
+        max_multiplexed: usize,
+    ) -> Vec<String> {
+        self.enforce_tiered_lru_capacity_excluding(None, max_heavy, max_multiplexed)
+    }
+
+    pub fn enforce_lru_capacity(&mut self, max_warm: usize) -> Vec<String> {
+        self.enforce_tiered_lru_capacity(max_warm, max_warm_multiplexed_sessions())
+    }
+
     pub fn stop_all(&mut self) -> Vec<String> {
         let thread_ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(_, session)| session.record.state != SessionState::Closed)
-            .map(|(id, _)| id.clone())
+            .filter_map(|(id, arc)| {
+                let session = lock_session(arc);
+                (session.record.state != SessionState::Closed).then(|| id.clone())
+            })
             .collect();
 
         let mut stopped = Vec::new();
@@ -296,16 +428,18 @@ impl SessionManager {
         let mut terminal: Vec<(String, i64)> = self
             .sessions
             .iter()
-            .filter(|(_, session)| {
-                matches!(
-                    session.record.state,
-                    SessionState::Closed
-                        | SessionState::Failed
-                        | SessionState::Interrupted
-                        | SessionState::Completed
-                )
+            .filter_map(|(id, arc)| {
+                let session = lock_session(arc);
+                (!session.reaping
+                    && matches!(
+                        session.record.state,
+                        SessionState::Closed
+                            | SessionState::Failed
+                            | SessionState::Interrupted
+                            | SessionState::Completed
+                    ))
+                .then(|| (id.clone(), session.record.last_active_at_ms))
             })
-            .map(|(id, session)| (id.clone(), session.record.last_active_at_ms))
             .collect();
         if terminal.len() <= max_terminal {
             return 0;

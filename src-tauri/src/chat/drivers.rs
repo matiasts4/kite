@@ -11,9 +11,11 @@
 //! field says whether this build actually speaks the lasting channel; a driver
 //! whose wire is documented only in part is refused instead of approximated.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use crate::chat::session::SessionMode;
 use crate::chat::utils::chat_log;
@@ -118,6 +120,24 @@ impl DriverProbe for SystemDriverProbe {
         program: &Path,
         evidence: &DriverVersion,
     ) -> Result<String, String> {
+        static PROBE_CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, Option<SystemTime>), String>>> =
+            OnceLock::new();
+        let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+        let cache_key = std::fs::metadata(program).ok().map(|meta| {
+            let canonical_path =
+                std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+            (canonical_path, meta.len(), meta.modified().ok())
+        });
+
+        if let Some(ref key) = cache_key {
+            if let Ok(guard) = cache.lock() {
+                if let Some(cached) = guard.get(key) {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+
         let output = run(program, &evidence.probe_args, Duration::from_secs(10)).map_err(|error| {
             format!(
                 "could not run the {driver} version probe ({}): {error}",
@@ -142,6 +162,11 @@ impl DriverProbe for SystemDriverProbe {
         } else {
             stdout
         };
+        if let Some(key) = cache_key {
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key, raw.clone());
+            }
+        }
         // The raw output is the preserved log for an accepted or rejected
         // version. A diagnostic in the thread is bounded; this line is not.
         chat_log(&format!(
@@ -829,5 +854,132 @@ mod tests {
         assert_eq!(verified_stream_resume_flags("grok"), None);
         assert_eq!(verified_stream_resume_flags("opencode"), None);
         assert_eq!(verified_stream_resume_flags("not-a-driver"), None);
+    }
+
+    #[test]
+    fn system_driver_probe_caches_by_canonical_path_len_and_mtime_without_poisoning_failures() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kite-driver-probe-cache-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let count_file = dir.join("invocations.txt");
+        let ok_flag = dir.join("ok.flag");
+        #[cfg(windows)]
+        let script_path = dir.join("fake-driver.cmd");
+        #[cfg(not(windows))]
+        let script_path = dir.join("fake-driver.sh");
+
+        let write_probe_script = |path: &Path, version: &str, padding: &str| {
+            #[cfg(windows)]
+            let content = format!(
+                "@echo off\r\necho hit>>\"{}\"\r\nif not exist \"{}\" exit /b 1\r\necho {}{}\r\n",
+                count_file.display(),
+                ok_flag.display(),
+                version,
+                padding,
+            );
+            #[cfg(not(windows))]
+            let content = format!(
+                "#!/bin/sh\necho hit >> \"{}\"\nif [ ! -f \"{}\" ]; then exit 1; fi\necho {}{}\n",
+                count_file.display(),
+                ok_flag.display(),
+                version,
+                padding,
+            );
+            std::fs::write(path, content).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(path).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(path, perms).unwrap();
+            }
+        };
+
+        let evidence = DriverVersion {
+            probe_args: vec!["--version"],
+            observed: Version::new(1, 5, 25),
+            minimum: Version::new(1, 4, 5),
+            fixture: "",
+        };
+        let probe = SystemDriverProbe;
+        let invocation_count = || -> usize {
+            std::fs::read_to_string(&count_file)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        };
+
+        // 1. Metadata failure (missing file) must fail without poisoning cache.
+        let missing = dir.join("does-not-exist.cmd");
+        assert!(probe.probe("antigravity", &missing, &evidence).is_err());
+
+        // 2. Failing probe (non-zero exit) must NOT poison the cache even when file len/mtime stay identical.
+        write_probe_script(&script_path, "1.5.25", "");
+        assert!(probe.probe("antigravity", &script_path, &evidence).is_err());
+        assert_eq!(invocation_count(), 1);
+
+        std::fs::write(&ok_flag, "ok").unwrap();
+        let first_ok = probe
+            .probe("antigravity", &script_path, &evidence)
+            .expect("probe should re-run and succeed after prior failure");
+        assert_eq!(parse_version(&first_ok), Some(Version::new(1, 5, 25)));
+        assert_eq!(invocation_count(), 2);
+
+        // 3. Repeated calls on unchanged file hit cache and skip spawning subprocess.
+        let cached_ok = probe
+            .probe("antigravity", &script_path, &evidence)
+            .expect("cached probe output");
+        assert_eq!(cached_ok, first_ok);
+        assert_eq!(invocation_count(), 2);
+
+        // Also verify non-canonical relative path shares the same canonical cache entry.
+        let rel_path = dir.join(".").join(script_path.file_name().unwrap());
+        let cached_rel = probe
+            .probe("antigravity", &rel_path, &evidence)
+            .expect("canonicalized relative path must hit cache");
+        assert_eq!(cached_rel, first_ok);
+        assert_eq!(invocation_count(), 2);
+
+        // 4. Changing file length invalidates cache.
+        write_probe_script(&script_path, "1.6.0", " extra-len");
+        let after_len = probe
+            .probe("antigravity", &script_path, &evidence)
+            .expect("probe after length change");
+        assert_eq!(parse_version(&after_len), Some(Version::new(1, 6, 0)));
+        assert_eq!(invocation_count(), 3);
+
+        // 5. Changing only mtime (preserving exact byte length) invalidates cache.
+        let before_meta = std::fs::metadata(&script_path).unwrap();
+        write_probe_script(&script_path, "1.7.0", " extra-len");
+        let after_meta = std::fs::metadata(&script_path).unwrap();
+        assert_eq!(before_meta.len(), after_meta.len());
+        let bumped_mtime = SystemTime::now() + Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script_path)
+            .unwrap()
+            .set_modified(bumped_mtime)
+            .unwrap();
+
+        let after_mtime = probe
+            .probe("antigravity", &script_path, &evidence)
+            .expect("probe after mtime change");
+        assert_eq!(parse_version(&after_mtime), Some(Version::new(1, 7, 0)));
+        assert_eq!(invocation_count(), 4);
+
+        // Subsequent unchanged call hits the updated cache entry.
+        let cached_mtime = probe
+            .probe("antigravity", &script_path, &evidence)
+            .expect("cached probe after mtime update");
+        assert_eq!(cached_mtime, after_mtime);
+        assert_eq!(invocation_count(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

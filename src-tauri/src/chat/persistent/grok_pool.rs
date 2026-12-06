@@ -1551,6 +1551,10 @@ impl SessionTransport for GrokPooledSessionHandle {
         self.controls.effort = next.effort.clone();
         true
     }
+
+    fn is_multiplexed(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for GrokPooledSessionHandle {

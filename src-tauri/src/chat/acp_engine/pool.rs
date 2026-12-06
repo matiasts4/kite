@@ -65,6 +65,7 @@ fn is_per_thread_env_key(key: &str) -> bool {
         || key.eq_ignore_ascii_case("KITE_ADDRESS")
         || key.eq_ignore_ascii_case("KITE_SESSION_ID")
         || key.eq_ignore_ascii_case("KITE_MODEL")
+        || key.eq_ignore_ascii_case("KITE_AGENT_NAME")
         || key.eq_ignore_ascii_case("KITE_THREAD_MODE")
         || key.eq_ignore_ascii_case("KITE_MULTIPLEXED_DAEMON")
         || key.eq_ignore_ascii_case("AGY_CLI_DISABLE_AUTO_UPDATE")
@@ -79,10 +80,11 @@ pub const SHARED_DAEMON_STRIP_ENV_KEYS: &[&str] = &[
     "KITE_THREAD_ID",
     "KITE_SESSION_ID",
     "KITE_MODEL",
+    "KITE_AGENT_NAME",
 ];
 
 /// Scrubs per-thread identity variables (`KITE_ADDRESS`, `KITE_THREAD_ID`,
-/// `KITE_SESSION_ID`, `KITE_MODEL`) before spawning a multiplexed daemon so Thread #1's
+/// `KITE_SESSION_ID`, `KITE_MODEL`, `KITE_AGENT_NAME`) before spawning a multiplexed daemon so Thread #1's
 /// identity never leaks to sibling sessions, while injecting `KITE_THREAD_MODE=1` and
 /// `KITE_MULTIPLEXED_DAEMON=1`.
 pub fn shared_daemon_env(extra_env: &[(String, String)]) -> Vec<(String, String)> {
@@ -96,6 +98,7 @@ pub fn shared_daemon_env(extra_env: &[(String, String)]) -> Vec<(String, String)
             || trimmed.eq_ignore_ascii_case("KITE_THREAD_ID")
             || trimmed.eq_ignore_ascii_case("KITE_SESSION_ID")
             || trimmed.eq_ignore_ascii_case("KITE_MODEL")
+            || trimmed.eq_ignore_ascii_case("KITE_AGENT_NAME")
             || trimmed.eq_ignore_ascii_case("KITE_THREAD_MODE")
             || trimmed.eq_ignore_ascii_case("KITE_MULTIPLEXED_DAEMON")
         {
@@ -119,7 +122,7 @@ pub fn shared_daemon_env_for_spec(
 
 /// Computes a deterministic SHA-256 fingerprint for daemon-scoped environment overrides,
 /// excluding per-thread correlation identifiers (`KITE_ADDRESS`, `KITE_THREAD_ID`,
-/// `KITE_SESSION_ID`, `KITE_MODEL`, `KITE_THREAD_MODE`, `KITE_MULTIPLEXED_DAEMON`).
+/// `KITE_SESSION_ID`, `KITE_MODEL`, `KITE_AGENT_NAME`, `KITE_THREAD_MODE`, `KITE_MULTIPLEXED_DAEMON`).
 pub fn compute_env_fingerprint(extra_env: &[(String, String)]) -> String {
     compute_env_fingerprint_with_mode(extra_env, None)
 }
@@ -1655,6 +1658,10 @@ impl SessionTransport for PooledAcpSessionHandle {
             }
             Err(_) => false,
         }
+    }
+
+    fn is_multiplexed(&self) -> bool {
+        true
     }
 }
 

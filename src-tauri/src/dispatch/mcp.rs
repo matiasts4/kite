@@ -1109,6 +1109,55 @@ pub struct ToolPermissions {
     pub authorized_roots: Vec<std::path::PathBuf>,
 }
 
+/// Per-call runtime context propagated from loopback HTTP headers/queries or caller handles
+/// into MCP `tools/list` and `tools/call` when daemon process env vars are multiplexed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpCallContext {
+    pub session_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub multiplexed: bool,
+    pub tool_subset: Option<Vec<String>>,
+}
+
+impl McpCallContext {
+    pub fn resolved_session_id(&self) -> Option<String> {
+        self.session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| env_opt_str("KITE_SESSION_ID"))
+    }
+
+    pub fn skip_read_cache_dedup(&self) -> bool {
+        let is_multiplexed = self.multiplexed
+            || std::env::var("KITE_MULTIPLEXED_DAEMON")
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                == Some("1");
+        is_multiplexed && self.resolved_session_id().is_none()
+    }
+
+    fn resolved_thread_id(&self) -> Option<String> {
+        self.session_id
+            .as_deref()
+            .map(str::trim)
+            .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                env_opt_str("KITE_ADDRESS").and_then(|addr| {
+                    let trimmed = addr.trim();
+                    let stripped = trimmed.strip_prefix("thread:").unwrap_or(trimmed).trim();
+                    (!stripped.is_empty()).then(|| stripped.to_string())
+                })
+            })
+    }
+}
+
 impl Default for ToolPermissions {
     fn default() -> Self {
         Self {
@@ -1220,21 +1269,206 @@ fn canonicalize_or_lexical(path: &std::path::Path) -> std::path::PathBuf {
     lexical_normalize_path(&base)
 }
 
+#[derive(Debug, Clone, Default)]
+struct ThreadSqliteContext {
+    profile_id: Option<String>,
+    workspace_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct AgentSqliteMetadata {
+    found: bool,
+    allow_scheduling: Option<bool>,
+    allow_messaging: Option<bool>,
+    disabled_plugins: Vec<String>,
+    place_display_names: Vec<String>,
+}
+
+fn open_kite_sqlite_readonly(db_path: &std::path::Path) -> Option<rusqlite::Connection> {
+    if !db_path.is_file() {
+        return None;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(db_path, flags).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
+    Some(conn)
+}
+
+fn default_kite_sqlite_paths() -> Vec<std::path::PathBuf> {
+    let primary_dir = super::roaming_app_dir();
+    #[allow(unused_mut)]
+    let mut paths = vec![primary_dir.join("kite.sqlite")];
+    #[cfg(not(test))]
+    if let Some(parent) = primary_dir.parent() {
+        let alt_folder = if super::app_data_folder() == "Kite Code" {
+            "Kite Code Dev"
+        } else {
+            "Kite Code"
+        };
+        paths.push(parent.join(alt_folder).join("kite.sqlite"));
+    }
+    paths
+}
+
+fn load_thread_context_from_sqlite(
+    db_path: &std::path::Path,
+    session_or_thread: &str,
+) -> Option<ThreadSqliteContext> {
+    let raw = session_or_thread.trim();
+    let stripped = raw.strip_prefix("thread:").unwrap_or(raw).trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let conn = open_kite_sqlite_readonly(db_path)?;
+    let mut raw_data: Option<String> = conn
+        .query_row(
+            "SELECT data FROM threads WHERE id = ?1 LIMIT 1",
+            rusqlite::params![stripped],
+            |row| row.get(0),
+        )
+        .ok();
+    if raw_data.is_none() {
+        if let Some(resolved_tid) =
+            super::hook::find_thread_id_by_provider_session_from_sqlite(db_path, stripped)
+        {
+            raw_data = conn
+                .query_row(
+                    "SELECT data FROM threads WHERE id = ?1 LIMIT 1",
+                    rusqlite::params![resolved_tid],
+                    |row| row.get(0),
+                )
+                .ok();
+        }
+    }
+    let json_text = raw_data?;
+    let parsed: Value = serde_json::from_str(&json_text).ok()?;
+    let profile_id = parsed
+        .get("profileId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let workspace_id = parsed
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(ThreadSqliteContext {
+        profile_id,
+        workspace_id,
+    })
+}
+
+fn load_agent_metadata_from_sqlite(
+    db_path: &std::path::Path,
+    agent_id: &str,
+) -> AgentSqliteMetadata {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return AgentSqliteMetadata::default();
+    }
+    let Some(conn) = open_kite_sqlite_readonly(db_path) else {
+        return AgentSqliteMetadata::default();
+    };
+    let row_res = conn.query_row(
+        "SELECT allow_agent_scheduling, allow_agent_messaging, place_display_names, disabled_plugin_ids
+         FROM agents WHERE id = ?1 LIMIT 1",
+        rusqlite::params![aid],
+        |row| {
+            let sched = row.get::<_, Option<i64>>(0).ok().flatten().map(|v| v != 0);
+            let msg = row.get::<_, Option<i64>>(1).ok().flatten().map(|v| v != 0);
+            let places: Vec<String> = row
+                .get::<_, Option<String>>(2)
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let disabled: Vec<String> = row
+                .get::<_, Option<String>>(3)
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .map(|list| {
+                    let mut out = Vec::new();
+                    for raw in list {
+                        let norm = raw.trim().to_ascii_lowercase();
+                        if !norm.is_empty() && !out.iter().any(|existing| existing == &norm) {
+                            out.push(norm);
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            Ok(AgentSqliteMetadata {
+                found: true,
+                allow_scheduling: sched,
+                allow_messaging: msg,
+                disabled_plugins: disabled,
+                place_display_names: places,
+            })
+        },
+    );
+    row_res.unwrap_or_default()
+}
+
+fn lookup_workspace_place_in_sqlite(db_path: &std::path::Path, place: &str) -> Option<String> {
+    let trimmed = place.trim();
+    if trimmed.is_empty() || !db_path.is_file() {
+        return None;
+    }
+    let conn = open_kite_sqlite_readonly(db_path)?;
+    let folder: String = conn
+        .query_row(
+            "SELECT folder_path FROM workspaces WHERE lower(display_name) = lower(?1) OR id = ?1 LIMIT 1",
+            rusqlite::params![trimmed],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let folder_trimmed = folder.trim();
+    if !folder_trimmed.is_empty() && is_usable_workspace_dir(std::path::Path::new(folder_trimmed)) {
+        Some(folder_trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn push_unique_root(roots: &mut Vec<std::path::PathBuf>, candidate: std::path::PathBuf) {
+    let norm = canonicalize_or_lexical(&candidate);
+    if !roots
+        .iter()
+        .any(|existing| canonicalize_or_lexical(existing) == norm)
+    {
+        roots.push(candidate);
+    }
+}
+
 impl ToolPermissions {
     pub fn from_env() -> Self {
-        let agent_id = std::env::var("KITE_AGENT_ID")
+        Self::from_env_and_context_at(&McpCallContext::default(), None, None)
+    }
+
+    pub fn from_env_and_context(ctx: &McpCallContext) -> Self {
+        let db_path = default_kite_sqlite_paths()
+            .into_iter()
+            .find(|p| p.is_file());
+        Self::from_env_and_context_at(ctx, db_path.as_deref(), None)
+    }
+
+    pub(crate) fn from_env_and_context_at(
+        ctx: &McpCallContext,
+        explicit_db_path: Option<&std::path::Path>,
+        agents_root: Option<&std::path::Path>,
+    ) -> Self {
+        let env_agent_id = env_opt_str("KITE_AGENT_ID");
+        let env_allow_scheduling = std::env::var("KITE_ALLOW_SCHEDULING")
             .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let allow_scheduling = std::env::var("KITE_ALLOW_SCHEDULING")
+            .and_then(|v| parse_bool_env(&v));
+        let env_allow_messaging = std::env::var("KITE_ALLOW_MESSAGING")
             .ok()
-            .and_then(|v| parse_bool_env(&v))
-            .unwrap_or(true);
-        let allow_messaging = std::env::var("KITE_ALLOW_MESSAGING")
-            .ok()
-            .and_then(|v| parse_bool_env(&v))
-            .unwrap_or(true);
-        let disabled_plugins = std::env::var("KITE_DISABLED_PLUGINS")
+            .and_then(|v| parse_bool_env(&v));
+        let env_disabled_plugins: Vec<String> = std::env::var("KITE_DISABLED_PLUGINS")
             .ok()
             .map(|raw| {
                 raw.split(',')
@@ -1243,7 +1477,7 @@ impl ToolPermissions {
                     .collect()
             })
             .unwrap_or_default();
-        let tool_policies = std::env::var("KITE_TOOL_POLICIES")
+        let env_tool_policies = std::env::var("KITE_TOOL_POLICIES")
             .ok()
             .map(|raw| parse_tool_policies_env(&raw))
             .unwrap_or_default();
@@ -1256,9 +1490,160 @@ impl ToolPermissions {
                     .collect()
             })
             .unwrap_or_default();
-        let authorized_roots = std::env::var_os("KITE_AUTHORIZED_ROOTS")
+        let env_authorized_roots = std::env::var_os("KITE_AUTHORIZED_ROOTS")
             .map(|raw| parse_authorized_roots_env(&raw))
-            .unwrap_or_default();
+            .filter(|roots| !roots.is_empty());
+
+        let db_candidates: Vec<std::path::PathBuf> = match explicit_db_path {
+            Some(p) => vec![p.to_path_buf()],
+            None => default_kite_sqlite_paths(),
+        };
+        let lookup_session = ctx
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| env_opt_str("KITE_ADDRESS"));
+
+        let mut thread_ctx: Option<ThreadSqliteContext> = None;
+        if let Some(sess) = lookup_session.as_deref() {
+            for db in &db_candidates {
+                if let Some(found) = load_thread_context_from_sqlite(db, sess) {
+                    thread_ctx = Some(found);
+                    break;
+                }
+            }
+        }
+
+        let agent_id = env_agent_id
+            .or_else(|| {
+                ctx.agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| thread_ctx.as_ref().and_then(|t| t.profile_id.clone()));
+
+        let mut agent_meta = AgentSqliteMetadata::default();
+        let mut sqlite_policies: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut agent_db_path: Option<std::path::PathBuf> = None;
+
+        if let Some(aid) = agent_id.as_deref() {
+            for db in &db_candidates {
+                if !db.is_file() {
+                    continue;
+                }
+                let meta = load_agent_metadata_from_sqlite(db, aid);
+                let raw_policies = super::hook::load_agent_tool_policies_from_sqlite(db, aid);
+                if meta.found || !raw_policies.is_empty() {
+                    agent_meta = meta;
+                    for (k, v) in raw_policies {
+                        if let Some(mode) = normalize_policy_mode(&v) {
+                            let key = normalize_policy_family_key(&k);
+                            if !key.is_empty() {
+                                sqlite_policies.insert(key, mode.to_string());
+                            }
+                        }
+                    }
+                    agent_db_path = Some(db.clone());
+                    break;
+                }
+            }
+        }
+
+        let mut disabled_plugins = env_disabled_plugins;
+        for plug in agent_meta.disabled_plugins {
+            if !disabled_plugins.iter().any(|existing| existing == &plug) {
+                disabled_plugins.push(plug);
+            }
+        }
+
+        let mut tool_policies = sqlite_policies;
+        for (k, v) in env_tool_policies {
+            tool_policies.insert(k, v);
+        }
+
+        let allow_scheduling = env_allow_scheduling
+            .or(agent_meta.allow_scheduling)
+            .unwrap_or(true);
+        let allow_messaging = env_allow_messaging
+            .or(agent_meta.allow_messaging)
+            .unwrap_or(true);
+
+        let authorized_roots = if let Some(roots) = env_authorized_roots {
+            roots
+        } else if let Some(aid) = agent_id.as_deref() {
+            if agent_meta.found {
+                let mut roots = Vec::new();
+                if let Some(ws_path) = ctx
+                    .workspace_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let p = std::path::Path::new(ws_path);
+                    if is_usable_workspace_dir(p) {
+                        push_unique_root(&mut roots, p.to_path_buf());
+                    }
+                }
+                let ws_ids = [
+                    ctx.workspace_id.as_deref(),
+                    thread_ctx.as_ref().and_then(|t| t.workspace_id.as_deref()),
+                ];
+                for ws_id in ws_ids.into_iter().flatten() {
+                    let trimmed = ws_id.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let direct = std::path::Path::new(trimmed);
+                    if is_usable_workspace_dir(direct) {
+                        push_unique_root(&mut roots, direct.to_path_buf());
+                        continue;
+                    }
+                    for db in agent_db_path.iter().chain(db_candidates.iter()) {
+                        if let Some(folder) = lookup_workspace_folder_in_sqlite(db, trimmed) {
+                            push_unique_root(&mut roots, std::path::PathBuf::from(folder));
+                            break;
+                        }
+                    }
+                }
+                for place in &agent_meta.place_display_names {
+                    let trimmed = place.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut resolved_place = None;
+                    for db in agent_db_path.iter().chain(db_candidates.iter()) {
+                        if let Some(folder) = lookup_workspace_place_in_sqlite(db, trimmed) {
+                            resolved_place = Some(std::path::PathBuf::from(folder));
+                            break;
+                        }
+                    }
+                    if let Some(folder) = resolved_place {
+                        push_unique_root(&mut roots, folder);
+                    } else {
+                        let direct = std::path::Path::new(trimmed);
+                        if is_usable_workspace_dir(direct) {
+                            push_unique_root(&mut roots, direct.to_path_buf());
+                        }
+                    }
+                }
+                let agent_home = match agents_root {
+                    Some(root) => root.join(aid),
+                    None => crate::agent_mind::agents_root().join(aid),
+                };
+                push_unique_root(&mut roots, agent_home);
+                roots
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
         Self {
             agent_id,
             allow_scheduling,
@@ -1514,9 +1899,10 @@ fn default_audit_db_path() -> Option<std::path::PathBuf> {
     Some(super::roaming_app_dir().join("kite.sqlite"))
 }
 
-pub(crate) fn record_mcp_policy_denial_at(
+fn record_mcp_policy_denial_with_thread_at(
     db_path: &std::path::Path,
     perms: &ToolPermissions,
+    ctx_thread_id: Option<&str>,
     tool_name: &str,
     reason: &str,
 ) {
@@ -1547,13 +1933,19 @@ pub(crate) fn record_mcp_policy_denial_at(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("anonymous");
-    let thread_id = std::env::var("KITE_ADDRESS")
-        .ok()
-        .map(|s| {
-            let trimmed = s.trim();
-            trimmed.strip_prefix("thread:").unwrap_or(trimmed).to_string()
-        })
-        .filter(|s| !s.is_empty());
+    let thread_id = ctx_thread_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("KITE_ADDRESS")
+                .ok()
+                .map(|s| {
+                    let trimmed = s.trim();
+                    trimmed.strip_prefix("thread:").unwrap_or(trimmed).to_string()
+                })
+                .filter(|s| !s.is_empty())
+        });
     let family = ToolPermissions::tool_family_for_name(tool_name);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1636,8 +2028,8 @@ pub fn tool_definitions_for_with_options(
         .collect()
 }
 
-pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
-    let env_subset: Option<Vec<String>> = std::env::var("KITE_MCP_TOOLS")
+fn env_mcp_tool_subset() -> Option<Vec<String>> {
+    std::env::var("KITE_MCP_TOOLS")
         .ok()
         .map(|raw| {
             raw.split(',')
@@ -1645,11 +2037,24 @@ pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
         })
-        .filter(|v| !v.is_empty());
+        .filter(|v| !v.is_empty())
+}
+
+pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
+    tool_definitions_for_context(perms, &McpCallContext::default())
+}
+
+fn tool_definitions_for_context(perms: &ToolPermissions, ctx: &McpCallContext) -> Vec<Value> {
+    let subset = ctx
+        .tool_subset
+        .as_ref()
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .or_else(env_mcp_tool_subset);
     let minimal = std::env::var("KITE_MCP_SCHEMA_COMPAT")
         .ok()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("minimal"));
-    tool_definitions_for_with_options(perms, env_subset.as_deref(), minimal)
+    tool_definitions_for_with_options(perms, subset.as_deref(), minimal)
 }
 
 fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
@@ -3146,10 +3551,20 @@ fn normalize_agent_scoped_req(
     map
 }
 
+#[cfg(test)]
 pub(crate) fn call_kite_agent_items_at(
     root: &std::path::Path,
     args: &Value,
     perms: &ToolPermissions,
+) -> Value {
+    call_kite_agent_items_with_context_at(root, args, perms, &McpCallContext::default())
+}
+
+fn call_kite_agent_items_with_context_at(
+    root: &std::path::Path,
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
 ) -> Value {
     let action = args
         .get("action")
@@ -3164,18 +3579,8 @@ pub(crate) fn call_kite_agent_items_at(
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
         if !has_linked_thread {
-            if let Ok(addr) = std::env::var("KITE_ADDRESS") {
-                if let Some(tid) = addr
-                    .trim()
-                    .strip_prefix("thread:")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    map.insert(
-                        "linkedThreadId".to_string(),
-                        Value::String(tid.to_string()),
-                    );
-                }
+            if let Some(tid) = ctx.resolved_thread_id() {
+                map.insert("linkedThreadId".to_string(), Value::String(tid));
             }
         }
     }
@@ -3239,9 +3644,55 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
     audit_db_path: Option<&std::path::Path>,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Value {
+    call_tool_with_permissions_and_context_at(
+        name,
+        args,
+        perms,
+        &McpCallContext::default(),
+        audit_db_path,
+        None,
+        runner,
+    )
+}
+
+fn call_tool_with_permissions_and_context_at<'a>(
+    name: &str,
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    audit_db_path: Option<&std::path::Path>,
+    kite_db_path: Option<&std::path::Path>,
+    runner: &'a dyn Fn(&[String]) -> (i32, String),
+) -> Value {
+    if let Some(subset) = ctx.tool_subset.as_ref().filter(|v| !v.is_empty()) {
+        if !subset
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(name))
+        {
+            let reason = format!(
+                "Permission denied: tool '{name}' is not enabled in the active MCP tool subset."
+            );
+            if let Some(db_path) = audit_db_path {
+                record_mcp_policy_denial_with_thread_at(
+                    db_path,
+                    perms,
+                    ctx.resolved_thread_id().as_deref(),
+                    name,
+                    &reason,
+                );
+            }
+            return tool_result(reason, true);
+        }
+    }
     if let Err(reason) = perms.check_call_permissions(name, args) {
         if let Some(db_path) = audit_db_path {
-            record_mcp_policy_denial_at(db_path, perms, name, &reason);
+            record_mcp_policy_denial_with_thread_at(
+                db_path,
+                perms,
+                ctx.resolved_thread_id().as_deref(),
+                name,
+                &reason,
+            );
         }
         return tool_result(reason, true);
     }
@@ -4345,6 +4796,7 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
+            let resolved_session_id = ctx.resolved_session_id();
             let mut argv = vec![
                 "kite".to_string(),
                 "dispatch".to_string(),
@@ -4392,13 +4844,19 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                     argv.push(key.to_string());
                     argv.push("--content".to_string());
                     argv.push(content.to_string());
-                    if let Some(scope) = args.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    let scope_arg = args.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    if let Some(scope) = scope_arg {
                         argv.push("--scope".to_string());
                         argv.push(scope.to_string());
                     }
                     if let Some(scope_id) = args.get("scope_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         argv.push("--scope-id".to_string());
                         argv.push(scope_id.to_string());
+                    } else if scope_arg == Some("session") {
+                        if let Some(sid) = resolved_session_id.as_deref() {
+                            argv.push("--scope-id".to_string());
+                            argv.push(sid.to_string());
+                        }
                     }
                 }
                 "share_get" => {
@@ -4408,13 +4866,19 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                     argv.push("share_get".to_string());
                     argv.push("--key".to_string());
                     argv.push(key.to_string());
-                    if let Some(scope) = args.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    let scope_arg = args.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    if let Some(scope) = scope_arg {
                         argv.push("--scope".to_string());
                         argv.push(scope.to_string());
                     }
                     if let Some(scope_id) = args.get("scope_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         argv.push("--scope-id".to_string());
                         argv.push(scope_id.to_string());
+                    } else if scope_arg == Some("session") {
+                        if let Some(sid) = resolved_session_id.as_deref() {
+                            argv.push("--scope-id".to_string());
+                            argv.push(sid.to_string());
+                        }
                     }
                     if args.get("full").and_then(Value::as_bool) == Some(true) {
                         argv.push("--full".to_string());
@@ -4444,7 +4908,15 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                 }
             }
             let (code, output) = runner(&argv);
-            tool_result(extract_text_from_cli_output(&output), code != 0)
+            let extracted = extract_text_from_cli_output(&output);
+            if code != 0 && (extracted.contains("runtime_offline") || extracted.trim().is_empty()) {
+                if let Some(fallback_res) =
+                    call_kite_ctx_offline_fallback(action, args, perms, ctx, kite_db_path)
+                {
+                    return fallback_res;
+                }
+            }
+            tool_result(extracted, code != 0)
         }
         "kite_diff" => {
             let action = args
@@ -4707,19 +5179,9 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let resolved_tid = explicit_tid.unwrap_or_else(|| {
-                std::env::var("KITE_ADDRESS")
-                    .ok()
-                    .and_then(|addr| {
-                        let trimmed = addr.trim();
-                        trimmed
-                            .strip_prefix("thread:")
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "default".to_string())
-            });
+            let resolved_tid = explicit_tid
+                .or_else(|| ctx.resolved_thread_id())
+                .unwrap_or_else(|| "default".to_string());
             payload.insert("threadId".to_string(), Value::String(resolved_tid));
             let payload_val = Value::Object(payload);
             if let Err(err) = crate::show_canvas::validation::validate_view_input(&payload_val) {
@@ -4754,16 +5216,25 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
             }
             tool_result(extracted, true)
         }
-        "kite_agent_items" => {
-            call_kite_agent_items_at(&crate::agent_mind::agents_root(), args, perms)
-        }
+        "kite_agent_items" => call_kite_agent_items_with_context_at(
+            &crate::agent_mind::agents_root(),
+            args,
+            perms,
+            ctx,
+        ),
         "kite_agent_suggest" => {
             call_kite_agent_suggest_at(&crate::agent_mind::agents_root(), args, perms)
         }
-        "kite_batch_search" => call_kite_batch_search_in_process(args, perms),
-        "kite_outline" => call_kite_outline_in_process(args, perms),
-        "kite_read_slices" => call_kite_read_slices_in_process(args, perms),
-        "kite_run_checks" => call_kite_run_checks_in_process(args, perms),
+        "kite_batch_search" => {
+            call_kite_batch_search_in_process(args, perms, ctx, kite_db_path)
+        }
+        "kite_outline" => call_kite_outline_in_process(args, perms, ctx, kite_db_path),
+        "kite_read_slices" => {
+            call_kite_read_slices_in_process(args, perms, ctx, kite_db_path)
+        }
+        "kite_run_checks" => {
+            call_kite_run_checks_in_process(args, perms, ctx, kite_db_path)
+        }
         other => tool_result(format!("Unknown tool '{other}'."), true),
     }
 }
@@ -4826,24 +5297,9 @@ fn lookup_workspace_folder_in_sqlite(db_path: &std::path::Path, workspace_id: &s
 }
 
 fn lookup_workspace_folder_by_id(workspace_id: &str) -> Option<String> {
-    let primary_dir = crate::persist::roaming_app_dir();
-    if let Some(found) = lookup_workspace_folder_in_sqlite(&primary_dir.join("kite.sqlite"), workspace_id) {
-        return Some(found);
-    }
-    #[cfg(not(test))]
-    if let Some(parent) = primary_dir.parent() {
-        let alt_folder = if crate::persist::app_data_folder() == "Kite Code" {
-            "Kite Code Dev"
-        } else {
-            "Kite Code"
-        };
-        if let Some(found) =
-            lookup_workspace_folder_in_sqlite(&parent.join(alt_folder).join("kite.sqlite"), workspace_id)
-        {
-            return Some(found);
-        }
-    }
-    None
+    default_kite_sqlite_paths()
+        .into_iter()
+        .find_map(|db| lookup_workspace_folder_in_sqlite(&db, workspace_id))
 }
 
 fn infer_root_from_tool_args(args: &Value) -> Option<String> {
@@ -4993,13 +5449,39 @@ where
     infer_root_from_tool_args(args).filter(|cand| is_allowed_dir(cand))
 }
 
-fn resolve_mcp_default_cwd(args: &Value, perms: &ToolPermissions) -> Option<String> {
+fn resolve_mcp_default_cwd_with_context(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Option<String> {
+    let db_paths: Vec<std::path::PathBuf> = match kite_db_path {
+        Some(p) => vec![p.to_path_buf()],
+        None => default_kite_sqlite_paths(),
+    };
+    let thread_ws_id = ctx.session_id.as_deref().and_then(|sid| {
+        db_paths
+            .iter()
+            .find_map(|db| load_thread_context_from_sqlite(db, sid))
+            .and_then(|t| t.workspace_id)
+    });
     let env_dirs = [
+        ctx.workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         env_opt_str("KITE_WORKSPACE_DIR"),
         env_opt_str("KITE_WORKSPACE_PATH"),
         env_opt_str("KITE_CWD"),
     ];
     let env_ids = [
+        ctx.workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        thread_ws_id,
         env_opt_str("KITE_WORKSPACE_ID"),
         env_opt_str("KITE_PROJECT"),
     ];
@@ -5010,19 +5492,366 @@ fn resolve_mcp_default_cwd(args: &Value, perms: &ToolPermissions) -> Option<Stri
         &env_dirs,
         &env_ids,
         current.as_deref(),
-        lookup_workspace_folder_by_id,
+        |id| {
+            if let Some(db) = kite_db_path {
+                lookup_workspace_folder_in_sqlite(db, id)
+            } else {
+                lookup_workspace_folder_by_id(id)
+            }
+        },
     )
 }
 
-fn open_mcp_ctx_engine() -> Option<kite_ctx::ContextEngine> {
-    if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
-        kite_ctx::ContextEngine::open_in_memory().ok()
+#[derive(Clone)]
+struct PooledMcpCtxEngine {
+    key: Option<std::path::PathBuf>,
+    engine: kite_ctx::ContextEngine,
+}
+
+fn mcp_ctx_engine_pool() -> &'static std::sync::Mutex<Option<PooledMcpCtxEngine>> {
+    static POOL: std::sync::OnceLock<std::sync::Mutex<Option<PooledMcpCtxEngine>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn desired_mcp_ctx_db_path() -> Option<std::path::PathBuf> {
+    if let Some(raw) = env_opt_str(kite_ctx::ENV_DB_PATH) {
+        return Some(std::path::PathBuf::from(raw));
+    }
+    if cfg!(test) {
+        None
     } else {
-        kite_ctx::ContextEngine::open_default().ok()
+        Some(kite_ctx::default_db_path())
     }
 }
 
-fn call_kite_batch_search_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+fn open_mcp_ctx_engine() -> Option<kite_ctx::ContextEngine> {
+    let desired_key = desired_mcp_ctx_db_path();
+    let mut guard = mcp_ctx_engine_pool()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        if cached.key == desired_key {
+            return Some(cached.engine.clone());
+        }
+    }
+    let engine = match desired_key.as_ref() {
+        Some(path) => kite_ctx::ContextEngine::open(path).ok()?,
+        None => kite_ctx::ContextEngine::open_in_memory().ok()?,
+    };
+    *guard = Some(PooledMcpCtxEngine {
+        key: desired_key,
+        engine: engine.clone(),
+    });
+    Some(engine)
+}
+
+fn resolve_mcp_telemetry_agent(perms: &ToolPermissions) -> Option<String> {
+    env_opt_str("KITE_AGENT_NAME")
+        .or_else(|| perms.agent_id.clone())
+        .or_else(|| Some("mcp".to_string()))
+}
+
+fn call_kite_ctx_offline_fallback(
+    action: &str,
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Option<Value> {
+    let engine = open_mcp_ctx_engine()?;
+    let resolved_session_id = ctx.resolved_session_id();
+    let skip_dedup = ctx.skip_read_cache_dedup();
+    let agent_label = resolve_mcp_telemetry_agent(perms).unwrap_or_else(|| "mcp".to_string());
+    let cwd = resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path);
+    match action {
+        "read_compact" => {
+            let raw_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let resolved_path = {
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else if let Some(base) = cwd.as_deref() {
+                    std::path::Path::new(base).join(p)
+                } else if let Some(first_root) = perms.authorized_roots.first() {
+                    first_root.join(p)
+                } else {
+                    std::env::current_dir().ok()?.join(p)
+                }
+            };
+            if let Err(err) = perms.validate_path_against_places(&resolved_path.to_string_lossy()) {
+                return Some(tool_result(err, true));
+            }
+            let mode_str = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("signatures");
+            let parsed_mode = match kite_ctx::ReadMode::parse(mode_str) {
+                Ok(m) => m,
+                Err(err) => return Some(tool_result(err.to_string(), true)),
+            };
+            if skip_dedup {
+                let full_text = match std::fs::read_to_string(&resolved_path) {
+                    Ok(t) => t,
+                    Err(err) => return Some(tool_result(err.to_string(), true)),
+                };
+                let content = match parsed_mode {
+                    kite_ctx::ReadMode::Signatures | kite_ctx::ReadMode::Map => {
+                        kite_ctx::extract_file_outline(raw_path, &full_text)
+                    }
+                    _ => full_text.clone(),
+                };
+                let raw_tokens = kite_ctx::estimate_tokens(&full_text);
+                let delivered_tokens = kite_ctx::estimate_tokens(&content);
+                return Some(tool_result(
+                    json!({
+                        "path": resolved_path.to_string_lossy(),
+                        "mode": parsed_mode.label(),
+                        "content": content,
+                        "rawTokens": raw_tokens,
+                        "deliveredTokens": delivered_tokens,
+                        "tokensSaved": raw_tokens.saturating_sub(delivered_tokens),
+                        "ccrHash": "",
+                    })
+                    .to_string(),
+                    false,
+                ));
+            }
+            let sid = resolved_session_id
+                .as_deref()
+                .unwrap_or("agent-ctx");
+            match engine.read_file_with_telemetry(
+                sid,
+                &resolved_path,
+                parsed_mode,
+                false,
+                &agent_label,
+                "kite",
+                "mcp",
+            ) {
+                Ok(res) => Some(tool_result(
+                    json!({
+                        "path": res.path,
+                        "mode": res.mode,
+                        "content": res.content,
+                        "rawTokens": res.raw_tokens,
+                        "deliveredTokens": res.delivered_tokens,
+                        "tokensSaved": res.tokens_saved,
+                        "ccrHash": res.ccr_hash,
+                    })
+                    .to_string(),
+                    false,
+                )),
+                Err(err) => Some(tool_result(err.to_string(), true)),
+            }
+        }
+        "search" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v.clamp(1, 50) as usize)
+                .unwrap_or(20);
+            let req = kite_ctx::BatchSearchRequest {
+                cwd,
+                queries: vec![kite_ctx::SearchQueryItem {
+                    query_type: "text".to_string(),
+                    pattern: query.to_string(),
+                    path,
+                    glob: None,
+                    file_type: None,
+                    multiline: None,
+                    output_mode: Some("content".to_string()),
+                    sort_by: None,
+                    case_sensitive: Some(false),
+                    context_lines: Some(0),
+                    max_results: Some(limit),
+                }],
+                max_bytes: Some(kite_ctx::DEFAULT_INLINE_MAX_BYTES),
+                session_id: resolved_session_id,
+                agent: Some(agent_label),
+                provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
+                model: env_opt_str("KITE_MODEL"),
+            };
+            let res = kite_ctx::execute_batch_search(Some(&engine), &req);
+            Some(tool_result(res.text, false))
+        }
+        "share_put" => {
+            let key = args.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+            let content = args.get("content").and_then(Value::as_str)?;
+            let scope_arg = args.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let parsed_scope = match scope_arg {
+                Some(raw) => match kite_ctx::ContextScope::parse(raw) {
+                    Ok(s) => s,
+                    Err(err) => return Some(tool_result(err.to_string(), true)),
+                },
+                None => {
+                    if resolved_session_id.is_some() {
+                        kite_ctx::ContextScope::Session
+                    } else {
+                        kite_ctx::ContextScope::Project
+                    }
+                }
+            };
+            let sid = args
+                .get("scope_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(resolved_session_id.as_deref())
+                .unwrap_or("default");
+            let session_telemetry = resolved_session_id.as_deref().unwrap_or(sid);
+            match engine.share_put_with_telemetry(
+                parsed_scope,
+                sid,
+                key,
+                content,
+                &agent_label,
+                "kite",
+                None,
+                session_telemetry,
+                "mcp",
+            ) {
+                Ok(entry) => Some(tool_result(
+                    json!({
+                        "key": entry.key,
+                        "scope": entry.scope.as_str(),
+                        "scopeId": entry.scope_id,
+                        "ccrHash": entry.ccr_hash,
+                        "originalTokens": entry.original_tokens,
+                        "compressedTokens": entry.compressed_tokens,
+                    })
+                    .to_string(),
+                    false,
+                )),
+                Err(err) => Some(tool_result(err.to_string(), true)),
+            }
+        }
+        "share_get" => {
+            let key = args.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+            let scope_arg = args.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let parsed_scope = match scope_arg {
+                Some(raw) => match kite_ctx::ContextScope::parse(raw) {
+                    Ok(s) => s,
+                    Err(err) => return Some(tool_result(err.to_string(), true)),
+                },
+                None => {
+                    if resolved_session_id.is_some() {
+                        kite_ctx::ContextScope::Session
+                    } else {
+                        kite_ctx::ContextScope::Project
+                    }
+                }
+            };
+            let sid = args
+                .get("scope_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(resolved_session_id.as_deref())
+                .unwrap_or("default");
+            let full = args.get("full").and_then(Value::as_bool) == Some(true);
+            let session_telemetry = resolved_session_id.as_deref().unwrap_or(sid);
+            match engine.share_get_with_telemetry(
+                parsed_scope,
+                sid,
+                key,
+                full,
+                session_telemetry,
+                &agent_label,
+                "kite",
+                "mcp",
+            ) {
+                Ok(content) => Some(tool_result(
+                    json!({
+                        "found": content.is_some(),
+                        "key": key,
+                        "scope": parsed_scope.as_str(),
+                        "scopeId": sid,
+                        "content": content,
+                    })
+                    .to_string(),
+                    false,
+                )),
+                Err(err) => Some(tool_result(err.to_string(), true)),
+            }
+        }
+        "ccr_retrieve" => {
+            let hash = args.get("hash").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+            let line_range = match args.get("lines").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                Some(spec) => {
+                    let body = spec.strip_prefix("lines:").unwrap_or(spec);
+                    let parts: Vec<&str> = body.split('-').collect();
+                    if parts.len() != 2 {
+                        return Some(tool_result(
+                            format!("Invalid line range '{spec}' (expected N-M)."),
+                            true,
+                        ));
+                    }
+                    let Ok(s) = parts[0].trim().parse::<usize>() else {
+                        return Some(tool_result("Invalid start line", true));
+                    };
+                    let Ok(e) = parts[1].trim().parse::<usize>() else {
+                        return Some(tool_result("Invalid end line", true));
+                    };
+                    if s == 0 || e < s {
+                        return Some(tool_result("Line range must satisfy 1 <= start <= end.", true));
+                    }
+                    Some((s, e))
+                }
+                None => None,
+            };
+            let search = args.get("search").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let sid = resolved_session_id.as_deref().unwrap_or("agent-ccr");
+            match engine.retrieve_ccr_with_telemetry(
+                hash,
+                line_range,
+                search,
+                sid,
+                &agent_label,
+                "kite",
+                "mcp",
+            ) {
+                Ok(res) => Some(tool_result(
+                    json!({
+                        "hash": res.hash,
+                        "content": res.content,
+                        "totalLines": res.total_lines,
+                        "returnedLines": res.returned_lines,
+                        "strategy": res.strategy,
+                    })
+                    .to_string(),
+                    false,
+                )),
+                Err(err) => Some(tool_result(err.to_string(), true)),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn call_kite_batch_search_in_process(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Value {
     let queries_val = match args.get("queries").and_then(Value::as_array) {
         Some(arr) if !arr.is_empty() => arr,
         _ => return tool_result("kite_batch_search requires a non-empty 'queries' array.", true),
@@ -5081,7 +5910,7 @@ fn call_kite_batch_search_in_process(args: &Value, perms: &ToolPermissions) -> V
         });
     }
     let req = kite_ctx::BatchSearchRequest {
-        cwd: resolve_mcp_default_cwd(args, perms),
+        cwd: resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path),
         queries,
         max_bytes: args
             .get("maxBytes")
@@ -5089,8 +5918,8 @@ fn call_kite_batch_search_in_process(args: &Value, perms: &ToolPermissions) -> V
             .or_else(|| args.get("maxChars"))
             .and_then(Value::as_u64)
             .map(|v| v as usize),
-        session_id: env_opt_str("KITE_SESSION_ID"),
-        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        session_id: ctx.resolved_session_id(),
+        agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
         model: env_opt_str("KITE_MODEL"),
     };
@@ -5099,7 +5928,12 @@ fn call_kite_batch_search_in_process(args: &Value, perms: &ToolPermissions) -> V
     tool_result(res.text, false)
 }
 
-fn call_kite_outline_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+fn call_kite_outline_in_process(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Value {
     let paths: Vec<String> = args
         .get("paths")
         .and_then(Value::as_array)
@@ -5116,7 +5950,7 @@ fn call_kite_outline_in_process(args: &Value, perms: &ToolPermissions) -> Value 
         return tool_result("kite_outline requires a non-empty 'paths' array.", true);
     }
     let req = kite_ctx::OutlineRequest {
-        cwd: resolve_mcp_default_cwd(args, perms),
+        cwd: resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path),
         paths,
         max_bytes: args
             .get("maxBytes")
@@ -5125,17 +5959,23 @@ fn call_kite_outline_in_process(args: &Value, perms: &ToolPermissions) -> Value 
             .and_then(Value::as_u64)
             .map(|v| v as usize),
         fresh: args.get("fresh").and_then(Value::as_bool),
-        session_id: env_opt_str("KITE_SESSION_ID"),
-        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        session_id: ctx.resolved_session_id(),
+        agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
         model: env_opt_str("KITE_MODEL"),
+        skip_read_cache_dedup: ctx.skip_read_cache_dedup(),
     };
     let engine = open_mcp_ctx_engine();
     let res = kite_ctx::execute_outline(engine.as_ref(), &req);
     tool_result(res.text, false)
 }
 
-fn call_kite_read_slices_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+fn call_kite_read_slices_in_process(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Value {
     let outlines = args.get("outlines").and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(Value::as_str)
@@ -5172,7 +6012,7 @@ fn call_kite_read_slices_in_process(args: &Value, perms: &ToolPermissions) -> Va
             .collect::<Vec<_>>()
     });
     let req = kite_ctx::ReadSlicesRequest {
-        cwd: resolve_mcp_default_cwd(args, perms),
+        cwd: resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path),
         outlines,
         slices,
         line_ranges,
@@ -5183,17 +6023,23 @@ fn call_kite_read_slices_in_process(args: &Value, perms: &ToolPermissions) -> Va
             .and_then(Value::as_u64)
             .map(|v| v as usize),
         fresh: args.get("fresh").and_then(Value::as_bool),
-        session_id: env_opt_str("KITE_SESSION_ID"),
-        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        session_id: ctx.resolved_session_id(),
+        agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
         model: env_opt_str("KITE_MODEL"),
+        skip_read_cache_dedup: ctx.skip_read_cache_dedup(),
     };
     let engine = open_mcp_ctx_engine();
     let res = kite_ctx::execute_read_slices(engine.as_ref(), &req);
     tool_result(res.text, false)
 }
 
-fn call_kite_run_checks_in_process(args: &Value, perms: &ToolPermissions) -> Value {
+fn call_kite_run_checks_in_process(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Value {
     let cmds_val = match args.get("commands").and_then(Value::as_array) {
         Some(arr) if !arr.is_empty() => arr,
         _ => return tool_result("kite_run_checks requires a non-empty 'commands' array.", true),
@@ -5220,7 +6066,7 @@ fn call_kite_run_checks_in_process(args: &Value, perms: &ToolPermissions) -> Val
         });
     }
     let req = kite_ctx::RunChecksRequest {
-        cwd: resolve_mcp_default_cwd(args, perms),
+        cwd: resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path),
         commands,
         concurrency: args
             .get("concurrency")
@@ -5241,8 +6087,8 @@ fn call_kite_run_checks_in_process(args: &Value, perms: &ToolPermissions) -> Val
             .or_else(|| args.get("maxChars"))
             .and_then(Value::as_u64)
             .map(|v| v as usize),
-        session_id: env_opt_str("KITE_SESSION_ID"),
-        agent: env_opt_str("KITE_AGENT_NAME").or_else(|| Some("mcp".to_string())),
+        session_id: ctx.resolved_session_id(),
+        agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
         model: env_opt_str("KITE_MODEL"),
     };
@@ -5256,8 +6102,42 @@ pub fn handle_jsonrpc_message<'a>(
     msg: &Value,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Option<Value> {
-    let perms = ToolPermissions::from_env();
-    handle_jsonrpc_message_with_permissions(msg, &perms, runner)
+    handle_jsonrpc_message_with_context(msg, &McpCallContext::default(), runner)
+}
+
+/// Handle a single JSON-RPC 2.0 request or notification message resolving per-session
+/// permissions, workspaces, and `kite-ctx` session identity from `ctx` + env + SQLite.
+pub fn handle_jsonrpc_message_with_context<'a>(
+    msg: &Value,
+    ctx: &McpCallContext,
+    runner: &'a dyn Fn(&[String]) -> (i32, String),
+) -> Option<Value> {
+    let perms = ToolPermissions::from_env_and_context(ctx);
+    handle_jsonrpc_message_with_permissions_and_context(msg, &perms, ctx, None, None, runner)
+}
+
+#[cfg(test)]
+pub(crate) fn handle_jsonrpc_message_with_context_at<'a>(
+    msg: &Value,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+    agents_root: Option<&std::path::Path>,
+    runner: &'a dyn Fn(&[String]) -> (i32, String),
+) -> Option<Value> {
+    let perms = ToolPermissions::from_env_and_context_at(ctx, kite_db_path, agents_root);
+    let audit_db = if cfg!(test) {
+        None
+    } else {
+        kite_db_path.map(std::path::Path::to_path_buf).or_else(default_audit_db_path)
+    };
+    handle_jsonrpc_message_with_permissions_and_context(
+        msg,
+        &perms,
+        ctx,
+        audit_db.as_deref(),
+        kite_db_path,
+        runner,
+    )
 }
 
 /// Handle a single JSON-RPC 2.0 request or notification message with explicit [`ToolPermissions`].
@@ -5265,6 +6145,24 @@ pub fn handle_jsonrpc_message<'a>(
 pub fn handle_jsonrpc_message_with_permissions<'a>(
     msg: &Value,
     perms: &ToolPermissions,
+    runner: &'a dyn Fn(&[String]) -> (i32, String),
+) -> Option<Value> {
+    handle_jsonrpc_message_with_permissions_and_context(
+        msg,
+        perms,
+        &McpCallContext::default(),
+        default_audit_db_path().as_deref(),
+        None,
+        runner,
+    )
+}
+
+fn handle_jsonrpc_message_with_permissions_and_context<'a>(
+    msg: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    audit_db_path: Option<&std::path::Path>,
+    kite_db_path: Option<&std::path::Path>,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -5307,7 +6205,7 @@ pub fn handle_jsonrpc_message_with_permissions<'a>(
             "jsonrpc": "2.0",
             "id": id_val,
             "result": {
-                "tools": tool_definitions_for(perms)
+                "tools": tool_definitions_for_context(perms, ctx)
             }
         })),
         "tools/call" => {
@@ -5316,7 +6214,15 @@ pub fn handle_jsonrpc_message_with_permissions<'a>(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = call_tool_with_permissions(tool_name, &arguments, perms, runner);
+            let result = call_tool_with_permissions_and_context_at(
+                tool_name,
+                &arguments,
+                perms,
+                ctx,
+                audit_db_path,
+                kite_db_path,
+                runner,
+            );
             Some(json!({
                 "jsonrpc": "2.0",
                 "id": id_val,
@@ -7265,5 +8171,383 @@ mod tests {
         assert_eq!(&calls[1][..4], &["kite", "dispatch", "swarm", "view"]);
         assert!(calls[1].contains(&"--json".to_string()));
         assert!(calls[1].contains(&"--html".to_string()));
+    }
+
+    #[test]
+    fn mcp_call_context_isolates_sessions_skips_dedup_when_multiplexed_without_session_and_pools_engine() {
+        let base = std::env::temp_dir().join(format!(
+            "kite-mcp-ctx-pool-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let target_file = base.join("module.rs");
+        let content = (1..=30)
+            .map(|i| format!("pub fn item_{i}(v: usize) -> usize {{ v + {i} }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&target_file, &content).unwrap();
+
+        let noop_runner = |_: &[String]| (0, String::new());
+        let call_slices = |ctx: &McpCallContext| -> Value {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_read_slices",
+                    "arguments": {
+                        "cwd": base.to_string_lossy().to_string(),
+                        "lineRanges": ["module.rs:5-10"]
+                    }
+                }
+            });
+            handle_jsonrpc_message_with_context(&req, ctx, &noop_runner).unwrap()
+        };
+
+        // 1. Session A initial read -> full slice lines; repeat -> [Unchanged] stub (proving pooled engine reuse!).
+        let sid_a = format!("sess-a-{}", uuid::Uuid::new_v4().simple());
+        let sid_b = format!("sess-b-{}", uuid::Uuid::new_v4().simple());
+        let ctx_a = McpCallContext {
+            session_id: Some(sid_a),
+            multiplexed: true,
+            ..Default::default()
+        };
+        let a1 = call_slices(&ctx_a);
+        let a1_text = a1["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(a1_text.contains("item_5"), "got: {a1_text}");
+        assert!(!a1_text.contains("Unchanged"));
+
+        let a2 = call_slices(&ctx_a);
+        let a2_text = a2["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            a2_text.contains("Unchanged since read #1"),
+            "pooled engine must emit same-session stub, got: {a2_text}"
+        );
+
+        // 2. Session B must remain isolated from Session A and receive full lines.
+        let ctx_b = McpCallContext {
+            session_id: Some(sid_b),
+            multiplexed: true,
+            ..Default::default()
+        };
+        let b1 = call_slices(&ctx_b);
+        let b1_text = b1["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(b1_text.contains("item_5"), "got: {b1_text}");
+        assert!(!b1_text.contains("Unchanged"));
+
+        // 3. Multiplexed with session_id = None -> never returns [Unchanged] across calls (read_slices & outline).
+        let ctx_unattributed = McpCallContext {
+            session_id: None,
+            multiplexed: true,
+            ..Default::default()
+        };
+        let m1 = call_slices(&ctx_unattributed);
+        let m2 = call_slices(&ctx_unattributed);
+        for resp in [&m1, &m2] {
+            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(txt.contains("item_5"), "got: {txt}");
+            assert!(!txt.contains("Unchanged"), "unexpected stub: {txt}");
+        }
+
+        let outline_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "kite_outline",
+                "arguments": {
+                    "cwd": base.to_string_lossy().to_string(),
+                    "paths": ["module.rs"]
+                }
+            }
+        });
+        let o1 = handle_jsonrpc_message_with_context(&outline_req, &ctx_unattributed, &noop_runner).unwrap();
+        let o2 = handle_jsonrpc_message_with_context(&outline_req, &ctx_unattributed, &noop_runner).unwrap();
+        for resp in [&o1, &o2] {
+            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(txt.contains("pub fn item_1"), "got: {txt}");
+            assert!(!txt.contains("Unchanged outline"), "unexpected stub: {txt}");
+        }
+
+        // 4. Pooled singleton returns the same underlying engine across repeated & concurrent calls.
+        let first_ptr = {
+            let e = open_mcp_ctx_engine().unwrap();
+            e.store().db_path().map(|p| p.to_path_buf())
+        };
+        std::thread::scope(|s| {
+            for idx in 0..4 {
+                let target_ctx = McpCallContext {
+                    session_id: Some(format!("concurrent-{idx}-{}", uuid::Uuid::new_v4().simple())),
+                    multiplexed: true,
+                    ..Default::default()
+                };
+                let req_clone = outline_req.clone();
+                let expected_ptr = first_ptr.clone();
+                s.spawn(move || {
+                    let e = open_mcp_ctx_engine().unwrap();
+                    assert_eq!(e.store().db_path().map(|p| p.to_path_buf()), expected_ptr);
+                    let resp =
+                        handle_jsonrpc_message_with_context(&req_clone, &target_ctx, &noop_runner)
+                            .unwrap();
+                    let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+                    assert!(txt.contains("pub fn item_1"));
+                });
+            }
+        });
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_call_context_resolves_per_session_sqlite_policies_and_places_without_env_keys() {
+        let base = std::env::temp_dir().join(format!(
+            "kite-mcp-sqlite-perms-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_a = base.join("ws-alpha");
+        let ws_b = base.join("ws-beta");
+        let agents_dir = base.join("agents");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(ws_a.join("alpha.rs"), "pub fn alpha_only() {}\n").unwrap();
+        std::fs::write(ws_b.join("beta.rs"), "pub fn beta_only() {}\n").unwrap();
+
+        let db_path = base.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE workspaces (
+                    id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    folder_path TEXT NOT NULL
+                );
+                CREATE TABLE agents (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    engine TEXT NOT NULL,
+                    allow_agent_scheduling INTEGER,
+                    allow_agent_messaging INTEGER,
+                    place_display_names TEXT NOT NULL DEFAULT '[]',
+                    disabled_plugin_ids TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE TABLE agent_autonomy_config (
+                    agent_id TEXT PRIMARY KEY,
+                    data TEXT NOT NULL,
+                    updated_at_unix_ms INTEGER NOT NULL
+                );
+                CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    data TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workspaces (id, display_name, folder_path) VALUES (?1, ?2, ?3), (?4, ?5, ?6)",
+                rusqlite::params![
+                    "ws-a-id",
+                    "AlphaPlace",
+                    ws_a.to_string_lossy().to_string(),
+                    "ws-b-id",
+                    "BetaPlace",
+                    ws_b.to_string_lossy().to_string(),
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agents (id, name, engine, allow_agent_scheduling, allow_agent_messaging, place_display_names, disabled_plugin_ids)
+                 VALUES (?1, 'AgentA', 'antigravity', 0, 1, ?2, ?3),
+                        (?4, 'AgentB', 'antigravity', 1, 0, ?5, ?6)",
+                rusqlite::params![
+                    "agent-alpha",
+                    json!(["AlphaPlace"]).to_string(),
+                    json!(["diff"]).to_string(),
+                    "agent-beta",
+                    json!(["BetaPlace"]).to_string(),
+                    json!([]).to_string(),
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agent_autonomy_config (agent_id, data, updated_at_unix_ms)
+                 VALUES (?1, ?2, 1000), (?3, ?4, 1000)",
+                rusqlite::params![
+                    "agent-alpha",
+                    json!({ "toolPolicies": { "tasks": "deny", "ctx": "allow" } }).to_string(),
+                    "agent-beta",
+                    json!({ "toolPolicies": { "tasks": "allow", "ctx": "allow" } }).to_string(),
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, data) VALUES (?1, ?2), (?3, ?4)",
+                rusqlite::params![
+                    "thread-alpha",
+                    json!({
+                        "id": "thread-alpha",
+                        "profileId": "agent-alpha",
+                        "workspaceId": "ws-a-id"
+                    })
+                    .to_string(),
+                    "thread-beta",
+                    json!({
+                        "id": "thread-beta",
+                        "profileId": "agent-beta",
+                        "workspaceId": "ws-b-id"
+                    })
+                    .to_string(),
+                ],
+            )
+            .unwrap();
+        }
+
+        let noop_runner = |_: &[String]| (0, r#"{"ok":true}"#.to_string());
+        // Sibling 1 resolved via thread session_id -> profileId = agent-alpha
+        let ctx_alpha = McpCallContext {
+            session_id: Some("thread-alpha".to_string()),
+            multiplexed: true,
+            ..Default::default()
+        };
+        // Denied tool family ("tasks") + disabled plugin ("diff") + scheduling disabled ("kite_routine")
+        let denied_tasks = handle_jsonrpc_message_with_context_at(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "kite_tasks", "arguments": { "action": "list" } }
+            }),
+            &ctx_alpha,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(denied_tasks["result"]["isError"], true);
+
+        let denied_diff = handle_jsonrpc_message_with_context_at(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "kite_diff", "arguments": { "action": "status" } }
+            }),
+            &ctx_alpha,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(denied_diff["result"]["isError"], true);
+
+        // Authorized root ws_a succeeds; outside path ws_b/beta.rs is rejected fail-closed!
+        let allowed_read = handle_jsonrpc_message_with_context_at(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_read_slices",
+                    "arguments": { "lineRanges": ["alpha.rs:1-1"] }
+                }
+            }),
+            &ctx_alpha,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(allowed_read["result"]["isError"], false);
+        assert!(allowed_read["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("alpha_only"));
+
+        let rejected_outside = handle_jsonrpc_message_with_context_at(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_read_slices",
+                    "arguments": {
+                        "lineRanges": [format!("{}:1-1", ws_b.join("beta.rs").display())]
+                    }
+                }
+            }),
+            &ctx_alpha,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(rejected_outside["result"]["isError"], true);
+        assert!(rejected_outside["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Path rejected"));
+
+        // Sibling 2 resolved via explicit ctx.agent_id = agent-beta can access ws_b and kite_tasks,
+        // and tool_subset filters tools/list cleanly.
+        let ctx_beta = McpCallContext {
+            session_id: Some("thread-beta".to_string()),
+            agent_id: Some("agent-beta".to_string()),
+            multiplexed: true,
+            tool_subset: Some(vec!["kite_read_slices".to_string(), "kite_tasks".to_string()]),
+            ..Default::default()
+        };
+        let beta_list = handle_jsonrpc_message_with_context_at(
+            &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {} }),
+            &ctx_beta,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        let tool_names: Vec<&str> = beta_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(tool_names, vec!["kite_tasks", "kite_read_slices"]);
+
+        let beta_tasks = handle_jsonrpc_message_with_context_at(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "kite_tasks", "arguments": { "action": "list" } }
+            }),
+            &ctx_beta,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(beta_tasks["result"]["isError"], false);
+
+        let beta_read = handle_jsonrpc_message_with_context_at(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_read_slices",
+                    "arguments": { "lineRanges": ["beta.rs:1-1"] }
+                }
+            }),
+            &ctx_beta,
+            Some(&db_path),
+            Some(&agents_dir),
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(beta_read["result"]["isError"], false);
+        assert!(beta_read["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("beta_only"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

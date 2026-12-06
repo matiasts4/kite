@@ -57,22 +57,52 @@ pub fn resolve_antigravity_acp_program() -> Result<PathBuf, String> {
     })
 }
 
+const AGY_PER_THREAD_ENV_KEYS: &[&str] = &[
+    "KITE_THREAD_ID",
+    "KITE_SESSION_ID",
+    "KITE_MODEL",
+    "KITE_AGENT_NAME",
+    "KITE_WORKSPACE_ID",
+    "KITE_PROJECT",
+    "KITE_AGENT_ID",
+    "KITE_ALLOW_SCHEDULING",
+    "KITE_ALLOW_MESSAGING",
+    "KITE_DISABLED_PLUGINS",
+    "KITE_TOOL_POLICIES",
+    "KITE_AUTHORIZED_ROOTS",
+    "KITE_ACTIVE_SIDECARS_JSON",
+];
+
+const AGY_EXTRA_STRIP_ENV_KEYS: &[&str] = &[
+    "KITE_WORKSPACE_ID",
+    "KITE_PROJECT",
+    "KITE_AGENT_ID",
+    "KITE_ALLOW_SCHEDULING",
+    "KITE_ALLOW_MESSAGING",
+    "KITE_DISABLED_PLUGINS",
+    "KITE_TOOL_POLICIES",
+    "KITE_AUTHORIZED_ROOTS",
+    "KITE_ACTIVE_SIDECARS_JSON",
+];
+
 fn is_per_thread_env_key(key: &str) -> bool {
-    key.eq_ignore_ascii_case("KITE_THREAD_ID")
+    AGY_PER_THREAD_ENV_KEYS
+        .iter()
+        .any(|per_thread| key.eq_ignore_ascii_case(per_thread))
         || key.eq_ignore_ascii_case("KITE_ADDRESS")
-        || key.eq_ignore_ascii_case("KITE_SESSION_ID")
-        || key.eq_ignore_ascii_case("KITE_MODEL")
         || key.eq_ignore_ascii_case("KITE_CONNECTION_ID")
         || key.eq_ignore_ascii_case("KITE_THREAD_MODE")
         || key.eq_ignore_ascii_case("KITE_MULTIPLEXED_DAEMON")
         || key.eq_ignore_ascii_case("AGY_CLI_DISABLE_AUTO_UPDATE")
 }
 
-/// Scrubs per-thread identity variables (`KITE_ADDRESS`, `KITE_THREAD_ID`,
-/// `KITE_SESSION_ID`, `KITE_MODEL`) before spawning a shared multiplexed daemon
-/// so Thread #1's identity never leaks to sibling sessions or shared stdio MCP
-/// children, while preserving Thread Mode detection via `KITE_THREAD_MODE=1`
-/// and `KITE_MULTIPLEXED_DAEMON=1`.
+/// Scrubs per-thread identity and policy variables (`KITE_ADDRESS`, `KITE_THREAD_ID`,
+/// `KITE_SESSION_ID`, `KITE_MODEL`, `KITE_AGENT_NAME`, `KITE_WORKSPACE_ID`, `KITE_PROJECT`,
+/// `KITE_AGENT_ID`, `KITE_ALLOW_SCHEDULING`, `KITE_ALLOW_MESSAGING`, `KITE_DISABLED_PLUGINS`,
+/// `KITE_TOOL_POLICIES`, `KITE_AUTHORIZED_ROOTS`, `KITE_ACTIVE_SIDECARS_JSON`) before spawning a
+/// shared multiplexed daemon so Thread #1's identity never leaks to sibling sessions or shared
+/// stdio MCP children, while preserving Thread Mode detection via `KITE_THREAD_MODE=1` and
+/// `KITE_MULTIPLEXED_DAEMON=1`.
 pub fn shared_daemon_env(extra_env: &[(String, String)]) -> Vec<(String, String)> {
     let mut is_thread_mode = false;
     let mut out: Vec<(String, String)> = Vec::with_capacity(extra_env.len() + 2);
@@ -87,9 +117,9 @@ pub fn shared_daemon_env(extra_env: &[(String, String)]) -> Vec<(String, String)
             }
             continue;
         }
-        if trimmed.eq_ignore_ascii_case("KITE_THREAD_ID")
-            || trimmed.eq_ignore_ascii_case("KITE_SESSION_ID")
-            || trimmed.eq_ignore_ascii_case("KITE_MODEL")
+        if AGY_PER_THREAD_ENV_KEYS
+            .iter()
+            .any(|per_thread| trimmed.eq_ignore_ascii_case(per_thread))
         {
             continue;
         }
@@ -157,6 +187,7 @@ pub fn pool_key_for(connection_id: Option<&str>, extra_env: &[(String, String)])
         .or_else(|| {
             extra_env
                 .iter()
+                .rev()
                 .find(|(k, _)| k.eq_ignore_ascii_case("KITE_CONNECTION_ID"))
                 .map(|(_, v)| v.trim())
                 .filter(|s| !s.is_empty())
@@ -697,12 +728,21 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
         cwd: Option<&Path>,
         extra_env: &[(String, String)],
     ) -> Result<SpawnedAgyAcpProcess, String> {
+        let mut strip_keys: Vec<&str> = Vec::with_capacity(
+            SHARED_DAEMON_STRIP_ENV_KEYS.len() + AGY_EXTRA_STRIP_ENV_KEYS.len(),
+        );
+        strip_keys.extend_from_slice(SHARED_DAEMON_STRIP_ENV_KEYS);
+        for key in AGY_EXTRA_STRIP_ENV_KEYS {
+            if !strip_keys.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+                strip_keys.push(key);
+            }
+        }
         let mut child = spawn_streaming_with_owned_env_and_strips(
             program,
             &AGY_ACP_ARGS,
             cwd,
             extra_env,
-            SHARED_DAEMON_STRIP_ENV_KEYS,
+            &strip_keys,
         )
         .map_err(|error| {
             format!(
@@ -981,6 +1021,110 @@ impl AgyAcpDaemon {
             let now = Instant::now();
             if now >= deadline {
                 rpc.waiters.remove(&id);
+                return Err(format!(
+                    "the shared antigravity acp daemon did not answer within {} ms",
+                    timeout.as_millis()
+                ));
+            }
+            let (next, _) = self
+                .state
+                .rpc_cv
+                .wait_timeout(rpc, deadline - now)
+                .map_err(|_| "the antigravity acp rpc lock was poisoned".to_string())?;
+            rpc = next;
+        }
+    }
+
+    pub(crate) fn call_rpc_batch(
+        &self,
+        calls: Vec<(u64, String)>,
+        timeout: Duration,
+    ) -> Result<Vec<(u64, Value)>, String> {
+        if calls.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<u64> = calls.iter().map(|(id, _)| *id).collect();
+        {
+            let mut rpc = self
+                .state
+                .rpc
+                .lock()
+                .map_err(|_| "the antigravity acp rpc lock was poisoned".to_string())?;
+            if self.is_eof() {
+                return Err("the shared antigravity acp daemon ended before answering".to_string());
+            }
+            for &id in &ids {
+                rpc.waiters.insert(id, None);
+            }
+        }
+
+        let write_res = (|| -> Result<(), String> {
+            if self.is_eof() {
+                return Err("the shared antigravity acp daemon ended".to_string());
+            }
+            let mut guard = self
+                .state
+                .writer
+                .lock()
+                .map_err(|_| "the antigravity acp writer lock was poisoned".to_string())?;
+            let Some(stdin) = guard.as_mut() else {
+                return Err("the shared antigravity acp daemon has no open stdin".to_string());
+            };
+            for (_, frame) in &calls {
+                let payload = frame.trim_end();
+                stdin
+                    .write_all(payload.as_bytes())
+                    .and_then(|_| stdin.write_all(b"\n"))
+                    .map_err(|error| {
+                        format!("could not write to the shared antigravity acp daemon: {error}")
+                    })?;
+            }
+            stdin.flush().map_err(|error| {
+                format!("could not write to the shared antigravity acp daemon: {error}")
+            })?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_res {
+            if let Ok(mut rpc) = self.state.rpc.lock() {
+                for &id in &ids {
+                    rpc.waiters.remove(&id);
+                }
+            }
+            return Err(err);
+        }
+        self.touch_activity();
+
+        let deadline = Instant::now() + timeout;
+        let mut rpc = self
+            .state
+            .rpc
+            .lock()
+            .map_err(|_| "the antigravity acp rpc lock was poisoned".to_string())?;
+        loop {
+            let all_ready = ids
+                .iter()
+                .all(|id| rpc.waiters.get(id).is_some_and(Option::is_some));
+            if all_ready {
+                let mut results = Vec::with_capacity(ids.len());
+                for id in ids {
+                    if let Some(Some(resp)) = rpc.waiters.remove(&id) {
+                        results.push((id, resp));
+                    }
+                }
+                return Ok(results);
+            }
+            if self.is_eof() {
+                for &id in &ids {
+                    rpc.waiters.remove(&id);
+                }
+                return Err("the shared antigravity acp daemon ended before answering".to_string());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                for &id in &ids {
+                    rpc.waiters.remove(&id);
+                }
                 return Err(format!(
                     "the shared antigravity acp daemon did not answer within {} ms",
                     timeout.as_millis()
@@ -1607,6 +1751,10 @@ impl AgyAcpSessionHandle {
         self
     }
 
+    pub fn connection_id(&self) -> Option<&str> {
+        self.connection_id.as_deref()
+    }
+
     #[cfg(test)]
     pub(crate) fn with_pool_and_probe(
         controls: PersistentControls,
@@ -1626,16 +1774,12 @@ impl AgyAcpSessionHandle {
         }
     }
 
-    fn apply_config_option(
-        daemon: &AgyAcpDaemon,
-        session_id: &str,
+    fn handle_config_option_response(
         config_id: &str,
         value: &str,
+        resp: Value,
         mailbox: Option<&Arc<Mutex<SessionMailbox>>>,
     ) -> Result<Value, String> {
-        let id = daemon.alloc_id();
-        let line = agy_acp_config_line(id, session_id, config_id, value);
-        let resp = daemon.call_rpc(id, &line, AGY_ACP_HANDSHAKE_TIMEOUT)?;
         if resp.get("error").is_some() {
             let code = resp.pointer("/error/code").and_then(Value::as_i64);
             let detail = rpc_error_text(&resp);
@@ -1659,6 +1803,48 @@ impl AgyAcpSessionHandle {
             ));
         }
         Ok(resp)
+    }
+
+    fn apply_config_option(
+        daemon: &AgyAcpDaemon,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+        mailbox: Option<&Arc<Mutex<SessionMailbox>>>,
+    ) -> Result<Value, String> {
+        let id = daemon.alloc_id();
+        let line = agy_acp_config_line(id, session_id, config_id, value);
+        let resp = daemon.call_rpc(id, &line, AGY_ACP_HANDSHAKE_TIMEOUT)?;
+        Self::handle_config_option_response(config_id, value, resp, mailbox)
+    }
+
+    fn apply_config_batch(
+        daemon: &AgyAcpDaemon,
+        session_id: &str,
+        options: &[(&str, &str)],
+        mailbox: Option<&Arc<Mutex<SessionMailbox>>>,
+    ) -> Result<Vec<(String, Value)>, String> {
+        if options.is_empty() {
+            return Ok(Vec::new());
+        }
+        if options.len() == 1 {
+            let (config_id, value) = options[0];
+            let resp = Self::apply_config_option(daemon, session_id, config_id, value, mailbox)?;
+            return Ok(vec![(config_id.to_string(), resp)]);
+        }
+        let mut calls = Vec::with_capacity(options.len());
+        for (config_id, value) in options {
+            let id = daemon.alloc_id();
+            let line = agy_acp_config_line(id, session_id, config_id, value);
+            calls.push((id, line));
+        }
+        let responses = daemon.call_rpc_batch(calls, AGY_ACP_HANDSHAKE_TIMEOUT)?;
+        let mut processed = Vec::with_capacity(options.len());
+        for ((config_id, value), (_, resp)) in options.iter().zip(responses.into_iter()) {
+            let checked = Self::handle_config_option_response(config_id, value, resp, mailbox)?;
+            processed.push(((*config_id).to_string(), checked));
+        }
+        Ok(processed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1694,15 +1880,47 @@ impl AgyAcpSessionHandle {
             None => (None, None, None),
         };
 
+        let pending_model = if accepts_model {
+            resolved_model.as_ref().filter(|model_val| {
+                previous.is_none() || prev_model.as_deref() != Some(model_val.as_str())
+            })
+        } else {
+            None
+        };
+        let pending_mode = if accepts_permission {
+            resolved_mode.filter(|mode_val| previous.is_none() || prev_mode != Some(*mode_val))
+        } else {
+            None
+        };
+
         let mut model_changed = false;
-        if accepts_model {
-            if let Some(ref model_val) = resolved_model {
-                if previous.is_none() || prev_model.as_deref() != Some(model_val.as_str()) {
-                    let resp =
-                        Self::apply_config_option(daemon, session_id, "model", model_val, mailbox)?;
-                    model_changed = true;
+        let mut mode_applied = false;
+
+        if let Some(model_val) = pending_model {
+            let thought_depends_on_model = accepts_effort && resolved_thought.is_some();
+            if thought_depends_on_model {
+                let resp =
+                    Self::apply_config_option(daemon, session_id, "model", model_val, mailbox)?;
+                model_changed = true;
+                if let Some((next_models, next_thoughts)) = extract_config_options_snapshot(&resp) {
+                    if !next_models.is_empty() {
+                        *available_models = next_models;
+                    }
+                    *available_thought_levels = Some(next_thoughts);
+                }
+            } else {
+                let mut batch = vec![("model", model_val.as_str())];
+                if let Some(mode_val) = pending_mode {
+                    batch.push(("mode", mode_val));
+                }
+                let responses = Self::apply_config_batch(daemon, session_id, &batch, mailbox)?;
+                model_changed = true;
+                if pending_mode.is_some() {
+                    mode_applied = true;
+                }
+                if let Some((_, model_resp)) = responses.iter().find(|(cfg, _)| cfg == "model") {
                     if let Some((next_models, next_thoughts)) =
-                        extract_config_options_snapshot(&resp)
+                        extract_config_options_snapshot(model_resp)
                     {
                         if !next_models.is_empty() {
                             *available_models = next_models;
@@ -1712,7 +1930,8 @@ impl AgyAcpSessionHandle {
                 }
             }
         }
-        if accepts_effort {
+
+        let pending_thought = if accepts_effort {
             let effective_thought: Option<String> = match (
                 resolved_thought,
                 available_thought_levels.as_deref(),
@@ -1731,28 +1950,24 @@ impl AgyAcpSessionHandle {
                 .and_then(|eff| normalize_agy_thought_level(Some(&eff)).map(str::to_string)),
                 (None, _) => None,
             };
-            if let Some(ref thought_val) = effective_thought {
-                if previous.is_none()
-                    || model_changed
-                    || prev_thought != Some(thought_val.as_str())
-                {
-                    let _ = Self::apply_config_option(
-                        daemon,
-                        session_id,
-                        "thought_level",
-                        thought_val,
-                        mailbox,
-                    )?;
-                }
+            effective_thought.filter(|thought_val| {
+                previous.is_none() || model_changed || prev_thought != Some(thought_val.as_str())
+            })
+        } else {
+            None
+        };
+
+        let mut follow_up_batch: Vec<(&str, &str)> = Vec::with_capacity(2);
+        if let Some(ref thought_val) = pending_thought {
+            follow_up_batch.push(("thought_level", thought_val.as_str()));
+        }
+        if !mode_applied {
+            if let Some(mode_val) = pending_mode {
+                follow_up_batch.push(("mode", mode_val));
             }
         }
-        if accepts_permission {
-            if let Some(mode_val) = resolved_mode {
-                if previous.is_none() || prev_mode != Some(mode_val) {
-                    let _ =
-                        Self::apply_config_option(daemon, session_id, "mode", mode_val, mailbox)?;
-                }
-            }
+        if !follow_up_batch.is_empty() {
+            let _ = Self::apply_config_batch(daemon, session_id, &follow_up_batch, mailbox)?;
         }
 
         Ok(())
@@ -2048,15 +2263,24 @@ impl SessionTransport for AgyAcpSessionHandle {
         if self.stopping {
             return Ok(());
         }
-        let has_in_flight = self
-            .mailbox
-            .as_ref()
-            .and_then(|mb| mb.lock().ok().map(|g| g.in_flight_prompt_id.is_some()))
-            .unwrap_or(false);
-        if has_in_flight {
-            if let (Some(daemon), Some(sid)) = (&self.daemon, &self.session_id) {
-                if !daemon.is_eof() {
-                    let _ = daemon.write_raw(&agy_acp_cancel_line(sid));
+        if let (Some(daemon), Some(sid)) = (&self.daemon, &self.session_id) {
+            if daemon.is_alive() && !daemon.is_eof() {
+                let cancel_res = daemon.write_raw(&agy_acp_cancel_line(sid));
+                let prompt_id = self.mailbox.as_ref().and_then(|mb| {
+                    mb.lock().ok().and_then(|mut guard| {
+                        let pid = guard.in_flight_prompt_id.take();
+                        guard.prompt_settled = true;
+                        pid
+                    })
+                });
+                if let Ok(mut reg) = daemon.state.sessions.lock() {
+                    if let Some(pid) = prompt_id {
+                        reg.prompt_owners.remove(&pid);
+                    }
+                    reg.prompt_owners.retain(|_, owner| owner != sid);
+                }
+                if cancel_res.is_ok() && daemon.is_alive() && !daemon.is_eof() {
+                    return Ok(());
                 }
             }
         }
@@ -2155,6 +2379,10 @@ impl SessionTransport for AgyAcpSessionHandle {
             }
             Err(_) => false,
         }
+    }
+
+    fn is_multiplexed(&self) -> bool {
+        true
     }
 }
 
@@ -3052,34 +3280,63 @@ mod tests {
             ("KITE_ADDRESS".to_string(), "thread:t-1".to_string()),
             ("KITE_SESSION_ID".to_string(), "t-1".to_string()),
             ("KITE_MODEL".to_string(), "gemini-4-neon".to_string()),
+            ("KITE_AGENT_NAME".to_string(), "researcher".to_string()),
             ("KITE_WORKSPACE_ID".to_string(), "ws-1".to_string()),
+            ("KITE_PROJECT".to_string(), "proj-alpha".to_string()),
+            ("KITE_AGENT_ID".to_string(), "agent-1".to_string()),
+            ("KITE_ALLOW_SCHEDULING".to_string(), "1".to_string()),
+            ("KITE_ALLOW_MESSAGING".to_string(), "1".to_string()),
+            ("KITE_DISABLED_PLUGINS".to_string(), "none".to_string()),
+            ("KITE_TOOL_POLICIES".to_string(), r#"{"bash":"allow"}"#.to_string()),
+            ("KITE_AUTHORIZED_ROOTS".to_string(), r#"["/repo-a"]"#.to_string()),
+            ("KITE_ACTIVE_SIDECARS_JSON".to_string(), "[]".to_string()),
+            ("GEMINI_HOME".to_string(), "/accounts/home-a".to_string()),
         ];
         let same_daemon = vec![
             ("KITE_THREAD_ID".to_string(), "t-2".to_string()),
             ("KITE_ADDRESS".to_string(), "thread:t-2".to_string()),
             ("KITE_SESSION_ID".to_string(), "t-2".to_string()),
             ("KITE_MODEL".to_string(), "gemini-4-argon".to_string()),
-            ("KITE_WORKSPACE_ID".to_string(), "ws-1".to_string()),
+            ("KITE_AGENT_NAME".to_string(), "reviewer".to_string()),
+            ("KITE_WORKSPACE_ID".to_string(), "ws-2".to_string()),
+            ("KITE_PROJECT".to_string(), "proj-beta".to_string()),
+            ("KITE_AGENT_ID".to_string(), "agent-2".to_string()),
+            ("KITE_ALLOW_SCHEDULING".to_string(), "0".to_string()),
+            ("KITE_ALLOW_MESSAGING".to_string(), "0".to_string()),
+            ("KITE_DISABLED_PLUGINS".to_string(), "kite-browser".to_string()),
+            ("KITE_TOOL_POLICIES".to_string(), r#"{"bash":"deny"}"#.to_string()),
+            ("KITE_AUTHORIZED_ROOTS".to_string(), r#"["/repo-b"]"#.to_string()),
+            ("KITE_ACTIVE_SIDECARS_JSON".to_string(), r#"[{"id":"sc"}]"#.to_string()),
+            ("GEMINI_HOME".to_string(), "/accounts/home-a".to_string()),
         ];
         let diff_daemon = vec![
             ("KITE_THREAD_ID".to_string(), "t-3".to_string()),
-            ("KITE_WORKSPACE_ID".to_string(), "ws-2".to_string()),
+            ("KITE_WORKSPACE_ID".to_string(), "ws-1".to_string()),
+            ("GEMINI_HOME".to_string(), "/accounts/home-b".to_string()),
         ];
 
         assert_eq!(
             pool_key_for(None, &base),
             pool_key_for(None, &same_daemon),
-            "per-thread env vars must coalesce onto the same daemon key"
+            "per-thread role/workspace/policy env vars must coalesce onto the same daemon key"
         );
         assert_ne!(
             pool_key_for(None, &base),
             pool_key_for(None, &diff_daemon),
-            "different daemon-scoped env vars must isolate onto distinct keys"
+            "different daemon-scoped env vars (GEMINI_HOME) must isolate onto distinct keys"
         );
         assert_ne!(
             pool_key_for(Some("conn-a"), &base),
             pool_key_for(Some("conn-b"), &base),
             "different connections must isolate onto distinct keys"
+        );
+        assert_eq!(
+            pool_key_for(
+                None,
+                &[("KITE_CONNECTION_ID".to_string(), "conn-env".to_string())]
+            ),
+            pool_key_for(Some("conn-env"), &[]),
+            "KITE_CONNECTION_ID fallback must match explicit connection_id"
         );
 
         let record = MockServerRecord::new();
@@ -3101,6 +3358,50 @@ mod tests {
         assert_eq!(pool.lock().unwrap().stats(), (1, 0));
         assert_eq!(reap_idle_in_pool(&pool, Duration::ZERO), 1);
         assert_eq!(pool.lock().unwrap().stats(), (0, 0));
+
+        // AgyAcpSessionHandle::spawn honors explicit connection_id and falls back to KITE_CONNECTION_ID.
+        let mut conn_explicit = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        )
+        .with_connection_id(Some("conn-shared".to_string()));
+        let mut conn_fallback = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        let mut fallback_spec = spec_for("conn-fb", None);
+        fallback_spec.extra_env = vec![
+            ("KITE_CONNECTION_ID".to_string(), "conn-shared".to_string()),
+            ("KITE_AGENT_NAME".to_string(), "reviewer".to_string()),
+        ];
+        conn_explicit.spawn(&spec_for("conn-ex", None)).unwrap();
+        conn_fallback.spawn(&fallback_spec).unwrap();
+        assert_eq!(
+            pool.lock().unwrap().stats(),
+            (1, 2),
+            "explicit connection_id and matching KITE_CONNECTION_ID fallback must share one daemon"
+        );
+        let mut conn_other = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        )
+        .with_connection_id(Some("conn-other".to_string()));
+        conn_other.spawn(&spec_for("conn-oth", None)).unwrap();
+        assert_eq!(
+            pool.lock().unwrap().stats(),
+            (2, 3),
+            "distinct connection_id must isolate onto a separate daemon"
+        );
+        conn_explicit.stop().unwrap();
+        conn_fallback.stop().unwrap();
+        conn_other.stop().unwrap();
+        assert_eq!(reap_idle_in_pool(&pool, Duration::ZERO), 2);
     }
 
     #[test]
@@ -3126,10 +3427,36 @@ mod tests {
         let sid1 = h1.resume_handle().unwrap();
 
         h1.interrupt().expect("interrupt session 1");
-        assert!(!h1.is_alive());
+        assert!(
+            h1.is_alive(),
+            "healthy ACP session must stay warm across interrupt()"
+        );
         assert_eq!(h1.resume_handle().as_deref(), Some(sid1.as_str()));
         assert!(h2.is_alive());
+        assert_eq!(pool.lock().unwrap().stats(), (1, 2));
+        assert!(
+            record.closed_sessions.lock().unwrap().is_empty(),
+            "interrupt() must not send session/close on healthy daemon"
+        );
+        let cancel_deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < cancel_deadline
+            && record.requests_for_method("session/cancel").is_empty()
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(record.requests_for_method("session/cancel").len(), 1);
+
+        // Warm interrupted session can still execute another turn cleanly, then close on stop().
+        h1.write_turn("resumed-after-cancel").unwrap();
+        let ev1 = drain_until_turn_ended(&mut h1);
+        assert!(ev1
+            .iter()
+            .any(|ev| matches!(ev, TransportEvent::Text(t) if t.contains("resumed-after-cancel"))));
+
+        h1.stop().expect("stop session 1");
+        assert!(!h1.is_alive());
         assert_eq!(pool.lock().unwrap().stats(), (1, 1));
+        assert_eq!(*record.closed_sessions.lock().unwrap(), vec![sid1]);
 
         // Trigger unexpected daemon crash/EOF while h2 is open -> Exit must reach h2.
         h2.write_turn("__crash__").unwrap();
@@ -3379,29 +3706,47 @@ mod tests {
     fn shared_daemon_env_scrubs_per_thread_kite_address_and_preserves_thread_mode() {
         let thread1_env = vec![
             ("KITE_DISPATCH".to_string(), "1".to_string()),
+            ("KITE_SKILL_FILE".to_string(), "/skills/kite-dispatch/SKILL.md".to_string()),
             ("KITE_ADDRESS".to_string(), "thread:thread-1-uuid".to_string()),
             ("KITE_THREAD_ID".to_string(), "thread-1-uuid".to_string()),
             ("KITE_SESSION_ID".to_string(), "sess-1".to_string()),
             ("KITE_MODEL".to_string(), "gemini-4-hydrogen".to_string()),
+            ("KITE_AGENT_NAME".to_string(), "researcher".to_string()),
             ("KITE_WORKSPACE_ID".to_string(), "ws-42".to_string()),
+            ("KITE_PROJECT".to_string(), "kite".to_string()),
+            ("KITE_AGENT_ID".to_string(), "agent-9".to_string()),
+            ("KITE_ALLOW_SCHEDULING".to_string(), "1".to_string()),
+            ("KITE_ALLOW_MESSAGING".to_string(), "1".to_string()),
+            ("KITE_DISABLED_PLUGINS".to_string(), "none".to_string()),
+            ("KITE_TOOL_POLICIES".to_string(), r#"{"bash":"allow"}"#.to_string()),
+            ("KITE_AUTHORIZED_ROOTS".to_string(), r#"["/repo"]"#.to_string()),
+            ("KITE_ACTIVE_SIDECARS_JSON".to_string(), "[]".to_string()),
+            ("GEMINI_HOME".to_string(), "/accounts/agy-1".to_string()),
+            ("PATH".to_string(), "/usr/local/bin".to_string()),
+            ("GEMINI_API_KEY".to_string(), "secret-key".to_string()),
         ];
         let scrubbed = shared_daemon_env(&thread1_env);
-        assert!(
-            !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case("KITE_ADDRESS")),
-            "KITE_ADDRESS must never bake Thread #1 identity into shared daemon: {scrubbed:?}"
-        );
-        assert!(
-            !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case("KITE_THREAD_ID")),
-            "KITE_THREAD_ID must be stripped: {scrubbed:?}"
-        );
-        assert!(
-            !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case("KITE_SESSION_ID")),
-            "KITE_SESSION_ID must be stripped: {scrubbed:?}"
-        );
-        assert!(
-            !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case("KITE_MODEL")),
-            "KITE_MODEL must be stripped: {scrubbed:?}"
-        );
+        for forbidden in [
+            "KITE_ADDRESS",
+            "KITE_THREAD_ID",
+            "KITE_SESSION_ID",
+            "KITE_MODEL",
+            "KITE_AGENT_NAME",
+            "KITE_WORKSPACE_ID",
+            "KITE_PROJECT",
+            "KITE_AGENT_ID",
+            "KITE_ALLOW_SCHEDULING",
+            "KITE_ALLOW_MESSAGING",
+            "KITE_DISABLED_PLUGINS",
+            "KITE_TOOL_POLICIES",
+            "KITE_AUTHORIZED_ROOTS",
+            "KITE_ACTIVE_SIDECARS_JSON",
+        ] {
+            assert!(
+                !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case(forbidden)),
+                "{forbidden} must never bake Thread #1 identity into shared daemon: {scrubbed:?}"
+            );
+        }
         assert!(
             scrubbed
                 .iter()
@@ -3414,12 +3759,20 @@ mod tests {
                 .any(|(k, v)| k == "KITE_MULTIPLEXED_DAEMON" && v == "1"),
             "KITE_MULTIPLEXED_DAEMON=1 must be injected: {scrubbed:?}"
         );
-        assert!(
-            scrubbed
-                .iter()
-                .any(|(k, v)| k == "KITE_WORKSPACE_ID" && v == "ws-42"),
-            "workspace env must remain intact: {scrubbed:?}"
-        );
+        for (preserved_k, preserved_v) in [
+            ("KITE_DISPATCH", "1"),
+            ("KITE_SKILL_FILE", "/skills/kite-dispatch/SKILL.md"),
+            ("GEMINI_HOME", "/accounts/agy-1"),
+            ("PATH", "/usr/local/bin"),
+            ("GEMINI_API_KEY", "secret-key"),
+        ] {
+            assert!(
+                scrubbed
+                    .iter()
+                    .any(|(k, v)| k == preserved_k && v == preserved_v),
+                "{preserved_k} must remain intact: {scrubbed:?}"
+            );
+        }
     }
 
     #[test]
@@ -3600,5 +3953,341 @@ mod tests {
             .expect("transient session/new refusal should recover on bounded retry");
         assert_eq!(retry_attempts.load(Ordering::SeqCst), 2);
         assert_eq!(h.resume_handle().as_deref(), Some("ser-1-s1"));
+    }
+
+    #[test]
+    fn apply_controls_pipelines_independent_config_calls_and_batch_matches_out_of_order_replies() {
+        #[derive(Debug)]
+        struct PipelinedBatchSpawner {
+            spawns: Arc<AtomicUsize>,
+            round_trips: Arc<AtomicUsize>,
+            observed_batches: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+        }
+
+        impl AgyAcpSpawner for PipelinedBatchSpawner {
+            fn spawn(
+                &self,
+                _program: &Path,
+                _cwd: Option<&Path>,
+                _extra_env: &[(String, String)],
+            ) -> Result<SpawnedAgyAcpProcess, String> {
+                self.spawns.fetch_add(1, Ordering::SeqCst);
+                let (c2s_w, c2s_r) = memory_pipe();
+                let (s2c_w, s2c_r) = memory_pipe();
+                let c2s_killer = c2s_w.clone();
+                let s2c_killer = s2c_w.clone();
+                let round_trips = Arc::clone(&self.round_trips);
+                let observed_batches = Arc::clone(&self.observed_batches);
+
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(c2s_r);
+                    let mut line = String::new();
+                    let mut s2c = s2c_w;
+                    let mut held: Vec<(Value, String, String)> = Vec::new();
+                    let mut expected_batch_len = 0usize;
+
+                    let write_frame = |writer: &mut PipeWriter, payload: Value| -> bool {
+                        let text = format!("{payload}\n");
+                        writer.write_all(text.as_bytes()).is_ok()
+                    };
+
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
+                                    continue;
+                                };
+                                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                                match method {
+                                    "initialize" => {
+                                        let _ = write_frame(
+                                            &mut s2c,
+                                            json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1 } }),
+                                        );
+                                    }
+                                    "session/new" => {
+                                        let _ = write_frame(
+                                            &mut s2c,
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "result": {
+                                                    "sessionId": "pipe-s1",
+                                                    "configOptions": [
+                                                        {
+                                                            "id": "model",
+                                                            "options": [
+                                                                { "value": "gemini-4-neon" },
+                                                                { "value": "gemini-4-narrow" }
+                                                            ]
+                                                        },
+                                                        {
+                                                            "id": "thought_level",
+                                                            "options": [
+                                                                { "value": "low" },
+                                                                { "value": "medium" },
+                                                                { "value": "high" },
+                                                                { "value": "xhigh" }
+                                                            ]
+                                                        },
+                                                        {
+                                                            "id": "mode",
+                                                            "options": [
+                                                                { "value": "default" },
+                                                                { "value": "accept-edits" },
+                                                                { "value": "auto" },
+                                                                { "value": "plan" }
+                                                            ]
+                                                        }
+                                                    ]
+                                                }
+                                            }),
+                                        );
+                                    }
+                                    "session/set_config_option" => {
+                                        let cfg_id = req
+                                            .pointer("/params/configId")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let cfg_val = req
+                                            .pointer("/params/value")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string();
+                                        if cfg_id == "model" && cfg_val == "gemini-4-narrow" {
+                                            // Model change with effort updates available thought levels first (1 round-trip).
+                                            round_trips.fetch_add(1, Ordering::SeqCst);
+                                            observed_batches
+                                                .lock()
+                                                .unwrap()
+                                                .push(vec![(cfg_id, cfg_val)]);
+                                            let _ = write_frame(
+                                                &mut s2c,
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "configOptions": [
+                                                            {
+                                                                "id": "model",
+                                                                "options": [
+                                                                    { "value": "gemini-4-neon" },
+                                                                    { "value": "gemini-4-narrow" }
+                                                                ]
+                                                            },
+                                                            {
+                                                                "id": "thought_level",
+                                                                "options": [
+                                                                    { "value": "low" },
+                                                                    { "value": "medium" },
+                                                                    { "value": "high" }
+                                                                ]
+                                                            }
+                                                        ]
+                                                    }
+                                                }),
+                                            );
+                                            expected_batch_len = 2;
+                                            continue;
+                                        }
+                                        held.push((id, cfg_id, cfg_val));
+                                        // Hold until 2 pipelined frames arrive in the same batch;
+                                        // sequential RPCs would deadlock before answering frame 1.
+                                        if expected_batch_len == 0 {
+                                            expected_batch_len = 2;
+                                        }
+                                        if held.len() == expected_batch_len {
+                                            round_trips.fetch_add(1, Ordering::SeqCst);
+                                            observed_batches.lock().unwrap().push(
+                                                held.iter()
+                                                    .map(|(_, c, v)| (c.clone(), v.clone()))
+                                                    .collect(),
+                                            );
+                                            // Reply in reverse order to verify ID demux ordering.
+                                            for (resp_id, _, _) in held.drain(..).rev() {
+                                                let _ = write_frame(
+                                                    &mut s2c,
+                                                    json!({ "jsonrpc": "2.0", "id": resp_id, "result": { "configOptions": [] } }),
+                                                );
+                                            }
+                                            expected_batch_len = 0;
+                                        }
+                                    }
+                                    _ => {
+                                        if !id.is_null() {
+                                            let _ = write_frame(
+                                                &mut s2c,
+                                                json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                Ok(SpawnedAgyAcpProcess {
+                    stdin: Box::new(c2s_w),
+                    stdout: Box::new(s2c_r),
+                    stderr: None,
+                    child: None,
+                    killer: Some(Box::new(move || {
+                        c2s_killer.close();
+                        s2c_killer.close();
+                    })),
+                })
+            }
+        }
+
+        let round_trips = Arc::new(AtomicUsize::new(0));
+        let observed_batches = Arc::new(Mutex::new(Vec::new()));
+        let spawner = Arc::new(PipelinedBatchSpawner {
+            spawns: Arc::new(AtomicUsize::new(0)),
+            round_trips: Arc::clone(&round_trips),
+            observed_batches: Arc::clone(&observed_batches),
+        });
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(spawner)));
+
+        // 1. Initial spawn with model + no effort + permission_mode pipelines [model, mode] into 1 round-trip.
+        let mut handle = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls {
+                model: Some("gemini-4-neon".to_string()),
+                effort: None,
+                permission_mode: Some("acceptEdits".to_string()),
+                orchestrator: None,
+            },
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        handle.spawn(&spec_for("pipe-1", None)).unwrap();
+        assert_eq!(round_trips.load(Ordering::SeqCst), 1);
+
+        // 2. Updating effort + mode (same model) pipelines [thought_level, mode] into 1 round-trip.
+        assert!(handle.update_controls(&PersistentControls {
+            model: Some("gemini-4-neon".to_string()),
+            effort: Some("high".to_string()),
+            permission_mode: Some("readOnly".to_string()),
+            orchestrator: None,
+        }));
+        assert_eq!(round_trips.load(Ordering::SeqCst), 2);
+
+        // 3. Updating model + effort + mode sends model first (1 RT), clamps xhigh->high,
+        //    then pipelines [thought_level, mode] (1 RT) => 2 RTs total instead of 3!
+        assert!(handle.update_controls(&PersistentControls {
+            model: Some("gemini-4-narrow".to_string()),
+            effort: Some("xhigh".to_string()),
+            permission_mode: Some("fullAccess".to_string()),
+            orchestrator: None,
+        }));
+        assert_eq!(round_trips.load(Ordering::SeqCst), 4);
+
+        let batches = observed_batches.lock().unwrap().clone();
+        assert_eq!(
+            batches,
+            vec![
+                vec![
+                    ("model".to_string(), "gemini-4-neon".to_string()),
+                    ("mode".to_string(), "accept-edits".to_string()),
+                ],
+                vec![
+                    ("thought_level".to_string(), "high".to_string()),
+                    ("mode".to_string(), "plan".to_string()),
+                ],
+                vec![("model".to_string(), "gemini-4-narrow".to_string())],
+                vec![
+                    ("thought_level".to_string(), "high".to_string()),
+                    ("mode".to_string(), "auto".to_string()),
+                ],
+            ]
+        );
+        handle.stop().unwrap();
+    }
+
+    #[test]
+    fn interrupt_while_prompt_in_flight_clears_prompt_state_and_drops_stale_reply() {
+        let daemon = AgyAcpDaemon::new_with_lease();
+        let mailbox = daemon.register_session("s-cancel");
+        let (c2s_w, mut c2s_r) = memory_pipe();
+        *daemon.state.writer.lock().unwrap() = Some(Box::new(c2s_w));
+
+        let mut handle = AgyAcpSessionHandle::with_probe(
+            PersistentControls::default(),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        )
+        .with_connection_id(Some("conn-cancel".to_string()));
+        handle.daemon = Some(Arc::clone(&daemon));
+        handle.session_id = Some("s-cancel".to_string());
+        handle.mailbox = Some(Arc::clone(&mailbox));
+        handle.spawns = 1;
+
+        handle.write_turn("long task").unwrap();
+        let pid = mailbox.lock().unwrap().in_flight_prompt_id.unwrap();
+        assert!(daemon
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .prompt_owners
+            .contains_key(&pid));
+
+        handle.interrupt().expect("interrupt warm session");
+        assert!(handle.is_alive());
+        assert_eq!(mailbox.lock().unwrap().in_flight_prompt_id, None);
+        assert!(mailbox.lock().unwrap().prompt_settled);
+        assert!(!daemon
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .prompt_owners
+            .contains_key(&pid));
+
+        // Verify prompt + session/cancel written, without session/close.
+        drop(daemon.state.writer.lock().unwrap().take());
+        let mut written = String::new();
+        c2s_r.read_to_string(&mut written).unwrap();
+        assert!(written.contains("session/cancel"));
+        assert!(!written.contains("session/close"));
+
+        // Late cancelled response + chunk for `pid` must be suppressed cleanly.
+        let late_frames = [
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-cancel",
+                    "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "late chunk" } }
+                }
+            })
+            .to_string(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": pid,
+                "result": { "stopReason": "cancelled" }
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        read_daemon_stdout(
+            Box::new(std::io::Cursor::new(late_frames.into_bytes())),
+            Arc::clone(&daemon.state),
+        );
+        let events: Vec<TransportEvent> = handle
+            .drain()
+            .into_iter()
+            .filter(|ev| !matches!(ev, TransportEvent::Exit { .. }))
+            .collect();
+        assert!(
+            events.is_empty(),
+            "late cancelled turn frames must not leak into warm session: {events:?}"
+        );
     }
 }

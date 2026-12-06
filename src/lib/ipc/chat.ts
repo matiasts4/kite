@@ -1070,7 +1070,14 @@ export interface RuntimeResourceSettings {
 
 export interface RuntimeTransportMetrics {
   activeMuxDaemons: number;
-  agyAcp: { daemons: number; sessions: number };
+  agyAcp: {
+    daemons: number;
+    sessions: number;
+    fullDaemons?: number;
+    slimDaemons?: number;
+    drainingDaemons?: number;
+    rssMb?: number;
+  };
   opencode: { servers: number; leases: number };
   grok: { daemons: number; sessions: number };
   mcpHub: {

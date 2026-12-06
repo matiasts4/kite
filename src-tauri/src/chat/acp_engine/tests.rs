@@ -1388,3 +1388,161 @@ fn sibling_subagents_with_distinct_agent_names_share_acp_pool_daemon() {
     sub_b.stop().unwrap();
     pool.lock().unwrap().shutdown_all();
 }
+
+#[test]
+fn generic_acp_pool_shards_overflow_drains_and_wakes_via_notify() {
+    let session_counter = Arc::new(AtomicUsize::new(0));
+    let counter_ref = Arc::clone(&session_counter);
+    let spawner = Arc::new(MockAcpSpawner::new(Arc::new(move |frame, writer, _| {
+        let method = frame.get("method").and_then(Value::as_str);
+        let id = frame.get("id").cloned().unwrap_or(Value::Null);
+        match method {
+            Some("initialize") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            Some("session/new") => {
+                let n = counter_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                send_json(
+                    writer,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": format!("shard-s-{n}") } }),
+                );
+            }
+            Some("session/prompt") => {
+                let sid = frame
+                    .pointer("/params/sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                std::thread::sleep(Duration::from_millis(25));
+                send_json(
+                    writer,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": sid,
+                            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": format!("ok:{sid}") } }
+                        }
+                    }),
+                );
+                send_json(
+                    writer,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+                );
+            }
+            Some("session/close") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            _ => {}
+        }
+    })));
+
+    // 1. Overflow: 7 sessions with max_sessions_per_shard = 4 spill into 2 shards (4 + 3).
+    let pool = Arc::new(Mutex::new(
+        GenericAcpDaemonPool::with_max_sessions_per_shard(spawner.clone(), 4),
+    ));
+    let grok_spec = acp_spec("grok").unwrap();
+    let mut handles: Vec<PooledAcpSessionHandle> = (0..7)
+        .map(|i| {
+            let mut h = PooledAcpSessionHandle::with_pool(
+                grok_spec,
+                PersistentControls::default(),
+                Arc::clone(&pool),
+                Some(std::path::PathBuf::from("mock-grok")),
+            );
+            let spec = test_transport_spec("grok", Some("/repo-shard"), None);
+            h.spawn(&spec).unwrap_or_else(|e| panic!("spawn {i}: {e}"));
+            h
+        })
+        .collect();
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(pool.lock().unwrap().stats(), (2, 7));
+
+    // Verify wait_for_events_notify wakes up promptly when events arrive.
+    handles[0].write_turn("ping").unwrap();
+    let start = Instant::now();
+    let mut saw_end = false;
+    while start.elapsed() < Duration::from_secs(2) {
+        handles[0].wait_for_events_notify(Duration::from_secs(2));
+        if handles[0]
+            .drain()
+            .iter()
+            .any(|ev| matches!(ev, TransportEvent::TurnEnded))
+        {
+            saw_end = true;
+            break;
+        }
+    }
+    assert!(saw_end);
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    for mut h in handles {
+        h.stop().unwrap();
+    }
+    pool.lock().unwrap().shutdown_all();
+
+    // 2. Draining shard keeps active sibling alive and reaps immediately at leases == 0.
+    let drain_spawner = Arc::new(MockAcpSpawner::new(Arc::new(|frame, writer, _| {
+        let method = frame.get("method").and_then(Value::as_str);
+        let id = frame.get("id").cloned().unwrap_or(Value::Null);
+        match method {
+            Some("initialize") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            Some("session/new") => {
+                send_json(
+                    writer,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "drain-s" } }),
+                );
+            }
+            Some("session/close") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            _ => {}
+        }
+    })));
+    let drain_pool = Arc::new(Mutex::new(
+        GenericAcpDaemonPool::with_max_sessions_per_shard(drain_spawner.clone(), 4),
+    ));
+    let mut s1 = PooledAcpSessionHandle::with_pool(
+        grok_spec,
+        PersistentControls::default(),
+        Arc::clone(&drain_pool),
+        Some(std::path::PathBuf::from("mock-grok")),
+    );
+    s1.spawn(&test_transport_spec("grok", Some("/repo-drain"), None))
+        .unwrap();
+    let key = pool_key_for_spec(grok_spec, Some("/repo-drain"), &[], None);
+    drain_pool.lock().unwrap().mark_draining_for_test(&key);
+
+    // Next session spills onto fresh shard 2 instead of draining shard 1.
+    let mut s2 = PooledAcpSessionHandle::with_pool(
+        grok_spec,
+        PersistentControls::default(),
+        Arc::clone(&drain_pool),
+        Some(std::path::PathBuf::from("mock-grok")),
+    );
+    s2.spawn(&test_transport_spec("grok", Some("/repo-drain"), None))
+        .unwrap();
+    assert_eq!(drain_spawner.spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(drain_pool.lock().unwrap().stats(), (2, 2));
+
+    // Active sibling on draining shard blocks reap; once stopped, draining shard reaps immediately even with 1h TTL.
+    assert_eq!(
+        drain_pool
+            .lock()
+            .unwrap()
+            .reap_idle_daemons(Duration::from_secs(3600)),
+        0
+    );
+    s1.stop().unwrap();
+    assert_eq!(
+        drain_pool
+            .lock()
+            .unwrap()
+            .reap_idle_daemons(Duration::from_secs(3600)),
+        1
+    );
+    assert_eq!(drain_pool.lock().unwrap().stats(), (1, 1));
+    s2.stop().unwrap();
+    drain_pool.lock().unwrap().shutdown_all();
+}

@@ -12,9 +12,10 @@ use super::*;
 use crate::acp::extract_mentions;
 use crate::chat::models::{default_mode, provider_ok};
 use crate::chat::subagents::{
-    emit_swarm_event, provision_subagent_worktree, register_swarm_worker_subagent_run,
-    remembered_provider_defaults, resolve_git_repo_root, set_thread_effort_option,
-    try_remove_clean_worktree, SwarmBoardPost, SwarmChannel, SwarmMember, SwarmState,
+    agent_profile_requires_user_plugins, emit_swarm_event, provision_subagent_worktree,
+    register_swarm_worker_subagent_run, remembered_provider_defaults, resolve_git_repo_root,
+    resolve_subagent_daemon_tier, set_thread_effort_option, try_remove_clean_worktree,
+    SwarmBoardPost, SwarmChannel, SwarmMember, SwarmState,
 };
 use crate::chat::threads::blank_thread;
 use crate::chat::threads::touch;
@@ -190,6 +191,11 @@ pub(super) fn prepare_swarm_member_thread(
     child["workspaceMode"] = json!(workspace_mode);
     if let Some(r) = role_label {
         child["subagentRole"] = json!(r);
+    }
+    if provider.eq_ignore_ascii_case("antigravity") || provider.eq_ignore_ascii_case("agy") {
+        let requires_user_plugins = agent_profile_requires_user_plugins(profile_id);
+        let tier = resolve_subagent_daemon_tier(role_label, None, requires_user_plugins);
+        child["daemonTier"] = json!(tier);
     }
     let sanitized_effort = crate::subagent_settings::sanitize_subagent_effort(
         &provider,

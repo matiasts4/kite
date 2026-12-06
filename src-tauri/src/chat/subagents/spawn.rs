@@ -151,6 +151,103 @@ fn resolve_workspace_id_for_dir(dir: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn resolve_subagent_daemon_tier(
+    role: Option<&str>,
+    explicit_tier: Option<&str>,
+    requires_user_plugins: bool,
+) -> &'static str {
+    if requires_user_plugins
+        || explicit_tier
+            .map(str::trim)
+            .is_some_and(|t| t.eq_ignore_ascii_case("full"))
+    {
+        return "full";
+    }
+    if explicit_tier
+        .map(str::trim)
+        .is_some_and(|t| t.eq_ignore_ascii_case("slim"))
+    {
+        return "slim";
+    }
+    let Some(normalized_role) = role
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+    else {
+        return "full";
+    };
+    const SLIM_ROLE_KEYWORDS: [&str; 10] = [
+        "research",
+        "review",
+        "verifier",
+        "verify",
+        "audit",
+        "explore",
+        "search",
+        "lint",
+        "check",
+        "triage",
+    ];
+    if SLIM_ROLE_KEYWORDS
+        .iter()
+        .any(|kw| normalized_role.contains(kw))
+    {
+        "slim"
+    } else {
+        "full"
+    }
+}
+
+fn is_builtin_kite_plugin_id(id: &str) -> bool {
+    matches!(
+        id.trim().to_ascii_lowercase().as_str(),
+        "kite-dispatch"
+            | "dispatch"
+            | "kite-ctx"
+            | "ctx"
+            | "kite-tasks"
+            | "tasks"
+            | "kite-diff"
+            | "diff"
+            | "swarm"
+    )
+}
+
+pub(crate) fn agent_profile_requires_user_plugins(agent_id: Option<&str>) -> bool {
+    let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let profile = crate::persist::agents()
+        .lock()
+        .ok()
+        .and_then(|list| list.iter().find(|a| a.id == aid).cloned());
+    let Some(profile) = profile else {
+        return false;
+    };
+    let disabled = crate::plugins::normalize_disabled_plugins(&profile.disabled_plugin_ids);
+    if disabled.iter().any(|id| id == "*" || id == "all") {
+        return false;
+    }
+    let discovered = crate::plugin_runtime::cached_discovered_plugins();
+    let user_plugins: Vec<_> = discovered
+        .iter()
+        .filter(|plugin| {
+            plugin.enabled
+                && !is_builtin_kite_plugin_id(&plugin.dir_id)
+                && !is_builtin_kite_plugin_id(&plugin.name)
+        })
+        .collect();
+    if !user_plugins.is_empty() {
+        return user_plugins.iter().any(|plugin| {
+            !crate::plugins::is_plugin_disabled(&disabled, &plugin.dir_id)
+                && !crate::plugins::is_plugin_disabled(&disabled, &plugin.name)
+        });
+    }
+    // Preserve full customizations for explicit AgentProfile bindings unless
+    // all plugins are disabled or every discovered user plugin is excluded.
+    true
+}
+
 pub fn spawn_child_subagent_thread(
     params: ChildSubagentSpawnParams,
 ) -> Result<ChildSubagentSpawnResult, String> {
@@ -295,6 +392,15 @@ pub fn spawn_child_subagent_thread(
     }
     if let Some(ref role) = params.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         child["subagentRole"] = json!(role);
+    }
+    if provider.eq_ignore_ascii_case("antigravity") || provider.eq_ignore_ascii_case("agy") {
+        let requires_user_plugins = agent_profile_requires_user_plugins(profile_id);
+        let tier = resolve_subagent_daemon_tier(
+            params.role.as_deref(),
+            None,
+            requires_user_plugins,
+        );
+        child["daemonTier"] = json!(tier);
     }
     let workspace_mode = match params.workspace_mode.trim().to_ascii_lowercase().as_str() {
         "share" | "shared" | "worktree" => "share".to_string(),

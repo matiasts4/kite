@@ -292,6 +292,22 @@ pub fn select_persistent_transport_with_connection(
     connection_id: Option<String>,
     controls: PersistentControls,
 ) -> Result<SelectedTransport, String> {
+    select_persistent_transport_with_options(
+        driver,
+        connection_id,
+        crate::chat::persistent::antigravity_acp::DaemonTier::Full,
+        controls,
+    )
+}
+
+/// Chooses the lasting transport for a driver with explicit `connection_id`
+/// and Antigravity `DaemonTier` (`Full` vs `Slim`).
+pub fn select_persistent_transport_with_options(
+    driver: &str,
+    connection_id: Option<String>,
+    daemon_tier: crate::chat::persistent::antigravity_acp::DaemonTier,
+    controls: PersistentControls,
+) -> Result<SelectedTransport, String> {
     let declared = declaration(driver)
         .ok_or_else(|| format!("{driver} has no driver declaration in this build"))?;
     if let Some(refusal) = unsupported_wire(driver) {
@@ -320,7 +336,11 @@ pub fn select_persistent_transport_with_connection(
     let transport: Box<dyn SessionTransport> = match kind {
         TransportKind::Antigravity => {
             if is_antigravity_multiplexed(&controls) {
-                Box::new(AgyAcpSessionHandle::new(controls).with_connection_id(connection_id))
+                Box::new(
+                    AgyAcpSessionHandle::new(controls)
+                        .with_connection_id(connection_id)
+                        .with_tier(daemon_tier),
+                )
             } else {
                 Box::new(AntigravitySession::new(controls))
             }

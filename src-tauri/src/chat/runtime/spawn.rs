@@ -13,7 +13,7 @@ use super::pipeline::stream_child;
 use super::settle::finish_run;
 use super::state::{
     emit_notice_item, live_turns, persistent_fallback_notice, persistent_sessions_enabled,
-    select_persistent_transport_with_connection, send_route, session_manager, ManagedSendError,
+    select_persistent_transport_with_options, send_route, session_manager, ManagedSendError,
     SendBinding, SendRoute,
 };
 use super::turn::{
@@ -952,12 +952,23 @@ pub fn launch_provider(
                                     })
                             })
                             .unwrap_or(false);
+                        let daemon_tier = match thread_clone
+                            .get("daemonTier")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                        {
+                            Some(t) if t.eq_ignore_ascii_case("slim") => {
+                                crate::chat::persistent::antigravity_acp::DaemonTier::Slim
+                            }
+                            _ => crate::chat::persistent::antigravity_acp::DaemonTier::Full,
+                        };
                         let mut persistent_permit = None;
                         let outcome = {
                             let connection_id = spec.connection_id.clone();
-                            match select_persistent_transport_with_connection(
+                            match select_persistent_transport_with_options(
                                 &active_provider,
                                 connection_id,
+                                daemon_tier,
                                 controls,
                             ) {
                                 Ok(selected) => {

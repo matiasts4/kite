@@ -34,7 +34,7 @@ pub const API_RETRY_ERROR_SETTLE_GRACE: Duration = Duration::from_secs(120);
 pub const ACTIVE_PRIOR_TASK_LOG_WINDOW: Duration = Duration::from_secs(120);
 pub const ACTIVE_NATIVE_SWARM_WINDOW: Duration = Duration::from_secs(300);
 
-const BACKGROUND_TASK_MARKER: &str = "Tool is running as a background task with task id:";
+pub(crate) const BACKGROUND_TASK_MARKER: &str = "Tool is running as a background task with task id:";
 const INTERRUPTED_TOOL_TEXT: &str = "Interrupted before completion; retried in subsequent steps.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +76,10 @@ pub struct TranscriptCatchupState {
     pub max_projected_step_index: Option<i64>,
     pub last_file_len: u64,
     pub last_modified: Option<SystemTime>,
+    pub cached_steps: Vec<TranscriptStep>,
+    pub read_offset: u64,
+    pub partial_line_tail: String,
+    pub cached_path: Option<PathBuf>,
     pub settled_error_steps: HashSet<i64>,
     pub projected_planner_steps: HashSet<i64>,
     pub emitted_running_tool_steps: HashSet<i64>,
@@ -204,90 +208,170 @@ pub fn read_baseline_max_step_in_dir(logs_dir: &Path) -> Option<i64> {
     parse_transcript_steps(&raw).last().map(|s| s.step_index)
 }
 
-pub fn parse_transcript_steps(raw: &str) -> Vec<TranscriptStep> {
-    let mut steps = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let Some(step_index) = val.get("step_index").and_then(Value::as_i64) else {
-            continue;
-        };
-        let step_type = val
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
-        if step_type.is_empty() {
-            continue;
-        }
-        let status = val
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("DONE")
-            .trim()
-            .to_ascii_uppercase();
-        let created_at_ms = val
-            .get("created_at")
-            .and_then(Value::as_str)
-            .and_then(|s| crate::quota::utils::chrono_parse_rfc3339(s).ok());
-        let error = val
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let raw_content = val
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let content = if matches!(step_type.as_str(), "PLANNER_RESPONSE" | "USER_INPUT") {
-            sanitize_chat_text(raw_content)
-        } else {
-            raw_content.to_string()
-        };
-        let mut tool_calls = Vec::new();
-        if let Some(tcs) = val.get("tool_calls").and_then(Value::as_array) {
-            for tc in tcs {
-                let raw_name = tc
-                    .get("name")
-                    .or_else(|| tc.get("tool_name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if raw_name.is_empty() {
-                    continue;
-                }
-                let args = tc
-                    .get("args")
-                    .or_else(|| tc.get("arguments"))
-                    .or_else(|| tc.get("parameters"))
-                    .or_else(|| tc.get("input"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                tool_calls.push(TranscriptToolCall {
-                    name: raw_name.to_string(),
-                    args,
-                });
-            }
-        }
-        steps.push(TranscriptStep {
-            step_index,
-            step_type,
-            status,
-            created_at_ms,
-            error,
-            content,
-            tool_calls,
-        });
+pub fn parse_transcript_step_line(trimmed: &str) -> Option<TranscriptStep> {
+    if trimmed.is_empty() {
+        return None;
     }
+    let val = serde_json::from_str::<Value>(trimmed).ok()?;
+    let step_index = val.get("step_index").and_then(Value::as_i64)?;
+    let step_type = val
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    if step_type.is_empty() {
+        return None;
+    }
+    let status = val
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("DONE")
+        .trim()
+        .to_ascii_uppercase();
+    let created_at_ms = val
+        .get("created_at")
+        .and_then(Value::as_str)
+        .and_then(|s| crate::quota::utils::chrono_parse_rfc3339(s).ok());
+    let error = val
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let raw_content = val
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let content = if matches!(step_type.as_str(), "PLANNER_RESPONSE" | "USER_INPUT") {
+        sanitize_chat_text(raw_content)
+    } else {
+        raw_content.to_string()
+    };
+    let mut tool_calls = Vec::new();
+    if let Some(tcs) = val.get("tool_calls").and_then(Value::as_array) {
+        for tc in tcs {
+            let raw_name = tc
+                .get("name")
+                .or_else(|| tc.get("tool_name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_name.is_empty() {
+                continue;
+            }
+            let args = tc
+                .get("args")
+                .or_else(|| tc.get("arguments"))
+                .or_else(|| tc.get("parameters"))
+                .or_else(|| tc.get("input"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            tool_calls.push(TranscriptToolCall {
+                name: raw_name.to_string(),
+                args,
+            });
+        }
+    }
+    Some(TranscriptStep {
+        step_index,
+        step_type,
+        status,
+        created_at_ms,
+        error,
+        content,
+        tool_calls,
+    })
+}
+
+pub fn parse_transcript_steps(raw: &str) -> Vec<TranscriptStep> {
+    let mut steps: Vec<TranscriptStep> = raw
+        .lines()
+        .filter_map(|line| parse_transcript_step_line(line.trim()))
+        .collect();
     steps.sort_by_key(|s| s.step_index);
     steps
+}
+
+fn upsert_cached_step(cached_steps: &mut Vec<TranscriptStep>, step: TranscriptStep) {
+    if let Some(last) = cached_steps.last_mut() {
+        if last.step_index < step.step_index {
+            cached_steps.push(step);
+            return;
+        }
+        if last.step_index == step.step_index {
+            *last = step;
+            return;
+        }
+    }
+    match cached_steps.binary_search_by_key(&step.step_index, |s| s.step_index) {
+        Ok(idx) => cached_steps[idx] = step,
+        Err(idx) => cached_steps.insert(idx, step),
+    }
+}
+
+fn read_transcript_incremental(path: &Path, len: u64, state: &mut TranscriptCatchupState) -> bool {
+    if len < state.read_offset || state.cached_path.as_deref() != Some(path) {
+        state.read_offset = 0;
+        state.cached_steps.clear();
+        state.partial_line_tail.clear();
+        state.cached_path = Some(path.to_path_buf());
+    }
+    if len == state.read_offset {
+        return true;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    if file.seek(SeekFrom::Start(state.read_offset)).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    if buf.is_empty() {
+        return true;
+    }
+    let (chunk_str, consumed_bytes): (std::borrow::Cow<'_, str>, usize) = match std::str::from_utf8(&buf) {
+        Ok(s) => (std::borrow::Cow::Borrowed(s), buf.len()),
+        Err(err) if err.error_len().is_none() => {
+            let valid = err.valid_up_to();
+            let s = std::str::from_utf8(&buf[..valid]).unwrap_or("");
+            (std::borrow::Cow::Borrowed(s), valid)
+        }
+        Err(_) => (String::from_utf8_lossy(&buf), buf.len()),
+    };
+    state.read_offset += consumed_bytes as u64;
+    if chunk_str.is_empty() {
+        return true;
+    }
+
+    let combined: std::borrow::Cow<'_, str> = if state.partial_line_tail.is_empty() {
+        chunk_str
+    } else {
+        let mut joined = std::mem::take(&mut state.partial_line_tail);
+        joined.push_str(&chunk_str);
+        std::borrow::Cow::Owned(joined)
+    };
+
+    for segment in combined.split_inclusive('\n') {
+        if segment.ends_with('\n') {
+            if let Some(step) = parse_transcript_step_line(segment.trim()) {
+                upsert_cached_step(&mut state.cached_steps, step);
+            }
+        } else {
+            let trimmed = segment.trim();
+            if !trimmed.is_empty() {
+                if let Some(step) = parse_transcript_step_line(trimmed) {
+                    upsert_cached_step(&mut state.cached_steps, step);
+                } else {
+                    state.partial_line_tail = segment.to_string();
+                }
+            }
+        }
+    }
+    true
 }
 
 pub fn slice_active_turn_steps<'a>(
@@ -1564,6 +1648,7 @@ pub fn poll_transcript_catchup_in_dir(
         && !state.prior_task_log_guard_active
         && !state.native_swarm_guard_active
         && !has_native_swarm_manifest(logs_dir)
+        && state.cached_path.as_deref() == Some(path.as_path())
         && len == state.last_file_len
         && modified == state.last_modified
     {
@@ -1577,30 +1662,41 @@ pub fn poll_transcript_catchup_in_dir(
         };
     }
 
-    let Ok(raw) = fs::read_to_string(&path) else {
+    if !read_transcript_incremental(&path, len, state) {
         return CatchupPollResult {
             projected_updates: false,
             verdict: TranscriptVerdict::NoCatchupNeeded,
         };
-    };
+    }
     state.last_file_len = len;
     state.last_modified = modified;
 
-    let all_steps = parse_transcript_steps(&raw);
-    let turn_slice = slice_active_turn_steps(&all_steps, state.baseline_step_index, turn_started_at_ms);
-    let turn_start_idx = turn_slice.first().map(|s| s.step_index).unwrap_or(i64::MAX);
-    let prior_steps: Vec<&TranscriptStep> = all_steps
-        .iter()
-        .filter(|s| s.step_index < turn_start_idx)
-        .collect();
-    let (mut prior_open_bg, prior_daemon_task_ids) = collect_prior_async_context(&prior_steps);
+    let turn_start_pos = {
+        let slice = slice_active_turn_steps(
+            &state.cached_steps,
+            state.baseline_step_index,
+            turn_started_at_ms,
+        );
+        state.cached_steps.len() - slice.len()
+    };
+    let (analyzed, mut prior_open_bg) = {
+        let turn_slice = &state.cached_steps[turn_start_pos..];
+        let turn_start_idx = turn_slice.first().map(|s| s.step_index).unwrap_or(i64::MAX);
+        let prior_steps: Vec<&TranscriptStep> = state
+            .cached_steps
+            .iter()
+            .filter(|s| s.step_index < turn_start_idx)
+            .collect();
+        let (prior_open_bg, prior_daemon_task_ids) = collect_prior_async_context(&prior_steps);
 
-    let analyzed = analyze_turn_state(
-        turn_slice,
-        last_stdout_step_index,
-        state.catchup_activated,
-        &prior_daemon_task_ids,
-    );
+        let analyzed = analyze_turn_state(
+            turn_slice,
+            last_stdout_step_index,
+            state.catchup_activated,
+            &prior_daemon_task_ids,
+        );
+        (analyzed, prior_open_bg)
+    };
     if analyzed.all_tasks_torndown {
         prior_open_bg.clear();
     } else {
@@ -1646,6 +1742,7 @@ pub fn poll_transcript_catchup_in_dir(
         .projected_step_cursor
         .map_or(floor_step, |prev| prev.max(floor_step));
     state.projected_step_cursor = Some(seed_step);
+    let turn_slice = &state.cached_steps[turn_start_pos..];
     let generic_steps_by_index: HashMap<i64, &TranscriptStep> = turn_slice
         .iter()
         .filter(|s| s.step_type == "GENERIC")
@@ -4039,5 +4136,251 @@ mod tests {
         );
         assert_eq!(res_teardown.verdict, TranscriptVerdict::Completed { step_index: 5 });
         assert!(!state.native_swarm_guard_active);
+    }
+
+    #[test]
+    fn incremental_poll_seeks_from_read_offset_without_rereading_earlier_bytes() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-inc-seek-{uid}");
+        let rid = format!("fb-inc-seek-r-{uid}");
+        let asst_id = format!("fb-inc-seek-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-inc-seek-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+        seed_thread_and_run(&tid, &rid, &asst_id, 1);
+
+        let tpath = dir.join("transcript_full.jsonl");
+        let turn_start_ms = now_ms() - 5_000;
+        let initial = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-05T10:00:00Z", "content": "check" }),
+            json!({ "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [], "content": "First step" }),
+        ]
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        fs::write(&tpath, &initial).unwrap();
+
+        let mut state = TranscriptCatchupState::default();
+        let r1 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            false,
+        );
+        assert_eq!(r1.verdict, TranscriptVerdict::Completed { step_index: 1 });
+        let initial_len = initial.len() as u64;
+        assert_eq!(state.read_offset, initial_len);
+        assert_eq!(state.cached_steps.len(), 2);
+
+        // Overwrite bytes 0..initial_len with spaces of identical byte length while appending step 2.
+        // If poll 2 re-read from offset 0, cached steps 0 and 1 would disappear.
+        let appended = format!(
+            "{}\n",
+            json!({ "step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [], "content": "Appended step" })
+        );
+        let mut combined = " ".repeat(initial.len() - 1);
+        combined.push('\n');
+        combined.push_str(&appended);
+        fs::write(&tpath, &combined).unwrap();
+
+        let r2 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            false,
+        );
+        assert!(r2.projected_updates);
+        assert_eq!(r2.verdict, TranscriptVerdict::Completed { step_index: 2 });
+        assert_eq!(state.read_offset, combined.len() as u64);
+        assert_eq!(
+            state.cached_steps.iter().map(|s| s.step_index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        let asst_text = live_turns()
+            .lock()
+            .unwrap()
+            .runs
+            .get(&rid)
+            .map(|r| r.assistant_text.clone())
+            .unwrap();
+        assert!(asst_text.contains("Appended step"), "got: {asst_text}");
+    }
+
+    #[test]
+    fn incremental_poll_waits_for_split_trailing_jsonl_line_and_handles_crlf() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-inc-split-{uid}");
+        let rid = format!("fb-inc-split-r-{uid}");
+        let asst_id = format!("fb-inc-split-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-inc-split-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+        seed_thread_and_run(&tid, &rid, &asst_id, 1);
+
+        let tpath = dir.join("transcript_full.jsonl");
+        let turn_start_ms = now_ms() - 5_000;
+        let full_step1 = json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [],
+            "content": "Split line ok 🚀"
+        })
+        .to_string();
+        let split_at = full_step1.len() / 2;
+        let part1 = format!(
+            "{}\r\n{}",
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-05T10:00:00Z", "content": "check" }),
+            &full_step1[..split_at]
+        );
+        fs::write(&tpath, &part1).unwrap();
+
+        let mut state = TranscriptCatchupState::default();
+        let r1 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            false,
+        );
+        assert_eq!(r1.verdict, TranscriptVerdict::NoCatchupNeeded);
+        assert!(!r1.projected_updates);
+        assert_eq!(state.cached_steps.len(), 1);
+        assert_eq!(state.read_offset, part1.len() as u64);
+        assert_eq!(state.partial_line_tail, &full_step1[..split_at]);
+
+        let part2 = format!("{part1}{}\r\n", &full_step1[split_at..]);
+        fs::write(&tpath, &part2).unwrap();
+
+        let r2 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            false,
+        );
+        assert!(r2.projected_updates);
+        assert_eq!(r2.verdict, TranscriptVerdict::Completed { step_index: 1 });
+        assert!(state.partial_line_tail.is_empty());
+        assert_eq!(state.read_offset, part2.len() as u64);
+        assert_eq!(
+            state.cached_steps.iter().map(|s| s.step_index).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        let asst_text = live_turns()
+            .lock()
+            .unwrap()
+            .runs
+            .get(&rid)
+            .map(|r| r.assistant_text.clone())
+            .unwrap();
+        assert_eq!(asst_text, "Split line ok 🚀");
+    }
+
+    #[test]
+    fn incremental_poll_resets_cache_and_rereads_on_file_truncation() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-inc-trunc-{uid}");
+        let rid = format!("fb-inc-trunc-r-{uid}");
+        let asst_id = format!("fb-inc-trunc-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-inc-trunc-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+        seed_thread_and_run(&tid, &rid, &asst_id, 1);
+
+        let tpath = dir.join("transcript_full.jsonl");
+        let turn_start_ms = now_ms() - 5_000;
+        let padded = "x".repeat(400);
+        let initial = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "first" }),
+            json!({ "step_index": 1, "type": "GENERIC", "status": "DONE", "content": padded }),
+            json!({ "step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [], "content": "Initial done" }),
+        ]
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        fs::write(&tpath, &initial).unwrap();
+
+        let mut state = TranscriptCatchupState::default();
+        let r1 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            false,
+        );
+        assert_eq!(r1.verdict, TranscriptVerdict::Completed { step_index: 2 });
+        assert_eq!(state.read_offset, initial.len() as u64);
+        assert_eq!(state.cached_steps.len(), 3);
+
+        let truncated = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "reset" }),
+            json!({ "step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [], "content": "Fresh truncated" }),
+        ]
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        assert!((truncated.len() as u64) < state.read_offset);
+        fs::write(&tpath, &truncated).unwrap();
+
+        let r2 = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            false,
+        );
+        assert!(r2.projected_updates);
+        assert_eq!(r2.verdict, TranscriptVerdict::Completed { step_index: 10 });
+        assert_eq!(state.read_offset, truncated.len() as u64);
+        assert!(state.partial_line_tail.is_empty());
+        assert_eq!(
+            state.cached_steps.iter().map(|s| s.step_index).collect::<Vec<_>>(),
+            vec![0, 10]
+        );
     }
 }

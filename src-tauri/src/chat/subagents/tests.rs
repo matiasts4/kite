@@ -4432,3 +4432,374 @@ fn provider_call_and_trajectory_twin_collapse_in_record_dedupe_and_summary() {
     assert_eq!(persisted_summary["subagentCount"], json!(2));
     assert_eq!(persisted_summary["liveSubagentCount"], json!(1));
 }
+
+struct CleanupAgentProfile(String);
+impl Drop for CleanupAgentProfile {
+    fn drop(&mut self) {
+        if let Ok(mut list) = crate::persist::agents().lock() {
+            list.retain(|a| a.id != self.0);
+        }
+    }
+}
+
+struct CleanupTempDir(std::path::PathBuf);
+impl Drop for CleanupTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_test_agent_profile(
+    id: &str,
+    name: &str,
+    engine: &str,
+    disabled_plugin_ids: Vec<String>,
+) -> crate::persist::AgentProfile {
+    crate::persist::AgentProfile {
+        id: id.to_string(),
+        name: name.to_string(),
+        engine: engine.to_string(),
+        purpose: "Tier routing test agent".to_string(),
+        brief: "Test agent profile".to_string(),
+        avatar: None,
+        created_at_unix_ms: 1_700_000_000_000,
+        pinned: false,
+        order: 0,
+        memory_budget: Some(2200),
+        reflection_mode: Some("ask".to_string()),
+        allow_agent_scheduling: Some(true),
+        allow_agent_messaging: Some(true),
+        default_mode: Some("fullAccess".to_string()),
+        default_plan: Some(false),
+        default_model: None,
+        default_provider_options: Vec::new(),
+        place_display_names: Vec::new(),
+        disabled_plugin_ids,
+    }
+}
+
+#[test]
+fn resolve_subagent_daemon_tier_selects_slim_for_scoped_roles_and_full_otherwise() {
+    for role in [
+        "Codebase Researcher",
+        "  researcher  ",
+        "Reviewer",
+        "Code Review",
+        "Verifier",
+        "Verify invariants",
+        "Security Audit",
+        "Codebase Explorer",
+        "Search files",
+        "Lint checker",
+        "Health Check",
+        "Issue Triage",
+    ] {
+        assert_eq!(
+            resolve_subagent_daemon_tier(Some(role), None, false),
+            "slim",
+            "expected slim tier for scoped role {role:?}"
+        );
+        assert_eq!(
+            resolve_subagent_daemon_tier(Some(role), None, true),
+            "full",
+            "expected full tier when user plugins required for role {role:?}"
+        );
+        assert_eq!(
+            resolve_subagent_daemon_tier(Some(role), Some("FULL"), false),
+            "full",
+            "expected explicit full override for role {role:?}"
+        );
+    }
+
+    for role in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("Worker"),
+        Some("Rust Catalog Worker"),
+        Some("Feature Implementer"),
+    ] {
+        assert_eq!(
+            resolve_subagent_daemon_tier(role, None, false),
+            "full",
+            "expected conservative full tier for role {role:?}"
+        );
+        assert_eq!(
+            resolve_subagent_daemon_tier(role, Some("  Slim  "), false),
+            "slim",
+            "expected explicit slim override for role {role:?} without user plugins"
+        );
+        assert_eq!(
+            resolve_subagent_daemon_tier(role, Some("slim"), true),
+            "full",
+            "user plugin requirement must override slim for role {role:?}"
+        );
+    }
+}
+
+#[test]
+fn agent_profile_requires_user_plugins_checks_profile_and_disabled_plugins() {
+    assert!(!agent_profile_requires_user_plugins(None));
+    assert!(!agent_profile_requires_user_plugins(Some("   ")));
+    assert!(!agent_profile_requires_user_plugins(Some(
+        "nonexistent-profile-id"
+    )));
+
+    let enabled_id = format!("agent-tier-enabled-{}", uuid::Uuid::new_v4().simple());
+    let disabled_all_id = format!("agent-tier-disabled-{}", uuid::Uuid::new_v4().simple());
+    let _c1 = CleanupAgentProfile(enabled_id.clone());
+    let _c2 = CleanupAgentProfile(disabled_all_id.clone());
+
+    {
+        let mut list = crate::persist::agents().lock().unwrap();
+        list.push(make_test_agent_profile(
+            &enabled_id,
+            "Plugin Enabled Agent",
+            "antigravity",
+            Vec::new(),
+        ));
+        list.push(make_test_agent_profile(
+            &disabled_all_id,
+            "Plugin Disabled Agent",
+            "antigravity",
+            vec!["*".to_string()],
+        ));
+    }
+
+    assert!(agent_profile_requires_user_plugins(Some(&enabled_id)));
+    assert!(!agent_profile_requires_user_plugins(Some(&disabled_all_id)));
+}
+
+#[test]
+fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
+    let profile_id = format!("agent-sub-tier-{}", uuid::Uuid::new_v4().simple());
+    let disabled_profile_id = format!("agent-sub-noplug-{}", uuid::Uuid::new_v4().simple());
+    let _cp1 = CleanupAgentProfile(profile_id.clone());
+    let _cp2 = CleanupAgentProfile(disabled_profile_id.clone());
+    {
+        let mut list = crate::persist::agents().lock().unwrap();
+        list.push(make_test_agent_profile(
+            &profile_id,
+            "Plugin Bound Reviewer",
+            "antigravity",
+            Vec::new(),
+        ));
+        list.push(make_test_agent_profile(
+            &disabled_profile_id,
+            "Plugin Free Researcher",
+            "antigravity",
+            vec!["all".to_string()],
+        ));
+    }
+
+    let slim_spawn = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Codebase Researcher".to_string()),
+        agent_id: None,
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: None,
+        task: "Inspect daemon tier".to_string(),
+    })
+    .expect("spawn slim antigravity subagent");
+    let _ct1 = CleanupThread(slim_spawn.child_thread_id.clone());
+
+    let agy_alias_spawn = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("agy".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Verifier".to_string()),
+        agent_id: None,
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: None,
+        task: "Verify agy alias slim tier".to_string(),
+    })
+    .expect("spawn slim agy alias subagent");
+    let _ct2 = CleanupThread(agy_alias_spawn.child_thread_id.clone());
+
+    let worker_spawn = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Worker".to_string()),
+        agent_id: None,
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: None,
+        task: "General implementation task".to_string(),
+    })
+    .expect("spawn full worker subagent");
+    let _ct3 = CleanupThread(worker_spawn.child_thread_id.clone());
+
+    let plugin_bound_spawn = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Codebase Researcher".to_string()),
+        agent_id: Some(profile_id.clone()),
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: None,
+        task: "Profile-bound research task".to_string(),
+    })
+    .expect("spawn plugin-bound antigravity subagent");
+    let _ct4 = CleanupThread(plugin_bound_spawn.child_thread_id.clone());
+
+    let plugin_disabled_spawn = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        effort: None,
+        role: Some("Codebase Researcher".to_string()),
+        agent_id: Some(disabled_profile_id.clone()),
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: None,
+        task: "Plugin-disabled profile research task".to_string(),
+    })
+    .expect("spawn plugin-disabled antigravity subagent");
+    let _ct5 = CleanupThread(plugin_disabled_spawn.child_thread_id.clone());
+
+    let grok_spawn = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+        parent_thread_id: None,
+        provider: Some("grok".to_string()),
+        model: Some("grok-3-mini".to_string()),
+        effort: None,
+        role: Some("Codebase Researcher".to_string()),
+        agent_id: None,
+        mode: None,
+        workspace_mode: "inherit".to_string(),
+        fallback_cwd: None,
+        task: "Non-antigravity subagent".to_string(),
+    })
+    .expect("spawn grok subagent");
+    let _ct6 = CleanupThread(grok_spawn.child_thread_id.clone());
+
+    let all = threads().lock().unwrap();
+    let get_tier = |tid: &str| -> Option<String> {
+        all.iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t.get("daemonTier"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    assert_eq!(get_tier(&slim_spawn.child_thread_id).as_deref(), Some("slim"));
+    assert_eq!(get_tier(&agy_alias_spawn.child_thread_id).as_deref(), Some("slim"));
+    assert_eq!(get_tier(&worker_spawn.child_thread_id).as_deref(), Some("full"));
+    assert_eq!(
+        get_tier(&plugin_bound_spawn.child_thread_id).as_deref(),
+        Some("full")
+    );
+    assert_eq!(
+        get_tier(&plugin_disabled_spawn.child_thread_id).as_deref(),
+        Some("slim")
+    );
+    assert_eq!(get_tier(&grok_spawn.child_thread_id), None);
+}
+
+#[test]
+fn swarm_worker_thread_stamps_daemon_tier_for_antigravity() {
+    let coord_id = format!("swarm-tier-coord-{}", uuid::Uuid::new_v4().simple());
+    let temp_dir = std::env::temp_dir().join(format!(
+        "kite-swarm-tier-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let _dir_guard = CleanupTempDir(temp_dir.clone());
+    let _coord_guard = CleanupThread(coord_id.clone());
+
+    let profile_id = format!("swarm-tier-agent-{}", uuid::Uuid::new_v4().simple());
+    let profile_name = format!("Swarm Chartered Researcher {}", uuid::Uuid::new_v4().simple());
+    let _agent_guard = CleanupAgentProfile(profile_id.clone());
+    {
+        let mut list = crate::persist::agents().lock().unwrap();
+        list.push(make_test_agent_profile(
+            &profile_id,
+            &profile_name,
+            "antigravity",
+            Vec::new(),
+        ));
+    }
+
+    let cwd_str = temp_dir.to_string_lossy().to_string();
+    let mut coord = blank_thread(&coord_id, None, "Swarm Tier Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(cwd_str);
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let noop_launcher = |_cid: &str, _prompt: &str| -> Result<(), String> { Ok(()) };
+
+    let add_worker = |name: &str, provider: &str, role: Option<&str>| {
+        crate::chat::swarm::execute_swarm_action(
+            &crate::dispatch::cli::SwarmCommand::Add {
+                name: name.into(),
+                provider: Some(provider.into()),
+                model: None,
+                effort: None,
+                workspace: Some("inherit".into()),
+                channels: Vec::new(),
+                fork: None,
+                role: role.map(str::to_string),
+                override_stack: false,
+                count: None,
+                tasks: Vec::new(),
+                system_role: None,
+                brief: format!("Task for {name}"),
+            },
+            &coord_addr,
+            Some(&cwd_str),
+            Some(&noop_launcher),
+        )
+        .unwrap();
+    };
+
+    add_worker("researcher", "antigravity", Some("Codebase Researcher"));
+    add_worker("builder", "antigravity", Some("Implementation Worker"));
+    add_worker("chartered", "antigravity", Some(&profile_name));
+    add_worker("grok-auditor", "grok", Some("Audit"));
+
+    let (researcher_id, researcher_tier, builder_id, builder_tier, chartered_id, chartered_tier, grok_id, grok_tier) = {
+        let all = threads().lock().unwrap();
+        let find_member = |name: &str| -> (String, Option<String>) {
+            let thread = all
+                .iter()
+                .find(|t| {
+                    t.get("swarmParentThreadId").and_then(Value::as_str) == Some(coord_id.as_str())
+                        && t.get("swarmMemberName").and_then(Value::as_str) == Some(name)
+                })
+                .expect("swarm member child thread");
+            let id = thread
+                .get("id")
+                .and_then(Value::as_str)
+                .expect("swarm member child thread id")
+                .to_string();
+            let tier = thread
+                .get("daemonTier")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (id, tier)
+        };
+        let (r_id, r_tier) = find_member("researcher");
+        let (b_id, b_tier) = find_member("builder");
+        let (c_id, c_tier) = find_member("chartered");
+        let (g_id, g_tier) = find_member("grok-auditor");
+        (r_id, r_tier, b_id, b_tier, c_id, c_tier, g_id, g_tier)
+    };
+    let _c1 = CleanupThread(researcher_id);
+    let _c2 = CleanupThread(builder_id);
+    let _c3 = CleanupThread(chartered_id);
+    let _c4 = CleanupThread(grok_id);
+
+    assert_eq!(researcher_tier.as_deref(), Some("slim"));
+    assert_eq!(builder_tier.as_deref(), Some("full"));
+    assert_eq!(chartered_tier.as_deref(), Some("full"));
+    assert_eq!(grok_tier, None);
+}
+

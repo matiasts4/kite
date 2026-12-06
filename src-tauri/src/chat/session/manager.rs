@@ -654,6 +654,32 @@ pub fn poll_thread_lockfree(
     Ok((events, record_handle, transport_handle))
 }
 
+/// Waits up to `timeout` for new transport events on `thread_id` without
+/// holding either `Mutex<SessionManager>` or `Mutex<ManagedSession>` across the wait.
+/// Returns `false` if the transport does not expose an event-driven waiter.
+pub fn wait_for_session_events_lockfree(
+    manager: &Mutex<SessionManager>,
+    thread_id: &str,
+    timeout: std::time::Duration,
+) -> bool {
+    let waiter = {
+        let session_arc = {
+            let mgr = lock_manager(manager);
+            mgr.session_handle(thread_id).ok()
+        };
+        let Some(arc) = session_arc else {
+            return false;
+        };
+        let session = lock_session(&arc);
+        session.transport.event_waiter()
+    };
+    let Some(wait_fn) = waiter else {
+        return false;
+    };
+    wait_fn(timeout);
+    true
+}
+
 /// Two-phase lock-free attach + tiered LRU eviction + spawn + write_turn.
 ///
 /// Never holds `Mutex<SessionManager>` across `prepare()`, `update_controls()`,

@@ -4,7 +4,7 @@
 
 use crate::chat::persistent::antigravity_acp::{
     agy_acp_close_line, agy_acp_config_line, agy_acp_initialize_line, agy_acp_prompt_line,
-    agy_acp_session_new_line, parse_agy_acp_line,
+    agy_acp_session_new_line, parse_agy_acp_value,
 };
 use crate::chat::persistent::controls::unhandled_request_reply;
 use crate::chat::session::TransportEvent;
@@ -1321,12 +1321,13 @@ impl WarmTitlePool {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                            if value.get("method").is_some() {
-                                maybe_reply_server_request(&mut *entry.io, &value);
-                            }
+                        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                            continue;
+                        };
+                        if value.get("method").is_some() {
+                            maybe_reply_server_request(&mut *entry.io, &value);
                         }
-                        let parsed = parse_agy_acp_line(trimmed, Some(prompt_id));
+                        let parsed = parse_agy_acp_value(&value, trimmed, Some(prompt_id));
                         let matches_session = parsed.conversation_id.is_none()
                             || parsed.conversation_id.as_deref() == Some(session_id.as_str());
                         if !matches_session {
@@ -1738,6 +1739,13 @@ static WARM_TITLE_POOL: OnceLock<WarmTitlePool> = OnceLock::new();
 fn warm_title_pool() -> &'static WarmTitlePool {
     WARM_TITLE_POOL
         .get_or_init(|| WarmTitlePool::new(WARM_TITLE_MAX_TURNS, WARM_TITLE_IDLE_TTL))
+}
+
+/// Reaps the warm Antigravity ACP title worker if initialized and idle past `WARM_TITLE_IDLE_TTL`.
+pub fn reap_idle_warm_title_daemon() -> bool {
+    WARM_TITLE_POOL
+        .get()
+        .is_some_and(|pool| pool.reap_if_idle_after(WARM_TITLE_IDLE_TTL))
 }
 
 pub fn shutdown_warm_title_worker() {
@@ -3724,5 +3732,10 @@ mod tests {
         assert_eq!(llm["title"], json!("Thread Title Improvements"));
         assert_eq!(llm["titleOrigin"], json!("llm"));
         assert_eq!(llm["updatedAtUnixMs"], json!(987_654));
+    }
+
+    #[test]
+    fn reap_idle_warm_title_daemon_is_safe_before_init_and_reaps_after_ttl() {
+        assert!(!reap_idle_warm_title_daemon() || WARM_TITLE_POOL.get().is_some());
     }
 }

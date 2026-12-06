@@ -209,6 +209,7 @@ struct SessionMailbox {
 #[derive(Default)]
 struct SessionRegistry {
     by_session: HashMap<String, Arc<Mutex<SessionMailbox>>>,
+    notify_by_session: HashMap<String, Arc<Condvar>>,
     prompt_owners: HashMap<u64, String>,
     pre_registered_commands: HashMap<String, Vec<SlashCommandInfo>>,
 }
@@ -251,6 +252,7 @@ struct DaemonSharedState {
     dialect: AcpDialectId,
     next_id: AtomicU64,
     eof: AtomicBool,
+    draining: AtomicBool,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     rpc: Mutex<RpcWaiters>,
     rpc_cv: Condvar,
@@ -266,6 +268,7 @@ impl DaemonSharedState {
             dialect,
             next_id: AtomicU64::new(1),
             eof: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
             writer: Mutex::new(None),
             rpc: Mutex::new(RpcWaiters::default()),
             rpc_cv: Condvar::new(),
@@ -292,6 +295,7 @@ impl fmt::Debug for GenericAcpDaemon {
             .debug_struct("GenericAcpDaemon")
             .field("provider", &self.state.provider_id)
             .field("active_sessions", &self.active_session_count())
+            .field("draining", &self.is_draining())
             .field("eof", &self.is_eof())
             .finish()
     }
@@ -313,6 +317,23 @@ impl GenericAcpDaemon {
         self.state.eof.load(Ordering::SeqCst)
     }
 
+    fn is_draining(&self) -> bool {
+        self.state.draining.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn mark_draining(&self) {
+        self.state.draining.store(true, Ordering::SeqCst);
+    }
+
+    fn lease_count(&self) -> usize {
+        self.state
+            .lifecycle
+            .lock()
+            .map(|lc| lc.leases)
+            .unwrap_or(0)
+    }
+
     fn is_alive(&self) -> bool {
         if self.is_eof() {
             return false;
@@ -325,13 +346,13 @@ impl GenericAcpDaemon {
     }
 
     fn try_acquire_lease(&self) -> bool {
-        if self.is_eof() {
+        if self.is_eof() || self.is_draining() {
             return false;
         }
         let Ok(mut lc) = self.state.lifecycle.lock() else {
             return false;
         };
-        if lc.killed || self.is_eof() {
+        if lc.killed || self.is_eof() || self.is_draining() {
             return false;
         }
         lc.leases += 1;
@@ -368,8 +389,12 @@ impl GenericAcpDaemon {
             .unwrap_or(false)
     }
 
-    fn register_session(&self, session_id: &str) -> Arc<Mutex<SessionMailbox>> {
+    fn register_session_with_cv(
+        &self,
+        session_id: &str,
+    ) -> (Arc<Mutex<SessionMailbox>>, Arc<Condvar>) {
         let mailbox = Arc::new(Mutex::new(SessionMailbox::default()));
+        let event_cv = Arc::new(Condvar::new());
         if let Ok(mut reg) = self.state.sessions.lock() {
             if let Some(cmds) = reg.pre_registered_commands.remove(session_id) {
                 if let Ok(mut mb) = mailbox.lock() {
@@ -378,14 +403,17 @@ impl GenericAcpDaemon {
             }
             reg.by_session
                 .insert(session_id.to_string(), Arc::clone(&mailbox));
+            reg.notify_by_session
+                .insert(session_id.to_string(), Arc::clone(&event_cv));
         }
         self.touch_activity();
-        mailbox
+        (mailbox, event_cv)
     }
 
     fn unregister_session(&self, session_id: &str) {
         if let Ok(mut reg) = self.state.sessions.lock() {
             reg.by_session.remove(session_id);
+            reg.notify_by_session.remove(session_id);
             reg.prompt_owners.retain(|_, owner| owner != session_id);
             reg.pre_registered_commands.remove(session_id);
         }
@@ -634,13 +662,14 @@ impl GenericAcpDaemon {
         if has_sessions {
             return false;
         }
+        let is_draining = self.is_draining();
         let Ok(mut lc) = self.state.lifecycle.lock() else {
             return false;
         };
         if lc.killed || lc.leases > 0 {
             return false;
         }
-        if lc.last_active_at.elapsed() >= idle_timeout {
+        if is_draining || lc.last_active_at.elapsed() >= idle_timeout {
             lc.killed = true;
             true
         } else {
@@ -688,13 +717,19 @@ fn handle_daemon_eof(state: &Arc<DaemonSharedState>) {
         )),
     };
 
-    let mailboxes: Vec<Arc<Mutex<SessionMailbox>>> = state
+    let mailboxes: Vec<(Arc<Mutex<SessionMailbox>>, Option<Arc<Condvar>>)> = state
         .sessions
         .lock()
-        .map(|reg| reg.by_session.values().cloned().collect())
+        .map(|reg| {
+            reg.by_session
+                .iter()
+                .map(|(sid, mb)| (Arc::clone(mb), reg.notify_by_session.get(sid).cloned()))
+                .collect()
+        })
         .unwrap_or_default();
 
-    for mb in mailboxes {
+    for (mb, event_cv) in mailboxes {
+        let mut pushed = false;
         if let Ok(mut guard) = mb.lock() {
             if !guard.exit_emitted {
                 guard.exit_emitted = true;
@@ -705,6 +740,12 @@ fn handle_daemon_eof(state: &Arc<DaemonSharedState>) {
                         error: error.clone(),
                     },
                 );
+                pushed = true;
+            }
+        }
+        if pushed {
+            if let Some(cv) = event_cv {
+                cv.notify_all();
             }
         }
     }
@@ -745,15 +786,18 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
 
                         let prompt_owner = state.sessions.lock().ok().and_then(|mut reg| {
                             let sid = reg.prompt_owners.remove(&id)?;
-                            reg.by_session.get(&sid).cloned()
+                            let mailbox = reg.by_session.get(&sid).cloned()?;
+                            let cv = reg.notify_by_session.get(&sid).cloned();
+                            Some((mailbox, cv))
                         });
-                        if let Some(mailbox) = prompt_owner {
+                        if let Some((mailbox, event_cv)) = prompt_owner {
                             let parsed = parse_acp_line(
                                 trimmed,
                                 Some(id),
                                 state.dialect,
                                 state.provider_id,
                             );
+                            let mut pushed = false;
                             if let Ok(mut mb) = mailbox.lock() {
                                 if mb.in_flight_prompt_id == Some(id) {
                                     mb.in_flight_prompt_id = None;
@@ -762,7 +806,13 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                     mb.prompt_settled = true;
                                     for ev in parsed.events {
                                         push_bounded(&mut mb.events, ev);
+                                        pushed = true;
                                     }
+                                }
+                            }
+                            if pushed {
+                                if let Some(cv) = event_cv {
+                                    cv.notify_all();
                                 }
                             }
                         }
@@ -783,13 +833,14 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                 }
 
                 if let Some(sid) = session_id {
-                    let mailbox = state
-                        .sessions
-                        .lock()
-                        .ok()
-                        .and_then(|reg| reg.by_session.get(&sid).cloned());
-                    if let Some(mailbox) = mailbox {
+                    let target = state.sessions.lock().ok().and_then(|reg| {
+                        let mailbox = reg.by_session.get(&sid).cloned()?;
+                        let cv = reg.notify_by_session.get(&sid).cloned();
+                        Some((mailbox, cv))
+                    });
+                    if let Some((mailbox, event_cv)) = target {
                         let mut auto_decline_unhandled = false;
+                        let mut pushed = false;
                         if let Ok(mut mb) = mailbox.lock() {
                             if mb.in_flight_prompt_id.is_some() {
                                 for ev in parsed.events {
@@ -801,17 +852,24 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
                                         mb.in_flight_prompt_id = None;
                                     }
                                     push_bounded(&mut mb.events, ev);
+                                    pushed = true;
                                 }
                             } else {
                                 for ev in &parsed.events {
                                     if let TransportEvent::AvailableCommands(cmds) = ev {
                                         mb.pending_available_commands = Some(cmds.clone());
+                                        pushed = true;
                                     }
                                 }
                                 auto_decline_unhandled = parsed
                                     .events
                                     .iter()
                                     .any(|ev| matches!(ev, TransportEvent::UnhandledRequest { .. }));
+                            }
+                        }
+                        if pushed {
+                            if let Some(cv) = event_cv {
+                                cv.notify_all();
                             }
                         }
                         if auto_decline_unhandled {
@@ -863,10 +921,20 @@ fn read_daemon_stdout(stdout: Box<dyn Read + Send>, state: Arc<DaemonSharedState
     handle_daemon_eof(&state);
 }
 
-/// Pool of multiplexed ACP daemons keyed by `(provider, cwd, env_fingerprint)`.
+pub const DEFAULT_ACP_MAX_SESSIONS_PER_SHARD: usize = 5;
+
+fn parse_clamped_shard_limit(raw: Option<&str>) -> usize {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(1, 16))
+        .unwrap_or(DEFAULT_ACP_MAX_SESSIONS_PER_SHARD)
+}
+
+/// Pool of multiplexed ACP daemons keyed by `(provider, cwd, env_fingerprint)`
+/// with bounded per-shard concurrency and graceful draining.
 pub struct GenericAcpDaemonPool {
-    daemons: HashMap<AcpPoolKey, Arc<GenericAcpDaemon>>,
+    daemons: HashMap<AcpPoolKey, Vec<Arc<GenericAcpDaemon>>>,
     spawner: Arc<dyn AcpProcessSpawner>,
+    max_sessions_per_shard: usize,
 }
 
 impl fmt::Debug for GenericAcpDaemonPool {
@@ -876,6 +944,7 @@ impl fmt::Debug for GenericAcpDaemonPool {
             .debug_struct("GenericAcpDaemonPool")
             .field("active_daemons", &daemons)
             .field("active_sessions", &sessions)
+            .field("max_sessions_per_shard", &self.max_sessions_per_shard)
             .finish()
     }
 }
@@ -892,9 +961,27 @@ impl GenericAcpDaemonPool {
     }
 
     pub fn with_spawner(spawner: Arc<dyn AcpProcessSpawner>) -> Self {
+        let max_sessions_per_shard = parse_clamped_shard_limit(
+            std::env::var("KITE_ACP_MAX_SESSIONS_PER_SHARD")
+                .ok()
+                .as_deref(),
+        );
         Self {
             daemons: HashMap::new(),
             spawner,
+            max_sessions_per_shard,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_max_sessions_per_shard(
+        spawner: Arc<dyn AcpProcessSpawner>,
+        max_sessions_per_shard: usize,
+    ) -> Self {
+        Self {
+            daemons: HashMap::new(),
+            spawner,
+            max_sessions_per_shard: max_sessions_per_shard.clamp(1, 16),
         }
     }
 
@@ -902,10 +989,12 @@ impl GenericAcpDaemonPool {
     pub fn stats(&self) -> (usize, usize) {
         let mut daemon_count = 0usize;
         let mut session_count = 0usize;
-        for daemon in self.daemons.values() {
-            if daemon.is_alive() {
-                daemon_count += 1;
-                session_count += daemon.active_session_count();
+        for shards in self.daemons.values() {
+            for daemon in shards {
+                if daemon.is_alive() {
+                    daemon_count += 1;
+                    session_count += daemon.active_session_count();
+                }
             }
         }
         (daemon_count, session_count)
@@ -915,7 +1004,7 @@ impl GenericAcpDaemonPool {
     pub fn active_keys(&self) -> Vec<AcpPoolKey> {
         self.daemons
             .iter()
-            .filter(|(_, daemon)| daemon.is_alive())
+            .filter(|(_, shards)| shards.iter().any(|d| d.is_alive()))
             .map(|(key, _)| key.clone())
             .collect()
     }
@@ -924,20 +1013,25 @@ impl GenericAcpDaemonPool {
         let mut keys_to_remove = Vec::new();
         let mut to_shutdown = Vec::new();
 
-        for (key, daemon) in &self.daemons {
-            if daemon.try_mark_idle_for_reap(idle_timeout) {
-                keys_to_remove.push(key.clone());
-                to_shutdown.push(Arc::clone(daemon));
-            } else if daemon.is_eof() {
-                let no_leases = daemon
-                    .state
-                    .lifecycle
-                    .lock()
-                    .map(|lc| lc.leases == 0)
-                    .unwrap_or(false);
-                if no_leases && daemon.active_session_count() == 0 {
-                    keys_to_remove.push(key.clone());
+        for (key, shards) in &mut self.daemons {
+            shards.retain(|daemon| {
+                if daemon.try_mark_idle_for_reap(idle_timeout) {
+                    to_shutdown.push(Arc::clone(daemon));
+                    false
+                } else if daemon.is_eof() {
+                    let no_leases = daemon
+                        .state
+                        .lifecycle
+                        .lock()
+                        .map(|lc| lc.leases == 0)
+                        .unwrap_or(false);
+                    !(no_leases && daemon.active_session_count() == 0)
+                } else {
+                    true
                 }
+            });
+            if shards.is_empty() {
+                keys_to_remove.push(key.clone());
             }
         }
 
@@ -948,7 +1042,8 @@ impl GenericAcpDaemonPool {
         to_shutdown
     }
 
-    /// Reaps daemons with `active_sessions == 0` whose idle duration is `>= idle_timeout`.
+    /// Reaps daemons with `active_sessions == 0` whose idle duration is `>= idle_timeout`,
+    /// plus draining/EOF shards with zero leases immediately.
     pub fn reap_idle_daemons(&mut self, idle_timeout: Duration) -> usize {
         let to_shutdown = self.take_idle_or_dead_daemons(idle_timeout);
         let reaped = to_shutdown.len();
@@ -960,7 +1055,11 @@ impl GenericAcpDaemonPool {
 
     /// Shuts down and removes all daemons in this pool.
     pub fn shutdown_all(&mut self) {
-        let all: Vec<Arc<GenericAcpDaemon>> = self.daemons.drain().map(|(_, d)| d).collect();
+        let all: Vec<Arc<GenericAcpDaemon>> = self
+            .daemons
+            .drain()
+            .flat_map(|(_, shards)| shards.into_iter())
+            .collect();
         for daemon in all {
             daemon.shutdown();
         }
@@ -971,33 +1070,65 @@ impl GenericAcpDaemonPool {
         key: &AcpPoolKey,
         spec: &AcpLaunchSpec,
     ) -> (Arc<GenericAcpDaemon>, Arc<dyn AcpProcessSpawner>) {
-        if let Some(existing) = self.daemons.get(key) {
-            if existing.try_acquire_lease() {
-                return (Arc::clone(existing), Arc::clone(&self.spawner));
+        let max_sessions = self.max_sessions_per_shard;
+        if let Some(shards) = self.daemons.get(key) {
+            let mut best_idx: Option<(usize, usize)> = None;
+            for (idx, shard) in shards.iter().enumerate() {
+                if !shard.is_alive() || shard.is_draining() {
+                    continue;
+                }
+                let leases = shard.lease_count();
+                if leases < max_sessions {
+                    match best_idx {
+                        None => best_idx = Some((idx, leases)),
+                        Some((_, best_leases)) if leases < best_leases => {
+                            best_idx = Some((idx, leases));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let Some((idx, _)) = best_idx {
+                if shards[idx].try_acquire_lease() {
+                    return (Arc::clone(&shards[idx]), Arc::clone(&self.spawner));
+                }
             }
         }
         let fresh = GenericAcpDaemon::new_with_lease(spec.id, spec.dialect);
-        self.daemons.insert(key.clone(), Arc::clone(&fresh));
+        self.daemons
+            .entry(key.clone())
+            .or_default()
+            .push(Arc::clone(&fresh));
         (fresh, Arc::clone(&self.spawner))
     }
 
     fn remove_if_same(&mut self, key: &AcpPoolKey, candidate: &Arc<GenericAcpDaemon>) {
-        if self
-            .daemons
-            .get(key)
-            .is_some_and(|current| Arc::ptr_eq(current, candidate))
-        {
-            self.daemons.remove(key);
+        if let Some(shards) = self.daemons.get_mut(key) {
+            shards.retain(|current| !Arc::ptr_eq(current, candidate));
+            if shards.is_empty() {
+                self.daemons.remove(key);
+            }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn age_daemon_idle_for_test(&self, key: &AcpPoolKey, age: Duration) {
-        if let Some(daemon) = self.daemons.get(key) {
-            if let Ok(mut lc) = daemon.state.lifecycle.lock() {
-                if let Some(backdated) = Instant::now().checked_sub(age) {
-                    lc.last_active_at = backdated;
+        if let Some(shards) = self.daemons.get(key) {
+            if let Some(backdated) = Instant::now().checked_sub(age) {
+                for daemon in shards {
+                    if let Ok(mut lc) = daemon.state.lifecycle.lock() {
+                        lc.last_active_at = backdated;
+                    }
                 }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_draining_for_test(&self, key: &AcpPoolKey) {
+        if let Some(shards) = self.daemons.get(key) {
+            for daemon in shards {
+                daemon.mark_draining();
             }
         }
     }
@@ -1084,6 +1215,7 @@ pub struct PooledAcpSessionHandle {
     daemon: Option<Arc<GenericAcpDaemon>>,
     session_id: Option<String>,
     mailbox: Option<Arc<Mutex<SessionMailbox>>>,
+    event_cv: Option<Arc<Condvar>>,
     resume: Arc<Mutex<Option<String>>>,
     stopping: bool,
     spawns: u32,
@@ -1110,6 +1242,7 @@ impl PooledAcpSessionHandle {
             daemon: None,
             session_id: None,
             mailbox: None,
+            event_cv: None,
             resume: Arc::new(Mutex::new(None)),
             stopping: false,
             spawns: 0,
@@ -1125,6 +1258,24 @@ impl PooledAcpSessionHandle {
         let mut handle = Self::with_program(spec, controls, program);
         handle.pool = Some(pool);
         handle
+    }
+
+    /// Blocks up to `timeout` waiting for new transport events to arrive in this
+    /// session's mailbox, returning immediately when events are already queued.
+    pub fn wait_for_events_notify(&self, timeout: Duration) {
+        if self.stopping || timeout.is_zero() {
+            return;
+        }
+        let (Some(mailbox), Some(event_cv)) = (&self.mailbox, &self.event_cv) else {
+            return;
+        };
+        let Ok(guard) = mailbox.lock() else {
+            return;
+        };
+        if !guard.events.is_empty() || guard.pending_available_commands.is_some() {
+            return;
+        }
+        let _ = event_cv.wait_timeout(guard, timeout);
     }
 
     fn target_pool(&self) -> &Mutex<GenericAcpDaemonPool> {
@@ -1292,10 +1443,12 @@ impl PooledAcpSessionHandle {
         let Some(daemon) = self.daemon.take() else {
             self.session_id = None;
             self.mailbox = None;
+            self.event_cv = None;
             return;
         };
         let session_id = self.session_id.take();
         self.mailbox = None;
+        self.event_cv = None;
 
         if let Some(sid) = session_id {
             if !daemon.is_eof() {
@@ -1379,23 +1532,23 @@ impl SessionTransport for PooledAcpSessionHandle {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let (session_id, mailbox, open_response) = if let Some(ref handle) = requested_resume {
-            let mailbox = daemon.register_session(handle);
+        let (session_id, mailbox, event_cv, open_response) = if let Some(ref handle) = requested_resume {
+            let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
             let open_id = daemon.alloc_id();
             let open_line = format_session_load_line(open_id, handle, session_cwd);
             match daemon.call_rpc(open_id, &open_line, ACP_HANDSHAKE_TIMEOUT) {
                 Ok(resp) if resp.get("error").is_none() => {
                     let resolved_sid = session_id_of(&resp).unwrap_or_else(|| handle.clone());
-                    let final_mb = if resolved_sid != *handle {
+                    let (final_mb, final_cv) = if resolved_sid != *handle {
                         daemon.unregister_session(handle);
-                        daemon.register_session(&resolved_sid)
+                        daemon.register_session_with_cv(&resolved_sid)
                     } else {
-                        mailbox
+                        (mailbox, event_cv)
                     };
                     if let Ok(mut mb) = final_mb.lock() {
                         mb.events.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
                     }
-                    (resolved_sid, final_mb, resp)
+                    (resolved_sid, final_mb, final_cv, resp)
                 }
                 Ok(resp) => {
                     daemon.unregister_session(handle);
@@ -1437,8 +1590,8 @@ impl SessionTransport for PooledAcpSessionHandle {
                     self.spec.id
                 ));
             };
-            let mailbox = daemon.register_session(&sid);
-            (sid, mailbox, resp)
+            let (mailbox, event_cv) = daemon.register_session_with_cv(&sid);
+            (sid, mailbox, event_cv, resp)
         };
 
         let (mut available_models, mut available_thought_levels) =
@@ -1472,6 +1625,7 @@ impl SessionTransport for PooledAcpSessionHandle {
         self.daemon = Some(daemon);
         self.session_id = Some(session_id);
         self.mailbox = Some(mailbox);
+        self.event_cv = Some(event_cv);
         self.available_models = available_models;
         self.available_thought_levels = available_thought_levels;
         self.applied_controls = self.controls.clone();
@@ -1662,6 +1816,26 @@ impl SessionTransport for PooledAcpSessionHandle {
 
     fn is_multiplexed(&self) -> bool {
         true
+    }
+
+    fn event_waiter(&self) -> Option<Arc<dyn Fn(Duration) + Send + Sync>> {
+        if self.stopping {
+            return None;
+        }
+        let mailbox = Arc::clone(self.mailbox.as_ref()?);
+        let event_cv = Arc::clone(self.event_cv.as_ref()?);
+        Some(Arc::new(move |timeout: Duration| {
+            if timeout.is_zero() {
+                return;
+            }
+            let Ok(guard) = mailbox.lock() else {
+                return;
+            };
+            if !guard.events.is_empty() || guard.pending_available_commands.is_some() {
+                return;
+            }
+            let _ = event_cv.wait_timeout(guard, timeout);
+        }))
     }
 }
 

@@ -349,7 +349,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     const popoverDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
 
     expect(await within(quotasWrap).findByText('Personal')).toBeInTheDocument();
-    expect(screen.getByTestId('pane-account-pill')).toHaveTextContent('Personal');
+    expect(screen.queryByTestId('pane-account-pill')).toBeNull();
     expect(await within(accountWrap).findByText('personal@kite.local')).toBeInTheDocument();
     expect(within(popoverDialog).getAllByText('personal@kite.local').length).toBeGreaterThanOrEqual(2);
 
@@ -363,7 +363,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     await user.click(activateBtn);
 
     await waitFor(() => {
-      expect(screen.getByTestId('pane-account-pill')).toHaveTextContent('Work');
+      expect(screen.queryByTestId('pane-account-pill')).toBeNull();
       expect(within(popoverDialog).getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(2);
     });
     expect(await within(accountWrap).findByText('work@kite.local')).toBeInTheDocument();

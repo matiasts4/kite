@@ -1,5 +1,4 @@
 import React, { useRef } from 'react';
-import { Sparkles } from 'lucide-react';
 import type { AgentEngineDescriptor, PaneOccupant } from './types';
 import {
   SquareTerminalIcon,
@@ -12,7 +11,6 @@ import {
 } from './codeIcons';
 import { BrandLogo } from '../views/agents/engineMetadata';
 import { CodePaneActionsMenu, CodePaneNewMenu } from './CodePaneMenu';
-import { useAccountVault } from '../../lib/accounts/useAccountVault';
 
 export interface CodePaneHeaderProps {
   nodeId: string;
@@ -83,30 +81,11 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
   onTerminalCommand,
   onResumePrevious,
   onDragGripPointerDown,
-  onOpenAccountSwitcher,
+  onOpenAccountSwitcher: _onOpenAccountSwitcher,
 }) => {
   const isRenaming = renamingLeafId === nodeId;
   const actionsBtnRef = useRef<HTMLButtonElement | null>(null);
   const newBtnRef = useRef<HTMLButtonElement | null>(null);
-  const paneEngine =
-    occupant.kind === 'terminal'
-      ? (occupant.engine || occupant.runtime?.engine || '').toLowerCase()
-      : '';
-  const isAntigravityTerminal = paneEngine === 'antigravity' || paneEngine === 'agy';
-  const antigravityVault = useAccountVault('antigravity', {
-    autoLoad: isAntigravityTerminal,
-  });
-  const activeAntigravityProfile = isAntigravityTerminal
-    ? antigravityVault.profiles.find((p) => p.isActive)
-    : undefined;
-  const accountAttributionLabel = isAntigravityTerminal
-    ? activeAntigravityProfile?.label ||
-      activeAntigravityProfile?.email ||
-      antigravityVault.unregisteredLiveSession?.email ||
-      antigravityVault.authTelemetry?.cliEmail ||
-      antigravityVault.authTelemetry?.credEmail ||
-      'Account'
-    : null;
   return (
     <header
       className="code-pane-header"
@@ -189,31 +168,6 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
             })()}
             <span className="sr-only">{displayName.replace(/\s*\([^)]*\)\s*$/, '').trim() || displayName}</span>
           </span>
-          {isAntigravityTerminal && accountAttributionLabel && (
-            <button
-              type="button"
-              className="code-pane-account-pill"
-              data-testid="pane-account-pill"
-              title={`Active Antigravity account: ${accountAttributionLabel}. Click to switch`}
-              aria-label={`Active Antigravity account: ${accountAttributionLabel}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (onOpenAccountSwitcher) {
-                  onOpenAccountSwitcher('antigravity');
-                } else if (typeof window !== 'undefined') {
-                  window.dispatchEvent(
-                    new CustomEvent('kite:open-account-switcher', {
-                      detail: { provider: 'antigravity' },
-                    })
-                  );
-                }
-              }}
-            >
-              <Sparkles size={11} aria-hidden="true" />
-              <span>{accountAttributionLabel}</span>
-            </button>
-          )}
         </>
       )}
 

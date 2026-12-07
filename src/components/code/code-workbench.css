@@ -242,7 +242,6 @@
 .code-pane-panel--focused > .code-pane-header .code-pane-identity__name,
 .code-pane-panel--focused > .code-pane-header .code-pane-identity__label { color: var(--text-primary); font-weight: var(--weight-semibold); }
 .code-pane-actions button { width: var(--vl-control-sm, 26px); height: var(--vl-control-sm, 26px); border-radius: var(--vl-radius-sm, 6px); }
-.code-pane-account-pill { height: auto; min-height: 18px; padding: 2px 8px; border-radius: var(--pill-radius); }
 .workspace-empty__header { height: 36px; min-height: 36px; border-bottom: 1px solid var(--separator); padding: 0 10px; }
 
 /* --- CodeHome Welcome Workbench Card --- */

@@ -184,10 +184,51 @@ pub fn should_auto_approve(effective_mode: &str, tool_name: &str) -> bool {
     }
 }
 
+pub fn is_malformed_function_call_message(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("improperly formatted function call")
+        || lower.contains("malformed function call:")
+}
+
+/// Strips raw dumped tool-call `{...}` arguments from malformed function call errors so
+/// embedded model/tool payload words never leak into banners or trigger false keyword matches,
+/// while preserving any trailing `"Retries remaining: N"` indicator.
+pub fn format_malformed_function_call_summary(text: &str) -> String {
+    let trimmed = text.trim();
+    let header_end = trimmed.find('{').unwrap_or(trimmed.len());
+    let header = trimmed[..header_end].trim_end();
+    let tail = trimmed
+        .rfind('}')
+        .map(|idx| &trimmed[idx + 1..])
+        .unwrap_or("");
+    let retries_suffix = tail
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|line| line.to_ascii_lowercase().starts_with("retries remaining:"));
+    let base = if header.is_empty() {
+        "Malformed function call".to_string()
+    } else if header_end < trimmed.len() {
+        format!("{header} (malformed arguments omitted)")
+    } else {
+        header.to_string()
+    };
+    match retries_suffix {
+        Some(retries) => format!("{base} — {retries}"),
+        None => base,
+    }
+}
+
 pub fn classify_turn_failure(exit_code: Option<i32>, stderr: &str, provider: &str) -> Option<TurnFailure> {
     let text = stderr.trim();
     if text.is_empty() && exit_code.unwrap_or(0) == 0 {
         return None;
+    }
+    if is_malformed_function_call_message(text) {
+        return Some(TurnFailure::ProcessError {
+            exit_code,
+            message: bounded(&format_malformed_function_call_summary(text), 400),
+        });
     }
     let lower = text.to_ascii_lowercase();
     if lower.contains("rate limit")

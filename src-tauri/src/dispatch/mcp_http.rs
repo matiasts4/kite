@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
@@ -55,6 +55,89 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+fn should_forward_swarm_wait_to_gui(is_daemon_process: bool, gui_endpoint_exists: bool) -> bool {
+    is_daemon_process && gui_endpoint_exists
+}
+
+fn build_swarm_wait_cli_argv(
+    since: u64,
+    mentions_only: bool,
+    wait_for: &[String],
+    until: Option<&str>,
+    channel: Option<&str>,
+    timeout_ms: u64,
+) -> Vec<String> {
+    let mut argv = vec![
+        "kite".to_string(),
+        "dispatch".to_string(),
+        "swarm".to_string(),
+        "wait".to_string(),
+        "--since".to_string(),
+        since.to_string(),
+        "--mentions-only".to_string(),
+        if mentions_only { "true" } else { "false" }.to_string(),
+    ];
+    if !wait_for.is_empty() {
+        argv.push("--wait-for".to_string());
+        argv.push(wait_for.join(","));
+    }
+    if let Some(mode) = until.filter(|s| !s.trim().is_empty()) {
+        argv.push("--until".to_string());
+        argv.push(mode.to_string());
+    }
+    if let Some(ch) = channel.filter(|s| !s.trim().is_empty()) {
+        argv.push("--channel".to_string());
+        argv.push(ch.to_string());
+    }
+    argv.push("--timeout-ms".to_string());
+    argv.push(timeout_ms.to_string());
+    argv
+}
+
+/// Forwards a loopback CLI command over async Tokio TCP without occupying a blocking thread
+/// on the HTTP hub's small `spawn_blocking` pool. Used by detached `kite-core` so
+/// `kite_swarm action="wait"` wakes on the GUI process's live `SwarmState` and condvar.
+async fn forward_loopback_cli_async_from_file(
+    path: &Path,
+    args: &[String],
+    options: crate::dispatch::cli_wire::LoopbackCallOptions<'_>,
+) -> Option<Value> {
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let file = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let port = file.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+    let token = file.get("token").and_then(Value::as_str).unwrap_or("");
+    if port == 0 || token.is_empty() {
+        return None;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = tokio::time::timeout(
+        Duration::from_millis(400),
+        TcpStream::connect(addr),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let payload = crate::dispatch::cli_wire::build_loopback_request_payload(token, args, options);
+    let mut encoded = serde_json::to_vec(&payload).ok()?;
+    encoded.push(b'\n');
+    stream.write_all(&encoded).await.ok()?;
+    stream.flush().await.ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).await.ok()?;
+    if n == 0 {
+        return None;
+    }
+    serde_json::from_str(line.trim()).ok()
+}
+
+fn jsonrpc_tool_result_from_loopback(id_val: Value, value: &Value) -> Value {
+    let exit = value.get("exit").and_then(Value::as_i64).unwrap_or(1);
+    let raw = serde_json::to_string(value).unwrap_or_default();
+    let text = crate::dispatch::mcp::extract_text_from_cli_output(&raw);
+    jsonrpc_tool_result(id_val, text, exit != 0)
 }
 
 fn bearer_authorized(headers: &HashMap<String, String>, expected_token: &str) -> bool {
@@ -1082,19 +1165,48 @@ async fn dispatch_http_request(
                             .and_then(Value::as_str)
                             .map(|s| s.trim().trim_start_matches('#').to_ascii_lowercase())
                             .filter(|s| !s.is_empty());
-                        let resp = match crate::chat::swarm::wait_swarm_async_with_options(
-                            &from_address,
-                            since,
-                            mentions_only,
-                            timeout_ms,
-                            &wait_for,
-                            until.as_deref(),
-                            channel.as_deref(),
-                        )
-                        .await
-                        {
-                            Ok(text) => jsonrpc_tool_result(id_val, text, false),
-                            Err(err) => jsonrpc_tool_result(id_val, err.code(), true),
+                        let gui_endpoint = crate::dispatch::cli_wire::gui_endpoint_path();
+                        let forwarded = if should_forward_swarm_wait_to_gui(
+                            crate::persist::is_daemon_process(),
+                            gui_endpoint.is_file(),
+                        ) {
+                            let argv = build_swarm_wait_cli_argv(
+                                since,
+                                mentions_only,
+                                &wait_for,
+                                until.as_deref(),
+                                channel.as_deref(),
+                                timeout_ms,
+                            );
+                            let options = crate::dispatch::cli_wire::LoopbackCallOptions {
+                                from_override: Some(from_address.as_str()),
+                                force_thread_mode: false,
+                                force_multiplexed_daemon: false,
+                                workspace_id_override: resolved_headers.workspace_id_override.as_deref(),
+                                workspace_path_override: resolved_headers.workspace_path_override.as_deref(),
+                            };
+                            forward_loopback_cli_async_from_file(&gui_endpoint, &argv, options).await
+                        } else {
+                            None
+                        };
+                        let resp = if let Some(val) = forwarded {
+                            jsonrpc_tool_result_from_loopback(id_val, &val)
+                        } else {
+                            match crate::chat::swarm::wait_swarm_async_with_options_cwd(
+                                &from_address,
+                                since,
+                                mentions_only,
+                                timeout_ms,
+                                &wait_for,
+                                until.as_deref(),
+                                channel.as_deref(),
+                                resolved_headers.workspace_path_override.as_deref(),
+                            )
+                            .await
+                            {
+                                Ok(text) => jsonrpc_tool_result(id_val, text, false),
+                                Err(err) => jsonrpc_tool_result(id_val, err.code(), true),
+                            }
                         };
                         return write_json_response(stream, 200, "OK", &[], &resp, keep_alive)
                             .await;
@@ -2348,5 +2460,109 @@ mod tests {
                 id != Some(swarm_tid.as_str()) && id != Some(standalone_tid.as_str())
             });
         }
+    }
+
+    #[test]
+    fn swarm_wait_detached_daemon_forwards_async_to_gui_bridge_without_blocking() {
+        assert!(should_forward_swarm_wait_to_gui(true, true));
+        assert!(!should_forward_swarm_wait_to_gui(true, false));
+        assert!(!should_forward_swarm_wait_to_gui(false, true));
+        assert!(!should_forward_swarm_wait_to_gui(false, false));
+
+        let argv = build_swarm_wait_cli_argv(
+            4,
+            true,
+            &["worker-a".to_string(), "worker-b".to_string()],
+            Some("all_settled"),
+            Some("main"),
+            45_000,
+        );
+        assert_eq!(
+            argv,
+            vec![
+                "kite",
+                "dispatch",
+                "swarm",
+                "wait",
+                "--since",
+                "4",
+                "--mentions-only",
+                "true",
+                "--wait-for",
+                "worker-a,worker-b",
+                "--until",
+                "all_settled",
+                "--channel",
+                "main",
+                "--timeout-ms",
+                "45000",
+            ]
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let tmp = std::env::temp_dir().join(format!(
+                "kite-gui-wait-bridge-{}.json",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::write(
+                &tmp,
+                json!({ "port": port, "token": "gui-secret-token" }).to_string(),
+            )
+            .unwrap();
+
+            let server_task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let req: Value = serde_json::from_str(line.trim()).unwrap();
+                assert_eq!(req["token"], "gui-secret-token");
+                assert_eq!(req["from"], "thread:coord-123");
+                assert_eq!(req["workspacePath"], "C:/repo/kite");
+                assert_eq!(req["argv"][2], "swarm");
+                assert_eq!(req["argv"][3], "wait");
+                let reply = json!({
+                    "exit": 0,
+                    "receipt": {
+                        "id": "r-1",
+                        "op": "swarm",
+                        "status": "settled",
+                        "from": "thread:coord-123",
+                        "text": "#6 [#main] @worker-a: @coordinator [done] all green"
+                    }
+                });
+                let mut out = serde_json::to_vec(&reply).unwrap();
+                out.push(b'\n');
+                write_half.write_all(&out).await.unwrap();
+                write_half.flush().await.unwrap();
+            });
+
+            let options = crate::dispatch::cli_wire::LoopbackCallOptions {
+                from_override: Some("thread:coord-123"),
+                force_thread_mode: false,
+                force_multiplexed_daemon: false,
+                workspace_id_override: Some("ws-1"),
+                workspace_path_override: Some("C:/repo/kite"),
+            };
+            let forwarded = forward_loopback_cli_async_from_file(&tmp, &argv, options)
+                .await
+                .expect("async forward to GUI bridge must succeed");
+            server_task.await.unwrap();
+            let _ = std::fs::remove_file(&tmp);
+
+            let tool_resp = jsonrpc_tool_result_from_loopback(json!(99), &forwarded);
+            assert_eq!(tool_resp["result"]["isError"], json!(false));
+            assert_eq!(
+                tool_resp["result"]["content"][0]["text"],
+                json!("#6 [#main] @worker-a: @coordinator [done] all green")
+            );
+        });
     }
 }

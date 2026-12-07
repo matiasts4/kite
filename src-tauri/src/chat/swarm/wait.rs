@@ -269,6 +269,31 @@ pub fn execute_swarm_wait_with_options(
     until: Option<&str>,
     channel: Option<&str>,
 ) -> Result<String, DispatchError> {
+    execute_swarm_wait_with_options_cwd(
+        coord_tid,
+        caller_name,
+        since,
+        mentions_only,
+        timeout_ms,
+        wait_for,
+        until,
+        channel,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_swarm_wait_with_options_cwd(
+    coord_tid: &str,
+    caller_name: &str,
+    since: u64,
+    mentions_only: bool,
+    timeout_ms: u64,
+    wait_for: &[String],
+    until: Option<&str>,
+    channel: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<String, DispatchError> {
     let channel_hub = wait_channel_for(coord_tid);
     let mut wait_guard = Some(CoordinatorWaitGuard::enter(&channel_hub, caller_name));
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -284,7 +309,7 @@ pub fn execute_swarm_wait_with_options(
         };
         {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let (mut state, path) = load_swarm_state(coord_tid, None);
+            let (mut state, path) = load_swarm_state(coord_tid, cwd);
             if let Some((output, head)) = collect_wait_matches(
                 &state,
                 caller_name,
@@ -303,7 +328,7 @@ pub fn execute_swarm_wait_with_options(
         let now = Instant::now();
         if now >= deadline {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let (mut state, path) = load_swarm_state(coord_tid, None);
+            let (mut state, path) = load_swarm_state(coord_tid, cwd);
             if let Some((output, head)) = collect_wait_matches(
                 &state,
                 caller_name,
@@ -370,6 +395,30 @@ pub async fn wait_swarm_async_with_options(
     until: Option<&str>,
     channel: Option<&str>,
 ) -> Result<String, DispatchError> {
+    wait_swarm_async_with_options_cwd(
+        from_address,
+        since,
+        mentions_only,
+        timeout_ms,
+        wait_for,
+        until,
+        channel,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn wait_swarm_async_with_options_cwd(
+    from_address: &str,
+    since: u64,
+    mentions_only: bool,
+    timeout_ms: u64,
+    wait_for: &[String],
+    until: Option<&str>,
+    channel: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<String, DispatchError> {
     let (coord_tid, caller_name) = resolve_caller_scope(from_address)?;
     let channel_hub = wait_channel_for(&coord_tid);
     let mut wait_guard = Some(CoordinatorWaitGuard::enter(&channel_hub, &caller_name));
@@ -381,7 +430,7 @@ pub async fn wait_swarm_async_with_options(
         notified.as_mut().enable();
         {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let (mut state, path) = load_swarm_state(&coord_tid, None);
+            let (mut state, path) = load_swarm_state(&coord_tid, cwd);
             if let Some((output, head)) = collect_wait_matches(
                 &state,
                 &caller_name,
@@ -400,7 +449,7 @@ pub async fn wait_swarm_async_with_options(
         let now = tokio::time::Instant::now();
         if now >= deadline {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let (mut state, path) = load_swarm_state(&coord_tid, None);
+            let (mut state, path) = load_swarm_state(&coord_tid, cwd);
             if let Some((output, head)) = collect_wait_matches(
                 &state,
                 &caller_name,

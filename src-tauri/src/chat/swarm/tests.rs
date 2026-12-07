@@ -3033,4 +3033,82 @@ fn classify_failure_kind_ignores_quota_keywords_inside_malformed_function_call_p
     );
 }
 
+#[test]
+fn wait_swarm_async_with_options_cwd_finds_workspace_swarm_without_hydrated_thread() {
+    let tmp = std::env::temp_dir().join(format!(
+        "kite-swarm-wait-cwd-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let swarms_dir = tmp.join(".kite").join("chat").join("swarms");
+    std::fs::create_dir_all(&swarms_dir).unwrap();
+    let coord_tid = format!("coord-unhydrated-{}", uuid::Uuid::new_v4().simple());
+    let swarm_json = swarms_dir.join(format!("swarm_{coord_tid}.json"));
+    let state = json!({
+        "swarmId": format!("swarm_{coord_tid}"),
+        "title": "Workspace Swarm On Disk",
+        "engine": "kite",
+        "members": [
+            {
+                "name": "worker-1",
+                "role": "sentinel",
+                "systemRole": "worker",
+                "provider": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "workspaceMode": "inherit",
+                "state": "waiting",
+                "channels": ["main"],
+                "brief": "audit",
+                "lastReadSeq": 1,
+                "pendingWake": false,
+                "lastActiveUnixMs": 1000,
+                "lastPostedSeq": 2
+            }
+        ],
+        "posts": [
+            {
+                "seq": 1,
+                "author": "coordinator",
+                "channel": "main",
+                "text": "@worker-1 start",
+                "mentions": ["@worker-1"],
+                "createdAtUnixMs": 1000
+            },
+            {
+                "seq": 2,
+                "author": "worker-1",
+                "channel": "main",
+                "text": "@coordinator [done] verified on disk",
+                "mentions": ["@coordinator"],
+                "createdAtUnixMs": 2000
+            }
+        ],
+        "channels": [{ "name": "main" }]
+    });
+    std::fs::write(&swarm_json, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let addr = format!("thread:{coord_tid}");
+    let cwd_str = tmp.to_string_lossy().to_string();
+    let out = rt
+        .block_on(super::wait::wait_swarm_async_with_options_cwd(
+            &addr,
+            0,
+            true,
+            1_000,
+            &[],
+            Some("all_settled"),
+            None,
+            Some(&cwd_str),
+        ))
+        .expect("wait with workspace cwd should find on-disk swarm state");
+    assert!(
+        out.contains("@coordinator [done] verified on disk"),
+        "expected board post from workspace swarm JSON, got: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 

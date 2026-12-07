@@ -996,7 +996,7 @@ pub fn execute_swarm_action(
         channel,
     } = command
     {
-        return execute_swarm_wait_with_options(
+        return execute_swarm_wait_with_options_cwd(
             &coord_tid,
             &caller_name,
             *since,
@@ -1005,6 +1005,7 @@ pub fn execute_swarm_action(
             wait_for,
             until.as_deref(),
             channel.as_deref(),
+            cwd,
         );
     }
     if let SwarmCommand::Merge { name, cleanup } = command {

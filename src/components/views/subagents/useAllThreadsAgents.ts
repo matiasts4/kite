@@ -17,11 +17,17 @@ import type { AgentProfile, Workspace } from '../../../types';
 import { engineDisplayNames, type ChatThreadSummary } from '../../sidebar/types';
 import type { ChatSubagentEventPayload } from '../chat/hooks/useSubagentEvents';
 import type { LiveChatRun } from '../chat/types';
+import {
+  isThreadActiveInCurrentSession,
+  recordSessionThreadActivity,
+  subscribeSessionThreadActivity,
+} from '../../../lib/sessionThreadActivity';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import { isRunActive, isRunBlocked } from './subagentInspectorHelpers';
 
 export type AllThreadsEntryKind = 'thread' | 'agent-chat' | 'terminal';
 export type AllThreadsEntryStatus = 'running' | 'waiting' | 'unread' | 'error' | 'idle';
+export type AllThreadsHistoryScope = 'session' | 'all';
 
 export interface AllThreadsAgentEntry {
   id: string;
@@ -247,6 +253,7 @@ export function focusAllThreadsEntry(entry: AllThreadsAgentEntry): void {
     return;
   }
   if (entry.kind === 'agent-chat' && entry.threadId) {
+    recordSessionThreadActivity(entry.threadId);
     window.dispatchEvent(
       new CustomEvent('kite:select-thread', {
         detail: {
@@ -259,6 +266,7 @@ export function focusAllThreadsEntry(entry: AllThreadsAgentEntry): void {
     return;
   }
   if (entry.threadId) {
+    recordSessionThreadActivity(entry.threadId);
     window.dispatchEvent(
       new CustomEvent('kite:select-thread', {
         detail: { threadId: entry.threadId },
@@ -283,6 +291,14 @@ export function useAllThreadsAgents({
     Record<string, boolean>
   >({});
   const [loading, setLoading] = useState(false);
+  const [historyScope, setHistoryScope] = useState<AllThreadsHistoryScope>('session');
+  const [sessionActivityVersion, setSessionActivityVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeSessionThreadActivity(() => {
+      setSessionActivityVersion((v) => v + 1);
+    });
+  }, []);
 
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -575,7 +591,7 @@ export function useAllThreadsAgents({
     return map;
   }, [workspaces]);
 
-  const entries = useMemo<AllThreadsAgentEntry[]>(() => {
+  const allEntries = useMemo<AllThreadsAgentEntry[]>(() => {
     const liveByThread = new Map<string, LiveChatRun>();
     for (const run of liveRuns) {
       if (run?.threadId) {
@@ -800,6 +816,27 @@ export function useAllThreadsAgents({
     workspaceNameById,
   ]);
 
+  const sessionEntries = useMemo<AllThreadsAgentEntry[]>(() => {
+    void sessionActivityVersion;
+    return allEntries.filter((entry) => {
+      if (entry.kind === 'terminal') return true;
+      if (
+        entry.status === 'running' ||
+        entry.status === 'waiting' ||
+        entry.liveSubagentCount > 0 ||
+        entry.waitingSubagentCount > 0
+      ) {
+        return true;
+      }
+      return entry.threadId
+        ? isThreadActiveInCurrentSession(entry.threadId, entry.updatedAtUnixMs)
+        : false;
+    });
+  }, [allEntries, sessionActivityVersion]);
+
+  const entries = historyScope === 'all' ? allEntries : sessionEntries;
+  const historyCount = Math.max(0, allEntries.length - sessionEntries.length);
+
   const counts = useMemo<AllThreadsSummaryCounts>(() => {
     let runningCount = 0;
     let waitingCount = 0;
@@ -864,6 +901,9 @@ export function useAllThreadsAgents({
   return {
     entries,
     counts,
+    historyScope,
+    setHistoryScope,
+    historyCount,
     loading,
     refresh,
     setThreadSubagentsExpanded,

@@ -301,7 +301,36 @@ const ThreadGridCellMotion: React.FC<ThreadGridCellMotionProps> = ({
   );
 };
 
-export const ThreadGrid: React.FC<ThreadGridProps> = ({
+const EMPTY_ATTACHMENTS: ChatAttachment[] = [];
+const EMPTY_DYNAMIC_MODELS: ModelOption[] = [];
+const EMPTY_DYNAMIC_AGENTS: OrchestratorSelection[] = [];
+
+interface CachedLeafPaneCallbacks {
+  onFocus: () => void;
+  onSplit: (axis: ThreadSplitAxis) => void;
+  onSwapPane: () => void;
+  onToggleMaximize: () => void;
+  onClosePane: () => void;
+  onSaveRename: () => void;
+  onChangePrompt: (val: string) => void;
+  onSend: (overridePrompt?: string, planAction?: PlanActionPayload) => Promise<boolean | void> | void;
+  onQueuePrompt: (text: string, attachments?: ChatAttachment[]) => void;
+  onUpdateQueuedRuns: (nextQueue: QueuedRunItem[], removedAttachments?: ChatAttachment[]) => void;
+  onSendNowQueuedRun: (rowId: string) => void;
+  onSteerPrompt: (text: string, attachments?: ChatAttachment[]) => void | Promise<boolean | void>;
+  onSetAttachments: (items: ChatAttachment[]) => void;
+  onStop: () => void;
+  onPickAttachments: (kind?: 'files' | 'folder') => void;
+  onStageFiles: (files: File[]) => void;
+  onStagePaths: (paths: string[]) => void;
+  onRemoveAttachment: (resId: string) => void;
+  onDropdownToggle: (type: 'provider' | 'model' | 'mode') => void;
+  onUpdateConfig: (patch: Parameters<ThreadGridProps['onUpdateConfig']>[1]) => void;
+  onApprovalDecision: (decision: ApprovalDecision, requestId: string) => void;
+  onChildApprovalDecision: (childThreadId: string, decision: ApprovalDecision, requestId: string) => void;
+}
+
+const ThreadGridInner: React.FC<ThreadGridProps> = ({
   gridThreadIds,
   focusedThreadId,
   splitTree,
@@ -547,6 +576,117 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
     window.addEventListener('pointercancel', handlePointerUp);
   };
 
+  const latestCallbacksRef = React.useRef({
+    onFocusLeaf,
+    onFocusThread,
+    onSplitLeaf,
+    onCloseLeaf,
+    onClosePane,
+    onSwapPane,
+    onToggleMaximizePane,
+    onSaveRename,
+    onChangePrompt,
+    onSend,
+    onQueuePrompt,
+    onUpdateQueuedRuns,
+    onSendNowQueuedRun,
+    onSteerPrompt,
+    onSetAttachments,
+    onStop,
+    onPickAttachments,
+    onStageFiles,
+    onStagePaths,
+    onRemoveAttachment,
+    onDropdownToggle,
+    onUpdateConfig,
+    onApprovalDecision,
+  });
+  latestCallbacksRef.current = {
+    onFocusLeaf,
+    onFocusThread,
+    onSplitLeaf,
+    onCloseLeaf,
+    onClosePane,
+    onSwapPane,
+    onToggleMaximizePane,
+    onSaveRename,
+    onChangePrompt,
+    onSend,
+    onQueuePrompt,
+    onUpdateQueuedRuns,
+    onSendNowQueuedRun,
+    onSteerPrompt,
+    onSetAttachments,
+    onStop,
+    onPickAttachments,
+    onStageFiles,
+    onStagePaths,
+    onRemoveAttachment,
+    onDropdownToggle,
+    onUpdateConfig,
+    onApprovalDecision,
+  };
+
+  const leafPaneCallbacksRef = React.useRef<Map<string, CachedLeafPaneCallbacks>>(new Map());
+  React.useEffect(() => {
+    const activeKeys = new Set<string>();
+    for (const leaf of leaves) {
+      if (leaf.threadId) activeKeys.add(`${leaf.id}:${leaf.threadId}`);
+    }
+    for (const key of leafPaneCallbacksRef.current.keys()) {
+      if (!activeKeys.has(key)) {
+        leafPaneCallbacksRef.current.delete(key);
+      }
+    }
+  }, [leaves]);
+
+  const getLeafPaneCallbacks = (leafId: string, tid: string): CachedLeafPaneCallbacks => {
+    const cacheKey = `${leafId}:${tid}`;
+    const existing = leafPaneCallbacksRef.current.get(cacheKey);
+    if (existing) return existing;
+    const created: CachedLeafPaneCallbacks = {
+      onFocus: () => {
+        const c = latestCallbacksRef.current;
+        if (c.onFocusLeaf) c.onFocusLeaf(leafId);
+        else c.onFocusThread(tid);
+      },
+      onSplit: (axis) => latestCallbacksRef.current.onSplitLeaf?.(leafId, axis, null),
+      onSwapPane: () => latestCallbacksRef.current.onSwapPane?.(leafId, 1),
+      onToggleMaximize: () => latestCallbacksRef.current.onToggleMaximizePane?.(leafId),
+      onClosePane: () => {
+        const c = latestCallbacksRef.current;
+        if (c.onCloseLeaf) c.onCloseLeaf(leafId);
+        else c.onClosePane(tid);
+      },
+      onSaveRename: () => latestCallbacksRef.current.onSaveRename(tid),
+      onChangePrompt: (val) => latestCallbacksRef.current.onChangePrompt(tid, val),
+      onSend: (overridePrompt, planAction) =>
+        latestCallbacksRef.current.onSend(tid, overridePrompt, planAction),
+      onQueuePrompt: (text, atts) => latestCallbacksRef.current.onQueuePrompt?.(tid, text, atts),
+      onUpdateQueuedRuns: (nextQueue, removedAtts) =>
+        latestCallbacksRef.current.onUpdateQueuedRuns?.(tid, nextQueue, removedAtts),
+      onSendNowQueuedRun: (rowId) => latestCallbacksRef.current.onSendNowQueuedRun?.(tid, rowId),
+      onSteerPrompt: (text, atts) =>
+        latestCallbacksRef.current.onSteerPrompt
+          ? latestCallbacksRef.current.onSteerPrompt(tid, text, atts)
+          : Promise.resolve(false),
+      onSetAttachments: (items) => latestCallbacksRef.current.onSetAttachments?.(tid, items),
+      onStop: () => latestCallbacksRef.current.onStop(tid),
+      onPickAttachments: (kind) => latestCallbacksRef.current.onPickAttachments(tid, kind),
+      onStageFiles: (files) => latestCallbacksRef.current.onStageFiles(tid, files),
+      onStagePaths: (paths) => latestCallbacksRef.current.onStagePaths(tid, paths),
+      onRemoveAttachment: (resId) => latestCallbacksRef.current.onRemoveAttachment(tid, resId),
+      onDropdownToggle: (type) => latestCallbacksRef.current.onDropdownToggle(tid, type),
+      onUpdateConfig: (patch) => latestCallbacksRef.current.onUpdateConfig(tid, patch),
+      onApprovalDecision: (decision, reqId) =>
+        latestCallbacksRef.current.onApprovalDecision(tid, decision, reqId),
+      onChildApprovalDecision: (childTid, decision, reqId) =>
+        latestCallbacksRef.current.onApprovalDecision(childTid, decision, reqId),
+    };
+    leafPaneCallbacksRef.current.set(cacheKey, created);
+    return created;
+  };
+
   const focusLeafOrThread = (leaf: ThreadSplitLeaf) => {
     if (onFocusLeaf) {
       onFocusLeaf(leaf.id);
@@ -596,8 +736,9 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
     }
 
     const running = Boolean(isRunning[tid]) || thread.status === 'running';
-    const attachments = attachmentsMap[tid] || [];
+    const attachments = attachmentsMap[tid] || EMPTY_ATTACHMENTS;
     const prompt = promptMap[tid] || '';
+    const paneCb = getLeafPaneCallbacks(leaf.id, tid);
 
     return (
       <SingleThreadPane
@@ -617,13 +758,13 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
         prompt={prompt}
         attachments={attachments}
         liveRunsCount={liveRunsCount}
-        dynamicModels={dynamicModelsMap[thread.provider] || []}
+        dynamicModels={dynamicModelsMap[thread.provider] || EMPTY_DYNAMIC_MODELS}
         orchestratorConfig={thread.provider === 'antigravity' ? orchestratorConfig : null}
         catalogState={(() => {
           const state = catalogStateMap?.[thread.provider];
           return state && state !== 'ready' ? state : null;
         })()}
-        dynamicAgents={dynamicAgentsMap?.[thread.provider] || []}
+        dynamicAgents={dynamicAgentsMap?.[thread.provider] || EMPTY_DYNAMIC_AGENTS}
         ensureDynamicAgents={ensureDynamicAgents}
         driverDeclaration={driverDeclarations?.[tid] ?? null}
         session={sessionProjections?.[tid] ?? null}
@@ -634,62 +775,48 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
         titleInput={titleInput}
         showHistoryPopover={showHistoryPopover}
         knownThreadsList={knownThreadsList}
-        onFocus={() => focusLeafOrThread(leaf)}
-        onSplit={
-          onSplitLeaf
-            ? (axis) => onSplitLeaf(leaf.id, axis, null)
-            : undefined
-        }
-        onSwapPane={
-          onSwapPane && isMulti ? () => onSwapPane(leaf.id, 1) : undefined
-        }
+        onFocus={paneCb.onFocus}
+        onSplit={onSplitLeaf ? paneCb.onSplit : undefined}
+        onSwapPane={onSwapPane && isMulti ? paneCb.onSwapPane : undefined}
         onEqualizePanes={
           onEqualizePanes && isMulti ? onEqualizePanes : undefined
         }
         onToggleMaximize={
           onToggleMaximizePane && isMulti
-            ? () => onToggleMaximizePane(leaf.id)
+            ? paneCb.onToggleMaximize
             : undefined
         }
-        onClosePane={() => closeLeafOrThread(leaf)}
+        onClosePane={paneCb.onClosePane}
         onToggleHistory={onToggleHistory}
         onNewThread={onNewThread}
         onSelectHistoryThread={onSelectHistoryThread}
         onPinThread={onPinThread}
         onArchiveThread={onArchiveThread}
         onStartRename={onStartRename}
-        onSaveRename={() => onSaveRename(tid)}
+        onSaveRename={paneCb.onSaveRename}
         onChangeTitleInput={onChangeTitleInput}
         onCancelRename={onCancelRename}
         onRegenerateTitle={onRegenerateTitle}
         regeneratingTitle={Boolean(regeneratingThreadIds?.has(tid))}
         titleRecentlyUpdated={Boolean(recentlyUpdatedTitleIds?.has(tid))}
-        onChangePrompt={(val) => onChangePrompt(tid, val)}
-        onSend={(overridePrompt, planAction) => onSend(tid, overridePrompt, planAction)}
+        onChangePrompt={paneCb.onChangePrompt}
+        onSend={paneCb.onSend}
         onEnsurePersistedThread={onEnsurePersistedThread}
-        onQueuePrompt={onQueuePrompt ? (text, atts) => onQueuePrompt(tid, text, atts) : undefined}
-        onUpdateQueuedRuns={
-          onUpdateQueuedRuns
-            ? (nextQueue, removedAtts) => onUpdateQueuedRuns(tid, nextQueue, removedAtts)
-            : undefined
-        }
-        onSendNowQueuedRun={
-          onSendNowQueuedRun ? (rowId) => onSendNowQueuedRun(tid, rowId) : undefined
-        }
-        onSteerPrompt={onSteerPrompt ? (text, atts) => onSteerPrompt(tid, text, atts) : undefined}
-        onSetAttachments={onSetAttachments ? (items) => onSetAttachments(tid, items) : undefined}
-        onStop={() => onStop(tid)}
+        onQueuePrompt={onQueuePrompt ? paneCb.onQueuePrompt : undefined}
+        onUpdateQueuedRuns={onUpdateQueuedRuns ? paneCb.onUpdateQueuedRuns : undefined}
+        onSendNowQueuedRun={onSendNowQueuedRun ? paneCb.onSendNowQueuedRun : undefined}
+        onSteerPrompt={onSteerPrompt ? paneCb.onSteerPrompt : undefined}
+        onSetAttachments={onSetAttachments ? paneCb.onSetAttachments : undefined}
+        onStop={paneCb.onStop}
         onStopThread={onStop}
-        onPickAttachments={(kind) => onPickAttachments(tid, kind)}
-        onStageFiles={(files) => onStageFiles(tid, files)}
-        onStagePaths={(paths) => onStagePaths(tid, paths)}
-        onRemoveAttachment={(resId) => onRemoveAttachment(tid, resId)}
-        onDropdownToggle={(type) => onDropdownToggle(tid, type)}
-        onUpdateConfig={(patch) => onUpdateConfig(tid, patch)}
-        onApprovalDecision={(decision, reqId) => onApprovalDecision(tid, decision, reqId)}
-        onChildApprovalDecision={(childTid, decision, reqId) =>
-          onApprovalDecision(childTid, decision, reqId)
-        }
+        onPickAttachments={paneCb.onPickAttachments}
+        onStageFiles={paneCb.onStageFiles}
+        onStagePaths={paneCb.onStagePaths}
+        onRemoveAttachment={paneCb.onRemoveAttachment}
+        onDropdownToggle={paneCb.onDropdownToggle}
+        onUpdateConfig={paneCb.onUpdateConfig}
+        onApprovalDecision={paneCb.onApprovalDecision}
+        onChildApprovalDecision={paneCb.onChildApprovalDecision}
       />
     );
   };
@@ -855,3 +982,6 @@ export const ThreadGrid: React.FC<ThreadGridProps> = ({
     </div>
   );
 };
+
+export const ThreadGrid = React.memo(ThreadGridInner);
+ThreadGrid.displayName = 'ThreadGrid';

@@ -18,6 +18,29 @@ export interface PollTurnOptions {
   notifyThreadsChanged: () => void;
   reconcileThread?: (threadId: string) => Promise<void> | void;
   consecutiveErrors?: number;
+  isThreadVisible?: (threadId: string) => boolean;
+}
+
+export interface TurnPollTiming {
+  waitMs: number;
+  delayMs: number;
+}
+
+export function resolveTurnPollTiming(
+  threadId: string,
+  isThreadVisible?: (threadId: string) => boolean
+): TurnPollTiming {
+  if (
+    typeof document !== 'undefined' &&
+    (document.hidden ||
+      document.documentElement?.getAttribute('data-window-state') === 'minimized')
+  ) {
+    return { waitMs: 1200, delayMs: 1000 };
+  }
+  if (isThreadVisible && !isThreadVisible(threadId)) {
+    return { waitMs: 1000, delayMs: 350 };
+  }
+  return { waitMs: 350, delayMs: 16 };
 }
 
 const IN_FLIGHT_ITEM_STATUSES = new Set([
@@ -175,8 +198,10 @@ export async function pollTurnUpdates({
   notifyThreadsChanged,
   reconcileThread,
   consecutiveErrors = 0,
+  isThreadVisible,
 }: PollTurnOptions): Promise<void> {
   if (!isMountedRef.current || !activePollRunsRef.current.has(runId)) return;
+  const { waitMs, delayMs } = resolveTurnPollTiming(threadId, isThreadVisible);
   try {
     const pollPromise = invokeCommand<{
       schemaVersion: number;
@@ -208,13 +233,13 @@ export async function pollTurnUpdates({
             threadId,
             runId,
             afterSequence: afterSeq,
-            waitMs: 350,
+            waitMs,
           }
         : {
             runId,
             threadId,
             afterSequence: afterSeq,
-            waitMs: 350,
+            waitMs,
           }
     );
 
@@ -226,7 +251,7 @@ export async function pollTurnUpdates({
       throw new Error(res.error);
     }
 
-    if (res && res.events) {
+    if (res && Array.isArray(res.events) && res.events.length > 0) {
       const priorAppliedSeq = getLastAppliedSeq(activePollRunsRef.current, runId);
       const events = res.events.filter(
         (ev) => typeof ev.sequence !== 'number' || ev.sequence <= 0 || ev.sequence > priorAppliedSeq
@@ -430,9 +455,10 @@ export async function pollTurnUpdates({
               notifyThreadsChanged,
               reconcileThread,
               consecutiveErrors: 0,
+              isThreadVisible,
             });
           }
-        }, hasMore ? 0 : 16);
+        }, hasMore ? 0 : events.length > 0 ? delayMs : Math.max(50, delayMs));
       }
     } else if (res?.finished) {
       console.log(`[ChatSession] Run ${runId} finished without events. Removing poller.`);
@@ -483,9 +509,10 @@ export async function pollTurnUpdates({
             notifyThreadsChanged,
             reconcileThread,
             consecutiveErrors: 0,
+            isThreadVisible,
           });
         }
-      }, 50);
+      }, Math.max(50, delayMs));
     }
   } catch (err) {
     if (!isMountedRef.current || !activePollRunsRef.current.has(runId)) return;
@@ -511,6 +538,7 @@ export async function pollTurnUpdates({
             notifyThreadsChanged,
             reconcileThread,
             consecutiveErrors: nextErrors,
+            isThreadVisible,
           });
         }
       }, backoffMs);

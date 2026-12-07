@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { FolderKanban, Radar, Search } from 'lucide-react';
+import { Columns, FileDiff, FolderKanban, Radar, Search } from 'lucide-react';
 import { usePresence } from '../../motion/usePresence';
 import { MOTION_EXIT_MS } from '../../motion/contract';
 import { surfaceMotion } from '../../motion/standard/surfaces';
@@ -129,7 +129,11 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           }}
         >
           <span className="sidebar-footer__stage-home-left">
-            {stageHomeDef.iconName === 'radar' ? (
+            {stageHomeDef.id === 'agent-board' ? (
+              <Columns size={13} aria-hidden="true" />
+            ) : stageHomeDef.id === 'review-studio' ? (
+              <FileDiff size={13} aria-hidden="true" />
+            ) : stageHomeDef.iconName === 'radar' ? (
               <Radar size={13} aria-hidden="true" />
             ) : (
               <FolderKanban size={13} aria-hidden="true" />

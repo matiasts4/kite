@@ -88,7 +88,10 @@ describe('ThreadRoster live shelves', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'New thread in Kite' }));
+    const workspaceNewBtn = screen.getByRole('button', { name: 'New thread in Kite' });
+    expect(workspaceNewBtn.querySelector('svg.lucide-plus')).toBeInTheDocument();
+    expect(workspaceNewBtn.querySelector('svg.lucide-square-pen')).toBeNull();
+    fireEvent.click(workspaceNewBtn);
 
     expect(onNewChatInWorkspace).toHaveBeenCalledTimes(1);
     expect(onNewChatInWorkspace).toHaveBeenCalledWith('ws');
@@ -825,7 +828,10 @@ describe('ThreadRoster live shelves', () => {
     fireEvent.click(within(toolbar).getByRole('button', { name: 'Add project' }));
     expect(onAddWorkspace).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(within(toolbar).getByRole('button', { name: 'New thread' }));
+    const toolbarNewBtn = within(toolbar).getByRole('button', { name: 'New thread' });
+    expect(toolbarNewBtn.querySelector('svg.lucide-plus')).toBeInTheDocument();
+    expect(toolbarNewBtn.querySelector('svg.lucide-square-pen')).toBeNull();
+    fireEvent.click(toolbarNewBtn);
     expect(onNewChat).toHaveBeenCalledTimes(1);
 
     const filterBtn = within(toolbar).getByRole('button', { name: 'Filter threads' });

@@ -88,8 +88,8 @@
   width: max-content;
   min-width: 200px;
   max-width: 280px;
-  background: var(--glass-overlay-bg, var(--menu-plate));
-  border: 1px solid var(--glass-border, var(--panel-stroke));
+  background: var(--menu-plate, var(--composer, var(--pane, #202020)));
+  border: 1px solid var(--control-stroke, var(--glass-border, var(--panel-stroke)));
   border-radius: var(--card-radius);
   box-shadow: var(--glass-shadow, var(--shadow-overlay));
   padding: 6px;

@@ -160,6 +160,55 @@ describe('SidebarFooter Component', () => {
         />
       );
       expect(screen.queryByTestId('sidebar-stage-home-pill')).not.toBeInTheDocument();
+
+      // Agent Board & Review Studio custom stages also render Stage Home pill
+      act(() => {
+        applyTemplateToDocument({
+          ...DEFAULT_KITE_TEMPLATE,
+          schemaVersion: 2,
+          id: 'agent-kanban',
+          name: 'Agent Board',
+          layout: {
+            ...DEFAULT_KITE_TEMPLATE.layout,
+            stagePreset: 'agent-board',
+          },
+        });
+        window.dispatchEvent(new CustomEvent(TEMPLATE_CHANGED_EVENT));
+      });
+      rerender(
+        <SidebarFooter
+          accountName="Alex"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          activeWorkspaceStage="default"
+        />
+      );
+      expect(screen.getByTestId('sidebar-stage-home-pill')).toHaveTextContent(/Agent Board/i);
+
+      act(() => {
+        applyTemplateToDocument({
+          ...DEFAULT_KITE_TEMPLATE,
+          schemaVersion: 2,
+          id: 'review-studio',
+          name: 'Review Studio',
+          layout: {
+            ...DEFAULT_KITE_TEMPLATE.layout,
+            stagePreset: 'review-studio',
+          },
+        });
+        window.dispatchEvent(new CustomEvent(TEMPLATE_CHANGED_EVENT));
+      });
+      rerender(
+        <SidebarFooter
+          accountName="Alex"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          activeWorkspaceStage="default"
+        />
+      );
+      expect(screen.getByTestId('sidebar-stage-home-pill')).toHaveTextContent(/Review Studio/i);
     } finally {
       window.removeEventListener(OPEN_WORKSPACE_STAGE_EVENT, onStageEvent);
       resetTemplateRuntimeForTests();

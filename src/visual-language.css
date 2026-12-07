@@ -84,6 +84,7 @@ body.kite-app {
   --glass-code-bg: var(--terminal-canvas, #0a0b0e);
   --glass-terminal-bg: var(--terminal-canvas, #0a0b0e);
   --glass-overlay-bg: var(--menu-plate, var(--pane, #1c1c1f));
+  --glass-popover-bg: var(--menu-plate, var(--pane, #1c1c1f));
   --glass-modal-bg: var(--pane, #141416);
   --glass-backdrop-scrim: var(--scrim, rgba(0, 0, 0, 0.56));
   --glass-modal-scrim: var(--scrim, rgba(0, 0, 0, 0.72));
@@ -1589,6 +1590,11 @@ html[data-surface-glass='true'] body.kite-app {
     var(--menu-plate, var(--pane, #1c1c1f)) clamp(68%, calc(var(--theme-surface-opacity, 56%) + 20%), 90%),
     transparent
   );
+  --glass-popover-bg: color-mix(
+    in srgb,
+    var(--menu-plate, var(--pane, #1c1c1f)) clamp(88%, calc(var(--theme-surface-opacity, 56%) + 36%), 96%),
+    transparent
+  );
   --glass-modal-bg: color-mix(
     in srgb,
     var(--pane, #141414) clamp(84%, calc(var(--theme-surface-opacity, 56%) + 32%), 96%),
@@ -1641,6 +1647,11 @@ html[data-surface-glass='true'][data-theme='light'] body.kite-app {
   --glass-elevated-bg: color-mix(
     in srgb,
     var(--composer, #ffffff) clamp(68%, calc(var(--theme-surface-opacity, 56%) + 18%), 92%),
+    transparent
+  );
+  --glass-popover-bg: color-mix(
+    in srgb,
+    var(--menu-plate, #ffffff) clamp(90%, calc(var(--theme-surface-opacity, 56%) + 38%), 97%),
     transparent
   );
   --glass-field-bg: color-mix(
@@ -1969,6 +1980,7 @@ html[data-surface-glass='true'] body.kite-app .chat-turn-rail__card {
 /* Keep New tab menu, sidebar context menus, and non-blurred in-container menus opaque and legible over dock/pane content */
 html[data-surface-glass='true'] body.kite-app .ui-menu.side-panel-add-menu,
 html[data-surface-glass='true'] body.kite-app .ui-menu.sidebar-context-menu,
+html[data-surface-glass='true'] body.kite-app .chat-thread-header__menu,
 html[data-surface-glass='true'] body.kite-app :is(.sidebar, .pane, .right-dock, .code-pane-panel, .app-browser-sidebar, .settings-modal-window, .chat-surface, dialog.ui-sheet) .ui-menu {
   background: var(--menu-plate, var(--composer, var(--pane, #1c1c1f))) !important;
   border-color: var(--control-stroke, var(--glass-border)) !important;

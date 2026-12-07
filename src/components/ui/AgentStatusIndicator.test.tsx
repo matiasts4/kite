@@ -77,10 +77,18 @@ describe('AgentStatusIndicator', () => {
     ]);
 
     const { rerender } = render(<AgentStatusIndicator status="running" size={14} />);
+    const htmlVariants = new Set(['matrix-grid', 'matrix-3x3', 'pulse-aura', 'signal-bars', 'wave-dots']);
     for (const option of AGENT_ACTIVITY_INDICATOR_OPTIONS) {
       rerender(<AgentStatusIndicator status="running" size={14} variant={option.id} />);
       expect(screen.getByTestId('agent-status-indicator')).toHaveAttribute('data-variant', option.id);
-      expect(screen.getByTestId(`agent-activity-${option.id}`)).toBeInTheDocument();
+      const glyph = screen.getByTestId(`agent-activity-${option.id}`);
+      expect(glyph).toBeInTheDocument();
+      expect(glyph).toHaveAttribute('aria-hidden', 'true');
+      if (htmlVariants.has(option.id)) {
+        expect(glyph.tagName).toBe('SPAN');
+      } else {
+        expect(glyph.tagName.toLowerCase()).toBe('svg');
+      }
     }
 
     rerender(<AgentStatusIndicator status="running" size={14} />);

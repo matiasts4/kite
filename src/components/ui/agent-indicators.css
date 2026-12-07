@@ -43,18 +43,30 @@
   overflow: visible;
 }
 
-/* Pulse Aura */
-.agent-activity-pulse-aura__ring,
-.agent-activity-pulse-aura__core {
-  transform-box: fill-box;
-  transform-origin: center;
+/* Pulse Aura (HTML GPU compositor) */
+.agent-activity-pulse-aura {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  contain: strict;
 }
 
 .agent-activity-pulse-aura__ring {
+  position: absolute;
+  inset: 14%;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1.4px solid currentColor;
+  box-sizing: border-box;
   animation: kite-pulse-aura-ring 1.65s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .agent-activity-pulse-aura__core {
+  display: block;
+  width: 34%;
+  height: 34%;
+  border-radius: var(--pill-radius, 9999px);
+  background: currentColor;
   animation: kite-pulse-aura-core 1.65s ease-in-out infinite;
 }
 
@@ -82,9 +94,22 @@
   }
 }
 
-/* Signal Bars */
+/* Signal Bars (HTML GPU compositor) */
+.agent-activity-signal-bars {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18% 14%;
+  box-sizing: border-box;
+  contain: strict;
+}
+
 .agent-activity-signal-bars__bar {
-  transform-box: fill-box;
+  display: block;
+  width: 22%;
+  height: 100%;
+  border-radius: var(--pill-radius, 9999px);
+  background: currentColor;
   transform-origin: center;
   animation: kite-signal-bar 1.05s ease-in-out infinite;
 }
@@ -109,9 +134,22 @@
   }
 }
 
-/* Matrix Grid 2x2 */
+/* Matrix Grid 2x2 (HTML GPU compositor) */
+.agent-activity-matrix-grid {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14%;
+  padding: 15%;
+  box-sizing: border-box;
+  contain: strict;
+}
+
 .agent-activity-matrix-grid__cell {
-  transform-box: fill-box;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 25%;
+  background: currentColor;
   transform-origin: center;
   animation: kite-matrix-cell 1.2s ease-in-out infinite;
 }
@@ -140,13 +178,7 @@
   }
 }
 
-/* Kite Diamond */
-.agent-activity-kite-diamond__frame,
-.agent-activity-kite-diamond__core {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
+/* Kite Diamond (SVG opacity-only; zero fill-box layout thrash) */
 .agent-activity-kite-diamond__frame {
   animation: kite-diamond-frame 1.8s ease-in-out infinite;
 }
@@ -159,11 +191,9 @@
   0%,
   100% {
     opacity: 0.48;
-    transform: scale(0.92);
   }
   50% {
     opacity: 0.96;
-    transform: scale(1.04);
   }
 }
 
@@ -171,17 +201,28 @@
   0%,
   100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
-    opacity: 0.55;
-    transform: scale(0.68);
+    opacity: 0.45;
   }
 }
 
-/* Matrix Grid 3x3 diagonal ripple */
+/* Matrix Grid 3x3 diagonal ripple (HTML GPU compositor) */
+.agent-activity-matrix-3x3 {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12%;
+  padding: 13%;
+  box-sizing: border-box;
+  contain: strict;
+}
+
 .agent-activity-matrix-3x3__cell {
-  transform-box: fill-box;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 24%;
+  background: currentColor;
   transform-origin: center;
   animation: kite-matrix-3x3-cell 1.35s ease-in-out infinite;
 }
@@ -218,9 +259,22 @@
   }
 }
 
-/* Wave Dots horizontal luminous cadence */
+/* Wave Dots horizontal luminous cadence (HTML GPU compositor) */
+.agent-activity-wave-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10%;
+  box-sizing: border-box;
+  contain: strict;
+}
+
 .agent-activity-wave-dots__dot {
-  transform-box: fill-box;
+  display: block;
+  width: 24%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--pill-radius, 9999px);
+  background: currentColor;
   transform-origin: center;
   animation: kite-wave-dot 1.25s ease-in-out infinite;
 }
@@ -245,15 +299,14 @@
   }
 }
 
-/* Radar Sweep precision hairline ring */
-.agent-activity-radar-sweep__track {
-  opacity: 0.2;
-}
-
-.agent-activity-radar-sweep__arc {
-  transform-box: fill-box;
+/* Radar Sweep precision hairline ring (rotates outer <svg> without fill-box) */
+.agent-activity-radar-sweep {
   transform-origin: center;
   animation: kite-radar-sweep 1.05s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.agent-activity-radar-sweep__track {
+  opacity: 0.2;
 }
 
 @keyframes kite-radar-sweep {
@@ -265,10 +318,8 @@
   }
 }
 
-/* Chevron Flow directional pulse */
+/* Chevron Flow directional pulse (SVG opacity-only; zero fill-box layout thrash) */
 .agent-activity-chevron-flow__arm {
-  transform-box: fill-box;
-  transform-origin: center;
   animation: kite-chevron-arm 1.15s ease-in-out infinite;
 }
 
@@ -280,11 +331,9 @@
   0%,
   100% {
     opacity: 0.25;
-    transform: translateX(-0.9px);
   }
   45% {
     opacity: 1;
-    transform: translateX(0.9px);
   }
 }
 
@@ -510,8 +559,6 @@
 }
 
 .agent-avatar--running circle[data-avatar-badge="true"] {
-  transform-box: fill-box;
-  transform-origin: center;
   animation: kite-avatar-beacon 1.6s ease-in-out infinite;
 }
 
@@ -519,11 +566,9 @@
   0%,
   100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
-    opacity: 0.6;
-    transform: scale(0.84);
+    opacity: 0.52;
   }
 }
 
@@ -535,7 +580,7 @@ html[data-window-state='minimized'] .agent-activity-kite-diamond__frame,
 html[data-window-state='minimized'] .agent-activity-kite-diamond__core,
 html[data-window-state='minimized'] .agent-activity-matrix-3x3__cell,
 html[data-window-state='minimized'] .agent-activity-wave-dots__dot,
-html[data-window-state='minimized'] .agent-activity-radar-sweep__arc,
+html[data-window-state='minimized'] .agent-activity-radar-sweep,
 html[data-window-state='minimized'] .agent-activity-chevron-flow__arm,
 html[data-window-state='minimized'] .agent-dot-bounce__dot,
 html[data-window-state='minimized'] .agent-status-attention__ping,
@@ -552,7 +597,7 @@ html[data-window-state='minimized'] .agent-avatar--running circle[data-avatar-ba
   .agent-activity-kite-diamond__core,
   .agent-activity-matrix-3x3__cell,
   .agent-activity-wave-dots__dot,
-  .agent-activity-radar-sweep__arc,
+  .agent-activity-radar-sweep,
   .agent-activity-chevron-flow__arm,
   .agent-dot-bounce__dot,
   .agent-status-attention__ping,

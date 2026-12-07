@@ -11,6 +11,7 @@ export type ThreadSplitActionDetail =
 export interface ThreadGridChangedDetail {
   openThreadIds: string[];
   focusedThreadId: string | null;
+  visiblePaneCount?: number;
 }
 
 let pendingAction: ThreadSplitActionDetail | null = null;
@@ -34,12 +35,13 @@ export function clearPendingThreadSplit(): void {
 
 export function emitThreadGridChanged(
   openThreadIds: string[],
-  focusedThreadId: string | null
+  focusedThreadId: string | null,
+  visiblePaneCount = openThreadIds.length
 ): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
     new CustomEvent<ThreadGridChangedDetail>(THREAD_GRID_CHANGED_EVENT, {
-      detail: { openThreadIds, focusedThreadId },
+      detail: { openThreadIds, focusedThreadId, visiblePaneCount },
     })
   );
 }

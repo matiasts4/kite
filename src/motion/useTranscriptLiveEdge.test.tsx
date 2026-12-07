@@ -24,6 +24,7 @@ function Harness({
   threadId = 'thread-1',
   contentKey,
   followTrigger,
+  overflowPauseMinPx,
   onPauseChange,
 }: {
   mounted: boolean;
@@ -31,15 +32,22 @@ function Harness({
   threadId?: string;
   contentKey?: unknown;
   followTrigger?: unknown;
+  overflowPauseMinPx?: number;
   onPauseChange?: (paused: boolean) => void;
 }) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const atLiveEdgeRef = useRef(edge);
-  const { handleScroll, syncLiveEdge } = useTranscriptLiveEdge(transcriptRef, threadId, atLiveEdgeRef, {
-    contentKey,
-    followTrigger,
-    onPauseChange,
-  });
+  const { handleScroll, scrollToBottom, pauseLiveEdge, syncLiveEdge } = useTranscriptLiveEdge(
+    transcriptRef,
+    threadId,
+    atLiveEdgeRef,
+    {
+      contentKey,
+      followTrigger,
+      overflowPauseMinPx,
+      onPauseChange,
+    },
+  );
   return mounted ? (
     <>
       <div
@@ -51,6 +59,8 @@ function Harness({
         <div className="chat-transcript__column" />
       </div>
       <button type="button" data-testid="sync" onClick={syncLiveEdge} />
+      <button type="button" data-testid="jump-bottom" onClick={scrollToBottom} />
+      <button type="button" data-testid="pause" onClick={pauseLiveEdge} />
     </>
   ) : null;
 }
@@ -318,5 +328,171 @@ describe('useTranscriptLiveEdge', () => {
 
     render(<HiddenHarness />);
     expect(observers).toHaveLength(0);
+  });
+
+  it('holds the live edge across multi-frame programmatic scroll settlement and late scrollHeight expansion', () => {
+    const onPauseChange = vi.fn();
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    let scrollHeight = 600;
+    const clientHeight = 300;
+    let scrollTop = 300;
+
+    const { getByTestId, rerender } = render(
+      <Harness mounted contentKey="k1" onPauseChange={onPauseChange} />,
+    );
+    const scroller = getByTestId('scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Programmatic pin to 1000 -> scrollTop becomes 700
+    scrollHeight = 1000;
+    rerender(<Harness mounted contentKey="k2" onPauseChange={onPauseChange} />);
+    expect(scrollTop).toBe(700);
+
+    // Late layout growth happens BEFORE Chromium flushes the async scroll event
+    scrollHeight = 1350;
+    fireEvent.scroll(scroller);
+
+    // Programmatic guard treats the matching scrollTop as programmatic and catches up to new bottom
+    expect(scrollTop).toBe(1050);
+    expect(onPauseChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('cancels pending programmatic scroll guard immediately on upward wheel input', () => {
+    const onPauseChange = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    let scrollHeight = 600;
+    const clientHeight = 300;
+    let scrollTop = 300;
+
+    const { getByTestId, rerender } = render(
+      <Harness mounted contentKey="k1" onPauseChange={onPauseChange} />,
+    );
+    const scroller = getByTestId('scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    scrollHeight = 1000;
+    rerender(<Harness mounted contentKey="k2" onPauseChange={onPauseChange} />);
+    expect(scrollTop).toBe(700);
+
+    // User wheels upward before the 2-rAF guard clears
+    fireEvent.wheel(scroller, { deltaY: -40 });
+    scrollTop = 200;
+    fireEvent.scroll(scroller);
+    expect(onPauseChange).toHaveBeenLastCalledWith(true);
+
+    // Subsequent growth does not pull the user back down
+    scrollHeight = 1200;
+    rerender(<Harness mounted contentKey="k3" onPauseChange={onPauseChange} />);
+    expect(scrollTop).toBe(200);
+  });
+
+  it('supports pauseLiveEdge and scrollToBottom with stale selection reset and post-paint settle', () => {
+    const onPauseChange = vi.fn();
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    let scrollHeight = 1200;
+    const clientHeight = 300;
+    let scrollTop = 900;
+
+    const { getByTestId, rerender } = render(
+      <Harness mounted contentKey="k1" overflowPauseMinPx={48} onPauseChange={onPauseChange} />,
+    );
+    const scroller = getByTestId('scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Explicit pause (e.g. TurnRail click or Show earlier) pauses live edge
+    fireEvent.click(getByTestId('pause'));
+    expect(onPauseChange).toHaveBeenLastCalledWith(true);
+
+    scrollTop = 100;
+    scrollHeight = 1400;
+    rerender(
+      <Harness mounted contentKey="k2" overflowPauseMinPx={48} onPauseChange={onPauseChange} />,
+    );
+    expect(scrollTop).toBe(100);
+
+    // Even if a stale pointerdown left pointerSelecting active, scrollToBottom clears it and pins
+    fireEvent.pointerDown(scroller);
+    rafQueue.length = 0;
+    fireEvent.click(getByTestId('jump-bottom'));
+    expect(onPauseChange).toHaveBeenLastCalledWith(false);
+    expect(scrollTop).toBe(1100);
+
+    // Late post-paint height increase is picked up by the settle rAF
+    scrollHeight = 1600;
+    while (rafQueue.length > 0) {
+      rafQueue.shift()?.(16);
+    }
+    expect(scrollTop).toBe(1300);
+  });
+
+  it('ignores scroll notifications when clientHeight is zero (hidden layer)', () => {
+    const onPauseChange = vi.fn();
+    let scrollHeight = 1000;
+    let clientHeight = 300;
+    let scrollTop = 700;
+
+    const { getByTestId, rerender } = render(
+      <Harness mounted contentKey="k1" onPauseChange={onPauseChange} />,
+    );
+    const scroller = getByTestId('scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Simulate switching mode layer -> hidden geometry reports clientHeight 0
+    clientHeight = 0;
+    scrollTop = 0;
+    fireEvent.scroll(scroller);
+    expect(onPauseChange).not.toHaveBeenCalledWith(true);
+
+    // Returning to visible mode keeps live edge pinned
+    clientHeight = 300;
+    scrollHeight = 1200;
+    rerender(<Harness mounted contentKey="k2" onPauseChange={onPauseChange} />);
+    expect(scrollTop).toBe(900);
   });
 });

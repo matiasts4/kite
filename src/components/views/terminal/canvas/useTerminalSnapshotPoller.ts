@@ -108,6 +108,7 @@ export interface UseTerminalSnapshotPollerOptions {
   sessionId: string;
   workspaceId?: string | null;
   engine?: string;
+  isFallbackShell?: boolean;
   matrixRef: React.MutableRefObject<CellSnapshot[][]>;
   cursorRef: React.MutableRefObject<CursorSnapshot>;
   alternateScreenRef: React.MutableRefObject<boolean>;
@@ -145,6 +146,7 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
     sessionId,
     workspaceId,
     engine,
+    isFallbackShell = false,
     matrixRef,
     cursorRef,
     alternateScreenRef,
@@ -192,6 +194,8 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
   workspaceIdRef.current = workspaceId;
   const engineRef = useRef(engine);
   engineRef.current = engine;
+  const isFallbackShellRef = useRef(isFallbackShell);
+  isFallbackShellRef.current = isFallbackShell;
   const onScrollbackChangeRef = useRef(options.onScrollbackChange);
   onScrollbackChangeRef.current = options.onScrollbackChange;
   const onViewportMetricsRef = useRef(options.onViewportMetrics);
@@ -446,6 +450,7 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
                 recordTerminalOutput(sessionId, observedText, {
                   workspaceId: workspaceIdRef.current,
                   engine: engineRef.current,
+                  isFallbackShell: isFallbackShellRef.current,
                 });
               } else if (
                 typeof observedBytesBase64 === 'string' &&
@@ -460,6 +465,7 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
                     recordTerminalOutput(sessionId, text, {
                       workspaceId: workspaceIdRef.current,
                       engine: engineRef.current,
+                      isFallbackShell: isFallbackShellRef.current,
                     });
                   }
                 } catch {
@@ -509,6 +515,7 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
               recordTerminalOutput(sessionId, text, {
                 workspaceId: workspaceIdRef.current,
                 engine: engineRef.current,
+                isFallbackShell: isFallbackShellRef.current,
               });
             }
           } catch {

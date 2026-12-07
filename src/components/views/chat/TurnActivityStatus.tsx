@@ -34,6 +34,67 @@ export function WorkingStatus({ line, stage = null }: { line: string; stage?: st
 
 export const TURN_ACTIVITY_CLOCK_INTERVAL_MS = 1000;
 
+const sharedTickerSubscribers = new Set<(nowMs: number) => void>();
+let sharedTickerTimer: number | null = null;
+let sharedVisibilityAttached = false;
+
+function stopSharedTicker(): void {
+  if (sharedTickerTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(sharedTickerTimer);
+    sharedTickerTimer = null;
+  }
+}
+
+function startSharedTicker(): void {
+  if (
+    sharedTickerTimer !== null ||
+    sharedTickerSubscribers.size === 0 ||
+    typeof window === 'undefined' ||
+    (typeof document !== 'undefined' && document.hidden)
+  ) {
+    return;
+  }
+  sharedTickerTimer = window.setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const nowMs = Date.now();
+    for (const cb of sharedTickerSubscribers) {
+      cb(nowMs);
+    }
+  }, TURN_ACTIVITY_CLOCK_INTERVAL_MS);
+}
+
+function handleTickerVisibilityChange(): void {
+  if (typeof document === 'undefined') return;
+  if (document.hidden) {
+    stopSharedTicker();
+  } else {
+    const nowMs = Date.now();
+    for (const cb of sharedTickerSubscribers) {
+      cb(nowMs);
+    }
+    startSharedTicker();
+  }
+}
+
+function subscribeTurnActivityClock(listener: (nowMs: number) => void): () => void {
+  sharedTickerSubscribers.add(listener);
+  if (!sharedVisibilityAttached && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleTickerVisibilityChange);
+    sharedVisibilityAttached = true;
+  }
+  startSharedTicker();
+  return () => {
+    sharedTickerSubscribers.delete(listener);
+    if (sharedTickerSubscribers.size === 0) {
+      stopSharedTicker();
+      if (sharedVisibilityAttached && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleTickerVisibilityChange);
+        sharedVisibilityAttached = false;
+      }
+    }
+  };
+}
+
 export const TurnActivityStatus = memo(function TurnActivityStatus({
   running,
   pendingApproval,
@@ -52,8 +113,8 @@ export const TurnActivityStatus = memo(function TurnActivityStatus({
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running || pendingApproval) return;
-    const timer = window.setInterval(() => setNow(Date.now()), TURN_ACTIVITY_CLOCK_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    setNow(Date.now());
+    return subscribeTurnActivityClock(setNow);
   }, [running, pendingApproval]);
 
   const startUnixMs = useMemo(() => turnStartUnixMs(items), [items]);

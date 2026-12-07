@@ -804,4 +804,68 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
       resetModHostStoreForTests();
     }
   });
+
+  it('renders Galería nav item in standard and icon-rail modes and switches files-first mode cleanly', async () => {
+    const runtime = await import('../lib/templates/templateRuntime');
+    const { DEFAULT_KITE_TEMPLATE } = await import('../lib/templates/templateSchema');
+    const onOpenMarketplace = vi.fn();
+
+    const props = {
+      ...makeProps(),
+      marketplaceOpen: true,
+      onOpenMarketplace,
+    };
+
+    const { rerender } = render(<Sidebar {...props} />);
+    const navBtn = screen.getByTestId('sidebar-nav-marketplace');
+    expect(navBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(navBtn);
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
+
+    // Apply files-first layout (ide-workbench)
+    act(() => {
+      runtime.applyTemplateToDocument({
+        ...DEFAULT_KITE_TEMPLATE,
+        schemaVersion: 2,
+        id: 'ide-workbench',
+        name: 'IDE Workbench',
+        layout: {
+          ...DEFAULT_KITE_TEMPLATE.layout,
+          sidebarPosition: 'left',
+          sidebarMode: 'files-first',
+        },
+      });
+      window.dispatchEvent(new CustomEvent(runtime.TEMPLATE_CHANGED_EVENT));
+    });
+    rerender(<Sidebar {...props} />);
+
+    expect(screen.getByTestId('sidebar-files-explorer-band')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('sidebar-files-to-threads'));
+    expect(screen.queryByTestId('sidebar-files-explorer-band')).not.toBeInTheDocument();
+    const returnFilesBtn = screen.getByTestId('sidebar-threads-to-files');
+    fireEvent.click(returnFilesBtn);
+    expect(screen.getByTestId('sidebar-files-explorer-band')).toBeInTheDocument();
+
+    // Switch to icon-rail mode and confirm Galería icon button still renders
+    act(() => {
+      runtime.applyTemplateToDocument({
+        ...DEFAULT_KITE_TEMPLATE,
+        schemaVersion: 2,
+        id: 'agent-kanban',
+        name: 'Agent Board',
+        layout: {
+          ...DEFAULT_KITE_TEMPLATE.layout,
+          sidebarPosition: 'left',
+          sidebarMode: 'icon-rail',
+        },
+      });
+      window.dispatchEvent(new CustomEvent(runtime.TEMPLATE_CHANGED_EVENT));
+    });
+    rerender(<Sidebar {...props} />);
+
+    const railNavBtn = screen.getByTestId('sidebar-nav-marketplace');
+    expect(railNavBtn).toHaveClass('icon-rail__btn--active');
+    fireEvent.click(railNavBtn);
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(2);
+  });
 });

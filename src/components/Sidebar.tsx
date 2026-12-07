@@ -3,10 +3,13 @@ import { createPortal } from 'react-dom';
 import {
   Archive,
   Clock,
+  Columns,
+  Compass,
+  FileDiff,
   FolderKanban,
+  LayoutGrid,
   Radar,
   Search,
-  SquarePen,
   Users,
 } from 'lucide-react';
 import type { AgentProfile } from '../types';
@@ -32,6 +35,7 @@ import { SidebarTopBarSlot } from './mods/SidebarTopBarSlot';
 import './mods/mods-slots.css';
 import { WorkspaceRoster } from './sidebar/WorkspaceRoster';
 import { SidebarAgentsBand } from './sidebar/SidebarAgentsBand';
+import { SidebarFilesExplorerBand } from './sidebar/SidebarFilesExplorerBand';
 import { ThreadRoster } from './sidebar/ThreadRoster';
 import type { ThreadStatusFilter } from './sidebar/SidebarQuickNav';
 import {
@@ -45,6 +49,7 @@ import {
 import { BrandLogo } from './ui/BrandLogo';
 import { invokeCommand } from '../lib/ipc';
 import { openFileInRightDock } from '../lib/filePreviewNav';
+import { openMarketplace } from '../lib/marketplaceNav';
 import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
 import {
   TEMPLATE_CHANGED_EVENT,
@@ -234,7 +239,12 @@ const SidebarInner: React.FC<
   onRestoreThread,
   onOpenRoutines,
   routinesOpen = false,
+  onOpenCampaigns,
+  campaignsOpen = false,
+  campaignsReadyCount = 0,
   onOpenCommandPalette,
+  marketplaceOpen = false,
+  onOpenMarketplace,
   onOpenTemplates: _onOpenTemplates,
   onOpenRooms,
   onOpenAgentsHub,
@@ -259,6 +269,17 @@ const SidebarInner: React.FC<
   const sidebarPosition = layoutStructure.sidebarPosition;
   const sidebarMode = layoutStructure.sidebarMode;
   const isIconRail = sidebarMode === 'icon-rail';
+  const [filesFirstThreadsOverride, setFilesFirstThreadsOverride] = useState(false);
+
+  useEffect(() => {
+    setFilesFirstThreadsOverride(false);
+  }, [sidebarMode]);
+
+  const showFilesFirstExplorer = sidebarMode === 'files-first' && !filesFirstThreadsOverride;
+  const selectedWorkspaceDisplayName = React.useMemo(
+    () => workspaces.find((ws) => ws.id === selectedWorkspaceId)?.displayName ?? null,
+    [workspaces, selectedWorkspaceId]
+  );
 
   const layoutSeedWidth = React.useMemo(() => {
     if (activeLayoutId === 'default') return SIDEBAR_DEFAULT_WIDTH;
@@ -737,6 +758,30 @@ const SidebarInner: React.FC<
     }
   };
 
+  const handleOpenCampaignsClick = () => {
+    if (onOpenCampaigns) {
+      onOpenCampaigns();
+    } else {
+      window.dispatchEvent(
+        new CustomEvent('kite:op-request', {
+          detail: {
+            reqId: 'sidebar-campaigns',
+            kind: 'navigate-view',
+            payload: { view: 'campaigns' },
+          },
+        })
+      );
+    }
+  };
+
+  const handleOpenMarketplaceClick = () => {
+    if (onOpenMarketplace) {
+      onOpenMarketplace();
+    } else {
+      openMarketplace();
+    }
+  };
+
   const handleOpenModFile = React.useCallback(
     (relativePath: string) => {
       if (onOpenFile) {
@@ -908,7 +953,7 @@ const SidebarInner: React.FC<
                   else onNewChat();
                 }}
               >
-                <SquarePen size={12} aria-hidden="true" />
+                <PlusIcon size={12} />
                 <span>New thread</span>
               </button>
             </>
@@ -1043,11 +1088,7 @@ const SidebarInner: React.FC<
                     title={addTitle}
                     onClick={handleAddClick}
                   >
-                    {effectiveMode === 'code' ? (
-                      <PlusIcon size={14} strokeWidth={2.2} />
-                    ) : (
-                      <SquarePen size={14} aria-hidden="true" />
-                    )}
+                    <PlusIcon size={14} strokeWidth={2.2} />
                   </button>
                   {onOpenCommandPalette ? (
                     <button
@@ -1182,6 +1223,31 @@ const SidebarInner: React.FC<
                     </button>
                   ) : null}
 
+                  {onOpenCampaigns ? (
+                    <button
+                      type="button"
+                      className={`icon-rail__btn${campaignsOpen ? ' icon-rail__btn--active' : ''}`}
+                      aria-label="Campaigns"
+                      aria-pressed={campaignsOpen}
+                      title="Campaigns"
+                      onClick={handleOpenCampaignsClick}
+                    >
+                      <Compass size={14} aria-hidden="true" />
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    className={`icon-rail__btn${marketplaceOpen ? ' icon-rail__btn--active' : ''}`}
+                    data-testid="sidebar-nav-marketplace"
+                    aria-label="Galería"
+                    aria-pressed={marketplaceOpen}
+                    title="Galería"
+                    onClick={handleOpenMarketplaceClick}
+                  >
+                    <LayoutGrid size={14} aria-hidden="true" />
+                  </button>
+
                   {effectiveMode === 'chat' && onOpenArchivedChats ? (
                     <button
                       type="button"
@@ -1211,7 +1277,11 @@ const SidebarInner: React.FC<
                         }
                       }}
                     >
-                      {railStageHomeDef.iconName === 'radar' ? (
+                      {railStageHomeDef.id === 'agent-board' ? (
+                        <Columns size={14} aria-hidden="true" />
+                      ) : railStageHomeDef.id === 'review-studio' ? (
+                        <FileDiff size={14} aria-hidden="true" />
+                      ) : railStageHomeDef.iconName === 'radar' ? (
                         <Radar size={14} aria-hidden="true" />
                       ) : (
                         <FolderKanban size={14} aria-hidden="true" />
@@ -1271,102 +1341,152 @@ const SidebarInner: React.FC<
             />
 
             <div className="sidebar__list">
-              {/* ======================= CODE MODE ======================= */}
-              {effectiveMode === 'code' && (
-                <WorkspaceRoster
-                  workspaces={workspaces}
-                  selectedWorkspaceId={selectedWorkspaceId}
-                  onSelectWorkspace={onSelectWorkspace}
-                  onCopyWorkspacePath={onCopyWorkspacePath}
-                  onTogglePinWorkspace={onTogglePinWorkspace}
-                  onRenameWorkspace={onRenameWorkspace}
-                  onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
-                  onMoveWorkspace={onMoveWorkspace}
-                  onNewWorkspaceSession={onNewWorkspaceSession}
-                  onSelectWorkspaceTab={onSelectWorkspaceTab}
-                  onCloseWorkspaceTab={onCloseWorkspaceTab}
-                  onRenameWorkspaceTab={onRenameWorkspaceTab}
-                  workspaceSessions={workspaceSessions}
-                  gitSummaries={workspaceGitSummaries}
-                  onAddWorkspace={onAddWorkspace}
-                  onConnectSsh={onConnectSsh}
-                />
+              {sidebarMode === 'files-first' && filesFirstThreadsOverride && (
+                <div className="sidebar__files-return-row">
+                  <button
+                    type="button"
+                    className="sfe-switch-btn sidebar__files-return-btn"
+                    data-testid="sidebar-threads-to-files"
+                    onClick={() => setFilesFirstThreadsOverride(false)}
+                  >
+                    <FolderOpenIcon size={12} />
+                    <span>Archivos</span>
+                  </button>
+                </div>
               )}
 
-              {/* ======================= UNIFIED THREAD + AGENTS MODE ======================= */}
-              {effectiveMode === 'chat' && (
-                <ThreadRoster
-                  threads={threads}
-                  workspaces={workspaces}
-                  workspaceGitSummaries={workspaceGitSummaries}
-                  selectedThreadId={
-                    effectiveThreadSurface === 'thread' && !routinesOpen ? selectedThreadId : null
-                  }
-                  onSelectThread={onSelectThread}
-                  onNewChat={onNewChat}
-                  onNewChatInWorkspace={onNewChatInWorkspace}
-                  onAddWorkspace={onAddWorkspace}
-                  onCopyWorkspacePath={onCopyWorkspacePath}
-                  onTogglePinWorkspace={onTogglePinWorkspace}
-                  onRenameWorkspace={onRenameWorkspace}
-                  onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
-                  onMoveWorkspace={onMoveWorkspace}
-                  onTogglePinThread={onTogglePinThread}
-                  onRenameThread={onRenameThread}
-                  onArchiveThread={onArchiveThread}
-                  onDeleteThread={onDeleteThread}
-                  onRestoreThread={onRestoreThread}
-                  onRegenerateTitle={onRegenerateTitle}
-                  regeneratingThreadIds={regeneratingThreadIds}
-                  recentlyUpdatedTitleIds={recentlyUpdatedTitleIds}
-                  titlePending={titlePending}
-                  onOpenArchivedChats={onOpenArchivedChats}
-                  archivedCount={archivedCount}
-                  onOpenMenu={setContextMenu}
-                  contextMenuTargetId={contextMenu?.targetId}
-                  statusFilter={threadFilter}
-                  onStatusFilterChange={setThreadFilter}
-                  onOpenRoutines={handleOpenRoutinesClick}
-                  routinesOpen={routinesOpen}
-                  renderAgentsBand={({ searchQuery }) => (
-                    <SidebarAgentsBand
-                      agents={agents}
-                      createdAgents={createdAgents}
-                      selectedAgentId={selectedAgentId}
-                      isAgentSurfaceActive={
-                        effectiveThreadSurface === 'agent' &&
-                        !routinesOpen &&
-                        activeAgentNav !== 'templates' &&
-                        activeAgentNav !== 'rooms' &&
-                        activeAgentNav !== 'hub'
-                      }
-                      onSelectAgent={onSelectAgent}
-                      onNewAgent={openNewAgent}
-                      onNewAgentChat={onNewAgentChat}
-                      onTogglePinAgent={onTogglePinAgent}
-                      onDeleteAgent={onDeleteAgent}
-                      onOpenAgentSettings={onOpenAgentSettings}
-                      onInstallAgent={onInstallAgent}
-                      availability={availability}
-                      probedAvailability={probedAvailability}
-                      onUpdateAvailability={setProbedAvailability}
-                      agentActivity={agentActivity}
-                      railActivity={railActivity}
-                      onOpenMenu={setContextMenu}
-                      contextMenuTargetId={contextMenu?.targetId}
-                      searchQuery={searchQuery}
-                      activeAgentNav={activeAgentNav}
-                      onOpenNeedsYou={onOpenNeedsYou}
-                      onOpenRooms={onOpenRooms}
-                      onOpenAgentsHub={onOpenAgentsHub}
-                      groupRooms={groupRooms}
-                      selectedGroupId={selectedGroupId}
-                      onSelectGroupRoom={onSelectGroupRoom}
-                      onNewGroupRoom={onNewGroupRoom}
+              {showFilesFirstExplorer ? (
+                <SidebarFilesExplorerBand
+                  workspaceId={selectedWorkspaceId}
+                  workspaceName={selectedWorkspaceDisplayName}
+                  onOpenFile={handleOpenModFile}
+                  onSwitchToThreads={() => setFilesFirstThreadsOverride(true)}
+                />
+              ) : (
+                <>
+                  {/* ======================= CODE MODE ======================= */}
+                  {effectiveMode === 'code' && (
+                    <WorkspaceRoster
+                      workspaces={workspaces}
+                      selectedWorkspaceId={selectedWorkspaceId}
+                      onSelectWorkspace={onSelectWorkspace}
+                      onCopyWorkspacePath={onCopyWorkspacePath}
+                      onTogglePinWorkspace={onTogglePinWorkspace}
+                      onRenameWorkspace={onRenameWorkspace}
+                      onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
+                      onMoveWorkspace={onMoveWorkspace}
+                      onNewWorkspaceSession={onNewWorkspaceSession}
+                      onSelectWorkspaceTab={onSelectWorkspaceTab}
+                      onCloseWorkspaceTab={onCloseWorkspaceTab}
+                      onRenameWorkspaceTab={onRenameWorkspaceTab}
+                      workspaceSessions={workspaceSessions}
+                      gitSummaries={workspaceGitSummaries}
+                      onAddWorkspace={onAddWorkspace}
+                      onConnectSsh={onConnectSsh}
                     />
                   )}
-                />
+
+                  {/* ======================= UNIFIED THREAD + AGENTS MODE ======================= */}
+                  {effectiveMode === 'chat' && (
+                    <ThreadRoster
+                      threads={threads}
+                      workspaces={workspaces}
+                      workspaceGitSummaries={workspaceGitSummaries}
+                      selectedThreadId={
+                        effectiveThreadSurface === 'thread' && !routinesOpen && !marketplaceOpen
+                          ? selectedThreadId
+                          : null
+                      }
+                      onSelectThread={onSelectThread}
+                      onNewChat={onNewChat}
+                      onNewChatInWorkspace={onNewChatInWorkspace}
+                      onAddWorkspace={onAddWorkspace}
+                      onCopyWorkspacePath={onCopyWorkspacePath}
+                      onTogglePinWorkspace={onTogglePinWorkspace}
+                      onRenameWorkspace={onRenameWorkspace}
+                      onRemoveWorkspaceFromList={onRemoveWorkspaceFromList}
+                      onMoveWorkspace={onMoveWorkspace}
+                      onTogglePinThread={onTogglePinThread}
+                      onRenameThread={onRenameThread}
+                      onArchiveThread={onArchiveThread}
+                      onDeleteThread={onDeleteThread}
+                      onRestoreThread={onRestoreThread}
+                      onRegenerateTitle={onRegenerateTitle}
+                      regeneratingThreadIds={regeneratingThreadIds}
+                      recentlyUpdatedTitleIds={recentlyUpdatedTitleIds}
+                      titlePending={titlePending}
+                      onOpenArchivedChats={onOpenArchivedChats}
+                      archivedCount={archivedCount}
+                      onOpenMenu={setContextMenu}
+                      contextMenuTargetId={contextMenu?.targetId}
+                      statusFilter={threadFilter}
+                      onStatusFilterChange={setThreadFilter}
+                      onOpenRoutines={handleOpenRoutinesClick}
+                      routinesOpen={routinesOpen}
+                      onOpenCampaigns={handleOpenCampaignsClick}
+                      campaignsOpen={campaignsOpen}
+                      campaignsReadyCount={campaignsReadyCount}
+                      renderAgentsBand={({ searchQuery }) => (
+                        <SidebarAgentsBand
+                          agents={agents}
+                          createdAgents={createdAgents}
+                          selectedAgentId={selectedAgentId}
+                          isAgentSurfaceActive={
+                            effectiveThreadSurface === 'agent' &&
+                            !routinesOpen &&
+                            !campaignsOpen &&
+                            !marketplaceOpen &&
+                            activeAgentNav !== 'templates' &&
+                            activeAgentNav !== 'rooms' &&
+                            activeAgentNav !== 'hub'
+                          }
+                          onSelectAgent={onSelectAgent}
+                          onNewAgent={openNewAgent}
+                          onNewAgentChat={onNewAgentChat}
+                          onTogglePinAgent={onTogglePinAgent}
+                          onDeleteAgent={onDeleteAgent}
+                          onOpenAgentSettings={onOpenAgentSettings}
+                          onInstallAgent={onInstallAgent}
+                          availability={availability}
+                          probedAvailability={probedAvailability}
+                          onUpdateAvailability={setProbedAvailability}
+                          agentActivity={agentActivity}
+                          railActivity={railActivity}
+                          onOpenMenu={setContextMenu}
+                          contextMenuTargetId={contextMenu?.targetId}
+                          searchQuery={searchQuery}
+                          activeAgentNav={activeAgentNav}
+                          onOpenNeedsYou={onOpenNeedsYou}
+                          onOpenRooms={onOpenRooms}
+                          onOpenCampaigns={handleOpenCampaignsClick}
+                          campaignsReadyCount={campaignsReadyCount}
+                          onOpenAgentsHub={onOpenAgentsHub}
+                          groupRooms={groupRooms}
+                          selectedGroupId={selectedGroupId}
+                          onSelectGroupRoom={onSelectGroupRoom}
+                          onNewGroupRoom={onNewGroupRoom}
+                        />
+                      )}
+                    />
+                  )}
+                </>
               )}
+            </div>
+
+            <div className="sidebar__nav-footer">
+              <button
+                type="button"
+                className={`chat-rail__more sidebar__routines-button${
+                  marketplaceOpen ? ' sidebar__routines-button--active' : ''
+                }`}
+                data-testid="sidebar-nav-marketplace"
+                aria-label="Galería"
+                aria-pressed={marketplaceOpen}
+                onClick={handleOpenMarketplaceClick}
+              >
+                <LayoutGrid size={13} aria-hidden="true" />
+                <span>Galería</span>
+              </button>
             </div>
           </section>
 

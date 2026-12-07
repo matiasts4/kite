@@ -101,15 +101,24 @@ describe('SingleThreadPane component', () => {
     expect(screen.getByText('Completed Thread')).toBeInTheDocument();
   });
 
-  it('triggers onNewThread when clicking New thread button in header', () => {
-    const onNewThread = vi.fn();
+  it('places the side-panel toggle rightmost in thread header without a New thread button', () => {
     const thread = createThread();
-    render(createElement(SingleThreadPane, { thread, ...defaultProps, onNewThread }));
+    const onToggle = vi.fn();
+    window.addEventListener('kite:toggle-right-dock', onToggle);
+    try {
+      const { container } = render(createElement(SingleThreadPane, { thread, ...defaultProps }));
 
-    const newBtn = screen.getByRole('button', { name: 'New thread' });
-    fireEvent.click(newBtn);
-    expect(onNewThread).toHaveBeenCalledTimes(1);
-    expect(onNewThread).toHaveBeenCalledWith();
+      expect(screen.queryByRole('button', { name: 'New thread' })).toBeNull();
+      const trailing = container.querySelector('.chat-thread-header__trailing');
+      const toggleBtn = screen.getByTestId('side-panel-toggle');
+      expect(trailing?.contains(toggleBtn)).toBe(true);
+      expect(trailing?.lastElementChild).toBe(toggleBtn);
+
+      fireEvent.click(toggleBtn);
+      expect(onToggle).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('kite:toggle-right-dock', onToggle);
+    }
   });
 
   it('allows clicking title to start renaming', () => {
@@ -1057,6 +1066,227 @@ describe('SingleThreadPane component', () => {
     expect(textarea.style.height).toBe('99px');
     expect(scrollerScrollTop).toBe(517);
     expect(scrollTopWrites).toHaveLength(0);
+  });
+
+  it('keeps composer mounted in thread-composer-region during draft-to-conversation transition', () => {
+    const draftThread = createThread({ id: 'draft-motion-1', title: 'New Chat', items: [], status: 'idle' });
+    const view = render(
+      createElement(SingleThreadPane, {
+        thread: draftThread,
+        ...defaultProps,
+      })
+    );
+
+    const composerRegion = view.container.querySelector('[data-testid="thread-composer-region"]');
+    expect(composerRegion).not.toBeNull();
+    expect(composerRegion).toHaveClass('chat-thread-layout__composer', 'chat-thread-layout__composer--thread');
+    expect(composerRegion?.querySelector('.kite-composer-shell')).not.toBeNull();
+    expect(view.container.querySelector('.chat-draft-hero')).not.toBeNull();
+
+    const startedThread = createThread({
+      id: 'draft-motion-1',
+      title: 'New Chat',
+      status: 'running',
+      items: [
+        {
+          id: 'u-client-1',
+          kind: 'user',
+          text: '/swarm build auth',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1,
+          attachments: [],
+        },
+      ],
+    });
+    view.rerender(
+      createElement(SingleThreadPane, {
+        thread: startedThread,
+        ...defaultProps,
+        running: true,
+      })
+    );
+
+    expect(view.container.querySelector('[data-testid="thread-composer-region"]')).toBe(composerRegion);
+    expect(view.container.querySelector('.chat-transcript')).not.toBeNull();
+  });
+
+  it('shows Jump to latest when scrolled away on an overflowing thread and pins to bottom on click', () => {
+    const thread = createThread({
+      id: 'thread-jump-latest-1',
+      status: 'idle',
+      items: [
+        {
+          id: 'u1',
+          kind: 'user',
+          text: 'Explain the bug',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1,
+          attachments: [],
+        },
+        {
+          id: 'a1',
+          kind: 'assistant',
+          text: 'Here is the complete explanation and fix.',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 2,
+          attachments: [],
+        },
+      ],
+    });
+
+    const { container } = render(
+      createElement(SingleThreadPane, {
+        thread,
+        ...defaultProps,
+      }),
+    );
+
+    const scroller = container.querySelector('.chat-transcript') as HTMLDivElement;
+    expect(scroller).not.toBeNull();
+    let scrollHeight = 1400;
+    const clientHeight = 400;
+    let scrollTop = 1000;
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    expect(container.querySelector('[data-testid="thread-jump-latest"]')).toBeNull();
+
+    // User scrolls up -> Jump to latest pill appears
+    scrollTop = 120;
+    fireEvent.scroll(scroller);
+    const jumpBtn = container.querySelector('[data-testid="thread-jump-latest"]') as HTMLButtonElement | null;
+    expect(jumpBtn).not.toBeNull();
+
+    // Clicking Jump to latest pins to bottom and hides the pill
+    fireEvent.click(jumpBtn!);
+    expect(scrollTop).toBe(1000);
+    expect(container.querySelector('[data-testid="thread-jump-latest"]')).toBeNull();
+  });
+
+  it('pauses live-edge auto-scroll when clicking a ThreadTurnRail turn dot', () => {
+    const thread = createThread({
+      id: 'thread-turn-rail-pause',
+      status: 'running',
+      items: [
+        {
+          id: 'u1',
+          kind: 'user',
+          text: 'First turn prompt',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1,
+          attachments: [],
+        },
+        {
+          id: 'a1',
+          kind: 'assistant',
+          text: 'First turn answer',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 2,
+          attachments: [],
+        },
+        {
+          id: 'u2',
+          kind: 'user',
+          text: 'Second turn prompt',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 3,
+          attachments: [],
+        },
+        {
+          id: 'a2',
+          kind: 'assistant',
+          text: 'Second turn streaming answer',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: true,
+          exitCode: null,
+          createdAtUnixMs: 4,
+          attachments: [],
+        },
+      ],
+    });
+
+    const { container, rerender } = render(
+      createElement(SingleThreadPane, {
+        thread,
+        ...defaultProps,
+        running: true,
+      }),
+    );
+
+    const scroller = container.querySelector('.chat-transcript') as HTMLDivElement;
+    let scrollHeight = 1400;
+    const clientHeight = 400;
+    let scrollTop = 1000;
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    const firstTurnNode = container.querySelector('[data-turn-user-id="u1"]') as HTMLElement | null;
+    expect(firstTurnNode).not.toBeNull();
+    firstTurnNode!.scrollIntoView = vi.fn(() => {
+      scrollTop = 40;
+    });
+
+    const railDots = container.querySelectorAll('.chat-turn-rail__dot');
+    expect(railDots.length).toBe(2);
+    fireEvent.click(railDots[0]!);
+
+    // Live edge should now be paused so streaming updates do not yank scrollTop back to bottom
+    expect(container.querySelector('[data-testid="thread-jump-latest"]')).not.toBeNull();
+    scrollHeight = 1800;
+    rerender(
+      createElement(SingleThreadPane, {
+        thread: {
+          ...thread,
+          items: [
+            ...thread.items.slice(0, 3),
+            { ...thread.items[3]!, text: 'Second turn streaming answer with more tokens' },
+          ],
+        },
+        ...defaultProps,
+        running: true,
+      }),
+    );
+    expect(scrollTop).toBe(40);
   });
 });
 

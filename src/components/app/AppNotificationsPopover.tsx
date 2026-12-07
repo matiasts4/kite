@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { surfaceMotion } from '../../motion/standard/surfaces';
 import { NotificationsView } from '../views/NotificationsView';
+import { navigateToTerminalTarget } from '../dock/dockScopeStore';
 import { writeKitePref } from '../../lib/kitePrefs';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import type { WorkMode } from '../Sidebar';
@@ -22,10 +23,12 @@ export interface AppNotificationsPopoverProps {
   setSelectedAgentId: (id: string | null) => void;
   setSelectedAgentThreadId?: (id: string | null) => void;
   setSelectedThreadId: (id: string | null) => void;
+  setThreadSurface?: (surface: 'thread' | 'agent') => void;
   setAgentViewMode?: React.Dispatch<React.SetStateAction<AgentViewSection>>;
   setWorkMode: (mode: WorkMode) => void;
   setSettingsOpen: (open: boolean) => void;
   setRoutinesOpen?: (open: boolean) => void;
+  setCampaignsOpen?: (open: boolean) => void;
 }
 
 export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = ({
@@ -39,10 +42,12 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
   setSelectedAgentId,
   setSelectedAgentThreadId,
   setSelectedThreadId,
+  setThreadSurface,
   setAgentViewMode,
   setWorkMode,
   setSettingsOpen,
   setRoutinesOpen,
+  setCampaignsOpen,
 }) => {
   const popoverRef = useRef<HTMLDivElement>(null);
   useBrowserOverlayOcclusion(isOpen, 'notifications');
@@ -92,6 +97,7 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
   const closeOverlaysAndPopover = () => {
     setSettingsOpen(false);
     setRoutinesOpen?.(false);
+    setCampaignsOpen?.(false);
     onClose();
   };
 
@@ -140,24 +146,28 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
           closeOverlaysAndPopover();
         }}
         onNavigateTerminal={(sessionId, workspaceId) => {
-          if (workspaceId) {
-            setSelectedWorkspaceId?.(workspaceId);
-          }
-          setWorkMode('code');
-          window.dispatchEvent(
-            new CustomEvent('kite:focus-terminal-session', {
-              detail: { sessionId, workspaceId },
-            })
-          );
+          navigateToTerminalTarget(sessionId, workspaceId, {
+            setSelectedWorkspaceId,
+            setThreadSurface,
+            setSelectedThreadId,
+            setWorkMode,
+          });
           closeOverlaysAndPopover();
         }}
         onNavigateMode={(m) => {
           setWorkMode(m);
           closeOverlaysAndPopover();
         }}
+        onOpenCampaigns={() => {
+          setRoutinesOpen?.(false);
+          setSettingsOpen(false);
+          setCampaignsOpen?.(true);
+          onClose();
+        }}
         onOpenSettings={() => {
           onClose();
           setRoutinesOpen?.(false);
+          setCampaignsOpen?.(false);
           setSettingsOpen(true);
           try {
             writeKitePref('settingsTab', 'notifications');

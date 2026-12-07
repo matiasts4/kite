@@ -318,6 +318,23 @@ describe('SubagentInspectorView', () => {
       expect(screen.getByTestId('swarm-board-inspector')).toBeInTheDocument();
     });
 
+    // Unified single-row top bar includes Swarm inside Agents scope without a second mode row (S14)
+    const scopeTablist = screen.getByRole('tablist', { name: 'Agents scope' });
+    const swarmScopeTab = screen.getByTestId('agents-scope-swarm');
+    expect(scopeTablist).toContainElement(swarmScopeTab);
+    expect(swarmScopeTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tablist', { name: 'Inspector mode' })).toBeNull();
+
+    // Toggling between This Thread and Swarm switches between subagents and Swarm Board cleanly
+    fireEvent.click(screen.getByRole('tab', { name: /This Thread/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('swarm-board-inspector')).toBeNull();
+    });
+    fireEvent.click(screen.getByTestId('agents-scope-swarm'));
+    await waitFor(() => {
+      expect(screen.getByTestId('swarm-board-inspector')).toBeInTheDocument();
+    });
+
     // Open Members tab inside SwarmBoardInspector and drill down into @parser
     fireEvent.click(screen.getByRole('tab', { name: /Members/i }));
     fireEvent.click(screen.getByRole('button', { name: /Inspect @parser/i }));

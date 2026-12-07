@@ -120,6 +120,7 @@ export interface TerminalCanvasSurfaceProps {
   sessionId: string;
   workspaceId?: string | null;
   engine?: string;
+  isFallbackShell?: boolean;
   className?: string;
   isFocused?: boolean;
   onFocus?: () => void;
@@ -340,7 +341,7 @@ export function measureTerminalCanvasGrid(
   const fontFamily = resolveTerminalFontFamily(prefs.fontFamilyId);
   const fontSize = prefs.fontSize;
   const lineHeight = prefs.lineHeight;
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
 
   let cellW = fontSize * 0.6;
   const cellH = Math.max(12, Math.round(fontSize * lineHeight * dpr) / dpr);

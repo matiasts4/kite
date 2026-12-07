@@ -232,4 +232,109 @@ describe('ThreadTurnRail', () => {
       )?.[0] ?? '';
     expect(glassCardBlock).not.toContain('var(--glass-overlay-bg');
   });
+
+  it('calls onBeforeNavigate before scrollIntoView when selecting a turn', () => {
+    const order: string[] = [];
+    const onBeforeNavigate = vi.fn(() => order.push('pause'));
+    const scrollSpy = vi.fn(() => order.push('scroll'));
+
+    const items: ChatItem[] = [
+      mockItem({ id: 'u1', kind: 'user', text: 'First prompt' }),
+      mockItem({ id: 'a1', kind: 'assistant', text: 'First reply' }),
+      mockItem({ id: 'u2', kind: 'user', text: 'Second prompt' }),
+    ];
+
+    const Harness = () => {
+      const ref = React.useRef<HTMLDivElement>(null);
+      return (
+        <div>
+          <div ref={ref}>
+            <div
+              data-turn-user-id="u1"
+              ref={(node) => {
+                if (node) node.scrollIntoView = scrollSpy;
+              }}
+            />
+            <div data-turn-user-id="u2" />
+          </div>
+          <ThreadTurnRail
+            items={items}
+            transcriptRef={ref}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        </div>
+      );
+    };
+
+    const { container } = render(<Harness />);
+    const dots = container.querySelectorAll('.chat-turn-rail__dot');
+    fireEvent.click(dots[0]!);
+
+    expect(onBeforeNavigate).toHaveBeenCalledTimes(1);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['pause', 'scroll']);
+  });
+
+  it('skips getBoundingClientRect() loop on items updates when pinned at bottom', () => {
+    const rectSpy = vi.fn(() => ({
+      top: 0,
+      bottom: 40,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }));
+
+    const baseItems: ChatItem[] = [
+      mockItem({ id: 'u1', kind: 'user', text: 'First prompt' }),
+      mockItem({ id: 'a1', kind: 'assistant', text: 'First reply' }),
+      mockItem({ id: 'u2', kind: 'user', text: 'Second prompt' }),
+      mockItem({ id: 'a2', kind: 'assistant', text: 'Streaming' }),
+    ];
+
+    const Harness: React.FC<{ items: ChatItem[] }> = ({ items }) => {
+      const ref = React.useRef<HTMLDivElement | null>(null);
+      return (
+        <div>
+          <div
+            ref={(node) => {
+              ref.current = node;
+              if (node) {
+                Object.defineProperty(node, 'scrollHeight', { value: 1000, configurable: true });
+                Object.defineProperty(node, 'clientHeight', { value: 400, configurable: true });
+                Object.defineProperty(node, 'scrollTop', { value: 570, configurable: true });
+              }
+            }}
+          >
+            {items
+              .filter((it) => it.kind === 'user')
+              .map((it) => (
+                <div
+                  key={it.id}
+                  data-turn-user-id={it.id}
+                  ref={(node) => {
+                    if (node) {
+                      node.getBoundingClientRect = rectSpy as any;
+                    }
+                  }}
+                />
+              ))}
+          </div>
+          <ThreadTurnRail items={items} transcriptRef={ref} running />
+        </div>
+      );
+    };
+
+    const { rerender } = render(<Harness items={baseItems} />);
+    const updatedItems: ChatItem[] = [
+      ...baseItems.slice(0, 3),
+      mockItem({ id: 'a2', kind: 'assistant', text: 'Streaming more tokens...' }),
+    ];
+    rerender(<Harness items={updatedItems} />);
+
+    expect(rectSpy).not.toHaveBeenCalled();
+  });
 });

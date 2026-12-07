@@ -6,7 +6,12 @@ import {
   CHAT_THREAD_STORAGE_PREFIX,
   MAX_CACHED_THREADS_IN_MEMORY,
 } from './hooks/useChatGridPersistence';
-import { areSubagentRunsEquivalent, useChatSession } from './useChatSession';
+import {
+  areSubagentRunsEquivalent,
+  evictExcessHydratedThreads,
+  MAX_HYDRATED_THREADS_IN_MEMORY,
+  useChatSession,
+} from './useChatSession';
 import type { AgentProfile } from '../../../types';
 import { invokeCommand } from '../../../lib/ipc';
 import { requestNewThread } from '../../../lib/newThreadRequest';
@@ -2311,5 +2316,226 @@ describe('useChatSession split view', () => {
     expect(result.current.threadsMap['t-regen-1']?.title).toBe('Fallback Derived Title');
     expect(result.current.threadsMap['t-regen-1']?.titleOrigin).toBe('generated');
     expect(toast.info).toHaveBeenCalledWith('Title updated using local fallback');
+  });
+
+  it('commits optimistic user item immediately before create_general_chat resolves and preserves dock scope across draft->real handoff', async () => {
+    let resolveCreate!: (thread: unknown) => void;
+    const createPromise = new Promise((resolve) => {
+      resolveCreate = resolve;
+    });
+    let capturedUserItemId: string | undefined;
+    const materializedEvents: Array<{ draftId: string; realId: string }> = [];
+    const onMaterialized = (ev: Event) => {
+      materializedEvents.push((ev as CustomEvent<{ draftId: string; realId: string }>).detail);
+    };
+    window.addEventListener('kite:thread-materialized', onMaterialized);
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_chat_summaries') return { summaries: [] };
+      if (cmd === 'load_thread_grid') return null;
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'create_general_chat') return createPromise;
+      if (cmd === 'start_chat_turn') {
+        capturedUserItemId = typeof params.userItemId === 'string' ? params.userItemId : undefined;
+        return {
+          schemaVersion: 1,
+          runId: 'run-swarm-1',
+          thread: {
+            id: 't-swarm-real-1',
+            title: 'Swarm Thread',
+            provider: 'antigravity',
+            mode: 'fullAccess',
+            status: 'running',
+            items: [{ id: capturedUserItemId ?? 'fallback', kind: 'user', text: String(params.prompt ?? '') }],
+          },
+        };
+      }
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    let draftId = '';
+    await act(async () => {
+      draftId = (await result.current.handleCreateNewThread('ws-1')) || '';
+    });
+    expect(draftId.startsWith('draft-')).toBe(true);
+
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, [draftId]: '/swarm Audit UI' }));
+    });
+
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = result.current.handleSendPrompt(draftId);
+    });
+
+    // Synchronously on frame 0 (while create_general_chat is still pending):
+    // prompt is cleared and draft thread already holds the optimistic user item + running state!
+    expect(result.current.promptMap[draftId] ?? '').toBe('');
+    expect(result.current.isRunning[draftId]).toBe(true);
+    const optimisticDraft = result.current.threadsMap[draftId];
+    expect(optimisticDraft?.status).toBe('running');
+    expect(optimisticDraft?.items).toHaveLength(1);
+    expect(optimisticDraft?.items?.[0]).toMatchObject({
+      kind: 'user',
+      text: '/swarm Audit UI',
+    });
+    const optimisticId = optimisticDraft!.items![0]!.id;
+
+    await act(async () => {
+      resolveCreate({
+        id: 't-swarm-real-1',
+        title: 'New Chat',
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        status: 'idle',
+        workspaceId: 'ws-1',
+        items: [],
+      });
+      await sendPromise;
+    });
+
+    window.removeEventListener('kite:thread-materialized', onMaterialized);
+    expect(capturedUserItemId).toBe(optimisticId);
+    expect(materializedEvents).toEqual([{ draftId, realId: 't-swarm-real-1' }]);
+    expect(result.current.focusedThreadId).toBe('t-swarm-real-1');
+    expect(result.current.threadsMap['t-swarm-real-1']?.items?.[0]?.id).toBe(optimisticId);
+  });
+
+  it('evicts oldest idle hydrated threads above MAX_HYDRATED_THREADS_IN_MEMORY while keeping protected, running, waiting, and draft threads', () => {
+    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(8);
+    const makeThread = (id: string, status: 'idle' | 'running' | 'waiting' = 'idle') =>
+      ({
+        id,
+        title: `Thread ${id}`,
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        status,
+        items: [{ id: `u-${id}`, kind: 'user', text: 'hi' }],
+      }) as any;
+
+    const map: Record<string, any> = {};
+    const lruOrder: string[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      const id = `t-idle-${i}`;
+      map[id] = makeThread(id, 'idle');
+      lruOrder.push(id);
+    }
+    map['t-running'] = makeThread('t-running', 'running');
+    map['t-waiting'] = makeThread('t-waiting', 'waiting');
+    map['draft-active'] = makeThread('draft-active', 'idle');
+
+    const evicted = evictExcessHydratedThreads(
+      map,
+      ['t-idle-1'], // protected even though oldest
+      lruOrder,
+      MAX_HYDRATED_THREADS_IN_MEMORY
+    );
+
+    expect(Object.keys(evicted)).toHaveLength(MAX_HYDRATED_THREADS_IN_MEMORY);
+    expect(evicted['t-idle-1']).toBeDefined();
+    expect(evicted['t-running']).toBeDefined();
+    expect(evicted['t-waiting']).toBeDefined();
+    expect(evicted['draft-active']).toBeDefined();
+    // Oldest unprotected idle threads (2..6) evicted; newest idle threads (7..10) kept
+    expect(evicted['t-idle-2']).toBeUndefined();
+    expect(evicted['t-idle-6']).toBeUndefined();
+    expect(evicted['t-idle-7']).toBeDefined();
+    expect(evicted['t-idle-10']).toBeDefined();
+  });
+
+  it('does not fire kite:threads-changed on no-op reconcileThread and emits kite:session-thread-touched only on user-initiated switch', async () => {
+    const threadA = {
+      id: 't-noop-a',
+      title: 'Thread A',
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      mode: 'fullAccess',
+      status: 'idle',
+      items: [{ id: 'u-a', kind: 'user', text: 'hello' }],
+    };
+    const threadB = {
+      id: 't-noop-b',
+      title: 'Thread B',
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      mode: 'fullAccess',
+      status: 'idle',
+      items: [{ id: 'u-b', kind: 'user', text: 'world' }],
+    };
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, any>;
+      if (cmd === 'list_chat_summaries') {
+        return { summaries: [threadA, threadB] };
+      }
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: ['t-noop-a'], focusedThreadId: 't-noop-a' } };
+      }
+      if (cmd === 'load_chat_thread') {
+        return params.threadId === 't-noop-b' ? threadB : threadA;
+      }
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const touchedIds: string[] = [];
+    const onTouched = (e: Event) => {
+      touchedIds.push((e as CustomEvent<{ threadId: string }>).detail.threadId);
+    };
+    window.addEventListener('kite:session-thread-touched', onTouched);
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        agentId: null,
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+    });
+
+    // Silent initial boot restore must NOT emit kite:session-thread-touched
+    expect(touchedIds).toEqual([]);
+
+    // Prime once so any initial binding normalization is settled, then verify no-op reconcileThread
+    await act(async () => {
+      await result.current.reconcileThread('t-noop-a');
+    });
+
+    const threadsChangedSpy = vi.fn();
+    window.addEventListener('kite:threads-changed', threadsChangedSpy);
+
+    // No-op reconcileThread with equivalent snapshot must NOT fire kite:threads-changed
+    await act(async () => {
+      await result.current.reconcileThread('t-noop-a');
+    });
+    expect(threadsChangedSpy).not.toHaveBeenCalled();
+
+    // User-initiated switch via handleLoadThread DOES emit kite:session-thread-touched
+    await act(async () => {
+      await result.current.handleLoadThread('t-noop-b');
+    });
+    expect(touchedIds).toEqual(['t-noop-b']);
+
+    window.removeEventListener('kite:threads-changed', threadsChangedSpy);
+    window.removeEventListener('kite:session-thread-touched', onTouched);
   });
 });

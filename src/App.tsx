@@ -5,6 +5,12 @@ import type { WorkspaceSessionTab, ChatThreadSummary } from './components/sideba
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { openSettingsTab } from './lib/settingsNav';
 import {
+  CLOSE_MARKETPLACE_EVENT,
+  OPEN_MARKETPLACE_EVENT,
+  openMarketplace,
+} from './lib/marketplaceNav';
+import { OPEN_WORKSPACE_STAGE_EVENT } from './lib/stages/stageRegistry';
+import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
   type OpenRightDockSidecarDetail,
 } from './lib/sidecarNav';
@@ -33,6 +39,7 @@ import {
 import { ensureVoiceSessionPrewarmHook } from './lib/operator/voice/sessionPrewarm';
 import {
   type DockScopeKey,
+  collectVisibleDockTerminalSessionIds,
   getPreLayoutDockSnapshotLayoutId,
   resolveDockScopeKey,
   restorePreLayoutDockSnapshot,
@@ -53,6 +60,7 @@ import type { AgentViewMode } from './components/views/AgentsView';
 import type { AgentsHubTab } from './components/views/agents/AgentsEnvironmentHub';
 import {
   getBootstrap,
+  getCampaignReviewDigest,
   listChatSummaries,
   listArchivedChats,
   markChatThreadRead,
@@ -109,6 +117,7 @@ import { openFileInRightDock } from './lib/filePreviewNav';
 import { openBrowserInRightDock } from './lib/terminalLinkNav';
 import { openSubagentInRightDock } from './lib/subagentNav';
 import { THREAD_GRID_CHANGED_EVENT, type ThreadGridChangedDetail } from './lib/threadSplitNav';
+import { readCachedSavedGrid } from './components/views/chat/hooks/useChatGridPersistence';
 import { subscribeLiveChatRuns } from './lib/liveChatRunsStore';
 import { useBrowserOverlayOcclusion } from './lib/browserOcclusion';
 
@@ -402,12 +411,68 @@ export const App: React.FC = () => {
   const [agentHubTab, setAgentHubTab] = useState<AgentsHubTab>('agents');
   const [_route, _setRoute] = useState<ShellRoute>({ kind: 'agent' });
   const [routinesOpen, setRoutinesOpen] = useState<boolean>(false);
+  const [campaignsOpen, setCampaignsOpen] = useState<boolean>(false);
+  const [marketplaceOpen, setMarketplaceOpen] = useState<boolean>(false);
+  const [campaignsReadyCount, setCampaignsReadyCount] = useState<number>(0);
   useEffect(() => {
-    if (routinesOpen || settingsOpen) {
+    if (routinesOpen || campaignsOpen || settingsOpen) {
       closeWorkspaceStage();
     }
-  }, [routinesOpen, settingsOpen, closeWorkspaceStage]);
+  }, [routinesOpen, campaignsOpen, settingsOpen, closeWorkspaceStage]);
+  useEffect(() => {
+    if (settingsOpen) {
+      setMarketplaceOpen(false);
+    }
+  }, [settingsOpen]);
+  useEffect(() => {
+    const handleOpenMarketplace = () => {
+      setMarketplaceOpen(true);
+      setSettingsOpen(false);
+      setRoutinesOpen(false);
+      setCampaignsOpen(false);
+    };
+    const handleCloseMarketplace = () => {
+      setMarketplaceOpen(false);
+    };
+    const handleOpenWorkspaceStage = () => {
+      setMarketplaceOpen(false);
+    };
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, handleOpenMarketplace);
+    window.addEventListener(CLOSE_MARKETPLACE_EVENT, handleCloseMarketplace);
+    window.addEventListener(OPEN_WORKSPACE_STAGE_EVENT, handleOpenWorkspaceStage);
+    return () => {
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, handleOpenMarketplace);
+      window.removeEventListener(CLOSE_MARKETPLACE_EVENT, handleCloseMarketplace);
+      window.removeEventListener(OPEN_WORKSPACE_STAGE_EVENT, handleOpenWorkspaceStage);
+    };
+  }, []);
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    let cancelled = false;
+    const refreshDigest = () => {
+      void getCampaignReviewDigest()
+        .then((res) => {
+          if (!cancelled && typeof res?.readyForReviewCount === 'number') {
+            setCampaignsReadyCount(
+              res.readyForReviewCount + (res.awaitingApprovalCount ?? 0),
+            );
+          }
+        })
+        .catch((err) => {
+          console.warn('[App] Failed to load campaign digest:', err);
+        });
+    };
+    refreshDigest();
+    window.addEventListener('kite:agent-campaigns-changed', refreshDigest);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('kite:agent-campaigns-changed', refreshDigest);
+    };
+  }, []);
   const [openThreadIds, setOpenThreadIds] = useState<string[]>([]);
+  const [visibleThreadPaneCount, setVisibleThreadPaneCount] = useState<number>(
+    () => readCachedSavedGrid()?.threadIds?.length ?? 0
+  );
   const [activeTerminalSessionId, setActiveTerminalSessionId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -415,6 +480,7 @@ export const App: React.FC = () => {
       const detail = (event as CustomEvent<ThreadGridChangedDetail>).detail;
       if (detail && Array.isArray(detail.openThreadIds)) {
         setOpenThreadIds(detail.openThreadIds);
+        setVisibleThreadPaneCount(detail.visiblePaneCount ?? detail.openThreadIds.length);
       }
     };
     const onActiveTerminal = (event: Event) => {
@@ -429,6 +495,24 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const visibleTerminalSessionIdsKey = (() => {
+    const ids = new Set<string>();
+    if (workMode === 'code' && activeTerminalSessionId) {
+      ids.add(activeTerminalSessionId);
+    }
+    if (!settingsOpen && !routinesOpen && !marketplaceOpen) {
+      for (const sid of collectVisibleDockTerminalSessionIds(dockScopeState)) {
+        ids.add(sid);
+      }
+    }
+    return Array.from(ids).sort().join('\0');
+  })();
+
+  const visibleTerminalSessionIds = useMemo(
+    () => (visibleTerminalSessionIdsKey ? visibleTerminalSessionIdsKey.split('\0') : []),
+    [visibleTerminalSessionIdsKey]
+  );
+
   const { snapshot: notifSnapshot, unreadCount } = useNotifications({
     activeContext: {
       workMode,
@@ -439,6 +523,7 @@ export const App: React.FC = () => {
       openThreadIds,
       selectedWorkspaceId,
       activeTerminalSessionId: workMode === 'code' ? activeTerminalSessionId : null,
+      visibleTerminalSessionIds,
       settingsOpen,
       routinesOpen,
     },
@@ -894,11 +979,15 @@ export const App: React.FC = () => {
         setWorkMode('chat');
         setSettingsOpen(false);
         setRoutinesOpen(false);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
         if (payload.threadId) setSelectedThreadId(payload.threadId);
       } else if (view === 'code') {
         setWorkMode('code');
         setSettingsOpen(false);
         setRoutinesOpen(false);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
         if (payload.filePath) {
           setRightDockVisible(true);
           const cmd = panelCommandFromUiRequest(custom.detail.kind, custom.detail.payload);
@@ -914,6 +1003,8 @@ export const App: React.FC = () => {
         setWorkMode('agent');
         setSettingsOpen(false);
         setRoutinesOpen(false);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
       } else if (view === 'diffs') {
         setRightDockVisible(true);
         const cmd = panelCommandFromUiRequest(custom.detail.kind, custom.detail.payload);
@@ -936,9 +1027,17 @@ export const App: React.FC = () => {
         }
       } else if (view === 'routines') {
         setRoutinesOpen(true);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
+        setSettingsOpen(false);
+      } else if (view === 'campaigns') {
+        setCampaignsOpen(true);
+        setRoutinesOpen(false);
+        setMarketplaceOpen(false);
         setSettingsOpen(false);
       } else if (view === 'settings') {
         setSettingsOpen(true);
+        setMarketplaceOpen(false);
       }
       sendUiAck({ reqId: custom.detail.reqId, ok: true, data: { view } });
     };
@@ -998,11 +1097,15 @@ export const App: React.FC = () => {
     setWorkMode('chat');
     setSettingsOpen(false);
     setRoutinesOpen(false);
+    setCampaignsOpen(false);
+    setMarketplaceOpen(false);
     requestNewThread(targetWorkspaceId);
   }, [setThreadSurface, setWorkMode]);
 
   const handleShowModeHome = useCallback(() => {
     setRoutinesOpen(false);
+    setCampaignsOpen(false);
+    setMarketplaceOpen(false);
     setSettingsOpen(false);
     if (workModeRef.current === 'chat' && threadSurfaceRef.current === 'agent') {
       setAgentEditorOpen(false);
@@ -1014,6 +1117,8 @@ export const App: React.FC = () => {
       setSelectedWorkspaceId(id);
       setWorkMode('code');
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
     },
     [setSelectedWorkspaceId, setWorkMode],
   );
@@ -1029,6 +1134,8 @@ export const App: React.FC = () => {
       setThreadSurface('agent');
       setWorkMode('chat');
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
   );
@@ -1056,7 +1163,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const clearActiveUnread = () => {
-      if (settingsOpen || routinesOpen) return;
+      if (settingsOpen || routinesOpen || marketplaceOpen) return;
       if (typeof document !== 'undefined') {
         if (document.hidden || document.visibilityState === 'hidden') return;
         if (typeof document.hasFocus === 'function' && !document.hasFocus()) return;
@@ -1086,6 +1193,7 @@ export const App: React.FC = () => {
     threads,
     settingsOpen,
     routinesOpen,
+    marketplaceOpen,
     markThreadReadIfNeeded,
   ]);
 
@@ -1095,6 +1203,8 @@ export const App: React.FC = () => {
       setThreadSurface('thread');
       setWorkMode('chat');
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
       markThreadReadIfNeeded(id);
     },
     [setSelectedThreadId, setThreadSurface, setWorkMode, markThreadReadIfNeeded],
@@ -1106,6 +1216,8 @@ export const App: React.FC = () => {
     setAgentEditorOpen(true);
     setSettingsOpen(false);
     setRoutinesOpen(false);
+    setCampaignsOpen(false);
+    setMarketplaceOpen(false);
   }, [setThreadSurface, setWorkMode]);
 
   const handleAddWorkspaceClick = useCallback(() => {
@@ -1128,6 +1240,8 @@ export const App: React.FC = () => {
       setAgentViewMode('chats');
       setSettingsOpen(false);
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
       window.dispatchEvent(new CustomEvent('studio-new-agent-chat', { detail: { agentId } }));
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
@@ -1142,13 +1256,38 @@ export const App: React.FC = () => {
       setAgentViewMode('settings');
       setSettingsOpen(false);
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
   );
 
   const handleToggleRoutines = useCallback(() => {
-    setRoutinesOpen((prev) => !prev);
+    setRoutinesOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
+      }
+      return next;
+    });
     setSettingsOpen(false);
+  }, []);
+
+  const handleToggleCampaigns = useCallback(() => {
+    setCampaignsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setRoutinesOpen(false);
+        setMarketplaceOpen(false);
+      }
+      return next;
+    });
+    setSettingsOpen(false);
+  }, []);
+
+  const handleOpenMarketplace = useCallback(() => {
+    openMarketplace();
   }, []);
 
   const handleNewWorkspaceSession = useCallback(
@@ -1157,6 +1296,8 @@ export const App: React.FC = () => {
       setWorkMode('code');
       setSettingsOpen(false);
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
       setNewSessionRequest((n) => n + 1);
     },
     [setSelectedWorkspaceId, setWorkMode],
@@ -1168,11 +1309,16 @@ export const App: React.FC = () => {
       setRequestedCodeTabId(tabId);
       setWorkMode('code');
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
     },
     [setSelectedWorkspaceId, setWorkMode],
   );
 
-  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenSettings = useCallback(() => {
+    setMarketplaceOpen(false);
+    setSettingsOpen(true);
+  }, []);
   const handleOpenArchivedChats = useCallback(() => setIsArchivedChatsOpen(true), []);
   const handleConnectSsh = useCallback(() => setIsSshModalOpen(true), []);
   const handleCloseRightDock = useCallback(() => setRightDockVisible(false), []);
@@ -1399,6 +1545,8 @@ export const App: React.FC = () => {
       setThreadSurface('agent');
       setWorkMode('chat');
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
       setSettingsOpen(false);
       setAgentEditorOpen(false);
       setAgentViewMode('hub');
@@ -1412,6 +1560,8 @@ export const App: React.FC = () => {
     setThreadSurface('agent');
     setWorkMode('chat');
     setRoutinesOpen(false);
+    setCampaignsOpen(false);
+    setMarketplaceOpen(false);
     setSettingsOpen(false);
     setAgentEditorOpen(false);
     setAgentViewMode('groups');
@@ -1420,6 +1570,8 @@ export const App: React.FC = () => {
     setThreadSurface('agent');
     setWorkMode('chat');
     setRoutinesOpen(false);
+    setCampaignsOpen(false);
+    setMarketplaceOpen(false);
     setSettingsOpen(false);
     setAgentEditorOpen(false);
     setAgentViewMode('chats');
@@ -1431,6 +1583,8 @@ export const App: React.FC = () => {
       setThreadSurface('agent');
       setWorkMode('chat');
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
       setSettingsOpen(false);
       setAgentEditorOpen(false);
       setAgentViewMode('groups');
@@ -1445,6 +1599,8 @@ export const App: React.FC = () => {
     setThreadSurface('agent');
     setWorkMode('chat');
     setRoutinesOpen(false);
+    setCampaignsOpen(false);
+    setMarketplaceOpen(false);
     setSettingsOpen(false);
     setAgentEditorOpen(false);
     setAgentViewMode('groups');
@@ -1576,6 +1732,8 @@ export const App: React.FC = () => {
         return;
       }
       setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
       setSettingsOpen(false);
       setActiveWorkspaceStage(stageId);
     },
@@ -1617,12 +1775,16 @@ export const App: React.FC = () => {
       }
       if (action === 'stage.open:command-center') {
         setRoutinesOpen(false);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
         setSettingsOpen(false);
         setActiveWorkspaceStage('command-center');
         return;
       }
       if (action === 'stage.open:plans-board') {
         setRoutinesOpen(false);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
         setSettingsOpen(false);
         setActiveWorkspaceStage('plans-board');
         return;
@@ -1631,9 +1793,10 @@ export const App: React.FC = () => {
         closeWorkspaceStage();
         return;
       }
-      if (action === 'settings.open:customizations') {
+      if (action === 'settings.open:customizations' || action === 'settings.open:layouts-mods') {
+        setMarketplaceOpen(false);
         setSettingsOpen(true);
-        openSettingsTab('customizations');
+        openSettingsTab('layouts-mods');
       }
     },
     [setRightDockVisible, setActiveWorkspaceStage, closeWorkspaceStage]
@@ -1642,6 +1805,39 @@ export const App: React.FC = () => {
   const isBottomOnlyDockLayout =
     layoutStructure.dockPosition === 'bottom' &&
     (layoutStructure.bottomDrawer.visibility !== 'closed' || dockScopeState.bottomDrawerTabs.length > 0);
+  const handleToggleSidePanel = useCallback(
+    (targetThreadId?: string | null) => {
+      if (isBottomOnlyDockLayout) {
+        setBottomDrawerVisibility(dockScopeKeyRef.current, (prev) =>
+          prev === 'open' ? 'peek-strip' : 'open'
+        );
+        return;
+      }
+      if (targetThreadId && workModeRef.current === 'chat' && threadSurfaceRef.current === 'thread') {
+        const targetScope = resolveDockScopeKey('chat', targetThreadId);
+        setDockScopeVisible(targetScope, (prev) => !prev);
+        return;
+      }
+      setRightDockVisible((v) => !v);
+    },
+    [isBottomOnlyDockLayout, setRightDockVisible]
+  );
+  useEffect(() => {
+    const onToggleDock = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string } | undefined>).detail;
+      handleToggleSidePanel(detail?.threadId ?? null);
+    };
+    window.addEventListener('kite:toggle-right-dock', onToggleDock);
+    return () => window.removeEventListener('kite:toggle-right-dock', onToggleDock);
+  }, [handleToggleSidePanel]);
+  const isThreadHeaderManagingDockToggle =
+    workMode === 'chat' &&
+    threadSurface === 'thread' &&
+    !routinesOpen &&
+    !campaignsOpen &&
+    !marketplaceOpen &&
+    activeWorkspaceStage === 'default' &&
+    visibleThreadPaneCount > 0;
   const hasBottomDrawerMounted = dockScopeState.bottomDrawerVisibility !== 'closed';
   const effectiveSeededSidebarWidthPx =
     effectiveLayoutManifest.id !== 'default'
@@ -1708,6 +1904,8 @@ export const App: React.FC = () => {
             setWorkMode(m);
             setSettingsOpen(false);
             setRoutinesOpen(false);
+            setCampaignsOpen(false);
+            setMarketplaceOpen(false);
             closeWorkspaceStage();
           }}
           sidebarVisible={sidebarVisible}
@@ -1719,15 +1917,9 @@ export const App: React.FC = () => {
               ? dockScopeState.bottomDrawerVisibility === 'open'
               : rightDockVisible
           }
-          onToggleBrowser={() => {
-            if (isBottomOnlyDockLayout) {
-              setBottomDrawerVisibility(dockScopeKeyRef.current, (prev) =>
-                prev === 'open' ? 'peek-strip' : 'open'
-              );
-              return;
-            }
-            setRightDockVisible((v) => !v);
-          }}
+          onToggleBrowser={
+            isThreadHeaderManagingDockToggle ? undefined : () => handleToggleSidePanel()
+          }
           dockPosition={layoutStructure.dockPosition}
           operatorVisible={operatorOpen}
           onToggleOperator={toggleOperator}
@@ -1767,6 +1959,10 @@ export const App: React.FC = () => {
             mode={workMode}
             activeThreadSurface={threadSurface}
             routinesOpen={routinesOpen}
+            campaignsOpen={campaignsOpen}
+            campaignsReadyCount={campaignsReadyCount}
+            marketplaceOpen={marketplaceOpen}
+            onOpenMarketplace={handleOpenMarketplace}
             onShowModeHome={() => {
               closeWorkspaceStage();
               handleShowModeHome();
@@ -1805,6 +2001,7 @@ export const App: React.FC = () => {
             onDeleteAgent={sidebarHandlers.handleDeleteAgent}
             onOpenAgentSettings={handleOpenAgentSettings}
             onOpenRoutines={handleToggleRoutines}
+            onOpenCampaigns={handleToggleCampaigns}
             onRenameWorkspace={sidebarHandlers.handleRenameWorkspace}
             onRemoveWorkspaceFromList={sidebarHandlers.handleRemoveWorkspaceFromList}
             onMoveWorkspace={sidebarHandlers.handleMoveWorkspace}
@@ -1835,21 +2032,27 @@ export const App: React.FC = () => {
             onOpenNeedsYou={handleOpenNeedsYou}
             needsYouCount={statusNeedsYouCount}
             activeAgentNav={
-              isViewingAgent
-                ? routinesOpen
-                  ? 'routines'
-                  : agentEditorOpen
-                    ? 'templates'
-                    : agentViewMode === 'hub'
-                      ? agentHubTab === 'templates'
+              marketplaceOpen
+                ? null
+                : isViewingAgent
+                  ? routinesOpen
+                    ? 'routines'
+                    : campaignsOpen
+                      ? 'campaigns'
+                      : agentEditorOpen
                         ? 'templates'
-                        : 'hub'
-                      : agentViewMode === 'groups'
-                        ? 'rooms'
-                        : null
-                : routinesOpen
-                  ? 'routines'
-                  : null
+                        : agentViewMode === 'hub'
+                          ? agentHubTab === 'templates'
+                            ? 'templates'
+                            : 'hub'
+                          : agentViewMode === 'groups'
+                            ? 'rooms'
+                            : null
+                  : routinesOpen
+                    ? 'routines'
+                    : campaignsOpen
+                      ? 'campaigns'
+                      : null
             }
             groupRooms={groupRooms}
             selectedGroupId={selectedGroupId}
@@ -1897,6 +2100,11 @@ export const App: React.FC = () => {
               onDeleteAgent={sidebarHandlers.handleDeleteAgent}
               routinesOpen={routinesOpen}
               setRoutinesOpen={setRoutinesOpen}
+              campaignsOpen={campaignsOpen}
+              setCampaignsOpen={setCampaignsOpen}
+              marketplaceOpen={marketplaceOpen}
+              setMarketplaceOpen={setMarketplaceOpen}
+              onCampaignDigestCountChange={setCampaignsReadyCount}
               setSettingsOpen={setSettingsOpen}
               hasOpenedChat={hasOpenedChat}
               loadBootstrap={loadBootstrap}
@@ -1976,7 +2184,10 @@ export const App: React.FC = () => {
           onCloseCommandPalette={() => setIsCommandPaletteOpen(false)}
           agents={agents}
           workMode={workMode}
-          setWorkMode={setWorkMode}
+          setWorkMode={(mode) => {
+            setMarketplaceOpen(false);
+            setWorkMode(mode);
+          }}
           setThreadSurface={setThreadSurface}
           setSettingsOpen={setSettingsOpen}
           setRoutinesOpen={setRoutinesOpen}
@@ -1997,6 +2208,8 @@ export const App: React.FC = () => {
             setThreadSurface('thread');
             setWorkMode('chat');
             setRoutinesOpen(false);
+            setCampaignsOpen(false);
+            setMarketplaceOpen(false);
             await loadThreads();
             if (threadId) {
               setSelectedThreadId(threadId);
@@ -2010,6 +2223,8 @@ export const App: React.FC = () => {
             setSelectedWorkspaceId(ws.id);
             setWorkMode('code');
             setRoutinesOpen(false);
+            setCampaignsOpen(false);
+            setMarketplaceOpen(false);
           }}
         />
 
@@ -2053,10 +2268,12 @@ export const App: React.FC = () => {
           setSelectedAgentId={setSelectedAgentId}
           setSelectedAgentThreadId={setSelectedAgentThreadId}
           setSelectedThreadId={setSelectedThreadId}
+          setThreadSurface={setThreadSurface}
           setAgentViewMode={setAgentViewMode}
           setWorkMode={setWorkMode}
           setSettingsOpen={setSettingsOpen}
           setRoutinesOpen={setRoutinesOpen}
+          setCampaignsOpen={setCampaignsOpen}
         />
 
         {/* Floating Argos Voice & Operations Orb */}
@@ -2092,6 +2309,8 @@ export const App: React.FC = () => {
                 if (tid) setSelectedThreadId(tid);
                 setWorkMode('chat');
                 setRoutinesOpen(false);
+                setCampaignsOpen(false);
+                setMarketplaceOpen(false);
                 setCompanionBarOpen(false);
               }}
               onEndSession={() => setCompanionBarOpen(false)}

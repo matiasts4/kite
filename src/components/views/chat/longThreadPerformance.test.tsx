@@ -153,18 +153,25 @@ function buildLongThreadFixture(): {
 }
 
 describe('Long-Thread & Subagent UI Runtime Performance Guardrails (30 turns, 1,000 items, 15 subagents)', () => {
-  it('restores content-visibility: auto on offscreen transcript rows while keeping trailing live rows visible', async () => {
+  it('keeps transcript rows free of content-visibility: auto and nested card container-type so scroll anchoring and subagent/swarm painting never drift', async () => {
     const fsSpecifier = ['node', 'fs'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
       readFileSync: (filePath: string, encoding: 'utf8') => string;
     };
     const chatCoreCss = fs.readFileSync('src/components/views/chat/styles/chat-core.css', 'utf8');
+    const chunksCss = fs.readFileSync('src/chunks.css', 'utf8');
+    const chatSubagentsCss = fs.readFileSync('src/components/views/chat/styles/chat-subagents.css', 'utf8');
+
     expect(chatCoreCss).toContain(
-      '.chat-transcript__column>*{content-visibility:auto;contain-intrinsic-size:auto 120px}'
+      '.chat-transcript__column>*{content-visibility:visible;contain-intrinsic-size:none}'
     );
-    expect(chatCoreCss).toContain(
-      '.chat-transcript__column>:last-child,.chat-transcript__column>:nth-last-child(2){content-visibility:visible;contain-intrinsic-size:none}'
+    expect(chatCoreCss).not.toContain('.chat-transcript__column>*{content-visibility:auto');
+    expect(chunksCss).toContain(
+      '.chat-transcript__column>*{content-visibility:visible;contain-intrinsic-size:none}'
     );
+    expect(chunksCss).not.toContain('.chat-transcript__column>*{content-visibility:auto');
+    expect(chatSubagentsCss).not.toContain('container-type: inline-size');
+    expect(chatSubagentsCss).toContain('@container chat-transcript');
   });
 
   it('bounds initial transcript window by both grouped rows and underlying item weight and preserves group references across deltas', () => {

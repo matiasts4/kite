@@ -1015,4 +1015,105 @@ describe('AgentChatSurface teammate inbox deep-links', () => {
       'curious'
     );
   });
+
+  it('keeps composer and transcript mounted without crossfade flicker across draft send and materialization', () => {
+    const draftEmpty = { ...createAgentThread('draft-a1', 'New Chat'), items: [] };
+    const userItem = createAgentThread('draft-a1', 'New Chat').items[0];
+    const draftStarted: ExtendedChatThread = {
+      ...draftEmpty,
+      status: 'running',
+      items: [userItem],
+    };
+    const materializedStarted: ExtendedChatThread = {
+      ...draftStarted,
+      id: 'agent-real-1',
+    };
+
+    const baseProps = {
+      agentId: 'agent-1',
+      agentName: 'Builder',
+      engineLabel: 'Claude',
+      workspaceId: 'ws-1',
+      workspaceName: 'Workspace',
+      workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+      tabs: [],
+      selectedId: draftEmpty.id,
+      running: false,
+      prompt: '',
+      attachments: [],
+      totalTokens: 0,
+      dynamicModels: [],
+      onNew: vi.fn(),
+      onSelect: vi.fn(),
+      onRename: vi.fn(),
+      onArchive: vi.fn(),
+      onChangePrompt: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onPickAttachments: vi.fn(),
+      onStageFiles: vi.fn(),
+      onStagePaths: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onUpdateConfig: vi.fn(),
+    };
+
+    const { container, rerender } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...baseProps,
+          activeThread: draftEmpty,
+          isDraft: true,
+        })
+      )
+    );
+
+    const composerRegion = container.querySelector('[data-testid="thread-composer-region"]');
+    expect(composerRegion).not.toBeNull();
+    expect(composerRegion).toHaveClass('chat-thread-layout__composer');
+
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...baseProps,
+          activeThread: draftStarted,
+          isDraft: false,
+          running: true,
+        })
+      )
+    );
+
+    const firstTranscript = container.querySelector('.chat-transcript');
+    expect(firstTranscript).not.toBeNull();
+    expect(container.querySelector('[data-testid="thread-composer-region"]')).toBe(composerRegion);
+
+    window.dispatchEvent(
+      new CustomEvent('kite:thread-materialized', {
+        detail: { draftId: 'draft-a1', realId: 'agent-real-1' },
+      })
+    );
+
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...baseProps,
+          activeThread: materializedStarted,
+          tabs: [{ id: 'agent-real-1', title: 'New Chat', running: true }],
+          selectedId: 'agent-real-1',
+          isDraft: false,
+          running: true,
+        })
+      )
+    );
+
+    const transcripts = Array.from(container.querySelectorAll('.chat-transcript'));
+    expect(transcripts).toHaveLength(1);
+    expect(transcripts[0]).toBe(firstTranscript);
+    expect(container.querySelector('[data-testid="thread-composer-region"]')).toBe(composerRegion);
+  });
 });

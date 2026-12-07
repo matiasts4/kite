@@ -45,6 +45,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
   sessionId,
   workspaceId,
   engine,
+  isFallbackShell = false,
   isFocused,
   className = '',
   onTitleChange,
@@ -321,6 +322,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     sessionId,
     workspaceId,
     engine,
+    isFallbackShell,
     matrixRef,
     cursorRef,
     alternateScreenRef,
@@ -469,7 +471,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     (data: string, clearSelection = true) => {
       if (!data) return;
       armFastPoll(1000);
-      if (clearSelection && (data.includes('\r') || data.includes('\n'))) {
+      if (!isFallbackShell && clearSelection && (data.includes('\r') || data.includes('\n'))) {
         markTerminalInputSubmitted(sessionId, { engine, workspaceId });
       }
       void invokeCommand('write_terminal', {
@@ -488,7 +490,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
         );
       }
     },
-    [armFastPoll, engine, immediatePoll, scheduleRender, sessionId, workspaceId]
+    [armFastPoll, engine, immediatePoll, isFallbackShell, scheduleRender, sessionId, workspaceId]
   );
 
   const pasteTextToTerminal = useCallback(

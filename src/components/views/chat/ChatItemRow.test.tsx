@@ -1175,8 +1175,9 @@ describe('ChatItemRow smooth streaming reveal', () => {
     }
   });
 
-  it('paces at ~60fps without 24-char jumps past 1,000 chars, smooths live initial lines, and keeps rAF continuous across deltas', async () => {
-    expect(SMOOTH_STREAM_MIN_FRAME_MS).toBeLessThanOrEqual(16);
+  it('paces at ~30fps without 24-char jumps past 1,000 chars, smooths live initial lines, and keeps rAF continuous across deltas', async () => {
+    expect(SMOOTH_STREAM_MIN_FRAME_MS).toBeGreaterThanOrEqual(30);
+    expect(SMOOTH_STREAM_MIN_FRAME_MS).toBeLessThanOrEqual(50);
 
     const longPrefix = 'A'.repeat(1_200);
     const shortLineDelta = `${longPrefix}Short follow-up line arriving mid-turn.`;
@@ -1223,10 +1224,10 @@ describe('ChatItemRow smooth streaming reveal', () => {
       expect(initialShown.length).toBeLessThan(firstLine.length);
       expect(frames.size).toBe(1);
 
-      expect(stepFrame(16)).toBe(true);
-      const after16ms = container.querySelector('.md-body')?.textContent ?? '';
-      expect(after16ms.length).toBeGreaterThan(initialShown.length);
-      expect(after16ms.length).toBeLessThan(firstLine.length);
+      expect(stepFrame(34)).toBe(true);
+      const afterFirstFrame = container.querySelector('.md-body')?.textContent ?? '';
+      expect(afterFirstFrame.length).toBeGreaterThan(initialShown.length);
+      expect(afterFirstFrame.length).toBeLessThan(firstLine.length);
 
       // Appending another delta mid-flight must keep the active rAF loop instead of cancelling/resetting it.
       const cancelCountBeforeDelta = cancelSpy.mock.calls.length;
@@ -1235,16 +1236,16 @@ describe('ChatItemRow smooth streaming reveal', () => {
       expect(cancelSpy.mock.calls.length).toBe(cancelCountBeforeDelta);
       expect(frames.size).toBe(1);
 
-      // Sub-frame 8ms tick (120Hz display) defers commit cleanly until >= SMOOTH_STREAM_MIN_FRAME_MS.
-      expect(stepFrame(8)).toBe(true);
-      expect(container.querySelector('.md-body')?.textContent).toBe(after16ms);
+      // Sub-frame 16ms tick defers commit cleanly until >= SMOOTH_STREAM_MIN_FRAME_MS.
+      expect(stepFrame(16)).toBe(true);
+      expect(container.querySelector('.md-body')?.textContent).toBe(afterFirstFrame);
 
-      expect(stepFrame(8)).toBe(true);
+      expect(stepFrame(18)).toBe(true);
       const afterSecondCommit = container.querySelector('.md-body')?.textContent ?? '';
-      expect(afterSecondCommit.length).toBeGreaterThan(after16ms.length);
+      expect(afterSecondCommit.length).toBeGreaterThan(afterFirstFrame.length);
 
       let guard = 0;
-      while (stepFrame(16) && guard < 100) {
+      while (stepFrame(34) && guard < 100) {
         guard += 1;
       }
       expect(container.querySelector('.md-body')?.textContent).toBe(extended);

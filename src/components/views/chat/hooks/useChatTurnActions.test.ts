@@ -552,7 +552,22 @@ describe('useChatTurnActions', () => {
         threadId: 't-swarm',
         prompt: expect.stringContaining('[Kite Cross-Provider Swarm Mode]'),
         displayPrompt: cleanInput,
+        userItemId: expect.any(String),
       }),
+    );
+    const optimisticCall = setThreadsMap.mock.calls.find((call) => {
+      const updater = call[0];
+      if (typeof updater !== 'function') return false;
+      const next = updater({ 't-swarm': baseThread });
+      return next['t-swarm']?.items?.length === 1;
+    });
+    expect(optimisticCall).toBeDefined();
+    const optimisticId = (optimisticCall![0] as (prev: Record<string, ExtendedChatThread>) => Record<string, ExtendedChatThread>)({
+      't-swarm': baseThread,
+    })['t-swarm']!.items[0]!.id;
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'start_chat_turn',
+      expect.objectContaining({ userItemId: optimisticId }),
     );
     unmount();
 

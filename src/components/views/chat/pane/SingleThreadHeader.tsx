@@ -6,6 +6,8 @@ import {
   LayoutGrid,
   Maximize2,
   Minimize2,
+  PanelBottom,
+  PanelRight,
   Rows2,
 } from 'lucide-react';
 import {
@@ -22,6 +24,9 @@ import {
 import { isEphemeralDraftId } from '../ephemeralDraft';
 import { BrandLogo } from '../../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
+import { resolveDockScopeKey, useDockScopeState } from '../../../dock/dockScopeStore';
+import { useEffectiveLayoutStructure } from '../../../../lib/templates/useSurfaceSlot';
+import { getPlatform } from '../../../../lib/shortcuts/shortcutsRegistry';
 import type { ExtendedChatThread } from '../types';
 import type { UseThreadBranchesResult } from './useThreadBranches';
 
@@ -45,7 +50,10 @@ export interface SingleThreadHeaderProps {
   currentModelName: string;
   usageCard?: React.ReactNode;
   running: boolean;
-  onNewThread: () => void | Promise<string | null | undefined | void>;
+  onNewThread?: () => void | Promise<string | null | undefined | void>;
+  rightDockVisible?: boolean;
+  dockPosition?: 'right' | 'bottom';
+  onToggleRightDock?: () => void;
   isMulti: boolean;
   canSplit?: boolean;
   isMaximized?: boolean;
@@ -76,7 +84,10 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   currentModelName,
   usageCard,
   running,
-  onNewThread,
+  onNewThread: _onNewThread,
+  rightDockVisible,
+  dockPosition,
+  onToggleRightDock,
   isMulti,
   canSplit = true,
   isMaximized = false,
@@ -146,6 +157,19 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   }, [splitMenuOpen]);
 
   const canDragTitle = isMulti && editingTitleId !== thread.id;
+  const layoutStructure = useEffectiveLayoutStructure();
+  const resolvedDockPosition = dockPosition ?? layoutStructure.dockPosition;
+  const dockScopeState = useDockScopeState(resolveDockScopeKey('chat', thread.id));
+  const isBottomOnlyDockLayout =
+    resolvedDockPosition === 'bottom' &&
+    (layoutStructure.bottomDrawer.visibility !== 'closed' || dockScopeState.bottomDrawerTabs.length > 0);
+  const resolvedDockVisible =
+    rightDockVisible ??
+    (isBottomOnlyDockLayout
+      ? dockScopeState.bottomDrawerVisibility === 'open'
+      : dockScopeState.visible);
+  const DockToggleIcon = resolvedDockPosition === 'bottom' ? PanelBottom : PanelRight;
+  const platform = getPlatform();
 
   return (
     <header className="chat-thread-header" role="toolbar" aria-label="Thread header">
@@ -617,15 +641,27 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </div>
         )}
 
-        {/* New Thread */}
+        {/* RightDock / Side Panel Toggle */}
         <button
           type="button"
-          className="chrome-button"
-          aria-label="New thread"
-          title="New thread"
-          onClick={() => void onNewThread()}
+          className={`chrome-button${resolvedDockVisible ? ' chrome-button--selected' : ''}`}
+          data-testid="side-panel-toggle"
+          data-dock-position={resolvedDockPosition}
+          aria-label={resolvedDockPosition === 'bottom' ? 'Bottom panel' : 'Side panel'}
+          aria-pressed={resolvedDockVisible}
+          aria-keyshortcuts={platform === 'macos' ? 'Meta+Shift+B' : 'Control+Shift+B'}
+          title={`${resolvedDockPosition === 'bottom' ? 'Bottom panel' : 'Side panel'} (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
+          onClick={() => {
+            if (onToggleRightDock) {
+              onToggleRightDock();
+            } else {
+              window.dispatchEvent(
+                new CustomEvent('kite:toggle-right-dock', { detail: { threadId: thread.id } })
+              );
+            }
+          }}
         >
-          <PlusIcon size={13} />
+          <DockToggleIcon size={14} strokeWidth={1.75} />
         </button>
 
         {/* Maximize / Restore pane in multi-pane view */}

@@ -496,7 +496,7 @@ test('CLI dry-run honors --terminals and writes synthetic JSONL plus report', as
         '--report',
         report,
       ],
-      { cwd: path.dirname(SCRIPT_PATH), timeout: 60000 }
+      { cwd: path.dirname(SCRIPT_PATH), timeout: 60000, windowsHide: true }
     );
 
     const records = fs

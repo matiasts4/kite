@@ -14,6 +14,8 @@ const DRIVER_ENTRY = path.join(__dirname, 'driver.mjs');
 const FAKE_DRIVERS = ['claude', 'grok', 'agy', 'codex'];
 
 const WIN_SHIM_RS = `use std::env;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{exit, Command};
 
@@ -28,7 +30,13 @@ fn main() {
     let node_bin = env::var("KITE_E2E_NODE_BIN").unwrap_or_else(|_| "node".to_string());
     let args: Vec<String> = env::args().skip(1).collect();
 
-    let status = Command::new(node_bin)
+    let mut cmd = Command::new(node_bin);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = cmd
         .arg(driver_entry)
         .arg("--driver")
         .arg(stem)
@@ -41,7 +49,7 @@ fn main() {
 
 async function ensureWindowsNativeShimExe() {
   const cacheDir = path.join(os.homedir(), '.cache', 'kite-code-e2e');
-  const exePath = path.join(cacheDir, 'win-shim-v1.exe');
+  const exePath = path.join(cacheDir, 'win-shim-v2.exe');
   try {
     const stat = await fs.stat(exePath);
     if (stat.size > 0) return exePath;
@@ -50,10 +58,10 @@ async function ensureWindowsNativeShimExe() {
   }
 
   await fs.mkdir(cacheDir, { recursive: true });
-  const srcPath = path.join(cacheDir, 'win-shim-v1.rs');
+  const srcPath = path.join(cacheDir, 'win-shim-v2.rs');
   await fs.writeFile(srcPath, WIN_SHIM_RS, 'utf8');
   try {
-    await execFileAsync('rustc', ['-O', srcPath, '-o', exePath]);
+    await execFileAsync('rustc', ['-O', srcPath, '-o', exePath], { windowsHide: true });
     return exePath;
   } catch {
     return null;
@@ -85,7 +93,7 @@ function buildPosixShim(driverName) {
 
 async function ensureGitWorkspace(workspaceDir) {
   try {
-    await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: workspaceDir });
+    await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: workspaceDir, windowsHide: true });
     return;
   } catch {
     // Initialize a self-contained git repository for isolated worktree & branch checks.
@@ -96,11 +104,11 @@ async function ensureGitWorkspace(workspaceDir) {
     '# Kite E2E Sandbox Workspace\n',
     'utf8',
   );
-  await execFileAsync('git', ['init', '-b', 'main'], { cwd: workspaceDir });
-  await execFileAsync('git', ['config', 'user.name', 'Kite E2E'], { cwd: workspaceDir });
-  await execFileAsync('git', ['config', 'user.email', 'e2e@kite.local'], { cwd: workspaceDir });
-  await execFileAsync('git', ['add', 'README.md'], { cwd: workspaceDir });
-  await execFileAsync('git', ['commit', '-m', 'chore: init e2e workspace'], { cwd: workspaceDir });
+  await execFileAsync('git', ['init', '-b', 'main'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['config', 'user.name', 'Kite E2E'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['config', 'user.email', 'e2e@kite.local'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['add', 'README.md'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['commit', '-m', 'chore: init e2e workspace'], { cwd: workspaceDir, windowsHide: true });
 }
 
 /**

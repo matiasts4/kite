@@ -128,8 +128,8 @@ export async function submitThreadPrompt(page, promptText) {
  * @param {import('playwright-core').Page} page
  */
 export async function openNewThreadFromHeader(page) {
-  const newBtn = page.locator('.chat-thread-header button[aria-label="New thread"]').first();
-  await assertVisibleAndClickableRect(newBtn, 'Thread header New thread button');
+  const newBtn = page.locator('aside.sidebar button.sidebar__add[aria-label="New thread"]').first();
+  await assertVisibleAndClickableRect(newBtn, 'Sidebar New thread button');
   await newBtn.click();
   await waitForThreadSurfaceSettled(page, { expectDraft: true });
   const textarea = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
@@ -169,8 +169,8 @@ export async function openSubagentsRightDockTab(page) {
 
   const newTabBtn = page.locator('button[aria-label="New tab"]').first();
   if (!(await newTabBtn.isVisible().catch(() => false))) {
-    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
-    await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
+    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]').first();
+    await assertVisibleAndClickableRect(toggleBtn, 'Side panel toggle');
     await toggleBtn.click();
     await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
   }
@@ -192,8 +192,8 @@ export async function closeRightDockIfOpen(page) {
   if (!(await newTabBtn.isVisible().catch(() => false))) {
     return;
   }
-  const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
-  await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
+  const toggleBtn = page.locator('[data-testid="side-panel-toggle"]').first();
+  await assertVisibleAndClickableRect(toggleBtn, 'Side panel toggle');
   await toggleBtn.click();
   await newTabBtn.waitFor({ state: 'hidden', timeout: 10_000 });
 }

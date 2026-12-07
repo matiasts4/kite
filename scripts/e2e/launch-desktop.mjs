@@ -280,6 +280,7 @@ export async function launchIsolatedDesktop(options = {}) {
     await waitForPipeNameReady(sandbox.pipeName, daemonChild, 12_000);
 
     // 3. Spawn the desktop WebView2 window with remote debugging enabled on our free port.
+    // kite-design-ok: Tauri desktop GUI window must show for WebView2 CDP capture expires=2027-06-01
     guiChild = spawn(binaryPath, [], {
       cwd: sandbox.workspaceDir,
       env: sandbox.env,

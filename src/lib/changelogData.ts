@@ -19,6 +19,82 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.110',
+    tag: 'v0.1.110',
+    date: 'Dec 6, 2026',
+    title: 'UI Engine 121-Layouts/s Fix, RAM/GPU Cuts & Session-Scoped RightDock',
+    items: [
+      {
+        kind: 'changed',
+        description: 'UI Engine Main-Thread CPU Fix (LayoutCount -100%): Replaced Blink main-thread SVG `transform-box: fill-box` infinite animations in `AgentStatusIndicator`, `agent-presence`, `theme-visuals`, and `swarm-pack-territory` with GPU-composited HTML `<span>` / opacity-only animations, dropping 4s CDP `LayoutCount` from `484` to `0` (`-100%`), `TaskDuration` by `-86.7%`, and Main-Thread C++ burn by `14.4x`, backed by a new blocking `no-svg-fillbox-infinite-transform` design lint rule.',
+      },
+      {
+        kind: 'changed',
+        description: 'Session-Scoped RightDock `All Threads` & `Sub-agents`: Added an in-memory per-boot session tracker (`sessionThreadActivity`) so RightDock `All Threads` defaults to `This session` (starting cleanly empty after an app or PC restart and listing only live runs, threads created this session, or historical threads explicitly opened/continued this session, with an optional `All history` toggle).',
+      },
+      {
+        kind: 'changed',
+        description: 'Chat Streaming Re-Render & Layout Stability: Fixed `turnPolling` empty-events backoff, guarded `reconcileThread` `notifyThreadsChanged()` on no-op snapshots, memoized `ThreadGrid` and `ThreadTurnRail` with stable per-pane callbacks and bottom-pinned fast paths, unified `TurnActivityStatus` onto a single shared 1s ticker, and removed per-commit `clientHeight` layout reads in `useTranscriptMotion`.',
+      },
+      {
+        kind: 'changed',
+        description: 'Frontend RAM & GPU Footprint Cuts: Added bounded LRU dehydration (`MAX_HYDRATED_THREADS_IN_MEMORY = 8`) for `threadsMap`, removed residual always-visible `backdrop-filter: blur(...)` surfaces in Show and Argos overlays, dropped `will-change` from infinite pulses, capped Terminal Canvas DPR at `<= 2`, and shortened idle `DiffWorkerPoolProvider` worker disposal from `60s` to `5s`.',
+      },
+    ],
+  },
+  {
+    version: '0.1.109',
+    tag: 'v0.1.109',
+    date: 'Dec 6, 2026',
+    title: 'Multi-Agent Build/Test Acceleration & UI Main-Thread Optimization',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Multi-Agent Worktree Sharing & Resource Caps: Provisioned Swarm and Campaign worktrees now create safe `node_modules` junctions (with reparse-point-only cleanup), share a canonical `CARGO_TARGET_DIR`, apply `.cargo/config.toml` (`build.jobs = 6`), and cap child worker parallelism (`CARGO_BUILD_JOBS`, `RAYON_NUM_THREADS`, `VITEST_MAX_WORKERS`, `NODE_OPTIONS`).',
+      },
+      {
+        kind: 'changed',
+        description: 'Cross-Worktree Context Cache & Heavy-Check Serialization: `kite-ctx` now normalizes workspace cache roots via `--git-common-dir` while preserving exact per-worktree dirty fingerprints, caps Swarm default check concurrency to 2, and serializes heavy build/test commands across processes via a panic-safe RAII lock.',
+      },
+      {
+        kind: 'changed',
+        description: 'Faster Frontend Tests, Builds & Quality Gate: Vitest now honors `VITEST_MAX_WORKERS` and runs verified pure-Node `.test.ts` suites without `jsdom` or DOM setup (cutting pure TS test runs by up to 9.4x), Tailwind skips `*.test.*` files during builds, TypeScript uses incremental `.kite/cache/tsconfig.tsbuildinfo` (3.2x faster warm checks), and `verify-gate.mjs` targets changed files via `vitest related --run` with conditional `tsc`/Rust module filters.',
+      },
+      {
+        kind: 'changed',
+        description: 'UI Engine Main-Thread & GPU CPU Reduction: Paused `PackRigCanvas` rAF loops on idle/waiting members, paced low-FPS rigs with `setTimeout` instead of every vsync, lowered small-canvas resampling overhead (`<= 96px`), replaced main-thread SMIL `<animateMotion>` loops in Swarm views with compositor-only CSS paused on minimize, tuned smooth streaming cadence (`33ms` / `2,500` chars), and suppressed no-op 4s `liveChatRunsStore` broadcasts.',
+      },
+    ],
+  },
+  {
+    version: '0.1.108',
+    tag: 'v0.1.108',
+    date: 'Dec 6, 2026',
+    title: 'External MCP Pooling, Dev Isolation & UI Engine Runtime Optimization',
+    items: [
+      {
+        kind: 'added',
+        description: 'enable default-on multi-path external stdio MCP pooling via SharedStdioMcpHub and transparent kite mcp-proxy CLI bridge with Slim-tier zero-spawn and standalone Windows shim fallback',
+      },
+      {
+        kind: 'added',
+        description: 'add mechanical no-noncompositor-infinite-animation lint rule to verify:design preventing CSS repaint regressions',
+      },
+      {
+        kind: 'changed',
+        description: 'pre-render blurred StageBackdrop wallpapers via downscaled offscreen LRU canvas cache and throttle background/minimized thread polling with PackRigCanvas minimized pause',
+      },
+      {
+        kind: 'changed',
+        description: 'add periodic idle thread dehydration in background reaper to lower steady Rust host memory footprint',
+      },
+      {
+        kind: 'fixed',
+        description: 'route GUI plugin MCP calls through detached daemon HTTP Hub, deduplicate ACP session mcpServers, isolate Debug builds from global configs, attribute ACP MCP processes in Resource Monitor, and eliminate non-compositor infinite CSS animations',
+      },
+    ],
+  },
+  {
     version: '0.1.107',
     tag: 'v0.1.107',
     date: 'Dec 6, 2026',

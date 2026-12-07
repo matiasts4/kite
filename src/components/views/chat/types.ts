@@ -128,6 +128,10 @@ export interface ReflectionCandidate {
   agentId: string;
   note: string;
   summary: string;
+  learningId?: string;
+  category?: string;
+  sourceKind?: string;
+  sourceRef?: string;
 }
 
 import type { DriverOrchestratorConfig, OrchestratorRoleSelection, OrchestratorSelection } from '../../../lib/session/types';

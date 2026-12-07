@@ -222,6 +222,12 @@ function mergeDuplicateRunPair(existing: SubagentRun, candidate: SubagentRun): S
       ? loser.status
       : winner.status;
 
+  const preferredChangedFilesSummary =
+    (winner.changedFilesSummary?.files?.length ?? 0) >=
+    (loser.changedFilesSummary?.files?.length ?? 0)
+      ? (winner.changedFilesSummary ?? loser.changedFilesSummary)
+      : (loser.changedFilesSummary ?? winner.changedFilesSummary);
+
   return {
     ...loser,
     ...winner,
@@ -230,6 +236,7 @@ function mergeDuplicateRunPair(existing: SubagentRun, candidate: SubagentRun): S
     startedAtUnixMs: earliestStart || winner.startedAtUnixMs,
     completedAtUnixMs: winner.completedAtUnixMs ?? loser.completedAtUnixMs,
     stepCount: Math.max(winner.stepCount ?? 0, loser.stepCount ?? 0),
+    changedFilesSummary: preferredChangedFilesSummary,
     items: (winner.items?.length ?? 0) >= (loser.items?.length ?? 0) ? winner.items : loser.items,
   };
 }

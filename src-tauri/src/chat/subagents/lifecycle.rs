@@ -196,6 +196,18 @@ fn sync_matching_subagent_items(
 }
 
 pub fn sync_child_thread_to_parent(child_thread_id: &str) {
+    let mut visited = HashSet::new();
+    sync_child_thread_to_parent_inner(child_thread_id, 0, &mut visited);
+}
+
+fn sync_child_thread_to_parent_inner(
+    child_thread_id: &str,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) {
+    if depth >= 8 || !visited.insert(child_thread_id.to_string()) {
+        return;
+    }
     let snapshot = {
         let Ok(all_threads) = lock_hydrated_threads(&[child_thread_id]) else {
             return;
@@ -220,6 +232,11 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
             .to_string();
         let child_items = child
             .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let child_subagent_runs = child
+            .get("subagentRuns")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
@@ -283,6 +300,7 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
             parent_tid,
             child_status,
             child_items,
+            child_subagent_runs,
             child_model,
             child_provider,
             child_failure,
@@ -297,6 +315,7 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
         parent_tid,
         child_status,
         child_items,
+        child_subagent_runs,
         child_model,
         child_provider,
         child_failure,
@@ -328,6 +347,7 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
     let mut emitted_step_items: Option<Vec<Value>> = None;
     let mut updated_tool_items: Vec<Value> = Vec::new();
     let mut should_persist = is_terminal;
+    let mut parent_has_parent = false;
 
     {
         let Ok(mut all_threads) = lock_hydrated_threads(&[parent_tid.as_str()]) else {
@@ -378,7 +398,10 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
                     }
                     let (step_count, computed_latest) = summarize_run_progress(&filtered_items);
                     let recent_steps = summarize_recent_steps(&filtered_items, 3);
-                    let changed_files_summary = summarize_changed_files(&filtered_items);
+                    let changed_files_summary = summarize_changed_files_from_items_and_runs(
+                        &filtered_items,
+                        &child_subagent_runs,
+                    );
                     let resolved_branch = child_git_branch.clone().or_else(|| {
                         let ws_mode = child_workspace_mode
                             .as_deref()
@@ -522,21 +545,36 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
                 child_provider.as_deref(),
             );
             reconcile_duplicate_subagent_state(parent);
+            parent_has_parent = parent
+                .get("parentThreadId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
             touch(parent);
         }
     }
 
     if !updated_tool_items.is_empty() {
+        let mut pushed_to_live_turn = false;
         if let Ok(mut live) = live_turns().lock() {
             if let Some(run_id) = live.by_thread.get(&parent_tid).cloned() {
                 if let Some(run) = live.runs.get_mut(&run_id) {
                     for tool_item in &updated_tool_items {
                         push_event(run, json!({ "kind": "upsert", "item": tool_item }));
                     }
+                    pushed_to_live_turn = true;
                 }
             }
         }
         live_cv().notify_all();
+        if !pushed_to_live_turn && is_terminal {
+            for tool_item in &updated_tool_items {
+                emit_subagent_event(json!({
+                    "kind": "subagentItemUpserted",
+                    "threadId": parent_tid,
+                    "item": tool_item,
+                }));
+            }
+        }
     }
 
     if let Some(run) = emitted_run {
@@ -559,6 +597,9 @@ pub fn sync_child_thread_to_parent(child_thread_id: &str) {
     }
     if should_persist {
         persist();
+    }
+    if parent_has_parent {
+        sync_child_thread_to_parent_inner(&parent_tid, depth + 1, visited);
     }
 }
 

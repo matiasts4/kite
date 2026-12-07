@@ -3907,6 +3907,17 @@ fn summarize_changed_files_dedupes_paths_counts_diffs_and_caps_at_eight() {
     assert_eq!(paths.len(), 8);
     assert_eq!(paths[0], "src/a.rs");
     assert_eq!(paths[1], "src/diff_only.rs");
+    let files = summary["files"].as_array().expect("files array must remain uncapped");
+    assert_eq!(files.len(), 10);
+    assert_eq!(files[0]["path"], "src/a.rs");
+    assert_eq!(files[0]["additions"], 6);
+    assert_eq!(files[0]["deletions"], 4);
+    assert_eq!(files[1]["path"], "src/diff_only.rs");
+    assert_eq!(files[1]["additions"], 2);
+    assert_eq!(files[1]["deletions"], 1);
+    assert_eq!(files[9]["path"], "src/file_7.rs");
+    assert_eq!(files[9]["additions"], 1);
+    assert_eq!(files[9]["deletions"], 0);
 }
 
 #[test]
@@ -4802,4 +4813,152 @@ fn swarm_worker_thread_stamps_daemon_tier_for_antigravity() {
     assert_eq!(chartered_tier.as_deref(), Some("full"));
     assert_eq!(grok_tier, None);
 }
+
+#[test]
+fn changed_files_summary_rolls_up_nested_subagents_transcript_and_slimming() {
+    let root_id = format!("chg-root-{}", uuid::Uuid::new_v4().simple());
+    let child_id = format!("chg-child-{}", uuid::Uuid::new_v4().simple());
+    let grandchild_id = format!("chg-grand-{}", uuid::Uuid::new_v4().simple());
+    let _c1 = CleanupThread(root_id.clone());
+    let _c2 = CleanupThread(child_id.clone());
+    let _c3 = CleanupThread(grandchild_id.clone());
+
+    let mut root = blank_thread(&root_id, None, "Root", "antigravity", None);
+    root["subagentRuns"] = json!([
+        {
+            "subagentId": "sub_child_1",
+            "parentThreadId": root_id,
+            "parentToolCallId": "call_child_1",
+            "childThreadId": child_id,
+            "role": "Implementer",
+            "status": "running",
+            "stepCount": 0,
+            "items": [],
+            "startedAtUnixMs": 1_000,
+            "updatedAtUnixMs": 1_000
+        }
+    ]);
+
+    let mut child = blank_thread(&child_id, None, "Child", "antigravity", None);
+    child["parentThreadId"] = json!(root_id);
+    child["status"] = json!("idle");
+    child["items"] = json!([
+        {
+            "id": "c-edit-1",
+            "kind": "tool",
+            "toolKind": "edit",
+            "filePath": "C:/repo/kite/.kite/worktrees/subagent-123/src/shared.ts",
+            "addedLines": 4,
+            "removedLines": 1,
+            "status": "completed"
+        }
+    ]);
+    child["subagentRuns"] = json!([
+        {
+            "subagentId": "sub_grand_1",
+            "parentThreadId": child_id,
+            "parentToolCallId": "call_grand_1",
+            "childThreadId": grandchild_id,
+            "role": "Helper",
+            "status": "running",
+            "stepCount": 0,
+            "items": [],
+            "startedAtUnixMs": 1_100,
+            "updatedAtUnixMs": 1_100
+        }
+    ]);
+
+    let mut grandchild = blank_thread(&grandchild_id, None, "Grandchild", "antigravity", None);
+    grandchild["parentThreadId"] = json!(child_id);
+    grandchild["status"] = json!("idle");
+    grandchild["items"] = json!([
+        {
+            "id": "g-edit-1",
+            "kind": "tool",
+            "toolKind": "edit",
+            "filePath": "C:/repo/kite/src/shared.ts",
+            "addedLines": 3,
+            "removedLines": 2,
+            "status": "completed"
+        },
+        {
+            "id": "g-edit-2",
+            "kind": "tool",
+            "toolKind": "fileChange",
+            "filePath": "C:/repo/kite/src/extra.ts",
+            "addedLines": 5,
+            "removedLines": 0,
+            "status": "completed"
+        }
+    ]);
+
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(root);
+        all.push(child);
+        all.push(grandchild);
+    }
+
+    // Syncing grandchild updates child AND propagates up to root!
+    sync_child_thread_to_parent(&grandchild_id);
+
+    let root_snap = {
+        let all = threads().lock().unwrap();
+        all.iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(root_id.as_str()))
+            .unwrap()
+            .clone()
+    };
+    let summary = &root_snap["subagentRuns"][0]["changedFilesSummary"];
+    assert_eq!(summary["filesCount"], json!(2));
+    assert_eq!(summary["addedLines"], json!(12));
+    assert_eq!(summary["removedLines"], json!(3));
+    let files = summary["files"].as_array().expect("nested rollup files");
+    assert_eq!(files.len(), 2);
+
+    // Slimming via project_thread_for_ipc on transcript-backed inline runs preserves changedFilesSummary.
+    let transcript_run_thread = json!({
+        "id": "thr-ipc-preserve",
+        "items": [],
+        "subagentRuns": [
+            {
+                "subagentId": "sub_uri_1",
+                "parentThreadId": "thr-ipc-preserve",
+                "parentToolCallId": "call_uri_1",
+                "transcriptUri": "file:///tmp/t.jsonl",
+                "role": "Worker",
+                "status": "completed",
+                "stepCount": 1,
+                "items": [
+                    {
+                        "id": "u-edit-1",
+                        "kind": "tool",
+                        "toolKind": "edit",
+                        "filePath": "src/from_transcript.rs",
+                        "addedLines": 7,
+                        "removedLines": 2,
+                        "status": "completed"
+                    }
+                ],
+                "startedAtUnixMs": 1_000,
+                "updatedAtUnixMs": 1_000
+            }
+        ]
+    });
+    let projected = project_thread_for_ipc(transcript_run_thread);
+    assert_eq!(projected["subagentRuns"][0]["items"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        projected["subagentRuns"][0]["changedFilesSummary"]["filesCount"],
+        json!(1)
+    );
+    assert_eq!(
+        projected["subagentRuns"][0]["changedFilesSummary"]["files"][0]["path"],
+        json!("src/from_transcript.rs")
+    );
+    assert_eq!(
+        projected["subagentRuns"][0]["changedFilesSummary"]["files"][0]["additions"],
+        json!(7)
+    );
+}
+
 

@@ -2087,17 +2087,25 @@ pub fn hydrate_antigravity_subagents_with_logs_dir(
                 .find(|r| r.get("subagentId").and_then(Value::as_str) == Some(sub_id.as_str()))
             {
                 let (step_count, latest) = summarize_run_progress(&parsed);
+                let next_summary = summarize_changed_files(&parsed);
                 let items_val = Value::Array(parsed);
                 let steps_val = json!(step_count);
                 let latest_changed = latest.as_ref().is_some_and(|l| {
                     run.get("latestActivity").and_then(Value::as_str) != Some(l.as_str())
                 });
+                let summary_changed = run.get("changedFilesSummary") != next_summary.as_ref();
                 if run.get("items") != Some(&items_val)
                     || run.get("stepCount") != Some(&steps_val)
                     || latest_changed
+                    || summary_changed
                 {
                     run["items"] = items_val;
                     run["stepCount"] = steps_val;
+                    if let Some(summary) = next_summary {
+                        run["changedFilesSummary"] = summary;
+                    } else if let Some(obj) = run.as_object_mut() {
+                        obj.remove("changedFilesSummary");
+                    }
                     if let Some(ref l) = latest {
                         run["latestActivity"] = json!(l);
                     }

@@ -19,12 +19,24 @@ pub struct SubagentStepPreview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubagentChangedFile {
+    pub path: String,
+    #[serde(default)]
+    pub additions: usize,
+    #[serde(default)]
+    pub deletions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubagentChangedFilesSummary {
     pub files_count: usize,
     pub added_lines: usize,
     pub removed_lines: usize,
     #[serde(default)]
     pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SubagentChangedFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -729,6 +729,13 @@ pub fn strip_external_run_items(run: &mut Value) -> bool {
     if run_items_len(run) == 0 || (run_child_thread_id(run).is_none() && !run_has_transcript_uri(run)) {
         return false;
     }
+    if run.pointer("/changedFilesSummary/files").is_none() {
+        if let Some(items) = run.get("items").and_then(Value::as_array).cloned() {
+            if let Some(summary) = summarize_changed_files(&items) {
+                run["changedFilesSummary"] = summary;
+            }
+        }
+    }
     let reported = run.get("stepCount").and_then(Value::as_u64).unwrap_or(0);
     if reported == 0 {
         let items = run
@@ -943,6 +950,23 @@ pub fn merge_same_subagent_id_runs(runs: &mut Vec<Value>) {
                     if let Some(value) = l.get(key) {
                         w.insert(key.to_string(), value.clone());
                     }
+                }
+            }
+            let w_has_files = w
+                .get("changedFilesSummary")
+                .and_then(|s| s.get("files"))
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            let l_has_files = l
+                .get("changedFilesSummary")
+                .and_then(|s| s.get("files"))
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            if let Some(l_summary) = l.get("changedFilesSummary").filter(|v| !v.is_null()) {
+                if (l_has_files && !w_has_files)
+                    || (loser_newer && (l_has_files || !w_has_files))
+                {
+                    w.insert("changedFilesSummary".to_string(), l_summary.clone());
                 }
             }
         }

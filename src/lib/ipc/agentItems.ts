@@ -15,6 +15,11 @@ export interface AgentWorkItemOption {
   recommended?: boolean;
 }
 
+export type SensitiveGateKind =
+  | 'live_tool_approval'
+  | 'worktree_merge_approval'
+  | 'commit_approval';
+
 export interface AgentWorkItem {
   id: string;
   agentId: string;
@@ -30,6 +35,15 @@ export interface AgentWorkItem {
   linkedDispatchId?: string | null;
   externalUrl?: string | null;
   snoozeUntilUnixMs?: number | null;
+  gateKind?: SensitiveGateKind | string | null;
+  approvalRequestId?: string | null;
+  linkedRoutineId?: string | null;
+  sensitiveModules?: string[];
+  targetPaths?: string[];
+  commandPreview?: string | null;
+  diffStat?: string | null;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
   version: number;
   createdAtUnixMs: number;
   updatedAtUnixMs: number;
@@ -44,6 +58,15 @@ export interface AgentItemsRailSummary {
   waitingCount: number;
   plannedCount: number;
   doneCount: number;
+  sensitiveApprovalCount?: number;
+  sensitiveModules?: string[];
+}
+
+export function isSensitiveApprovalItem(
+  item: Pick<AgentWorkItem, 'gateKind' | 'sensitiveModules'> | null | undefined,
+): boolean {
+  if (!item) return false;
+  return Boolean(item.gateKind || (Array.isArray(item.sensitiveModules) && item.sensitiveModules.length > 0));
 }
 
 export interface ListAgentWorkItemsResponse {

@@ -42,6 +42,29 @@ export interface LiveWorkEntry {
   updatedAtUnixMs: number;
 }
 
+export interface ProactiveSuggestionEntry {
+  id: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  why: string;
+  ask: string;
+  workspaceId?: string | null;
+  createdAtUnixMs: number;
+}
+
+export interface CampaignProposalEntry {
+  sliceId: string;
+  campaignId: string;
+  title: string;
+  summary: string;
+  status: 'awaiting_approval' | 'ready_for_review' | string;
+  agentId?: string;
+  agentName?: string;
+  oddPath?: string | null;
+  updatedAtUnixMs: number;
+}
+
 export interface LiveWorkRadarSnapshot {
   workspaceId?: string;
   fetchedAt: number;
@@ -53,6 +76,8 @@ export interface LiveWorkRadarSnapshot {
   subagents: LiveWorkEntry[];
   terminals: LiveWorkEntry[];
   all: LiveWorkEntry[];
+  suggestions?: ProactiveSuggestionEntry[];
+  campaignProposals?: CampaignProposalEntry[];
 }
 
 export interface BuildLiveWorkRadarOptions {
@@ -255,30 +280,45 @@ export async function buildLiveWorkRadar(
   const readReplyFn = options.readReply ?? readThreadFinalOutput;
 
   const tauri = hasTauriRuntime();
+  const proactiveTimeoutMs = Math.min(timeoutMs, 600);
+  const invokeCmdFn = getOptionalIpcFn('invokeCommand');
   const listLiveRunsFn = getOptionalIpcFn('listLiveChatRuns');
   const listSummariesFn = getOptionalIpcFn('listChatSummaries');
   const listProfilesFn = getOptionalIpcFn('listAgentProfiles');
   const listSubagentsFn = getOptionalIpcFn('listAllSubagentRuns');
   const listWorkItemsFn = getOptionalIpcFn('listAgentWorkItems');
+  const listSuggestionsFn = getOptionalIpcFn('listAgentSuggestions');
+  const getCampaignDigestFn = getOptionalIpcFn('getCampaignReviewDigest');
 
-  const [liveRunsRes, chatSummariesRes, profilesRes, subagentsRes] = await Promise.all([
-    tauri && listLiveRunsFn
-      ? withBoundedTimeout(listLiveRunsFn(), timeoutMs, [] as LiveChatRun[])
-      : Promise.resolve([] as LiveChatRun[]),
-    listSummariesFn
-      ? withBoundedTimeout(listSummariesFn(), timeoutMs, [] as ChatThreadSummary[])
-      : Promise.resolve([] as ChatThreadSummary[]),
-    tauri && listProfilesFn
-      ? withBoundedTimeout(listProfilesFn(), timeoutMs, [] as AgentProfile[])
-      : Promise.resolve([] as AgentProfile[]),
-    tauri && listSubagentsFn
-      ? withBoundedTimeout(
-          listSubagentsFn({ workspaceId: allWorkspaces ? null : (workspaceId ?? null), limit: 24 }),
-          timeoutMs,
-          { runs: [], totalCount: 0, activeCount: 0, waitingCount: 0 }
-        )
-      : Promise.resolve({ runs: [], totalCount: 0, activeCount: 0, waitingCount: 0 }),
-  ]);
+  const [liveRunsRes, chatSummariesRes, profilesRes, subagentsRes, railActivityRes, campaignDigestRes] =
+    await Promise.all([
+      tauri && listLiveRunsFn
+        ? withBoundedTimeout(listLiveRunsFn(), timeoutMs, [] as LiveChatRun[])
+        : Promise.resolve([] as LiveChatRun[]),
+      listSummariesFn
+        ? withBoundedTimeout(listSummariesFn(), timeoutMs, [] as ChatThreadSummary[])
+        : Promise.resolve([] as ChatThreadSummary[]),
+      tauri && listProfilesFn
+        ? withBoundedTimeout(listProfilesFn(), timeoutMs, [] as AgentProfile[])
+        : Promise.resolve([] as AgentProfile[]),
+      tauri && listSubagentsFn
+        ? withBoundedTimeout(
+            listSubagentsFn({ workspaceId: allWorkspaces ? null : (workspaceId ?? null), limit: 24 }),
+            timeoutMs,
+            { runs: [], totalCount: 0, activeCount: 0, waitingCount: 0 }
+          )
+        : Promise.resolve({ runs: [], totalCount: 0, activeCount: 0, waitingCount: 0 }),
+      tauri && invokeCmdFn
+        ? withBoundedTimeout(
+            invokeCmdFn<unknown>('list_agent_rail_activity', { supportedSchemaVersion: 1 }),
+            proactiveTimeoutMs,
+            [] as unknown[]
+          )
+        : Promise.resolve([] as unknown[]),
+      tauri && getCampaignDigestFn
+        ? withBoundedTimeout(getCampaignDigestFn(), proactiveTimeoutMs, null)
+        : Promise.resolve(null),
+    ]);
 
   const liveRuns = Array.isArray(liveRunsRes) ? liveRunsRes : [];
   const allChatSummaries = unwrapChatSummaries(chatSummariesRes);
@@ -315,14 +355,77 @@ export async function buildLiveWorkRadar(
         .slice(0, 8)
     : prioritizedProfiles.slice(0, 8);
 
-  // Fetch per-profile agent chats and work items in parallel
+  // Fetch per-profile agent chats, work items, and pending suggestions (only when pendingSuggestionsCount > 0) in parallel
+  const profileNameById = new Map<string, string>(profiles.map((p) => [p.id, p.name]));
+  const railRows = Array.isArray(railActivityRes)
+    ? (railActivityRes as Array<{ agentId?: string; pendingSuggestionsCount?: number }>)
+    : [];
+  const suggestionTargetAgentIds = railRows
+    .filter((r) => typeof r?.agentId === 'string' && r.agentId.length > 0 && (r.pendingSuggestionsCount ?? 0) > 0)
+    .slice(0, 6)
+    .map((r) => r.agentId as string);
+
   const workItemTargets = detailProfiles;
-  const [agentChatsByProfile, workItemResults] = await Promise.all([
+  const [agentChatsByProfile, workItemResults, suggestionResults] = await Promise.all([
     fetchAgentChatsByProfile(detailProfiles, timeoutMs),
     tauri && listWorkItemsFn && workItemTargets.length > 0
       ? Promise.all(workItemTargets.map((p) => withBoundedTimeout(listWorkItemsFn(p.id), timeoutMs, null)))
       : Promise.resolve([]),
+    tauri && listSuggestionsFn && suggestionTargetAgentIds.length > 0
+      ? Promise.all(
+          suggestionTargetAgentIds.map((agentId) =>
+            withBoundedTimeout(listSuggestionsFn(agentId, 'pending'), proactiveTimeoutMs, null)
+          )
+        )
+      : Promise.resolve([]),
   ]);
+
+  const suggestions: ProactiveSuggestionEntry[] = [];
+  for (let i = 0; i < suggestionResults.length; i++) {
+    const res = suggestionResults[i];
+    const targetAgentId = suggestionTargetAgentIds[i];
+    if (!res || !Array.isArray(res.suggestions)) continue;
+    for (const s of res.suggestions) {
+      if (!s || (s.status && s.status !== 'pending')) continue;
+      if (s.workspaceId && !matchesWorkspace(s.workspaceId, workspaceId, allWorkspaces)) continue;
+      suggestions.push({
+        id: s.id,
+        agentId: s.agentId || targetAgentId,
+        agentName: profileNameById.get(s.agentId || targetAgentId) || 'Agente',
+        title: normalizeTitle(s.title, 'Sugerencia pendiente'),
+        why: cleanSingleLine(s.why, 120) || '',
+        ask: cleanSingleLine(s.ask, 140) || normalizeTitle(s.title, 'Sugerencia pendiente'),
+        workspaceId: s.workspaceId ?? null,
+        createdAtUnixMs: s.createdAtUnixMs || fetchedAt,
+      });
+    }
+  }
+  suggestions.sort((a, b) => b.createdAtUnixMs - a.createdAtUnixMs);
+
+  const campaignProposals: CampaignProposalEntry[] = [];
+  if (campaignDigestRes && typeof campaignDigestRes === 'object') {
+    const awaiting = Array.isArray(campaignDigestRes.awaitingApprovalSlices)
+      ? campaignDigestRes.awaitingApprovalSlices
+      : [];
+    const ready = Array.isArray(campaignDigestRes.readySlices) ? campaignDigestRes.readySlices : [];
+    const seenSliceIds = new Set<string>();
+    for (const slice of [...awaiting, ...ready]) {
+      if (!slice || !slice.id || seenSliceIds.has(slice.id)) continue;
+      seenSliceIds.add(slice.id);
+      const rawAgentId = (slice as unknown as { agentId?: string }).agentId;
+      campaignProposals.push({
+        sliceId: slice.id,
+        campaignId: slice.campaignId,
+        title: normalizeTitle(slice.title, 'Propuesta de campaña'),
+        summary: cleanSingleLine(slice.summary, 140) || '',
+        status: slice.status,
+        ...(rawAgentId ? { agentId: rawAgentId, agentName: profileNameById.get(rawAgentId) } : {}),
+        oddPath: slice.oddPath ?? null,
+        updatedAtUnixMs: slice.updatedAtUnixMs || fetchedAt,
+      });
+    }
+  }
+  campaignProposals.sort((a, b) => b.updatedAtUnixMs - a.updatedAtUnixMs);
 
   const workItemSummaries = new Map<
     string,
@@ -573,6 +676,8 @@ export async function buildLiveWorkRadar(
     subagents,
     terminals,
     all,
+    suggestions,
+    campaignProposals,
   };
 }
 
@@ -606,13 +711,53 @@ export function formatLiveWorkBriefingEs(
   const completed = pool.filter((e) => e.status === 'completed' || e.status === 'error');
   const selected = onlyActive ? active.slice(0, maxItems) : [...active, ...completed].slice(0, maxItems);
 
+  const includeProactive = scope === 'all' || scope === 'agents';
+  const proactiveParts: string[] = [];
+  if (includeProactive) {
+    const pendingSuggestions = snapshot.suggestions ?? [];
+    if (pendingSuggestions.length > 0) {
+      const topSuggestions = pendingSuggestions
+        .slice(0, 2)
+        .map((s) => `${s.agentName} sugiere "${s.title}"`)
+        .join('; ');
+      proactiveParts.push(
+        `Hay ${pendingSuggestions.length} sugerencia${pendingSuggestions.length === 1 ? '' : 's'} pendiente${pendingSuggestions.length === 1 ? '' : 's'} de Look-Around: ${topSuggestions}.`
+      );
+    }
+
+    const proposals = snapshot.campaignProposals ?? [];
+    const awaitingApproval = proposals.filter((p) => p.status === 'awaiting_approval');
+    const readyForReview = proposals.filter((p) => p.status === 'ready_for_review');
+    if (awaitingApproval.length > 0) {
+      const topAwaiting = awaitingApproval
+        .slice(0, 2)
+        .map((p) => `"${p.title}"`)
+        .join(', ');
+      proactiveParts.push(
+        `Hay ${awaitingApproval.length} propuesta${awaitingApproval.length === 1 ? '' : 's'} de campaña esperando aprobación: ${topAwaiting}.`
+      );
+    }
+    if (readyForReview.length > 0) {
+      const topReady = readyForReview
+        .slice(0, 2)
+        .map((p) => `"${p.title}"`)
+        .join(', ');
+      proactiveParts.push(
+        `Hay ${readyForReview.length} slice${readyForReview.length === 1 ? '' : 's'} de campaña listo${readyForReview.length === 1 ? '' : 's'} para revisar: ${topReady}.`
+      );
+    }
+  }
+
   if (selected.length === 0) {
+    if (proactiveParts.length > 0) {
+      return proactiveParts.join(' ');
+    }
     if (scope === 'threads') return 'No hay hilos en ejecución ni respuestas recientes en este proyecto.';
     if (scope === 'agents' || scope === 'subagents') return 'No hay agentes trabajando ni con respuestas recientes en este proyecto.';
     return 'No hay agentes ni hilos en ejecución en este proyecto ahora mismo.';
   }
 
-  return selected
+  const entrySummary = selected
     .map((item) => {
       const label = `${kindLabelEs(item.kind)} ${item.name}`;
       let sentence: string;
@@ -635,4 +780,6 @@ export function formatLiveWorkBriefingEs(
       return sentence.charAt(0).toUpperCase() + sentence.slice(1).replace(/\.\.+$/, '.');
     })
     .join(' ');
+
+  return proactiveParts.length > 0 ? `${entrySummary} ${proactiveParts.join(' ')}` : entrySummary;
 }

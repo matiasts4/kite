@@ -42,6 +42,21 @@ vi.mock('../../../ipc', async () => {
     })),
     getThreadSwarmState: vi.fn(async () => null),
     loadChatThread: vi.fn(async () => ({ id: '', items: [] })),
+    listAgentSuggestions: vi.fn(async () => ({
+      agentId: '',
+      suggestions: [],
+      dismissedTitles: [],
+      pendingCount: 0,
+    })),
+    getCampaignReviewDigest: vi.fn(async () => ({
+      readyForReviewCount: 0,
+      awaitingApprovalCount: 0,
+      needsYouCount: 0,
+      debateRejectedCount: 0,
+      readySlices: [],
+      awaitingApprovalSlices: [],
+      campaignsCount: 0,
+    })),
   };
 });
 
@@ -223,5 +238,65 @@ describe('S2 & S3 — peek_work_status, search_threads, live peek_agents, narrat
     const res2 = await consultChats('el hilo donde vimos permisos de WASAPI', catalog, reader);
     expect(res2.kind).toBe('read');
     expect(calls).toEqual(['t-perm', 't-perm']);
+  });
+
+  it('includes pending suggestions and campaign proposals in peek_work_status spoken briefing', async () => {
+    vi.mocked(ipc.listAgentProfiles).mockResolvedValueOnce([
+      { id: 'ag-nova', name: 'Nova', engine: 'claude' } as any,
+    ]);
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_rail_activity') {
+        return [{ agentId: 'ag-nova', pendingSuggestionsCount: 1 }];
+      }
+      return { summaries: [] };
+    });
+    vi.mocked(ipc.listAgentSuggestions).mockResolvedValueOnce({
+      agentId: 'ag-nova',
+      suggestions: [
+        {
+          id: 'sug-peek',
+          agentId: 'ag-nova',
+          title: 'Revisar cobertura E2E',
+          why: 'Falta cobertura',
+          ask: 'Agrega pruebas E2E',
+          status: 'pending',
+          createdAtUnixMs: Date.now(),
+        },
+      ],
+      dismissedTitles: [],
+      pendingCount: 1,
+    });
+    vi.mocked(ipc.getCampaignReviewDigest).mockResolvedValueOnce({
+      readyForReviewCount: 0,
+      awaitingApprovalCount: 1,
+      needsYouCount: 0,
+      debateRejectedCount: 0,
+      readySlices: [],
+      awaitingApprovalSlices: [
+        {
+          id: 'sl-1',
+          campaignId: 'c-1',
+          focusId: 'f-1',
+          title: 'Consolidar métricas de voz',
+          summary: 'Propuesta lista',
+          status: 'awaiting_approval',
+          createdAtUnixMs: 1,
+          updatedAtUnixMs: 2,
+        },
+      ],
+      campaignsCount: 1,
+    });
+
+    const receipt = await executePeekWorkStatusAction(
+      { type: 'peek_work_status', scope: 'all', onlyActive: false, includeReplies: false },
+      0,
+      { workspaceId: 'ws-1' }
+    );
+
+    expect(receipt.ok).toBe(true);
+    expect(receipt.spokenSummaryEs).toContain('Revisar cobertura E2E');
+    expect(receipt.spokenSummaryEs).toContain('Consolidar métricas de voz');
+    expect((receipt.data as any).pendingSuggestionsCount).toBe(1);
+    expect((receipt.data as any).campaignProposalsCount).toBe(1);
   });
 });

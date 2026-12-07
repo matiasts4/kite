@@ -47,6 +47,7 @@ import {
   executeReadDiffAction,
   executeRunCheckAction,
 } from './actions/workspaceOps';
+import { executeResolveProactiveAction } from './actions/resolveProactive';
 
 export function composeReplyFromReceipts(
   plan: OperatorPlan,
@@ -298,6 +299,10 @@ async function executeActionItem(
 
       case 'navigate_view':
         receipt = await executeNavigateViewAction(action, idx);
+        break;
+
+      case 'resolve_proactive_item':
+        receipt = await executeResolveProactiveAction(action, idx, context);
         break;
 
       default:

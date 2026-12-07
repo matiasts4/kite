@@ -23,6 +23,7 @@ describe('SidebarQuickNav', () => {
   it('renders agent quick navigation items, badges, active Routines state, and callbacks', () => {
     const onOpenNeedsYou = vi.fn();
     const onOpenRoutines = vi.fn();
+    const onOpenCampaigns = vi.fn();
     const onOpenTemplates = vi.fn();
     const onOpenRooms = vi.fn();
 
@@ -31,9 +32,12 @@ describe('SidebarQuickNav', () => {
         mode="agent"
         needsYouCount={3}
         groupRoomsCount={2}
+        campaignsReadyCount={4}
         routinesOpen={true}
+        campaignsOpen={true}
         onOpenNeedsYou={onOpenNeedsYou}
         onOpenRoutines={onOpenRoutines}
+        onOpenCampaigns={onOpenCampaigns}
         onOpenTemplates={onOpenTemplates}
         onOpenRooms={onOpenRooms}
       />,
@@ -49,6 +53,13 @@ describe('SidebarQuickNav', () => {
     expect(routinesBtn).toHaveClass('sidebar-quick-nav__item--active');
     fireEvent.click(routinesBtn);
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
+
+    const campaignsBtn = screen.getByRole('button', { name: /Campaigns/i });
+    expect(campaignsBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(campaignsBtn).toHaveClass('sidebar-quick-nav__item--active');
+    expect(screen.getByTestId('quick-nav-campaigns-badge')).toHaveTextContent('4');
+    fireEvent.click(campaignsBtn);
+    expect(onOpenCampaigns).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: /Templates/i }));
     expect(onOpenTemplates).toHaveBeenCalledTimes(1);

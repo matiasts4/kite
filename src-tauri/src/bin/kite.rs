@@ -7,8 +7,9 @@
 mod cli_wire;
 #[path = "../ctx_cli.rs"]
 mod ctx_cli;
-#[path = "../hidden_exec.rs"]
-mod hidden_exec;
+pub use kite_exec as hidden_exec;
+#[path = "../dispatch/mcp_proxy_stdio.rs"]
+mod mcp_proxy_stdio;
 #[path = "../user_path.rs"]
 mod user_path;
 
@@ -40,26 +41,10 @@ mod persist {
     }
 }
 
-mod tickets {
-    #[path = "../../tickets/document.rs"]
-    pub mod document;
-    #[path = "../../tickets/storage.rs"]
-    pub mod storage;
-    #[path = "../../tickets/mcp.rs"]
-    pub mod mcp;
-}
+pub use kite_tickets as tickets;
 
 #[allow(dead_code)]
-mod show_canvas {
-    #[path = "../../show_canvas/types.rs"]
-    pub mod types;
-    #[path = "../../show_canvas/validation.rs"]
-    pub mod validation;
-    #[path = "../../show_canvas/page_export.rs"]
-    pub mod page_export;
-    #[path = "../../show_canvas/store.rs"]
-    pub mod store;
-}
+pub use kite_show as show_canvas;
 
 #[allow(dead_code)]
 mod agent_items {
@@ -96,6 +81,35 @@ mod agent_suggestions {
         Err(UNSUPPORTED.to_string())
     }
     pub fn dismiss_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+}
+
+#[allow(dead_code)]
+mod agent_campaigns {
+    use serde_json::Value;
+
+    const UNSUPPORTED: &str = "kite_campaign requires the Kite Code desktop runtime.";
+
+    pub fn list_agent_campaigns(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn start_agent_campaign(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn pause_agent_campaign(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn resume_agent_campaign(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn approve_campaign_proposal(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn list_campaign_slices(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn get_campaign_review_digest(_request: Option<Value>) -> Result<Value, String> {
         Err(UNSUPPORTED.to_string())
     }
 }
@@ -174,7 +188,7 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("agent") {
         if args.get(2).map(String::as_str) == Some("install-template") {
             if let Some(gui) = sibling_gui_binary() {
-                match std::process::Command::new(&gui).args(&args[1..]).status() {
+                match hidden_exec::hidden_command(&gui).args(&args[1..]).status() {
                     Ok(status) => std::process::exit(status.code().unwrap_or(1)),
                     Err(err) => {
                         eprintln!("Failed to run Kite Code ({}): {err}", gui.display());
@@ -225,7 +239,7 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("plugin") {
         if let Some(gui) = sibling_gui_binary() {
-            match std::process::Command::new(&gui).args(&args[1..]).output() {
+            match hidden_exec::hidden_command(&gui).args(&args[1..]).output() {
                 Ok(out) => {
                     use std::io::Write;
                     let _ = std::io::stdout().write_all(&out.stdout);
@@ -248,8 +262,13 @@ fn main() {
         tickets::mcp::run_mcp_server(&args[1..]);
         return;
     }
+    if args.get(1).map(String::as_str) == Some("mcp-proxy") {
+        let code = mcp_proxy_stdio::run_mcp_proxy_cli(&args[2..]);
+        std::process::exit(code);
+    }
 
     if let Some(gui) = sibling_gui_binary() {
+        // kite-design-ok: intentional desktop GUI launch expires=2028-01-01
         let status = std::process::Command::new(&gui).args(&args[1..]).spawn();
         match status {
             Ok(_) => std::process::exit(0),
@@ -260,6 +279,6 @@ fn main() {
         }
     }
 
-    eprintln!("Usage: kite <dispatch|agent|browser|android|ctx|mcp> ...");
+    eprintln!("Usage: kite <dispatch|agent|browser|android|ctx|mcp|mcp-proxy> ...");
     std::process::exit(2);
 }

@@ -129,7 +129,7 @@ Commands:
   kite dispatch interrupt <address>
   kite dispatch keys <address> <key...>
   kite dispatch attach <address>
-  kite dispatch swarm <title|add|post|read|wait|status|model|kill|channel> ...
+  kite dispatch swarm <title|add|post|read|wait|status|model|kill|channel|view|merge|analytics> ...
   kite dispatch mcp
   kite dispatch hook-subagent [--agent <name>]
   kite dispatch skill
@@ -157,7 +157,7 @@ Live Provider & Model Discovery (Run Before Picking a Custom Provider):
 - Use `--override-stack` only when the user explicitly requests a provider/model outside the curated `Settings -> Subagents` stack (`ask` override policy).{config_section}
 
 Cross-provider subagents (`--via thread` & `kite_subagent_*` MCP tools):
-- First-class MCP tools (`kite dispatch mcp`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), and `kite_swarm` (`action`, `members`, etc.) when available.
+- First-class MCP tools (`kite dispatch mcp`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
 - Inside Thread Mode (`KITE_ADDRESS=thread:<id>`), `--via` defaults to `thread` (or pass `--via thread` explicitly). Keep the main orchestrator on a heavy reasoning model and delegate focused tasks to the user's configured default subagent or curated stack (`--provider`, `--model`, optional `--effort minimal|low|medium|high|xhigh|max|ultra`).
 - Always pass a crisp `--role \"<title>\"` (or a configured role slug from `Settings -> Subagents`) and quote prompts cleanly (never embed shell redirections like `2>&1` or pipes as unquoted prompt words).
 - Single blocking call using configured default (`--wait` prints the child's final reply and `[subagent_id: thread:<id>]`):
@@ -178,16 +178,19 @@ Cross-provider swarm (`kite dispatch swarm`):
   kite dispatch swarm add --name <role> [--provider <provider>] [--model <model>] [--effort <level>] [--workspace inherit|share|branch] [--channels <ch1,ch2>] [--fork <member|coordinator>] [--role \"<title>\"] [--override-stack] --brief \"<assignment>\"
   kite dispatch swarm post [--channel <channel>] \"<message>\"
   kite dispatch swarm read [--since <seq>] [--channel <channel|*>]
-  kite dispatch swarm wait [--since <seq>] [--mentions-only] [--timeout-ms <ms>]
+  kite dispatch swarm wait [--since <seq>] [--mentions-only] [--wait-for <csv>] [--until any|all_settled] [--channel <ch>] [--timeout-ms <ms>]
   kite dispatch swarm status
   kite dispatch swarm model --name <role> [--provider <provider>] --model <new_model> [--effort <level>] [--override-stack]
   kite dispatch swarm kill <role>
+  kite dispatch swarm merge <role>
+  kite dispatch swarm analytics [--min-count <n>] [--json]
   kite dispatch swarm channel <create|subscribe|unsubscribe|archive|list> [--channel <name>] [--topic \"<text>\"] [--name <role>]
+- Extensible Pack roles (`--role <slug>`): built-in specialists (`tracker`, `researcher`, `architect`, `analyst`, `hunter`, `frontend`, `backend`, `debugger`, `refactorer`, `tester`, `docs`, `sentinel`, `security`, `perf`, `scout`, `watcher`) plus custom `.kite/agents/<slug>.md` overrides or unrestricted ad-hoc workers (patterns tracked via `analytics`).
 - Reactive `@mention` wakeup: `waiting` workers sleep at zero token cost and wake only when a post mentions `@<role>`, `@<prefix>`, `@#<channel>`, or `@all` (e.g. `kite dispatch swarm post \"@verifier check #2\"`). Park without polling using `kite dispatch swarm wait --since <seq>`.
 - Quota failover: swap a stalled or rate-limited worker's provider/model while keeping its conversation history intact via `kite dispatch swarm model --name <role> --provider <provider> --model <new_model>`.
 - Native Antigravity `/swarm` precedence: when the user explicitly invokes `/swarm` on an Antigravity thread (loading Antigravity's native `swarm` skill), use Antigravity's native `swarm`, `post_message`, `read_board`, and `swarm_wait` tools exclusively for that swarm instead of `kite_swarm`; continue using `kite_swarm` and `kite_subagent_run` for cross-provider swarms and non-`/swarm` orchestration.
 
-Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`):
+Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`):
 - `kite agent thread list [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread search --query \"<text>\" [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread read --thread-id <id> [--cursor <n>] [--limit <n>]`
@@ -197,6 +200,7 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent memory search --query \"<text>\" [--target agent|user] [--agent-id <id>] [--limit <n>]`
 - `kite_agent_items` (MCP: `action=list|create|update|answer`, `title`, `status=planned|working|waiting|needs_you|done|canceled`, `question`, `options`, `wait_note`, `linked_thread_id`, `expected_version`) — track deliverables and post structured `needs_you` decision prompts (auto-linked to `KITE_ADDRESS` on `create`) that resume the thread when answered in Control Panel
 - `kite_agent_suggest` (MCP: `action=list|create|dismiss`, `title`, `why`, `ask`, `link`) — emit proactive read-only Look-Around suggestions for the builder to review or start in chat
+- `kite_campaign` (MCP: `action=list|status|start|pause|resume|approve_proposal|list_slices|digest`, `campaign_id`, `slice_id`, `agent_id`, `add_quota_budget_percent`) — inspect or control continuous Focus Evolution Campaigns and morning review digests
 - `kite agent routine list [--agent-id <id>]` (requires `allowAgentScheduling`)
 - `kite agent routine create --name \"<name>\" --prompt \"<prompt>\" [--every <seconds>] [--workspace-id <id>]` (requires `allowAgentScheduling`)
 - `kite agent routine toggle --routine-id <id> --enabled <true|false>` (requires `allowAgentScheduling`)
@@ -380,15 +384,15 @@ pub fn compose_thread_rules_markdown_with(
 ## Kite Subagents & Swarms (`kite-dispatch`)
 
 When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
-- MCP (preferred):
+- MCP:
   - `kite_subagent_run` (`task|tasks`, `n:1..8`, `role`, `workspace: inherit|share|branch`, `wait`, `provider`, `model`, `effort`, `override_stack`)
   - `kite_subagent_send` (`target:\"thread:<id>\"`, `message`, `wait:true`)
   - `kite_subagent_wait` (`targets` | `children: all|any`)
   - `kite_subagent_read` (`target:\"thread:<id>\"`, `last:true`)
-  - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel`, `members`)
-  - Native Antigravity `/swarm`: on explicit `/swarm`, use native `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`; use `kite_swarm` for cross-provider swarms.
-  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
-  - Handoffs: `kite_ctx` `share_put`/`share_get` + `<<ccr:HASH>>` vs dumps.
+  - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel|view|merge|analytics`, `members`, `fork`, `wait_for`/`until`; extensible Pack roles)
+  - Native `/swarm`: on Antigravity `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
+  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
+  - Handoffs: `kite_ctx` `share_put`/`share_get` + `<<ccr:HASH>>`.
 - CLI:
   - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (`--task`/`--count`)
   - `kite dispatch send thread:<id> \"<task>\" --wait`
@@ -438,6 +442,12 @@ mod tests {
         assert!(rules.contains("kite_swarm"));
         assert!(rules.contains("kite_subagent_run"));
         assert!(rules.contains("kite dispatch swarm"));
+        assert!(rules.contains("wait_for"));
+        assert!(rules.contains("until"));
+        assert!(rules.contains("merge"));
+        assert!(rules.contains("analytics"));
+        assert!(rules.contains("fork"));
+        assert!(rules.contains("Pack roles"));
         assert!(rules.contains("/swarm"));
         assert!(rules.contains("post_message"));
         assert!(rules.contains("read_board"));
@@ -452,6 +462,10 @@ mod tests {
         let manual = compose_manual_with(&settings, &[]);
         assert!(manual.contains("kite_swarm"));
         assert!(manual.contains("kite dispatch swarm"));
+        assert!(manual.contains("wait_for"));
+        assert!(manual.contains("merge"));
+        assert!(manual.contains("analytics"));
+        assert!(manual.contains("Pack roles"));
         assert!(manual.contains("instead of `kite_swarm`"));
     }
 

@@ -13,7 +13,7 @@ pub fn get_app_handle() -> Option<&'static tauri::AppHandle> {
 }
 
 pub mod logger;
-pub mod hidden_exec;
+pub use kite_exec as hidden_exec;
 pub mod persist;
 pub mod window;
 pub mod session;
@@ -21,6 +21,7 @@ pub mod session_resolver;
 pub mod terminal;
 pub mod vt_engine;
 pub mod agents;
+pub mod agent_campaigns;
 pub mod agent_groups;
 pub mod agent_items;
 pub mod agent_mind;
@@ -79,6 +80,7 @@ pub mod voice_audio;
 pub mod voice_realtime;
 pub mod remote;
 pub mod native_agent;
+pub mod workspace_mods_ipc;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
@@ -94,6 +96,7 @@ use connections::*;
 use credentials::*;
 
 use account_switcher::*;
+use agent_campaigns::*;
 use agent_groups::*;
 use agent_items::*;
 use agent_suggestions::*;
@@ -324,6 +327,10 @@ fn main() {
         crate::tickets::run_mcp_server(&args[1..]);
         return;
     }
+    if args.len() >= 2 && args[1] == "mcp-proxy" {
+        let code = crate::dispatch::mcp_proxy_stdio::run_mcp_proxy_cli(&args[2..]);
+        std::process::exit(code);
+    }
     if args.len() >= 2 && args[1] == "dispatch" {
         let code = crate::dispatch_wire::run_dispatch_cli(&args[2..]);
         std::process::exit(code);
@@ -481,6 +488,7 @@ fn main() {
             );
             crate::chat::persistent::start_idle_reaper();
             crate::routines::start_routine_scheduler();
+            crate::agent_campaigns::reconcile_interrupted_campaigns();
             std::thread::spawn(|| {
                 crate::dispatch_wire::start_gui_background();
             });
@@ -638,6 +646,7 @@ fn main() {
             swarm_mark_read_from_ui,
             swarm_channel_action_from_ui,
             swarm_save_overview_from_ui,
+            swarm_get_role_analytics,
             get_subagent_settings,
             save_subagent_settings,
             list_subagent_roles,
@@ -773,6 +782,7 @@ fn main() {
             request_dictation_permission,
             resize_terminal,
             report_terminal_agent_detected,
+            probe_terminal_child_agent,
             resolve_file_link,
             respond_chat_approval,
             respond_chat_user_input,
@@ -894,6 +904,8 @@ fn main() {
             reset_context_monitor,
             get_browser_cost_metrics,
             get_android_cost_metrics,
+            workspace_mods_ipc::list_workspace_scripts,
+            workspace_mods_ipc::list_git_timeline_snapshot,
             get_android_qa_state,
             takeover_android_qa,
             resume_android_qa,
@@ -972,6 +984,7 @@ fn main() {
             template_catalog::commands::read_installed_template_manifest,
             template_catalog::commands::get_active_template_id,
             template_catalog::commands::set_active_template_id,
+            template_catalog::commands::read_gallery_preview_image,
             template_catalog::mod_commands::list_mod_catalog,
             template_catalog::mod_commands::list_installed_mods,
             template_catalog::mod_commands::list_installed_mods_with_warnings,
@@ -1065,6 +1078,17 @@ fn main() {
             delete_agent_group,
             load_agent_group_messages,
             post_agent_group_message,
+            list_agent_campaigns,
+            save_agent_campaign,
+            delete_agent_campaign,
+            start_agent_campaign,
+            pause_agent_campaign,
+            resume_agent_campaign,
+            approve_campaign_proposal,
+            list_campaign_slices,
+            accept_campaign_slice,
+            reject_campaign_slice,
+            get_campaign_review_digest,
         ]);
         let mut context = tauri::generate_context!();
         if cfg!(debug_assertions) {

@@ -630,6 +630,46 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     defaultMode: 'readOnly',
     linkedSkillRefs: ['workspace:skill-creator', 'workspace:cognitive-doc-design'],
   },
+  {
+    id: 'evolution-architect',
+    name: 'Evolution Architect',
+    engine: 'antigravity',
+    roleBadge: 'Autonomous Evolution Lead',
+    category: 'planning',
+    summary:
+      'Leads continuous Focus campaigns with spec mining, blind pre-build debate, isolated worktree builds, and verified morning digests.',
+    watches:
+      'Open project specs, test/static gate signals, weekly quota budgets, and Focus Charter completion criteria.',
+    does:
+      'Mined proposals -> context-isolated 2-judge blind debate -> isolated worktree tiered orchestration -> verified evidence bundles for review.',
+    reports:
+      'Campaign pipeline status, blind debate verdicts, isolated branch diffs, test results, and visual captures.',
+    brief:
+      'Lead continuous, budget-capped Evolution Campaigns across user-defined Focus Charters with pre-build blind debate and isolated worktree verification.',
+    soulTemplate:
+      'Voice: disciplined evolution architect. Demands pre-build blind scrutiny, worktree isolation, and reproducible proof before landing anything.',
+    bundledSkills: skills(
+      'odd-spec-writer',
+      'red-green-tdd',
+      'clean-diff-audit',
+      'codegraph-impact-map',
+    ),
+    suggestedRoutines: [],
+    suggestedEvents: ['on_task_state_change'],
+    examplePrompts: [
+      'Scout open Focus specs and propose the highest-impact candidate with a falsifiable verification plan.',
+      'Run a blind two-judge pre-build debate on this candidate proposal and report blocking objections.',
+    ],
+    needsSetup:
+      'Authorize your repository workspace under Places and configure a Focus Charter in Campaigns.',
+    defaultMode: 'acceptEdits',
+    linkedSkillRefs: [
+      'workspace:odd-workflow',
+      'workspace:judgment-day',
+      'workspace:blast-radius',
+      'workspace:work-unit-commits',
+    ],
+  },
 ];
 
 export function mergeTemplateCatalog(

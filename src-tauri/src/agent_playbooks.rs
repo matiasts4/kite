@@ -260,7 +260,7 @@ pub fn resolve_playbook_waves(def: &PlaybookDefinition) -> Result<Vec<Vec<Playbo
     Ok(waves)
 }
 
-fn chat_provider_for_engine(engine: &str) -> &'static str {
+pub(crate) fn chat_provider_for_engine(engine: &str) -> &'static str {
     match engine.trim().to_ascii_lowercase().as_str() {
         "codex" => "codex",
         "cursor" | "cursor-agent" => "cursor",
@@ -278,7 +278,7 @@ fn emit_playbook_run(run: &PlaybookRunRecord) {
     }
 }
 
-fn resolve_workspace_dir(workspace_id: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn resolve_workspace_dir(workspace_id: Option<&str>) -> Option<PathBuf> {
     let ws = workspace_id.map(str::trim).filter(|s| !s.is_empty())?;
     if let Some(p) = crate::persist::workspace_path(ws) {
         let pb = PathBuf::from(p);

@@ -471,7 +471,7 @@ export interface NotificationRecord {
   id: string;
   runId?: string;
   target?: {
-    source: 'agentChat' | 'codeThread' | 'codeTerminal' | 'terminal' | 'task' | 'accountVault' | string;
+    source: 'agentChat' | 'codeThread' | 'codeTerminal' | 'terminal' | 'task' | 'accountVault' | 'campaigns' | string;
     id: string;
   };
   profileId?: string | null;
@@ -481,7 +481,7 @@ export interface NotificationRecord {
   workspaceId?: string | null;
   module?: 'agent' | 'code' | 'chat' | null;
   kind?: {
-    kind: 'settled' | 'needsInput' | 'autoSwitchConfirm' | 'modelQuotaExhausted' | string;
+    kind: 'settled' | 'needsInput' | 'autoSwitchConfirm' | 'modelQuotaExhausted' | 'campaignQuotaWarning' | 'campaignQuotaPaused' | string;
     outcome?: 'completed' | 'failed' | 'cancelled' | string;
     requestKind?:
       | 'toolApproval'

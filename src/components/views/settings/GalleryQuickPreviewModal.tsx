@@ -13,8 +13,15 @@ import {
   GalleryModPreviewStage,
   type ModQuickPreviewItem,
 } from './GalleryModPreviewStage';
+import { GalleryDetailInspector } from './GalleryDetailInspector';
+import type {
+  LayoutApplyOptIns,
+  SelectedLayoutScope,
+  WorkspaceContextInfo,
+} from './TemplateMarketplaceCards';
 import { ModGlyph } from './ModGalleryCards';
 import './gallery-quick-preview.css';
+import './gallery-real-preview.css';
 
 export type { LayoutQuickPreviewItem, ModQuickPreviewItem };
 export type GalleryQuickPreviewItem = ModQuickPreviewItem | LayoutQuickPreviewItem;
@@ -29,9 +36,17 @@ export interface GalleryQuickPreviewModalProps {
   onSelectIndex: (nextIndex: number) => void;
   onInstallMod?: (entry: ModCatalogEntryDto, enableAfter: boolean) => void;
   onToggleMod?: (id: string) => void;
+  onUninstallMod?: (id: string) => void;
   onInstallLayout?: (entry: TemplateCatalogEntryDto, previewAfter: boolean) => void;
-  onApplyLayout?: (id: string) => void;
+  onApplyLayout?: (id: string, optIns?: LayoutApplyOptIns) => void;
+  onUninstallLayout?: (id: string) => void;
   onPreviewLayoutLive?: (id: string, name: string) => void;
+  manifestById?: Map<string, KiteTemplateManifest>;
+  selectedScope?: SelectedLayoutScope;
+  onSelectScope?: (scope: SelectedLayoutScope) => void;
+  workspaceContext?: WorkspaceContextInfo;
+  getLayoutOptIns?: (layoutId: string) => LayoutApplyOptIns;
+  onChangeLayoutOptIns?: (layoutId: string, next: LayoutApplyOptIns) => void;
 }
 
 const MOD_CATEGORY_LABELS: Record<ModCategory, string> = {
@@ -58,9 +73,17 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
   onSelectIndex,
   onInstallMod,
   onToggleMod,
+  onUninstallMod,
   onInstallLayout,
   onApplyLayout,
+  onUninstallLayout,
   onPreviewLayoutLive,
+  manifestById,
+  selectedScope,
+  onSelectScope,
+  workspaceContext,
+  getLayoutOptIns,
+  onChangeLayoutOptIns,
 }) => {
   const safeIndex = items.length > 0 ? Math.max(0, Math.min(activeIndex, items.length - 1)) : 0;
   const currentItem = isOpen && items.length > 0 ? items[safeIndex] : null;
@@ -160,6 +183,9 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
               )}
             </div>
             <div className="gqp-header__titles">
+              <span className="gqp-breadcrumb">
+                {currentItem.kind === 'mod' ? 'mods / kite' : 'layouts / kite'}
+              </span>
               <div className="gqp-header__title-row">
                 <h2 className="gqp-header__title" id={titleId}>
                   {currentItem.name}
@@ -216,6 +242,26 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
           ) : (
             <GalleryLayoutPreviewStage activeTemplate={activeTemplate} item={currentItem} />
           )}
+          <GalleryDetailInspector
+            busy={isBusy}
+            item={currentItem}
+            layoutOptIns={
+              currentItem.kind === 'layout' && getLayoutOptIns
+                ? getLayoutOptIns(currentItem.id)
+                : undefined
+            }
+            manifestById={manifestById}
+            onChangeLayoutOptIns={
+              currentItem.kind === 'layout' && onChangeLayoutOptIns
+                ? (next) => onChangeLayoutOptIns(currentItem.id, next)
+                : undefined
+            }
+            onSelectScope={onSelectScope}
+            onUninstallLayout={onUninstallLayout}
+            onUninstallMod={onUninstallMod}
+            selectedScope={selectedScope}
+            workspaceContext={workspaceContext}
+          />
         </div>
 
         <footer className="gqp-footer">
@@ -322,7 +368,12 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                     className="primary-button gqp-action-btn"
                     data-testid="gallery-preview-action-apply"
                     disabled={currentItem.isActive || isBusy}
-                    onClick={() => onApplyLayout(currentItem.id)}
+                    onClick={() =>
+                      onApplyLayout(
+                        currentItem.id,
+                        getLayoutOptIns ? getLayoutOptIns(currentItem.id) : undefined
+                      )
+                    }
                     type="button"
                   >
                     {currentItem.isActive && <Check aria-hidden="true" size={13} />}

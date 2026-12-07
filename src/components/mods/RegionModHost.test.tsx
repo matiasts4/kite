@@ -434,10 +434,11 @@ describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
     expect(shouldTickSessionElapsed({ isStatusBarMounted: true, hasAnyEnabledMod: false })).toBe(true);
   });
 
-  it('registers all 6 built-in renderers via registerModRenderer and supports dynamic custom renderers', () => {
-    for (const id of ['odd-tracker', 'show', 'focus-timer', 'scratchpad', 'bomb-sprint', 'kite-verse']) {
+  it('registers all active built-in renderers via registerModRenderer and supports dynamic custom renderers', () => {
+    for (const id of ['odd-tracker', 'show', 'focus-timer', 'scratchpad', 'kite-verse']) {
       expect(hasModRenderer(id)).toBe(true);
     }
+    expect(hasModRenderer('bomb-sprint')).toBe(false);
 
     const customManifest: KiteModManifest = {
       ...SIDEBAR_CUSTOM_MOD,

@@ -144,7 +144,7 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
       expect(sessionStorage.getItem('kite.gallery.initialSubTab')).toBe('gallery');
       expect(onAction).toHaveBeenCalledWith('settings.open:customizations');
       expect(settingsEvents).toHaveLength(1);
-      expect(settingsEvents[0].tab).toBe('customizations');
+      expect(settingsEvents[0].tab).toBe('layouts-mods');
 
       const fsMod = (await import(/* @vite-ignore */ ['node', 'fs'].join(':'))) as {
         readFileSync: (filePath: string, encoding: 'utf8') => string;

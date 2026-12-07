@@ -471,6 +471,51 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(inspector.getAttribute('data-target-thread-id')).toBe('thread-c');
   });
 
+  it('preserves requestedSubagentTarget across kite:thread-materialized when selectedThreadId upgrades from draftId to realId', async () => {
+    localStorage.clear();
+    const { rerender } = render(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        selectedThreadId="draft-swarm-1"
+      />
+    );
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, {
+          detail: { threadId: 'draft-swarm-1', mode: 'subagent', swarmId: 'swarm-draft' },
+        })
+      );
+    });
+
+    const inspector = await screen.findByTestId('mock-subagent-inspector-view');
+    expect(inspector.getAttribute('data-target-thread-id')).toBe('draft-swarm-1');
+    expect(inspector.getAttribute('data-swarm-id')).toBe('swarm-draft');
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:thread-materialized', {
+          detail: { draftId: 'draft-swarm-1', realId: 'thread-swarm-real' },
+        })
+      );
+    });
+
+    rerender(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        selectedThreadId="thread-swarm-real"
+      />
+    );
+
+    expect(inspector.getAttribute('data-selected-thread-id')).toBe('thread-swarm-real');
+    expect(inspector.getAttribute('data-target-thread-id')).toBe('thread-swarm-real');
+    expect(inspector.getAttribute('data-swarm-id')).toBe('swarm-draft');
+  });
+
   it('opens voice-transcript tab with VoiceTranscriptPane on kite:open-voice-transcript', () => {
     localStorage.clear();
     render(
@@ -1207,13 +1252,13 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       const pinboardItem = screen.getByRole('menuitem', { name: 'Workspace Pinboard' });
       expect(pinboardItem).toBeInTheDocument();
 
-      // "Explorar mods..." opens Settings -> Personalización -> Galería -> Mods
+      // "Explorar mods..." opens Settings -> Layouts y Mods -> Galería -> Mods
       const exploreItem = screen.getByRole('menuitem', { name: 'Explorar mods...' });
       expect(exploreItem).toBeInTheDocument();
       fireEvent.click(exploreItem);
 
       expect(onModAction).toHaveBeenCalledWith('settings.open:customizations');
-      expect(settingsEvents.some((e) => e.tab === 'customizations')).toBe(true);
+      expect(settingsEvents.some((e) => e.tab === 'layouts-mods')).toBe(true);
       expect(screen.queryByRole('menu', { name: 'New tab' })).toBeNull();
     } finally {
       window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);

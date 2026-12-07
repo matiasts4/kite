@@ -84,6 +84,7 @@
 }
 
 .mod-mini__stage {
+  position: relative;
   min-height: 76px;
   display: flex;
   flex-direction: column;
@@ -95,13 +96,64 @@
   min-width: 0;
   overflow: hidden;
 }
+.mod-mini__stage--image {
+  padding: 0;
+  min-height: 0;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--vl-surface-canvas, var(--glass-field-bg));
+}
 .mod-mini__stage--interactive {
   cursor: pointer;
   transition: border-color var(--duration-ink, 150ms) var(--ease-ink, ease),
               background-color var(--duration-ink, 150ms) var(--ease-ink, ease);
 }
-.mod-mini__stage--interactive:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+.mod-mini__stage--interactive:hover,
+.mod-mini__stage--interactive:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.mod-mini__thumb-img {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  transition: transform var(--duration-ink, 150ms) var(--ease-ink, ease);
+}
+.mod-mini__thumb-img[data-preview-region='right-dock'] {
+  object-position: top center;
+}
+.mod-mini__thumb-img[data-preview-region='status-bar'] {
+  object-position: center bottom;
+}
+.mod-mini__stage--interactive:hover .mod-mini__thumb-img {
+  transform: scale(1.015);
+}
+.mod-mini__expand-pill {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--glass-overlay-bg, var(--vl-surface-raised)) 92%, transparent);
+  backdrop-filter: blur(6px);
+  box-shadow: var(--vl-inset);
+  color: var(--text-primary);
+  font-size: var(--text-badge, 10px);
+  font-weight: var(--weight-semibold, 600);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-ink, 150ms) var(--ease-ink, ease);
+}
+.mod-mini__stage--interactive:hover .mod-mini__expand-pill,
+.mod-mini__stage--interactive:focus-visible .mod-mini__expand-pill {
+  opacity: 1;
 }
 
 .mod-mini__dock,

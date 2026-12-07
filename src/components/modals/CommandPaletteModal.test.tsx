@@ -264,4 +264,27 @@ describe('CommandPaletteModal', () => {
     fireEvent.change(input, { target: { value: 'switch layout' } });
     expect(screen.queryAllByRole('option')).toHaveLength(0);
   });
+
+  it('dispatches OPEN_MARKETPLACE_EVENT when selecting Abrir Galería de Layouts y Mods', async () => {
+    const { OPEN_MARKETPLACE_EVENT } = await import('../../lib/marketplaceNav');
+    const onOpen = vi.fn();
+    const onClose = vi.fn();
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpen);
+    try {
+      render(
+        <CommandPaletteModal
+          isOpen={true}
+          onClose={onClose}
+          platform="windows"
+        />
+      );
+      const input = screen.getByPlaceholderText(/Type a command/);
+      fireEvent.change(input, { target: { value: 'Abrir Galería' } });
+      fireEvent.click(screen.getByRole('option', { name: /Abrir Galería de Layouts y Mods/i }));
+      expect(onOpen).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpen);
+    }
+  });
 });

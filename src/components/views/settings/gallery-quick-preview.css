@@ -15,8 +15,8 @@
 }
 
 .gqp-dialog {
-  width: min(940px, 100%);
-  max-height: min(760px, calc(100vh - 32px));
+  width: min(1080px, 92vw);
+  max-height: min(88vh, 840px);
   display: flex;
   flex-direction: column;
   border-radius: var(--dialog-radius, 14px);

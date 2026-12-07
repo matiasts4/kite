@@ -1,0 +1,731 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAppTemplate } from '../../app/useAppTemplate';
+import {
+  installTemplatePack,
+  listInstalledTemplates,
+  listTemplateCatalog,
+  loadInstalledTemplateForRuntime,
+  setActiveTemplateId,
+  uninstallTemplatePack,
+  type InstalledTemplateDto,
+  type TemplateCatalogEntryDto,
+  type TemplateCatalogFetchResult,
+} from '../../../lib/ipc/templateCatalog';
+import {
+  hydrateInstalledModsIntoRegistry,
+  installModPack,
+  listInstalledMods,
+  listModCatalog,
+  loadInstalledModForRuntime,
+  uninstallModPack,
+  type InstalledModDto,
+  type ModCatalogEntryDto,
+  type ModCatalogFetchResult,
+} from '../../../lib/ipc/modCatalog';
+import {
+  getRegisteredModById,
+  registerInstalledMod,
+  unregisterInstalledMod,
+} from '../../../lib/mods/modRegistry';
+import { useRegionMods } from '../../../lib/mods/useRegionMods';
+import type { ModRegion } from '../../../lib/mods/modTypes';
+import {
+  DEFAULT_KITE_TEMPLATE,
+  type KiteTemplateManifest,
+} from '../../../lib/templates/templateSchema';
+import {
+  clearScopedLayoutBinding,
+  setScopedLayoutBinding,
+} from '../../../lib/templates/templateRuntime';
+import { useLayoutScopeBindings } from '../../../lib/templates/useSurfaceSlot';
+import { normalizeWorkMode, readSavedWorkMode } from '../../../lib/kitePrefs';
+import {
+  applyLayoutThemeDefaults,
+  readWorkspaceContextInfo,
+  type LayoutApplyOptIns,
+  type SelectedLayoutScope,
+} from '../settings/TemplateMarketplaceCards';
+import {
+  buildGalleryQuickPreviewItems,
+  type QuickPreviewState,
+} from '../settings/buildGalleryQuickPreviewItems';
+import { dispatchSettingsPreviewHud } from '../settings/LayoutPreviewHud';
+import type { GalleryPillar, GallerySubTab } from '../settings/ModGalleryToolbar';
+
+const DEFAULT_OPT_INS: LayoutApplyOptIns = {
+  applyRecommendedMods: false,
+  applyThemeDefaults: false,
+};
+
+function patchCatalogInstallState<
+  T extends { id: string; installed: boolean; installedVersion?: string | null; updateAvailable: boolean },
+>(entries: T[], id: string, installed: boolean, version: string | null): T[] {
+  return entries.map((item) =>
+    item.id === id ? { ...item, installed, installedVersion: version, updateAvailable: false } : item
+  );
+}
+
+export interface UseGalleryMarketplaceStateOptions {
+  initialPillar?: GalleryPillar;
+  initialSubTab?: GallerySubTab;
+  eagerCatalogs?: boolean;
+  onStartLivePreview?: () => void;
+}
+
+export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOptions = {}) {
+  const {
+    initialPillar = 'layouts',
+    initialSubTab = 'gallery',
+    eagerCatalogs = true,
+    onStartLivePreview,
+  } = options;
+
+  const {
+    activeTemplate,
+    activeTemplateId,
+    isPreviewing,
+    previewTemplateManifest,
+    applyTemplate,
+    startPreview,
+    commitPreview,
+    revertPreview,
+    resetToDefault,
+    fallbackNotice,
+    clearFallbackNotice,
+  } = useAppTemplate({
+    loadInstalledManifest: loadInstalledTemplateForRuntime,
+    persistActiveTemplateId: async (id) => {
+      await setActiveTemplateId(id);
+    },
+  });
+
+  const {
+    availableMods,
+    enabledMods,
+    isEnabled: isModEnabled,
+    getAssignedRegion: getModRegion,
+    enable: enableRegionMod,
+    disable: disableRegionMod,
+    toggle: toggleRegionMod,
+    setRegion: setModRegion,
+  } = useRegionMods();
+
+  const scopeBindings = useLayoutScopeBindings();
+  const [selectedScope, setSelectedScope] = useState<SelectedLayoutScope>('global');
+  const workspaceContext = useMemo(() => readWorkspaceContextInfo(), []);
+
+  const [pillar, setPillar] = useState<GalleryPillar>(initialPillar);
+  const [subTabByPillar, setSubTabByPillar] = useState<Record<GalleryPillar, GallerySubTab>>({
+    layouts: initialSubTab,
+    mods: initialSubTab,
+  });
+  const subTab = subTabByPillar[pillar];
+
+  const [installedLayouts, setInstalledLayouts] = useState<InstalledTemplateDto[]>([]);
+  const [installedLayoutsLoading, setInstalledLayoutsLoading] = useState<boolean>(true);
+  const [loadedManifestsById, setLoadedManifestsById] = useState<Record<string, KiteTemplateManifest>>({});
+  const [optInsByLayoutId, setOptInsByLayoutId] = useState<Record<string, LayoutApplyOptIns>>({});
+  const [layoutCatalog, setLayoutCatalog] = useState<TemplateCatalogFetchResult | null>(null);
+  const [layoutCatalogLoading, setLayoutCatalogLoading] = useState<boolean>(false);
+
+  const [installedModsDto, setInstalledModsDto] = useState<InstalledModDto[]>([]);
+  const [installedModsLoading, setInstalledModsLoading] = useState<boolean>(false);
+  const [modCatalog, setModCatalog] = useState<ModCatalogFetchResult | null>(null);
+  const [modCatalogLoading, setModCatalogLoading] = useState<boolean>(false);
+  const modsHydratedRef = useRef<boolean>(false);
+
+  const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [quickPreview, setQuickPreview] = useState<QuickPreviewState | null>(null);
+
+  const refreshInstalledLayouts = useCallback(async () => {
+    setInstalledLayoutsLoading(true);
+    try {
+      const list = await listInstalledTemplates();
+      setInstalledLayouts(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No se pudieron listar los layouts instalados.'
+      );
+    } finally {
+      setInstalledLayoutsLoading(false);
+    }
+  }, []);
+
+  const refreshInstalledMods = useCallback(async () => {
+    setInstalledModsLoading(true);
+    try {
+      const [list] = await Promise.all([listInstalledMods(), hydrateInstalledModsIntoRegistry()]);
+      setInstalledModsDto(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No se pudieron cargar los mods instalados.'
+      );
+    } finally {
+      setInstalledModsLoading(false);
+    }
+  }, []);
+
+  const loadLayoutCatalog = useCallback(async () => {
+    setLayoutCatalogLoading(true);
+    setActionError(null);
+    setFailedImages({});
+    try {
+      setLayoutCatalog(await listTemplateCatalog());
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No se pudo consultar el catálogo de layouts.'
+      );
+    } finally {
+      setLayoutCatalogLoading(false);
+    }
+  }, []);
+
+  const loadModCatalog = useCallback(async () => {
+    setModCatalogLoading(true);
+    setActionError(null);
+    try {
+      setModCatalog(await listModCatalog());
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No se pudo consultar el catálogo de mods.'
+      );
+    } finally {
+      setModCatalogLoading(false);
+    }
+  }, []);
+
+  const ensureModsHydrated = useCallback(() => {
+    if (modsHydratedRef.current) return;
+    modsHydratedRef.current = true;
+    void refreshInstalledMods();
+  }, [refreshInstalledMods]);
+
+  useEffect(() => {
+    void refreshInstalledLayouts();
+    ensureModsHydrated();
+    if (eagerCatalogs) {
+      void loadLayoutCatalog();
+      void loadModCatalog();
+    }
+    // Initial hydration on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const missingIds = installedLayouts
+      .map((item) => item.id)
+      .filter((id) => id !== DEFAULT_KITE_TEMPLATE.id && !loadedManifestsById[id]);
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const results = await Promise.all(
+        missingIds.map(async (id) => {
+          try {
+            const manifest = await loadInstalledTemplateForRuntime(id);
+            return manifest ? ([id, manifest] as const) : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (cancelled) return;
+      const updates: Record<string, KiteTemplateManifest> = {};
+      for (const entry of results) {
+        if (entry) updates[entry[0]] = entry[1];
+      }
+      if (Object.keys(updates).length > 0) {
+        setLoadedManifestsById((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [installedLayouts, loadedManifestsById]);
+
+  const manifestById = useMemo(() => {
+    const map = new Map<string, KiteTemplateManifest>(Object.entries(loadedManifestsById));
+    if (activeTemplate.id !== DEFAULT_KITE_TEMPLATE.id) map.set(activeTemplate.id, activeTemplate);
+    if (previewTemplateManifest) map.set(previewTemplateManifest.id, previewTemplateManifest);
+    return map;
+  }, [loadedManifestsById, activeTemplate, previewTemplateManifest]);
+
+  const getOptInsForLayout = useCallback(
+    (layoutId: string): LayoutApplyOptIns => optInsByLayoutId[layoutId] ?? DEFAULT_OPT_INS,
+    [optInsByLayoutId]
+  );
+
+  const setOptInsForLayout = useCallback((layoutId: string, next: LayoutApplyOptIns) => {
+    setOptInsByLayoutId((prev) => ({ ...prev, [layoutId]: next }));
+  }, []);
+
+  const layoutCatalogById = useMemo(
+    () => new Map((layoutCatalog?.entries ?? []).map((entry) => [entry.id, entry])),
+    [layoutCatalog]
+  );
+  const modCatalogById = useMemo(
+    () => new Map((modCatalog?.entries ?? []).map((entry) => [entry.id, entry])),
+    [modCatalog]
+  );
+  const installedModSizeById = useMemo(
+    () => new Map(installedModsDto.map((dto) => [dto.id, dto.diskSizeBytes || 0])),
+    [installedModsDto]
+  );
+  const totalInstalledLayoutBytes = useMemo(
+    () => installedLayouts.reduce((sum, item) => sum + (item.diskSizeBytes || 0), 0),
+    [installedLayouts]
+  );
+  const totalInstalledModBytes = useMemo(
+    () => installedModsDto.reduce((sum, item) => sum + (item.diskSizeBytes || 0), 0),
+    [installedModsDto]
+  );
+
+  const resolveLayoutName = useCallback(
+    (layoutId: string): string => {
+      if (layoutId === DEFAULT_KITE_TEMPLATE.id) return 'Default';
+      return (
+        installedLayouts.find((item) => item.id === layoutId)?.name ??
+        manifestById.get(layoutId)?.name ??
+        layoutCatalogById.get(layoutId)?.name ??
+        layoutId
+      );
+    },
+    [installedLayouts, manifestById, layoutCatalogById]
+  );
+
+  const isLayoutActiveForScope = useCallback(
+    (id: string): boolean => {
+      if (selectedScope === 'mode:code') return scopeBindings.byMode?.code === id;
+      if (selectedScope === 'mode:chat') return scopeBindings.byMode?.chat === id;
+      if (selectedScope === 'workspace') {
+        return Boolean(
+          workspaceContext.currentWorkspaceId &&
+            scopeBindings.byWorkspace?.[workspaceContext.currentWorkspaceId] === id
+        );
+      }
+      return activeTemplateId === id;
+    },
+    [selectedScope, scopeBindings, workspaceContext.currentWorkspaceId, activeTemplateId]
+  );
+
+  const applyCompanionsIfOptedIn = useCallback(
+    async (manifest: KiteTemplateManifest | null, optIns?: LayoutApplyOptIns) => {
+      if (!manifest || !optIns) return;
+      if (optIns.applyRecommendedMods && manifest.layout.recommendedMods?.length) {
+        if (manifest.layout.recommendedMods.some((modId) => !getRegisteredModById(modId))) {
+          try {
+            await hydrateInstalledModsIntoRegistry();
+          } catch {
+            // continue enabling already-registered mods
+          }
+        }
+        for (const modId of manifest.layout.recommendedMods) enableRegionMod(modId);
+      }
+      if (optIns.applyThemeDefaults && manifest.themeDefaults) {
+        applyLayoutThemeDefaults(manifest.themeDefaults);
+      }
+    },
+    [enableRegionMod]
+  );
+
+  const persistBindingForSelectedScope = useCallback(
+    (layoutId: string) => {
+      if (selectedScope === 'mode:code') setScopedLayoutBinding('mode', layoutId, 'code');
+      else if (selectedScope === 'mode:chat') setScopedLayoutBinding('mode', layoutId, 'chat');
+      else if (selectedScope === 'workspace' && workspaceContext.currentWorkspaceId) {
+        setScopedLayoutBinding('workspace', layoutId, workspaceContext.currentWorkspaceId);
+      } else {
+        setScopedLayoutBinding('global', layoutId);
+      }
+    },
+    [selectedScope, workspaceContext.currentWorkspaceId]
+  );
+
+  const shouldApplyImmediatelyForScope = useCallback((): boolean => {
+    if (selectedScope === 'global' || selectedScope === 'workspace') return true;
+    const currentWorkMode = normalizeWorkMode(readSavedWorkMode()).workMode;
+    return (
+      (selectedScope === 'mode:code' && currentWorkMode === 'code') ||
+      (selectedScope === 'mode:chat' && currentWorkMode === 'chat')
+    );
+  }, [selectedScope]);
+
+  const handleApplyLayout = useCallback(
+    async (id: string, optIns?: LayoutApplyOptIns) => {
+      setBusyPackId(id);
+      setActionError(null);
+      try {
+        let resolvedManifest = manifestById.get(id) ?? null;
+        if (!resolvedManifest && id !== DEFAULT_KITE_TEMPLATE.id) {
+          resolvedManifest = await loadInstalledTemplateForRuntime(id);
+          if (resolvedManifest) {
+            setLoadedManifestsById((prev) => ({ ...prev, [id]: resolvedManifest! }));
+          }
+        }
+        if (shouldApplyImmediatelyForScope()) {
+          const outcome = await applyTemplate(id);
+          if (!outcome.ok && outcome.errors?.length) {
+            setActionError(outcome.errors.join(' '));
+            return;
+          }
+        }
+        persistBindingForSelectedScope(id);
+        await applyCompanionsIfOptedIn(resolvedManifest, optIns ?? getOptInsForLayout(id));
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'No se pudo aplicar el layout.');
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [
+      manifestById,
+      shouldApplyImmediatelyForScope,
+      applyTemplate,
+      persistBindingForSelectedScope,
+      applyCompanionsIfOptedIn,
+      getOptInsForLayout,
+    ]
+  );
+
+  const handleCommitPreview = useCallback(
+    async (manifestHint?: KiteTemplateManifest | null) => {
+      const committed = await commitPreview();
+      persistBindingForSelectedScope(committed.id);
+      const manifest = manifestHint ?? manifestById.get(committed.id) ?? committed;
+      await applyCompanionsIfOptedIn(manifest, getOptInsForLayout(committed.id));
+      dispatchSettingsPreviewHud({ active: false });
+    },
+    [commitPreview, persistBindingForSelectedScope, manifestById, applyCompanionsIfOptedIn, getOptInsForLayout]
+  );
+
+  const handleRevertPreview = useCallback(() => {
+    revertPreview();
+    dispatchSettingsPreviewHud({ active: false });
+  }, [revertPreview]);
+
+  const launchPreviewWithHud = useCallback(
+    (manifest: KiteTemplateManifest): { ok: boolean; errors?: string[] } => {
+      const res = startPreview(manifest);
+      if (res.ok) {
+        setLoadedManifestsById((prev) => ({ ...prev, [manifest.id]: manifest }));
+        dispatchSettingsPreviewHud({
+          active: true,
+          layoutId: manifest.id,
+          layoutName: manifest.name,
+          onConfirm: () => handleCommitPreview(manifest),
+          onRevert: handleRevertPreview,
+        });
+        onStartLivePreview?.();
+      }
+      return res;
+    },
+    [startPreview, handleCommitPreview, handleRevertPreview, onStartLivePreview]
+  );
+
+  const handlePreviewInstalledLayout = useCallback(
+    async (id: string, name: string) => {
+      setBusyPackId(id);
+      setActionError(null);
+      try {
+        const manifest = await loadInstalledTemplateForRuntime(id);
+        if (!manifest) {
+          setActionError(`No se pudo cargar el manifiesto válido para "${name}".`);
+          return;
+        }
+        const res = launchPreviewWithHud(manifest);
+        if (!res.ok) {
+          setActionError(res.errors?.join(' ') ?? 'El layout no superó la validación de diseño.');
+        }
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : 'No se pudo iniciar la vista previa del layout.'
+        );
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [launchPreviewWithHud]
+  );
+
+  const handleInstallLayout = useCallback(
+    async (entry: TemplateCatalogEntryDto, previewAfter: boolean) => {
+      setBusyPackId(entry.id);
+      setActionError(null);
+      try {
+        const dto = await installTemplatePack(entry.id);
+        setInstalledLayouts((prev) => [...prev.filter((i) => i.id !== dto.id), dto]);
+        setLayoutCatalog((prev) =>
+          prev ? { ...prev, entries: patchCatalogInstallState(prev.entries, dto.id, true, dto.version) } : prev
+        );
+        if (previewAfter) {
+          const manifest = await loadInstalledTemplateForRuntime(dto.id);
+          if (!manifest) {
+            setActionError(`Paquete "${dto.name}" instalado, pero no se pudo cargar para vista previa.`);
+            return;
+          }
+          const previewRes = launchPreviewWithHud(manifest);
+          if (!previewRes.ok) {
+            setActionError(previewRes.errors?.join(' ') ?? 'El paquete instalado no superó la validación.');
+          }
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : `No se pudo descargar "${entry.name}".`);
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [launchPreviewWithHud]
+  );
+
+  const handleUninstallLayout = useCallback(
+    async (id: string) => {
+      setBusyPackId(id);
+      setActionError(null);
+      try {
+        const res = await uninstallTemplatePack(id);
+        setInstalledLayouts((prev) => prev.filter((item) => item.id !== id));
+        setLoadedManifestsById((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setLayoutCatalog((prev) =>
+          prev ? { ...prev, entries: patchCatalogInstallState(prev.entries, id, false, null) } : prev
+        );
+        if (scopeBindings.byMode?.code === id) clearScopedLayoutBinding('mode', 'code');
+        if (scopeBindings.byMode?.chat === id) clearScopedLayoutBinding('mode', 'chat');
+        for (const [wsId, boundId] of Object.entries(scopeBindings.byWorkspace ?? {})) {
+          if (boundId === id) clearScopedLayoutBinding('workspace', wsId);
+        }
+        if (res.revertedToDefault || activeTemplateId === id) {
+          await resetToDefault();
+          setScopedLayoutBinding('global', DEFAULT_KITE_TEMPLATE.id);
+        }
+        if (isPreviewing && previewTemplateManifest?.id === id) {
+          handleRevertPreview();
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'No se pudo desinstalar el layout.');
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [
+      scopeBindings,
+      activeTemplateId,
+      resetToDefault,
+      isPreviewing,
+      previewTemplateManifest,
+      handleRevertPreview,
+    ]
+  );
+
+  const handleCleanupLegacyLayouts = useCallback(
+    async (ids: string[]) => {
+      for (const id of ids) {
+        await handleUninstallLayout(id);
+      }
+    },
+    [handleUninstallLayout]
+  );
+
+  const handleInstallMod = useCallback(
+    async (entry: ModCatalogEntryDto, enableAfter: boolean) => {
+      setBusyPackId(entry.id);
+      setActionError(null);
+      try {
+        const dto = await installModPack(entry.id);
+        setInstalledModsDto((prev) => [...prev.filter((i) => i.id !== dto.id), dto]);
+        setModCatalog((prev) =>
+          prev ? { ...prev, entries: patchCatalogInstallState(prev.entries, dto.id, true, dto.version) } : prev
+        );
+        const manifest = await loadInstalledModForRuntime(dto.id);
+        if (manifest) {
+          registerInstalledMod(manifest);
+          if (enableAfter) enableRegionMod(manifest.id, manifest.defaultRegion);
+        } else {
+          setActionError(`El mod "${dto.name}" se instaló pero su manifiesto no superó la validación.`);
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : `No se pudo instalar el mod "${entry.name}".`);
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [enableRegionMod]
+  );
+
+  const handleUninstallMod = useCallback(
+    async (id: string) => {
+      setBusyPackId(id);
+      setActionError(null);
+      try {
+        disableRegionMod(id);
+        unregisterInstalledMod(id);
+        await uninstallModPack(id);
+        setInstalledModsDto((prev) => prev.filter((item) => item.id !== id));
+        setModCatalog((prev) =>
+          prev ? { ...prev, entries: patchCatalogInstallState(prev.entries, id, false, null) } : prev
+        );
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'No se pudo desinstalar el mod.');
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [disableRegionMod]
+  );
+
+  const handleSelectPillar = useCallback(
+    (next: GalleryPillar) => {
+      setPillar(next);
+      setActionError(null);
+      setQuickPreview(null);
+      if (next === 'mods') {
+        ensureModsHydrated();
+        if (modCatalog === null && !modCatalogLoading) void loadModCatalog();
+      } else if (layoutCatalog === null && !layoutCatalogLoading) {
+        void loadLayoutCatalog();
+      }
+    },
+    [ensureModsHydrated, modCatalog, modCatalogLoading, loadModCatalog, layoutCatalog, layoutCatalogLoading, loadLayoutCatalog]
+  );
+
+  const handleSelectSubTab = useCallback(
+    (next: GallerySubTab) => {
+      setSubTabByPillar((prev) => ({ ...prev, [pillar]: next }));
+      setQuickPreview(null);
+      if (pillar === 'layouts' && next === 'gallery' && layoutCatalog === null && !layoutCatalogLoading) {
+        void loadLayoutCatalog();
+      } else if (pillar === 'mods') {
+        ensureModsHydrated();
+        if (next === 'gallery' && modCatalog === null && !modCatalogLoading) void loadModCatalog();
+      }
+    },
+    [pillar, layoutCatalog, layoutCatalogLoading, loadLayoutCatalog, ensureModsHydrated, modCatalog, modCatalogLoading, loadModCatalog]
+  );
+
+  const handleRefreshAll = useCallback(() => {
+    setActionError(null);
+    if (pillar === 'layouts') {
+      void refreshInstalledLayouts();
+      void loadLayoutCatalog();
+    } else {
+      modsHydratedRef.current = true;
+      void refreshInstalledMods();
+      void loadModCatalog();
+    }
+  }, [pillar, refreshInstalledLayouts, loadLayoutCatalog, refreshInstalledMods, loadModCatalog]);
+
+  const markImageFailed = useCallback((id: string) => {
+    setFailedImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+
+  const openQuickPreview = useCallback(
+    (source: QuickPreviewState['source'], orderedIds: string[], activeId: string) => {
+      if (orderedIds.length === 0) return;
+      const resolvedId = orderedIds.includes(activeId) ? activeId : orderedIds[0];
+      setQuickPreview({ source, orderedIds, activeId: resolvedId });
+    },
+    []
+  );
+
+  const quickPreviewItems = useMemo(
+    () =>
+      buildGalleryQuickPreviewItems({
+        quickPreview,
+        installedLayouts,
+        layoutCatalog,
+        layoutCatalogById,
+        manifestById,
+        isLayoutActiveForScope,
+        availableMods,
+        modCatalogById,
+        installedModSizeById,
+        isModEnabled,
+      }),
+    [
+      quickPreview,
+      installedLayouts,
+      layoutCatalog,
+      layoutCatalogById,
+      manifestById,
+      isLayoutActiveForScope,
+      availableMods,
+      modCatalogById,
+      installedModSizeById,
+      isModEnabled,
+    ]
+  );
+
+  const handleModSideloaded = useCallback(() => {
+    modsHydratedRef.current = true;
+    void refreshInstalledMods();
+  }, [refreshInstalledMods]);
+
+  return {
+    activeTemplate,
+    activeTemplateId,
+    isPreviewing,
+    previewTemplateManifest,
+    fallbackNotice,
+    clearFallbackNotice,
+    availableMods,
+    enabledMods,
+    isModEnabled,
+    getModRegion,
+    toggleRegionMod,
+    setModRegion: (id: string, region: ModRegion) => setModRegion(id, region),
+    scopeBindings,
+    selectedScope,
+    setSelectedScope,
+    workspaceContext,
+    pillar,
+    setPillar: handleSelectPillar,
+    subTab,
+    subTabByPillar,
+    setSubTab: handleSelectSubTab,
+    setSubTabDirect: setSubTabByPillar,
+    installedLayouts,
+    installedLayoutsLoading,
+    manifestById,
+    getOptInsForLayout,
+    setOptInsForLayout,
+    layoutCatalog,
+    layoutCatalogLoading,
+    layoutCatalogById,
+    installedModsDto,
+    installedModsLoading,
+    modCatalog,
+    modCatalogLoading,
+    modCatalogById,
+    installedModSizeById,
+    totalInstalledLayoutBytes,
+    totalInstalledModBytes,
+    busyPackId,
+    actionError,
+    setActionError,
+    failedImages,
+    markImageFailed,
+    quickPreview,
+    setQuickPreview,
+    quickPreviewItems,
+    openQuickPreview,
+    resolveLayoutName,
+    isLayoutActiveForScope,
+    handleApplyLayout,
+    handleCommitPreview,
+    handleRevertPreview,
+    handlePreviewInstalledLayout,
+    handleInstallLayout,
+    handleUninstallLayout,
+    handleCleanupLegacyLayouts,
+    handleInstallMod,
+    handleUninstallMod,
+    handleRefreshAll,
+    handleModSideloaded,
+  };
+}

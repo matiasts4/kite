@@ -105,6 +105,7 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
     await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
     await toggleBtn.click();
     await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForTimeout(260);
   }
 
   if (await tabSelect.isVisible().catch(() => false)) {
@@ -136,6 +137,42 @@ async function openTasksRightDockTab(page) {
   return openRightDockTabByKind(page, 'tasks', /^Tasks$/, 'Tasks');
 }
 
+async function assertLoadedRealPreviewImages(page, scopeSelector, imgSelector, label, timeoutMs = 12_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastSnapshot = null;
+  while (Date.now() < deadline) {
+    lastSnapshot = await page.evaluate(
+      ({ scopeSel, imgSel }) => {
+        const root = scopeSel ? document.querySelector(scopeSel) : document;
+        if (!root) return { foundRoot: false, total: 0, loaded: 0, samples: [] };
+        const imgs = Array.from(root.querySelectorAll(imgSel));
+        const samples = imgs.map((img) => {
+          const rect = img.getBoundingClientRect();
+          const style = window.getComputedStyle(img);
+          const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+          return {
+            testId: img.getAttribute('data-testid') || '',
+            complete: img.complete,
+            naturalWidth: img.naturalWidth,
+            naturalHeight: img.naturalHeight,
+            visible,
+          };
+        });
+        const loaded = samples.filter((s) => s.visible && s.complete && s.naturalWidth > 0).length;
+        return { foundRoot: true, total: samples.length, loaded, samples: samples.slice(0, 8) };
+      },
+      { scopeSel: scopeSelector, imgSel: imgSelector }
+    );
+    if (lastSnapshot.loaded > 0) {
+      return lastSnapshot;
+    }
+    await page.waitForTimeout(150);
+  }
+  throw new Error(
+    `${label}: expected at least one visible "${imgSelector}" with naturalWidth > 0 inside "${scopeSelector || 'document'}", got ${JSON.stringify(lastSnapshot)}`
+  );
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
@@ -165,6 +202,7 @@ export async function run(ctx) {
     { id: 'general', screenshot: '01-settings-general-1366x840' },
     { id: 'quotas', screenshot: '01b-settings-quotas-1366x840' },
     { id: 'customizations', screenshot: '02-settings-customizations-1366x840' },
+    { id: 'layouts-mods', screenshot: null },
     { id: 'notifications', screenshot: '03-settings-notifications-1366x840' },
     { id: 'zed', screenshot: null },
     { id: 'subagents', screenshot: null },
@@ -265,13 +303,27 @@ export async function run(ctx) {
       await page.waitForTimeout(220);
       await captureArtifactScreenshot(page, artifactsDir, '02d-settings-hero-figures-1366x840');
 
-      // Exercise unified Galería de Layouts y Mods (TemplateMarketplaceSection) at 1366x840 and 960x680
+      const misplacedMarketplaceCount = await pane.locator('[data-testid="settings-layouts-mods-tab"]').count();
+      if (misplacedMarketplaceCount !== 0) {
+        throw new Error(`Expected Layouts y Mods to live in its own tab, not inside Personalización`);
+      }
+    }
+
+    if (tab.id === 'layouts-mods') {
+      await pane.locator('[data-testid="settings-layouts-mods-tab"]').waitFor({ state: 'visible', timeout: 8_000 });
+      // Exercise dedicated Layouts y Mods tab (TemplateMarketplaceSection) at 1366x840 and 960x680
       const templatesHeading = pane.locator('h2#visual-templates-heading');
       await templatesHeading.waitFor({ state: 'visible', timeout: 5_000 });
       await templatesHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(200);
       await pane.locator('[data-testid="template-memory-strip"]').waitFor({ state: 'visible', timeout: 5_000 });
       await pane.locator('[data-testid="template-installed-card-default"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="template-installed-card-default"]',
+        'img[data-testid^="layout-preview-img-"]',
+        'Settings Layouts Installed default real thumbnail (02e)'
+      );
       await assertNoHorizontalOverflow(page, 'Settings Layouts Installed (1366x840)', [
         '.application-settings-pane',
         '.tpl-marketplace',
@@ -289,7 +341,7 @@ export async function run(ctx) {
         .waitFor({ state: 'visible', timeout: 18_000 });
       await page.evaluate(() => {
         const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
         );
         const gridEl = document.querySelector('[data-testid="template-marketplace-grid"]');
         if (scrollEl && gridEl) {
@@ -300,6 +352,12 @@ export async function run(ctx) {
           }
         }
       });
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="template-marketplace-grid"]',
+        'img[data-testid^="layout-preview-img-"]',
+        'Settings Layouts Gallery real thumbnails (02f)'
+      );
       await page.waitForTimeout(180);
       await assertNoHorizontalOverflow(page, 'Settings Layouts Gallery (1366x840)', [
         '.application-settings-pane',
@@ -308,27 +366,48 @@ export async function run(ctx) {
       await captureArtifactScreenshot(page, artifactsDir, '02f-settings-templates-marketplace-1366x840');
 
       // Exercise instant Layout Quick Preview ("Vista rápida") without downloading or mutating live shell
-      const layoutQuickBtn = pane.locator('button[data-action="quick-preview"]').first();
-      if (await layoutQuickBtn.isVisible().catch(() => false)) {
-        await layoutQuickBtn.scrollIntoViewIfNeeded();
-        await page.waitForTimeout(100);
-        await assertVisibleAndClickableRect(layoutQuickBtn, 'Layout Quick Preview button');
-        await layoutQuickBtn.click();
-        const quickModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
-        await quickModal.waitFor({ state: 'visible', timeout: 5_000 });
-        await quickModal.locator('[data-testid="gallery-layout-preview-stage"]').waitFor({
-          state: 'visible',
-          timeout: 5_000,
-        });
-        await page.waitForTimeout(160);
-        await assertNoHorizontalOverflow(page, 'Layout Quick Preview Modal (1366x840)', [
-          '[data-testid="gallery-quick-preview-modal"]',
-        ]);
-        await captureArtifactScreenshot(page, artifactsDir, '02m-layout-quick-preview-1366x840');
-        await page.keyboard.press('Escape');
-        await quickModal.waitFor({ state: 'hidden', timeout: 5_000 });
-        await page.waitForTimeout(120);
-      }
+      const layoutQuickBtn = pane
+        .locator('[data-testid="template-marketplace-grid"] button[data-action="quick-preview"]')
+        .first();
+      await layoutQuickBtn.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      await assertVisibleAndClickableRect(layoutQuickBtn, 'Layout Quick Preview button');
+      await layoutQuickBtn.click();
+      const quickModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
+      await quickModal.waitFor({ state: 'visible', timeout: 5_000 });
+      await quickModal.locator('[data-testid="gallery-layout-preview-stage"]').waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="gallery-quick-preview-modal"]',
+        'img[data-testid="layout-real-preview-img"]',
+        'Layout Quick Preview Modal default real image (02m)'
+      );
+      const layoutSchematicBtn = quickModal.locator('[data-testid="layout-preview-view-schematic"]');
+      await assertVisibleAndClickableRect(layoutSchematicBtn, 'Layout Quick Preview schematic view toggle');
+      await layoutSchematicBtn.click();
+      await quickModal.locator('.gqp-shell-frame').waitFor({ state: 'visible', timeout: 5_000 });
+      await quickModal.locator('[data-testid="layout-real-preview-img"]').waitFor({ state: 'hidden', timeout: 5_000 });
+
+      const layoutImageBtn = quickModal.locator('[data-testid="layout-preview-view-image"]');
+      await assertVisibleAndClickableRect(layoutImageBtn, 'Layout Quick Preview real image view toggle');
+      await layoutImageBtn.click();
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="gallery-quick-preview-modal"]',
+        'img[data-testid="layout-real-preview-img"]',
+        'Layout Quick Preview Modal restored real image (02m)'
+      );
+      await page.waitForTimeout(160);
+      await assertNoHorizontalOverflow(page, 'Layout Quick Preview Modal (1366x840)', [
+        '[data-testid="gallery-quick-preview-modal"]',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '02m-layout-quick-preview-1366x840');
+      await page.keyboard.press('Escape');
+      await quickModal.waitFor({ state: 'hidden', timeout: 5_000 });
+      await page.waitForTimeout(120);
 
       // Exercise non-occluding LayoutPreviewHud + live applied structural layout (Threads & Review) then cleanly revert to Default
       const threadsInboxCard = pane.locator('[data-testid="template-marketplace-card-threads-inbox"]');
@@ -374,7 +453,7 @@ export async function run(ctx) {
 
         await page.evaluate(() => {
           const scrollEl = document.querySelector(
-            'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+            'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
           );
           if (scrollEl) scrollEl.scrollTop = 0;
         });
@@ -419,7 +498,7 @@ export async function run(ctx) {
       await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.evaluate(() => {
         const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
         );
         const gridEl = document.querySelector('[data-testid="mods-installed-grid"]');
         if (scrollEl && gridEl) {
@@ -430,6 +509,12 @@ export async function run(ctx) {
           }
         }
       });
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="mods-installed-grid"]',
+        'img[data-testid^="mod-preview-img-"]',
+        'Settings Mods Installed real thumbnails (02k)'
+      );
       await page.waitForTimeout(180);
       await assertNoHorizontalOverflow(page, 'Settings Mods Installed (1366x840)', [
         '.application-settings-pane',
@@ -437,7 +522,7 @@ export async function run(ctx) {
       ]);
       await captureArtifactScreenshot(page, artifactsDir, '02k-settings-mods-installed-1366x840');
 
-      // Exercise instant Mod Quick Preview ("Vista rápida") on Show Canvas (live native blocks) at 1366x840 & 960x680
+      // Exercise instant Mod Quick Preview ("Vista rápida") on Show Canvas (real screenshot default + interactive toggle) at 1366x840 & 960x680
       const showQuickBtn = pane.locator('[data-testid="mod-quick-preview-btn-show"]').first();
       await showQuickBtn.scrollIntoViewIfNeeded();
       await page.waitForTimeout(100);
@@ -449,10 +534,12 @@ export async function run(ctx) {
         state: 'visible',
         timeout: 5_000,
       });
-      await modQuickModal.locator('[data-testid="show-stats-block"]').first().waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="gallery-quick-preview-modal"]',
+        'img[data-testid="mod-real-preview-img"]',
+        'Mod Quick Preview Show Canvas default real image (02n)'
+      );
       await page.waitForTimeout(160);
       await assertNoHorizontalOverflow(page, 'Mod Quick Preview Show Canvas (1366x840)', [
         '[data-testid="gallery-quick-preview-modal"]',
@@ -461,12 +548,35 @@ export async function run(ctx) {
 
       await page.setViewportSize({ width: 960, height: 680 });
       await page.waitForTimeout(180);
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="gallery-quick-preview-modal"]',
+        'img[data-testid="mod-real-preview-img"]',
+        'Mod Quick Preview Show Canvas real image compact (02o)'
+      );
       await assertNoHorizontalOverflow(page, 'Mod Quick Preview Show Canvas (960x680)', [
         '[data-testid="gallery-quick-preview-modal"]',
       ]);
       await captureArtifactScreenshot(page, artifactsDir, '02o-mod-quick-preview-compact-960x680');
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(160);
+
+      const modInteractiveBtn = modQuickModal.locator('[data-testid="mod-preview-view-interactive"]');
+      await assertVisibleAndClickableRect(modInteractiveBtn, 'Mod Quick Preview interactive view toggle');
+      await modInteractiveBtn.click();
+      await modQuickModal.locator('[data-testid="show-stats-block"]').first().waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      const modImageBtn = modQuickModal.locator('[data-testid="mod-preview-view-image"]');
+      await assertVisibleAndClickableRect(modImageBtn, 'Mod Quick Preview real image view toggle');
+      await modImageBtn.click();
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="gallery-quick-preview-modal"]',
+        'img[data-testid="mod-real-preview-img"]',
+        'Mod Quick Preview Show Canvas restored real image'
+      );
 
       const nextModBtn = modQuickModal.locator('[data-testid="gallery-preview-next"]');
       if (await nextModBtn.isEnabled().catch(() => false)) {
@@ -506,7 +616,7 @@ export async function run(ctx) {
       }
       await page.evaluate(() => {
         const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
         );
         const gridEl = document.querySelector('[data-testid="mods-catalog-grid"]');
         if (scrollEl && gridEl) {
@@ -515,6 +625,12 @@ export async function run(ctx) {
           scrollEl.scrollTop += gridRect.top - scrollRect.top - 12;
         }
       });
+      await assertLoadedRealPreviewImages(
+        page,
+        '[data-testid="mods-catalog-grid"]',
+        'img[data-testid^="mod-preview-img-"]',
+        'Settings Mods Gallery real thumbnails (02i)'
+      );
       await page.waitForTimeout(180);
       await assertNoHorizontalOverflow(page, 'Settings Mods Gallery (1366x840)', [
         '.application-settings-pane',
@@ -540,7 +656,7 @@ export async function run(ctx) {
       await page.evaluate(() => {
         window.scrollTo(0, 0);
         const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
         );
         const headingEl = document.getElementById('visual-templates-heading');
         if (scrollEl && headingEl) {
@@ -566,7 +682,7 @@ export async function run(ctx) {
       await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.evaluate(() => {
         const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="customizations"] .application-settings'
+          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
         );
         const cardEl = document.querySelector('[data-testid="mod-card-odd-tracker"]');
         if (scrollEl && cardEl) {
@@ -905,13 +1021,13 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(150);
 
-  // 6b. Install 4 optional v2 interactive Mods from Gallery -> Mods -> Galería and verify live in RightDock
+  // 6b. Install 4 optional v2 interactive Mods from Settings -> Layouts y Mods -> Mods -> Galería and verify live in RightDock
   await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button (reopen for Mod install)');
   await settingsBtn.click();
   await dialog.waitFor({ state: 'visible', timeout: 10_000 });
-  const custNavBtn = dialog.locator('button[data-settings-nav="customizations"]');
+  const custNavBtn = dialog.locator('button[data-settings-nav="layouts-mods"]');
   await custNavBtn.click();
-  const custPane = dialog.locator('section.application-settings-pane[data-settings-tab="customizations"]');
+  const custPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
   await custPane.waitFor({ state: 'visible', timeout: 10_000 });
   const modsPillarReopen = custPane.locator('[data-testid="gallery-pillar-mods"]');
   await modsPillarReopen.scrollIntoViewIfNeeded();
@@ -1084,6 +1200,260 @@ export async function run(ctx) {
     );
   });
   await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // 8. Exercise standalone visual-first MarketplaceView (S2), Split Detail Modal (S3),
+  //    new structural layout Agent Board (S4), and new interactive mods (S5)
+  const navMarketplaceBtn = page.locator('[data-testid="sidebar-nav-marketplace"]:visible').first();
+  await assertVisibleAndClickableRect(navMarketplaceBtn, 'Sidebar Galería navigation button');
+  await navMarketplaceBtn.click();
+
+  const marketplaceView = page.locator('[data-testid="marketplace-view"]');
+  await marketplaceView.waitFor({ state: 'visible', timeout: 10_000 });
+  const mktLayoutsGrid = marketplaceView.locator('[data-testid="marketplace-layouts-grid"]');
+  await mktLayoutsGrid.waitFor({ state: 'visible', timeout: 18_000 });
+
+  for (const newLayoutId of ['agent-kanban', 'ide-workbench', 'review-studio']) {
+    const tile = mktLayoutsGrid.locator(`[data-testid="marketplace-layout-tile-${newLayoutId}"]`);
+    await tile.waitFor({ state: 'visible', timeout: 12_000 });
+    await tile.scrollIntoViewIfNeeded();
+    await assertLoadedRealPreviewImages(
+      page,
+      `[data-testid="marketplace-layout-tile-${newLayoutId}"]`,
+      'img.mkt-tile__img',
+      `Marketplace Layout "${newLayoutId}" real WebP thumbnail`
+    );
+  }
+  await page.evaluate(() => {
+    const scrollEl = document.querySelector('.mkt-view__scroll');
+    if (scrollEl) scrollEl.scrollTop = 0;
+  });
+  await page.waitForTimeout(180);
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="marketplace-layouts-grid"]',
+    'img.mkt-tile__img',
+    'Marketplace Layouts grid real WebP thumbnails (09a)'
+  );
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Layouts (1366x840)', [
+    '.titlebar',
+    '[data-testid="marketplace-view"]',
+    '[data-testid="marketplace-layouts-grid"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09a-marketplace-layouts-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(200);
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Layouts compact (960x680)', [
+    '.titlebar',
+    '[data-testid="marketplace-view"]',
+    '[data-testid="marketplace-layouts-grid"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09b-marketplace-layouts-960x680');
+
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(180);
+
+  // 8b. Split Marketplace Detail Modal (S3) on Layout (agent-kanban)
+  const agentKanbanTrigger = mktLayoutsGrid
+    .locator('[data-testid="marketplace-layout-tile-agent-kanban"] .mkt-tile__trigger')
+    .first();
+  await agentKanbanTrigger.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(120);
+  await assertVisibleAndClickableRect(agentKanbanTrigger, 'Marketplace agent-kanban tile');
+  await agentKanbanTrigger.click();
+
+  const mktDetailModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
+  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
+  await mktDetailModal.locator('[data-testid="gallery-detail-inspector-layout"]').waitFor({
+    state: 'visible',
+    timeout: 8_000,
+  });
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="layout-real-preview-img"]',
+    'Marketplace Detail Modal Layout (agent-kanban) real image (09c)'
+  );
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Layout (1366x840)', [
+    '[data-testid="gallery-quick-preview-modal"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09c-marketplace-detail-layout-1366x840');
+  await page.keyboard.press('Escape');
+  await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(140);
+
+  // 8c. Marketplace Mods Pillar & Split Detail Modal (S3 + S5)
+  const mktModsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-mods"]');
+  await mktModsPillarBtn.scrollIntoViewIfNeeded();
+  await assertVisibleAndClickableRect(mktModsPillarBtn, 'Marketplace Mods pillar tab');
+  await mktModsPillarBtn.click();
+
+  const mktModsGrid = marketplaceView.locator('[data-testid="marketplace-mods-grid"]');
+  await mktModsGrid.waitFor({ state: 'visible', timeout: 18_000 });
+
+  for (const newModId of ['scripts-runner', 'session-radar']) {
+    const modTile = mktModsGrid.locator(`[data-testid="marketplace-mod-tile-${newModId}"]`);
+    await modTile.waitFor({ state: 'visible', timeout: 12_000 });
+    await modTile.scrollIntoViewIfNeeded();
+    await assertLoadedRealPreviewImages(
+      page,
+      `[data-testid="marketplace-mod-tile-${newModId}"]`,
+      'img.mkt-tile__img',
+      `Marketplace Mod "${newModId}" real WebP thumbnail`
+    );
+  }
+  await page.evaluate(() => {
+    const scrollEl = document.querySelector('.mkt-view__scroll');
+    if (scrollEl) scrollEl.scrollTop = 0;
+  });
+  await page.waitForTimeout(180);
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="marketplace-mods-grid"]',
+    'img.mkt-tile__img',
+    'Marketplace Mods grid real WebP thumbnails (09d)'
+  );
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Mods (1366x840)', [
+    '.titlebar',
+    '[data-testid="marketplace-view"]',
+    '[data-testid="marketplace-mods-grid"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09d-marketplace-mods-1366x840');
+
+  const sessionRadarTrigger = mktModsGrid
+    .locator('[data-testid="marketplace-mod-tile-session-radar"] .mkt-tile__trigger')
+    .first();
+  await sessionRadarTrigger.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(120);
+  await assertVisibleAndClickableRect(sessionRadarTrigger, 'Marketplace session-radar tile');
+  await sessionRadarTrigger.click();
+
+  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
+  await mktDetailModal.locator('[data-testid="gallery-detail-inspector-mod"]').waitFor({
+    state: 'visible',
+    timeout: 8_000,
+  });
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="mod-real-preview-img"]',
+    'Marketplace Detail Modal Mod (session-radar) real image (09e)'
+  );
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod (1366x840)', [
+    '[data-testid="gallery-quick-preview-modal"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09e-marketplace-detail-mod-1366x840');
+  await page.keyboard.press('Escape');
+  await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(140);
+
+  // 8d. Install & apply live new structural layout (agent-kanban) -> verify AgentBoardStage (S4) -> restore default cleanly
+  const mktLayoutsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-layouts"]');
+  await mktLayoutsPillarBtn.scrollIntoViewIfNeeded();
+  await assertVisibleAndClickableRect(mktLayoutsPillarBtn, 'Marketplace Layouts pillar tab (reopen)');
+  await mktLayoutsPillarBtn.click();
+  await mktLayoutsGrid.waitFor({ state: 'visible', timeout: 12_000 });
+
+  await agentKanbanTrigger.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(120);
+  await assertVisibleAndClickableRect(agentKanbanTrigger, 'Marketplace agent-kanban tile (install & apply)');
+  await agentKanbanTrigger.click();
+  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
+
+  const applyAgentKanbanBtn = mktDetailModal.locator('[data-testid="gallery-preview-action-apply"]');
+  if (!(await applyAgentKanbanBtn.isVisible().catch(() => false))) {
+    const downloadAgentKanbanBtn = mktDetailModal.locator('[data-testid="gallery-preview-action-download"]');
+    await assertVisibleAndClickableRect(
+      downloadAgentKanbanBtn,
+      'Marketplace detail modal Descargar button (agent-kanban)'
+    );
+    await downloadAgentKanbanBtn.click();
+    await applyAgentKanbanBtn.waitFor({ state: 'visible', timeout: 15_000 });
+  }
+  await assertVisibleAndClickableRect(
+    applyAgentKanbanBtn,
+    'Marketplace detail modal Aplicar button (agent-kanban)'
+  );
+  await applyAgentKanbanBtn.click();
+  await page.locator('[data-testid="workspace-status-bar"][data-active-layout="agent-kanban"]').waitFor({
+    state: 'visible',
+    timeout: 10_000,
+  });
+
+  await page.keyboard.press('Escape');
+  await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(120);
+
+  const mktBackBtn = marketplaceView.locator('[data-testid="marketplace-back-btn"]');
+  await assertVisibleAndClickableRect(mktBackBtn, 'Marketplace back button');
+  await mktBackBtn.click();
+  await marketplaceView.waitFor({ state: 'hidden', timeout: 8_000 });
+
+  const agentBoardStage = page.locator('[data-testid="agent-board-stage"]');
+  await agentBoardStage.waitFor({ state: 'visible', timeout: 10_000 });
+  await agentBoardStage.locator('[data-testid="agent-board-lanes"]').waitFor({
+    state: 'visible',
+    timeout: 8_000,
+  });
+  await page.waitForTimeout(200);
+
+  const titlebarToggleCheck = await page.evaluate(() => {
+    const toggle = document.querySelector('.titlebar .mode-toggle--stadium.mode-toggle--dual');
+    if (!toggle) return null;
+    const items = toggle.querySelectorAll('.mode-toggle__item');
+    const rect = toggle.getBoundingClientRect();
+    const style = window.getComputedStyle(toggle);
+    return {
+      itemCount: items.length,
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      borderRadius: style.borderRadius,
+    };
+  });
+  if (
+    !titlebarToggleCheck ||
+    titlebarToggleCheck.itemCount !== 2 ||
+    titlebarToggleCheck.height < 28 ||
+    titlebarToggleCheck.height > 36
+  ) {
+    throw new Error(
+      `TitleBar .mode-toggle--stadium geometry unexpected under agent-kanban: ${JSON.stringify(titlebarToggleCheck)}`
+    );
+  }
+  await assertNoHorizontalOverflow(page, 'Agent Board Stage (agent-kanban 1366x840)', [
+    '.titlebar',
+    '[data-testid="workspace-stage-layer"]',
+    '[data-testid="agent-board-stage"]',
+    '[data-testid="agent-board-lanes"]',
+    '[data-testid="workspace-status-bar"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09f-agent-board-stage-1366x840');
+
+  // Cleanly restore default layout via status bar pill -> Settings -> Layouts y Mods -> Restablecer a Default
+  const restoreStatusPill = page.locator('[data-testid="workspace-status-bar-layout-pill"]');
+  await assertVisibleAndClickableRect(restoreStatusPill, 'Status bar layout pill (restore default)');
+  await restoreStatusPill.click();
+  await dialog.waitFor({ state: 'visible', timeout: 8_000 });
+  const restoreCustPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
+  await restoreCustPane.waitFor({ state: 'visible', timeout: 8_000 });
+  const restoreDefaultBtn = restoreCustPane.getByRole('button', { name: 'Restablecer a Default' }).first();
+  await restoreDefaultBtn.scrollIntoViewIfNeeded();
+  await assertVisibleAndClickableRect(restoreDefaultBtn, 'Restablecer a Default button (teardown)');
+  await restoreDefaultBtn.click();
+  await page.locator('[data-testid="workspace-status-bar"][data-active-layout="agent-kanban"]').waitFor({ state: 'hidden', timeout: 8_000 });
+  await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 8_000 });
+  await page.evaluate(() => {
+    const scrollEl = document.querySelector('.application-settings-pane .application-settings');
+    if (scrollEl) scrollEl.scrollTop = 0;
+  });
+  await page.waitForTimeout(120);
+  const restoreCloseBtn = dialog.locator('button.settings-modal-close');
+  await assertVisibleAndClickableRect(restoreCloseBtn, 'Settings modal close button (teardown)');
+  await restoreCloseBtn.click();
+  await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+  await marketplaceView.waitFor({ state: 'hidden', timeout: 5_000 });
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors during SETTINGS-TASKS-01:\n${pageErrors.join('\n')}`);

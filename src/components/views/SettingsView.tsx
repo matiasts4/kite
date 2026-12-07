@@ -6,6 +6,7 @@ import {
   ChevronLeftIcon,
   SettingsIcon,
   PaletteIcon,
+  LayoutTemplateIcon,
   SquareTerminalIcon,
   GlobeIcon,
   BellIcon,
@@ -65,6 +66,7 @@ const tabLoaders = {
   chat: () => import('./settings/ChatSettingsTab').then((m) => ({ default: m.ChatSettingsTab })),
   subagents: () => import('./settings/SubagentsTab').then((m) => ({ default: m.SubagentsTab })),
   appearance: () => import('./settings/AppearanceTab').then((m) => ({ default: m.AppearanceTab })),
+  'layouts-mods': () => import('./settings/LayoutsModsTab').then((m) => ({ default: m.LayoutsModsTab })),
   voice: () => import('./settings/VoiceTab').then((m) => ({ default: m.VoiceTab })),
   keybindings: () => import('./settings/KeybindingsTab').then((m) => ({ default: m.KeybindingsTab })),
   about: () => import('./settings/AboutTab').then((m) => ({ default: m.AboutTab })),
@@ -86,6 +88,7 @@ const GeneralTab = lazy(tabLoaders.general);
 const ChatSettingsTab = lazy(tabLoaders.chat);
 const SubagentsTab = lazy(tabLoaders.subagents);
 const AppearanceTab = lazy(tabLoaders.appearance);
+const LayoutsModsTab = lazy(tabLoaders['layouts-mods']);
 const VoiceTab = lazy(tabLoaders.voice);
 const KeybindingsTab = lazy(tabLoaders.keybindings);
 const AboutTab = lazy(tabLoaders.about);
@@ -263,6 +266,12 @@ const SETTINGS_TABS: SettingsTabConfig[] = [
     label: 'Personalización',
     blurb: 'Temas visuales, fondos de escenario, figuras, vidrio esmerilado e importar/exportar.',
     icon: PaletteIcon,
+  },
+  {
+    id: 'layouts-mods',
+    label: 'Layouts y Mods',
+    blurb: 'Disposiciones de ventana, mods interactivos, alcances por modo y limpieza de packs.',
+    icon: LayoutTemplateIcon,
   },
   { id: 'terminal', label: 'Terminal', blurb: 'Apariencia, tipografía, motor de renderizado, shell y enlaces web.', icon: SquareTerminalIcon },
   { id: 'browser', label: 'Navegador', blurb: 'Reglas de dominios, ejecución JS, descargas, enlaces web y datos de sesión.', icon: GlobeIcon },
@@ -546,13 +555,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handlePreviewHudReturn = useCallback(() => {
     setPreviewHud(null);
-    setActiveTab('customizations');
+    setActiveTab('layouts-mods');
   }, []);
 
   const handlePreviewHudRevert = useCallback(() => {
     const revert = previewHud?.onRevert;
     setPreviewHud(null);
-    setActiveTab('customizations');
+    setActiveTab('layouts-mods');
     revert?.();
   }, [previewHud]);
 
@@ -917,6 +926,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               activeTab === 'quotas' ||
               activeTab === 'zed' ||
               activeTab === 'customizations' ||
+              activeTab === 'layouts-mods' ||
               activeTab === 'appearance'
                 ? ' application-settings__column--wide'
                 : ''
@@ -1002,6 +1012,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     palette={currentPalette}
                   />
                 )}
+
+                {activeTab === 'layouts-mods' && <LayoutsModsTab />}
 
                 {(activeTab === 'voice' || (activeTab as string) === 'dictation') && (
                   <VoiceTab

@@ -1,0 +1,544 @@
+/* Kite Code — Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-trail, session-radar)
+   Strictly token-backed: 4-tier radii, 3-tier control heights, zero hardcoded hex/rgb/rgba. */
+
+.imv3-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.imv3-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.imv3-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-row, 28px);
+  padding: 0 9px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-muted);
+}
+
+.imv3-search__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-badge, 11.5px);
+  outline: none;
+}
+
+.imv3-runner-tag,
+.imv3-hash-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--accent);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro, 10px);
+  font-weight: 600;
+  flex: none;
+}
+
+.imv3-star-btn,
+.imv3-mini-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: none;
+}
+
+.imv3-star-btn--active {
+  color: var(--warning-text, var(--warning));
+  border-color: color-mix(in srgb, var(--warning-text, var(--warning)) 44%, transparent);
+  background: color-mix(in srgb, var(--warning-text, var(--warning)) 12%, transparent);
+}
+
+.imv3-item--highlight {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+}
+
+/* Composer & Sidebar compact projections */
+.imv3-composer-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.imv3-composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+}
+
+.imv3-composer-chip:hover {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+}
+
+.imv3-sidebar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  min-width: 0;
+}
+
+.imv3-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.imv3-sidebar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imv3-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.imv3-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.imv3-sidebar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+}
+
+.imv3-sidebar-row--btn {
+  width: 100%;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.imv3-sidebar-row--btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+}
+
+.imv3-row-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imv3-row-badge,
+.imv3-footer-chip,
+.imv3-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--hum-tone, var(--vl-stroke)) 34%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--hum-tone, var(--text-primary)) 10%, transparent);
+  color: var(--hum-tone, var(--text-secondary));
+  font: inherit;
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.imv3-footer-chip,
+.imv3-status-pill {
+  cursor: pointer;
+  height: var(--vl-control-sm, 26px);
+}
+
+/* Sub-boxes & Timeline Graph */
+.imv3-subbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+}
+
+.imv3-subbox__label {
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.imv3-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.imv3-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.imv3-commit-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.imv3-commit-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.imv3-commit-node,
+.imv3-trail-node {
+  width: 9px;
+  height: 9px;
+  margin-top: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 2px solid var(--accent);
+  background: var(--vl-surface-canvas, var(--pane));
+  flex: none;
+}
+
+.imv3-commit-node--head {
+  background: var(--accent);
+}
+
+.imv3-commit-node--merge {
+  border-color: var(--success, var(--status-running));
+}
+
+.imv3-trail-node {
+  border-color: var(--hum-tone, var(--accent));
+  background: var(--hum-tone, var(--accent));
+}
+
+.imv3-commit-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--accent);
+  flex: none;
+}
+
+.imv3-commit-stem {
+  width: 2px;
+  flex: 1 1 auto;
+  min-height: 14px;
+  background: var(--glass-inner-border, var(--vl-stroke));
+}
+
+.imv3-commit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 10px;
+  min-width: 0;
+}
+
+.imv3-commit-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.imv3-commit-subject {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imv3-commit-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--text-micro, 10.5px);
+  color: var(--text-secondary);
+}
+
+.imv3-inline-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  cursor: pointer;
+}
+
+.imv3-empty-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-badge, 11.5px);
+  color: var(--text-muted);
+  padding: 6px 2px;
+}
+
+/* Macro Form */
+.imv3-macro-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+}
+
+.imv3-input,
+.imv3-textarea {
+  width: 100%;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-caption, 12px);
+  padding: 6px 9px;
+}
+
+.imv3-input {
+  height: var(--vl-control-md, 32px);
+}
+
+.imv3-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Touched Files */
+.imv3-file-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.imv3-file-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-badge, 11px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.imv3-diff-delta {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro, 10px);
+  color: var(--success, var(--status-running));
+  flex: none;
+}
+
+/* Session Radar Hero Ring & Provider Bars */
+.imv3-radar-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+}
+
+.imv3-ring {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  flex: none;
+}
+
+.imv3-ring__svg {
+  transform: rotate(-90deg);
+}
+
+.imv3-ring__track {
+  fill: none;
+  stroke: var(--glass-inner-border, var(--vl-stroke));
+  stroke-width: 6;
+}
+
+.imv3-ring__fill {
+  fill: none;
+  stroke: var(--hum-tone, var(--accent));
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 240ms ease;
+}
+
+.imv3-ring__value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.imv3-radar-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.imv3-radar-label {
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.imv3-radar-thread {
+  font-size: var(--text-caption, 12.5px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imv3-radar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.imv3-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.imv3-prov-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.imv3-prov-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-badge, 11.5px);
+}
+
+.imv3-prov-name {
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.imv3-prov-pct {
+  color: var(--hum-tone, var(--text-secondary));
+}
+
+.imv3-prov-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--glass-elevated-bg, var(--block-fill));
+  overflow: hidden;
+}
+
+.imv3-prov-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--hum-tone, var(--accent));
+}

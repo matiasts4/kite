@@ -984,4 +984,77 @@ describe('TemplateMarketplaceSection (Unified Layouts & Mods Gallery)', () => {
     expect(sessionStorage.getItem('kite.gallery.initialPillar')).toBeNull();
     expect(sessionStorage.getItem('kite.gallery.initialSubTab')).toBeNull();
   });
+
+  it('opens full Marketplace via settings-open-full-marketplace header CTA preserving pillar and subTab', async () => {
+    const user = userEvent.setup();
+    const { OPEN_MARKETPLACE_EVENT } = await import('../../../lib/marketplaceNav');
+    const events: Array<Record<string, unknown>> = [];
+    const onOpen = (ev: Event) => {
+      events.push((ev as CustomEvent<Record<string, unknown>>).detail ?? {});
+    };
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpen);
+
+    try {
+      render(<TemplateMarketplaceSection />);
+      await user.click(screen.getByTestId('gallery-pillar-mods'));
+      await user.click(screen.getByTestId('settings-open-full-marketplace'));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({ pillar: 'mods', subTab: 'installed' });
+    } finally {
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpen);
+    }
+  });
+
+  it('surfaces legacy v1 layout packs (Editorial Atelier / Obsidian Grid) and removes them in 1 click (S9)', async () => {
+    const user = userEvent.setup();
+    templateIpcMocks.listInstalledTemplates.mockResolvedValue([
+      {
+        id: 'atelier-editorial',
+        name: 'Editorial Atelier',
+        version: '1.0.0',
+        description: 'Legacy v1 theme pack',
+        tags: ['editorial'],
+        diskSizeBytes: 1636,
+        installedAt: 1700000000,
+        previewWireframe: {},
+        swatches: [],
+      },
+      {
+        id: 'obsidian-grid',
+        name: 'Obsidian Grid',
+        version: '1.0.0',
+        description: 'Legacy v1 theme pack',
+        tags: ['ide'],
+        diskSizeBytes: 1580,
+        installedAt: 1700000001,
+        previewWireframe: {},
+        swatches: [],
+      },
+    ]);
+    templateIpcMocks.uninstallTemplatePack.mockImplementation(async (id: string) => ({
+      id,
+      removed: true,
+      activeTemplateId: 'default',
+      revertedToDefault: false,
+    }));
+
+    render(<TemplateMarketplaceSection />);
+
+    const banner = await screen.findByTestId('legacy-v1-cleanup-banner');
+    expect(banner).toHaveTextContent(/Editorial Atelier/i);
+    expect(banner).toHaveTextContent(/Obsidian Grid/i);
+    expect(screen.getByTestId('legacy-v1-badge-atelier-editorial')).toHaveTextContent('Legacy v1');
+    expect(screen.getByTestId('legacy-v1-hint-obsidian-grid')).toHaveTextContent(/IDE Workbench/i);
+
+    await user.click(screen.getByTestId('cleanup-legacy-v1-btn'));
+
+    await waitFor(() => {
+      expect(templateIpcMocks.uninstallTemplatePack).toHaveBeenCalledWith('atelier-editorial');
+      expect(templateIpcMocks.uninstallTemplatePack).toHaveBeenCalledWith('obsidian-grid');
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('legacy-v1-cleanup-banner')).not.toBeInTheDocument();
+    });
+  });
 });

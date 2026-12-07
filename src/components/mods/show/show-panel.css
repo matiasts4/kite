@@ -190,7 +190,7 @@
 /* Fullscreen Focus Stage Overlay */
 .show-stage-overlay {
   position: fixed; inset: 0; z-index: 880; display: flex; align-items: center; justify-content: center;
-  padding: 18px; background: color-mix(in srgb, var(--bg) 78%, transparent); backdrop-filter: blur(10px);
+  padding: 18px; background: color-mix(in srgb, var(--bg) 92%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none;
 }
 .show-stage__card {
   display: flex; flex-direction: column; gap: 12px; width: min(1180px, calc(100vw - 32px));
@@ -364,7 +364,7 @@
 
 .show-lightbox {
   position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center;
-  padding: 24px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(8px);
+  padding: 24px; background: color-mix(in srgb, var(--bg) 92%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none;
 }
 .show-lightbox__card {
   position: relative; max-width: 92vw; max-height: 88vh; padding: 12px;
@@ -392,8 +392,8 @@
 }
 .show-compare__badge {
   position: absolute; top: 8px; padding: 2px 8px; border-radius: var(--pill-radius, 9999px);
-  border: 1px solid var(--show-stroke); background: color-mix(in srgb, var(--show-raised) 86%, transparent);
-  backdrop-filter: blur(6px); font-size: 10.5px; font-weight: 600; color: var(--text-primary); pointer-events: none;
+  border: 1px solid var(--show-stroke); background: color-mix(in srgb, var(--show-raised) 96%, var(--bg));
+  -webkit-backdrop-filter: none; backdrop-filter: none; font-size: 10.5px; font-weight: 600; color: var(--text-primary); pointer-events: none;
 }
 .show-compare__badge--left { left: 8px; }
 .show-compare__badge--right { right: 8px; }

@@ -364,4 +364,23 @@ describe('SettingsModal / SettingsView as Modal', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('exposes dedicated Layouts y Mods tab separately from Personalización (S8)', async () => {
+    const user = userEvent.setup();
+    render(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="customizations" />);
+
+    expect(
+      await screen.findByText('Paquetes de tema oscuro', {}, { timeout: 8000 })
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-layouts-mods-tab')).not.toBeInTheDocument();
+
+    const layoutsModsNavBtn = screen.getByRole('button', { name: /Layouts y Mods/i });
+    expect(layoutsModsNavBtn).toHaveAttribute('data-settings-nav', 'layouts-mods');
+    await user.click(layoutsModsNavBtn);
+
+    expect(
+      await screen.findByTestId('settings-layouts-mods-tab', {}, { timeout: 8000 })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Galería de Layouts y Mods')).toBeInTheDocument();
+  });
 });

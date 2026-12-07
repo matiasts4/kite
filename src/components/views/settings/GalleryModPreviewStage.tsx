@@ -1,5 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Pause, Play, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Image as ImageIcon,
+  Pause,
+  Play,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  pickGalleryPreviewUrl,
+  type GalleryPreviewImagesMap,
+} from '../../../lib/ipc/galleryPreviews';
 import type { ModCatalogEntryDto } from '../../../lib/ipc/modCatalog';
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
 import type {
@@ -19,6 +34,7 @@ import { ShowSidebarWidget } from '../../mods/show/ShowSidebarWidget';
 import { ShowStatsBlock } from '../../mods/show/ShowStatsBlock';
 import { SLOT_LABELS, SOURCE_LABELS } from './ModGalleryCards';
 import { resolvePreviewRegions, type PreviewRegionKey } from './ModPreviewMini';
+import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 
 export interface ModQuickPreviewItem {
   kind: 'mod';
@@ -34,6 +50,8 @@ export interface ModQuickPreviewItem {
   defaultRegion: ModRegion;
   dataSlices: readonly (ModDataSource | ModDataSliceKey)[];
   sizeLabel: string;
+  previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   isOfficial: boolean;
   isInstalled: boolean;
   isEnabled: boolean;
@@ -142,6 +160,11 @@ const CURATED_SUMMARIES: Record<string, { sidebarLine: string; sidebarPill: stri
   quotas: { sidebarLine: 'Cuota 78% · Reinicia 2h 15m', sidebarPill: 'OK', statusText: 'Cuota 78% · OK' },
   skills: { sidebarLine: '6 skills fijados (/plan, /review)', sidebarPill: 'Skills', statusText: '6 skills listas' },
   'kite-verse': { sidebarLine: 'Observatorio · 3 pods en vivo', sidebarPill: '3', statusText: 'Observatorio · 3 pods' },
+  'scripts-runner': { sidebarLine: 'dev · test · verify:gate (npm/cargo)', sidebarPill: 'Scripts', statusText: 'Scripts · 4 detectados' },
+  'git-timeline': { sidebarLine: 'feat/agents-v4 · 16 commits · ↑2', sidebarPill: 'Git', statusText: 'feat/v4 · 16 commits' },
+  'prompt-deck': { sidebarLine: '4 macros con {{branch}} y {{file}}', sidebarPill: 'Prompts', statusText: '4 macros listos' },
+  'agent-trail': { sidebarLine: '3 agentes · 5 archivos tocados', sidebarPill: 'Trail', statusText: 'Trail · 5 archivos' },
+  'session-radar': { sidebarLine: 'Ctx 42% · Cuota 78% · 18m', sidebarPill: '78%', statusText: 'Ctx 42% · Cuota 78%' },
 };
 
 const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
@@ -450,6 +473,97 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
+    case 'scripts-runner':
+      return (
+        <div className="gqp-mod-list">
+          {[
+            { name: 'verify:gate', cmd: 'npm run verify:gate', runner: 'npm' },
+            { name: 'test', cmd: 'cargo test --bin kite-code', runner: 'cargo' },
+          ].map((sc) => (
+            <div key={sc.name} className="gqp-mod-row">
+              <div className="gqp-mod-row__copy">
+                <span className="gqp-mod-row__title">{sc.name}</span>
+                <span className="gqp-mod-row__sub">{`${sc.runner} · ${sc.cmd}`}</span>
+              </div>
+              <button className="gqp-mini-btn gqp-mini-btn--accent" type="button">
+                <Play size={11} /> Ejecutar
+              </button>
+            </div>
+          ))}
+        </div>
+      );
+
+    case 'git-timeline':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">feat/agents-platform-v4 · ↑2 ↓0</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">2 worktrees</span>
+          </div>
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">61b49f0 · fix(acp): harden places isolation</span>
+              <span className="gqp-mod-row__sub">hace 12m · HEAD</span>
+            </div>
+            <span className="gqp-meta-chip">Analizar</span>
+          </div>
+        </div>
+      );
+
+    case 'prompt-deck':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">Auditar diff actual</span>
+              <span className="gqp-mod-row__sub">{'Rama {{branch}} · {{workspace}}'}</span>
+            </div>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">Insertar</span>
+          </div>
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">Correr tests y corregir</span>
+              <span className="gqp-mod-row__sub">Preset de pruebas</span>
+            </div>
+            <span className="gqp-meta-chip">Insertar</span>
+          </div>
+        </div>
+      );
+
+    case 'agent-trail':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">coordinator · Editando MarketplaceView.tsx</span>
+              <span className="gqp-mod-row__sub">En curso · 1m 24s</span>
+            </div>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">Activo</span>
+          </div>
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">5 archivos tocados en la sesión</span>
+            <span className="gqp-meta-chip">Abrir</span>
+          </div>
+        </div>
+      );
+
+    case 'session-radar':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">Presión de contexto · 42%</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">/compact</span>
+          </div>
+          <div className="gqp-meter-track">
+            <span className="gqp-meter-fill gqp-meter-fill--ok" style={{ '--gqp-pct': '42%' } as React.CSSProperties} />
+          </div>
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">Claude 78% · Antigravity 91%</span>
+            <span className="gqp-meta-chip">Cuotas OK</span>
+          </div>
+        </div>
+      );
+
     default:
       return (
         <div className="gqp-mod-list">
@@ -473,6 +587,8 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
   }
 };
 
+type ModPreviewViewMode = 'image' | 'interactive';
+
 export interface GalleryModPreviewStageProps {
   item: ModQuickPreviewItem;
 }
@@ -486,10 +602,50 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
     ? (item.defaultRegion as PreviewRegionKey)
     : regions[0];
   const [selectedRegion, setSelectedRegion] = useState<PreviewRegionKey>(initialRegion);
+  const [userViewMode, setUserViewMode] = useState<ModPreviewViewMode | null>(null);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [failedDataUrl, setFailedDataUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedRegion(initialRegion);
+    setUserViewMode(null);
+    setIsZoomed(false);
+    setFailedDataUrl(null);
   }, [item.id, initialRegion]);
+
+  const previewImages = item.previewImages ?? item.catalogEntry?.previewImages ?? null;
+  const previewImageUrl = item.previewImageUrl ?? item.catalogEntry?.previewImageUrl ?? null;
+  const previewUrl = pickGalleryPreviewUrl({
+    kind: 'mod',
+    variant: selectedRegion,
+    previewImages,
+    previewImageUrl,
+  });
+
+  const preview = useGalleryPreviewImage({
+    kind: 'mod',
+    id: item.id,
+    variant: selectedRegion,
+    previewUrl,
+    eager: true,
+  });
+
+  const displayDataUrl =
+    preview.dataUrl && preview.dataUrl !== failedDataUrl ? preview.dataUrl : null;
+  const hasRealImage = displayDataUrl !== null;
+  const effectiveView: ModPreviewViewMode =
+    userViewMode === 'interactive' ? 'interactive' : hasRealImage ? 'image' : 'interactive';
+
+  const handleSelectRegion = (nextRegion: PreviewRegionKey) => {
+    setSelectedRegion(nextRegion);
+    setIsZoomed(false);
+    setFailedDataUrl(null);
+  };
+
+  const handleSelectViewMode = (nextView: ModPreviewViewMode) => {
+    setUserViewMode(nextView);
+    setIsZoomed(false);
+  };
 
   const summary = CURATED_SUMMARIES[item.id] ?? {
     sidebarLine: `${item.name} · ${resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}`,
@@ -500,9 +656,35 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
   return (
     <div className="gqp-stage" data-testid="gallery-mod-preview-stage">
       <div className="gqp-stage__bar">
-        <span className="gqp-stage__hint">
-          Proyección simulada por región sin instalar ni modificar tu espacio activo
-        </span>
+        <div aria-label="Tipo de vista previa del mod" className="gqp-segmented" role="group">
+          <button
+            aria-pressed={effectiveView === 'image'}
+            className="gqp-segmented__btn"
+            data-testid="mod-preview-view-image"
+            disabled={!hasRealImage}
+            onClick={() => handleSelectViewMode('image')}
+            title={
+              hasRealImage
+                ? 'Ver captura real del mod en esta región'
+                : 'Captura real no disponible para esta región'
+            }
+            type="button"
+          >
+            <ImageIcon aria-hidden="true" size={12} />
+            <span>Captura real</span>
+          </button>
+          <button
+            aria-pressed={effectiveView === 'interactive'}
+            className="gqp-segmented__btn"
+            data-testid="mod-preview-view-interactive"
+            onClick={() => handleSelectViewMode('interactive')}
+            type="button"
+          >
+            <SlidersHorizontal aria-hidden="true" size={12} />
+            <span>Vista interactiva</span>
+          </button>
+        </div>
+
         <div aria-label={`Regiones de vista previa para ${item.name}`} className="gqp-segmented" role="tablist">
           {regions.map((region) => (
             <button
@@ -510,7 +692,7 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
               aria-selected={selectedRegion === region}
               className="gqp-segmented__btn"
               data-testid={`gallery-mod-region-${region}`}
-              onClick={() => setSelectedRegion(region)}
+              onClick={() => handleSelectRegion(region)}
               role="tab"
               type="button"
             >
@@ -520,7 +702,57 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
         </div>
       </div>
 
-      <div className="gqp-mod-grid">
+      {effectiveView === 'image' && displayDataUrl ? (
+        <>
+          <div
+            className="gqp-real-frame gqp-real-frame--mod"
+            data-preview-region={selectedRegion}
+            data-testid="mod-real-preview-frame"
+            data-zoomed={isZoomed ? 'true' : 'false'}
+          >
+            <div className="gqp-real-frame__head">
+              <div className="gqp-real-frame__head-left">
+                <span className="gqp-real-frame__title">
+                  {`${REGION_LABELS[selectedRegion]} · ${item.name}`}
+                </span>
+                <span className="gqp-meta-chip gqp-meta-chip--accent">
+                  {resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}
+                </span>
+              </div>
+
+              <div className="gqp-real-frame__head-right">
+                <button
+                  aria-label={isZoomed ? 'Restaurar zoom 1x' : 'Acercar captura 1.5x'}
+                  aria-pressed={isZoomed}
+                  className="gqp-zoom-btn"
+                  data-testid="mod-preview-zoom-toggle"
+                  onClick={() => setIsZoomed((z) => !z)}
+                  type="button"
+                >
+                  {isZoomed ? <ZoomOut aria-hidden="true" size={13} /> : <ZoomIn aria-hidden="true" size={13} />}
+                  <span>{isZoomed ? '1.5×' : '1×'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              className={`gqp-real-frame__viewport${isZoomed ? ' gqp-real-frame__viewport--zoomed' : ''}`}
+            >
+              <img
+                alt={`Vista previa real del mod ${item.name} en ${REGION_LABELS[selectedRegion]}`}
+                className={`gqp-real-frame__img${isZoomed ? ' gqp-real-frame__img--zoomed' : ''}`}
+                data-preview-region={selectedRegion}
+                data-testid="mod-real-preview-img"
+                decoding="async"
+                onClick={() => setIsZoomed((z) => !z)}
+                onError={() => setFailedDataUrl(displayDataUrl)}
+                src={displayDataUrl}
+              />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="gqp-mod-grid">
         <div className="gqp-mod-canvas" data-preview-region={selectedRegion}>
           {selectedRegion === 'right-dock' && (
             <div className="gqp-chrome-frame">
@@ -623,7 +855,8 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
             </div>
           </div>
         </aside>
-      </div>
+        </div>
+      )}
     </div>
   );
 };

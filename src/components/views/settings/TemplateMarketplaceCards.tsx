@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Eye } from 'lucide-react';
+import type { GalleryPreviewImagesMap } from '../../../lib/ipc/galleryPreviews';
 import type {
   InstalledTemplateDto,
   TemplateCatalogEntryDto,
@@ -20,6 +21,7 @@ import {
   setLayoutOption,
 } from '../../../lib/templates/templateRuntime';
 import { useLayoutOptions } from '../../../lib/templates/useSurfaceSlot';
+import { getLegacyV1LayoutInfo } from '../../../lib/templates/legacyPacks';
 import { ArrowDownToLineIcon, CheckIcon, TrashIcon, XIcon } from './icons';
 import {
   WireframePreview,
@@ -191,7 +193,7 @@ const StructuralFeatureChips: React.FC<{
   );
 };
 
-const LayoutOptionsInline: React.FC<{
+export const LayoutOptionsInline: React.FC<{
   layoutId: string;
   options: readonly KiteTemplateOption[];
 }> = ({ layoutId, options }) => {
@@ -251,7 +253,7 @@ const LayoutOptionsInline: React.FC<{
   );
 };
 
-const LayoutCompanionOptIns: React.FC<{
+export const LayoutCompanionOptIns: React.FC<{
   layoutId: string;
   recommendedModsCount: number;
   hasThemeDefaults: boolean;
@@ -307,6 +309,7 @@ const TemplateCardShell: React.FC<{
   tags?: string[];
   swatches: string[];
   previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   allowRemoteImage: boolean;
   imageFailed: boolean;
   onImageError: (id: string) => void;
@@ -315,7 +318,7 @@ const TemplateCardShell: React.FC<{
   actions: React.ReactNode;
 }> = ({
   id, testId, name, version, description, sizeLabel, isActive, badge,
-  wireframe, layout, tags, swatches, previewImageUrl, allowRemoteImage,
+  wireframe, layout, tags, swatches, previewImageUrl, previewImages, allowRemoteImage,
   imageFailed, onImageError, onQuickPreview, children, actions,
 }) => (
   <article className="tpl-card" data-active={isActive ? 'true' : 'false'} data-testid={testId}>
@@ -327,6 +330,7 @@ const TemplateCardShell: React.FC<{
       name={name}
       onImageError={onImageError}
       onQuickPreview={onQuickPreview}
+      previewImages={previewImages}
       previewImageUrl={previewImageUrl}
       swatches={swatches}
       wireframe={wireframe}
@@ -370,10 +374,23 @@ export const DefaultTemplateCard: React.FC<{
   isActive: boolean;
   busy: boolean;
   applyLabel?: string;
+  imageFailed?: boolean;
+  previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   onApply: () => void;
   onImageError: (id: string) => void;
   onQuickPreview?: () => void;
-}> = ({ isActive, busy, applyLabel, onApply, onImageError, onQuickPreview }) => (
+}> = ({
+  isActive,
+  busy,
+  applyLabel,
+  imageFailed = false,
+  previewImageUrl,
+  previewImages,
+  onApply,
+  onImageError,
+  onQuickPreview,
+}) => (
   <TemplateCardShell
     actions={
       <>
@@ -406,12 +423,14 @@ export const DefaultTemplateCard: React.FC<{
     }
     description="Disposición base de Kite Code con paneles divididos, barra lateral estándar y dock derecho."
     id={DEFAULT_KITE_TEMPLATE.id}
-    imageFailed={false}
+    imageFailed={imageFailed}
     isActive={isActive}
     layout={DEFAULT_KITE_TEMPLATE.layout}
     name="Default (Integrado)"
     onImageError={onImageError}
     onQuickPreview={onQuickPreview}
+    previewImages={previewImages ?? DEFAULT_KITE_TEMPLATE.preview.previewImages ?? null}
+    previewImageUrl={previewImageUrl ?? DEFAULT_KITE_TEMPLATE.preview.previewImageUrl ?? null}
     sizeLabel="0 B extra"
     swatches={DEFAULT_KITE_TEMPLATE.preview.swatches}
     testId="template-installed-card-default"
@@ -422,6 +441,7 @@ export const DefaultTemplateCard: React.FC<{
 
 export const InstalledTemplateCard: React.FC<{
   pack: InstalledTemplateDto;
+  catalogEntry?: TemplateCatalogEntryDto | null;
   manifest?: KiteTemplateManifest | null;
   isActive: boolean;
   isBusy: boolean;
@@ -436,16 +456,24 @@ export const InstalledTemplateCard: React.FC<{
   onUpdate: (pack: InstalledTemplateDto) => void;
   onUninstall: (id: string) => void;
 }> = ({
-  pack, manifest, isActive, isBusy, hasUpdate, imageFailed, optIns,
+  pack, catalogEntry, manifest, isActive, isBusy, hasUpdate, imageFailed, optIns,
   onChangeOptIns, onImageError, onApply, onPreview, onQuickPreview, onUpdate, onUninstall,
 }) => {
   const optionValues = useLayoutOptions(pack.id);
+  const legacyInfo = getLegacyV1LayoutInfo(pack.id);
   const effectiveLayout = useMemo(() => {
     void optionValues;
     return manifest ? resolveEffectiveLayoutStructure(manifest) : null;
   }, [manifest, optionValues]);
   const recommendedModsCount = (manifest?.layout.recommendedMods ?? pack.previewWireframe.recommendedMods ?? []).length;
   const hasThemeDefaults = Boolean(manifest?.themeDefaults && Object.keys(manifest.themeDefaults).length > 0);
+  const resolvedPreviewImages =
+    catalogEntry?.previewImages ?? pack.previewImages ?? manifest?.preview.previewImages ?? null;
+  const resolvedPreviewImageUrl =
+    catalogEntry?.previewImageUrl ?? pack.previewImageUrl ?? manifest?.preview.previewImageUrl ?? null;
+  const resolvedDescription = legacyInfo
+    ? legacyInfo.reason
+    : catalogEntry?.description ?? pack.description;
 
   return (
     <TemplateCardShell
@@ -489,13 +517,17 @@ export const InstalledTemplateCard: React.FC<{
             <CheckIcon aria-hidden="true" size={10} />
             <span>Activo</span>
           </span>
+        ) : legacyInfo ? (
+          <span className="tpl-card__badge tpl-card__badge--legacy" data-testid={`legacy-v1-badge-${pack.id}`}>
+            <span>Legacy v1</span>
+          </span>
         ) : hasUpdate ? (
           <span className="tpl-card__badge tpl-card__badge--update">
             <span>Actualización</span>
           </span>
         ) : null
       }
-      description={pack.description}
+      description={resolvedDescription}
       id={pack.id}
       imageFailed={imageFailed}
       isActive={isActive}
@@ -503,6 +535,8 @@ export const InstalledTemplateCard: React.FC<{
       name={pack.name}
       onImageError={onImageError}
       onQuickPreview={onQuickPreview}
+      previewImages={resolvedPreviewImages}
+      previewImageUrl={resolvedPreviewImageUrl}
       sizeLabel={formatBytes(pack.diskSizeBytes)}
       swatches={pack.swatches}
       tags={pack.tags}
@@ -510,6 +544,11 @@ export const InstalledTemplateCard: React.FC<{
       version={pack.version}
       wireframe={pack.previewWireframe}
     >
+      {legacyInfo && (
+        <div className="tpl-card__legacy-hint" data-testid={`legacy-v1-hint-${pack.id}`}>
+          Reemplazado por <strong>{legacyInfo.replacementName}</strong> en la Galería v2.
+        </div>
+      )}
       {manifest?.options && manifest.options.length > 0 && (
         <LayoutOptionsInline layoutId={pack.id} options={manifest.options} />
       )}
@@ -621,7 +660,8 @@ export const MarketplaceTemplateCard: React.FC<{
       name={entry.name}
       onImageError={onImageError}
       onQuickPreview={onQuickPreview}
-      previewImageUrl={entry.previewImageUrl}
+      previewImages={entry.previewImages ?? manifest?.preview.previewImages ?? null}
+      previewImageUrl={entry.previewImageUrl ?? manifest?.preview.previewImageUrl ?? null}
       sizeLabel={formatBytes(entry.downloadSizeBytes)}
       swatches={entry.swatches}
       tags={entry.tags}

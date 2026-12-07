@@ -7,6 +7,13 @@ import {
   ModInventoryWarningsBanner,
   SideloadModControl,
 } from './ModGalleryCards';
+import {
+  DefaultTemplateCard,
+  InstalledTemplateCard,
+  MarketplaceTemplateCard,
+} from './TemplateMarketplaceCards';
+import { buildGalleryQuickPreviewItems } from './buildGalleryQuickPreviewItems';
+import { clearGalleryPreviewImageCacheForTests } from './useGalleryPreviewImage';
 import { registerInstalledMod, resetModRegistryForTests } from '../../../lib/mods/modRegistry';
 import {
   registerModRendererComponent,
@@ -21,12 +28,14 @@ import {
 } from '../../../lib/mods/modRuntime';
 import type { KiteModManifest, RegisteredModEntry } from '../../../lib/mods/modTypes';
 import type { ModCatalogEntryDto } from '../../../lib/ipc/modCatalog';
+import type { InstalledTemplateDto, TemplateCatalogEntryDto } from '../../../lib/ipc/templateCatalog';
 
 const ipcMocks = vi.hoisted(() => ({
   readModState: vi.fn(),
   writeModState: vi.fn(),
   sideloadLocalModPack: vi.fn(),
   listInstalledModsWithWarnings: vi.fn(),
+  readGalleryPreviewImage: vi.fn(),
 }));
 
 vi.mock('../../../lib/ipc/modCatalog', async () => {
@@ -34,6 +43,16 @@ vi.mock('../../../lib/ipc/modCatalog', async () => {
     '../../../lib/ipc/modCatalog'
   );
   return { ...actual, ...ipcMocks };
+});
+
+vi.mock('../../../lib/ipc/galleryPreviews', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/galleryPreviews')>(
+    '../../../lib/ipc/galleryPreviews'
+  );
+  return {
+    ...actual,
+    readGalleryPreviewImage: ipcMocks.readGalleryPreviewImage,
+  };
 });
 
 const CONFIGURABLE_MOD_MANIFEST: KiteModManifest = {
@@ -101,12 +120,14 @@ describe('ModGalleryCards v2', () => {
     resetModRegistryForTests();
     resetModRendererRegistryForTests();
     resetRegionModsState();
+    clearGalleryPreviewImageCacheForTests();
     vi.clearAllMocks();
     ipcMocks.readModState.mockResolvedValue({ modId: 'git-worktree-pulse', workspaceId: null, values: {}, updatedAtMs: 0 });
     ipcMocks.writeModState.mockImplementation(async (modId, values, workspaceId) => ({
       modId, workspaceId: workspaceId ?? null, values, updatedAtMs: Date.now(),
     }));
     ipcMocks.listInstalledModsWithWarnings.mockResolvedValue({ mods: [], warnings: [] });
+    ipcMocks.readGalleryPreviewImage.mockResolvedValue(null);
   });
 
   it('toggles multiple regions independently without force-enabling a disabled mod and displays Dock hint', async () => {
@@ -295,5 +316,284 @@ describe('ModGalleryCards v2', () => {
 
     // Pure declarative mod without registered renderer stays "Declarativo"
     expect(screen.getByTestId('mod-card-quality-gate-pulse')).toHaveTextContent('Declarativo');
+  });
+
+  it('renders real screenshot thumbnails on CatalogModCard and InstalledModCard, falls back when null, and triggers click-to-expand', async () => {
+    const user = userEvent.setup();
+    const onCatalogExpand = vi.fn();
+    const onInstalledExpand = vi.fn();
+
+    ipcMocks.readGalleryPreviewImage.mockImplementation(
+      async ({ kind, id }: { kind: string; id: string }) => {
+        if (kind === 'mod' && id === 'quality-gate-pulse') {
+          return {
+            dataUrl: 'data:image/webp;base64,MODCATALOGIMG',
+            mimeType: 'image/webp',
+            bytes: 1400,
+            source: 'local-dist',
+            variant: 'sidebar',
+          };
+        }
+        return null;
+      }
+    );
+
+    const installedEntry: RegisteredModEntry = {
+      manifest: {
+        ...CONFIGURABLE_MOD_MANIFEST,
+        previewImageUrl: 'previews/mods/git-worktree-pulse.webp',
+        previewImages: { sidebar: 'previews/mods/git-worktree-pulse-sidebar.webp' },
+      },
+      origin: 'installed',
+    };
+
+    render(
+      <>
+        <CatalogModCard
+          entry={{
+            ...CATALOG_V2_ENTRY,
+            previewImageUrl: 'previews/mods/quality-gate-pulse.webp',
+            previewImages: { sidebar: 'previews/mods/quality-gate-pulse-sidebar.webp' },
+          }}
+          isBusy={false}
+          isEnabled={false}
+          onInstall={vi.fn()}
+          onQuickPreview={onCatalogExpand}
+          onToggle={vi.fn()}
+        />
+        <InstalledModCard
+          entry={installedEntry}
+          hasUpdate={false}
+          isBusy={false}
+          isEnabled={true}
+          onQuickPreview={onInstalledExpand}
+          onToggle={vi.fn()}
+        />
+      </>
+    );
+
+    // Catalog card renders real <img> and expands on click
+    const catalogCard = screen.getByTestId('mod-card-quality-gate-pulse');
+    const catalogImg = await within(catalogCard).findByTestId('mod-preview-img-quality-gate-pulse');
+    expect(catalogImg).toHaveAttribute('src', 'data:image/webp;base64,MODCATALOGIMG');
+    expect(catalogCard).toHaveTextContent('Ampliar');
+    await user.click(catalogImg);
+    expect(onCatalogExpand).toHaveBeenCalledTimes(1);
+
+    // Installed card falls back cleanly to schematic preview (zero broken <img>) and expands on click
+    const installedCard = screen.getByTestId('mod-card-git-worktree-pulse');
+    await waitFor(() => {
+      expect(ipcMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'mod',
+          id: 'git-worktree-pulse',
+          variant: 'sidebar',
+          previewUrl: 'previews/mods/git-worktree-pulse-sidebar.webp',
+        })
+      );
+    });
+    expect(within(installedCard).queryByTestId('mod-preview-img-git-worktree-pulse')).toBeNull();
+    expect(installedCard.querySelector('img')).toBeNull();
+    await user.click(
+      within(installedCard).getByRole('button', { name: /Abrir vista rápida de Git Worktree Pulse/i })
+    );
+    expect(onInstalledExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders real layout screenshot thumbnails on Default/Installed/Catalog cards with Ampliar pill, click-to-expand, and wireframe fallback', async () => {
+    const user = userEvent.setup();
+    const onDefaultExpand = vi.fn();
+    const onInstalledExpand = vi.fn();
+    const onCatalogExpand = vi.fn();
+
+    ipcMocks.readGalleryPreviewImage.mockImplementation(
+      async ({ kind, id }: { kind: string; id: string }) => {
+        if (kind === 'layout' && id === 'default') {
+          return {
+            dataUrl: 'data:image/webp;base64,DEFAULTLAYOUT',
+            mimeType: 'image/webp',
+            bytes: 2048,
+            source: 'local-dist',
+            variant: 'default',
+          };
+        }
+        if (kind === 'layout' && id === 'mission-control') {
+          return {
+            dataUrl: 'data:image/webp;base64,MISSIONLAYOUT',
+            mimeType: 'image/webp',
+            bytes: 2400,
+            source: 'local-dist',
+            variant: 'default',
+          };
+        }
+        return null;
+      }
+    );
+
+    const installedPack: InstalledTemplateDto = {
+      id: 'mission-control',
+      name: 'Mission Control',
+      version: '2.0.0',
+      description: 'Command center layout.',
+      tags: ['command'],
+      diskSizeBytes: 12000,
+      installedAt: 1700000000,
+      previewWireframe: { stagePreset: 'command-center', sidebarVariant: 'compact-rail' },
+      swatches: ['#090d14', '#111927', '#38bdf8', '#f1f5f9'],
+      previewImageUrl: 'previews/layouts/mission-control.webp',
+      previewImages: { default: 'previews/layouts/mission-control.webp', code: 'previews/layouts/mission-control-code.webp' },
+    };
+
+    const catalogEntry: TemplateCatalogEntryDto = {
+      id: 'focus-studio',
+      name: 'Focus Studio',
+      version: '2.0.0',
+      description: 'Editorial focused layout.',
+      tags: ['focus'],
+      packKind: 'zip',
+      downloadUrl: 'https://templates.kitecode.dev/v2/packs/focus-studio.zip',
+      downloadSizeBytes: 14000,
+      sha256: 'e'.repeat(64),
+      previewImageUrl: 'previews/layouts/focus-studio.webp',
+      previewImages: { default: 'previews/layouts/focus-studio.webp' },
+      wireframe: { readingMeasure: 'focused', sidebarMode: 'icon-rail' },
+      swatches: ['#090d14', '#111927', '#38bdf8', '#f1f5f9'],
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+    };
+
+    render(
+      <>
+        <DefaultTemplateCard
+          busy={false}
+          isActive={true}
+          onApply={vi.fn()}
+          onImageError={vi.fn()}
+          onQuickPreview={onDefaultExpand}
+        />
+        <InstalledTemplateCard
+          hasUpdate={false}
+          imageFailed={false}
+          isActive={false}
+          isBusy={false}
+          onApply={vi.fn()}
+          onChangeOptIns={vi.fn()}
+          onImageError={vi.fn()}
+          onPreview={vi.fn()}
+          onQuickPreview={onInstalledExpand}
+          onUninstall={vi.fn()}
+          onUpdate={vi.fn()}
+          optIns={{ applyRecommendedMods: false, applyThemeDefaults: false }}
+          pack={installedPack}
+        />
+        <MarketplaceTemplateCard
+          entry={catalogEntry}
+          imageFailed={false}
+          isActive={false}
+          isBusy={false}
+          offline={false}
+          onApply={vi.fn()}
+          onChangeOptIns={vi.fn()}
+          onImageError={vi.fn()}
+          onInstall={vi.fn()}
+          onPreview={vi.fn()}
+          onQuickPreview={onCatalogExpand}
+          optIns={{ applyRecommendedMods: false, applyThemeDefaults: false }}
+        />
+      </>
+    );
+
+    const defaultCard = screen.getByTestId('template-installed-card-default');
+    const defaultImg = await within(defaultCard).findByTestId('layout-preview-img-default');
+    expect(defaultImg).toHaveAttribute('src', 'data:image/webp;base64,DEFAULTLAYOUT');
+    expect(defaultImg).toHaveAttribute('alt', 'Vista previa real de Default (Integrado)');
+    expect(defaultCard).toHaveTextContent('Ampliar');
+    await user.click(defaultImg);
+    expect(onDefaultExpand).toHaveBeenCalledTimes(1);
+
+    const installedCard = screen.getByTestId('template-installed-card-mission-control');
+    const installedImg = await within(installedCard).findByTestId('layout-preview-img-mission-control');
+    expect(installedImg).toHaveAttribute('src', 'data:image/webp;base64,MISSIONLAYOUT');
+    await user.click(installedImg);
+    expect(onInstalledExpand).toHaveBeenCalledTimes(1);
+
+    // Fallback: focus-studio returned null -> renders schematic wireframe, zero broken <img>
+    const catalogCard = screen.getByTestId('template-marketplace-card-focus-studio');
+    await waitFor(() => {
+      expect(ipcMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'layout',
+          id: 'focus-studio',
+          variant: 'default',
+          previewUrl: 'previews/layouts/focus-studio.webp',
+        })
+      );
+    });
+    expect(catalogCard.querySelector('img')).toBeNull();
+    expect(within(catalogCard).getByTestId('template-wireframe-focus-studio')).toBeInTheDocument();
+    await user.click(
+      within(catalogCard).getByRole('button', { name: /Abrir vista rápida de Focus Studio/i })
+    );
+    expect(onCatalogExpand).toHaveBeenCalledTimes(1);
+
+    // buildGalleryQuickPreviewItems forwards previewImageUrl & previewImages for layouts & mods
+    const layoutPreviewItems = buildGalleryQuickPreviewItems({
+      quickPreview: {
+        source: 'layouts-installed',
+        orderedIds: ['default', 'mission-control'],
+        activeId: 'mission-control',
+      },
+      installedLayouts: [installedPack],
+      manifestById: new Map(),
+      isLayoutActiveForScope: () => false,
+      layoutCatalogById: new Map([[catalogEntry.id, catalogEntry]]),
+      layoutCatalog: null,
+      availableMods: [],
+      installedModSizeById: new Map(),
+      isModEnabled: () => false,
+      modCatalogById: new Map(),
+    });
+    expect(layoutPreviewItems[1]).toMatchObject({
+      kind: 'layout',
+      id: 'mission-control',
+      previewImageUrl: 'previews/layouts/mission-control.webp',
+      previewImages: {
+        default: 'previews/layouts/mission-control.webp',
+        code: 'previews/layouts/mission-control-code.webp',
+      },
+    });
+
+    const modPreviewItems = buildGalleryQuickPreviewItems({
+      quickPreview: {
+        source: 'mods-catalog',
+        orderedIds: ['quality-gate-pulse'],
+        activeId: 'quality-gate-pulse',
+      },
+      installedLayouts: [],
+      manifestById: new Map(),
+      isLayoutActiveForScope: () => false,
+      layoutCatalogById: new Map(),
+      layoutCatalog: null,
+      availableMods: [],
+      installedModSizeById: new Map(),
+      isModEnabled: () => false,
+      modCatalogById: new Map([
+        [
+          CATALOG_V2_ENTRY.id,
+          {
+            ...CATALOG_V2_ENTRY,
+            previewImageUrl: 'previews/mods/quality-gate-pulse.webp',
+            previewImages: { sidebar: 'previews/mods/quality-gate-pulse-sidebar.webp' },
+          },
+        ],
+      ]),
+    });
+    expect(modPreviewItems[0]).toMatchObject({
+      kind: 'mod',
+      id: 'quality-gate-pulse',
+      previewImageUrl: 'previews/mods/quality-gate-pulse.webp',
+      previewImages: { sidebar: 'previews/mods/quality-gate-pulse-sidebar.webp' },
+    });
   });
 });

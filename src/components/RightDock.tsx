@@ -559,6 +559,23 @@ const RightDockInner: React.FC<RightDockProps> = ({
       return prev.threadId === selectedThreadId ? prev : null;
     });
   }, [selectedThreadId]);
+
+  useEffect(() => {
+    const onThreadMaterialized = (e: Event) => {
+      const detail = (e as CustomEvent<{ draftId?: string; realId?: string } | undefined>).detail;
+      const draftId = detail?.draftId;
+      const realId = detail?.realId;
+      if (!draftId || !realId) return;
+      setRequestedSubagentTarget((prev) =>
+        prev && prev.threadId === draftId ? { ...prev, threadId: realId } : prev
+      );
+      if (lastReportedSubagentThreadRef.current === draftId) {
+        lastReportedSubagentThreadRef.current = realId;
+      }
+    };
+    window.addEventListener('kite:thread-materialized', onThreadMaterialized);
+    return () => window.removeEventListener('kite:thread-materialized', onThreadMaterialized);
+  }, []);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1366
   );
@@ -1785,7 +1802,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const handleExploreMods = useCallback(() => {
     setIsNewTabMenuOpen(false);
     try {
-      localStorage.setItem('kite.settingsTab', 'customizations');
+      localStorage.setItem('kite.settingsTab', 'layouts-mods');
       localStorage.setItem('kite.gallery.initialPillar', 'mods');
       localStorage.setItem('kite.gallery.initialSubTab', 'gallery');
     } catch {

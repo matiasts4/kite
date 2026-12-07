@@ -1,5 +1,10 @@
-import React from 'react';
-import { Eye } from 'lucide-react';
+import React, { useState } from 'react';
+import { Maximize2 } from 'lucide-react';
+import { isTauriEnvironment } from '../../../lib/ipc/core';
+import {
+  pickGalleryPreviewUrl,
+  type GalleryPreviewImagesMap,
+} from '../../../lib/ipc/galleryPreviews';
 import type { TemplateWireframeDto } from '../../../lib/ipc/templateCatalog';
 import type {
   BottomDrawerVisibility,
@@ -20,6 +25,7 @@ import {
   writeThemeCustomizations,
   type KiteThemeCustomizations,
 } from '../../../lib/themeCustomizations';
+import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 
 const SAFE_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[0-9.%\s,/]+\s*\))$/;
 
@@ -191,11 +197,14 @@ export function getWireframeFeatureChips(
 ): string[] {
   const geo = deriveWireframeGeometry(wireframe, layout);
   const chips: string[] = [];
-  if (geo.stageArrangement === 'command-center') chips.push('Command Center');
+  if (geo.stagePreset === 'agent-board') chips.push('Agent Board');
+  else if (geo.stagePreset === 'review-studio') chips.push('Review Studio');
+  else if (geo.stageArrangement === 'command-center') chips.push('Command Center');
   else if (geo.stageArrangement === 'plans-board') chips.push('Plans Board');
   else if (geo.stageArrangement === 'split-pair') chips.push('Split Par');
   if (geo.sidebarMode === 'icon-rail') chips.push('Icon Rail');
   else if (geo.sidebarMode === 'triage-inbox') chips.push('Triage Inbox');
+  else if (geo.sidebarMode === 'files-first') chips.push('Archivos primero');
   else if (geo.sidebarMode === 'hidden') chips.push('Sidebar oculta');
   else if (geo.sidebarVariant === 'compact-rail') chips.push('Rail compacto');
   if (geo.sideDockSplit) chips.push('Dock dividido');
@@ -218,6 +227,7 @@ export interface WireframePreviewProps {
   layout?: TemplateLayoutConfig | EffectiveLayoutStructure | null;
   swatches: string[];
   previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   allowRemoteImage: boolean;
   imageFailed: boolean;
   onImageError: (id: string) => void;
@@ -231,6 +241,7 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
   layout,
   swatches,
   previewImageUrl,
+  previewImages,
   allowRemoteImage,
   imageFailed,
   onImageError,
@@ -247,13 +258,38 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
     ...(muted ? { '--tpl-muted': muted } : {}),
   } as React.CSSProperties;
 
-  const showRemoteImg = Boolean(allowRemoteImage && previewImageUrl && !imageFailed);
+  const resolvedPreviewUrl = pickGalleryPreviewUrl({
+    kind: 'layout',
+    variant: 'default',
+    previewImages,
+    previewImageUrl,
+  });
+  const { dataUrl, containerRef } = useGalleryPreviewImage({
+    kind: 'layout',
+    id,
+    variant: 'default',
+    previewUrl: resolvedPreviewUrl,
+    eager: false,
+  });
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  const fallbackRemoteSrc =
+    !isTauriEnvironment() &&
+    allowRemoteImage &&
+    resolvedPreviewUrl &&
+    /^https:\/\//i.test(resolvedPreviewUrl)
+      ? resolvedPreviewUrl
+      : null;
+  const candidateImgSrc = dataUrl ?? fallbackRemoteSrc;
+  const showRealImg = Boolean(candidateImgSrc && !imageFailed && failedSrc !== candidateImgSrc);
   const geo = deriveWireframeGeometry(wireframe, layout);
 
   return (
     <div
+      ref={containerRef}
       aria-label={onQuickPreview ? `Abrir vista rápida de ${name}` : undefined}
-      className={`tpl-card__preview${onQuickPreview ? ' tpl-card__preview--interactive' : ''}`}
+      className={`tpl-card__preview${showRealImg ? ' tpl-card__preview--has-image' : ''}${onQuickPreview ? ' tpl-card__preview--interactive' : ''}`}
+      data-preview-mode={showRealImg ? 'image' : 'wireframe'}
       onClick={onQuickPreview}
       onKeyDown={
         onQuickPreview
@@ -271,17 +307,22 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
     >
       {onQuickPreview && (
         <span aria-hidden="true" className="tpl-card__preview-pill">
-          <Eye size={11} />
-          <span>Vista rápida</span>
+          <Maximize2 size={11} />
+          <span>Ampliar</span>
         </span>
       )}
-      {showRemoteImg ? (
+      {showRealImg ? (
         <img
-          alt={`Vista previa de ${name}`}
+          alt={`Vista previa real de ${name}`}
           className="tpl-card__thumb-img"
+          data-testid={`layout-preview-img-${id}`}
+          decoding="async"
           loading="lazy"
-          onError={() => onImageError(id)}
-          src={previewImageUrl!}
+          onError={() => {
+            setFailedSrc(candidateImgSrc);
+            onImageError(id);
+          }}
+          src={candidateImgSrc!}
         />
       ) : (
         <div
@@ -340,7 +381,34 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
             )}
 
             <div className="tpl-wireframe__main">
-              {geo.stageArrangement === 'command-center' ? (
+              {geo.stagePreset === 'agent-board' ? (
+                <div className="tpl-wireframe__kanban" data-wireframe-stage="agent-board">
+                  <div className="tpl-wireframe__kanban-col">
+                    <span className="tpl-wireframe__kanban-card tpl-wireframe__kanban-card--accent" />
+                    <span className="tpl-wireframe__kanban-card" />
+                  </div>
+                  <div className="tpl-wireframe__kanban-col">
+                    <span className="tpl-wireframe__kanban-card" />
+                    <span className="tpl-wireframe__kanban-card tpl-wireframe__kanban-card--accent" />
+                  </div>
+                  <div className="tpl-wireframe__kanban-col">
+                    <span className="tpl-wireframe__kanban-card" />
+                  </div>
+                </div>
+              ) : geo.stagePreset === 'review-studio' ? (
+                <div className="tpl-wireframe__split-pair" data-wireframe-stage="review-studio">
+                  <div className="tpl-wireframe__split-col">
+                    <span className="tpl-wireframe__bar tpl-wireframe__bar--accent" />
+                    <span className="tpl-wireframe__bar" />
+                    <span className="tpl-wireframe__bar tpl-wireframe__bar--short" />
+                  </div>
+                  <div className="tpl-wireframe__split-col">
+                    <span className="tpl-wireframe__bar tpl-wireframe__bar--accent" />
+                    <span className="tpl-wireframe__bar" />
+                    <span className="tpl-wireframe__pill" />
+                  </div>
+                </div>
+              ) : geo.stageArrangement === 'command-center' ? (
                 <div className="tpl-wireframe__stage-grid" data-wireframe-stage="command-center">
                   {[0, 1, 2, 3].map((idx) => (
                     <span key={idx} className="tpl-wireframe__stage-tile">

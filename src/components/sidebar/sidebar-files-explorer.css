@@ -1,0 +1,194 @@
+/* Kite Code — Sidebar Files-First Explorer Band (ide-workbench layout) */
+
+.sfe-band {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.sfe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sfe-head__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sfe-head__title {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sfe-head__branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro, 10px);
+  color: var(--accent);
+}
+
+.sfe-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.sfe-icon-btn {
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sfe-switch-btn {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  cursor: pointer;
+}
+
+.sfe-switch-btn:hover,
+.sfe-icon-btn:hover {
+  color: var(--text-primary);
+}
+
+.sfe-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-muted);
+}
+
+.sfe-search__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-badge, 11.5px);
+  outline: none;
+}
+
+.sfe-section-label {
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  padding: 2px 4px;
+}
+
+.sfe-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--glass-inner-border, var(--vl-stroke));
+}
+
+.sfe-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sfe-row,
+.sfe-change-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-badge, 11.5px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sfe-row[data-depth='1'] { padding-left: 16px; }
+.sfe-row[data-depth='2'] { padding-left: 26px; }
+.sfe-row[data-depth='3'] { padding-left: 36px; }
+.sfe-row[data-depth='4'] { padding-left: 46px; }
+
+.sfe-row:hover,
+.sfe-change-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+}
+
+.sfe-row__chevron {
+  width: 12px;
+  display: inline-flex;
+  justify-content: center;
+  flex: none;
+}
+
+.sfe-row__icon {
+  color: var(--accent);
+  display: inline-flex;
+  flex: none;
+}
+
+.sfe-row__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sfe-row__git {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro, 10px);
+  font-weight: 700;
+  color: var(--warning-text, var(--warning));
+  flex: none;
+}
+
+.sfe-empty {
+  padding: 12px 6px;
+  font-size: var(--text-badge, 11.5px);
+  color: var(--text-muted);
+}

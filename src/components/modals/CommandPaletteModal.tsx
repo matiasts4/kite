@@ -4,6 +4,7 @@ import {
   Columns2,
   Gauge,
   Kanban,
+  LayoutGrid,
   Mic,
   PanelLeft,
   PanelRight,
@@ -21,6 +22,7 @@ import { getShortcuts, getPlatform } from '../../lib/shortcuts/shortcutsRegistry
 import { SupportedPlatform } from '../../lib/shortcuts/types';
 import { CODE_LAUNCH_ENGINES, engineLogo } from '../code/engineCatalog';
 import { openWorkspaceStage } from '../../lib/stages/stageRegistry';
+import { openMarketplace } from '../../lib/marketplaceNav';
 import { dispatchPanelCommand } from '../../lib/panels/panelCommands';
 import {
   evaluateModShowWhen,
@@ -261,6 +263,22 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         glyph: <Icon icon={Mic} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
         keywords: ['voice', 'dictation', 'microphone'],
         run: () => onToggleVoice?.(),
+      },
+      {
+        id: 'open-marketplace',
+        label: 'Abrir Galería de Layouts y Mods',
+        subtitle: 'Explorar e instalar layouts y mods interactivos para tu espacio',
+        category: 'Navigation',
+        glyph: (
+          <Icon
+            icon={LayoutGrid}
+            size={14}
+            strokeWidth={1.75}
+            className="command-palette-item__glyph"
+          />
+        ),
+        keywords: ['galeria', 'galería', 'marketplace', 'layouts', 'mods', 'templates', 'themes'],
+        run: () => openMarketplace(),
       },
       {
         id: 'open-settings',

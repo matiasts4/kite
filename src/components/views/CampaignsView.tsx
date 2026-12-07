@@ -41,6 +41,7 @@ export interface CampaignsViewProps {
   workspaceId?: string | null;
   onBack?: () => void;
   onDigestCountChange?: (readyCount: number) => void;
+  onOpenThread?: (threadId: string) => void;
 }
 
 function errorMessage(err: unknown): string {
@@ -55,6 +56,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   workspaceId,
   onBack,
   onDigestCountChange,
+  onOpenThread,
 }) => {
   const [campaigns, setCampaigns] = useState<EvolutionCampaign[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -65,6 +67,8 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [busySliceId, setBusySliceId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<EvolutionCampaign | null>(null);
 
@@ -141,6 +145,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
 
   const handleSave = async (draft: SaveCampaignParams): Promise<boolean> => {
     setBusy(true);
+    setEditorError(null);
     try {
       const res = await saveAgentCampaign(draft);
       if (res?.campaign?.id) {
@@ -149,7 +154,12 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       await loadData();
       return true;
     } catch (err) {
-      setErrorBanner(errorMessage(err));
+      const msg = errorMessage(err);
+      if (isEditorOpen) {
+        setEditorError(msg);
+      } else {
+        setErrorBanner(msg);
+      }
       return false;
     } finally {
       setBusy(false);
@@ -227,6 +237,21 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       agentId: selectedCampaign.agentId,
       workspaceId: selectedCampaign.workspaceId ?? null,
       executionMode: nextMode,
+      dryRun: Boolean(selectedCampaign.dryRun),
+      quotaPolicy: selectedCampaign.quotaPolicy,
+      focuses: selectedCampaign.focuses,
+    });
+  };
+
+  const handleToggleDryRun = async () => {
+    if (!selectedCampaign) return;
+    await handleSave({
+      id: selectedCampaign.id,
+      name: selectedCampaign.name,
+      agentId: selectedCampaign.agentId,
+      workspaceId: selectedCampaign.workspaceId ?? null,
+      executionMode: selectedCampaign.executionMode ?? 'autonomous',
+      dryRun: !selectedCampaign.dryRun,
       quotaPolicy: selectedCampaign.quotaPolicy,
       focuses: selectedCampaign.focuses,
     });
@@ -274,6 +299,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             className="primary-button campaigns-toolbar__create"
             onClick={() => {
               setEditingCampaign(null);
+              setEditorError(null);
               setIsEditorOpen(true);
             }}
             disabled={busy}
@@ -311,7 +337,10 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                   className={`campaigns-rail__card${
                     selectedCampaign?.id === camp.id ? ' campaigns-rail__card--selected' : ''
                   }`}
-                  onClick={() => setSelectedId(camp.id)}
+                  onClick={() => {
+                    setSelectedId(camp.id);
+                    setConfirmingDeleteId(null);
+                  }}
                 >
                   <div className="campaigns-rail__head">
                     <span className="campaigns-rail__name">{camp.name}</span>
@@ -358,6 +387,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                 className="primary-button campaigns-toolbar__create"
                 onClick={() => {
                   setEditingCampaign(null);
+                  setEditorError(null);
                   setIsEditorOpen(true);
                 }}
               >
@@ -377,6 +407,12 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                         selectedCampaign.agentId}{' '}
                       · Mode: {formatExecutionModeLabel(selectedCampaign.executionMode)} · Status:{' '}
                       {formatCampaignStatusLabel(selectedCampaign.status)}
+                      {selectedCampaign.dryRun && (
+                        <>
+                          {' '}
+                          <span className="campaigns-pill campaigns-pill--warn">Dry-Run</span>
+                        </>
+                      )}
                     </span>
                   </div>
 
@@ -391,6 +427,16 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                         {selectedCampaign.executionMode === 'propose_first'
                           ? 'Switch to Autonomous'
                           : 'Switch to Propose First'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button campaigns-action-btn"
+                      disabled={busy}
+                      onClick={() => void handleToggleDryRun()}
+                    >
+                      <span>
+                        {selectedCampaign.dryRun ? 'Disable Dry-Run' : 'Enable Dry-Run'}
                       </span>
                     </button>
                     {selectedCampaign.status === 'running' ? (
@@ -442,6 +488,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                       disabled={busy}
                       onClick={() => {
                         setEditingCampaign(selectedCampaign);
+                        setEditorError(null);
                         setIsEditorOpen(true);
                       }}
                     >
@@ -449,15 +496,39 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                       <span>Edit</span>
                     </button>
 
-                    <button
-                      type="button"
-                      className="secondary-button campaigns-action-btn"
-                      disabled={busy}
-                      onClick={() => void handleControl('delete')}
-                      aria-label="Delete campaign"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {confirmingDeleteId === selectedCampaign.id ? (
+                      <>
+                        <button
+                          type="button"
+                          className="secondary-button campaigns-action-btn"
+                          disabled={busy}
+                          onClick={async () => {
+                            await handleControl('delete');
+                            setConfirmingDeleteId(null);
+                          }}
+                        >
+                          <span>Confirm Delete</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button campaigns-action-btn"
+                          disabled={busy}
+                          onClick={() => setConfirmingDeleteId(null)}
+                        >
+                          <span>Cancel</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="secondary-button campaigns-action-btn"
+                        disabled={busy}
+                        onClick={() => setConfirmingDeleteId(selectedCampaign.id)}
+                        aria-label="Delete campaign"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -493,6 +564,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                 campaign={selectedCampaign}
                 latestDebate={latestDebate}
                 activeSlice={activeSlice}
+                onOpenThread={onOpenThread}
               />
 
               {activeTab === 'digest' ? (
@@ -505,6 +577,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                   onApproveProposal={handleApproveProposal}
                   onAcceptSlice={handleAcceptSlice}
                   onRejectSlice={handleRejectSlice}
+                  onOpenThread={onOpenThread}
                 />
               ) : (
                 <div className="campaigns-section-card">
@@ -549,8 +622,11 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
         agents={agents}
         workspaces={workspaces.length > 0 ? workspaces : workspaceId ? [{ id: workspaceId, displayName: workspaceId } as Workspace] : []}
         busy={busy}
-        error={errorBanner}
-        onClose={() => setIsEditorOpen(false)}
+        error={editorError}
+        onClose={() => {
+          setEditorError(null);
+          setIsEditorOpen(false);
+        }}
         onSave={handleSave}
       />
     </section>

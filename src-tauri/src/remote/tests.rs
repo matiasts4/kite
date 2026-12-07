@@ -3691,3 +3691,73 @@ async fn http_thread_attachments_staging_and_visual_proof_raw_containment() {
     crate::chat_attachments::release_staged_attachment(&thread_id, &resource_id);
     assert!(!std::path::Path::new(&staged_path).exists());
 }
+
+#[tokio::test]
+async fn ws_campaign_and_agent_hitl_rpcs_and_evidence_auth() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Android HITL", "android")
+        .unwrap();
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // Unauthenticated request to /api/v1/campaigns/evidence must be rejected with 401.
+    let unauth = client
+        .get(format!("{base}/api/v1/campaigns/evidence?sliceId=slice-1&artifactIndex=0"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Authenticated request missing sliceId must return 400.
+    let missing_param = client
+        .get(format!("{base}/api/v1/campaigns/evidence"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_param.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Authenticated request for missing slice must return 400 or 404 (never 401/500).
+    let missing_slice = client
+        .get(format!("{base}/api/v1/campaigns/evidence?sliceId=missing-slice&artifactIndex=0"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        missing_slice.status() == reqwest::StatusCode::NOT_FOUND
+            || missing_slice.status() == reqwest::StatusCode::BAD_REQUEST,
+        "unexpected status for missing slice: {}",
+        missing_slice.status()
+    );
+
+    // Connect WS and verify campaign.* + agent.suggestions.list + agent.items.list RPCs.
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    let campaigns = ws_rpc_call(&mut ws_tx, &mut ws_rx, "c1", "campaign.list", json!({})).await;
+    assert_eq!(campaigns["ok"], true, "campaign.list failed: {campaigns}");
+    assert!(campaigns["result"]["campaigns"].is_array());
+
+    let digest = ws_rpc_call(&mut ws_tx, &mut ws_rx, "c2", "campaign.digest", json!({})).await;
+    assert_eq!(digest["ok"], true, "campaign.digest failed: {digest}");
+
+    let suggestions = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "a1",
+        "agent.suggestions.list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(suggestions["ok"], true, "agent.suggestions.list failed: {suggestions}");
+
+    let items = ws_rpc_call(&mut ws_tx, &mut ws_rx, "a2", "agent.items.list", json!({})).await;
+    assert_eq!(items["ok"], true, "agent.items.list failed: {items}");
+}

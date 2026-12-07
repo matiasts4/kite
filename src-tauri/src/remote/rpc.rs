@@ -116,6 +116,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_provider(method, params).await
     } else if method.starts_with("agent.") || method.starts_with("subagent.") || method.starts_with("swarm.") {
         handle_agents_swarms(method, params).await
+    } else if method.starts_with("campaign.") {
+        handle_campaigns(method, params).await
     } else if method.starts_with("voice.") {
         handle_voice(ctx, method, params).await
     } else if method.starts_with("preview.") {
@@ -614,6 +616,41 @@ async fn handle_agents_swarms(method: &str, params: Value) -> Result<Value, RpcE
                 .map(|v| json!({ "ok": true, "run": v.get("run").cloned().unwrap_or(Value::Null) }))
                 .map_err(|e| RpcError::new("playbook_error", e))).await?
         }
+        "agent.suggestions.list" => {
+            blocking(move || {
+                crate::agent_suggestions::list_agent_suggestions(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "agent.suggestions.accept" => {
+            blocking(move || {
+                crate::agent_suggestions::accept_agent_suggestion(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "agent.suggestions.dismiss" => {
+            blocking(move || {
+                crate::agent_suggestions::dismiss_agent_suggestion(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "agent.items.list" => {
+            blocking(move || {
+                crate::agent_items::list_agent_work_items(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "agent.items.answer" => {
+            blocking(move || {
+                crate::agent_items::answer_agent_work_item(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
         "subagent.list" => {
             let (tid, sid, wid) = (opt_str(&params, "threadId"), opt_str(&params, "subagentId"), opt_str(&params, "workspaceId"));
             let limit = params.get("limit").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(120);
@@ -663,6 +700,32 @@ async fn handle_agents_swarms(method: &str, params: Value) -> Result<Value, RpcE
         }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
+}
+
+async fn handle_campaigns(method: &str, params: Value) -> Result<Value, RpcError> {
+    let method_owned = method.to_string();
+    blocking(move || {
+        let res = match method_owned.as_str() {
+            "campaign.list" => crate::agent_campaigns::list_agent_campaigns(Some(params)),
+            "campaign.digest" => crate::agent_campaigns::get_campaign_review_digest(Some(params)),
+            "campaign.start" => crate::agent_campaigns::start_agent_campaign(Some(params)),
+            "campaign.pause" => crate::agent_campaigns::pause_agent_campaign(Some(params)),
+            "campaign.resume" => crate::agent_campaigns::resume_agent_campaign(Some(params)),
+            "campaign.proposal.approve" => {
+                crate::agent_campaigns::approve_campaign_proposal(Some(params))
+            }
+            "campaign.slice.accept" => crate::agent_campaigns::accept_campaign_slice(Some(params)),
+            "campaign.slice.reject" => crate::agent_campaigns::reject_campaign_slice(Some(params)),
+            other => {
+                return Err(RpcError::new(
+                    "method_not_found",
+                    format!("Unknown RPC method '{other}'."),
+                ))
+            }
+        };
+        res.map_err(|e| RpcError::new("campaign_error", e))
+    })
+    .await?
 }
 
 async fn handle_provider(method: &str, params: Value) -> Result<Value, RpcError> {

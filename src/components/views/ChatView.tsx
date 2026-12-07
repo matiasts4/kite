@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useRef } from 'react';
 import './chat.css';
 import {
   ChatProvider,
@@ -86,6 +86,96 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
   } = props;
 
   const session = useChatSession(props);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+
+  const handleFocusThread = useCallback((tid: string) => {
+    sessionRef.current.setFocusedThreadId(tid);
+    void sessionRef.current.persistGrid(sessionRef.current.gridThreadIds, tid);
+  }, []);
+  const handleCreateNewThreadInLeaf = useCallback((leafId: string) => {
+    void sessionRef.current.handleCreateNewThreadInLeaf(leafId);
+  }, []);
+  const handleToggleHistory = useCallback(() => {
+    sessionRef.current.setShowHistoryPopover((v) => !v);
+  }, []);
+  const handleSelectHistoryThread = useCallback((id: string) => {
+    void sessionRef.current.handleLoadThread(id);
+  }, []);
+  const handlePinThread = useCallback((id: string, e: React.MouseEvent) => {
+    void sessionRef.current.handlePinThread(id, e);
+  }, []);
+  const handleArchiveThread = useCallback((id: string, e: React.MouseEvent) => {
+    void sessionRef.current.handleArchiveThread(id, e);
+  }, []);
+  const handleStartRename = useCallback((id: string, currentTitle: string) => {
+    sessionRef.current.setEditingTitleId(id);
+    sessionRef.current.setTitleInput(currentTitle);
+  }, []);
+  const handleSaveRename = useCallback((tid: string) => {
+    void sessionRef.current.handleRenameThread(tid);
+  }, []);
+  const handleCancelRename = useCallback(() => {
+    sessionRef.current.setEditingTitleId(null);
+  }, []);
+  const handleRegenerateTitle = useCallback((tid: string) => {
+    void sessionRef.current.handleRegenerateThreadTitle(tid);
+  }, []);
+  const handleChangePrompt = useCallback((tid: string, val: string) => {
+    sessionRef.current.setPromptMap((prev) => ({ ...prev, [tid]: val }));
+  }, []);
+  const handleSend = useCallback(
+    (tid: string, overridePrompt?: string, planAction?: any) =>
+      sessionRef.current.handleSendPrompt(tid, overridePrompt, undefined, planAction),
+    []
+  );
+  const handleQueuePrompt = useCallback(
+    (tid: string, text: string, atts?: ChatAttachment[]) =>
+      sessionRef.current.handleQueuePrompt(tid, text, atts),
+    []
+  );
+  const handleUpdateQueuedRuns = useCallback(
+    (tid: string, nextQueue: any, removedAtts?: any) =>
+      sessionRef.current.handleUpdateQueuedRuns(tid, nextQueue, removedAtts),
+    []
+  );
+  const handleSendNowQueuedRun = useCallback((tid: string, rowId: string) => {
+    void sessionRef.current.handleSendNowQueuedRun(tid, rowId);
+  }, []);
+  const handleSteerPrompt = useCallback(
+    (tid: string, text: string, atts?: ChatAttachment[]) =>
+      sessionRef.current.handleSteerPrompt(tid, text, atts),
+    []
+  );
+  const handleSetAttachments = useCallback((tid: string, items: ChatAttachment[]) => {
+    sessionRef.current.writeAttachments(tid, items);
+  }, []);
+  const handleStop = useCallback((tid: string) => {
+    void sessionRef.current.handleCancelTurn(tid);
+  }, []);
+  const handlePickAttachments = useCallback((tid: string, kind?: 'files' | 'folder') => {
+    void sessionRef.current.handlePickAttachments(tid, kind);
+  }, []);
+  const handleStageFiles = useCallback((tid: string, files: File[]) => {
+    void sessionRef.current.handleStageFiles(tid, files);
+  }, []);
+  const handleStagePaths = useCallback((tid: string, paths: string[]) => {
+    void sessionRef.current.stageDroppedAttachments(tid, paths);
+  }, []);
+  const handleRemoveAttachment = useCallback((tid: string, resId: string) => {
+    void sessionRef.current.handleRemoveAttachment(tid, resId);
+  }, []);
+  const handleDropdownToggle = useCallback((tid: string, type: 'provider' | 'model' | 'mode') => {
+    sessionRef.current.setActiveDropdown((prev) =>
+      prev?.threadId === tid && prev?.type === type ? null : { threadId: tid, type }
+    );
+  }, []);
+  const handleUpdateConfig = useCallback((tid: string, patch: any) => {
+    void sessionRef.current.handleUpdateConfig(tid, patch);
+  }, []);
+  const handleApprovalDecision = useCallback((tid: string, decision: any, reqId: string) => {
+    void sessionRef.current.handleApproval(tid, decision, reqId);
+  }, []);
 
   // Loading indicator for initial state
   if (session.isLoadingInitial) {
@@ -293,15 +383,12 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       showHistoryPopover={session.showHistoryPopover}
       knownThreadsList={session.knownThreadsList}
       embedded={props.embedded}
-      onFocusThread={(tid) => {
-        session.setFocusedThreadId(tid);
-        void session.persistGrid(session.gridThreadIds, tid);
-      }}
+      onFocusThread={handleFocusThread}
       onFocusLeaf={session.handleFocusLeaf}
       onSplitLeaf={session.handleSplitLeaf}
       onCloseLeaf={session.handleCloseLeaf}
       onAssignThreadToLeaf={session.handleAssignThreadToLeaf}
-      onCreateNewThreadInLeaf={(leafId) => void session.handleCreateNewThreadInLeaf(leafId)}
+      onCreateNewThreadInLeaf={handleCreateNewThreadInLeaf}
       onResizeSplit={session.handleResizeSplit}
       onCommitSplitLayout={session.handleCommitSplitLayout}
       onEqualizePanes={session.handleEqualizePanes}
@@ -309,43 +396,34 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       onToggleMaximizePane={session.handleToggleMaximizePane}
       onClosePane={session.handleClosePane}
       onToggleSplit={session.handleToggleSplit}
-      onToggleHistory={() => session.setShowHistoryPopover((v) => !v)}
+      onToggleHistory={handleToggleHistory}
       onNewThread={session.handleCreateNewThread}
-      onSelectHistoryThread={(id) => void session.handleLoadThread(id)}
-      onPinThread={(id, e) => void session.handlePinThread(id, e)}
-      onArchiveThread={(id, e) => void session.handleArchiveThread(id, e)}
-      onStartRename={(id, currentTitle) => {
-        session.setEditingTitleId(id);
-        session.setTitleInput(currentTitle);
-      }}
-      onSaveRename={(tid) => void session.handleRenameThread(tid)}
+      onSelectHistoryThread={handleSelectHistoryThread}
+      onPinThread={handlePinThread}
+      onArchiveThread={handleArchiveThread}
+      onStartRename={handleStartRename}
+      onSaveRename={handleSaveRename}
       onChangeTitleInput={session.setTitleInput}
-      onCancelRename={() => session.setEditingTitleId(null)}
-      onRegenerateTitle={(tid) => void session.handleRegenerateThreadTitle(tid)}
+      onCancelRename={handleCancelRename}
+      onRegenerateTitle={handleRegenerateTitle}
       regeneratingThreadIds={session.regeneratingThreadIds}
       recentlyUpdatedTitleIds={session.recentlyUpdatedTitleIds}
-      onChangePrompt={(tid, val) => session.setPromptMap((prev) => ({ ...prev, [tid]: val }))}
-      onSend={(tid, overridePrompt, planAction) => session.handleSendPrompt(tid, overridePrompt, undefined, planAction)}
+      onChangePrompt={handleChangePrompt}
+      onSend={handleSend}
       onEnsurePersistedThread={session.ensurePersistedThread}
-      onQueuePrompt={(tid, text, atts) => session.handleQueuePrompt(tid, text, atts)}
-      onUpdateQueuedRuns={(tid, nextQueue, removedAtts) =>
-        session.handleUpdateQueuedRuns(tid, nextQueue, removedAtts)
-      }
-      onSendNowQueuedRun={(tid, rowId) => void session.handleSendNowQueuedRun(tid, rowId)}
-      onSteerPrompt={(tid, text, atts) => session.handleSteerPrompt(tid, text, atts)}
-      onSetAttachments={(tid, items) => session.writeAttachments(tid, items)}
-      onStop={(tid) => void session.handleCancelTurn(tid)}
-      onPickAttachments={(tid, kind) => void session.handlePickAttachments(tid, kind)}
-      onStageFiles={(tid, files) => void session.handleStageFiles(tid, files)}
-      onStagePaths={(tid, paths) => void session.stageDroppedAttachments(tid, paths)}
-      onRemoveAttachment={(tid, resId) => void session.handleRemoveAttachment(tid, resId)}
-      onDropdownToggle={(tid, type) => {
-        session.setActiveDropdown((prev) =>
-          prev?.threadId === tid && prev?.type === type ? null : { threadId: tid, type }
-        );
-      }}
-      onUpdateConfig={(tid, patch) => void session.handleUpdateConfig(tid, patch)}
-      onApprovalDecision={(tid, decision, reqId) => void session.handleApproval(tid, decision, reqId)}
+      onQueuePrompt={handleQueuePrompt}
+      onUpdateQueuedRuns={handleUpdateQueuedRuns}
+      onSendNowQueuedRun={handleSendNowQueuedRun}
+      onSteerPrompt={handleSteerPrompt}
+      onSetAttachments={handleSetAttachments}
+      onStop={handleStop}
+      onPickAttachments={handlePickAttachments}
+      onStageFiles={handleStageFiles}
+      onStagePaths={handleStagePaths}
+      onRemoveAttachment={handleRemoveAttachment}
+      onDropdownToggle={handleDropdownToggle}
+      onUpdateConfig={handleUpdateConfig}
+      onApprovalDecision={handleApprovalDecision}
       onDropThread={session.handleDropThread}
       onDropThreadOnLeaf={session.handleDropThreadOnLeaf}
     />

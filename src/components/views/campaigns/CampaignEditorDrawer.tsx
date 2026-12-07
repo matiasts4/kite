@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Plus, ShieldCheck, X } from 'lucide-react';
 import type { AgentProfile, Workspace } from '../../../types';
 import type {
   CampaignExecutionMode,
@@ -45,6 +45,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
   const [agentId, setAgentId] = useState(defaultAgentId);
   const [workspaceId, setWorkspaceId] = useState<string>(defaultWorkspaceId ?? '');
   const [executionMode, setExecutionMode] = useState<CampaignExecutionMode>('autonomous');
+  const [dryRun, setDryRun] = useState(false);
   const [weeklyWarnPercent, setWeeklyWarnPercent] = useState(15);
   const [weeklyPausePercent, setWeeklyPausePercent] = useState(20);
   const [fallbackMaxSlices, setFallbackMaxSlices] = useState(4);
@@ -60,6 +61,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       setAgentId(editingCampaign.agentId);
       setWorkspaceId(editingCampaign.workspaceId ?? '');
       setExecutionMode(editingCampaign.executionMode || 'autonomous');
+      setDryRun(Boolean(editingCampaign.dryRun));
       setWeeklyWarnPercent(editingCampaign.quotaPolicy.weeklyWarnPercent);
       setWeeklyPausePercent(editingCampaign.quotaPolicy.weeklyPausePercent);
       setFallbackMaxSlices(editingCampaign.quotaPolicy.fallbackMaxSlicesPerCycle);
@@ -75,6 +77,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       setAgentId(draft.agentId);
       setWorkspaceId(draft.workspaceId ?? '');
       setExecutionMode(draft.executionMode ?? 'autonomous');
+      setDryRun(Boolean(draft.dryRun));
       setWeeklyWarnPercent(draft.quotaPolicy?.weeklyWarnPercent ?? 15);
       setWeeklyPausePercent(draft.quotaPolicy?.weeklyPausePercent ?? 20);
       setFallbackMaxSlices(draft.quotaPolicy?.fallbackMaxSlicesPerCycle ?? 4);
@@ -82,6 +85,19 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       setFocuses(draft.focuses);
     }
   }, [isOpen, editingCampaign, defaultAgentId, defaultWorkspaceId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isOpen, busy, onClose]);
 
   if (!isOpen) return null;
 
@@ -145,6 +161,10 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       setLocalError('Select an owner agent.');
       return;
     }
+    if (weeklyWarnPercent >= weeklyPausePercent) {
+      setLocalError('Weekly warn (%) must be lower than weekly hard pause (%).');
+      return;
+    }
     if (focuses.length === 0 || focuses.some((f) => !f.title.trim())) {
       setLocalError('Every Focus Charter needs a title.');
       return;
@@ -157,6 +177,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       agentId: agentId.trim(),
       workspaceId: workspaceId.trim() || null,
       executionMode,
+      dryRun,
       quotaPolicy: {
         weeklyWarnPercent: Math.max(1, Math.min(99, Number(weeklyWarnPercent) || 15)),
         weeklyPausePercent: Math.max(2, Math.min(100, Number(weeklyPausePercent) || 20)),
@@ -178,6 +199,26 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
     }
   };
 
+  const applyCanaryPreset = () => {
+    setExecutionMode('propose_first');
+    setDryRun(false);
+    setWeeklyWarnPercent(3);
+    setWeeklyPausePercent(5);
+    setFallbackMaxSlices(1);
+    setFocuses((prev) => {
+      const base = prev[0] ?? createEmptyFocus(1);
+      return [
+        {
+          ...base,
+          priority: 1,
+          targetSlicesMin: 1,
+          targetSlicesMax: 1,
+        },
+      ];
+    });
+    setLocalError(null);
+  };
+
   const visibleError = localError || error;
 
   return (
@@ -186,20 +227,34 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={editingCampaign ? 'Edit Evolution Campaign' : 'New Evolution Campaign'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
     >
       <form className="campaigns-modal" onSubmit={(e) => void handleSubmit(e)}>
         <div className="campaigns-modal__header">
           <strong>
             {editingCampaign ? 'Edit Evolution Campaign' : 'New Evolution Campaign'}
           </strong>
-          <button
-            type="button"
-            className="secondary-button campaigns-action-btn"
-            onClick={onClose}
-            aria-label="Close campaign editor"
-          >
-            <X size={14} />
-          </button>
+          <div className="campaigns-hero-card__actions">
+            <button
+              type="button"
+              className="secondary-button campaigns-action-btn"
+              onClick={applyCanaryPreset}
+              disabled={busy}
+            >
+              <ShieldCheck size={13} />
+              <span>Apply Canary Preset</span>
+            </button>
+            <button
+              type="button"
+              className="secondary-button campaigns-action-btn"
+              onClick={onClose}
+              aria-label="Close campaign editor"
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
 
         {visibleError && (
@@ -299,6 +354,15 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
             />
           </label>
         </div>
+
+        <label className="campaigns-checkbox-row">
+          <input
+            type="checkbox"
+            checked={dryRun}
+            onChange={(e) => setDryRun(e.target.checked)}
+          />
+          <span>Dry-Run: Scout + Blind Debate only — zero build quota</span>
+        </label>
 
         <div className="campaigns-focus-list">
           <div className="campaigns-modal__header">

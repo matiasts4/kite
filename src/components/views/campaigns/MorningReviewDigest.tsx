@@ -1,20 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
+  FileDiff,
   FileText,
   Film,
   GitBranch,
   Image as ImageIcon,
   X,
 } from 'lucide-react';
-import type {
-  CampaignSlice,
-  EvidenceArtifact,
-  FocusCharter,
+import {
+  buildCampaignEvidenceUrl,
+  type CampaignSlice,
+  type EvidenceArtifact,
+  type FocusCharter,
 } from '../../../lib/ipc/agentCampaigns';
-import { buildMediaProtocolUrl } from '../../../lib/ipc/files';
 import { formatSliceStatusLabel, type DigestFilter } from './types';
 
 export interface MorningReviewDigestProps {
@@ -26,6 +28,7 @@ export interface MorningReviewDigestProps {
   onApproveProposal: (sliceId: string) => Promise<void>;
   onAcceptSlice: (sliceId: string) => Promise<void>;
   onRejectSlice: (sliceId: string, reason: string) => Promise<void>;
+  onOpenThread?: (threadId: string) => void;
 }
 
 const FILTER_OPTIONS: Array<{ id: DigestFilter; label: string }> = [
@@ -38,7 +41,11 @@ const FILTER_OPTIONS: Array<{ id: DigestFilter; label: string }> = [
   { id: 'all', label: 'All Slices' },
 ];
 
-function resolveArtifactUrl(rawPath: string): string {
+function resolveArtifactUrl(
+  sliceId: string,
+  artifactIndex: number,
+  rawPath: string,
+): string {
   const trimmed = rawPath.trim();
   if (
     trimmed.startsWith('http://') ||
@@ -47,7 +54,20 @@ function resolveArtifactUrl(rawPath: string): string {
   ) {
     return trimmed;
   }
-  return buildMediaProtocolUrl(trimmed);
+  return buildCampaignEvidenceUrl(sliceId, artifactIndex);
+}
+
+function getArtifactFilename(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return 'artifact';
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
+}
+
+interface LightboxTarget {
+  sliceId: string;
+  artifactIndex: number;
+  artifact: EvidenceArtifact;
 }
 
 export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
@@ -59,11 +79,31 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
   onApproveProposal,
   onAcceptSlice,
   onRejectSlice,
+  onOpenThread,
 }) => {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [expandedDebates, setExpandedDebates] = useState<Record<string, boolean>>({});
-  const [lightboxArtifact, setLightboxArtifact] = useState<EvidenceArtifact | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxTarget | null>(null);
+  const [failedArtifacts, setFailedArtifacts] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setLightbox(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [lightbox]);
+
+  const markArtifactFailed = (sliceId: string, artifactIndex: number) => {
+    const key = `${sliceId}:${artifactIndex}`;
+    setFailedArtifacts((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  };
 
   const focusNameById = new Map(focuses.map((f) => [f.id, f.title]));
   const filtered =
@@ -193,6 +233,19 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                   </div>
                 )}
 
+                {slice.activeThreadId && onOpenThread && (
+                  <div className="campaigns-hero-card__actions">
+                    <button
+                      type="button"
+                      className="secondary-button campaigns-action-btn"
+                      onClick={() => onOpenThread(slice.activeThreadId!)}
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                      <span>Inspect Live Thread</span>
+                    </button>
+                  </div>
+                )}
+
                 {slice.debate && (
                   <div className="campaigns-debate-box">
                     <button
@@ -226,42 +279,94 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                 )}
 
                 {evidence && evidence.artifacts.length > 0 && (() => {
-                  const beforeArts = evidence.artifacts.filter(
-                    (a) => a.phase === 'before' && (a.kind === 'png' || a.kind === 'video'),
+                  const indexedArtifacts = evidence.artifacts.map((artifact, artifactIndex) => ({
+                    artifact,
+                    artifactIndex,
+                  }));
+                  const beforeArts = indexedArtifacts.filter(
+                    ({ artifact: a }) =>
+                      a.phase === 'before' && (a.kind === 'png' || a.kind === 'video'),
                   );
-                  const afterArts = evidence.artifacts.filter(
-                    (a) => a.phase === 'after' && (a.kind === 'png' || a.kind === 'video'),
+                  const afterArts = indexedArtifacts.filter(
+                    ({ artifact: a }) =>
+                      a.phase === 'after' && (a.kind === 'png' || a.kind === 'video'),
                   );
-                  const renderTile = (art: EvidenceArtifact, idx: number) => {
-                    const src = resolveArtifactUrl(art.path);
+                  const renderTile = ({
+                    artifact: art,
+                    artifactIndex,
+                  }: {
+                    artifact: EvidenceArtifact;
+                    artifactIndex: number;
+                  }) => {
+                    const src = resolveArtifactUrl(slice.id, artifactIndex, art.path);
                     const isVideo = art.kind === 'video';
                     const isPng = art.kind === 'png';
+                    const isDiff = art.kind === 'diff';
+                    const isLog = art.kind === 'log';
+                    const failed = Boolean(failedArtifacts[`${slice.id}:${artifactIndex}`]);
+                    const filename = getArtifactFilename(art.path);
+
                     return (
                       <button
-                        key={`${art.path}-${idx}`}
+                        key={`${art.path}-${artifactIndex}`}
                         type="button"
                         className="campaigns-artifact-tile"
-                        onClick={() => setLightboxArtifact(art)}
+                        onClick={() =>
+                          setLightbox({
+                            sliceId: slice.id,
+                            artifactIndex,
+                            artifact: art,
+                          })
+                        }
                         aria-label={`Inspect ${art.label}`}
                       >
-                        {isPng && (
+                        {isPng && !failed && (
                           <img
                             src={src}
                             alt={art.label}
                             className="campaigns-artifact-media"
+                            onError={() => markArtifactFailed(slice.id, artifactIndex)}
                           />
                         )}
-                        {isVideo && (
+                        {isVideo && !failed && (
                           <video
                             src={src}
                             muted
                             className="campaigns-artifact-media"
+                            onError={() => markArtifactFailed(slice.id, artifactIndex)}
                           />
+                        )}
+                        {(failed || (!isPng && !isVideo)) && (
+                          <div className="campaigns-artifact-fallback">
+                            {isDiff ? (
+                              <FileDiff size={18} aria-hidden="true" />
+                            ) : isLog ? (
+                              <FileText size={18} aria-hidden="true" />
+                            ) : isVideo ? (
+                              <Film size={18} aria-hidden="true" />
+                            ) : (
+                              <ImageIcon size={18} aria-hidden="true" />
+                            )}
+                            <span className="campaigns-artifact-fallback__name">{filename}</span>
+                            <small>
+                              {failed
+                                ? 'Preview unavailable'
+                                : isDiff
+                                  ? 'Diff artifact'
+                                  : isLog
+                                    ? 'Log artifact'
+                                    : art.kind.toUpperCase()}
+                            </small>
+                          </div>
                         )}
                         <div className="campaigns-artifact-caption">
                           <span>
                             {isVideo ? (
                               <Film size={11} aria-hidden="true" />
+                            ) : isDiff ? (
+                              <FileDiff size={11} aria-hidden="true" />
+                            ) : isLog ? (
+                              <FileText size={11} aria-hidden="true" />
                             ) : (
                               <ImageIcon size={11} aria-hidden="true" />
                             )}{' '}
@@ -279,8 +384,8 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                   };
 
                   if (beforeArts.length > 0 && afterArts.length > 0) {
-                    const otherArts = evidence.artifacts.filter(
-                      (a) => a.phase !== 'before' && a.phase !== 'after',
+                    const otherArts = indexedArtifacts.filter(
+                      ({ artifact: a }) => a.phase !== 'before' && a.phase !== 'after',
                     );
                     return (
                       <>
@@ -311,7 +416,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                   }
                   return (
                     <div className="campaigns-artifacts">
-                      {evidence.artifacts.map(renderTile)}
+                      {indexedArtifacts.map(renderTile)}
                     </div>
                   );
                 })()}
@@ -398,42 +503,64 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
         </div>
       )}
 
-      {lightboxArtifact && (
-        <div
-          className="campaigns-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={lightboxArtifact.label}
-        >
-          <div className="campaigns-modal">
-            <div className="campaigns-modal__header">
-              <strong>{lightboxArtifact.label}</strong>
-              <button
-                type="button"
-                className="secondary-button campaigns-action-btn"
-                onClick={() => setLightboxArtifact(null)}
-                aria-label="Close evidence preview"
-              >
-                <X size={14} />
-              </button>
+      {lightbox && (() => {
+        const { sliceId, artifactIndex, artifact } = lightbox;
+        const src = resolveArtifactUrl(sliceId, artifactIndex, artifact.path);
+        const failed = Boolean(failedArtifacts[`${sliceId}:${artifactIndex}`]);
+        const isMedia = artifact.kind === 'png' || artifact.kind === 'video';
+        return (
+          <div
+            className="campaigns-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={artifact.label}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setLightbox(null);
+            }}
+          >
+            <div className="campaigns-modal">
+              <div className="campaigns-modal__header">
+                <strong>{artifact.label}</strong>
+                <button
+                  type="button"
+                  className="secondary-button campaigns-action-btn"
+                  onClick={() => setLightbox(null)}
+                  aria-label="Close evidence preview"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              {isMedia && !failed ? (
+                artifact.kind === 'video' ? (
+                  <video
+                    src={src}
+                    controls
+                    className="campaigns-lightbox-img"
+                    onError={() => markArtifactFailed(sliceId, artifactIndex)}
+                  />
+                ) : (
+                  <img
+                    src={src}
+                    alt={artifact.label}
+                    className="campaigns-lightbox-img"
+                    onError={() => markArtifactFailed(sliceId, artifactIndex)}
+                  />
+                )
+              ) : (
+                <div className="campaigns-artifact-lightbox-info">
+                  <strong>
+                    {failed ? 'Preview unavailable' : `${artifact.kind.toUpperCase()} Artifact`}
+                  </strong>
+                  <span>{artifact.label}</span>
+                  {artifact.phase && <span>Phase: {artifact.phase.toUpperCase()}</span>}
+                  {artifact.viewport && <span>Viewport: {artifact.viewport}</span>}
+                </div>
+              )}
+              <small>{artifact.path}</small>
             </div>
-            {lightboxArtifact.kind === 'video' ? (
-              <video
-                src={resolveArtifactUrl(lightboxArtifact.path)}
-                controls
-                className="campaigns-lightbox-img"
-              />
-            ) : (
-              <img
-                src={resolveArtifactUrl(lightboxArtifact.path)}
-                alt={lightboxArtifact.label}
-                className="campaigns-lightbox-img"
-              />
-            )}
-            <small>{lightboxArtifact.path}</small>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

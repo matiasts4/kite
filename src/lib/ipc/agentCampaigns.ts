@@ -1,3 +1,4 @@
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { invokeCommand } from './core';
 
 export type CampaignExecutionMode = 'autonomous' | 'propose_first' | string;
@@ -37,6 +38,7 @@ export interface CampaignQuotaPolicy {
 
 export interface CampaignQuotaSnapshot {
   providerId: string;
+  accountId?: string | null;
   windowName?: string | null;
   baselineUsagePercent: number;
   currentUsagePercent: number;
@@ -60,6 +62,7 @@ export interface EvolutionCampaign {
   agentId: string;
   workspaceId?: string | null;
   executionMode?: CampaignExecutionMode;
+  dryRun?: boolean;
   status: 'idle' | 'running' | 'paused' | 'completed' | 'failed' | string;
   pauseReason?: string | null;
   currentFocusId?: string | null;
@@ -154,6 +157,7 @@ export interface CampaignSlice {
   branchName?: string | null;
   worktreePath?: string | null;
   oddPath?: string | null;
+  activeThreadId?: string | null;
   debateId?: string | null;
   debate?: DebateRecord | null;
   evidence?: EvidenceBundle | null;
@@ -181,8 +185,21 @@ export interface SaveCampaignParams {
   agentId: string;
   workspaceId?: string | null;
   executionMode?: CampaignExecutionMode;
+  dryRun?: boolean;
   quotaPolicy?: CampaignQuotaPolicy;
   focuses: FocusCharter[];
+}
+
+export function buildCampaignEvidenceUrl(sliceId: string, artifactIndex: number): string {
+  const path = `${encodeURIComponent(sliceId)}/${artifactIndex}`;
+  try {
+    if (isTauri()) {
+      return convertFileSrc(path, 'kite-campaign-media');
+    }
+  } catch (err) {
+    console.warn('[agentCampaigns] convertFileSrc failed, falling back to kite-campaign-media URL:', err);
+  }
+  return `http://kite-campaign-media.localhost/${path}`;
 }
 
 export async function listAgentCampaigns(

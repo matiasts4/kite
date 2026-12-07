@@ -628,7 +628,11 @@ pub fn drain_captured_pcm16() -> (Vec<i16>, u32) {
     (Vec::new(), 16000)
 }
 
-pub fn finish_capture_turn(keep_alive: bool, discard: bool, trim_trailing_ms: u32) -> Option<Vec<u8>> {
+pub fn finish_capture_turn_with_pcm(
+    keep_alive: bool,
+    discard: bool,
+    trim_trailing_ms: u32,
+) -> Option<(Vec<u8>, Vec<i16>, u32)> {
     if !keep_alive {
         let mut ctrl = {
             let mut slot = capture_slot().lock().unwrap();
@@ -643,7 +647,8 @@ pub fn finish_capture_turn(keep_alive: bool, discard: bool, trim_trailing_ms: u3
             .lock()
             .ok()
             .and_then(|mut tb| tb.finish_turn(discard, trim_trailing_ms, true))?;
-        return Some(encode_pcm16_wav(&samples, ctrl.target_sample_rate));
+        let wav = encode_pcm16_wav(&samples, ctrl.target_sample_rate);
+        return Some((wav, samples, ctrl.target_sample_rate));
     }
 
     let slot = capture_slot().lock().unwrap();
@@ -653,7 +658,12 @@ pub fn finish_capture_turn(keep_alive: bool, discard: bool, trim_trailing_ms: u3
         .lock()
         .ok()
         .and_then(|mut tb| tb.finish_turn(discard, trim_trailing_ms, false))?;
-    Some(encode_pcm16_wav(&samples, ctrl.target_sample_rate))
+    let wav = encode_pcm16_wav(&samples, ctrl.target_sample_rate);
+    Some((wav, samples, ctrl.target_sample_rate))
+}
+
+pub fn finish_capture_turn(keep_alive: bool, discard: bool, trim_trailing_ms: u32) -> Option<Vec<u8>> {
+    finish_capture_turn_with_pcm(keep_alive, discard, trim_trailing_ms).map(|(wav, _, _)| wav)
 }
 
 pub fn snapshot_capture_turn_wav(min_ms: u32) -> Option<Vec<u8>> {

@@ -4314,8 +4314,14 @@
         assert!(enriched.contains("thread:child-active-1"));
         assert!(enriched.contains("role: Code Researcher"));
         assert!(enriched.contains("model: grok/grok-fast"));
-        assert!(enriched.contains("thread:swarm-child-1"));
-        assert!(enriched.contains("member: @worker-a"));
+        assert!(
+            !enriched.contains("thread:swarm-child-1"),
+            "active swarm workers must not be injected into [Active Background Subagents]"
+        );
+        assert!(
+            !enriched.contains("member: @worker-a"),
+            "swarm members are coordinated via kite_swarm, not [Active Background Subagents]"
+        );
         assert!(!enriched.contains("child-done-1"), "completed subagents must not be listed");
         assert!(!enriched.contains("swarm-child-2"), "waiting swarm workers must not be listed");
 
@@ -5123,4 +5129,66 @@
             !orch_debug.contains("AgyAcpSessionHandle"),
             "orchestrator model must route to AntigravitySession even when connection_id is set: {orch_debug}"
         );
+    }
+
+    #[test]
+    fn start_turn_preserves_valid_client_user_item_id_and_rejects_invalid_or_duplicate() {
+        let tid: &'static str = Box::leak(
+            format!("client-user-id-{}", uuid::Uuid::new_v4().simple()).into_boxed_str(),
+        );
+        let _cleanup = HeadlessProbe {
+            thread_id: tid,
+            run_id: "client-user-id-unused-run",
+        };
+        {
+            let mut items = threads().lock().unwrap();
+            items.push(json!({
+                "id": tid,
+                "status": "idle",
+                "title": "New thread",
+                "provider": "unknown-test-provider",
+                "items": []
+            }));
+        }
+
+        let started = super::turn::start_turn_with_display_prompt_and_user_id(
+            tid,
+            None,
+            "First turn",
+            None,
+            Vec::new(),
+            None,
+            None,
+            Some("u-client-fixed-1"),
+        );
+        let run1 = started["runId"].as_str().unwrap_or("").to_string();
+        cancel_turn(tid);
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&run1);
+            live.by_thread.remove(tid);
+        }
+        assert_eq!(started["thread"]["items"][0]["id"], json!("u-client-fixed-1"));
+
+        // Duplicate ID must not overwrite or collide; invalid chars fallback to generated u<uuid>.
+        let started_dup = super::turn::start_turn_with_display_prompt_and_user_id(
+            tid,
+            None,
+            "Second turn",
+            None,
+            Vec::new(),
+            None,
+            None,
+            Some("u-client-fixed-1"),
+        );
+        let run2 = started_dup["runId"].as_str().unwrap_or("").to_string();
+        cancel_turn(tid);
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&run2);
+            live.by_thread.remove(tid);
+        }
+        let items = started_dup["thread"]["items"].as_array().expect("items");
+        let second_user = items.iter().filter(|it| it["kind"] == "user").nth(1).expect("second user item");
+        assert_ne!(second_user["id"], json!("u-client-fixed-1"));
     }

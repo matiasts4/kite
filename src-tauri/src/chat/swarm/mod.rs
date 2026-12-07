@@ -1,5 +1,6 @@
 mod actions;
 mod state;
+pub mod telemetry;
 mod wait;
 mod workers;
 

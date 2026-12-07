@@ -648,6 +648,9 @@ fn cli_parses_equals_flags_timeout_ms_and_rejects_short_flag_typos() {
             since: 2,
             mentions_only: true,
             timeout_ms: 8000,
+            wait_for: Vec::new(),
+            until: None,
+            channel: None,
         })
     );
 
@@ -715,6 +718,9 @@ fn cli_parses_equals_flags_timeout_ms_and_rejects_short_flag_typos() {
                 since: 3,
                 mentions_only: true,
                 timeout_ms: 60_000,
+                wait_for: Vec::new(),
+                until: None,
+                channel: None,
             }))
         );
     }

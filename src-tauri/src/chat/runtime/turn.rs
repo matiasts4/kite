@@ -920,6 +920,31 @@ pub fn start_turn_with_binding(
     )
 }
 
+fn sanitize_client_user_item_id(
+    candidate: Option<&str>,
+    existing_items: Option<&[Value]>,
+) -> Option<String> {
+    let trimmed = candidate?.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    if let Some(items) = existing_items {
+        if items
+            .iter()
+            .any(|item| item.get("id").and_then(|v| v.as_str()) == Some(trimmed))
+        {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
 pub fn start_turn_with_display_prompt(
     thread_id: &str,
     profile_id: Option<&str>,
@@ -928,6 +953,28 @@ pub fn start_turn_with_display_prompt(
     attachments: Vec<Value>,
     routine_id: Option<&str>,
     binding: Option<&SendBinding>,
+) -> Value {
+    start_turn_with_display_prompt_and_user_id(
+        thread_id,
+        profile_id,
+        prompt,
+        display_prompt,
+        attachments,
+        routine_id,
+        binding,
+        None,
+    )
+}
+
+pub fn start_turn_with_display_prompt_and_user_id(
+    thread_id: &str,
+    profile_id: Option<&str>,
+    prompt: &str,
+    display_prompt: Option<&str>,
+    attachments: Vec<Value>,
+    routine_id: Option<&str>,
+    binding: Option<&SendBinding>,
+    user_item_id: Option<&str>,
 ) -> Value {
     let mut thread = load_thread(thread_id, profile_id, "Chat");
     if let Some(profile_id) = profile_id {
@@ -961,7 +1008,9 @@ pub fn start_turn_with_display_prompt(
         thread.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
         prompt.len()
     ));
-    let user_id = format!("u{}", Uuid::new_v4().simple());
+    let existing_items = thread.get("items").and_then(|v| v.as_array()).map(|v| v.as_slice());
+    let user_id = sanitize_client_user_item_id(user_item_id, existing_items)
+        .unwrap_or_else(|| format!("u{}", Uuid::new_v4().simple()));
     let assistant_id = format!("a{}", Uuid::new_v4().simple());
     let base_provider_prompt = crate::chat::format_prompt_with_attachments(prompt, &attachments);
     let provider_prompt = if is_internal_dispatch_prompt(prompt) {
@@ -1253,6 +1302,14 @@ pub(crate) fn append_active_subagents_context(thread: &Value, provider_prompt: &
             if is_terminal_subagent_status(status) {
                 continue;
             }
+            if run
+                .get("swarmMemberName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+            {
+                continue;
+            }
             let Some(cid) = run
                 .get("childThreadId")
                 .and_then(Value::as_str)
@@ -1280,60 +1337,13 @@ pub(crate) fn append_active_subagents_context(thread: &Value, provider_prompt: &
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let member = run
-                .get("swarmMemberName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
 
             let mut meta = vec![format!("role: {role}"), format!("status: {status}")];
-            if let Some(name) = member {
-                meta.push(format!("member: @{name}"));
-            }
             match (provider, model) {
                 (Some(p), Some(m)) => meta.push(format!("model: {p}/{m}")),
                 (Some(p), None) => meta.push(format!("provider: {p}")),
                 (None, Some(m)) => meta.push(format!("model: {m}")),
                 (None, None) => {}
-            }
-            lines.push(format!("- thread:{cid} ({})", meta.join(", ")));
-        }
-    }
-
-    if let Some(members) = thread
-        .pointer("/swarmState/members")
-        .and_then(Value::as_array)
-    {
-        for member in members {
-            let state = member.get("state").and_then(Value::as_str).unwrap_or("");
-            if state != "working" {
-                continue;
-            }
-            let Some(cid) = member
-                .get("childThreadId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != parent_thread_id)
-            else {
-                continue;
-            };
-            if !seen_cids.insert(cid.to_string()) {
-                continue;
-            }
-            let name = member
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("worker");
-            let role = member
-                .get("role")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let mut meta = vec![format!("member: @{name}"), format!("status: {state}")];
-            if let Some(r) = role {
-                meta.push(format!("role: {r}"));
             }
             lines.push(format!("- thread:{cid} ({})", meta.join(", ")));
         }
@@ -2246,5 +2256,62 @@ mod turn_pump_tests {
             .lock()
             .unwrap()
             .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn append_active_subagents_context_excludes_swarm_members_and_swarm_runs() {
+        let thread = json!({
+            "id": "parent-swarm-filter",
+            "subagentRuns": [
+                {
+                    "subagentId": "sub-standalone",
+                    "role": "Researcher",
+                    "provider": "antigravity",
+                    "model": "gemini-4-hydrogen",
+                    "status": "running",
+                    "childThreadId": "child-standalone-1"
+                },
+                {
+                    "subagentId": "sub-swarm-worker",
+                    "role": "hunter",
+                    "swarmMemberName": "hunter-1",
+                    "status": "running",
+                    "childThreadId": "child-swarm-run-1"
+                }
+            ],
+            "swarmState": {
+                "members": [
+                    { "name": "tracker-1", "role": "tracker", "state": "working", "childThreadId": "child-swarm-member-1" }
+                ]
+            }
+        });
+
+        let enriched = append_active_subagents_context(&thread, "Continue task");
+        assert!(enriched.contains("child-standalone-1"));
+        assert!(!enriched.contains("child-swarm-run-1"));
+        assert!(!enriched.contains("child-swarm-member-1"));
+        assert!(!enriched.contains("hunter-1"));
+        assert!(!enriched.contains("tracker-1"));
+
+        let swarm_only = json!({
+            "id": "parent-swarm-only",
+            "subagentRuns": [
+                {
+                    "subagentId": "sub-swarm-worker",
+                    "swarmMemberName": "hunter-1",
+                    "status": "running",
+                    "childThreadId": "child-swarm-run-1"
+                }
+            ],
+            "swarmState": {
+                "members": [
+                    { "name": "tracker-1", "state": "working", "childThreadId": "child-swarm-member-1" }
+                ]
+            }
+        });
+        assert_eq!(
+            append_active_subagents_context(&swarm_only, "Continue task"),
+            "Continue task"
+        );
     }
 }

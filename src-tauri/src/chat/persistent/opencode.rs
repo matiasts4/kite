@@ -874,6 +874,14 @@ pub fn start_idle_reaper() {
                 let _ = crate::dispatch::mcp_hub::reap_idle_upstream_servers(
                     crate::dispatch::mcp_hub::DEFAULT_MCP_IDLE_TIMEOUT,
                 );
+                let dehydrated = crate::persist::dehydrate_excess_idle_threads(
+                    crate::persist::MAX_IDLE_HYDRATED_THREADS,
+                );
+                if dehydrated > 0 {
+                    crate::chat::utils::chat_log(&format!(
+                        "dehydrated {dehydrated} excess idle thread(s)"
+                    ));
+                }
             })
             .expect("failed to spawn chat session reaper thread");
     });

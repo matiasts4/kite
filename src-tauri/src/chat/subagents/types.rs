@@ -118,6 +118,18 @@ pub struct SwarmMember {
     pub failure_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<String>, // "error" | "quota"
+    #[serde(default)]
+    pub last_posted_seq: u64,
+    #[serde(default)]
+    pub auto_failover_count: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_source: Option<String>, // "builtin" | "custom_file" | "agent_profile" | "unmatched" | "none"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_archetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_at_unix_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

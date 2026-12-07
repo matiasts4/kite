@@ -6,9 +6,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::chat::subagents::{set_thread_effort_option, SwarmMember, SwarmState};
+use crate::chat::subagents::{set_thread_effort_option, SwarmBoardPost, SwarmMember, SwarmState};
 use crate::chat::threads::blank_thread;
-use crate::dispatch::cli::SwarmCommand;
+use crate::dispatch::cli::{SwarmChannelAction, SwarmCommand};
 use crate::persist::threads;
 
 struct CleanupSwarmThread(String, PathBuf);
@@ -1417,6 +1417,12 @@ fn swarm_view_persists_valid_overview_enforces_64kb_cap_and_computes_system_atte
             last_active_unix_ms: Some(now - 10_000),
             failure_message: Some("HTTP 429 RESOURCE_EXHAUSTED: quota exceeded".into()),
             failure_kind: None,
+            last_posted_seq: 0,
+            auto_failover_count: 0,
+            role_source: None,
+            pack_archetype: None,
+            daemon_tier: None,
+            spawned_at_unix_ms: None,
         },
         SwarmMember {
             name: "err-w".into(),
@@ -1437,6 +1443,12 @@ fn swarm_view_persists_valid_overview_enforces_64kb_cap_and_computes_system_atte
             last_active_unix_ms: Some(now - 10_000),
             failure_message: Some("Process exited with code 1".into()),
             failure_kind: Some("error".into()),
+            last_posted_seq: 0,
+            auto_failover_count: 0,
+            role_source: None,
+            pack_archetype: None,
+            daemon_tier: None,
+            spawned_at_unix_ms: None,
         },
         SwarmMember {
             name: "stuck-w".into(),
@@ -1457,6 +1469,12 @@ fn swarm_view_persists_valid_overview_enforces_64kb_cap_and_computes_system_atte
             last_active_unix_ms: Some(now - STUCK_THRESHOLD_MS - 60_000),
             failure_message: None,
             failure_kind: None,
+            last_posted_seq: 0,
+            auto_failover_count: 0,
+            role_source: None,
+            pack_archetype: None,
+            daemon_tier: None,
+            spawned_at_unix_ms: None,
         },
         SwarmMember {
             name: "killed-w".into(),
@@ -1477,6 +1495,12 @@ fn swarm_view_persists_valid_overview_enforces_64kb_cap_and_computes_system_atte
             last_active_unix_ms: Some(now - STUCK_THRESHOLD_MS - 120_000),
             failure_message: Some("ignored".into()),
             failure_kind: Some("error".into()),
+            last_posted_seq: 0,
+            auto_failover_count: 0,
+            role_source: None,
+            pack_archetype: None,
+            daemon_tier: None,
+            spawned_at_unix_ms: None,
         },
     ];
     let attention = compute_system_attention(&att_state, now);
@@ -1516,4 +1540,1479 @@ fn swarm_id_path_traversal_is_confined_to_swarms_dir() {
 
     assert!(crate::chat::subagents::is_safe_swarm_id("swarm_abc-123"));
 }
+
+fn make_test_member(name: &str, state: &str, channels: Vec<&str>) -> SwarmMember {
+    SwarmMember {
+        name: name.to_string(),
+        role: "worker".to_string(),
+        system_role: Some("worker".to_string()),
+        provider: Some("antigravity".to_string()),
+        model: None,
+        effort: None,
+        workspace_mode: Some("inherit".to_string()),
+        state: state.to_string(),
+        current_activity: None,
+        channels: channels.into_iter().map(str::to_string).collect(),
+        subagent_id: None,
+        child_thread_id: Some(format!("child-{name}")),
+        brief: None,
+        last_read_seq: 0,
+        pending_wake: false,
+        last_active_unix_ms: None,
+        failure_message: None,
+        failure_kind: None,
+        last_posted_seq: 0,
+        auto_failover_count: 0,
+        role_source: None,
+        pack_archetype: None,
+        daemon_tier: None,
+        spawned_at_unix_ms: None,
+    }
+}
+
+#[test]
+fn safe_numeric_only_prefix_matching_does_not_hijack_hyphenated_names() {
+    let tracker_shard = make_test_member("tracker-1", "waiting", vec!["main"]);
+    let tracker_prompts = make_test_member("tracker-prompts", "waiting", vec!["main"]);
+    let post = crate::chat::subagents::SwarmBoardPost {
+        seq: 1,
+        author: "coordinator".into(),
+        channel: "main".into(),
+        text: "@tracker please report".into(),
+        mentions: vec!["@tracker".into()],
+        created_at_unix_ms: 1_000,
+    };
+    assert!(member_matches_post(&tracker_shard, &post));
+    assert!(!member_matches_post(&tracker_prompts, &post));
+}
+
+#[test]
+fn resolve_caller_scope_rejects_terminal_and_pty_addresses() {
+    for bad in [
+        "sessiondock-term-123",
+        "thread:sessiondock-term-abc",
+        "pty:99",
+        "term-42",
+        "terminal:1",
+    ] {
+        assert_eq!(
+            resolve_caller_scope(bad),
+            Err(crate::dispatch::types::DispatchError::UnknownAddress),
+            "expected UnknownAddress for {bad}"
+        );
+    }
+    assert_eq!(
+        resolve_caller_scope("coord-1"),
+        Ok(("coord-1".to_string(), "coordinator".to_string()))
+    );
+}
+
+#[test]
+fn no_duplicate_synthetic_done_when_worker_already_posted_to_coordinator() {
+    let coord_id = format!("swarm-nodup-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-nodup-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "NoDup Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let noop = |_tid: &str, _prompt: &str| Ok(());
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "alpha".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: Some("tracker".into()),
+            override_stack: false,
+            brief: "Audit auth".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&noop),
+    )
+    .unwrap();
+
+    let worker_cid = load_swarm_state(&coord_id, Some(&cwd_str)).0.members[0]
+        .child_thread_id
+        .clone()
+        .unwrap();
+
+    // Worker posts @coordinator [done], then coordinator reads it so last_coordinator_wake_seq catches up.
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: None,
+            text: "@coordinator [done] auth audit finished".into(),
+        },
+        &format!("thread:{worker_cid}"),
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    execute_swarm_action(
+        &SwarmCommand::Read {
+            since: 0,
+            channel: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+
+    let before_count = load_swarm_state(&coord_id, Some(&cwd_str)).0.posts.len();
+    on_worker_turn_settled_with_launcher(&worker_cid, true, Some(&noop));
+    let after_state = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    assert_eq!(after_state.posts.len(), before_count);
+    assert!(
+        !after_state
+            .posts
+            .iter()
+            .any(|p| p.text.contains("All active workers settled")),
+        "must not emit duplicate synthetic [done] when worker already posted"
+    );
+    crate::chat::threads::remove_thread(&worker_cid);
+}
+
+#[test]
+fn coordinator_stays_quiet_after_posting_done_or_when_all_workers_killed() {
+    let coord_id = format!("swarm-quiet-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-quiet-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Quiet Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let launches: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let launches_ref = Arc::clone(&launches);
+    let launcher_fn = move |tid: &str, prompt: &str| -> Result<(), String> {
+        launches_ref
+            .lock()
+            .unwrap()
+            .push((tid.to_string(), prompt.to_string()));
+        Ok(())
+    };
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "alpha".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: None,
+            override_stack: false,
+            brief: "Run check".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    let worker_cid = load_swarm_state(&coord_id, Some(&cwd_str)).0.members[0]
+        .child_thread_id
+        .clone()
+        .unwrap();
+
+    // Worker finishes, coordinator posts [done], then a late worker post arrives -> coordinator must stay quiet.
+    {
+        let _lock = swarm_state_lock().lock().unwrap();
+        let (mut st, path) = load_swarm_state(&coord_id, Some(&cwd_str));
+        st.members[0].state = "waiting".to_string();
+        save_and_broadcast_swarm(&coord_id, &path, &mut st);
+    }
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: None,
+            text: "[done] Wrap-up complete.".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    let launches_before = launches.lock().unwrap().len();
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: None,
+            text: "@coordinator late acknowledgment".into(),
+        },
+        &format!("thread:{worker_cid}"),
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    assert_eq!(launches.lock().unwrap().len(), launches_before);
+
+    // Kill worker and test all_killed guard directly even without coordinator [done].
+    execute_swarm_action(
+        &SwarmCommand::Kill {
+            name: "alpha".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    {
+        let _lock = swarm_state_lock().lock().unwrap();
+        let (mut st, path) = load_swarm_state(&coord_id, Some(&cwd_str));
+        st.posts.push(crate::chat::subagents::SwarmBoardPost {
+            seq: next_seq(&st),
+            author: "alpha".into(),
+            channel: "main".into(),
+            text: "@coordinator after kill".into(),
+            mentions: vec!["@coordinator".into()],
+            created_at_unix_ms: crate::chat::utils::now_ms(),
+        });
+        save_and_broadcast_swarm(&coord_id, &path, &mut st);
+    }
+    maybe_wake_idle_coordinator(&coord_id, Some(&cwd_str), Some(&launcher_fn));
+    assert_eq!(launches.lock().unwrap().len(), launches_before);
+    crate::chat::threads::remove_thread(&worker_cid);
+}
+
+#[test]
+fn channel_filtered_post_wakeups_exclude_unsubscribed_channels() {
+    let coord_id = format!("swarm-chanwake-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-chanwake-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Chan Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let launches: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let launches_ref = Arc::clone(&launches);
+    let launcher_fn = move |tid: &str, prompt: &str| -> Result<(), String> {
+        launches_ref
+            .lock()
+            .unwrap()
+            .push((tid.to_string(), prompt.to_string()));
+        Ok(())
+    };
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "backend-w".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["backend".into()],
+            fork: None,
+            role: None,
+            override_stack: false,
+            brief: "Handle backend".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    let worker_cid = load_swarm_state(&coord_id, Some(&cwd_str)).0.members[0]
+        .child_thread_id
+        .clone()
+        .unwrap();
+    on_worker_turn_settled_with_launcher(&worker_cid, true, Some(&launcher_fn));
+
+    // Post on #frontend (unsubscribed) then wake on #backend.
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: Some("frontend".into()),
+            text: "SECRET_FRONTEND_NOISE".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: Some("backend".into()),
+            text: "@backend-w BACKEND_TARGET_WORK".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+
+    let calls = launches.lock().unwrap();
+    let wake_prompt = &calls.last().unwrap().1;
+    assert!(wake_prompt.contains("BACKEND_TARGET_WORK"));
+    assert!(
+        !wake_prompt.contains("SECRET_FRONTEND_NOISE"),
+        "unsubscribed channel post leaked into wake prompt: {wake_prompt}"
+    );
+    crate::chat::threads::remove_thread(&worker_cid);
+}
+
+#[test]
+fn barrier_wait_accumulates_wave_and_filters_by_channel_and_drops_guard() {
+    let coord_id = format!("swarm-barrier-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-barrier-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Barrier Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let noop = |_tid: &str, _prompt: &str| Ok(());
+
+    for name in ["a", "b"] {
+        execute_swarm_action(
+            &SwarmCommand::Add {
+                name: name.into(),
+                provider: None,
+                model: None,
+                effort: None,
+                workspace: None,
+                channels: vec!["backend".into()],
+                fork: None,
+                role: None,
+                override_stack: false,
+                brief: format!("Task {name}"),
+                count: None,
+                tasks: Vec::new(),
+                system_role: None,
+            },
+            &coord_addr,
+            Some(&cwd_str),
+            Some(&noop),
+        )
+        .unwrap();
+    }
+
+    let state_after_add = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    let since_seq = state_after_add.posts.last().unwrap().seq;
+    let cid_a = state_after_add.members[0].child_thread_id.clone().unwrap();
+    let cid_b = state_after_add.members[1].child_thread_id.clone().unwrap();
+
+    let wait_coord = coord_id.clone();
+    let wait_handle = std::thread::spawn(move || {
+        execute_swarm_wait_with_options(
+            &wait_coord,
+            "coordinator",
+            since_seq,
+            true,
+            5_000,
+            &["a".to_string(), "b".to_string()],
+            Some("all_settled"),
+            Some("backend"),
+        )
+    });
+
+    std::thread::sleep(Duration::from_millis(40));
+    // Post from a on #backend + unrelated noise on #main
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: Some("main".into()),
+            text: "@coordinator MAIN_NOISE_IGNORED".into(),
+        },
+        &format!("thread:{cid_a}"),
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: Some("backend".into()),
+            text: "@coordinator [done] wave-a-ready".into(),
+        },
+        &format!("thread:{cid_a}"),
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: Some("backend".into()),
+            text: "@coordinator [done] wave-b-ready".into(),
+        },
+        &format!("thread:{cid_b}"),
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+
+    let out = wait_handle.join().unwrap().unwrap();
+    assert!(out.contains("wave-a-ready"), "out={out}");
+    assert!(out.contains("wave-b-ready"), "out={out}");
+    assert!(!out.contains("MAIN_NOISE_IGNORED"), "channel filter failed: {out}");
+
+    let hub_ch = wait_channel_for(&coord_id);
+    assert_eq!(
+        hub_ch
+            .active_coordinator_waiters
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "CoordinatorWaitGuard must drop under lock on early match"
+    );
+
+    crate::chat::threads::remove_thread(&cid_a);
+    crate::chat::threads::remove_thread(&cid_b);
+}
+
+#[test]
+fn auto_overview_synthesizes_at_zero_tokens_and_preserves_manual_override() {
+    let coord_id = format!("swarm-autoov-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-autoov-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Auto Overview Swarm", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let noop = |_tid: &str, _prompt: &str| Ok(());
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "hunter-1".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: Some("hunter".into()),
+            override_stack: false,
+            brief: "Implement feature".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&noop),
+    )
+    .unwrap();
+
+    let state = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    let worker_cid = state.members[0].child_thread_id.clone().unwrap();
+    let ov = state.view_json.as_ref().expect("auto view_json must exist");
+    assert_eq!(ov.get("autoGenerated").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        ov.pointer("/phase/name").and_then(Value::as_str),
+        Some("Executing")
+    );
+    assert_eq!(
+        ov.get("workstreams")
+            .and_then(Value::as_array)
+            .map(|a| a.len()),
+        Some(1)
+    );
+
+    // Manual override via View must NOT be overwritten on subsequent saves.
+    execute_swarm_action(
+        &SwarmCommand::View {
+            view_json: Some(r#"{"version":1,"headline":"Narrator Manual Headline"}"#.into()),
+            view_html: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: None,
+            text: "@coordinator [done] feature done".into(),
+        },
+        &format!("thread:{worker_cid}"),
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    let after = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    let manual_ov = after.view_json.as_ref().unwrap();
+    assert_eq!(
+        manual_ov.get("headline").and_then(Value::as_str),
+        Some("Narrator Manual Headline")
+    );
+    assert!(manual_ov.get("autoGenerated").is_none());
+    crate::chat::threads::remove_thread(&worker_cid);
+}
+
+#[test]
+fn bounded_one_time_quota_auto_failover_switches_and_resumes_once() {
+    use crate::subagent_settings::{OverridePolicy, SubagentSettings, SubagentStackEntry};
+
+    let coord_id = format!("swarm-qfail-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-qfail-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Quota Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let launches: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let launches_ref = Arc::clone(&launches);
+    let launcher_fn = move |tid: &str, prompt: &str| -> Result<(), String> {
+        launches_ref
+            .lock()
+            .unwrap()
+            .push((tid.to_string(), prompt.to_string()));
+        Ok(())
+    };
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "qworker".into(),
+            provider: Some("antigravity".into()),
+            model: Some("gemini-3-flash".into()),
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: None,
+            override_stack: false,
+            brief: "Heavy work".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+
+    let worker_cid = load_swarm_state(&coord_id, Some(&cwd_str)).0.members[0]
+        .child_thread_id
+        .clone()
+        .unwrap();
+    {
+        let mut all = threads().lock().unwrap();
+        let child = all
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(worker_cid.as_str()))
+            .unwrap();
+        child["turnFailure"] = json!({ "message": "HTTP 429 RESOURCE_EXHAUSTED: quota exceeded" });
+    }
+
+    let settings = SubagentSettings {
+        stack: vec![
+            SubagentStackEntry {
+                provider: "antigravity".into(),
+                model: "gemini-3-flash".into(),
+                effort: Some("low".into()),
+                enabled: true,
+            },
+            SubagentStackEntry {
+                provider: "codex".into(),
+                model: "gpt-5.3-codex".into(),
+                effort: Some("medium".into()),
+                enabled: true,
+            },
+        ],
+        default_delegation: None,
+        default_orchestrator: None,
+        browser_delegation: None,
+        override_policy: OverridePolicy::Allow,
+    };
+
+    // First quota failure -> auto-failover to codex/gpt-5.3-codex and resume once.
+    on_worker_turn_settled_with_settings(&worker_cid, false, Some(&launcher_fn), &settings);
+    let after_first = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    assert_eq!(after_first.members[0].auto_failover_count, 1);
+    assert_eq!(after_first.members[0].provider.as_deref(), Some("codex"));
+    assert_eq!(
+        after_first.members[0].model.as_deref(),
+        Some("gpt-5.3-codex")
+    );
+    assert_eq!(after_first.members[0].state, "working");
+    assert!(after_first
+        .posts
+        .iter()
+        .any(|p| p.text.contains("[failover]") && p.text.contains("gpt-5.3-codex")));
+    assert_eq!(launches.lock().unwrap().len(), 2);
+
+    // Second quota failure -> bounded at 1x, settles to stopped without looping worker.
+    on_worker_turn_settled_with_settings(&worker_cid, false, Some(&launcher_fn), &settings);
+    let after_second = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    assert_eq!(after_second.members[0].state, "stopped");
+    assert_eq!(after_second.members[0].auto_failover_count, 1);
+    let captured = launches.lock().unwrap();
+    let worker_launches = captured.iter().filter(|(cid, _)| cid == &worker_cid).count();
+    assert_eq!(worker_launches, 2, "worker must not auto-failover a second time");
+    let coord_wakes = captured.iter().filter(|(cid, _)| cid == &coord_id).count();
+    assert_eq!(coord_wakes, 1, "coordinator should be notified once worker stops after 2nd failure");
+
+    crate::chat::threads::remove_thread(&worker_cid);
+}
+
+#[test]
+fn cross_provider_fork_injects_context_digest_into_initial_prompt() {
+    let coord_id = format!("swarm-forkdig-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-forkdig-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Fork Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    coord["items"] = json!([
+        { "id": "u1", "kind": "user", "text": "Investigate OAuth token refresh race" },
+        { "id": "a1", "kind": "assistant", "text": "Root cause is missing mutex in auth/refresh.rs" }
+    ]);
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let launches: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let launches_ref = Arc::clone(&launches);
+    let launcher_fn = move |tid: &str, prompt: &str| -> Result<(), String> {
+        launches_ref
+            .lock()
+            .unwrap()
+            .push((tid.to_string(), prompt.to_string()));
+        Ok(())
+    };
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "codex-fork".into(),
+            provider: Some("codex".into()),
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: Some("coordinator".into()),
+            role: Some("debugger".into()),
+            override_stack: false,
+            brief: "Fix the refresh race".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&launcher_fn),
+    )
+    .unwrap();
+
+    let calls = launches.lock().unwrap();
+    let prompt = &calls[0].1;
+    assert!(prompt.contains("Forked Context Digest:"), "prompt={prompt}");
+    assert!(
+        prompt.contains("Investigate OAuth token refresh race"),
+        "prompt={prompt}"
+    );
+    assert!(
+        prompt.contains("Root cause is missing mutex in auth/refresh.rs"),
+        "prompt={prompt}"
+    );
+    let worker_cid = load_swarm_state(&coord_id, Some(&cwd_str)).0.members[0]
+        .child_thread_id
+        .clone()
+        .unwrap();
+    crate::chat::threads::remove_thread(&worker_cid);
+}
+
+#[test]
+fn swarm_analytics_command_clusters_unmatched_and_roleless_workers() {
+    let coord_id = format!("swarm-analytics-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-analytics-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Analytics Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let noop = |_tid: &str, _prompt: &str| Ok(());
+
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "schema-migrator".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: None,
+            override_stack: false,
+            brief: "Create database migration and backfill indexes".into(),
+            count: Some(2),
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&noop),
+    )
+    .unwrap();
+
+    let raw_json = execute_swarm_action(
+        &SwarmCommand::Analytics {
+            min_count: Some(2),
+            json: true,
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+    let report: crate::chat::swarm::telemetry::SwarmRoleAnalytics =
+        serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(report.total_spawns, 2);
+    assert_eq!(report.unmatched_or_roleless_spawns, 2);
+    assert!(!report.promotion_candidates.is_empty());
+    assert_eq!(
+        report.promotion_candidates[0].suggested_slug,
+        "schema-migrator"
+    );
+
+    let st = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    for m in st.members {
+        if let Some(cid) = m.child_thread_id {
+            crate::chat::threads::remove_thread(&cid);
+        }
+    }
+}
+
+#[test]
+fn readonly_swarm_worker_rejected_on_mutating_commands_and_allowed_on_board_reads() {
+    let coord_id = format!("swarm-ro-guard-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-ro-guard-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "RO Guard Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let noop = |_tid: &str, _prompt: &str| Ok(());
+
+    for (name, role) in [
+        ("tracker-1", "tracker"),
+        ("sentinel-1", "sentinel"),
+        ("hunter-1", "hunter"),
+    ] {
+        execute_swarm_action(
+            &SwarmCommand::Add {
+                name: name.into(),
+                provider: None,
+                model: None,
+                effort: None,
+                workspace: None,
+                channels: vec!["main".into()],
+                fork: None,
+                role: Some(role.into()),
+                override_stack: false,
+                brief: format!("Run as {role}"),
+                count: None,
+                tasks: Vec::new(),
+                system_role: None,
+            },
+            &coord_addr,
+            Some(&cwd_str),
+            Some(&noop),
+        )
+        .unwrap();
+    }
+
+    let st = load_swarm_state(&coord_id, Some(&cwd_str)).0;
+    let tracker_cid = st
+        .members
+        .iter()
+        .find(|m| m.name == "tracker-1")
+        .unwrap()
+        .child_thread_id
+        .clone()
+        .unwrap();
+    let sentinel_cid = st
+        .members
+        .iter()
+        .find(|m| m.name == "sentinel-1")
+        .unwrap()
+        .child_thread_id
+        .clone()
+        .unwrap();
+    let hunter_cid = st
+        .members
+        .iter()
+        .find(|m| m.name == "hunter-1")
+        .unwrap()
+        .child_thread_id
+        .clone()
+        .unwrap();
+
+    for ro_cid in [&tracker_cid, &sentinel_cid] {
+        let ro_addr = format!("thread:{ro_cid}");
+
+        // Mutating / coordinator-only actions must be rejected with ForceForbidden.
+        assert_eq!(
+            execute_swarm_action(
+                &SwarmCommand::Add {
+                    name: "rogue-worker".into(),
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    workspace: None,
+                    channels: vec!["main".into()],
+                    fork: None,
+                    role: None,
+                    override_stack: false,
+                    brief: "Unauthorized spawn".into(),
+                    count: None,
+                    tasks: Vec::new(),
+                    system_role: None,
+                },
+                &ro_addr,
+                Some(&cwd_str),
+                Some(&noop),
+            ),
+            Err(crate::dispatch::types::DispatchError::ForceForbidden)
+        );
+        assert_eq!(
+            execute_swarm_action(
+                &SwarmCommand::Kill {
+                    name: "hunter-1".into(),
+                },
+                &ro_addr,
+                Some(&cwd_str),
+                None,
+            ),
+            Err(crate::dispatch::types::DispatchError::ForceForbidden)
+        );
+        assert_eq!(
+            execute_swarm_action(
+                &SwarmCommand::Merge {
+                    name: "hunter-1".into(),
+                    cleanup: false,
+                },
+                &ro_addr,
+                Some(&cwd_str),
+                None,
+            ),
+            Err(crate::dispatch::types::DispatchError::ForceForbidden)
+        );
+        assert_eq!(
+            execute_swarm_action(
+                &SwarmCommand::Title {
+                    title: "Hijacked".into(),
+                },
+                &ro_addr,
+                Some(&cwd_str),
+                None,
+            ),
+            Err(crate::dispatch::types::DispatchError::ForceForbidden)
+        );
+        assert_eq!(
+            execute_swarm_action(
+                &SwarmCommand::Model {
+                    name: "hunter-1".into(),
+                    provider: None,
+                    model: "gpt-5.3-codex".into(),
+                    effort: None,
+                    override_stack: false,
+                },
+                &ro_addr,
+                Some(&cwd_str),
+                None,
+            ),
+            Err(crate::dispatch::types::DispatchError::ForceForbidden)
+        );
+        assert_eq!(
+            execute_swarm_action(
+                &SwarmCommand::Channel {
+                    action: SwarmChannelAction::Create,
+                    channel: Some("secret".into()),
+                    topic: None,
+                    member: None,
+                },
+                &ro_addr,
+                Some(&cwd_str),
+                None,
+            ),
+            Err(crate::dispatch::types::DispatchError::ForceForbidden)
+        );
+
+        // Allowed read/board actions must succeed.
+        assert!(execute_swarm_action(
+            &SwarmCommand::Post {
+                channel: None,
+                text: "@coordinator read-only finding".into(),
+            },
+            &ro_addr,
+            Some(&cwd_str),
+            None,
+        )
+        .is_ok());
+        assert!(execute_swarm_action(
+            &SwarmCommand::Read {
+                since: 0,
+                channel: None,
+            },
+            &ro_addr,
+            Some(&cwd_str),
+            None,
+        )
+        .is_ok());
+        assert!(execute_swarm_action(
+            &SwarmCommand::Status,
+            &ro_addr,
+            Some(&cwd_str),
+            None,
+        )
+        .is_ok());
+        assert!(execute_swarm_action(
+            &SwarmCommand::Channel {
+                action: SwarmChannelAction::List,
+                channel: None,
+                topic: None,
+                member: None,
+            },
+            &ro_addr,
+            Some(&cwd_str),
+            None,
+        )
+        .is_ok());
+    }
+
+    crate::chat::threads::remove_thread(&tracker_cid);
+    crate::chat::threads::remove_thread(&sentinel_cid);
+    crate::chat::threads::remove_thread(&hunter_cid);
+}
+
+#[test]
+fn barrier_wait_ignores_stale_wave1_failure_and_waits_for_working_wave2() {
+    let coord_id = format!("swarm-stale-fail-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-stale-fail-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&scratch).unwrap();
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "Wave2 Barrier Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let cwd_str = scratch.to_string_lossy().to_string();
+    let noop = |_tid: &str, _prompt: &str| Ok(());
+
+    for name in ["hunter-1", "hunter-3"] {
+        execute_swarm_action(
+            &SwarmCommand::Add {
+                name: name.into(),
+                provider: None,
+                model: None,
+                effort: None,
+                workspace: None,
+                channels: vec!["main".into()],
+                fork: None,
+                role: Some("hunter".into()),
+                override_stack: false,
+                brief: format!("Run {name}"),
+                count: None,
+                tasks: Vec::new(),
+                system_role: None,
+            },
+            &coord_addr,
+            Some(&cwd_str),
+            Some(&noop),
+        )
+        .unwrap();
+    }
+
+    let (cid_1, cid_3) = {
+        let _lock = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let (mut state, path) = load_swarm_state(&coord_id, Some(&cwd_str));
+        let cid_1 = state.members[0].child_thread_id.clone().unwrap();
+        let cid_3 = state.members[1].child_thread_id.clone().unwrap();
+
+        let base_ts = crate::chat::utils::now_ms() + 10_000;
+
+        // Wave-1 hunter-1 stopped with failure strictly BEFORE seq=10.
+        state.members[0].state = "stopped".to_string();
+        state.members[0].failure_message = Some("wave-1 quota failure".to_string());
+        state.members[0].failure_kind = Some("quota".to_string());
+        state.members[0].last_active_unix_ms = Some(base_ts - 5_000);
+
+        // Wave-2 hunter-3 is actively working at seq=10.
+        state.members[1].state = "working".to_string();
+        state.members[1].last_active_unix_ms = Some(base_ts);
+
+        state.posts.push(SwarmBoardPost {
+            seq: 10,
+            author: "coordinator".to_string(),
+            channel: "main".to_string(),
+            mentions: vec!["@hunter-3".to_string()],
+            text: "@hunter-3 wave-2 kickoff".to_string(),
+            created_at_unix_ms: base_ts,
+        });
+        save_and_broadcast_swarm(&coord_id, &path, &mut state);
+        (cid_1, cid_3)
+    };
+
+    let finished_early = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished_flag = Arc::clone(&finished_early);
+    let wait_coord = coord_id.clone();
+    let wait_handle = std::thread::spawn(move || {
+        let res = execute_swarm_wait_with_options(
+            &wait_coord,
+            "coordinator",
+            10,
+            false,
+            5_000,
+            &[],
+            Some("all_settled"),
+            None,
+        );
+        finished_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    });
+
+    // Must NOT short-circuit before hunter-3 settles.
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        !finished_early.load(std::sync::atomic::Ordering::SeqCst),
+        "barrier wait must not short-circuit on stale Wave-1 stopped member while Wave-2 hunter-3 is working"
+    );
+
+    // Wave-2 hunter-3 completes and posts.
+    execute_swarm_action(
+        &SwarmCommand::Post {
+            channel: None,
+            text: "@coordinator [done] wave-2-hunter-3-settled".into(),
+        },
+        &format!("thread:{cid_3}"),
+        Some(&cwd_str),
+        None,
+    )
+    .unwrap();
+
+    let out = wait_handle.join().unwrap().unwrap();
+    assert!(
+        out.contains("wave-2-hunter-3-settled"),
+        "expected wave-2 post after settling, got: {out}"
+    );
+
+    crate::chat::threads::remove_thread(&cid_1);
+    crate::chat::threads::remove_thread(&cid_3);
+}
+
+#[test]
+fn execute_swarm_add_resolves_workspace_agent_role_file_when_cwd_is_none() {
+    let coord_id = format!("swarm-ws-role-{}", uuid::Uuid::new_v4().simple());
+    let scratch = std::env::temp_dir().join(format!(
+        "kite-swarm-ws-role-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let agents_dir = scratch.join(".kite").join("agents");
+    fs::create_dir_all(&agents_dir).unwrap();
+    fs::write(
+        agents_dir.join("custom-auditor.md"),
+        "command: auto\neffort: high\n\nCUSTOM_WORKSPACE_AUDITOR_INSTRUCTIONS\n",
+    )
+    .unwrap();
+
+    let _guard = CleanupSwarmThread(coord_id.clone(), scratch.clone());
+    let mut coord = blank_thread(&coord_id, None, "WS Role Coord", "antigravity", None);
+    coord["workingDirectory"] = json!(scratch.to_string_lossy().to_string());
+    threads().lock().unwrap().push(coord);
+
+    let coord_addr = format!("thread:{coord_id}");
+    let launches: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let launches_ref = Arc::clone(&launches);
+    let launcher_fn = move |tid: &str, prompt: &str| -> Result<(), String> {
+        launches_ref
+            .lock()
+            .unwrap()
+            .push((tid.to_string(), prompt.to_string()));
+        Ok(())
+    };
+
+    // Pass cwd = None so execute_swarm_add must resolve workspace dir from coordinator thread.
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "auditor-1".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: Some("custom-auditor".into()),
+            override_stack: false,
+            brief: "Audit auth flow".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        },
+        &coord_addr,
+        None,
+        Some(&launcher_fn),
+    )
+    .unwrap();
+
+    let st = load_swarm_state(&coord_id, None).0;
+    assert_eq!(st.members.len(), 1);
+    assert_eq!(st.members[0].role_source.as_deref(), Some("custom_file"));
+    assert_eq!(st.members[0].effort.as_deref(), Some("high"));
+
+    let captured = launches.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        captured[0].1.contains("CUSTOM_WORKSPACE_AUDITOR_INSTRUCTIONS"),
+        "prompt={}",
+        captured[0].1
+    );
+
+    if let Some(cid) = st.members[0].child_thread_id.clone() {
+        crate::chat::threads::remove_thread(&cid);
+    }
+}
+
+#[test]
+fn swarm_v2_benchmark_before_vs_after() {
+    use std::time::Instant;
+    use crate::plugin_runtime::types::{
+        DiscoveredPlugin, PluginManifestFormat, PluginRuleInfo, PluginSkillInfo, PluginSourceKind,
+    };
+
+    fn median_ms(samples: &mut [f64]) -> (f64, f64, f64) {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mid = samples.len() / 2;
+        let med = if samples.len() % 2 == 1 {
+            samples[mid]
+        } else {
+            (samples[mid - 1] + samples[mid]) / 2.0
+        };
+        (med, samples[0], samples[samples.len() - 1])
+    }
+
+    fn bench_plugin(
+        dir_id: &str,
+        source: PluginSourceKind,
+        skills: Vec<PluginSkillInfo>,
+        rules: Vec<PluginRuleInfo>,
+    ) -> DiscoveredPlugin {
+        DiscoveredPlugin {
+            dir_id: dir_id.into(),
+            name: dir_id.into(),
+            display_name: dir_id.into(),
+            description: dir_id.into(),
+            version: Some("1.0.0".into()),
+            author: None,
+            homepage: None,
+            repository: None,
+            license: None,
+            keywords: vec![],
+            suggested_prompts: vec![],
+            logo_data_uri: None,
+            source,
+            format: PluginManifestFormat::Native,
+            root_path: PathBuf::from("."),
+            data_path: PathBuf::from("."),
+            enabled: true,
+            manifest_disabled: false,
+            can_uninstall: source == PluginSourceKind::SharedSystem,
+            has_hooks: false,
+            hooks_path: None,
+            sidecars: vec![],
+            mcp_servers: vec![],
+            skills,
+            rules,
+            agents: vec![],
+        }
+    }
+
+    // 1. Alternating A/B benchmark (5 trials): 4-worker isolated git worktree provisioning
+    //    Serial [BEFORE] vs Parallel std::thread::scope [AFTER]
+    let repo_dir = std::env::temp_dir().join(format!(
+        "kite-swarm-bench-repo-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    init_git_repo(&repo_dir);
+
+    let trials = 5usize;
+    let workers_per_batch = 4usize;
+    let mut serial_ms = Vec::with_capacity(trials);
+    let mut parallel_ms = Vec::with_capacity(trials);
+    let mut bench_errors = 0usize;
+
+    for trial in 0..trials {
+        let serial_first = trial % 2 == 0;
+        let run_serial = |t: usize| -> (f64, usize) {
+            let start = Instant::now();
+            let mut created = Vec::with_capacity(workers_per_batch);
+            let mut errs = 0usize;
+            for i in 0..workers_per_batch {
+                let id = format!("ser{t}{i}");
+                match crate::chat::subagents::provision_subagent_worktree(&repo_dir, "share", &id) {
+                    Ok(p) => created.push(p),
+                    Err(_) => errs += 1,
+                }
+            }
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            for p in created {
+                crate::chat::subagents::try_remove_clean_worktree_path(
+                    &p.to_string_lossy(),
+                    "share",
+                );
+            }
+            (elapsed, errs)
+        };
+        let run_parallel = |t: usize| -> (f64, usize) {
+            let start = Instant::now();
+            let created: Vec<_> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers_per_batch)
+                    .map(|i| {
+                        let repo_ref = &repo_dir;
+                        s.spawn(move || {
+                            let id = format!("par{t}{i}");
+                            crate::chat::subagents::provision_subagent_worktree(
+                                repo_ref, "share", &id,
+                            )
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            let mut errs = 0usize;
+            for res in created {
+                match res {
+                    Ok(p) => crate::chat::subagents::try_remove_clean_worktree_path(
+                        &p.to_string_lossy(),
+                        "share",
+                    ),
+                    Err(_) => errs += 1,
+                }
+            }
+            (elapsed, errs)
+        };
+
+        if serial_first {
+            let (ms_s, e_s) = run_serial(trial);
+            let (ms_p, e_p) = run_parallel(trial);
+            serial_ms.push(ms_s);
+            parallel_ms.push(ms_p);
+            bench_errors += e_s + e_p;
+        } else {
+            let (ms_p, e_p) = run_parallel(trial);
+            let (ms_s, e_s) = run_serial(trial);
+            parallel_ms.push(ms_p);
+            serial_ms.push(ms_s);
+            bench_errors += e_s + e_p;
+        }
+    }
+    let _ = fs::remove_dir_all(&repo_dir);
+    assert_eq!(bench_errors, 0, "worktree benchmark had provisioning errors");
+    let (ser_med, ser_min, ser_max) = median_ms(&mut serial_ms);
+    let (par_med, par_min, par_max) = median_ms(&mut parallel_ms);
+
+    // 2. Concurrent async wait benchmark (5 trials x 16 simultaneous waiters > 8 blocking cap)
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut async_wait_ms = Vec::with_capacity(trials);
+    for t in 0..trials {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-swarm-async-bench-{t}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cwd_str = dir.to_string_lossy().to_string();
+        let coord_id = format!("bench-async-{t}-{}", uuid::Uuid::new_v4().simple());
+        let coord_addr = format!("thread:{coord_id}");
+        let _guard = CleanupSwarmThread(coord_id.clone(), dir.clone());
+        let mut coord = blank_thread(&coord_id, None, "Bench Coord", "antigravity", None);
+        coord["workingDirectory"] = json!(cwd_str);
+        threads().lock().unwrap().push(coord);
+        execute_swarm_action(
+            &SwarmCommand::Title {
+                title: "Async Bench".into(),
+            },
+            &coord_addr,
+            Some(&cwd_str),
+            None,
+        )
+        .unwrap();
+
+        let elapsed = rt.block_on(async {
+            let mut joins = Vec::with_capacity(16);
+            for _ in 0..16 {
+                let addr = coord_addr.clone();
+                joins.push(tokio::spawn(async move {
+                    wait_swarm_async_with_options(&addr, 0, false, 5_000, &[], None, None).await
+                }));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let wake_start = Instant::now();
+            execute_swarm_action(
+                &SwarmCommand::Post {
+                    channel: None,
+                    text: "@coordinator [done] bench wave complete".into(),
+                },
+                &coord_addr,
+                Some(&cwd_str),
+                None,
+            )
+            .unwrap();
+            for j in joins {
+                let res = j.await.unwrap().unwrap();
+                assert!(res.contains("bench wave complete"));
+            }
+            wake_start.elapsed().as_secs_f64() * 1000.0
+        });
+        async_wait_ms.push(elapsed);
+    }
+    let (aw_med, aw_min, aw_max) = median_ms(&mut async_wait_ms);
+
+    // 3. Turn-0 plugin context size reduction: Full [BEFORE] vs Slim worker [AFTER]
+    let plugins = vec![
+        bench_plugin(
+            "kite-dispatch",
+            PluginSourceKind::GlobalKite,
+            vec![PluginSkillInfo {
+                id: "kite-dispatch/kite-browser".into(),
+                name: "kite-browser".into(),
+                description: "Browser QA skill".into(),
+                path: PathBuf::from("kite-browser/SKILL.md"),
+                disable_model_invocation: false,
+            }],
+            vec![PluginRuleInfo {
+                name: "AGENTS.md".into(),
+                path: PathBuf::from("rules/AGENTS.md"),
+                content: "Kite dispatch rules ".repeat(120),
+            }],
+        ),
+        bench_plugin(
+            "kite-ctx",
+            PluginSourceKind::GlobalKite,
+            vec![],
+            vec![PluginRuleInfo {
+                name: "AGENTS.md".into(),
+                path: PathBuf::from("rules/AGENTS.md"),
+                content: "Kite ctx rules ".repeat(100),
+            }],
+        ),
+        bench_plugin(
+            "user-cloud-pack",
+            PluginSourceKind::SharedSystem,
+            (0..20)
+                .map(|i| PluginSkillInfo {
+                    id: format!("user-cloud-pack/cloud-skill-{i}"),
+                    name: format!("cloud-skill-{i}"),
+                    description: format!(
+                        "Detailed external cloud skill guide #{i} for deployment and runtime."
+                    ),
+                    path: PathBuf::from(format!("skills/s{i}/SKILL.md")),
+                    disable_model_invocation: false,
+                })
+                .collect(),
+            vec![],
+        ),
+    ];
+    let full_ctx =
+        crate::plugin_runtime::context::build_active_plugin_context_from_plugins(&plugins, &[], &[])
+            .unwrap_or_default();
+    let slim_ctx =
+        crate::plugin_runtime::context::build_slim_worker_plugin_context(&plugins, &[], &[])
+            .unwrap_or_default();
+    assert!(
+        slim_ctx.len() < full_ctx.len() / 2,
+        "expected >50% Turn-0 plugin context reduction: full={} slim={}",
+        full_ctx.len(),
+        slim_ctx.len()
+    );
+
+    // 4. Historical mention false-positive check (backticked Pack prose)
+    let prose_post =
+        "@coordinator [done] Added Alpha + `@tracker`, `@hunter`, `@sentinel`, `@scout` busts.";
+    let mentions = crate::acp::extract_mentions(prose_post);
+    assert_eq!(mentions, vec!["@coordinator".to_string()]);
+
+    // 5. Real workspace historical swarm traces role telemetry scan
+    let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let hist_report = crate::chat::swarm::telemetry::analyze_swarm_role_telemetry(Some(&ws_root), 2);
+
+    println!(
+        "=== KITESWARM V2 BENCHMARK SUMMARY ===\n\
+         worktree_4x_serial_ms:   median={ser_med:.1}ms range=[{ser_min:.1}..{ser_max:.1}]ms (n={trials}, errors=0)\n\
+         worktree_4x_parallel_ms: median={par_med:.1}ms range=[{par_min:.1}..{par_max:.1}]ms (n={trials}, errors=0, speedup={:.2}x)\n\
+         async_wait_16x_wake_ms:  median={aw_med:.1}ms range=[{aw_min:.1}..{aw_max:.1}]ms (n={trials}, 16 concurrent waiters > 8 blocking cap)\n\
+         turn0_plugin_ctx_bytes:  before={} bytes -> after={} bytes ({:.1}% reduction)\n\
+         builtin_roles_count:     16 (+3 legacy = 19)\n\
+         historical_telemetry:    spawns={} matched={} unmatched={} coverage={:.1}% candidates={}",
+        ser_med / par_med.max(0.01),
+        full_ctx.len(),
+        slim_ctx.len(),
+        (1.0 - (slim_ctx.len() as f64 / full_ctx.len().max(1) as f64)) * 100.0,
+        hist_report.total_spawns,
+        hist_report.matched_spawns,
+        hist_report.unmatched_or_roleless_spawns,
+        hist_report.role_coverage_pct,
+        hist_report.promotion_candidates.len(),
+    );
+}
+
 

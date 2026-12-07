@@ -346,6 +346,36 @@ fn format_sidecars_section(
     ))
 }
 
+fn plugin_key_for(plugin: &DiscoveredPlugin) -> &str {
+    if plugin.dir_id.trim().is_empty() {
+        plugin.name.trim()
+    } else {
+        plugin.dir_id.trim()
+    }
+}
+
+pub fn is_redundant_worker_rule_plugin(plugin_key: &str) -> bool {
+    matches!(
+        plugin_key.trim().to_ascii_lowercase().as_str(),
+        "kite-dispatch" | "dispatch" | "kite-ctx" | "ctx"
+    )
+}
+
+fn is_builtin_worker_plugin_key(plugin_key: &str) -> bool {
+    matches!(
+        plugin_key.trim().to_ascii_lowercase().as_str(),
+        "kite-dispatch"
+            | "dispatch"
+            | "kite-ctx"
+            | "ctx"
+            | "kite-tasks"
+            | "tasks"
+            | "kite-diff"
+            | "diff"
+            | "swarm"
+    )
+}
+
 /// Pure context builder from pre-discovered plugins and sidecar snapshots.
 pub fn build_active_plugin_context_from_plugins(
     plugins: &[DiscoveredPlugin],
@@ -376,6 +406,67 @@ pub fn build_active_plugin_context_from_plugins(
     } else {
         Some(sections.join("\n\n"))
     }
+}
+
+/// Builds a slim worker plugin context that strips redundant `kite-dispatch` / `kite-ctx`
+/// `<plugin_rules>` (already injected via provider rules / MCP tool schemas) and skips
+/// non-builtin user plugin `<plugin_skills>` to keep Turn-0 prompt overhead minimal.
+pub fn build_slim_worker_plugin_context(
+    plugins: &[DiscoveredPlugin],
+    snapshots: &[SidecarStatusSnapshot],
+    disabled_plugin_ids: &[String],
+) -> Option<String> {
+    let active_plugins: Vec<&DiscoveredPlugin> = plugins
+        .iter()
+        .filter(|p| is_plugin_active_for_agent(p, disabled_plugin_ids))
+        .collect();
+    if active_plugins.is_empty() {
+        return None;
+    }
+
+    let builtin_skill_plugins: Vec<&DiscoveredPlugin> = active_plugins
+        .iter()
+        .copied()
+        .filter(|p| {
+            is_builtin_worker_plugin_key(plugin_key_for(p))
+                || is_builtin_worker_plugin_key(&p.name)
+        })
+        .collect();
+    let rule_plugins: Vec<&DiscoveredPlugin> = active_plugins
+        .iter()
+        .copied()
+        .filter(|p| {
+            !is_redundant_worker_rule_plugin(plugin_key_for(p))
+                && !is_redundant_worker_rule_plugin(&p.name)
+        })
+        .collect();
+
+    let mut sections: Vec<String> = Vec::new();
+    if let Some(skills) = format_skills_section(&builtin_skill_plugins) {
+        sections.push(skills);
+    }
+    if let Some(rules) = format_rules_section(&rule_plugins) {
+        sections.push(rules);
+    }
+    if let Some(sidecars) = format_sidecars_section(&active_plugins, snapshots) {
+        sections.push(sidecars);
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n\n"))
+    }
+}
+
+/// Builds slim worker plugin context for `workspace_dir`, honoring `disabled_plugin_ids`.
+pub fn build_slim_worker_plugin_context_for_workspace(
+    workspace_dir: Option<&Path>,
+    disabled_plugin_ids: &[String],
+) -> Option<String> {
+    let plugins = resolve_plugins_for_context(workspace_dir);
+    let snapshots = current_sidecar_snapshots();
+    build_slim_worker_plugin_context(&plugins, &snapshots, disabled_plugin_ids)
 }
 
 /// Builds bounded `<plugin_skills>`, `<plugin_rules>`, and `<plugin_sidecars>` context
@@ -743,5 +834,64 @@ mod tests {
         assert!(build_active_plugin_context(Some(&ws), &["ws-android".to_string()]).is_none());
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn slim_worker_plugin_context_strips_redundant_rules_and_user_skills() {
+        assert!(is_redundant_worker_rule_plugin("kite-dispatch"));
+        assert!(is_redundant_worker_rule_plugin("  KITE-CTX "));
+        assert!(!is_redundant_worker_rule_plugin("android-cli"));
+
+        let mut dispatch = sample_plugin("kite-dispatch", "kite-dispatch", true);
+        dispatch.rules.push(PluginRuleInfo {
+            name: "AGENTS.md".to_string(),
+            path: PathBuf::from("/plugins/kite-dispatch/rules/AGENTS.md"),
+            content: "Redundant dispatch rule bloat.".to_string(),
+        });
+        dispatch.skills.push(PluginSkillInfo {
+            id: "kite-browser".to_string(),
+            name: "kite-browser".to_string(),
+            description: "Builtin browser skill.".to_string(),
+            path: PathBuf::from("/plugins/kite-dispatch/skills/kite-browser/SKILL.md"),
+            disable_model_invocation: false,
+        });
+
+        let mut kctx = sample_plugin("kite-ctx", "kite-ctx", true);
+        kctx.rules.push(PluginRuleInfo {
+            name: "AGENTS.md".to_string(),
+            path: PathBuf::from("/plugins/kite-ctx/rules/AGENTS.md"),
+            content: "Redundant ctx rule bloat.".to_string(),
+        });
+
+        let mut user_plugin = sample_plugin("vercel-plugin", "Vercel", true);
+        user_plugin.skills.push(PluginSkillInfo {
+            id: "ai-sdk".to_string(),
+            name: "ai-sdk".to_string(),
+            description: "User plugin skill that should be omitted for slim workers.".to_string(),
+            path: PathBuf::from("/plugins/vercel-plugin/skills/ai-sdk/SKILL.md"),
+            disable_model_invocation: false,
+        });
+        user_plugin.rules.push(PluginRuleInfo {
+            name: "VERCEL.md".to_string(),
+            path: PathBuf::from("/plugins/vercel-plugin/rules/VERCEL.md"),
+            content: "Keep non-redundant plugin rule.".to_string(),
+        });
+
+        let slim = build_slim_worker_plugin_context(&[dispatch.clone(), kctx.clone(), user_plugin], &[], &[])
+            .expect("slim context");
+        assert!(!slim.contains("Redundant dispatch rule bloat."));
+        assert!(!slim.contains("Redundant ctx rule bloat."));
+        assert!(!slim.contains("vercel-plugin/ai-sdk"));
+        assert!(slim.contains("kite-dispatch/kite-browser"));
+        assert!(slim.contains("Keep non-redundant plugin rule."));
+
+        // If only redundant kite-dispatch/kite-ctx rules exist without skills/sidecars, returns None.
+        let mut only_redundant = sample_plugin("kite-ctx", "kite-ctx", true);
+        only_redundant.rules.push(PluginRuleInfo {
+            name: "AGENTS.md".to_string(),
+            path: PathBuf::from("/plugins/kite-ctx/rules/AGENTS.md"),
+            content: "Redundant only.".to_string(),
+        });
+        assert!(build_slim_worker_plugin_context(&[only_redundant], &[], &[]).is_none());
     }
 }

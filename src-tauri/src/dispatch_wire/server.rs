@@ -639,27 +639,12 @@ where
                     override_stack,
                     &is_healthy,
                 );
-                let is_browser_role = role
-                    .as_deref()
-                    .map(|r| {
-                        r.eq_ignore_ascii_case(crate::dispatch::role::BROWSER_ROLE_NAME)
-                            || r.eq_ignore_ascii_case(crate::dispatch::role::ANDROID_ROLE_NAME)
-                    })
-                    .unwrap_or(false);
-                let (next_p, next_m, next_e) = if is_browser_role {
-                    settings.resolve_browser_selection_defaults(
-                        provider.as_deref(),
-                        model.as_deref(),
-                        effort.as_deref(),
-                    )
-                } else {
-                    crate::subagent_settings::resolve_thread_selection_defaults(
-                        settings,
-                        provider,
-                        model,
-                        effort,
-                    )
-                };
+                let (next_p, next_m, next_e) = settings.resolve_role_selection_defaults(
+                    role.as_deref(),
+                    provider.as_deref(),
+                    model.as_deref(),
+                    effort.as_deref(),
+                );
                 provider = next_p;
                 model = next_m;
                 effort = next_e;
@@ -776,13 +761,12 @@ where
                 override_stack,
                 &is_healthy,
             );
-            let (next_p, next_m, next_e) =
-                crate::subagent_settings::resolve_thread_selection_defaults(
-                    settings,
-                    provider,
-                    model,
-                    effort,
-                );
+            let (next_p, next_m, next_e) = settings.resolve_role_selection_defaults(
+                role.as_deref(),
+                provider.as_deref(),
+                model.as_deref(),
+                effort.as_deref(),
+            );
             provider = next_p;
             model = next_m;
             effort = next_e;
@@ -2283,6 +2267,13 @@ fn build_correlation_query_from_argv(
                 cli::SwarmCommand::View { .. } => {
                     query.swarm_action = Some("view".to_string());
                 }
+                cli::SwarmCommand::Merge { name, .. } => {
+                    query.swarm_action = Some("merge".to_string());
+                    query.swarm_member = Some(name);
+                }
+                cli::SwarmCommand::Analytics { .. } => {
+                    query.swarm_action = Some("analytics".to_string());
+                }
             }
             Some(query)
         }
@@ -3086,4 +3077,167 @@ pub fn execute_argv_envelope(request: &Value) -> Value {
 pub fn run_dispatch_cli(args: &[String]) -> i32 {
     attach_parent_console();
     crate::dispatch::cli_wire::run_cli(args, Some(&dispatch_over_core_pipe))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::subagent_settings::{
+        DefaultDelegation, OverridePolicy, SubagentSettings, SubagentStackEntry,
+    };
+
+    #[test]
+    fn resolve_command_preserves_role_tiered_defaults_over_heavy_default_delegation() {
+        let settings = SubagentSettings {
+            stack: vec![
+                SubagentStackEntry {
+                    provider: "claude".into(),
+                    model: "claude-opus-4-6".into(),
+                    effort: Some("high".into()),
+                    enabled: true,
+                },
+                SubagentStackEntry {
+                    provider: "claude".into(),
+                    model: "claude-haiku-4-5".into(),
+                    effort: Some("low".into()),
+                    enabled: true,
+                },
+                SubagentStackEntry {
+                    provider: "gemini".into(),
+                    model: "gemini-2.5-flash".into(),
+                    effort: Some("low".into()),
+                    enabled: true,
+                },
+            ],
+            default_delegation: Some(DefaultDelegation {
+                provider: "claude".into(),
+                model: "claude-opus-4-6".into(),
+                effort: Some("high".into()),
+            }),
+            default_orchestrator: None,
+            browser_delegation: Some(DefaultDelegation {
+                provider: "gemini".into(),
+                model: "gemini-2.5-flash".into(),
+                effort: Some("low".into()),
+            }),
+            override_policy: OverridePolicy::Allow,
+        };
+        let req = json!({ "from": "thread:coord-tier-test", "threadMode": true });
+
+        // 1. SwarmCommand::Add with role="scout" picks browser_delegation + "low" effort.
+        let scout_cmd = cli::Command::Swarm(cli::SwarmCommand::Add {
+            name: "scout-1".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: Some("scout".into()),
+            override_stack: false,
+            brief: "Inspect login screen".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        });
+        match resolve_command_with_subagent_settings(&req, &scout_cmd, &settings) {
+            cli::Command::Swarm(cli::SwarmCommand::Add {
+                provider,
+                model,
+                effort,
+                ..
+            }) => {
+                assert_eq!(provider.as_deref(), Some("gemini"));
+                assert_eq!(model.as_deref(), Some("gemini-2.5-flash"));
+                assert_eq!(effort.as_deref(), Some("low"));
+            }
+            other => panic!("unexpected scout resolved command: {other:?}"),
+        }
+
+        // 2. SwarmCommand::Add with role="tracker" picks lightweight stack model + "low" effort.
+        let tracker_cmd = cli::Command::Swarm(cli::SwarmCommand::Add {
+            name: "tracker-1".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: Some("tracker".into()),
+            override_stack: false,
+            brief: "Map auth middleware".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        });
+        match resolve_command_with_subagent_settings(&req, &tracker_cmd, &settings) {
+            cli::Command::Swarm(cli::SwarmCommand::Add {
+                provider,
+                model,
+                effort,
+                ..
+            }) => {
+                assert_eq!(provider.as_deref(), Some("claude"));
+                assert_eq!(model.as_deref(), Some("claude-haiku-4-5"));
+                assert_eq!(effort.as_deref(), Some("low"));
+            }
+            other => panic!("unexpected tracker resolved command: {other:?}"),
+        }
+
+        // 3. Command::Run with role="tracker" also picks lightweight stack model + "low" effort.
+        let run_tracker = cli::parse_args(&[
+            "kite".into(),
+            "dispatch".into(),
+            "run".into(),
+            "--via".into(),
+            "thread".into(),
+            "--role".into(),
+            "tracker".into(),
+            "Trace dispatch pipeline".into(),
+        ])
+        .unwrap();
+        match resolve_command_with_subagent_settings(&req, &run_tracker, &settings) {
+            cli::Command::Run {
+                provider,
+                model,
+                effort,
+                ..
+            } => {
+                assert_eq!(provider.as_deref(), Some("claude"));
+                assert_eq!(model.as_deref(), Some("claude-haiku-4-5"));
+                assert_eq!(effort.as_deref(), Some("low"));
+            }
+            other => panic!("unexpected run tracker resolved command: {other:?}"),
+        }
+
+        // 4. Explicit --provider/--model/--effort overrides still take precedence.
+        let explicit_override = cli::Command::Swarm(cli::SwarmCommand::Add {
+            name: "tracker-override".into(),
+            provider: Some("claude".into()),
+            model: Some("claude-opus-4-6".into()),
+            effort: Some("high".into()),
+            workspace: None,
+            channels: vec!["main".into()],
+            fork: None,
+            role: Some("tracker".into()),
+            override_stack: false,
+            brief: "Deep trace".into(),
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+        });
+        match resolve_command_with_subagent_settings(&req, &explicit_override, &settings) {
+            cli::Command::Swarm(cli::SwarmCommand::Add {
+                provider,
+                model,
+                effort,
+                ..
+            }) => {
+                assert_eq!(provider.as_deref(), Some("claude"));
+                assert_eq!(model.as_deref(), Some("claude-opus-4-6"));
+                assert_eq!(effort.as_deref(), Some("high"));
+            }
+            other => panic!("unexpected override command: {other:?}"),
+        }
+    }
 }

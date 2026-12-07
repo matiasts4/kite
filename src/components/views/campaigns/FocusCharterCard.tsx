@@ -16,6 +16,13 @@ export interface FocusCharterCardProps {
   onRemove?: () => void;
 }
 
+const SCOPE_PRESETS: Array<{ label: string; path: string }> = [
+  { label: 'UI Views', path: 'src/components/views/' },
+  { label: 'Backend Rust', path: 'src-tauri/src/' },
+  { label: 'Remote Gateway', path: 'src-tauri/src/remote/' },
+  { label: 'Tests & E2E', path: 'scripts/e2e/' },
+];
+
 function splitCsv(raw: string): string[] {
   return raw
     .split(',')
@@ -159,6 +166,26 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
             value={focus.scopePaths.join(', ')}
             onChange={(e) => onChange({ scopePaths: splitCsv(e.target.value) })}
           />
+          <div className="campaigns-preset-chips">
+            {SCOPE_PRESETS.map((preset) => {
+              const active = focus.scopePaths.includes(preset.path);
+              return (
+                <button
+                  key={preset.path}
+                  type="button"
+                  className={`campaigns-chip${active ? ' campaigns-chip--active' : ''}`}
+                  onClick={() => {
+                    const next = active
+                      ? focus.scopePaths.filter((p) => p !== preset.path)
+                      : [...focus.scopePaths, preset.path];
+                    onChange({ scopePaths: next });
+                  }}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
         </label>
         <label className="campaigns-field">
           <span>ODD filters (comma separated)</span>
@@ -170,6 +197,17 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
           />
         </label>
       </div>
+
+      <label className="campaigns-field">
+        <span>Forbidden zones (comma separated · TitleBar.tsx always protected)</span>
+        <input
+          type="text"
+          className="campaigns-input"
+          value={focus.forbiddenZones.join(', ')}
+          onChange={(e) => onChange({ forbiddenZones: splitCsv(e.target.value) })}
+          placeholder="src/components/TitleBar.tsx, src-tauri/migrations/"
+        />
+      </label>
 
       <div className="campaigns-refs-box">
         <div className="campaigns-rail__head">

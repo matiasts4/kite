@@ -283,6 +283,15 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     setCampaignsOpen?.(false);
   }, [setCampaignsOpen]);
 
+  const handleOpenCampaignThread = useCallback(
+    (threadId: string) => {
+      setCampaignsOpen?.(false);
+      setSelectedThreadId?.(threadId);
+      setWorkMode('chat');
+    },
+    [setCampaignsOpen, setSelectedThreadId, setWorkMode]
+  );
+
   const handleCloseMarketplace = useCallback(() => {
     setMarketplaceOpen?.(false);
   }, [setMarketplaceOpen]);
@@ -732,6 +741,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                       workspaceId={selectedWorkspaceId}
                       onBack={handleCloseCampaigns}
                       onDigestCountChange={onCampaignDigestCountChange}
+                      onOpenThread={handleOpenCampaignThread}
                     />
                   </Suspense>
                 </ErrorBoundary>

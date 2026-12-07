@@ -161,6 +161,8 @@ const SAMPLE_SLICE: CampaignSlice = {
       },
     ],
   },
+  activeThreadId: 'thread-live-1',
+  worktreePath: '.kite/worktrees/campaign-kite/slice-1',
   createdAtUnixMs: 1400,
   updatedAtUnixMs: 1900,
 };
@@ -369,6 +371,143 @@ describe('CampaignsView', () => {
           ],
         }),
       );
+    });
+  });
+
+  it('applies Canary preset, saves Dry-Run toggle, validates warn < pause, and closes editor on Escape', async () => {
+    const onBack = vi.fn();
+    render(
+      <CampaignsView
+        agents={SAMPLE_AGENTS}
+        workspaces={SAMPLE_WORKSPACES}
+        onBack={onBack}
+      />,
+    );
+    await screen.findByRole('heading', { name: 'Overnight Thread Evolution' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
+    expect(screen.getByRole('dialog', { name: 'New Evolution Campaign' })).toBeInTheDocument();
+
+    // Escape closes editor without calling onBack
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'New Evolution Campaign' })).not.toBeInTheDocument();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Re-open, apply Canary preset, enable Dry-Run, and save
+    fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Canary Preset' }));
+    fireEvent.change(screen.getByPlaceholderText(/Overnight Thread/i), {
+      target: { value: 'Canary Smoke' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Thread Composer/i), {
+      target: { value: 'Canary Focus' },
+    });
+
+    // Validation: weeklyWarnPercent >= weeklyPausePercent
+    fireEvent.change(screen.getByLabelText('Weekly warn (%)'), { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Campaign' }));
+    expect(
+      await screen.findByText(/Weekly warn \(%\) must be lower than weekly hard pause/i),
+    ).toBeInTheDocument();
+    expect(campaignsIpc.saveAgentCampaign).not.toHaveBeenCalled();
+
+    // Re-apply Canary preset (3% warn / 5% pause) and toggle Dry-Run
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Canary Preset' }));
+    fireEvent.click(
+      screen.getByLabelText(/Dry-Run: Scout \+ Blind Debate only/i),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save Campaign' }));
+
+    await waitFor(() => {
+      expect(campaignsIpc.saveAgentCampaign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Canary Smoke',
+          executionMode: 'propose_first',
+          dryRun: true,
+          quotaPolicy: expect.objectContaining({
+            weeklyWarnPercent: 3,
+            weeklyPausePercent: 5,
+            fallbackMaxSlicesPerCycle: 1,
+          }),
+          focuses: [
+            expect.objectContaining({
+              title: 'Canary Focus',
+              targetSlicesMin: 1,
+              targetSlicesMax: 1,
+            }),
+          ],
+        }),
+      );
+    });
+  });
+
+  it('uses kite-campaign-media URLs, handles image onError, renders log/diff cards, closes lightbox on Escape, requires 2-step delete, and opens live thread', async () => {
+    const onOpenThread = vi.fn();
+    const onBack = vi.fn();
+    const mediaSlice: CampaignSlice = {
+      ...SAMPLE_SLICE,
+      evidence: {
+        ...SAMPLE_SLICE.evidence!,
+        artifacts: [
+          {
+            kind: 'log',
+            label: 'Gate Log',
+            path: '.kite/campaigns/camp-1/slices/slice-1/evidence/gate.log',
+          },
+          {
+            kind: 'png',
+            label: 'Local Capture',
+            path: '.kite/campaigns/camp-1/slices/slice-1/evidence/after.png',
+            viewport: '1366x840',
+            phase: 'after',
+          },
+        ],
+      },
+    };
+    vi.mocked(campaignsIpc.listCampaignSlices).mockResolvedValue({
+      slices: [mediaSlice],
+    });
+    vi.mocked(campaignsIpc.deleteAgentCampaign).mockResolvedValue({
+      deleted: true,
+      campaignId: 'camp-1',
+    });
+
+    render(
+      <CampaignsView
+        agents={SAMPLE_AGENTS}
+        workspaces={SAMPLE_WORKSPACES}
+        onBack={onBack}
+        onOpenThread={onOpenThread}
+      />,
+    );
+
+    const img = (await screen.findByAltText('Local Capture')) as HTMLImageElement;
+    expect(img.getAttribute('src')).toContain('kite-campaign-media');
+    expect(img.getAttribute('src')).toContain('slice-1/1');
+
+    // Image onError fallback
+    fireEvent.error(img);
+    expect(await screen.findByText('Preview unavailable')).toBeInTheDocument();
+    expect(screen.getByText('after.png')).toBeInTheDocument();
+
+    // Log card opens safe lightbox and closes on Escape
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect Gate Log' }));
+    expect(screen.getByRole('dialog', { name: 'Gate Log' })).toBeInTheDocument();
+    expect(screen.getByText('LOG Artifact')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Gate Log' })).not.toBeInTheDocument();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Live thread observability
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect Live Thread' }));
+    expect(onOpenThread).toHaveBeenCalledWith('thread-live-1');
+
+    // 2-step delete confirmation
+    fireEvent.click(screen.getByRole('button', { name: 'Delete campaign' }));
+    expect(campaignsIpc.deleteAgentCampaign).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() => {
+      expect(campaignsIpc.deleteAgentCampaign).toHaveBeenCalledWith('camp-1');
     });
   });
 });

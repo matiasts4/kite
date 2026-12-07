@@ -42,6 +42,7 @@ fn make_campaign(focuses: Vec<FocusCharter>) -> EvolutionCampaign {
         agent_id: "agent-evo".to_string(),
         workspace_id: None,
         execution_mode: "autonomous".to_string(),
+        dry_run: false,
         status: "running".to_string(),
         pause_reason: None,
         current_focus_id: None,
@@ -779,4 +780,534 @@ fn visual_before_after_helper_detects_paired_phase_artifacts() {
         },
     ];
     assert!(super::runner::has_before_after_visual_pair(&paired));
+}
+
+struct TempSqliteCampaignStore {
+    conn: Connection,
+    db_path: PathBuf,
+    repo_root: Option<PathBuf>,
+}
+
+impl TempSqliteCampaignStore {
+    fn new(name: &str, repo_root: Option<PathBuf>) -> Self {
+        let db_path = std::env::temp_dir().join(format!(
+            "kite_camp_test_{name}_{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let conn = Connection::open(&db_path).expect("open temp sqlite");
+        ensure_schema_on(&conn).expect("init schema");
+        Self {
+            conn,
+            db_path,
+            repo_root,
+        }
+    }
+}
+
+impl Drop for TempSqliteCampaignStore {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.db_path);
+    }
+}
+
+impl CampaignStore for TempSqliteCampaignStore {
+    fn get_campaign(&mut self, id: &str) -> Result<Option<EvolutionCampaign>, String> {
+        get_campaign_in_conn(&self.conn, id)
+    }
+    fn save_campaign(&mut self, c: &EvolutionCampaign) -> Result<(), String> {
+        upsert_campaign_in_conn(&self.conn, c)
+    }
+    fn save_slice(&mut self, s: &CampaignSlice) -> Result<(), String> {
+        upsert_slice_in_conn(&self.conn, s)
+    }
+    fn list_slices(&mut self, campaign_id: &str) -> Result<Vec<CampaignSlice>, String> {
+        list_slices_in_conn(&self.conn, Some(campaign_id), None)
+    }
+    fn save_debate(&mut self, d: &DebateRecord) -> Result<(), String> {
+        upsert_debate_in_conn(&self.conn, d)
+    }
+    fn workspace_repo_root(&self, _workspace_id: Option<&str>) -> Option<(PathBuf, PathBuf)> {
+        self.repo_root.as_ref().map(|r| (r.clone(), r.clone()))
+    }
+}
+
+fn init_temp_git_repo(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "kite_camp_git_{name}_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&dir).expect("create temp git dir");
+    let run_git = |args: &[&str]| {
+        let out = crate::hidden_exec::hidden_command("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@kite.local"]);
+    run_git(&["config", "user.name", "Kite Test"]);
+    fs::write(dir.join("README.md"), "init\n").expect("write readme");
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-m", "chore: initial commit"]);
+    dir
+}
+
+#[test]
+fn diff_guardrails_blocks_titlebar_and_out_of_scope_and_allows_valid_paths() {
+    let forbidden = vec!["src/components/TitleBar.tsx".to_string()];
+    let scope = vec!["src/components/views/campaigns".to_string()];
+
+    let ok_files = vec![
+        "src/components/views/campaigns/CampaignsView.tsx".to_string(),
+        "odd/tasks/autonomous-evolution-campaigns.md".to_string(),
+        "src/components/views/campaigns/CampaignsView.test.tsx".to_string(),
+    ];
+    assert!(super::runner::check_diff_guardrails(&ok_files, &forbidden, &scope).is_ok());
+
+    let titlebar_hit = vec!["src/components/TitleBar.tsx".to_string()];
+    assert!(super::runner::check_diff_guardrails(&titlebar_hit, &forbidden, &scope).is_err());
+
+    let out_of_scope = vec!["src/App.tsx".to_string()];
+    assert!(super::runner::check_diff_guardrails(&out_of_scope, &forbidden, &scope).is_err());
+}
+
+#[test]
+fn accept_slice_with_repo_preserves_worktree_on_collision_and_merges_when_clean() {
+    let repo = init_temp_git_repo("accept_merge");
+    let store = TempSqliteCampaignStore::new("accept_merge", Some(repo.clone()));
+    let camp = make_campaign(vec![make_focus("f1", "Repo Slice", 1, 2)]);
+    upsert_campaign_in_conn(&store.conn, &camp).unwrap();
+
+    let slice_id = "slice-accept01";
+    let branch = "auto/evolve-repo-slice-accept01";
+    let wt_path = crate::chat::subagents::provision_campaign_worktree(&repo, branch, slice_id)
+        .expect("provision worktree");
+
+    // Commit a new file on the slice branch
+    fs::write(wt_path.join("feature.txt"), "from slice\n").unwrap();
+    let add_out = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(&wt_path)
+        .args(["add", "feature.txt"])
+        .output()
+        .unwrap();
+    assert!(add_out.status.success());
+    let c_out = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(&wt_path)
+        .args(["commit", "-m", "feat: add feature"])
+        .output()
+        .unwrap();
+    assert!(c_out.status.success());
+
+    let slice = CampaignSlice {
+        id: slice_id.to_string(),
+        campaign_id: camp.id.clone(),
+        focus_id: "f1".to_string(),
+        title: "Add feature".to_string(),
+        summary: "Adds feature.txt".to_string(),
+        status: "ready_for_review".to_string(),
+        branch_name: Some(branch.to_string()),
+        worktree_path: Some(wt_path.to_string_lossy().to_string()),
+        odd_path: None,
+        debate_id: None,
+        debate: None,
+        evidence: Some(EvidenceBundle {
+            odd_path: None,
+            branch_name: Some(branch.to_string()),
+            commit_sha: None,
+            diff_stat: None,
+            gate_verdict: "PASS".to_string(),
+            tier: "tier1".to_string(),
+            verifier_verdict: Some("APPROVE".to_string()),
+            test_summary: None,
+            artifacts: Vec::new(),
+        }),
+        proposal: None,
+        required_guards: Vec::new(),
+        needs_you_item_id: None,
+        needs_you_question: None,
+        active_thread_id: None,
+        review_note: None,
+        created_at_unix_ms: now_ms(),
+        updated_at_unix_ms: now_ms(),
+    };
+    upsert_slice_in_conn(&store.conn, &slice).unwrap();
+
+    // Dirty main checkout with conflicting untracked file -> merge must fail and worktree must stay intact
+    fs::write(repo.join("feature.txt"), "dirty local\n").unwrap();
+    assert!(accept_slice_with_repo(&store.conn, slice_id, Some(&repo)).is_err());
+    assert!(wt_path.exists(), "worktree must be preserved when merge fails");
+
+    // Clean dirty file -> merge succeeds and removes worktree
+    fs::remove_file(repo.join("feature.txt")).unwrap();
+    let accepted = accept_slice_with_repo(&store.conn, slice_id, Some(&repo)).unwrap();
+    assert_eq!(accepted.status, "accepted");
+    assert!(repo.join("feature.txt").is_file());
+    assert!(!wt_path.exists(), "worktree should be cleaned up after successful merge");
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn save_campaign_preserving_external_pause_never_clobbers_paused_status() {
+    let mut store = TempSqliteCampaignStore::new("ext_pause", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+    camp.status = "paused".to_string();
+    camp.pause_reason = Some("Paused by user".to_string());
+    store.save_campaign(&camp).unwrap();
+
+    // Simulate an in-flight stage trying to save `status = "running"`
+    let mut stale_in_flight = camp.clone();
+    stale_in_flight.status = "running".to_string();
+    stale_in_flight.current_stage = "scout".to_string();
+    let saved = super::runner::save_campaign_preserving_external_pause(
+        &mut store,
+        &mut stale_in_flight,
+    )
+    .unwrap();
+    assert!(!saved);
+
+    let persisted = store.get_campaign(&camp.id).unwrap().unwrap();
+    assert_eq!(persisted.status, "paused");
+    assert_eq!(persisted.pause_reason.as_deref(), Some("Paused by user"));
+}
+
+#[test]
+fn reconcile_interrupted_campaigns_recovers_orphaned_inflight_slices() {
+    let store = TempSqliteCampaignStore::new("reconcile_slices", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+    camp.status = "running".to_string();
+    camp.current_stage = "odd_and_build".to_string();
+    camp.current_slice_id = Some("slice-orphan".to_string());
+    upsert_campaign_in_conn(&store.conn, &camp).unwrap();
+
+    let slice = CampaignSlice {
+        id: "slice-orphan".to_string(),
+        campaign_id: camp.id.clone(),
+        focus_id: "f1".to_string(),
+        title: "Orphaned Build".to_string(),
+        summary: String::new(),
+        status: "building".to_string(),
+        branch_name: None,
+        worktree_path: None,
+        odd_path: None,
+        debate_id: None,
+        debate: None,
+        evidence: None,
+        proposal: None,
+        required_guards: Vec::new(),
+        needs_you_item_id: None,
+        needs_you_question: None,
+        active_thread_id: Some("thread-dead".to_string()),
+        review_note: None,
+        created_at_unix_ms: now_ms(),
+        updated_at_unix_ms: now_ms(),
+    };
+    upsert_slice_in_conn(&store.conn, &slice).unwrap();
+
+    let count = reconcile_interrupted_campaigns_in_conn(&store.conn).unwrap();
+    assert_eq!(count, 1);
+
+    let updated_camp = get_campaign_in_conn(&store.conn, &camp.id).unwrap().unwrap();
+    assert_eq!(updated_camp.status, "paused");
+    assert_eq!(updated_camp.current_stage, "idle");
+    assert!(updated_camp.current_slice_id.is_none());
+
+    let updated_slice = get_slice_in_conn(&store.conn, "slice-orphan").unwrap().unwrap();
+    assert_eq!(updated_slice.status, "needs_you");
+    assert!(updated_slice.active_thread_id.is_none());
+    assert!(updated_slice
+        .needs_you_question
+        .as_deref()
+        .unwrap_or("")
+        .contains("Interrupted by app restart during building"));
+}
+
+#[test]
+fn round1_revise_invokes_run_scout_revise_before_round2_rejudge() {
+    struct ReviseExecutor {
+        revise_calls: Mutex<u32>,
+        judge_calls: Mutex<u32>,
+    }
+    impl StageExecutor for ReviseExecutor {
+        fn fetch_quota(&self, _provider_id: &str) -> Option<ProviderQuotaStatus> {
+            Some(make_quota_status(vec![], 90.0))
+        }
+        fn run_scout(
+            &self,
+            _c: &EvolutionCampaign,
+            focus: &FocusCharter,
+            _ws: Option<&Path>,
+        ) -> Result<CandidateProposal, String> {
+            Ok(sample_proposal(&focus.id, "Initial Proposal"))
+        }
+        fn run_scout_revise(
+            &self,
+            _c: &EvolutionCampaign,
+            _focus: &FocusCharter,
+            previous: &CandidateProposal,
+            _objections: &[String],
+            _guards: &[String],
+            _ws: Option<&Path>,
+        ) -> Result<CandidateProposal, String> {
+            *self.revise_calls.lock().unwrap() += 1;
+            let mut revised = previous.clone();
+            revised.title = "Revised Proposal".to_string();
+            Ok(revised)
+        }
+        fn run_judge(
+            &self,
+            _c: &EvolutionCampaign,
+            role: &str,
+            _focus: &FocusCharter,
+            proposal: &CandidateProposal,
+        ) -> Result<DebateJudgeVerdict, String> {
+            let mut cnt = self.judge_calls.lock().unwrap();
+            *cnt += 1;
+            if proposal.title == "Initial Proposal" && role == "skeptic_blast_radius" {
+                Ok(DebateJudgeVerdict {
+                    judge_role: role.to_string(),
+                    verdict: "REVISE".to_string(),
+                    confidence: 0.7,
+                    rationale: "Needs tighter scope".to_string(),
+                    blocking_objections: vec!["Add unit test guard".to_string()],
+                    required_guards: vec!["unit test".to_string()],
+                })
+            } else {
+                Ok(DebateJudgeVerdict {
+                    judge_role: role.to_string(),
+                    verdict: "APPROVE".to_string(),
+                    confidence: 0.9,
+                    rationale: "Revised scope looks solid".to_string(),
+                    blocking_objections: vec![],
+                    required_guards: vec![],
+                })
+            }
+        }
+        fn run_build(
+            &self,
+            _c: &EvolutionCampaign,
+            _f: &FocusCharter,
+            _s: &CampaignSlice,
+            _p: &CandidateProposal,
+            _g: &[String],
+            _fb: Option<&str>,
+            _r: u32,
+            _wt: Option<&Path>,
+        ) -> Result<BuildOutcome, String> {
+            Ok(BuildOutcome {
+                odd_path: None,
+                commit_sha: Some("abc".to_string()),
+                diff_stat: None,
+                summary: "Built".to_string(),
+                needs_you_question: None,
+            })
+        }
+        fn run_verify_and_evidence(
+            &self,
+            _c: &EvolutionCampaign,
+            _f: &FocusCharter,
+            _s: &CampaignSlice,
+            p: &CandidateProposal,
+            _b: &BuildOutcome,
+            _wt: Option<&Path>,
+        ) -> Result<VerifyOutcome, String> {
+            Ok(VerifyOutcome {
+                evidence: EvidenceBundle {
+                    odd_path: None,
+                    branch_name: None,
+                    commit_sha: Some("abc".to_string()),
+                    diff_stat: None,
+                    gate_verdict: "PASS".to_string(),
+                    tier: p.tier.clone(),
+                    verifier_verdict: Some("APPROVE".to_string()),
+                    test_summary: None,
+                    artifacts: vec![],
+                },
+                failure_reason: None,
+            })
+        }
+        fn notify_quota(&self, _: &str, _: &str, _: &str, _: &str, _: f64, _: f64, _: Option<&str>) {}
+        fn park_needs_you(&self, _: &EvolutionCampaign, _: &CampaignSlice, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn on_state_changed(&self, _: &str) {}
+    }
+
+    let mut store = TempSqliteCampaignStore::new("revise_round", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 1)]);
+    camp.execution_mode = "propose_first".to_string();
+    store.save_campaign(&camp).unwrap();
+
+    let exec = ReviseExecutor {
+        revise_calls: Mutex::new(0),
+        judge_calls: Mutex::new(0),
+    };
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    assert_eq!(*exec.revise_calls.lock().unwrap(), 1);
+    assert_eq!(*exec.judge_calls.lock().unwrap(), 4);
+    let slices = store.list_slices(&camp.id).unwrap();
+    assert_eq!(slices[0].title, "Revised Proposal");
+    assert_eq!(slices[0].status, "awaiting_approval");
+}
+
+#[test]
+fn dry_run_mode_halts_cleanly_after_blind_debate_with_zero_builds() {
+    let mut store = TempSqliteCampaignStore::new("dry_run", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 3)]);
+    camp.execution_mode = "autonomous".to_string();
+    camp.dry_run = true;
+    store.save_campaign(&camp).unwrap();
+
+    let mut exec = MockExecutor::new();
+    exec.proposals
+        .push_back(Ok(sample_proposal("f1", "Dry Run Candidate")));
+
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    assert_eq!(*exec.build_calls.lock().unwrap(), 0);
+    let final_camp = store.get_campaign(&camp.id).unwrap().unwrap();
+    assert_eq!(final_camp.status, "completed");
+    let slices = store.list_slices(&camp.id).unwrap();
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].status, "awaiting_approval");
+}
+
+#[test]
+fn media_resolver_serves_valid_evidence_and_rejects_traversal() {
+    let repo = std::env::temp_dir().join(format!(
+        "kite_media_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ev_dir = repo.join(".kite").join("campaigns").join("camp-1").join("slices").join("slice-m1").join("evidence");
+    fs::create_dir_all(&ev_dir).unwrap();
+    let img_path = ev_dir.join("after-1366x840.png");
+    fs::write(&img_path, b"PNGDATA").unwrap();
+    let outside_path = repo.join("secret.txt");
+    fs::write(&outside_path, b"SECRET").unwrap();
+
+    let store = TempSqliteCampaignStore::new("media_jail", Some(repo.clone()));
+    let slice = CampaignSlice {
+        id: "slice-m1".to_string(),
+        campaign_id: "camp-1".to_string(),
+        focus_id: "f1".to_string(),
+        title: "Media Test".to_string(),
+        summary: String::new(),
+        status: "ready_for_review".to_string(),
+        branch_name: None,
+        worktree_path: None,
+        odd_path: None,
+        debate_id: None,
+        debate: None,
+        evidence: Some(EvidenceBundle {
+            odd_path: None,
+            branch_name: None,
+            commit_sha: None,
+            diff_stat: None,
+            gate_verdict: "PASS".to_string(),
+            tier: "tier2".to_string(),
+            verifier_verdict: Some("APPROVE".to_string()),
+            test_summary: None,
+            artifacts: vec![
+                EvidenceArtifact {
+                    kind: "png".to_string(),
+                    label: "After".to_string(),
+                    path: ".kite/campaigns/camp-1/slices/slice-m1/evidence/after-1366x840.png".to_string(),
+                    viewport: Some("1366x840".to_string()),
+                    phase: Some("after".to_string()),
+                },
+                EvidenceArtifact {
+                    kind: "log".to_string(),
+                    label: "Traversal".to_string(),
+                    path: ".kite/campaigns/camp-1/slices/slice-m1/evidence/../../../../../secret.txt".to_string(),
+                    viewport: None,
+                    phase: None,
+                },
+                EvidenceArtifact {
+                    kind: "log".to_string(),
+                    label: "Outside".to_string(),
+                    path: outside_path.to_string_lossy().to_string(),
+                    viewport: None,
+                    phase: None,
+                },
+            ],
+        }),
+        proposal: None,
+        required_guards: Vec::new(),
+        needs_you_item_id: None,
+        needs_you_question: None,
+        active_thread_id: None,
+        review_note: None,
+        created_at_unix_ms: now_ms(),
+        updated_at_unix_ms: now_ms(),
+    };
+    upsert_slice_in_conn(&store.conn, &slice).unwrap();
+
+    let (resolved, mime) = super::media::resolve_campaign_evidence_path_in_conn(
+        &store.conn,
+        "slice-m1",
+        0,
+        Some(&repo),
+        None,
+    )
+    .unwrap();
+    assert_eq!(mime, "image/png");
+    assert_eq!(resolved, fs::canonicalize(&img_path).unwrap());
+
+    assert!(super::media::resolve_campaign_evidence_path_in_conn(
+        &store.conn,
+        "slice-m1",
+        1,
+        Some(&repo),
+        None,
+    )
+    .is_err());
+    assert!(super::media::resolve_campaign_evidence_path_in_conn(
+        &store.conn,
+        "slice-m1",
+        2,
+        Some(&repo),
+        None,
+    )
+    .is_err());
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn load_verified_evidence_snippets_reads_real_lines_and_rejects_traversal() {
+    let repo = std::env::temp_dir().join(format!(
+        "kite_snippets_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("src").join("demo.rs"),
+        "line1\nline2\nfn target() {}\nline4\n",
+    )
+    .unwrap();
+
+    let out = super::debate::load_verified_evidence_snippets(
+        &repo,
+        &[
+            "src/demo.rs:3 - target function".to_string(),
+            "../outside.txt:1".to_string(),
+        ],
+    );
+    assert!(out.contains("fn target() {}"));
+    assert!(!out.contains("outside.txt"));
+
+    let _ = fs::remove_dir_all(&repo);
 }

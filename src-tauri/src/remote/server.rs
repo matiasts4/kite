@@ -1139,6 +1139,125 @@ async fn handle_http_connection(
                 }
             }
         }
+        ("GET" | "HEAD", "/api/v1/campaigns/evidence") => {
+            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
+                .await
+                .is_none()
+            {
+                return;
+            }
+            let Some(slice_id) = parse_query_str(raw_query, "sliceId").filter(|s| !s.trim().is_empty()) else {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "sliceId query parameter is required", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            };
+            let Some(raw_idx) = parse_query_str(raw_query, "artifactIndex") else {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "artifactIndex query parameter is required", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            };
+            let Ok(artifact_index) = raw_idx.trim().parse::<usize>() else {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "artifactIndex must be a non-negative integer", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            };
+            let resolved_res = tokio::task::spawn_blocking(move || {
+                crate::agent_campaigns::media::resolve_campaign_evidence_path(
+                    &slice_id,
+                    artifact_index,
+                )
+            })
+            .await;
+            let Ok(res) = resolved_res else {
+                let _ = write_http(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    Some(json!({ "error": "Evidence resolution failed", "code": "internal_error" })),
+                )
+                .await;
+                return;
+            };
+            let (canon_path, mime_type) = match res {
+                Ok(pair) => pair,
+                Err(msg) => {
+                    let lower = msg.to_ascii_lowercase();
+                    let (status, reason, code) = if lower.contains("not found")
+                        || lower.contains("missing")
+                        || lower.contains("does not exist")
+                        || lower.contains("out of range")
+                    {
+                        (404, "Not Found", "not_found")
+                    } else {
+                        (400, "Bad Request", "invalid_params")
+                    };
+                    let _ = write_http(
+                        &mut stream,
+                        status,
+                        reason,
+                        Some(json!({ "error": msg, "code": code })),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let Ok(mut file) = tokio::fs::File::open(&canon_path).await else {
+                let _ = write_http(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    Some(json!({ "error": "Evidence file not found", "code": "not_found" })),
+                )
+                .await;
+                return;
+            };
+            let Ok(meta) = file.metadata().await else {
+                let _ = write_http(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    Some(json!({ "error": "Failed reading evidence metadata", "code": "internal_error" })),
+                )
+                .await;
+                return;
+            };
+            let is_head = method == "HEAD";
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: {}\r\n\
+                 Content-Length: {}\r\n\
+                 Accept-Ranges: bytes\r\n\
+                 X-Content-Type-Options: nosniff\r\n\
+                 Content-Security-Policy: default-src 'none'\r\n\
+                 Cache-Control: private, max-age=30\r\n\
+                 Access-Control-Allow-Origin: *\r\n\
+                 Connection: close\r\n\r\n",
+                mime_type,
+                meta.len(),
+            );
+            if is_head {
+                let _ = stream.write_all(headers.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            } else {
+                let _ = stream_http_file(&mut stream, &headers, &mut file).await;
+            }
+        }
         ("GET" | "HEAD", "/api/v1/workspace/file/raw") => {
             if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
                 .await

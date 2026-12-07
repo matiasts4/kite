@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, ShieldAlert } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FolderGit2,
+  ShieldAlert,
+} from 'lucide-react';
 import type {
   CampaignSlice,
   DebateRecord,
@@ -11,12 +18,14 @@ export interface CampaignPipelineStripProps {
   campaign: EvolutionCampaign;
   latestDebate?: DebateRecord | null;
   activeSlice?: CampaignSlice | null;
+  onOpenThread?: (threadId: string) => void;
 }
 
 export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
   campaign,
   latestDebate,
   activeSlice,
+  onOpenThread,
 }) => {
   const [debateExpanded, setDebateExpanded] = useState(false);
 
@@ -92,6 +101,27 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
           <div className={`campaigns-quota-fill ${fillTone}`} style={{ width: `${pctFill}%` }} />
         </div>
       </div>
+
+      {(activeSlice?.worktreePath || (activeSlice?.activeThreadId && onOpenThread)) && (
+        <div className="campaigns-live-row">
+          {activeSlice?.worktreePath && (
+            <span className="campaigns-pill" title={activeSlice.worktreePath}>
+              <FolderGit2 size={11} aria-hidden="true" />
+              <span>{activeSlice.worktreePath}</span>
+            </span>
+          )}
+          {activeSlice?.activeThreadId && onOpenThread && (
+            <button
+              type="button"
+              className="secondary-button campaigns-action-btn"
+              onClick={() => onOpenThread(activeSlice.activeThreadId!)}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              <span>Open Live Thread</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {debate && (
         <div className="campaigns-debate-box">

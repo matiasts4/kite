@@ -1,13 +1,14 @@
 use crate::agent_campaigns::debate::{
-    arbitrate_debate_round, build_judge_prompt, build_scout_prompt,
-    format_internal_references_block, is_proposal_suppressed, mine_odd_corpus,
-    parse_candidate_proposal, parse_judge_verdict, CandidateProposal,
+    arbitrate_debate_round, build_judge_prompt, build_scout_prompt, build_scout_revise_prompt,
+    format_internal_references_block, is_proposal_suppressed, load_verified_evidence_snippets,
+    mine_odd_corpus_with_context, parse_candidate_proposal, parse_judge_verdict,
+    CandidateProposal,
 };
 use crate::agent_campaigns::quota_guard::{
     evaluate_quota_budget, is_within_active_hours, provider_id_for_agent, QuotaDecision,
 };
 use crate::agent_campaigns::{
-    effective_execution_mode, emit_campaigns_changed, get_campaign_in_conn,
+    effective_execution_mode, emit_campaigns_changed, get_campaign_in_conn, get_slice_in_conn,
     list_slices_in_conn, now_ms, upsert_campaign_in_conn, upsert_debate_in_conn,
     upsert_slice_in_conn, CampaignQuotaSnapshot, CampaignSlice, DebateJudgeVerdict, DebateRecord,
     EvidenceArtifact, EvidenceBundle, EvolutionCampaign, FocusCharter, TasteRejection,
@@ -19,46 +20,199 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
-static ACTIVE_CAMPAIGNS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+#[derive(Clone)]
+struct ActiveCampaignRun {
+    run_token: u64,
+    stop: Arc<AtomicBool>,
+    active_thread_id: Arc<Mutex<Option<String>>>,
+}
 
-fn active_map() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+static NEXT_RUN_TOKEN: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_CAMPAIGNS: OnceLock<Mutex<HashMap<String, ActiveCampaignRun>>> = OnceLock::new();
+
+fn active_map() -> &'static Mutex<HashMap<String, ActiveCampaignRun>> {
     ACTIVE_CAMPAIGNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn signal_stop_campaign(campaign_id: &str) {
-    if let Ok(map) = active_map().lock() {
-        if let Some(flag) = map.get(campaign_id) {
-            flag.store(true, Ordering::SeqCst);
+    let tid_opt = if let Ok(map) = active_map().lock() {
+        if let Some(entry) = map.get(campaign_id) {
+            entry.stop.store(true, Ordering::SeqCst);
+            entry
+                .active_thread_id
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+        } else {
+            None
         }
+    } else {
+        None
+    };
+    if let Some(tid) = tid_opt {
+        crate::chat::cancel_turn(&tid);
     }
 }
 
-fn register_active_flag(campaign_id: &str) -> Option<Arc<AtomicBool>> {
+fn register_active_flag(campaign_id: &str) -> Option<ActiveCampaignRun> {
     let mut map = active_map().lock().ok()?;
     if let Some(existing) = map.get(campaign_id) {
-        if !existing.load(Ordering::SeqCst) {
+        if !existing.stop.load(Ordering::SeqCst) {
             return None;
         }
     }
-    let flag = Arc::new(AtomicBool::new(false));
-    map.insert(campaign_id.to_string(), flag.clone());
-    Some(flag)
+    let run = ActiveCampaignRun {
+        run_token: NEXT_RUN_TOKEN.fetch_add(1, Ordering::SeqCst),
+        stop: Arc::new(AtomicBool::new(false)),
+        active_thread_id: Arc::new(Mutex::new(None)),
+    };
+    map.insert(campaign_id.to_string(), run.clone());
+    Some(run)
 }
 
-fn unregister_active_flag(campaign_id: &str) {
+fn unregister_active_flag(campaign_id: &str, run_token: u64) {
     if let Ok(mut map) = active_map().lock() {
-        map.remove(campaign_id);
+        if map.get(campaign_id).map(|e| e.run_token) == Some(run_token) {
+            map.remove(campaign_id);
+        }
     }
+}
+
+fn normalize_rel_path(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn is_test_or_odd_or_evidence_path(norm: &str) -> bool {
+    norm.starts_with("odd/tasks/")
+        || norm.starts_with(".kite/campaigns/")
+        || norm.contains(".test.")
+        || norm.contains("_test.")
+        || norm.ends_with("/tests.rs")
+        || norm == "tests.rs"
+}
+
+fn is_ui_file(path: &str) -> bool {
+    let low = path.trim().to_ascii_lowercase();
+    low.ends_with(".tsx") || low.ends_with(".css") || low.ends_with(".jsx") || low.ends_with(".html")
+}
+
+pub fn check_diff_guardrails(
+    changed_files: &[String],
+    forbidden_zones: &[String],
+    scope_paths: &[String],
+) -> Result<(), String> {
+    let mut normalized_zones: Vec<String> = vec!["titlebar.tsx".to_string()];
+    for z in forbidden_zones {
+        let nz = normalize_rel_path(z);
+        if !nz.is_empty() && !nz.contains(' ') {
+            normalized_zones.push(nz);
+        }
+    }
+
+    let normalized_scopes: Vec<String> = scope_paths
+        .iter()
+        .map(|s| {
+            normalize_rel_path(s)
+                .trim_end_matches("/**")
+                .trim_end_matches("/*")
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    for file in changed_files {
+        let nf = normalize_rel_path(file);
+        if nf.is_empty() {
+            continue;
+        }
+        for zone in &normalized_zones {
+            if nf == *zone
+                || nf.starts_with(&format!("{zone}/"))
+                || nf.ends_with(&format!("/{zone}"))
+            {
+                return Err(format!(
+                    "Forbidden zone violation: '{file}' matches protected zone '{zone}'."
+                ));
+            }
+        }
+        if !normalized_scopes.is_empty() && !is_test_or_odd_or_evidence_path(&nf) {
+            let in_scope = normalized_scopes.iter().any(|sc| {
+                nf == *sc || nf.starts_with(&format!("{sc}/"))
+            });
+            if !in_scope {
+                return Err(format!(
+                    "Out-of-scope edit '{file}' outside configured scope_paths ({:?}).",
+                    scope_paths
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn collect_worktree_diff_files(
+    worktree_dir: &Path,
+    base_sha: &str,
+) -> Result<(String, Vec<String>), String> {
+    let head_out = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(worktree_dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|e| format!("Failed to run git rev-parse HEAD: {e}"))?;
+    if !head_out.status.success() {
+        return Err(format!(
+            "git rev-parse HEAD failed: {}",
+            String::from_utf8_lossy(&head_out.stderr).trim()
+        ));
+    }
+    let head_sha = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+
+    let range = format!("{base_sha}..HEAD");
+    let diff_out = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(worktree_dir)
+        .args(["diff", "--name-only", &range])
+        .output()
+        .map_err(|e| format!("Failed to run git diff --name-only: {e}"))?;
+    if !diff_out.status.success() {
+        return Err(format!(
+            "git diff --name-only failed: {}",
+            String::from_utf8_lossy(&diff_out.stderr).trim()
+        ));
+    }
+    let files = String::from_utf8_lossy(&diff_out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Ok((head_sha, files))
 }
 
 pub fn validate_evidence_verdict(
     tier: &str,
     gate_verdict: &str,
     verifier_verdict: Option<&str>,
+) -> Result<(), String> {
+    validate_evidence_verdict_full(tier, gate_verdict, verifier_verdict, false, &[])
+}
+
+pub fn validate_evidence_verdict_full(
+    tier: &str,
+    gate_verdict: &str,
+    verifier_verdict: Option<&str>,
+    requires_visual_pair: bool,
+    artifacts: &[EvidenceArtifact],
 ) -> Result<(), String> {
     let gate = gate_verdict.trim().to_ascii_uppercase();
     if gate == "FAILED" || gate == "INCOMPLETE" || gate.is_empty() {
@@ -78,6 +232,11 @@ pub fn validate_evidence_verdict(
         if v != "APPROVE" {
             return Err(format!("Post-build independent verifier returned '{ver}'."));
         }
+    }
+    if requires_visual_pair && !has_before_after_visual_pair(artifacts) {
+        return Err(format!(
+            "UI {norm_tier} slice requires both 'before' and 'after' visual evidence artifacts."
+        ));
     }
     Ok(())
 }
@@ -128,6 +287,17 @@ pub trait StageExecutor {
         focus: &FocusCharter,
         workspace_dir: Option<&Path>,
     ) -> Result<CandidateProposal, String>;
+    fn run_scout_revise(
+        &self,
+        _campaign: &EvolutionCampaign,
+        _focus: &FocusCharter,
+        previous: &CandidateProposal,
+        _objections: &[String],
+        _required_guards: &[String],
+        _workspace_dir: Option<&Path>,
+    ) -> Result<CandidateProposal, String> {
+        Ok(previous.clone())
+    }
     fn run_judge(
         &self,
         campaign: &EvolutionCampaign,
@@ -176,12 +346,42 @@ pub trait StageExecutor {
 
 pub struct LiveStageExecutor {
     pub agents_root: PathBuf,
+    pub active_thread_slot: Option<Arc<Mutex<Option<String>>>>,
 }
 
 impl Default for LiveStageExecutor {
     fn default() -> Self {
         Self {
             agents_root: crate::agent_mind::agents_root(),
+            active_thread_slot: None,
+        }
+    }
+}
+
+struct ActiveThreadGuard {
+    slot: Option<Arc<Mutex<Option<String>>>>,
+    slice_id: Option<String>,
+    campaign_id: String,
+}
+
+impl Drop for ActiveThreadGuard {
+    fn drop(&mut self) {
+        if let Some(ref slot) = self.slot {
+            if let Ok(mut g) = slot.lock() {
+                *g = None;
+            }
+        }
+        if let Some(ref sid) = self.slice_id {
+            if let Ok(conn) = db_connection().lock() {
+                if let Ok(Some(mut s)) = get_slice_in_conn(&conn, sid) {
+                    if s.active_thread_id.is_some() {
+                        s.active_thread_id = None;
+                        s.updated_at_unix_ms = now_ms();
+                        let _ = upsert_slice_in_conn(&conn, &s);
+                    }
+                }
+            }
+            emit_campaigns_changed(&self.campaign_id);
         }
     }
 }
@@ -190,6 +390,7 @@ impl LiveStageExecutor {
     fn run_agent_turn(
         &self,
         campaign: &EvolutionCampaign,
+        slice_id: Option<&str>,
         title: &str,
         prompt: String,
         worktree_dir: Option<&Path>,
@@ -225,6 +426,8 @@ impl LiveStageExecutor {
             if let Some(mode) = ag.default_mode.as_deref().filter(|s| !s.trim().is_empty()) {
                 patch["mode"] = json!(mode);
             }
+        }
+        if let Some(ref ag) = agent {
             if let Some(model) = ag.default_model.as_deref().filter(|s| !s.trim().is_empty()) {
                 patch["model"] = json!(model);
             }
@@ -246,6 +449,27 @@ impl LiveStageExecutor {
             }
             crate::persist::persist();
         }
+
+        if let Some(ref slot) = self.active_thread_slot {
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(thread_id.clone());
+            }
+        }
+        if let Some(sid) = slice_id {
+            if let Ok(conn) = db_connection().lock() {
+                if let Ok(Some(mut s)) = get_slice_in_conn(&conn, sid) {
+                    s.active_thread_id = Some(thread_id.clone());
+                    s.updated_at_unix_ms = now_ms();
+                    let _ = upsert_slice_in_conn(&conn, &s);
+                }
+            }
+            emit_campaigns_changed(&campaign.id);
+        }
+        let _guard = ActiveThreadGuard {
+            slot: self.active_thread_slot.clone(),
+            slice_id: slice_id.map(ToString::to_string),
+            campaign_id: campaign.id.clone(),
+        };
 
         let started = crate::chat::start_turn(
             &thread_id,
@@ -273,7 +497,7 @@ impl LiveStageExecutor {
 impl StageExecutor for LiveStageExecutor {
     fn fetch_quota(&self, provider_id: &str) -> Option<ProviderQuotaStatus> {
         let val = crate::quota::service::get_subscription_quotas_direct(
-            Some(json!({ "providers": [provider_id], "force": false })),
+            Some(json!({ "providers": [provider_id], "force": true })),
             Some(false),
         );
         val.get(provider_id)
@@ -286,13 +510,48 @@ impl StageExecutor for LiveStageExecutor {
         focus: &FocusCharter,
         workspace_dir: Option<&Path>,
     ) -> Result<CandidateProposal, String> {
+        let existing_slices = db_connection()
+            .lock()
+            .ok()
+            .and_then(|conn| list_slices_in_conn(&conn, Some(&campaign.id), None).ok())
+            .unwrap_or_default();
         let corpus = workspace_dir
-            .map(|dir| mine_odd_corpus(dir, focus, &campaign.taste_rejections))
+            .map(|dir| {
+                mine_odd_corpus_with_context(
+                    dir,
+                    focus,
+                    &campaign.taste_rejections,
+                    &existing_slices,
+                )
+            })
             .unwrap_or_default();
         let prompt = build_scout_prompt(campaign, focus, &corpus);
         let raw = self.run_agent_turn(
             campaign,
+            None,
             &format!("Campaign Scout: {} · {}", campaign.name, focus.title),
+            prompt,
+            workspace_dir,
+            true,
+        )?;
+        parse_candidate_proposal(&raw, &focus.id)
+    }
+
+    fn run_scout_revise(
+        &self,
+        campaign: &EvolutionCampaign,
+        focus: &FocusCharter,
+        previous: &CandidateProposal,
+        objections: &[String],
+        required_guards: &[String],
+        workspace_dir: Option<&Path>,
+    ) -> Result<CandidateProposal, String> {
+        let prompt =
+            build_scout_revise_prompt(campaign, focus, previous, objections, required_guards);
+        let raw = self.run_agent_turn(
+            campaign,
+            None,
+            &format!("Campaign Scout Revise: {} · {}", campaign.name, focus.title),
             prompt,
             workspace_dir,
             true,
@@ -307,9 +566,23 @@ impl StageExecutor for LiveStageExecutor {
         focus: &FocusCharter,
         proposal: &CandidateProposal,
     ) -> Result<DebateJudgeVerdict, String> {
-        let prompt = build_judge_prompt(role, focus, proposal, &proposal.code_snippets);
+        let ws_dir = campaign
+            .workspace_id
+            .as_deref()
+            .and_then(|ws| crate::agent_playbooks::resolve_workspace_dir(Some(ws)));
+        let disk_snippets = ws_dir
+            .as_deref()
+            .map(|dir| load_verified_evidence_snippets(dir, &proposal.problem_evidence))
+            .unwrap_or_default();
+        let snippets = if disk_snippets.is_empty() {
+            proposal.code_snippets.as_str()
+        } else {
+            disk_snippets.as_str()
+        };
+        let prompt = build_judge_prompt(role, focus, proposal, snippets);
         let raw = self.run_agent_turn(
             campaign,
+            None,
             &format!("Blind Judge ({role}): {}", proposal.title),
             prompt,
             None,
@@ -365,16 +638,64 @@ impl StageExecutor for LiveStageExecutor {
             fix_section
         );
 
+        let base_sha = worktree_dir.and_then(|wt| {
+            crate::hidden_exec::hidden_command("git")
+                .arg("-C")
+                .arg(wt)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
         let raw = self.run_agent_turn(
             campaign,
+            Some(&slice.id),
             &format!("Campaign Build: {}", proposal.title),
             prompt,
             worktree_dir,
             false,
         )?;
         let json_text = super::debate::extract_json_payload(&raw);
-        if let Ok(parsed) = serde_json::from_str::<BuildOutcome>(&json_text) {
-            return Ok(parsed);
+        let parsed = serde_json::from_str::<BuildOutcome>(&json_text).ok();
+        if let Some(ref p) = parsed {
+            if p.needs_you_question
+                .as_deref()
+                .map(|q| !q.trim().is_empty())
+                .unwrap_or(false)
+            {
+                return Ok(p.clone());
+            }
+        }
+
+        if let (Some(wt), Some(base)) = (worktree_dir, base_sha.as_deref()) {
+            let (head_sha, changed) = collect_worktree_diff_files(wt, base)?;
+            if head_sha == base || changed.is_empty() {
+                return Err(format!(
+                    "Build produced 0 new commits ahead of base SHA ({base})."
+                ));
+            }
+            if let Some(mut p) = parsed {
+                p.commit_sha = Some(head_sha);
+                if p.diff_stat.is_none() {
+                    p.diff_stat = read_worktree_git_evidence(wt).1;
+                }
+                return Ok(p);
+            }
+            let (_, stat) = read_worktree_git_evidence(wt);
+            return Ok(BuildOutcome {
+                odd_path: slice.odd_path.clone(),
+                commit_sha: Some(head_sha),
+                diff_stat: stat,
+                summary: raw.chars().take(600).collect(),
+                needs_you_question: None,
+            });
+        }
+
+        if let Some(p) = parsed {
+            return Ok(p);
         }
 
         // Fallback: inspect actual git state in worktree if model responded with prose.
@@ -440,6 +761,7 @@ impl StageExecutor for LiveStageExecutor {
 
         let raw = self.run_agent_turn(
             campaign,
+            Some(&slice.id),
             &format!("Campaign Verifier: {}", proposal.title),
             prompt,
             worktree_dir,
@@ -482,13 +804,82 @@ impl StageExecutor for LiveStageExecutor {
             );
         }
 
-        let failure_reason = match validate_evidence_verdict(
-            &bundle.tier,
-            &bundle.gate_verdict,
-            bundle.verifier_verdict.as_deref(),
-        ) {
-            Ok(()) => None,
-            Err(err) => Some(parsed.failure_reason.unwrap_or(err)),
+        let mut deterministic_err: Option<String> = None;
+        let mut requires_visual_pair = false;
+
+        if let Some(wt) = worktree_dir {
+            if let Ok((_, changed_files)) = collect_worktree_diff_files(wt, "HEAD~1") {
+                if let Err(err) = check_diff_guardrails(
+                    &changed_files,
+                    &focus.forbidden_zones,
+                    &focus.scope_paths,
+                ) {
+                    deterministic_err = Some(err);
+                } else {
+                    let norm_tier = bundle.tier.trim().to_ascii_lowercase();
+                    requires_visual_pair = matches!(norm_tier.as_str(), "tier2" | "tier3")
+                        && changed_files.iter().any(|f| is_ui_file(f));
+                }
+            }
+
+            if deterministic_err.is_none() {
+                let sanitizer = wt.join(".kite").join("sanitizer").join("audit-references.mjs");
+                if sanitizer.is_file() {
+                    let out = crate::hidden_exec::hidden_command("node")
+                        .current_dir(wt)
+                        .args([".kite/sanitizer/audit-references.mjs", "--check"])
+                        .output();
+                    match out {
+                        Ok(o) if o.status.success() => {}
+                        Ok(o) => {
+                            let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                            let stdout_msg = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            deterministic_err = Some(format!(
+                                "Clean-room reference audit failed: {}",
+                                if msg.is_empty() { stdout_msg } else { msg }
+                            ));
+                        }
+                        Err(e) => {
+                            deterministic_err = Some(format!(
+                                "Failed to execute clean-room reference audit: {e}"
+                            ));
+                        }
+                    }
+                }
+            }
+
+            if deterministic_err.is_none() {
+                for art in &bundle.artifacts {
+                    let p = Path::new(art.path.trim());
+                    let exists = if p.is_absolute() {
+                        p.is_file()
+                    } else {
+                        wt.join(p).is_file()
+                    };
+                    if !exists {
+                        deterministic_err = Some(format!(
+                            "Referenced evidence artifact does not exist on disk: '{}'.",
+                            art.path
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let failure_reason = if let Some(err) = deterministic_err {
+            Some(err)
+        } else {
+            match validate_evidence_verdict_full(
+                &bundle.tier,
+                &bundle.gate_verdict,
+                bundle.verifier_verdict.as_deref(),
+                requires_visual_pair,
+                &bundle.artifacts,
+            ) {
+                Ok(()) => None,
+                Err(err) => Some(parsed.failure_reason.unwrap_or(err)),
+            }
         };
 
         Ok(VerifyOutcome {
@@ -566,11 +957,17 @@ fn read_worktree_git_evidence(wt_dir: &Path) -> (Option<String>, Option<String>)
 }
 
 pub fn spawn_campaign_loop(campaign_id: String) {
-    let Some(cancel_flag) = register_active_flag(&campaign_id) else {
+    let Some(active_run) = register_active_flag(&campaign_id) else {
         return;
     };
+    let cancel_flag = active_run.stop.clone();
+    let run_token = active_run.run_token;
+    let active_thread_slot = active_run.active_thread_id.clone();
     std::thread::spawn(move || {
-        let executor = LiveStageExecutor::default();
+        let executor = LiveStageExecutor {
+            agents_root: crate::agent_mind::agents_root(),
+            active_thread_slot: Some(active_thread_slot),
+        };
         let res = {
             // Each stage updates SQLite briefly without holding the lock across turns.
             run_campaign_loop_with_db(&campaign_id, &cancel_flag, &executor)
@@ -578,17 +975,162 @@ pub fn spawn_campaign_loop(campaign_id: String) {
         if let Err(err) = res {
             if let Ok(conn) = db_connection().lock() {
                 if let Ok(Some(mut c)) = get_campaign_in_conn(&conn, &campaign_id) {
-                    c.status = "failed".to_string();
-                    c.pause_reason = Some(err);
-                    c.current_stage = "idle".to_string();
-                    c.updated_at_unix_ms = now_ms();
-                    let _ = upsert_campaign_in_conn(&conn, &c);
+                    if c.status != "paused" && c.status != "stopped" {
+                        c.status = "failed".to_string();
+                        c.pause_reason = Some(err);
+                        c.current_stage = "idle".to_string();
+                        c.updated_at_unix_ms = now_ms();
+                        let _ = upsert_campaign_in_conn(&conn, &c);
+                    }
                 }
             }
             emit_campaigns_changed(&campaign_id);
         }
-        unregister_active_flag(&campaign_id);
+        unregister_active_flag(&campaign_id, run_token);
     });
+}
+
+/// Checks DB campaign status before saving so an exiting stage never overwrites
+/// an external `"paused"` or `"stopped"` transition back to `"running"`.
+pub fn save_campaign_preserving_external_pause(
+    store: &mut dyn CampaignStore,
+    campaign: &mut EvolutionCampaign,
+) -> Result<bool, String> {
+    if let Some(db_c) = store.get_campaign(&campaign.id)? {
+        if db_c.status == "paused" || db_c.status == "stopped" {
+            campaign.status = db_c.status;
+            campaign.pause_reason = db_c.pause_reason;
+            return Ok(false);
+        }
+    }
+    store.save_campaign(campaign)?;
+    Ok(true)
+}
+
+fn emit_lifecycle_event_and_notification(
+    campaign: &EvolutionCampaign,
+    slice: &CampaignSlice,
+    event_kind: &str,
+    remote_event: &str,
+    title: &str,
+    body_text: &str,
+    waiting_for_input: bool,
+) {
+    let dedup = format!("{}:{}:{}", campaign.id, event_kind, slice.id);
+    let _ = crate::notifications::upsert_campaign_lifecycle_notification(
+        &dedup,
+        &campaign.id,
+        &campaign.name,
+        event_kind,
+        title,
+        body_text,
+        waiting_for_input,
+    );
+    crate::remote::publish_remote_event(
+        remote_event,
+        json!({
+            "campaignId": campaign.id,
+            "campaignName": campaign.name,
+            "sliceId": slice.id,
+            "sliceTitle": slice.title,
+            "status": slice.status,
+            "waitingForInput": waiting_for_input,
+        }),
+    );
+}
+
+fn check_and_apply_quota_guard(
+    campaign: &mut EvolutionCampaign,
+    executor: &dyn StageExecutor,
+    store: &mut dyn CampaignStore,
+) -> Result<bool, String> {
+    let provider_id = provider_id_for_agent(&campaign.agent_id);
+    let live_quota = executor.fetch_quota(&provider_id);
+    let mut snapshot = campaign.quota_snapshot.clone().unwrap_or_else(|| {
+        CampaignQuotaSnapshot {
+            provider_id: provider_id.clone(),
+            ..Default::default()
+        }
+    });
+    match evaluate_quota_budget(&campaign.quota_policy, &mut snapshot, live_quota.as_ref()) {
+        QuotaDecision::Warn {
+            delta,
+            threshold,
+            window_name,
+        } => {
+            let dedup = format!(
+                "{}:warn:{}:{}",
+                campaign.id,
+                snapshot.resets_at.as_deref().unwrap_or("cycle"),
+                threshold as i64
+            );
+            executor.notify_quota(
+                &dedup,
+                &campaign.id,
+                &campaign.name,
+                "warning",
+                delta,
+                threshold,
+                window_name.as_deref(),
+            );
+            crate::remote::publish_remote_event(
+                "campaign.quota_alert",
+                json!({
+                    "campaignId": campaign.id,
+                    "campaignName": campaign.name,
+                    "level": "warning",
+                    "delta": delta,
+                    "threshold": threshold,
+                    "windowName": window_name,
+                }),
+            );
+        }
+        QuotaDecision::Pause {
+            reason,
+            delta,
+            threshold,
+            window_name,
+        } => {
+            let dedup = format!(
+                "{}:pause:{}:{}",
+                campaign.id,
+                snapshot.resets_at.as_deref().unwrap_or("cycle"),
+                threshold as i64
+            );
+            executor.notify_quota(
+                &dedup,
+                &campaign.id,
+                &campaign.name,
+                "paused",
+                delta,
+                threshold,
+                window_name.as_deref(),
+            );
+            crate::remote::publish_remote_event(
+                "campaign.quota_alert",
+                json!({
+                    "campaignId": campaign.id,
+                    "campaignName": campaign.name,
+                    "level": "paused",
+                    "delta": delta,
+                    "threshold": threshold,
+                    "windowName": window_name,
+                    "reason": reason,
+                }),
+            );
+            campaign.quota_snapshot = Some(snapshot);
+            campaign.status = "paused".to_string();
+            campaign.pause_reason = Some(reason);
+            campaign.current_stage = "idle".to_string();
+            campaign.updated_at_unix_ms = now_ms();
+            store.save_campaign(campaign)?;
+            executor.on_state_changed(&campaign.id);
+            return Ok(false);
+        }
+        QuotaDecision::Allow => {}
+    }
+    campaign.quota_snapshot = Some(snapshot);
+    Ok(true)
 }
 
 fn run_campaign_loop_with_db(
@@ -688,69 +1230,9 @@ pub fn run_campaign_loop_with_store(
         }
 
         // Quota budget check
-        let provider_id = provider_id_for_agent(&campaign.agent_id);
-        let live_quota = executor.fetch_quota(&provider_id);
-        let mut snapshot = campaign.quota_snapshot.clone().unwrap_or_else(|| {
-            CampaignQuotaSnapshot {
-                provider_id: provider_id.clone(),
-                ..Default::default()
-            }
-        });
-        match evaluate_quota_budget(&campaign.quota_policy, &mut snapshot, live_quota.as_ref()) {
-            QuotaDecision::Warn {
-                delta,
-                threshold,
-                window_name,
-            } => {
-                let dedup = format!(
-                    "{}:warn:{}:{}",
-                    campaign.id,
-                    snapshot.resets_at.as_deref().unwrap_or("cycle"),
-                    threshold as i64
-                );
-                executor.notify_quota(
-                    &dedup,
-                    &campaign.id,
-                    &campaign.name,
-                    "warning",
-                    delta,
-                    threshold,
-                    window_name.as_deref(),
-                );
-            }
-            QuotaDecision::Pause {
-                reason,
-                delta,
-                threshold,
-                window_name,
-            } => {
-                let dedup = format!(
-                    "{}:pause:{}:{}",
-                    campaign.id,
-                    snapshot.resets_at.as_deref().unwrap_or("cycle"),
-                    threshold as i64
-                );
-                executor.notify_quota(
-                    &dedup,
-                    &campaign.id,
-                    &campaign.name,
-                    "paused",
-                    delta,
-                    threshold,
-                    window_name.as_deref(),
-                );
-                campaign.quota_snapshot = Some(snapshot);
-                campaign.status = "paused".to_string();
-                campaign.pause_reason = Some(reason);
-                campaign.current_stage = "idle".to_string();
-                campaign.updated_at_unix_ms = now_ms();
-                store.save_campaign(&campaign)?;
-                executor.on_state_changed(campaign_id);
-                return Ok(());
-            }
-            QuotaDecision::Allow => {}
+        if !check_and_apply_quota_guard(&mut campaign, executor, store)? {
+            return Ok(());
         }
-        campaign.quota_snapshot = Some(snapshot);
 
         let existing_slices = store.list_slices(campaign_id)?;
         let ws_paths = store.workspace_repo_root(campaign.workspace_id.as_deref());
@@ -814,12 +1296,18 @@ pub fn run_campaign_loop_with_store(
                         .iter()
                         .any(|s| s.status == "awaiting_approval");
                     if any_awaiting {
-                        campaign.status = "paused".to_string();
+                        campaign.status = if campaign.dry_run {
+                            "completed".to_string()
+                        } else {
+                            "paused".to_string()
+                        };
                         campaign.current_stage = "idle".to_string();
                         campaign.current_focus_id = None;
-                        campaign.pause_reason = Some(
-                            "Proposals awaiting your approval in Campaigns.".to_string(),
-                        );
+                        campaign.pause_reason = Some(if campaign.dry_run {
+                            "Dry-run completed: proposals generated and parked for review.".to_string()
+                        } else {
+                            "Proposals awaiting your approval in Campaigns.".to_string()
+                        });
                     } else {
                         campaign.status = "completed".to_string();
                         campaign.current_stage = "idle".to_string();
@@ -827,7 +1315,9 @@ pub fn run_campaign_loop_with_store(
                         campaign.pause_reason = None;
                     }
                     campaign.updated_at_unix_ms = now_ms();
-                    store.save_campaign(&campaign)?;
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
                     executor.on_state_changed(campaign_id);
                     return Ok(());
                 };
@@ -836,7 +1326,9 @@ pub fn run_campaign_loop_with_store(
                 if focus.completed_slices >= focus.target_slices_max {
                     campaign.focuses[focus_idx].status = "solid".to_string();
                     campaign.updated_at_unix_ms = now_ms();
-                    store.save_campaign(&campaign)?;
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
                     executor.on_state_changed(campaign_id);
                     continue;
                 }
@@ -845,7 +1337,9 @@ pub fn run_campaign_loop_with_store(
                 campaign.current_focus_id = Some(focus.id.clone());
                 campaign.current_stage = "scout".to_string();
                 campaign.updated_at_unix_ms = now_ms();
-                store.save_campaign(&campaign)?;
+                if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                    return Ok(());
+                }
                 executor.on_state_changed(campaign_id);
 
                 // STAGE 1: SCOUT
@@ -855,17 +1349,24 @@ pub fn run_campaign_loop_with_store(
                         campaign.consecutive_failures += 1;
                         campaign.pause_reason = Some(format!("Scout stage failed: {err}"));
                         campaign.updated_at_unix_ms = now_ms();
-                        store.save_campaign(&campaign)?;
+                        if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                            return Ok(());
+                        }
                         executor.on_state_changed(campaign_id);
                         continue;
                     }
                 };
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
 
                 if proposal.focus_solid {
                     campaign.focuses[focus_idx].status = "solid".to_string();
                     campaign.current_stage = "idle".to_string();
                     campaign.updated_at_unix_ms = now_ms();
-                    store.save_campaign(&campaign)?;
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
                     executor.on_state_changed(campaign_id);
                     continue;
                 }
@@ -881,7 +1382,9 @@ pub fn run_campaign_loop_with_store(
                 {
                     campaign.consecutive_failures += 1;
                     campaign.updated_at_unix_ms = now_ms();
-                    store.save_campaign(&campaign)?;
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
                     continue;
                 }
 
@@ -906,6 +1409,8 @@ pub fn run_campaign_loop_with_store(
                     proposal: Some(proposal.clone()),
                     required_guards: Vec::new(),
                     needs_you_item_id: None,
+                    needs_you_question: None,
+                    active_thread_id: None,
                     review_note: None,
                     created_at_unix_ms: now_ms(),
                     updated_at_unix_ms: now_ms(),
@@ -913,18 +1418,37 @@ pub fn run_campaign_loop_with_store(
                 campaign.current_slice_id = Some(slice_id.clone());
                 campaign.current_stage = "blind_debate".to_string();
                 store.save_slice(&slice)?;
-                store.save_campaign(&campaign)?;
+                if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                    return Ok(());
+                }
                 executor.on_state_changed(campaign_id);
 
                 // STAGE 2: BLIND DEBATE (max 1 revision round)
                 let mut final_decision = "REJECT";
                 let mut last_debate: Option<DebateRecord> = None;
                 let mut required_guards = Vec::new();
+                let mut judge_stage_failed: Option<String> = None;
                 for round in 1..=2u32 {
                     let judge_a =
-                        executor.run_judge(&campaign, "product_value", &focus, &proposal)?;
-                    let judge_b =
-                        executor.run_judge(&campaign, "skeptic_blast_radius", &focus, &proposal)?;
+                        match executor.run_judge(&campaign, "product_value", &focus, &proposal) {
+                            Ok(v) => v,
+                            Err(err) => {
+                                judge_stage_failed = Some(err);
+                                break;
+                            }
+                        };
+                    let judge_b = match executor.run_judge(
+                        &campaign,
+                        "skeptic_blast_radius",
+                        &focus,
+                        &proposal,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            judge_stage_failed = Some(err);
+                            break;
+                        }
+                    };
                     let decision = arbitrate_debate_round(round, &judge_a, &judge_b);
                     required_guards = judge_a
                         .required_guards
@@ -952,11 +1476,48 @@ pub fn run_campaign_loop_with_store(
                             .chain(judge_b.blocking_objections)
                             .collect();
                         if !objections.is_empty() {
-                            proposal.non_goals.extend(objections);
+                            proposal.non_goals.extend(objections.clone());
+                        }
+                        match executor.run_scout_revise(
+                            &campaign,
+                            &focus,
+                            &proposal,
+                            &objections,
+                            &required_guards,
+                            ws_dir,
+                        ) {
+                            Ok(revised) => {
+                                proposal = revised;
+                                slice.title = proposal.title.clone();
+                                slice.summary = proposal.proposed_change.clone();
+                                slice.proposal = Some(proposal.clone());
+                            }
+                            Err(err) => {
+                                judge_stage_failed =
+                                    Some(format!("Scout revision stage failed: {err}"));
+                                break;
+                            }
                         }
                         continue;
                     }
                     break;
+                }
+
+                if let Some(err) = judge_stage_failed {
+                    slice.status = "debate_rejected".to_string();
+                    slice.review_note = Some(err.clone());
+                    slice.updated_at_unix_ms = now_ms();
+                    store.save_slice(&slice)?;
+                    campaign.consecutive_failures += 1;
+                    campaign.pause_reason = Some(format!("Debate stage failed: {err}"));
+                    campaign.current_stage = "idle".to_string();
+                    campaign.current_slice_id = None;
+                    campaign.updated_at_unix_ms = now_ms();
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
+                    executor.on_state_changed(campaign_id);
+                    continue;
                 }
 
                 if let Some(ref deb) = last_debate {
@@ -986,13 +1547,16 @@ pub fn run_campaign_loop_with_store(
                     campaign.current_stage = "idle".to_string();
                     campaign.current_slice_id = None;
                     campaign.updated_at_unix_ms = now_ms();
-                    store.save_campaign(&campaign)?;
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
                     executor.on_state_changed(campaign_id);
                     continue;
                 }
 
-                // Propose-first gate: park approved proposal before worktree provisioning or build spend
-                if effective_execution_mode(&campaign, &focus) == "propose_first" {
+                // Propose-first or dry-run gate: park approved proposal before worktree provisioning or build spend
+                if campaign.dry_run || effective_execution_mode(&campaign, &focus) == "propose_first"
+                {
                     slice.status = "awaiting_approval".to_string();
                     slice.branch_name = None;
                     slice.updated_at_unix_ms = now_ms();
@@ -1001,13 +1565,35 @@ pub fn run_campaign_loop_with_store(
                     campaign.current_stage = "idle".to_string();
                     campaign.current_slice_id = None;
                     campaign.updated_at_unix_ms = now_ms();
-                    store.save_campaign(&campaign)?;
+                    if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                        return Ok(());
+                    }
+                    emit_lifecycle_event_and_notification(
+                        &campaign,
+                        &slice,
+                        "campaignProposalReady",
+                        "campaign.proposal_ready",
+                        &format!("Proposal ready: {}", slice.title),
+                        &format!(
+                            "Campaign '{}' has a debated proposal awaiting approval.",
+                            campaign.name
+                        ),
+                        true,
+                    );
                     executor.on_state_changed(campaign_id);
                     continue;
                 }
 
                 (focus_idx, focus, slice, proposal, required_guards, branch_name)
             };
+
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // Re-evaluate quota right before ODD_AND_BUILD so a single slice cannot blow past 20%.
+        if !check_and_apply_quota_guard(&mut campaign, executor, store)? {
+            return Ok(());
+        }
 
         let slice_id = slice.id.clone();
 
@@ -1029,11 +1615,16 @@ pub fn run_campaign_loop_with_store(
         let mut verified_bundle: Option<EvidenceBundle> = None;
 
         for round in 0..=2u32 {
+            if cancel_flag.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             slice.status = "building".to_string();
             slice.updated_at_unix_ms = now_ms();
             campaign.current_stage = "odd_and_build".to_string();
             store.save_slice(&slice)?;
-            store.save_campaign(&campaign)?;
+            if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                return Ok(());
+            }
             executor.on_state_changed(campaign_id);
 
             let build_res = executor.run_build(
@@ -1068,7 +1659,9 @@ pub fn run_campaign_loop_with_store(
             campaign.current_stage = "verify_and_evidence".to_string();
             slice.updated_at_unix_ms = now_ms();
             store.save_slice(&slice)?;
-            store.save_campaign(&campaign)?;
+            if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                return Ok(());
+            }
             executor.on_state_changed(campaign_id);
 
             match executor.run_verify_and_evidence(
@@ -1129,7 +1722,21 @@ pub fn run_campaign_loop_with_store(
             campaign.current_stage = "idle".to_string();
             campaign.current_slice_id = None;
             campaign.updated_at_unix_ms = now_ms();
-            store.save_campaign(&campaign)?;
+            if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                return Ok(());
+            }
+            emit_lifecycle_event_and_notification(
+                &campaign,
+                &slice,
+                "campaignSliceReady",
+                "campaign.slice_ready",
+                &format!("Ready for review: {}", slice.title),
+                &format!(
+                    "Campaign '{}' finished verifying slice '{}' for morning review.",
+                    campaign.name, slice.title
+                ),
+                true,
+            );
             executor.on_state_changed(campaign_id);
         } else {
             let reason = parked_reason
@@ -1144,7 +1751,8 @@ pub fn run_campaign_loop_with_store(
             }
             slice.status = "needs_you".to_string();
             slice.needs_you_item_id = item_id;
-            slice.review_note = Some(reason);
+            slice.needs_you_question = Some(reason.clone());
+            slice.review_note = Some(reason.clone());
             slice.updated_at_unix_ms = now_ms();
             store.save_slice(&slice)?;
 
@@ -1152,7 +1760,18 @@ pub fn run_campaign_loop_with_store(
             campaign.current_stage = "idle".to_string();
             campaign.current_slice_id = None;
             campaign.updated_at_unix_ms = now_ms();
-            store.save_campaign(&campaign)?;
+            if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                return Ok(());
+            }
+            emit_lifecycle_event_and_notification(
+                &campaign,
+                &slice,
+                "campaignNeedsYou",
+                "campaign.needs_you",
+                &format!("Needs your input: {}", slice.title),
+                &reason,
+                true,
+            );
             executor.on_state_changed(campaign_id);
         }
     }
@@ -1173,6 +1792,9 @@ fn select_next_focus_index_with_slices(
             .iter()
             .filter(|s| s.focus_id == f.id && s.status == "awaiting_approval")
             .count() as u32;
+        if campaign.dry_run && awaiting_count >= 1 {
+            continue;
+        }
         if f.completed_slices + awaiting_count >= f.target_slices_max {
             continue;
         }

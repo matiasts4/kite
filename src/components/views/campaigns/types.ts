@@ -63,6 +63,7 @@ export function createEmptyCampaignDraft(
     agentId: defaultAgentId,
     workspaceId: defaultWorkspaceId ?? null,
     executionMode: 'autonomous',
+    dryRun: false,
     quotaPolicy: createDefaultQuotaPolicy(),
     focuses: [createEmptyFocus(1)],
   };

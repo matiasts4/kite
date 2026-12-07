@@ -1,4 +1,5 @@
 pub mod debate;
+pub mod media;
 pub mod quota_guard;
 pub mod runner;
 #[cfg(test)]
@@ -141,6 +142,8 @@ pub struct CampaignQuotaSnapshot {
     pub slices_in_cycle: u32,
     #[serde(default)]
     pub warned: bool,
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -162,6 +165,8 @@ pub struct EvolutionCampaign {
     pub workspace_id: Option<String>,
     #[serde(default = "default_execution_mode")]
     pub execution_mode: String,
+    #[serde(default)]
+    pub dry_run: bool,
     #[serde(default = "default_campaign_status")]
     pub status: String,
     #[serde(default)]
@@ -303,6 +308,10 @@ pub struct CampaignSlice {
     #[serde(default)]
     pub needs_you_item_id: Option<String>,
     #[serde(default)]
+    pub needs_you_question: Option<String>,
+    #[serde(default)]
+    pub active_thread_id: Option<String>,
+    #[serde(default)]
     pub review_note: Option<String>,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
@@ -351,39 +360,54 @@ pub fn upsert_campaign_in_conn(
 ) -> Result<(), String> {
     ensure_schema_on(conn)?;
     let data = serde_json::to_string(campaign).map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT INTO agent_campaigns (id, agent_id, status, data, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(id) DO UPDATE SET
-            agent_id = excluded.agent_id,
-            status = excluded.status,
-            data = excluded.data,
-            updated_at = excluded.updated_at",
-        params![
-            campaign.id,
-            campaign.agent_id,
-            campaign.status,
-            data,
-            campaign.updated_at_unix_ms
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| format!("Failed to begin campaign upsert transaction: {e}"))?;
 
-    conn.execute(
-        "DELETE FROM campaign_focuses WHERE campaign_id = ?1",
-        params![campaign.id],
-    )
-    .map_err(|e| e.to_string())?;
-    for focus in &campaign.focuses {
-        let fdata = serde_json::to_string(focus).map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(), String> {
         conn.execute(
-            "INSERT INTO campaign_focuses (id, campaign_id, priority, status, data)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![focus.id, campaign.id, focus.priority, focus.status, fdata],
+            "INSERT INTO agent_campaigns (id, agent_id, status, data, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                agent_id = excluded.agent_id,
+                status = excluded.status,
+                data = excluded.data,
+                updated_at = excluded.updated_at",
+            params![
+                campaign.id,
+                campaign.agent_id,
+                campaign.status,
+                data,
+                campaign.updated_at_unix_ms
+            ],
         )
         .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "DELETE FROM campaign_focuses WHERE campaign_id = ?1",
+            params![campaign.id],
+        )
+        .map_err(|e| e.to_string())?;
+        for focus in &campaign.focuses {
+            let fdata = serde_json::to_string(focus).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO campaign_focuses (id, campaign_id, priority, status, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![focus.id, campaign.id, focus.priority, focus.status, fdata],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+
+    match res {
+        Ok(()) => conn
+            .execute_batch("COMMIT;")
+            .map_err(|e| format!("Failed to commit campaign upsert transaction: {e}")),
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(err)
+        }
     }
-    Ok(())
 }
 
 pub fn get_campaign_in_conn(
@@ -428,16 +452,29 @@ pub fn list_campaigns_in_conn(
 
 pub fn delete_campaign_in_conn(conn: &Connection, campaign_id: &str) -> Result<(), String> {
     ensure_schema_on(conn)?;
-    for sql in [
-        "DELETE FROM campaign_debates WHERE campaign_id = ?1",
-        "DELETE FROM campaign_slices WHERE campaign_id = ?1",
-        "DELETE FROM campaign_focuses WHERE campaign_id = ?1",
-        "DELETE FROM agent_campaigns WHERE id = ?1",
-    ] {
-        conn.execute(sql, params![campaign_id])
-            .map_err(|e| e.to_string())?;
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| format!("Failed to begin campaign delete transaction: {e}"))?;
+    let res = (|| -> Result<(), String> {
+        for sql in [
+            "DELETE FROM campaign_debates WHERE campaign_id = ?1",
+            "DELETE FROM campaign_slices WHERE campaign_id = ?1",
+            "DELETE FROM campaign_focuses WHERE campaign_id = ?1",
+            "DELETE FROM agent_campaigns WHERE id = ?1",
+        ] {
+            conn.execute(sql, params![campaign_id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn
+            .execute_batch("COMMIT;")
+            .map_err(|e| format!("Failed to commit campaign delete transaction: {e}")),
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(err)
+        }
     }
-    Ok(())
 }
 
 pub fn upsert_slice_in_conn(conn: &Connection, slice: &CampaignSlice) -> Result<(), String> {
@@ -532,7 +569,8 @@ pub fn get_slice_in_conn(
 }
 
 /// Pauses stale `"running"` campaigns left behind after an unclean app shutdown,
-/// preserving exact stage checkpoints so the user can resume cleanly.
+/// preserving exact stage checkpoints so the user can resume cleanly, and recovers
+/// orphaned in-flight slices (`debating`, `building`, `verifying`) into `needs_you`.
 pub fn reconcile_interrupted_campaigns_in_conn(conn: &Connection) -> Result<usize, String> {
     let mut campaigns = list_campaigns_in_conn(conn, None)?;
     let mut count = 0usize;
@@ -540,6 +578,8 @@ pub fn reconcile_interrupted_campaigns_in_conn(conn: &Connection) -> Result<usiz
     for c in campaigns.iter_mut() {
         if c.status == "running" {
             c.status = "paused".to_string();
+            c.current_stage = default_stage();
+            c.current_slice_id = None;
             c.pause_reason = Some(
                 "Interrupted by app restart — stage checkpoint preserved; ready to resume."
                     .to_string(),
@@ -547,6 +587,21 @@ pub fn reconcile_interrupted_campaigns_in_conn(conn: &Connection) -> Result<usiz
             c.updated_at_unix_ms = now;
             upsert_campaign_in_conn(conn, c)?;
             count += 1;
+        }
+    }
+    let mut slices = list_slices_in_conn(conn, None, None)?;
+    for s in slices.iter_mut() {
+        if matches!(s.status.as_str(), "debating" | "building" | "verifying") {
+            let prev_stage = s.status.clone();
+            let diag = format!(
+                "Interrupted by app restart during {prev_stage}. Retry or discard this slice."
+            );
+            s.status = "needs_you".to_string();
+            s.active_thread_id = None;
+            s.needs_you_question = Some(diag.clone());
+            s.review_note = Some(diag);
+            s.updated_at_unix_ms = now;
+            upsert_slice_in_conn(conn, s)?;
         }
     }
     Ok(count)
@@ -566,6 +621,10 @@ pub fn emit_campaigns_changed(campaign_id: &str) {
             json!({ "campaignId": campaign_id }),
         );
     }
+    crate::remote::publish_remote_event(
+        "campaign.updated",
+        json!({ "campaignId": campaign_id }),
+    );
 }
 
 fn req_str(req: &Value, camel: &str, snake: &str) -> Option<String> {
@@ -586,6 +645,8 @@ struct SaveCampaignPayload {
     workspace_id: Option<String>,
     #[serde(default)]
     execution_mode: Option<String>,
+    #[serde(default, alias = "dry_run")]
+    dry_run: Option<bool>,
     #[serde(default)]
     quota_policy: Option<CampaignQuotaPolicy>,
     #[serde(default)]
@@ -658,6 +719,10 @@ pub fn save_campaign_in_conn(conn: &Connection, req: &Value) -> Result<Evolution
         agent_id: payload.agent_id.trim().to_string(),
         workspace_id: payload.workspace_id.filter(|s| !s.trim().is_empty()),
         execution_mode,
+        dry_run: payload
+            .dry_run
+            .or_else(|| existing.as_ref().map(|c| c.dry_run))
+            .unwrap_or(false),
         status: existing
             .as_ref()
             .map(|c| c.status.clone())
@@ -751,18 +816,19 @@ pub fn accept_slice_with_repo(
         .ok_or_else(|| "Slice has no campaign branch to merge.".to_string())?
         .to_string();
 
-    if let Some(root) = repo_root {
-        if let Some(wt_str) = slice.worktree_path.as_deref() {
-            let wt_path = Path::new(wt_str);
-            if wt_path.exists() {
-                crate::chat::subagents::remove_campaign_worktree(root, wt_path, false)?;
-            }
+    let root = repo_root.ok_or_else(|| {
+        "Workspace repository root not found for slice merge.".to_string()
+    })?;
+    let merge_sha = crate::chat::subagents::merge_campaign_branch_into_current(root, &branch)?;
+    if let Some(wt_str) = slice.worktree_path.as_deref() {
+        let wt_path = Path::new(wt_str);
+        if wt_path.exists() {
+            let _ = crate::chat::subagents::remove_campaign_worktree(root, wt_path, false);
         }
-        let merge_sha = crate::chat::subagents::merge_campaign_branch_into_current(root, &branch)?;
-        let _ = crate::chat::subagents::delete_campaign_branch(root, &branch);
-        if let Some(ev) = slice.evidence.as_mut() {
-            ev.commit_sha = Some(merge_sha);
-        }
+    }
+    let _ = crate::chat::subagents::delete_campaign_branch(root, &branch);
+    if let Some(ev) = slice.evidence.as_mut() {
+        ev.commit_sha = Some(merge_sha);
     }
 
     slice.worktree_path = None;
@@ -857,6 +923,35 @@ pub fn delete_agent_campaign(request: Option<Value>) -> Result<Value, String> {
         .or_else(|| req_str(&req, "id", "id"))
         .ok_or_else(|| "campaignId is required.".to_string())?;
     runner::signal_stop_campaign(&cid);
+
+    let (ws_id, slices) = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let ws = get_campaign_in_conn(&conn, &cid)?
+            .and_then(|c| c.workspace_id);
+        let slices = list_slices_in_conn(&conn, Some(&cid), None)?;
+        (ws, slices)
+    };
+
+    if let Some(root) = ws_id
+        .as_deref()
+        .and_then(|ws| crate::agent_playbooks::resolve_workspace_dir(Some(ws)))
+        .and_then(|dir| crate::chat::subagents::resolve_git_repo_root(&dir))
+    {
+        for s in &slices {
+            if let Some(wt_str) = s.worktree_path.as_deref() {
+                let wt_path = Path::new(wt_str);
+                if wt_path.exists() {
+                    let _ = crate::chat::subagents::remove_campaign_worktree(&root, wt_path, true);
+                }
+            }
+            if let Some(branch) = s.branch_name.as_deref() {
+                if branch.starts_with("auto/evolve-") {
+                    let _ = crate::chat::subagents::delete_campaign_branch(&root, branch);
+                }
+            }
+        }
+    }
+
     {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
         delete_campaign_in_conn(&conn, &cid)?;

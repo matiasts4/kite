@@ -106,6 +106,24 @@ fn ensure_realtime_event_bridge(rt: &RemoteGatewayRuntime) {
             );
         });
     }
+    for (tauri_event, remote_event) in [
+        ("kite:agent-campaigns-changed", "campaign.updated"),
+        ("kite:agent-suggestions-changed", "agent.suggestions_updated"),
+        ("kite:agent-items-changed", "agent.items_updated"),
+    ] {
+        let bus = Arc::clone(&rt.events);
+        let _id = app.listen(tauri_event, move |ev| {
+            let payload = serde_json::from_str::<Value>(ev.payload())
+                .unwrap_or_else(|_| Value::String(ev.payload().to_string()));
+            bus.publish(remote_event, payload);
+        });
+    }
+}
+
+pub fn publish_remote_event(event: &str, payload: Value) {
+    if let Some(rt) = RUNTIME.get() {
+        rt.events.publish(event, payload);
+    }
 }
 
 impl RemoteGatewayRuntime {

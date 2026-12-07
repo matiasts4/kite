@@ -3015,4 +3015,22 @@ fn swarm_v2_benchmark_before_vs_after() {
     );
 }
 
+#[test]
+fn classify_failure_kind_ignores_quota_keywords_inside_malformed_function_call_payload() {
+    let malformed = "A response attempt was discarded because it contained an improperly formatted function call: Malformed function call: call:default_api:call_mcp_tool{Arguments:{content: \"fetch_quota 429 rate limit resource_exhausted\"}}";
+    assert_eq!(
+        super::state::classify_failure_kind(malformed),
+        "error",
+        "malformed tool call payload containing quota/429 must not trigger swarm quota failover"
+    );
+    assert_eq!(
+        super::state::classify_failure_kind("HTTP 429 rate limit exceeded"),
+        "quota"
+    );
+    assert_eq!(
+        super::state::classify_failure_kind("Individual quota reached. Resets in 12h."),
+        "quota"
+    );
+}
+
 

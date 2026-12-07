@@ -717,3 +717,48 @@ fn available_commands_update_emits_commands_only_when_non_empty() {
         }]
     );
 }
+
+#[test]
+fn malformed_function_call_payload_keywords_do_not_misclassify_as_usage_limit_or_auth() {
+    let malformed_with_quota = "A response attempt was discarded because it contained an improperly formatted function call: Malformed function call: call:default_api:call_mcp_tool{Arguments:{content: \"LiveStageExecutor::fetch_quota passes force: false, rate limit, sign in, login, unauthorized, usage: foo\"}}\nPlease use a properly formatted function call\nRetries remaining: 3";
+    let failure = classify_turn_failure(Some(1), malformed_with_quota, "antigravity")
+        .expect("malformed function call must still produce a failure");
+    match failure {
+        TurnFailure::ProcessError { message, .. } => {
+            assert!(
+                message.to_ascii_lowercase().contains("malformed function call")
+                    || message.to_ascii_lowercase().contains("improperly formatted function call"),
+                "expected malformed function call summary, got: {message}"
+            );
+            assert!(
+                !message.contains("fetch_quota"),
+                "dumped raw tool payload must be stripped from the banner message: {message}"
+            );
+        }
+        other => panic!(
+            "malformed function call mentioning quota/login in tool args must classify as ProcessError, got {other:?}"
+        ),
+    }
+
+    // Differential check: genuine quota & auth failures must keep their exact classification.
+    assert!(matches!(
+        classify_turn_failure(
+            Some(1),
+            "Individual quota reached. Resets in 129h9m59s.",
+            "antigravity"
+        ),
+        Some(TurnFailure::UsageLimit { .. })
+    ));
+    assert!(matches!(
+        classify_turn_failure(
+            Some(1),
+            "API error (attempt 5): RESOURCE_EXHAUSTED: rate limit exceeded",
+            "antigravity"
+        ),
+        Some(TurnFailure::UsageLimit { .. })
+    ));
+    assert!(matches!(
+        classify_turn_failure(Some(1), "authentication required: please sign in", "antigravity"),
+        Some(TurnFailure::AuthRequired { .. })
+    ));
+}

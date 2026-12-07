@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { Workspace } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
+import { AgentLearningPanel } from './AgentLearningPanel';
 import './agent-home.css';
 import {
   AgentHomeSnapshot,
@@ -266,6 +267,8 @@ export interface AgentMemoryTabProps {
   successMessage?: string | null;
   onWrite?: (args: WriteAgentMemoryArgs) => Promise<boolean | void>;
   onMindUpdated?: (mind: AgentMindSnapshot) => void;
+  initialView?: 'notes' | 'soul' | 'topics' | 'packs' | 'learned';
+  onOpenThread?: (threadId: string) => void;
 }
 
 export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
@@ -292,9 +295,13 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   successMessage: successMessageProp = null,
   onWrite: onWriteProp,
   onMindUpdated: onMindUpdatedProp,
+  initialView,
+  onOpenThread: onOpenThreadProp,
 }) => {
   const [internalTarget, setInternalTarget] = useState<MemoryTarget>('memory');
-  const [memoryRoomView, setMemoryRoomView] = useState<'notes' | 'soul' | 'topics' | 'packs'>('notes');
+  const [memoryRoomView, setMemoryRoomView] = useState<'notes' | 'soul' | 'topics' | 'packs' | 'learned'>(
+    initialView ?? 'notes',
+  );
   const [newNoteText, setNewNoteText] = useState<string>('');
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState<boolean>(false);
   const [searchFilter, setSearchFilter] = useState<string>('');
@@ -436,6 +443,12 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setTopicBusy(false);
     }
   }, [effectiveAgentId]);
+
+  useEffect(() => {
+    if (initialView) {
+      setMemoryRoomView(initialView);
+    }
+  }, [initialView]);
 
   useEffect(() => {
     if (memoryRoomView === 'soul' && effectiveAgentId) {
@@ -1323,6 +1336,19 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                 </span>
               ) : null}
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              tabIndex={memoryRoomView === 'learned' ? 0 : -1}
+              aria-selected={memoryRoomView === 'learned'}
+              className={memoryRoomView === 'learned' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => setMemoryRoomView('learned')}
+            >
+              <span className="ui-tab__label" data-label="Learned">
+                Learned
+              </span>
+            </button>
           </div>
 
           {memoryRoomView === 'notes' ? (
@@ -1774,6 +1800,28 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               ) : null}
             </form>
           </div>
+        </div>
+      ) : memoryRoomView === 'learned' ? (
+        <div className="agent-memory__room" id="agent-learned-room" role="tabpanel">
+          <AgentLearningPanel
+            agentId={effectiveAgentId}
+            agentName={effectiveAgentName}
+            workspaceId={workspaceIdProp}
+            readOnly={readOnlyProp}
+            onOpenThread={onOpenThreadProp}
+            onMindChanged={() => {
+              if (effectiveAgentId) {
+                void loadAgentMind(effectiveAgentId)
+                  .then((snapshot) => {
+                    setLocalMind(snapshot);
+                    onMindUpdatedProp?.(snapshot);
+                  })
+                  .catch((err) => {
+                    console.warn('[AgentMemoryTab] Failed to refresh mind after learning update:', err);
+                  });
+              }
+            }}
+          />
         </div>
       ) : (
         <>

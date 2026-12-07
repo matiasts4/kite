@@ -608,7 +608,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read", "add", "search", "forget_fact", "write_topic", "list_topics"],
+                        "enum": ["read", "add", "search", "forget_fact", "write_topic", "list_topics", "list_learned"],
                         "description": "Memory operation."
                     },
                     "target": {
@@ -641,7 +641,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 200,
-                        "description": "Maximum matching lines to return (for action='search')."
+                        "description": "Maximum matching lines or learned entries to return (for action='search' or 'list_learned')."
                     }
                 },
                 "required": ["action"]
@@ -649,7 +649,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_agent_items",
-            "description": "List, create, update, or answer per-agent work items and structured Needs You decision prompts.",
+            "description": "List, create, update, or answer per-agent work items and structured Needs You decision prompts. Reserve status='needs_you' for macro decisions only (major feature proposals, architectural forks, destructive/push gates, or missing prerequisites)—never for routine tool calls or re-asking delegation permissions. Write all user-facing fields (title, description, question, options) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -685,7 +685,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_agent_suggest",
-            "description": "List, emit, or dismiss proactive Look-Around suggestions for an agent.",
+            "description": "List, emit, or dismiss proactive Look-Around suggestions for an agent. Write all user-facing fields (title, why, ask) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -5060,8 +5060,111 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
                     }
                 }
+                "list_learned" => {
+                    let Some(aid) = agent_id else {
+                        return tool_result("kite_memory action='list_learned' requires agent_id.", true);
+                    };
+                    let clean_aid = aid.trim();
+                    if clean_aid.is_empty()
+                        || clean_aid.len() > 128
+                        || clean_aid == "."
+                        || clean_aid == ".."
+                        || clean_aid.contains("..")
+                        || clean_aid.contains('/')
+                        || clean_aid.contains('\\')
+                        || clean_aid.contains(':')
+                    {
+                        return tool_result("agent_data_unsafe: Invalid agent_id for list_learned.", true);
+                    }
+                    let limit = args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.clamp(1, 200) as usize);
+                    let path = crate::agent_mind::agents_root()
+                        .join(clean_aid)
+                        .join("learned.json");
+                    let store_val: Value = match std::fs::symlink_metadata(&path) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => json!({}),
+                        Err(err) => {
+                            return tool_result(format!("agent_data_unreadable: {err}"), true);
+                        }
+                        Ok(meta) if !meta.file_type().is_file() => {
+                            return tool_result("agent_data_unsafe: learned.json is not a regular file.", true);
+                        }
+                        Ok(_) => match std::fs::read_to_string(&path) {
+                            Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|_| json!({})),
+                            Err(err) => {
+                                return tool_result(format!("agent_data_unreadable: {err}"), true);
+                            }
+                        },
+                    };
+                    let mut entries = store_val
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    entries.sort_by(|a, b| {
+                        let ap = a.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                        let bp = b.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                        let al = a.get("lastSeenAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
+                        let bl = b.get("lastSeenAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
+                        bp.cmp(&ap).then_with(|| bl.cmp(&al))
+                    });
+                    let mut active_count = 0usize;
+                    let mut pending_review_count = 0usize;
+                    let mut dismissed_count = 0usize;
+                    let mut from_odd_count = 0usize;
+                    let mut from_prompt_count = 0usize;
+                    let mut from_manual_count = 0usize;
+                    let mut pinned_count = 0usize;
+                    let mut recent_entries: Vec<Value> = Vec::new();
+                    for entry in &entries {
+                        let status = entry.get("status").and_then(Value::as_str).unwrap_or("");
+                        match status {
+                            "active" => {
+                                active_count += 1;
+                                if recent_entries.len() < 3 {
+                                    recent_entries.push(entry.clone());
+                                }
+                            }
+                            "pending_review" => pending_review_count += 1,
+                            "dismissed" => dismissed_count += 1,
+                            _ => {}
+                        }
+                        if status != "dismissed" {
+                            match entry.get("sourceKind").and_then(Value::as_str).unwrap_or("") {
+                                "odd" => from_odd_count += 1,
+                                "prompt" => from_prompt_count += 1,
+                                "manual" => from_manual_count += 1,
+                                _ => {}
+                            }
+                            if entry.get("pinned").and_then(Value::as_bool).unwrap_or(false) {
+                                pinned_count += 1;
+                            }
+                        }
+                    }
+                    let summary = json!({
+                        "agentId": clean_aid,
+                        "activeCount": active_count,
+                        "pendingReviewCount": pending_review_count,
+                        "dismissedCount": dismissed_count,
+                        "fromOddCount": from_odd_count,
+                        "fromPromptCount": from_prompt_count,
+                        "fromManualCount": from_manual_count,
+                        "pinnedCount": pinned_count,
+                        "lastOddSyncUnixMs": store_val.get("lastOddSyncUnixMs").cloned().unwrap_or(Value::Null),
+                        "recentEntries": recent_entries,
+                    });
+                    if let Some(max) = limit {
+                        entries.truncate(max);
+                    }
+                    tool_result(
+                        json!({ "agentId": clean_aid, "entries": entries, "summary": summary }).to_string(),
+                        false,
+                    )
+                }
                 other => tool_result(
-                    format!("Unknown kite_memory action '{other}'. Expected: read, add, search, forget_fact, write_topic, list_topics."),
+                    format!("Unknown kite_memory action '{other}'. Expected: read, add, search, forget_fact, write_topic, list_topics, list_learned."),
                     true,
                 ),
             }
@@ -8422,6 +8525,20 @@ mod tests {
         assert!(mem_actions.iter().any(|v| v.as_str() == Some("forget_fact")));
         assert!(mem_actions.iter().any(|v| v.as_str() == Some("write_topic")));
         assert!(mem_actions.iter().any(|v| v.as_str() == Some("list_topics")));
+        assert!(mem_actions.iter().any(|v| v.as_str() == Some("list_learned")));
+
+        let bad_mem = call_tool_with(
+            "kite_memory",
+            &json!({ "action": "list_learned" }),
+            &|_argv: &[String]| -> (i32, String) { (0, "{}".to_string()) },
+        );
+        assert_eq!(bad_mem["isError"], true);
+        let ok_mem = call_tool_with(
+            "kite_memory",
+            &json!({ "action": "list_learned", "agent_id": uuid::Uuid::new_v4().to_string(), "limit": 5 }),
+            &|_argv: &[String]| -> (i32, String) { (0, "{}".to_string()) },
+        );
+        assert_eq!(ok_mem["isError"], false);
 
         for tool_name in ["kite_agent_items", "kite_agent_suggest"] {
             let def = defs

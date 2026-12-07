@@ -3,9 +3,14 @@ use crate::agent_mind::home::{
     list_agent_memory_topics_at, load_agent_soul_at, read_agent_memory_topic_at,
     write_agent_memory_topic_at, write_agent_soul_at, MAX_MEMORY_TOPICS, MAX_TOPIC_BYTES,
 };
+use crate::agent_mind::learning::{
+    emit_agent_learning_updated, get_agent_learning_summary_at,
+    list_agent_learnings_with_workspaces_at, now_unix_ms, resolve_agent_bound_workspace_ids,
+    review_agent_learning_at, sync_odd_learnings_in_roots_at,
+};
 use crate::agent_mind::memory::{
-    find_similar_memory_entries, load_agent_mind_at, memory_path, sync_agent_instructions,
-    update_memory_meta_at, write_agent_memory_at,
+    find_similar_memory_entries, load_agent_mind_at, memory_path, resolve_agent_workspace_roots,
+    sync_agent_instructions, update_memory_meta_at, write_agent_memory_at,
 };
 use crate::agent_mind::skills::{
     capture_skill_from_chat_at, discover_available_skills_at, load_agent_skill_at,
@@ -451,5 +456,144 @@ pub fn compute_agent_mind_turn_delta(request: Value) -> Result<Value, AgentMindE
     let delta = compute_agent_mind_turn_delta_at(&agents_root(), agent_id, record_snapshot)?;
     serde_json::to_value(delta).map_err(|_| {
         AgentMindError::new("agent_data_failed", "Could not serialize turn delta.")
+    })
+}
+
+#[tauri::command]
+pub fn list_agent_learnings(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let bound_ws_ids = resolve_agent_bound_workspace_ids(agent_id);
+    let (entries, summary) =
+        list_agent_learnings_with_workspaces_at(&agents_root(), agent_id, &bound_ws_ids)?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "agentId": agent_id,
+        "entries": entries,
+        "summary": summary,
+    }))
+}
+
+#[tauri::command]
+pub fn sync_agent_odd_learnings(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let force = req.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let workspace_id = req
+        .get("workspaceId")
+        .or_else(|| req.get("workspace_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut workspace_roots = Vec::new();
+    if let Some(ws_id) = workspace_id {
+        if let Some(path) = crate::persist::workspace_path(ws_id) {
+            let pb = PathBuf::from(path);
+            if pb.is_dir() {
+                workspace_roots.push(pb);
+            }
+        } else {
+            let pb = PathBuf::from(ws_id);
+            if pb.is_dir() {
+                workspace_roots.push(pb);
+            }
+        }
+    }
+    if workspace_roots.is_empty() {
+        let agent_opt = crate::persist::agents()
+            .lock()
+            .ok()
+            .and_then(|list| list.iter().find(|a| a.id == agent_id).cloned());
+        workspace_roots = resolve_agent_workspace_roots(agent_opt.as_ref(), agent_id);
+    }
+
+    let root = agents_root();
+    let report = sync_odd_learnings_in_roots_at(&root, agent_id, &workspace_roots, force)?;
+    if report.added_count > 0 || report.updated_count > 0 {
+        let _ = sync_agent_instructions(&root, agent_id);
+    }
+    let bound_ws_ids = resolve_agent_bound_workspace_ids(agent_id);
+    let (entries, summary) =
+        list_agent_learnings_with_workspaces_at(&root, agent_id, &bound_ws_ids)?;
+    if report.added_count > 0 || report.updated_count > 0 {
+        emit_agent_learning_updated(agent_id, &summary);
+    }
+    Ok(json!({
+        "schemaVersion": 1,
+        "agentId": agent_id,
+        "syncedFiles": report.synced_files,
+        "skippedFiles": report.skipped_files,
+        "addedCount": report.added_count,
+        "updatedCount": report.updated_count,
+        "entries": entries,
+        "summary": summary,
+    }))
+}
+
+#[tauri::command]
+pub fn review_agent_learning(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let learning_id = req
+        .get("learningId")
+        .or_else(|| req.get("learning_id"))
+        .or_else(|| req.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let action = req
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let bound_ws_ids = resolve_agent_bound_workspace_ids(agent_id);
+    let (entry, summary) = review_agent_learning_at(
+        &agents_root(),
+        agent_id,
+        learning_id,
+        action,
+        &bound_ws_ids,
+        now_unix_ms(),
+    )?;
+    emit_agent_learning_updated(agent_id, &summary);
+    Ok(json!({
+        "ok": true,
+        "agentId": agent_id,
+        "entry": entry,
+        "summary": summary,
+    }))
+}
+
+#[tauri::command]
+pub fn get_agent_learning_summary(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let bound_ws_ids = resolve_agent_bound_workspace_ids(agent_id);
+    let summary = get_agent_learning_summary_at(&agents_root(), agent_id, &bound_ws_ids)?;
+    serde_json::to_value(summary).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize learning summary.")
     })
 }

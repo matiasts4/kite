@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -17,11 +17,16 @@ import {
 } from 'lucide-react';
 import { invokeCommand } from '../../../lib/ipc/core';
 import { loadAgentSoul } from '../../../lib/ipc/agentHome';
+import {
+  getAgentLearningSummary,
+  type AgentLearningSummary,
+} from '../../../lib/ipc/agentLearning';
 import type { AgentItemsRailSummary } from '../../../lib/ipc/agentItems';
 import type { AgentSuggestion } from '../../../lib/ipc/agentSuggestions';
 import type { AgentProfile, Workspace } from '../../../types';
 import { formatAgentPurpose } from '../../sidebar/types';
 import { AgentItemsPanel } from './AgentItemsPanel';
+import { formatLearningSourceLabel } from './AgentLearningPanel';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { getEngineDisplayName } from './engineMetadata';
 import {
@@ -32,6 +37,7 @@ import {
   type KnowledgePackSnapshot,
 } from './types';
 import './agent-hub.css';
+import './agent-home.css';
 
 export type AgentControlPanelTab = 'items' | 'suggestions' | 'overview';
 
@@ -59,6 +65,7 @@ export interface AgentControlPanelProps {
   onItemsSummaryChange?: (summary: AgentItemsRailSummary) => void;
   onStartSuggestionInChat?: (suggestion: AgentSuggestion) => void | Promise<void>;
   onOpenModule: (module: AgentControlPanelModule) => void;
+  onInspectLearnings?: () => void;
   onOpenRoutines?: () => void;
   onOpenDryRunEval: () => void;
   onOpenBundleModal: () => void;
@@ -109,12 +116,24 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
   onItemsSummaryChange,
   onStartSuggestionInChat,
   onOpenModule,
+  onInspectLearnings,
   onOpenRoutines,
   onOpenDryRunEval,
   onOpenBundleModal,
 }) => {
   const [soulSnapshot, setSoulSnapshot] = useState<AgentHomeSnapshot | null>(null);
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState<KnowledgePackSnapshot | null>(null);
+  const [learningSummary, setLearningSummary] = useState<AgentLearningSummary | null>(null);
+
+  const loadLearningSummary = useCallback(async () => {
+    if (!agent.id) return null;
+    try {
+      return await getAgentLearningSummary(agent.id);
+    } catch (err) {
+      console.warn('[AgentControlPanel] Failed to load learning summary:', err);
+      return null;
+    }
+  }, [agent.id]);
 
   useEffect(() => {
     if (activeTab !== 'overview' || !agent.id) return;
@@ -130,11 +149,13 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
         console.warn('[AgentControlPanel] Failed to load knowledge packs:', err);
         return null;
       }),
+      loadLearningSummary(),
     ])
-      .then(([soul, packs]) => {
+      .then(([soul, packs, learnings]) => {
         if (!active) return;
         setSoulSnapshot(soul);
         setKnowledgeSnapshot(packs);
+        setLearningSummary(learnings);
       })
       .catch((err) => {
         console.warn('[AgentControlPanel] Overview context refresh failed:', err);
@@ -142,7 +163,35 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
     return () => {
       active = false;
     };
-  }, [activeTab, agent.id]);
+  }, [activeTab, agent.id, loadLearningSummary]);
+
+  useEffect(() => {
+    if (activeTab !== 'overview' || !agent.id) return;
+    let active = true;
+    const refreshLearnings = (targetId?: string) => {
+      if (targetId && targetId !== agent.id) return;
+      void loadLearningSummary().then((summary) => {
+        if (active && summary) {
+          setLearningSummary(summary);
+        }
+      });
+    };
+    const onLearningUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
+      refreshLearnings(detail?.agentId);
+    };
+    const onTurnSettled = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ agentId?: string; profileId?: string }>).detail;
+      refreshLearnings(detail?.agentId || detail?.profileId);
+    };
+    window.addEventListener('kite:agent-learning-updated', onLearningUpdated);
+    window.addEventListener('kite:agent-turn-settled', onTurnSettled);
+    return () => {
+      active = false;
+      window.removeEventListener('kite:agent-learning-updated', onLearningUpdated);
+      window.removeEventListener('kite:agent-turn-settled', onTurnSettled);
+    };
+  }, [activeTab, agent.id, loadLearningSummary]);
 
   const displayName = (profile?.id === agent.id && profile.name) || agent.name;
   const rawBrief =
@@ -422,6 +471,61 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                   <span className="agent-overview-soul__preview">{soulPreview}</span>
                 </button>
               ) : null}
+            </section>
+
+            <section className="agent-overview-card" aria-label="What this agent learned">
+              <div className="agent-overview-card__head">
+                <span className="agent-overview-card__eyebrow">
+                  <Sparkles size={12} aria-hidden="true" />
+                  What This Agent Learned
+                </span>
+              </div>
+              <p className="agent-overview-learnings__counts" data-testid="overview-learnings-counts">
+                {`${learningSummary?.fromOddCount ?? 0} from ODDs · ${learningSummary?.fromPromptCount ?? 0} from prompts · ${learningSummary?.pendingReviewCount ?? 0} pending`}
+              </p>
+              {(() => {
+                const topLearnings = (learningSummary?.recentEntries ?? [])
+                  .filter((entry) => entry.status === 'active' || entry.pinned)
+                  .sort((a, b) => Number(b.pinned) - Number(a.pinned))
+                  .slice(0, 3);
+                if (topLearnings.length === 0) {
+                  return (
+                    <p className="agent-overview-fallback">
+                      No active learnings yet — sync ODDs or share preferences in chat.
+                    </p>
+                  );
+                }
+                return (
+                  <ul className="agent-overview-learnings__list">
+                    {topLearnings.map((entry) => (
+                      <li key={entry.id} className="agent-overview-learnings__item">
+                        <div className="agent-overview-learnings__item-head">
+                          <span
+                            className={`agent-overview-learnings__source agent-overview-learnings__source--${entry.sourceKind}`}
+                            title={entry.sourceRef}
+                          >
+                            {formatLearningSourceLabel(entry)}
+                          </span>
+                          {entry.pinned ? (
+                            <span className="agent-overview-chip__tag">Pinned</span>
+                          ) : null}
+                        </div>
+                        <span className="agent-overview-learnings__text">
+                          {entry.summary || entry.text}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                );
+              })()}
+              <button
+                type="button"
+                className="agent-overview-learnings__inspect-btn"
+                onClick={() => (onInspectLearnings ? onInspectLearnings() : onOpenModule('memory'))}
+              >
+                <span>Inspect learnings</span>
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
             </section>
 
             <section className="agent-overview-card" aria-label="Workspaces and places">

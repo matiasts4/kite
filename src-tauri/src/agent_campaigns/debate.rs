@@ -6,6 +6,269 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path};
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OddTasteProfile {
+    pub open_tasks: Vec<String>,
+    pub dislike_signals: Vec<String>,
+    pub preference_signals: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaggedOddSignal {
+    pub text: String,
+    pub summary: String,
+    pub category: String,
+    pub source_ref: String,
+    pub confidence: String,
+}
+
+const ODD_DISLIKE_MARKERS: &[&str] = &[
+    "no me gustó",
+    "no me gusto",
+    "no me convence",
+    "descartada",
+    "quitar",
+    "borrar",
+    "borrá",
+    "feo",
+    "evitar",
+    "no quiero",
+    "don't like",
+    "avoid",
+    "remove",
+];
+
+const ODD_PREFERENCE_MARKERS: &[&str] = &[
+    "me gustó más",
+    "me gusto mas",
+    "nos quedaremos",
+    "siguiendo mi línea",
+    "siguiendo mi linea",
+    "perfecto",
+    "quiero que",
+    "prefer",
+];
+
+fn clamp_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+fn format_tagged_signal(fname: &str, quote: &str) -> String {
+    let prefix = format!("[{fname}] ");
+    let remaining = 180usize.saturating_sub(prefix.chars().count());
+    let excerpt = clamp_chars(quote, remaining);
+    format!("{prefix}{excerpt}")
+}
+
+fn is_template_or_callout_quote(quote: &str) -> bool {
+    let trimmed = quote.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    upper.starts_with("[!NOTE]")
+        || upper.starts_with("[!TIP]")
+        || upper.starts_with("[!IMPORTANT]")
+        || upper.starts_with("[!WARNING]")
+        || upper.starts_with("[!CAUTION]")
+}
+
+fn scan_odd_markdown<F>(fname: &str, content: &str, max_open_tasks: usize, mut on_signal: F)
+where
+    F: FnMut(&'static str, &str, &str),
+{
+    let title = content
+        .lines()
+        .find(|l| l.starts_with("# "))
+        .map(|l| l.trim_start_matches("# ").trim().to_string())
+        .unwrap_or_else(|| fname.to_string());
+
+    let mut in_code_fence = false;
+    let mut file_open_count = 0usize;
+
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+
+        if t.starts_with("- [ ]") && file_open_count < max_open_tasks {
+            on_signal("open_odd", &title, t);
+            file_open_count += 1;
+            continue;
+        }
+
+        if t.starts_with('>') {
+            let quote = t.trim_start_matches('>').trim();
+            if is_template_or_callout_quote(quote) {
+                continue;
+            }
+            let low_q = quote.to_lowercase();
+            if ODD_DISLIKE_MARKERS.iter().any(|m| low_q.contains(m)) {
+                on_signal("dislike", &title, quote);
+            } else if ODD_PREFERENCE_MARKERS.iter().any(|m| low_q.contains(m)) {
+                on_signal("preference", &title, quote);
+            }
+        }
+    }
+}
+
+/// Extracts source-tagged ODD signals (`preference`, `dislike`, `open_odd`) from one `odd/tasks/<file>.md`.
+pub fn extract_odd_signals_from_content(
+    file_name: &str,
+    source_ref: &str,
+    content: &str,
+) -> Vec<TaggedOddSignal> {
+    let mut signals = Vec::new();
+    scan_odd_markdown(file_name, content, 2, |category, title, raw| {
+        let (text, confidence) = match category {
+            "open_odd" => (
+                clamp_chars(&format!("{file_name} ({title}): {raw}"), 220),
+                "inferred",
+            ),
+            _ => {
+                let unquoted = raw.trim().trim_matches('"').trim();
+                let cleaned = if unquoted.is_empty() { raw.trim() } else { unquoted };
+                (clamp_chars(cleaned, 320), "explicit")
+            }
+        };
+        if text.is_empty() {
+            return;
+        }
+        let summary = clamp_chars(&text, 140);
+        if !signals.iter().any(|existing: &TaggedOddSignal| {
+            existing.category == category && existing.text == text
+        }) {
+            signals.push(TaggedOddSignal {
+                text,
+                summary,
+                category: category.to_string(),
+                source_ref: source_ref.to_string(),
+                confidence: confidence.to_string(),
+            });
+        }
+    });
+    signals
+}
+
+/// Scans `workspace_dir/odd/tasks/*.md` and returns source-tagged ODD signals.
+pub fn extract_tagged_odd_signals(workspace_dir: &Path, filters: &[String]) -> Vec<TaggedOddSignal> {
+    let mut all = Vec::new();
+    let odd_dir = workspace_dir.join("odd").join("tasks");
+    let Ok(entries) = fs::read_dir(&odd_dir) else {
+        return all;
+    };
+
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .collect();
+    files.sort();
+
+    let norm_filters: Vec<String> = filters
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    for path in files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec.md")
+            .to_string();
+        let low_all = format!("{} {}", fname.to_lowercase(), content.to_lowercase());
+        let matches_filter =
+            norm_filters.is_empty() || norm_filters.iter().any(|f| low_all.contains(f.as_str()));
+        if !matches_filter {
+            continue;
+        }
+        let source_ref = format!("odd/tasks/{fname}");
+        all.extend(extract_odd_signals_from_content(&fname, &source_ref, &content));
+    }
+
+    all
+}
+
+/// Deterministically scans `workspace_dir/odd/tasks/*.md` for open tasks,
+/// explicit user dislike/rejection quotes, and explicit user preference quotes.
+pub fn extract_odd_taste_profile(workspace_dir: &Path, filters: &[String]) -> OddTasteProfile {
+    let mut profile = OddTasteProfile::default();
+    let odd_dir = workspace_dir.join("odd").join("tasks");
+    let Ok(entries) = fs::read_dir(&odd_dir) else {
+        return profile;
+    };
+
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .collect();
+    files.sort();
+
+    let norm_filters: Vec<String> = filters
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    for path in files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec.md")
+            .to_string();
+        let low_all = format!("{} {}", fname.to_lowercase(), content.to_lowercase());
+        let matches_filter =
+            norm_filters.is_empty() || norm_filters.iter().any(|f| low_all.contains(f.as_str()));
+        if !matches_filter {
+            continue;
+        }
+
+        scan_odd_markdown(&fname, &content, 2, |category, title, raw| match category {
+            "open_odd" if profile.open_tasks.len() < 12 => {
+                let entry = clamp_chars(&format!("{fname} ({title}): {raw}"), 180);
+                profile.open_tasks.push(entry);
+            }
+            "dislike" if profile.dislike_signals.len() < 10 => {
+                let tagged = format_tagged_signal(&fname, raw);
+                if !profile.dislike_signals.contains(&tagged) {
+                    profile.dislike_signals.push(tagged);
+                }
+            }
+            "preference" if profile.preference_signals.len() < 10 => {
+                let tagged = format_tagged_signal(&fname, raw);
+                if !profile.preference_signals.contains(&tagged) {
+                    profile.preference_signals.push(tagged);
+                }
+            }
+            _ => {}
+        });
+    }
+
+    profile
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OddCorpusSummary {
@@ -17,6 +280,10 @@ pub struct OddCorpusSummary {
     pub recent_commits: Vec<String>,
     #[serde(default)]
     pub existing_slice_history: Vec<String>,
+    #[serde(default)]
+    pub user_dislike_signals: Vec<String>,
+    #[serde(default)]
+    pub user_preference_signals: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -121,6 +388,10 @@ pub fn mine_odd_corpus_with_context(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+
+    let taste = extract_odd_taste_profile(workspace_dir, &filters);
+    summary.user_dislike_signals = taste.dislike_signals;
+    summary.user_preference_signals = taste.preference_signals;
 
     for path in files {
         let Ok(content) = fs::read_to_string(&path) else {
@@ -246,8 +517,29 @@ pub fn build_scout_prompt(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let dislikes_list = if corpus.user_dislike_signals.is_empty() {
+        "- (none)".to_string()
+    } else {
+        corpus
+            .user_dislike_signals
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let preferences_list = if corpus.user_preference_signals.is_empty() {
+        "- (none)".to_string()
+    } else {
+        corpus
+            .user_preference_signals
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
 
     let refs_block = format_internal_references_block(&focus.references);
+    let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
 
     format!(
         "You are the read-only Scout for Kite Code Evolution Campaign '{}'.\n\
@@ -263,10 +555,13 @@ pub fn build_scout_prompt(
         Recent Git Commits:\n{}\n\n\
         Existing Slices in This Focus (DO NOT duplicate):\n{}\n\n\
         Rejected / Suppressed Titles (DO NOT re-propose):\n{}\n\n\
+        User Dislike / Rejection Signals from ODDs (NEVER repeat):\n{}\n\n\
+        User Preference / Product Direction Signals from ODDs (Align with these):\n{}\n\n\
         Instructions:\n\
         1. Inspect files strictly inside Scope Paths read-only.\n\
         2. Either select ONE high-value, testable improvement/feature within this Focus OR set \"focusSolid\": true if the Focus already meets its goal.\n\
-        3. Reply ONLY with valid JSON matching:\n\
+        3. Write all user-facing proposal fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate.\n\
+        4. Reply ONLY with valid JSON matching:\n\
         {{\"title\":\"...\",\"focusId\":\"{}\",\"problemEvidence\":[\"path:line - fact\"],\"proposedChange\":\"...\",\"expectedUserValue\":\"...\",\"verificationPlan\":\"...\",\"tier\":\"tier1|tier2|tier3\",\"nonGoals\":[\"...\"],\"focusSolid\":false,\"codeSnippets\":\"relevant path:line excerpts\"}}",
         campaign.name,
         focus.title,
@@ -284,6 +579,9 @@ pub fn build_scout_prompt(
         recent_commits_list,
         slice_history_list,
         rejected_list,
+        dislikes_list,
+        preferences_list,
+        builder_lang,
         focus.id
     )
 }
@@ -296,6 +594,7 @@ pub fn build_scout_revise_prompt(
     required_guards: &[String],
 ) -> String {
     let refs_block = format_internal_references_block(&focus.references);
+    let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
     format!(
         "You are the read-only Scout for Kite Code Evolution Campaign '{}' revising a proposal after Blind Debate Round 1 returned REVISE.\n\
         Focus Charter: {} (id: {})\n\
@@ -312,7 +611,7 @@ pub fn build_scout_revise_prompt(
         - Non-Goals: {:?}\n\n\
         Judge Blocking Objections to Address:\n{:?}\n\n\
         Required Guards to Incorporate:\n{:?}\n\n\
-        Revise the proposal to directly resolve every objection and incorporate the required guards (or narrow scope/non-goals). Reply ONLY with valid JSON matching CandidateProposal.",
+        Revise the proposal to directly resolve every objection and incorporate the required guards (or narrow scope/non-goals). Write all user-facing revised fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate. Reply ONLY with valid JSON matching CandidateProposal.",
         campaign.name,
         focus.title,
         focus.id,
@@ -327,7 +626,8 @@ pub fn build_scout_revise_prompt(
         previous.tier,
         previous.non_goals,
         objections,
-        required_guards
+        required_guards,
+        builder_lang
     )
 }
 
@@ -426,6 +726,7 @@ pub fn build_judge_prompt(
         "Judge B (Skeptic & Blast-Radius): Attack assumptions, check regressions/shared contracts/forbidden zones, check simpler alternatives, verify falsifiability of tests, and REJECT if any external reference brand/URL leaks into public specs or UI strings."
     };
     let refs_block = format_internal_references_block(&focus.references);
+    let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
 
     format!(
         "Context-Isolated Pre-Build Debate — {}\n\
@@ -443,6 +744,7 @@ pub fn build_judge_prompt(
         - Tier: {}\n\
         - Non-Goals: {:?}\n\n\
         Cited Code Snippets:\n{}\n\n\
+        Write `rationale`, `blockingObjections`, and `requiredGuards` in {} (keep cited paths, symbols, and JSON keys exact), while enforcing clean-room rules.\n\
         Reply ONLY with valid JSON matching:\n\
         {{\"verdict\":\"APPROVE|REVISE|REJECT\",\"confidence\":0.0,\"rationale\":\"concise evidence-backed reasoning\",\"blockingObjections\":[\"...\"],\"requiredGuards\":[\"...\"]}}",
         persona,
@@ -457,7 +759,43 @@ pub fn build_judge_prompt(
         proposal.verification_plan,
         proposal.tier,
         proposal.non_goals,
-        code_snippets
+        code_snippets,
+        builder_lang
+    )
+}
+
+/// Judge A (Product Value) prompt enriched with ODD user taste signals (dislikes & preferences).
+pub fn build_judge_a_prompt(
+    focus: &FocusCharter,
+    proposal: &CandidateProposal,
+    corpus: &OddCorpusSummary,
+    code_snippets: &str,
+) -> String {
+    let base = build_judge_prompt("product_value", focus, proposal, code_snippets);
+    let dislikes_list = if corpus.user_dislike_signals.is_empty() {
+        "- (none)".to_string()
+    } else {
+        corpus
+            .user_dislike_signals
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let preferences_list = if corpus.user_preference_signals.is_empty() {
+        "- (none)".to_string()
+    } else {
+        corpus
+            .user_preference_signals
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "{base}\n\n\
+        User Dislike / Rejection Signals from ODDs (REJECT if proposal repeats these):\n{dislikes_list}\n\n\
+        User Preference / Product Direction Signals from ODDs (Prefer proposals aligned with these):\n{preferences_list}"
     )
 }
 

@@ -1313,3 +1313,74 @@ fn load_verified_evidence_snippets_reads_real_lines_and_rejects_traversal() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn extract_odd_taste_profile_parses_dislikes_preferences_and_open_tasks_bounded() {
+    let repo = std::env::temp_dir().join(format!(
+        "kite_taste_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let odd_dir = repo.join("odd").join("tasks");
+    fs::create_dir_all(&odd_dir).unwrap();
+
+    let long_quote = "No me gustó este diseño porque tiene demasiados botones innecesarios y ruido visual que confunde al usuario cuando intenta revisar el estado del agente en la barra lateral izquierda y derecha.";
+    fs::write(
+        odd_dir.join("thread-polish.md"),
+        format!(
+            "# Thread Polish\n\n\
+            ## Tasks\n\
+            - [ ] Finish inline composer focus\n\
+            - [x] Done task\n\n\
+            ## Log\n\
+            > [!NOTE] Template callout should be ignored even if it says evitar\n\
+            > \"{long_quote}\"\n\
+            > \"Me gustó más la versión compacta siguiendo mi línea limpia.\"\n\
+            ```md\n\
+            > \"no me gustó inside code fence must be ignored\"\n\
+            ```\n"
+        ),
+    )
+    .unwrap();
+
+    let profile = super::debate::extract_odd_taste_profile(&repo, &[]);
+    assert_eq!(profile.open_tasks.len(), 1);
+    assert!(profile.open_tasks[0].contains("Finish inline composer focus"));
+    assert_eq!(profile.dislike_signals.len(), 1);
+    assert!(profile.dislike_signals[0].starts_with("[thread-polish.md] "));
+    assert!(profile.dislike_signals[0].chars().count() <= 180);
+    assert!(!profile
+        .dislike_signals
+        .iter()
+        .any(|s| s.contains("code fence") || s.contains("Template callout")));
+    assert_eq!(profile.preference_signals.len(), 1);
+    assert!(profile.preference_signals[0].contains("Me gustó más"));
+
+    let focus = make_focus("f1", "Thread Polish", 1, 2);
+    let corpus = mine_odd_corpus(&repo, &focus, &[]);
+    assert_eq!(corpus.user_dislike_signals.len(), 1);
+    assert_eq!(corpus.user_preference_signals.len(), 1);
+
+    let camp = make_campaign(vec![focus.clone()]);
+    let scout_prompt = super::debate::build_scout_prompt(&camp, &focus, &corpus);
+    assert!(scout_prompt.contains("User Dislike / Rejection Signals from ODDs"));
+    assert!(scout_prompt.contains("User Preference / Product Direction Signals from ODDs"));
+    assert!(scout_prompt.contains("thread-polish.md"));
+
+    let prop = CandidateProposal {
+        title: "Compact inline composer".to_string(),
+        focus_id: focus.id.clone(),
+        problem_evidence: vec!["src/components/views/chat/Composer.tsx:10".to_string()],
+        proposed_change: "Streamline focus".to_string(),
+        expected_user_value: "Faster keyboard flow".to_string(),
+        verification_plan: "Vitest".to_string(),
+        tier: "tier2".to_string(),
+        non_goals: vec![],
+        focus_solid: false,
+        code_snippets: String::new(),
+    };
+    let judge_a = super::debate::build_judge_a_prompt(&focus, &prop, &corpus, "fn demo() {}");
+    assert!(judge_a.contains("User Dislike / Rejection Signals from ODDs"));
+    assert!(judge_a.contains("User Preference / Product Direction Signals from ODDs"));
+
+    let _ = fs::remove_dir_all(&repo);
+}

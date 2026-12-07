@@ -1,6 +1,6 @@
 import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   AgentControlPanel,
   type AgentControlPanelTab,
@@ -357,5 +357,100 @@ describe('AgentControlPanel (S1)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Configure Look-Around Routine' }));
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders What This Agent Learned card in Overview, refreshes live, and opens Learned on Inspect learnings', async () => {
+    let summaryCalls = 0;
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_agent_learning_summary') {
+        summaryCalls += 1;
+        return {
+          agentId: 'agent-1',
+          activeCount: 2,
+          pendingReviewCount: summaryCalls === 1 ? 1 : 2,
+          dismissedCount: 0,
+          fromOddCount: 3,
+          fromPromptCount: summaryCalls === 1 ? 2 : 4,
+          fromManualCount: 0,
+          pinnedCount: 1,
+          lastOddSyncUnixMs: 1000,
+          recentEntries: [
+            {
+              id: 'l-1',
+              agentId: 'agent-1',
+              text: 'Use semantic tokens for all UI radii.',
+              summary: 'Use semantic tokens for all UI radii',
+              category: 'convention',
+              sourceKind: 'odd',
+              sourceRef: 'odd/tasks/design-tokens.md',
+              status: 'active',
+              confidence: 'explicit',
+              learnedAtUnixMs: 1000,
+              lastSeenAtUnixMs: 1000,
+              seenCount: 2,
+              pinned: true,
+            },
+            {
+              id: 'l-2',
+              agentId: 'agent-1',
+              text: 'Keep replies concise and evidence-backed.',
+              summary: 'Keep replies concise and evidence-backed',
+              category: 'preference',
+              sourceKind: 'prompt',
+              sourceRef: 'thread:t-9',
+              linkedThreadId: 't-9',
+              status: 'active',
+              confidence: 'explicit',
+              learnedAtUnixMs: 900,
+              lastSeenAtUnixMs: 900,
+              seenCount: 1,
+              pinned: false,
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    const onInspectLearnings = vi.fn();
+    render(
+      <AgentControlPanel
+        agent={baseAgent}
+        profile={fullProfile}
+        mind={mockMind}
+        workspaces={workspaces}
+        activeTab="overview"
+        onTabChange={vi.fn()}
+        onClose={vi.fn()}
+        onOpenModule={vi.fn()}
+        onInspectLearnings={onInspectLearnings}
+        onOpenDryRunEval={vi.fn()}
+        onOpenBundleModal={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('overview-learnings-counts')).toHaveTextContent(
+        '3 from ODDs · 2 from prompts · 1 pending',
+      );
+    });
+    expect(screen.getByText('From ODD · design-tokens.md')).toBeInTheDocument();
+    expect(screen.getByText('Use semantic tokens for all UI radii')).toBeInTheDocument();
+    expect(screen.getByText('From Prompt')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Inspect learnings/i }));
+    expect(onInspectLearnings).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-learning-updated', { detail: { agentId: 'agent-1' } }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('overview-learnings-counts')).toHaveTextContent(
+        '3 from ODDs · 4 from prompts · 2 pending',
+      );
+    });
   });
 });

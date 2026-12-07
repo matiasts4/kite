@@ -12,6 +12,7 @@ export * from './remote';
 export * from './pluginRuntime';
 export * from './androidQa';
 export * from './agentHome';
+export * from './agentLearning';
 export * from './agentTemplates';
 export * from './agentItems';
 export * from './agentSuggestions';

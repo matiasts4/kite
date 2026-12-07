@@ -207,17 +207,44 @@ fn parse_suggestion_blocks(output: &str) -> Vec<(String, String, String, Option<
     results
 }
 
-pub fn build_look_around_instruction_suffix_at(root: &Path, agent_id: &str) -> String {
+pub fn build_look_around_instruction_suffix_with_workspace_at(
+    root: &Path,
+    agent_id: &str,
+    workspace_dir: Option<&Path>,
+) -> String {
     let store = load_suggestions_store_at(root, agent_id);
+    let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language_at(root);
     let mut lines = vec![
         "[Look-Around Mode (Read-Only)]".to_string(),
         "Perform a read-only inspection of the repository, recent changes, tests, or open work without modifying files or running destructive commands.".to_string(),
-        "For each actionable improvement or issue worth proposing, emit a suggestion block in this exact format:".to_string(),
+        "For each actionable improvement, open ODD completion step, or new feature idea worth proposing, emit a suggestion block in this exact format:".to_string(),
         ":::suggestion".to_string(),
         "{\"title\": \"Short actionable title\", \"why\": \"Concrete evidence observed\", \"ask\": \"Prompt to execute if accepted\", \"link\": \"optional/path/or/url\"}".to_string(),
         ":::".to_string(),
+        format!("Write all user-facing fields (`title`, `why`, `ask`) in {builder_lang} (keep file paths, symbol names, and technical identifiers exact)."),
         "If nothing worth surfacing is found, respond solely with HEARTBEAT_OK.".to_string(),
     ];
+    if let Some(dir) = workspace_dir {
+        let taste = crate::agent_campaigns::debate::extract_odd_taste_profile(dir, &[]);
+        if !taste.open_tasks.is_empty() {
+            lines.push("Open ODD tasks (propose finishing these or aligned next steps):".to_string());
+            for task in taste.open_tasks.iter().take(12) {
+                lines.push(format!("- {task}"));
+            }
+        }
+        if !taste.dislike_signals.is_empty() {
+            lines.push("Learned user dislikes from ODDs (NEVER repeat or re-propose):".to_string());
+            for signal in taste.dislike_signals.iter().take(10) {
+                lines.push(format!("- {signal}"));
+            }
+        }
+        if !taste.preference_signals.is_empty() {
+            lines.push("Learned user preferences from ODDs (align improvements and new feature ideas with these):".to_string());
+            for signal in taste.preference_signals.iter().take(10) {
+                lines.push(format!("- {signal}"));
+            }
+        }
+    }
     if !store.dismissed_titles.is_empty() {
         lines.push("Do NOT repeat these previously dismissed suggestions:".to_string());
         for title in store.dismissed_titles.iter().take(50) {
@@ -227,9 +254,20 @@ pub fn build_look_around_instruction_suffix_at(root: &Path, agent_id: &str) -> S
     lines.join("\n")
 }
 
-pub fn build_look_around_instruction_suffix(agent_id: &str) -> String {
+pub fn build_look_around_instruction_suffix_with_workspace(
+    agent_id: &str,
+    workspace_dir: Option<&Path>,
+) -> String {
     let root = crate::agent_mind::agents_root();
-    build_look_around_instruction_suffix_at(&root, agent_id)
+    build_look_around_instruction_suffix_with_workspace_at(&root, agent_id, workspace_dir)
+}
+
+pub fn build_look_around_instruction_suffix_at(root: &Path, agent_id: &str) -> String {
+    build_look_around_instruction_suffix_with_workspace_at(root, agent_id, None)
+}
+
+pub fn build_look_around_instruction_suffix(agent_id: &str) -> String {
+    build_look_around_instruction_suffix_with_workspace(agent_id, None)
 }
 
 fn get_field<'a>(req: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
@@ -331,6 +369,58 @@ pub fn extract_suggestions_from_output_at(
     added
 }
 
+fn resolve_agent_display_name(agent_id: &str) -> String {
+    let profile = crate::agents::agent_profile_json(agent_id);
+    profile
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(agent_id)
+        .to_string()
+}
+
+fn notify_suggestions_created(
+    agent_id: &str,
+    added: usize,
+    pending_count: usize,
+    latest_title: Option<&str>,
+) {
+    if added == 0 {
+        return;
+    }
+    let agent_name = resolve_agent_display_name(agent_id);
+    crate::remote::publish_remote_event(
+        "agent.suggestion_created",
+        json!({
+            "agentId": agent_id,
+            "agentName": agent_name,
+            "added": added,
+            "pendingCount": pending_count,
+            "latestTitle": latest_title,
+        }),
+    );
+    let title = if added == 1 {
+        format!("{agent_name}: New proposal")
+    } else {
+        format!("{agent_name}: {added} new proposals")
+    };
+    let body = match latest_title {
+        Some(t) if added == 1 => t.to_string(),
+        Some(t) => format!("{t} (+{} more; {pending_count} pending)", added - 1),
+        None => format!("{pending_count} pending proposals in Look-Around."),
+    };
+    let _ = crate::notifications::upsert_agent_proactive_notification(
+        agent_id,
+        agent_id,
+        &agent_name,
+        "agentSuggestion",
+        &title,
+        &body,
+        false,
+    );
+}
+
 pub fn extract_suggestions_from_output(
     agent_id: &str,
     routine_id: Option<&str>,
@@ -338,7 +428,23 @@ pub fn extract_suggestions_from_output(
     output: &str,
 ) -> usize {
     let root = crate::agent_mind::agents_root();
-    extract_suggestions_from_output_at(&root, agent_id, routine_id, workspace_id, output)
+    let added = extract_suggestions_from_output_at(&root, agent_id, routine_id, workspace_id, output);
+    if added > 0 {
+        if let Ok(safe_id) = validate_agent_id(agent_id) {
+            let (pending_count, latest_title) = {
+                let _guard = suggestions_lock().lock().unwrap();
+                let store = load_suggestions_store_at(&root, &safe_id);
+                let latest = store
+                    .suggestions
+                    .iter()
+                    .find(|s| s.status == "pending")
+                    .map(|s| s.title.clone());
+                (count_pending(&store), latest)
+            };
+            notify_suggestions_created(&safe_id, added, pending_count, latest_title.as_deref());
+        }
+    }
+    added
 }
 
 pub fn pending_suggestions_count_at(root: &Path, agent_id: &str) -> usize {
@@ -587,7 +693,25 @@ pub fn list_agent_suggestions(request: Option<Value>) -> Result<Value, String> {
 pub fn create_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let root = crate::agent_mind::agents_root();
-    create_agent_suggestion_at(&root, &req)
+    let result = create_agent_suggestion_at(&root, &req)?;
+    if result.get("created").and_then(Value::as_bool) == Some(true) {
+        if let Some(agent_id) = result
+            .get("suggestion")
+            .and_then(|s| s.get("agentId"))
+            .and_then(Value::as_str)
+        {
+            let pending_count = result
+                .get("pendingCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
+            let latest_title = result
+                .get("suggestion")
+                .and_then(|s| s.get("title"))
+                .and_then(Value::as_str);
+            notify_suggestions_created(agent_id, 1, pending_count, latest_title);
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -811,5 +935,34 @@ Here are findings:
         assert_eq!(cleared["clearedCount"], json!(1));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn look_around_suffix_with_workspace_injects_open_odds_and_taste_signals() {
+        let root = temp_root();
+        let ws = temp_root();
+        let odd_dir = ws.join("odd").join("tasks");
+        fs::create_dir_all(&odd_dir).unwrap();
+        fs::write(
+            odd_dir.join("proactive-sample.md"),
+            "# Proactive Sample\n\n- [ ] Wire sidebar badge\n\n> \"No me convence usar modales pesados.\"\n> \"Prefiero tarjetas inline compactas siguiendo mi línea.\"\n",
+        )
+        .unwrap();
+
+        let agent_id = Uuid::new_v4().to_string();
+        record_dismissed_suggestion_title_at(&root, &agent_id, "Old Dismissed Idea").unwrap();
+
+        let suffix = build_look_around_instruction_suffix_with_workspace_at(
+            &root,
+            &agent_id,
+            Some(&ws),
+        );
+        assert!(suffix.contains("Wire sidebar badge"));
+        assert!(suffix.contains("No me convence usar modales pesados"));
+        assert!(suffix.contains("Prefiero tarjetas inline compactas"));
+        assert!(suffix.contains("Old Dismissed Idea"));
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&ws);
     }
 }

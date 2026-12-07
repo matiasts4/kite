@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { loadAgentMind, writeAgentMemory } from '../../../lib/ipc/agents';
+import { reviewAgentLearning } from '../../../lib/ipc/agentLearning';
 import type { ReflectionCandidate } from './types';
 
 export interface AgentReflectionCardProps {
@@ -19,24 +20,76 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
     setSaving(true);
     setError(null);
     try {
-      const mind = await loadAgentMind(candidate.agentId);
-      const existing = mind.memory?.trimEnd() ?? '';
-      const nextText = existing
-        ? existing.includes(candidate.note.trim())
-          ? existing
-          : `${existing}\n${candidate.note}\n`
-        : `${candidate.note}\n`;
-      await writeAgentMemory(
-        candidate.agentId,
-        'memory',
-        nextText,
-        'structured',
-        mind.memoryRevision ?? null,
-        true
+      if (candidate.learningId) {
+        await reviewAgentLearning({
+          agentId: candidate.agentId,
+          learningId: candidate.learningId,
+          action: 'approve',
+          confirmedByBuilder: true,
+        });
+        window.dispatchEvent(
+          new CustomEvent('kite:agent-learning-updated', {
+            detail: {
+              agentId: candidate.agentId,
+              learningId: candidate.learningId,
+              action: 'approve',
+            },
+          }),
+        );
+      } else {
+        const mind = await loadAgentMind(candidate.agentId);
+        const existing = mind.memory?.trimEnd() ?? '';
+        const nextText = existing
+          ? existing.includes(candidate.note.trim())
+            ? existing
+            : `${existing}\n${candidate.note}\n`
+          : `${candidate.note}\n`;
+        await writeAgentMemory(
+          candidate.agentId,
+          'memory',
+          nextText,
+          'structured',
+          mind.memoryRevision ?? null,
+          true
+        );
+      }
+      onDismiss();
+    } catch (err: unknown) {
+      console.warn('[AgentReflectionCard] Failed to save learning:', err);
+      setError(err instanceof Error ? err.message : 'Could not save to memory.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDismiss = async () => {
+    if (saving) return;
+    if (!candidate.learningId) {
+      onDismiss();
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await reviewAgentLearning({
+        agentId: candidate.agentId,
+        learningId: candidate.learningId,
+        action: 'dismiss',
+        confirmedByBuilder: true,
+      });
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-learning-updated', {
+          detail: {
+            agentId: candidate.agentId,
+            learningId: candidate.learningId,
+            action: 'dismiss',
+          },
+        }),
       );
       onDismiss();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not save to memory.');
+      console.warn('[AgentReflectionCard] Failed to dismiss learning:', err);
+      setError(err instanceof Error ? err.message : 'Could not dismiss learning.');
     } finally {
       setSaving(false);
     }
@@ -56,13 +109,20 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
             {candidate.summary || candidate.note}
           </p>
+          {(candidate.category || candidate.sourceKind) && (
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              {[candidate.category, candidate.sourceKind === 'prompt' ? 'From Prompt' : candidate.sourceKind]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             className="secondary-button action-button--row h-7 rounded-control px-2.5 text-xs"
             disabled={saving}
-            onClick={onDismiss}
+            onClick={() => void handleDismiss()}
           >
             Dismiss
           </button>

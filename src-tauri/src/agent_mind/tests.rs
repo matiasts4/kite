@@ -1571,3 +1571,382 @@ use std::time::{SystemTime, UNIX_EPOCH};
         assert!(!doc.contains(&format!("**Ship Guard Peer** (`{peer_id}`): ## Job")));
     }
 
+    #[test]
+    fn odd_learning_sync_uses_fingerprint_cache_and_suppresses_forgotten_entries() {
+        use crate::agent_mind::learning::{
+            list_agent_learnings_at, review_agent_learning_at, sync_odd_learnings_in_roots_at,
+        };
+
+        let root = TempRoot::new();
+        let ws = TempRoot::new();
+        let odd_dir = ws.0.join("odd").join("tasks");
+        fs::create_dir_all(&odd_dir).unwrap();
+        let odd_file = odd_dir.join("ui-polish.md");
+        fs::write(
+            &odd_file,
+            "# UI Polish\n\n- [ ] Add keyboard navigation\n\n> \"No me gustó el modal gigante.\"\n> \"Prefiero botones compactos siguiendo mi línea.\"\n",
+        )
+        .unwrap();
+
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        let first = sync_odd_learnings_in_roots_at(&root.0, &agent_id, &[ws.0.clone()], false).unwrap();
+        assert_eq!(first.synced_files, 1);
+        assert_eq!(first.skipped_files, 0);
+        assert_eq!(first.added_count, 3);
+
+        let (entries, summary) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(summary.active_count, 3);
+        assert_eq!(summary.from_odd_count, 3);
+        assert!(entries.iter().all(|e| e.source_kind == "odd" && e.source_ref == "odd/tasks/ui-polish.md"));
+
+        // Second sync with unchanged file skips in O(1)
+        let second = sync_odd_learnings_in_roots_at(&root.0, &agent_id, &[ws.0.clone()], false).unwrap();
+        assert_eq!(second.synced_files, 0);
+        assert_eq!(second.skipped_files, 1);
+        assert_eq!(second.added_count, 0);
+
+        // Forget one ODD learning and verify MEMORY.md scrubbing + non-resurrection
+        let dislike = entries
+            .iter()
+            .find(|e| e.category == "dislike")
+            .expect("dislike entry");
+        let agent_home = root.0.join(&agent_id);
+        fs::create_dir_all(&agent_home).unwrap();
+        fs::write(
+            agent_home.join("MEMORY.md"),
+            format!("- Dislike: {}\n- Keep semantic tokens.\n", dislike.text),
+        )
+        .unwrap();
+
+        let (forgotten, _) = review_agent_learning_at(
+            &root.0,
+            &agent_id,
+            &dislike.id,
+            "forget",
+            &[],
+            1_700_000_000_100,
+        )
+        .unwrap();
+        assert_eq!(forgotten.status, "dismissed");
+        let md_after = fs::read_to_string(agent_home.join("MEMORY.md")).unwrap();
+        assert!(!md_after.contains("modal gigante"));
+        assert!(md_after.contains("Keep semantic tokens"));
+
+        // Edit ODD file to force re-parse: forgotten item must NOT resurrect, existing item updates seenCount
+        fs::write(
+            &odd_file,
+            "# UI Polish\n\n- [ ] Add keyboard navigation\n\n> \"No me gustó el modal gigante.\"\n> \"Prefiero botones compactos siguiendo mi línea.\"\n",
+        )
+        .unwrap();
+        let third = sync_odd_learnings_in_roots_at(&root.0, &agent_id, &[ws.0.clone()], true).unwrap();
+        assert_eq!(third.synced_files, 1);
+        assert_eq!(third.added_count, 0);
+        assert_eq!(third.updated_count, 2);
+
+        let (entries_after, _) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
+        assert_eq!(entries_after.len(), 3);
+        let dislike_after = entries_after.iter().find(|e| e.id == dislike.id).unwrap();
+        assert_eq!(dislike_after.status, "dismissed");
+        let pref_after = entries_after.iter().find(|e| e.category == "preference").unwrap();
+        assert_eq!(pref_after.seen_count, 2);
+
+        // Pin & promote_to_shared
+        let (pinned, _) = review_agent_learning_at(
+            &root.0,
+            &agent_id,
+            &pref_after.id,
+            "pin",
+            &[],
+            1_700_000_000_200,
+        )
+        .unwrap();
+        assert!(pinned.pinned);
+        let (_, promoted_summary) = review_agent_learning_at(
+            &root.0,
+            &agent_id,
+            &pref_after.id,
+            "promote_to_shared",
+            &[],
+            1_700_000_000_300,
+        )
+        .unwrap();
+        assert_eq!(promoted_summary.pinned_count, 1);
+        let user_txt = fs::read_to_string(root.0.join("user.txt")).unwrap();
+        assert!(user_txt.contains("Prefiero botones compactos"));
+    }
+
+    #[test]
+    fn bilingual_prompt_reflection_extracts_es_en_signals_redacts_secrets_and_honors_modes() {
+        use crate::agent_mind::learning::{
+            contains_sensitive_token, extract_reflection_candidates, list_agent_learnings_at,
+        };
+        use crate::agent_mind::memory::apply_post_turn_reflection_with_context_at;
+
+        // Secret detection coverage
+        for secret in [
+            "Use sk-1234567890abcdef",
+            "token ghp_abcdef123456",
+            "aws AKIAIOSFODNN7EXAMPLE",
+            "-----BEGIN PRIVATE KEY-----",
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def",
+            "password=supersecret",
+            "token=abc123",
+            "api_key=xyz",
+            "secret=top",
+        ] {
+            assert!(
+                contains_sensitive_token(secret),
+                "expected secret detection for: {secret}"
+            );
+            assert!(extract_reflection_candidates(&format!("Always remember {secret}"), "").is_empty());
+        }
+
+        // Bilingual ES/EN signals
+        let es_dislike = extract_reflection_candidates("No me gustó este drawer y evitá colores hex.", "");
+        assert_eq!(es_dislike.len(), 1);
+        assert_eq!(es_dislike[0].category, "dislike");
+
+        let es_signals = extract_reflection_candidates(
+            "Quiero que uses tokens semánticos.\nSiempre corré vitest.\nRecordá validar IPC.\nNunca mutes el estado sin lock.",
+            "",
+        );
+        assert!(es_signals.iter().any(|s| s.category == "preference"));
+        assert!(es_signals.iter().any(|s| s.category == "constraint"));
+
+        let en_signals = extract_reflection_candidates(
+            "Our convention is camelCase JSON.\nConstraint: never run git push.\nWe decided to use SQLite.\nI don't like noisy banners.",
+            "",
+        );
+        assert!(en_signals.iter().any(|s| s.category == "convention"));
+        assert!(en_signals.iter().any(|s| s.category == "constraint"));
+        assert!(en_signals.iter().any(|s| s.category == "decision"));
+        assert!(en_signals.iter().any(|s| s.category == "dislike"));
+
+        let root = TempRoot::new();
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut agents = crate::persist::agents().lock().unwrap();
+            agents.push(crate::persist::AgentProfile {
+                id: agent_id.clone(),
+                name: "Bilingual Agent".into(),
+                engine: "claude".into(),
+                purpose: "Test".into(),
+                brief: "Test".into(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_000,
+                pinned: false,
+                order: 99,
+                memory_budget: Some(4000),
+                reflection_mode: Some("ask".into()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+            });
+        }
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(mut agents) = crate::persist::agents().lock() {
+                    agents.retain(|a| a.id != self.0);
+                }
+            }
+        }
+        let _cleanup = Cleanup(agent_id.clone());
+
+        // Ask mode persists pending_review in learned.json AND returns candidate with provenance
+        let cand = apply_post_turn_reflection_with_context_at(
+            &root.0,
+            &agent_id,
+            Some("thread-es-1"),
+            Some("ws-1"),
+            "Prefiero usar tokens semánticos en toda la UI.",
+            "Entendido.",
+        )
+        .expect("ask mode candidate");
+        assert_eq!(cand.source_kind.as_deref(), Some("prompt"));
+        assert_eq!(cand.source_ref.as_deref(), Some("thread:thread-es-1"));
+        assert_eq!(cand.category.as_deref(), Some("preference"));
+        assert!(cand.learning_id.is_some());
+
+        let (entries, summary) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
+        assert_eq!(summary.pending_review_count, 1);
+        assert_eq!(entries[0].status, "pending_review");
+        assert_eq!(entries[0].linked_thread_id.as_deref(), Some("thread-es-1"));
+
+        // Auto mode persists active + MEMORY.md + AGENTS.md
+        {
+            let mut agents = crate::persist::agents().lock().unwrap();
+            if let Some(a) = agents.iter_mut().find(|a| a.id == agent_id) {
+                a.reflection_mode = Some("auto".into());
+            }
+        }
+        let auto_res = apply_post_turn_reflection_with_context_at(
+            &root.0,
+            &agent_id,
+            Some("thread-es-2"),
+            Some("ws-1"),
+            "Evitá botones con altura arbitraria en headers.",
+            "Listo.",
+        );
+        assert!(auto_res.is_none());
+        let (_, summary_auto) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
+        assert_eq!(summary_auto.active_count, 1);
+        let agents_md = fs::read_to_string(root.0.join(&agent_id).join("AGENTS.md")).unwrap();
+        assert!(agents_md.contains("## Learned Preferences & Guardrails"));
+        assert!(agents_md.contains("Evitá botones con altura arbitraria"));
+
+        // Off mode skips
+        {
+            let mut agents = crate::persist::agents().lock().unwrap();
+            if let Some(a) = agents.iter_mut().find(|a| a.id == agent_id) {
+                a.reflection_mode = Some("off".into());
+            }
+        }
+        let off_res = apply_post_turn_reflection_with_context_at(
+            &root.0,
+            &agent_id,
+            Some("thread-es-3"),
+            Some("ws-1"),
+            "Siempre usar Vitest.",
+            "Ok.",
+        );
+        assert!(off_res.is_none());
+        let (entries_off, _) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
+        assert_eq!(entries_off.len(), 2);
+    }
+
+    #[test]
+    fn workspace_pending_learning_queue_captures_non_agent_threads_without_mutating_user_txt() {
+        use crate::agent_mind::learning::{
+            list_agent_learnings_with_workspaces_at, record_workspace_prompt_learning_at,
+            render_learned_guardrails_section_at, review_agent_learning_at,
+            WORKSPACE_LEARNING_DIR,
+        };
+
+        let root = TempRoot::new();
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        let saved = record_workspace_prompt_learning_at(
+            &root.0,
+            Some("ws-shared"),
+            "thread-plain-1",
+            "Our convention is never to use raw select elements.",
+            "Noted.",
+        )
+        .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].status, "pending_review");
+        assert_eq!(saved[0].agent_id, WORKSPACE_LEARNING_DIR);
+        assert!(!root.0.join("user.txt").exists());
+
+        // Bound agent sees pending workspace learning, but guardrails ignore unconfirmed pending_review
+        let bound = vec!["ws-shared".to_string()];
+        let (entries, summary) =
+            list_agent_learnings_with_workspaces_at(&root.0, &agent_id, &bound).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(summary.pending_review_count, 1);
+        assert_eq!(
+            render_learned_guardrails_section_at(&root.0, &agent_id, &bound, 1000),
+            ""
+        );
+
+        // Confirming promotes it so bound agents inherit it in guardrails
+        let (approved, _) = review_agent_learning_at(
+            &root.0,
+            &agent_id,
+            &saved[0].id,
+            "approve",
+            &bound,
+            1_700_000_000_500,
+        )
+        .unwrap();
+        assert_eq!(approved.status, "active");
+        let guardrails = render_learned_guardrails_section_at(&root.0, &agent_id, &bound, 1000);
+        assert!(guardrails.contains("## Learned Preferences & Guardrails"));
+        assert!(guardrails.contains("never to use raw select elements"));
+        assert!(!root.0.join("user.txt").exists());
+    }
+
+    #[test]
+    fn learning_store_enforces_max_entries_and_jaccard_dedup() {
+        use crate::agent_mind::learning::{
+            list_agent_learnings_at, record_learning_entry_at, NewLearningInput,
+            MAX_LEARNED_ENTRIES_PER_AGENT,
+        };
+
+        let root = TempRoot::new();
+        let agent_id = uuid::Uuid::new_v4().to_string();
+
+        // Jaccard >= 0.80 deduplication increments seenCount instead of duplicating
+        let first = record_learning_entry_at(
+            &root.0,
+            &agent_id,
+            NewLearningInput {
+                text: "Prefer semantic design tokens across every desktop view component".to_string(),
+                summary: None,
+                category: "preference".to_string(),
+                source_kind: "prompt".to_string(),
+                source_ref: "thread:t1".to_string(),
+                workspace_id: None,
+                linked_thread_id: Some("t1".to_string()),
+                status: "active".to_string(),
+                confidence: "explicit".to_string(),
+                pinned: false,
+            },
+            100,
+        )
+        .unwrap()
+        .unwrap();
+        let second = record_learning_entry_at(
+            &root.0,
+            &agent_id,
+            NewLearningInput {
+                text: "Prefer semantic design tokens across every single desktop view component".to_string(),
+                summary: None,
+                category: "preference".to_string(),
+                source_kind: "prompt".to_string(),
+                source_ref: "thread:t2".to_string(),
+                workspace_id: None,
+                linked_thread_id: Some("t2".to_string()),
+                status: "active".to_string(),
+                confidence: "explicit".to_string(),
+                pinned: false,
+            },
+            200,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.seen_count, 2);
+        assert_eq!(second.last_seen_at_unix_ms, 200);
+
+        // Bound check at MAX_LEARNED_ENTRIES_PER_AGENT (200)
+        for idx in 0..215 {
+            let _ = record_learning_entry_at(
+                &root.0,
+                &agent_id,
+                NewLearningInput {
+                    text: format!("Unique guardrail rule number {idx} for module alpha_{idx}"),
+                    summary: None,
+                    category: "constraint".to_string(),
+                    source_kind: "manual".to_string(),
+                    source_ref: "manual".to_string(),
+                    workspace_id: None,
+                    linked_thread_id: None,
+                    status: "active".to_string(),
+                    confidence: "explicit".to_string(),
+                    pinned: false,
+                },
+                300 + idx as i64,
+            )
+            .unwrap();
+        }
+        let (entries, _) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
+        assert_eq!(entries.len(), MAX_LEARNED_ENTRIES_PER_AGENT);
+    }
+

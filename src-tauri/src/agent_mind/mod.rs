@@ -1,5 +1,6 @@
 pub mod home;
 pub mod knowledge;
+pub mod learning;
 pub mod memory;
 pub mod service;
 pub mod skills;
@@ -23,8 +24,18 @@ pub use knowledge::{
     render_knowledge_manifest_at, save_agent_knowledge_pack, search_agent_knowledge_packs,
     search_knowledge_packs_at,
 };
+pub use learning::{
+    emit_agent_learning_updated, extract_reflection_candidates, get_agent_learning_summary_at,
+    list_agent_learnings_at, list_agent_learnings_with_workspaces_at,
+    record_workspace_prompt_learning, record_workspace_prompt_learning_at,
+    render_learned_guardrails_section_at, render_learned_guardrails_section_for_routine,
+    review_agent_learning_at, sync_odd_learnings_for_workspace_dir,
+    sync_odd_learnings_in_roots_at, AgentLearningRecord, AgentLearningSummary, OddSyncReport,
+    MAX_LEARNED_ENTRIES_PER_AGENT, WORKSPACE_LEARNING_DIR,
+};
 pub use memory::{
-    apply_post_turn_reflection, compile_snapshot_instructions_at,
+    apply_post_turn_reflection, apply_post_turn_reflection_with_context,
+    apply_post_turn_reflection_with_context_at, compile_snapshot_instructions_at,
     compile_snapshot_instructions_with_context_at,
     compile_snapshot_instructions_with_turn_context_at, load_agent_mind_at,
     sync_agent_instructions,

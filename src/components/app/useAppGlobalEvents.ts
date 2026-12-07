@@ -1040,6 +1040,7 @@ export function useAppGlobalEvents({
           'kite:agent-suggestions-changed',
           'kite:agent-campaigns-changed',
           'kite:agent-group-updated',
+          'kite:agent-learning-updated',
           'kite:agent-turn-settled',
           'kite:thread-settled',
         ] as const;

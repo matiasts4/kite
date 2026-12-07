@@ -1082,12 +1082,17 @@ pub fn upsert_campaign_quota_notification(
 }
 
 fn is_protected_campaign_notification(item: &Value) -> bool {
-    let is_campaign = item
+    let source = item
         .get("target")
         .and_then(|t| t.get("source"))
-        .and_then(Value::as_str)
-        == Some("campaigns");
-    if !is_campaign {
+        .and_then(Value::as_str);
+    let is_campaign = source == Some("campaigns");
+    let is_agent_proactive = source == Some("agentChat")
+        && item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("agent_proactive_"));
+    if !is_campaign && !is_agent_proactive {
         return false;
     }
     let unread = item.get("isRead").and_then(Value::as_bool) == Some(false);
@@ -1152,6 +1157,82 @@ pub fn upsert_campaign_lifecycle_notification(
                     "kind": {
                         "kind": event_kind,
                         "campaignName": campaign_name,
+                    },
+                    "title": title,
+                    "body": body_text,
+                    "createdAtUnixMs": now,
+                    "isRead": false,
+                    "isWaitingForInput": waiting_for_input,
+                    "resolution": Value::Null,
+                }),
+            );
+        }
+        truncate_notifications_preserving_campaigns(&mut items, 100);
+    }
+
+    let snapshot = make_notifications_snapshot();
+    persist();
+    emit_notifications_updated();
+
+    let os_enabled = {
+        let current = center().lock().unwrap();
+        current
+            .preferences
+            .get("osNotificationsEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    if os_enabled {
+        let _ = send_os_notification(title, body_text, Some(&record_id), false);
+    }
+    Some(snapshot)
+}
+
+/// Inserts or updates a deduplicated proactive agent notification (`agentSuggestion`,
+/// `needsInput`, etc.) targeting `agentChat` for `agent_id`, preserving unread/waiting
+/// items from truncation eviction and respecting `osNotificationsEnabled`.
+pub fn upsert_agent_proactive_notification(
+    dedup_key: &str,
+    agent_id: &str,
+    agent_name: &str,
+    event_kind: &str,
+    title: &str,
+    body_text: &str,
+    waiting_for_input: bool,
+) -> Option<Value> {
+    let record_id = format!("agent_proactive_{event_kind}_{dedup_key}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    {
+        let mut items = notifications().lock().unwrap();
+        if let Some(existing) = items
+            .iter_mut()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(record_id.as_str()))
+        {
+            existing["target"] = json!({ "source": "agentChat", "id": agent_id });
+            existing["profileId"] = json!(agent_id);
+            existing["kind"] = json!({ "kind": event_kind, "agentName": agent_name });
+            existing["title"] = json!(title);
+            existing["body"] = json!(body_text);
+            existing["createdAtUnixMs"] = json!(now);
+            existing["isRead"] = json!(false);
+            existing["isWaitingForInput"] = json!(waiting_for_input);
+            existing["resolution"] = Value::Null;
+        } else {
+            items.insert(
+                0,
+                json!({
+                    "id": record_id,
+                    "runId": Value::Null,
+                    "target": { "source": "agentChat", "id": agent_id },
+                    "profileId": agent_id,
+                    "routineId": Value::Null,
+                    "kind": {
+                        "kind": event_kind,
+                        "agentName": agent_name,
                     },
                     "title": title,
                     "body": body_text,
@@ -1973,5 +2054,100 @@ mod tests {
             "tag": "thread:123"
         })));
         assert_eq!(ok["ok"], true);
+    }
+
+    #[test]
+    fn test_upsert_agent_proactive_notification_dedups_and_protects_from_eviction() {
+        let _guard = center_test_lock().lock().unwrap();
+        let prev_os = center()
+            .lock()
+            .unwrap()
+            .preferences
+            .get("osNotificationsEnabled")
+            .cloned()
+            .unwrap_or(json!(false));
+        notifications_set_preferences_direct(Some(json!({
+            "osNotificationsEnabled": false
+        })));
+
+        let agent_id = format!("agent-proactive-test-{}", uuid::Uuid::new_v4().simple());
+        let record_id = format!("agent_proactive_agentSuggestion_{agent_id}");
+
+        struct Cleanup {
+            record_id: String,
+            prev_os: Value,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                {
+                    let mut items = notifications().lock().unwrap();
+                    items.retain(|n| {
+                        n.get("id").and_then(Value::as_str) != Some(self.record_id.as_str())
+                            && !n
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id.starts_with("filler-evict-test-"))
+                    });
+                }
+                notifications_set_preferences_direct(Some(json!({
+                    "osNotificationsEnabled": self.prev_os
+                })));
+                persist();
+            }
+        }
+        let _cleanup = Cleanup {
+            record_id: record_id.clone(),
+            prev_os,
+        };
+
+        upsert_agent_proactive_notification(
+            &agent_id,
+            &agent_id,
+            "Orion",
+            "agentSuggestion",
+            "Orion: New proposal",
+            "First proposal",
+            false,
+        );
+        upsert_agent_proactive_notification(
+            &agent_id,
+            &agent_id,
+            "Orion",
+            "agentSuggestion",
+            "Orion: 2 new proposals",
+            "Second proposal (+1 more)",
+            false,
+        );
+
+        let items_snapshot = {
+            let mut items = notifications().lock().unwrap();
+            let matching: Vec<_> = items
+                .iter()
+                .filter(|n| n.get("id").and_then(Value::as_str) == Some(record_id.as_str()))
+                .collect();
+            assert_eq!(matching.len(), 1);
+            assert_eq!(matching[0]["target"]["source"], "agentChat");
+            assert_eq!(matching[0]["target"]["id"], agent_id);
+            assert_eq!(matching[0]["profileId"], agent_id);
+            assert_eq!(matching[0]["title"], "Orion: 2 new proposals");
+            assert_eq!(matching[0]["isWaitingForInput"], false);
+
+            for i in 0..105 {
+                items.insert(
+                    0,
+                    json!({
+                        "id": format!("filler-evict-test-{i}"),
+                        "target": { "source": "thread", "id": format!("t-{i}") },
+                        "isRead": true,
+                        "isWaitingForInput": false,
+                    }),
+                );
+            }
+            truncate_notifications_preserving_campaigns(&mut items, 100);
+            items
+                .iter()
+                .any(|n| n.get("id").and_then(Value::as_str) == Some(record_id.as_str()))
+        };
+        assert!(items_snapshot, "unread proactive agent notification must be preserved from eviction");
     }
 }

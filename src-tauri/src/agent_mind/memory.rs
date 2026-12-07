@@ -372,6 +372,160 @@ pub(crate) struct InstructionSource<'a> {
 /// agent display name is not part of the recipe.
 pub(crate) const WORKSPACE_RECIPE_TITLE: &str = "Agent Instructions";
 
+fn normalize_language_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '.' | ',' | ';'));
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "es" | "esp" | "spa" | "spanish" | "español" | "espanol" | "castellano" => {
+            Some("Spanish".to_string())
+        }
+        "en" | "eng" | "english" | "inglés" | "ingles" => Some("English".to_string()),
+        _ => Some(trimmed.to_string()),
+    }
+}
+
+fn parse_language_from_user_text(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        for prefix in ["language:", "idioma:", "proposal language:", "idioma de propuestas:"] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let offset = line.len().saturating_sub(rest.len());
+                if let Some(lang) = normalize_language_label(&line[offset..]) {
+                    return Some(lang);
+                }
+            }
+        }
+    }
+    let lower_all = text.to_ascii_lowercase();
+    if lower_all.contains("in english")
+        || lower_all.contains("en inglés")
+        || lower_all.contains("en ingles")
+        || lower_all.contains("prefer english")
+    {
+        return Some("English".to_string());
+    }
+    if lower_all.contains("en español")
+        || lower_all.contains("en espanol")
+        || lower_all.contains("in spanish")
+        || lower_all.contains("prefer spanish")
+    {
+        return Some("Spanish".to_string());
+    }
+    None
+}
+
+pub fn resolve_builder_proposal_language_from_user_text(user_text: &str) -> String {
+    if let Ok(env_val) = std::env::var("KITE_PROPOSAL_LANGUAGE") {
+        if let Some(lang) = normalize_language_label(&env_val) {
+            return lang;
+        }
+    }
+    if let Some(lang) = parse_language_from_user_text(user_text) {
+        return lang;
+    }
+    "Spanish".to_string()
+}
+
+pub fn resolve_builder_proposal_language_at(root: &Path) -> String {
+    if let Ok(env_val) = std::env::var("KITE_PROPOSAL_LANGUAGE") {
+        if let Some(lang) = normalize_language_label(&env_val) {
+            return lang;
+        }
+    }
+    let user_path = root.join("user.txt");
+    if let Ok(text) = fs::read_to_string(&user_path) {
+        if let Some(lang) = parse_language_from_user_text(&text) {
+            return lang;
+        }
+    }
+    "Spanish".to_string()
+}
+
+pub fn resolve_builder_proposal_language() -> String {
+    let root = crate::agent_mind::agents_root();
+    resolve_builder_proposal_language_at(&root)
+}
+
+fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
+    let agent_opt = crate::persist::list_agents_snapshot()
+        .into_iter()
+        .find(|a| a.id == agent_id);
+    let effective_mode = agent_opt
+        .as_ref()
+        .and_then(|a| a.default_mode.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("supervised");
+    let cfg = crate::agents::load_agent_autonomy_config(agent_id);
+    let mut allowed_families = Vec::new();
+    let mut ask_families = Vec::new();
+    let mut denied_families = Vec::new();
+    for family in crate::agents::CANONICAL_TOOL_FAMILIES {
+        let policy = cfg
+            .tool_policies
+            .get(*family)
+            .map(String::as_str)
+            .and_then(crate::agents::normalize_tool_policy_value)
+            .unwrap_or_else(|| crate::agents::default_policy_for_family(family));
+        match policy {
+            "deny" => denied_families.push(*family),
+            "ask" if effective_mode != "fullAccess" => ask_families.push(*family),
+            _ => allowed_families.push(*family),
+        }
+    }
+    let places_summary = agent_opt
+        .as_ref()
+        .map(|a| {
+            let clean: Vec<&str> = a
+                .place_display_names
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if clean.is_empty() {
+                "(none configured)".to_string()
+            } else {
+                clean.join(", ")
+            }
+        })
+        .unwrap_or_else(|| "(none configured)".to_string());
+
+    let mut out = String::new();
+    out.push_str("## Autonomy & Macro-Approval Policy\n\n");
+    out.push_str(&format!("- **Effective Mode**: `{effective_mode}`\n"));
+    out.push_str(&format!(
+        "- **Allowed Tool Families**: {}\n",
+        if allowed_families.is_empty() {
+            "(none)".to_string()
+        } else {
+            allowed_families.join(", ")
+        }
+    ));
+    if !ask_families.is_empty() {
+        out.push_str(&format!(
+            "- **Ask-Policy Tool Families**: {}\n",
+            ask_families.join(", ")
+        ));
+    }
+    if !denied_families.is_empty() {
+        out.push_str(&format!(
+            "- **Denied Tool Families**: {}\n",
+            denied_families.join(", ")
+        ));
+    }
+    out.push_str(&format!("- **Authorized Places**: {places_summary}\n"));
+    out.push_str(
+        "- **Macro-Approval Rule**: Reserve `Needs You` (`kite_agent_items`) ONLY for **macro decisions** (major feature proposals, architectural forks, Focus Charters, destructive/push gates, or genuinely missing external prerequisites like an unauthorized repo Place). Never interrupt the builder for small tactical steps, routine tool calls, or asking permission again to delegate/coordinate with teammates or subagents once a proposal has been approved or when `fullAccess` / allowed tool policies apply.\n\n",
+    );
+    out
+}
+
 /// The document body shared by the agent-home sync and the workspace apply.
 pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
     let mut doc = String::new();
@@ -398,6 +552,16 @@ pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
 
     doc.push_str("Kite Code automatically synchronizes this context from memory, builder context, skills, and teammates.\n");
     doc.push_str("Operating Context Rule: Learned and linked skills listed below are focus accelerators, never a closed ceiling. Always inspect and use the active workspace's own conventions, scripts, global or workspace skills, MCP servers, and available tools whenever the task calls for them.\n\n");
+
+    let builder_lang = resolve_builder_proposal_language_from_user_text(source.user);
+    doc.push_str("## Proposal & Builder Language\n\n");
+    doc.push_str(&format!("- **Builder Language**: `{builder_lang}`\n"));
+    doc.push_str(&format!(
+        "- Write ALL user-facing chat replies, Work Items / `Needs You` (`kite_agent_items`: `title`, `description`, `question`, `options[].label`, `options[].description`), Look-Around suggestions (`kite_agent_suggest`: `title`, `why`, `ask`), and Evolution Campaign proposals (`title`, `summary`, `why`) in **{builder_lang}**.\n"
+    ));
+    doc.push_str("- Keep source code, symbol identifiers, file paths, and clean-room technical ODD specs in English.\n\n");
+
+    doc.push_str(&render_autonomy_macro_policy_section(source.agent_id));
 
     if !source.memory.trim().is_empty() {
         doc.push_str("## Long-Term Memory (memory.txt)\n\n");
@@ -782,6 +946,35 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
         doc.push_str("\n\n");
     }
 
+    if crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir() {
+        let _ = crate::agent_mind::learning::sync_odd_learnings_in_roots_at(
+            root,
+            agent_id,
+            workspace_roots,
+            false,
+        );
+    }
+    let mut bound_ws_ids = crate::agent_mind::learning::resolve_agent_bound_workspace_ids(agent_id);
+    for ws_root in workspace_roots {
+        if let Some(ws_id) = crate::agent_mind::learning::resolve_workspace_id_for_dir(ws_root) {
+            if !bound_ws_ids.iter().any(|existing| existing == &ws_id) {
+                bound_ws_ids.push(ws_id);
+            }
+        }
+    }
+    let guardrail_budget =
+        (clamp_memory_budget(agent_opt.as_ref().and_then(|a| a.memory_budget)) / 2)
+            .clamp(800, 1800);
+    let learned_guardrails = crate::agent_mind::learning::render_learned_guardrails_section_at(
+        root,
+        agent_id,
+        &bound_ws_ids,
+        guardrail_budget,
+    );
+    if !learned_guardrails.is_empty() {
+        doc.push_str(&learned_guardrails);
+    }
+
     let topics = crate::agent_mind::home::list_agent_memory_topics_at(root, agent_id)
         .unwrap_or_default();
     if !topics.is_empty() {
@@ -1028,100 +1221,206 @@ pub struct ReflectionCandidate {
     pub agent_id: String,
     pub note: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
 }
 
-fn contains_sensitive_token(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    lower.contains("sk-")
-        || lower.contains("ghp_")
-        || lower.contains("password=")
-        || lower.contains("token=")
-        || lower.contains("api_key=")
-}
-
-fn clean_single_line(raw: &str, max_chars: usize) -> String {
-    raw.replace('\r', " ")
-        .replace('\n', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(max_chars)
-        .collect()
-}
-
+#[allow(dead_code)]
 pub(crate) fn extract_reflection_candidate(
     user_prompt: &str,
     assistant_reply: &str,
 ) -> Option<(String, String)> {
-    let prompt_clean = clean_single_line(user_prompt, 400);
-    if prompt_clean.is_empty() || contains_sensitive_token(&prompt_clean) {
-        return None;
-    }
-    let lower = prompt_clean.to_lowercase();
+    crate::agent_mind::learning::extract_reflection_candidates(user_prompt, assistant_reply)
+        .into_iter()
+        .next()
+        .map(|cand| (cand.note, cand.summary))
+}
 
-    let (category, body) = if lower.contains("our convention")
-        || lower.contains("convention:")
-        || lower.contains("coding standard")
-        || lower.contains("style rule")
-    {
-        ("Convention", prompt_clean.clone())
-    } else if lower.contains("constraint:")
-        || lower.contains("never ")
-        || lower.contains("do not ")
-        || lower.contains("don't ")
-        || lower.contains("nunca ")
-        || lower.contains("must not ")
-    {
-        ("Constraint", prompt_clean.clone())
-    } else if lower.contains("we decided")
-        || lower.contains("decision:")
-        || lower.contains("let's go with")
-        || lower.contains("use ") && lower.contains(" instead of ")
-    {
-        ("Decision", prompt_clean.clone())
-    } else if lower.contains("remember ")
-        || lower.contains("always ")
-        || lower.contains("prefer ")
-        || lower.contains("from now on")
-        || lower.contains("recuerda ")
-        || lower.contains("guarda en memoria")
-        || lower.contains("ten en cuenta")
-        || lower.contains("siempre ")
-        || lower.contains("prefiero ")
-    {
-        ("Preference", prompt_clean.clone())
-    } else {
-        // Check assistant reply for explicit structured Decision/Convention/Constraint lines
-        let mut found: Option<(&'static str, String)> = None;
-        for line in assistant_reply.lines() {
-            let trimmed = line.trim().trim_start_matches('-').trim();
-            if let Some(rest) = trimmed.strip_prefix("Decision:") {
-                let c = clean_single_line(rest, 240);
-                if !c.is_empty() && !contains_sensitive_token(&c) {
-                    found = Some(("Decision", c));
-                    break;
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("Convention:") {
-                let c = clean_single_line(rest, 240);
-                if !c.is_empty() && !contains_sensitive_token(&c) {
-                    found = Some(("Convention", c));
-                    break;
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("Constraint:") {
-                let c = clean_single_line(rest, 240);
-                if !c.is_empty() && !contains_sensitive_token(&c) {
-                    found = Some(("Constraint", c));
-                    break;
-                }
+fn memory_contains_similar_line(existing: &str, note: &str) -> bool {
+    let normalized_new = note.trim().to_lowercase();
+    existing.lines().any(|line| {
+        let line_lower = line.trim().to_lowercase();
+        line_lower == normalized_new || jaccard_similarity(line, note) >= 0.85
+    }) || existing.to_lowercase().contains(&normalized_new)
+}
+
+fn apply_post_turn_reflection_detailed_at(
+    root: &Path,
+    agent_id: &str,
+    thread_id: Option<&str>,
+    workspace_id: Option<&str>,
+    user_prompt: &str,
+    assistant_reply: &str,
+) -> (Option<ReflectionCandidate>, bool) {
+    let agent_opt = {
+        let items = crate::persist::agents().lock().unwrap();
+        items.iter().find(|a| a.id == agent_id).cloned()
+    };
+    let Some(agent) = agent_opt else {
+        return (None, false);
+    };
+    let mode = agent.reflection_mode.as_deref().unwrap_or("ask");
+    if mode != "auto" && mode != "ask" {
+        return (None, false);
+    }
+
+    let candidates =
+        crate::agent_mind::learning::extract_reflection_candidates(user_prompt, assistant_reply);
+    if candidates.is_empty() {
+        return (None, false);
+    }
+
+    let dir = root.join(agent_id);
+    let mem_file = dir.join("memory.txt");
+    let existing = fs::read_to_string(&mem_file).unwrap_or_default();
+    let budget = clamp_memory_budget(agent.memory_budget);
+
+    let clean_tid = thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let source_ref = clean_tid
+        .map(|t| format!("thread:{t}"))
+        .unwrap_or_else(|| "thread:unknown".to_string());
+    let linked_thread_id = clean_tid.map(str::to_string);
+    let clean_ws = workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let now = crate::agent_mind::learning::now_unix_ms();
+
+    if mode == "auto" {
+        let mut combined = existing;
+        let mut memory_changed = false;
+        let mut learning_changed = false;
+
+        for cand in candidates {
+            let Ok(Some(_rec)) = crate::agent_mind::learning::record_learning_entry_at(
+                root,
+                agent_id,
+                crate::agent_mind::learning::NewLearningInput {
+                    text: cand.text.clone(),
+                    summary: Some(cand.summary.clone()),
+                    category: cand.category.clone(),
+                    source_kind: "prompt".to_string(),
+                    source_ref: source_ref.clone(),
+                    workspace_id: clean_ws.clone(),
+                    linked_thread_id: linked_thread_id.clone(),
+                    status: "active".to_string(),
+                    confidence: cand.confidence.clone(),
+                    pinned: false,
+                },
+                now,
+            ) else {
+                // Skipped (e.g. previously dismissed/forgotten or sensitive token)
+                continue;
+            };
+            learning_changed = true;
+
+            if memory_contains_similar_line(&combined, &cand.note) {
+                continue;
+            }
+            let mut next_combined = combined.clone();
+            if !next_combined.is_empty() && !next_combined.ends_with('\n') {
+                next_combined.push('\n');
+            }
+            next_combined.push_str(&cand.note);
+            next_combined.push('\n');
+            if next_combined.chars().count() <= budget && next_combined.len() <= MEMORY_BYTE_LIMIT {
+                combined = next_combined;
+                memory_changed = true;
             }
         }
-        found?
-    };
 
-    let summary = clean_single_line(&body, 140);
-    let note = format!("- {category}: {body}");
-    Some((note, summary))
+        if memory_changed {
+            let _ = fs::create_dir_all(&dir);
+            let _ = fs::write(&mem_file, &combined);
+            let _ = fs::write(
+                crate::agent_mind::home::memory_markdown_path(root, agent_id),
+                &combined,
+            );
+        }
+        if memory_changed || learning_changed {
+            let _ = sync_agent_instructions(root, agent_id);
+        }
+        return (None, learning_changed);
+    }
+
+    // "ask" mode: persist pending_review entries in learned.json AND return the primary candidate.
+    let mut first_candidate: Option<ReflectionCandidate> = None;
+    let mut learning_changed = false;
+
+    for cand in candidates {
+        if memory_contains_similar_line(&existing, &cand.note) {
+            continue;
+        }
+        let mut preview = existing.clone();
+        if !preview.is_empty() && !preview.ends_with('\n') {
+            preview.push('\n');
+        }
+        preview.push_str(&cand.note);
+        preview.push('\n');
+        if preview.chars().count() > budget || preview.len() > MEMORY_BYTE_LIMIT {
+            continue;
+        }
+
+        let Ok(Some(rec)) = crate::agent_mind::learning::record_learning_entry_at(
+            root,
+            agent_id,
+            crate::agent_mind::learning::NewLearningInput {
+                text: cand.text.clone(),
+                summary: Some(cand.summary.clone()),
+                category: cand.category.clone(),
+                source_kind: "prompt".to_string(),
+                source_ref: source_ref.clone(),
+                workspace_id: clean_ws.clone(),
+                linked_thread_id: linked_thread_id.clone(),
+                status: "pending_review".to_string(),
+                confidence: cand.confidence.clone(),
+                pinned: false,
+            },
+            now,
+        ) else {
+            continue;
+        };
+        learning_changed = true;
+
+        if first_candidate.is_none() {
+            first_candidate = Some(ReflectionCandidate {
+                agent_id: agent_id.to_string(),
+                note: cand.note,
+                summary: cand.summary,
+                learning_id: Some(rec.id),
+                category: Some(rec.category),
+                source_kind: Some("prompt".to_string()),
+                source_ref: Some(source_ref.clone()),
+            });
+        }
+    }
+
+    (first_candidate, learning_changed)
+}
+
+pub fn apply_post_turn_reflection_with_context_at(
+    root: &Path,
+    agent_id: &str,
+    thread_id: Option<&str>,
+    workspace_id: Option<&str>,
+    user_prompt: &str,
+    assistant_reply: &str,
+) -> Option<ReflectionCandidate> {
+    apply_post_turn_reflection_detailed_at(
+        root,
+        agent_id,
+        thread_id,
+        workspace_id,
+        user_prompt,
+        assistant_reply,
+    )
+    .0
 }
 
 pub fn apply_post_turn_reflection_at(
@@ -1130,59 +1429,41 @@ pub fn apply_post_turn_reflection_at(
     user_prompt: &str,
     assistant_reply: &str,
 ) -> Option<ReflectionCandidate> {
-    let agent_opt = {
-        let items = crate::persist::agents().lock().unwrap();
-        items.iter().find(|a| a.id == agent_id).cloned()
-    };
-    let agent = agent_opt?;
-    let mode = agent.reflection_mode.as_deref().unwrap_or("ask");
-    if mode != "auto" && mode != "ask" {
-        return None;
+    apply_post_turn_reflection_with_context_at(
+        root,
+        agent_id,
+        None,
+        None,
+        user_prompt,
+        assistant_reply,
+    )
+}
+
+pub fn apply_post_turn_reflection_with_context(
+    agent_id: &str,
+    thread_id: Option<&str>,
+    workspace_id: Option<&str>,
+    user_prompt: &str,
+    assistant_reply: &str,
+) -> Option<ReflectionCandidate> {
+    let root = agents_root();
+    let (candidate, learning_changed) = apply_post_turn_reflection_detailed_at(
+        &root,
+        agent_id,
+        thread_id,
+        workspace_id,
+        user_prompt,
+        assistant_reply,
+    );
+    if learning_changed {
+        let ws_ids = crate::agent_mind::learning::resolve_agent_bound_workspace_ids(agent_id);
+        if let Ok(summary) =
+            crate::agent_mind::learning::get_agent_learning_summary_at(&root, agent_id, &ws_ids)
+        {
+            crate::agent_mind::learning::emit_agent_learning_updated(agent_id, &summary);
+        }
     }
-
-    let (new_entry, summary) = extract_reflection_candidate(user_prompt, assistant_reply)?;
-
-    let dir = root.join(agent_id);
-    let mem_file = dir.join("memory.txt");
-    let existing = fs::read_to_string(&mem_file).unwrap_or_default();
-    let budget = clamp_memory_budget(agent.memory_budget);
-
-    let normalized_new = new_entry.trim().to_lowercase();
-    if existing.lines().any(|line| {
-        let line_lower = line.trim().to_lowercase();
-        line_lower == normalized_new || jaccard_similarity(line, &new_entry) >= 0.85
-    }) || existing.to_lowercase().contains(&normalized_new)
-    {
-        return None;
-    }
-
-    let mut combined = existing;
-    if !combined.is_empty() && !combined.ends_with('\n') {
-        combined.push('\n');
-    }
-    combined.push_str(&new_entry);
-    combined.push('\n');
-
-    if combined.chars().count() > budget || combined.len() > MEMORY_BYTE_LIMIT {
-        return None;
-    }
-
-    if mode == "auto" {
-        let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(&mem_file, &combined);
-        let _ = fs::write(
-            crate::agent_mind::home::memory_markdown_path(root, agent_id),
-            &combined,
-        );
-        let _ = sync_agent_instructions(root, agent_id);
-        return None;
-    }
-
-    Some(ReflectionCandidate {
-        agent_id: agent_id.to_string(),
-        note: new_entry,
-        summary,
-    })
+    candidate
 }
 
 pub fn apply_post_turn_reflection(
@@ -1190,6 +1471,6 @@ pub fn apply_post_turn_reflection(
     user_prompt: &str,
     assistant_reply: &str,
 ) -> Option<ReflectionCandidate> {
-    apply_post_turn_reflection_at(&agents_root(), agent_id, user_prompt, assistant_reply)
+    apply_post_turn_reflection_with_context(agent_id, None, None, user_prompt, assistant_reply)
 }
 

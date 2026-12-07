@@ -92,6 +92,11 @@ Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`).
 - Raster images stored in thread-scoped `chat-attachments/<threadId>/<resourceId>/` and Kite QA/browser screenshot artifact directories (`%TEMP%/kite-android-qa`, `kite-browser-qa`, `kite-qa`, `screenshots`, `browser-screenshots`, `qa-artifacts`) resolve with strict canonical path containment and are strictly **image-only** (non-image files inside attachment/artifact directories return `415 Unsupported Media Type`; path traversal returns `400 Bad Request`; > `15 MiB` returns `413 Payload Too Large`).
 - Raw streams return `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Accept-Ranges: bytes`, and `Cache-Control: private, max-age=30`.
 
+### `GET /api/v1/campaigns/evidence` (and `HEAD`)
+Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Query: `?sliceId=<sliceId>&artifactIndex=<n>`.
+- Streams a verified campaign slice evidence artifact (PNG screenshot, video, log, or diff) strictly path-jailed to `<repo>/.kite/campaigns/<campaignId>/slices/<sliceId>/evidence/`.
+- Returns `401 Unauthorized` when unauthenticated, `400 Bad Request` for missing/invalid query parameters, and `404 Not Found` when the slice or artifact index does not exist.
+
 ### `POST /api/v1/threads/:id/attachments`
 Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Maximum JSON request body: `15 MiB` (decoded binary cap: `10 MiB`).
 - `:id` must match `[A-Za-z0-9_-]{1,80}` (`400 Bad Request` otherwise).
@@ -218,6 +223,21 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`agent.list`** `{}` -> `{ "agents": [AgentProfile], "availability": object }`
 - **`agent.playbooks.list`** `{ "agentId"?: string }` -> `{ "playbooks": [...], "runs": [...] }`
 - **`agent.playbooks.run`** `{ "playbookId": string, "workspaceId"?: string, "prompt"?: string }` -> `{ "ok": true, "run": PlaybookRunRecord }`
+- **`agent.suggestions.list`** `{ "agentId"?: string, "status"?: string }` -> `{ "suggestions": [...], "pendingCount": number }`
+- **`agent.suggestions.accept`** `{ "agentId": string, "suggestionId": string }` -> `{ "ok": true, ... }`
+- **`agent.suggestions.dismiss`** `{ "agentId": string, "suggestionId": string, "reason"?: string }` -> `{ "ok": true, ... }`
+- **`agent.items.list`** `{ "agentId"?: string, "status"?: string }` -> `{ "items": [...] }`
+- **`agent.items.answer`** `{ "agentId": string, "itemId": string, "answer": string, "resumeThread"?: boolean }` -> `{ "ok": true, "item": AgentWorkItem }`
+
+### Evolution Campaigns (Mobile HITL)
+- **`campaign.list`** `{ "agentId"?: string }` -> `{ "campaigns": [EvolutionCampaign] }`
+- **`campaign.digest`** `{ "campaignId"?: string }` -> `{ "digest": CampaignReviewDigest }`
+- **`campaign.start`** `{ "campaignId": string }` -> `{ "campaign": EvolutionCampaign }`
+- **`campaign.pause`** `{ "campaignId": string }` -> `{ "campaign": EvolutionCampaign }`
+- **`campaign.resume`** `{ "campaignId": string, "addQuotaBudgetPercent"?: number }` -> `{ "campaign": EvolutionCampaign }`
+- **`campaign.proposal.approve`** `{ "sliceId": string, "autoStart"?: boolean }` -> `{ "slice": CampaignSlice }`
+- **`campaign.slice.accept`** `{ "sliceId": string }` -> `{ "slice": CampaignSlice }`
+- **`campaign.slice.reject`** `{ "sliceId": string, "reason"?: string }` -> `{ "slice": CampaignSlice }`
 - **`subagent.list`** `{ "threadId"?: string, "workspaceId"?: string, "limit"?: number }` -> `{ "runs": [...] }` (or `{ "detail": ... }` when `threadId` + `subagentId` provided, or filtered list by `threadId`)
 - **`subagent.send`** `{ "threadId": string, "subagentId"?: string, "message": string }` -> `{ "ok": boolean, "run"?: object, "error"?: string }`
 - **`subagent.stop`** `{ "threadId": string, "subagentId"?: string }` -> `{ "ok": boolean, "run"?: object, "error"?: string }`
@@ -278,3 +298,10 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`voice.realtime_event`**: `{ "eventType": string, "payload": object }`
 - **`gateway.devices_changed`**: `{ "count": number }`
 - **`gateway.endpoints_changed`**: `{ "candidateUrls": string[] }` (pushes updated reachable URLs whenever desktop Tailscale or gateway configuration changes so paired clients auto-sync without re-pairing).
+- **`campaign.updated`**: `{ "campaignId": string, ... }` (bridged from `kite:agent-campaigns-changed`)
+- **`campaign.proposal_ready`**: `{ "campaignId": string, "sliceId": string, "title": string }`
+- **`campaign.slice_ready`**: `{ "campaignId": string, "sliceId": string, "title": string }`
+- **`campaign.needs_you`**: `{ "campaignId": string, "sliceId": string, "title": string }`
+- **`campaign.quota_alert`**: `{ "campaignId": string, "level": "warning" | "paused", "deltaPercent": number }`
+- **`agent.suggestions_updated`**: `{ "agentId": string, "pendingCount": number }` (bridged from `kite:agent-suggestions-changed`)
+- **`agent.items_updated`**: `{ "agentId": string, ... }` (bridged from `kite:agent-items-changed`)

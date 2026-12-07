@@ -49,6 +49,7 @@ pub struct AgentTemplateSpec {
     pub example_prompts: [&'static str; 2],
     pub needs_setup: Option<&'static str>,
     pub default_mode: &'static str,
+    pub default_model: Option<&'static str>,
     pub memory_budget: i64,
     pub reflection_mode: &'static str,
     pub max_turns_per_run: u32,
@@ -523,6 +524,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: Some("Bind the target repository under Places and tailor Knowledge Packs to its core docs, schemas, or security modules."),
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 3200,
         reflection_mode: "ask",
         max_turns_per_run: 18,
@@ -573,6 +575,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: Some("Bind your primary repository under Places so CodeGraph and docs packs can index it."),
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2800,
         reflection_mode: "ask",
         max_turns_per_run: 16,
@@ -618,6 +621,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2600,
         reflection_mode: "ask",
         max_turns_per_run: 16,
@@ -663,6 +667,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2800,
         reflection_mode: "ask",
         max_turns_per_run: 16,
@@ -714,6 +719,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: Some("Confirm Current Workspace is linked in Places so git status and verification checks can run."),
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2800,
         reflection_mode: "ask",
         max_turns_per_run: 16,
@@ -767,6 +773,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2400,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -816,6 +823,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2400,
         reflection_mode: "ask",
         max_turns_per_run: 16,
@@ -866,6 +874,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2600,
         reflection_mode: "ask",
         max_turns_per_run: 18,
@@ -911,6 +920,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2200,
         reflection_mode: "ask",
         max_turns_per_run: 12,
@@ -956,6 +966,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 2400,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -1003,6 +1014,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: Some("Authorize your repository workspace under Places to read project docs and source files."),
         default_mode: "acceptEdits",
+        default_model: None,
         memory_budget: 3200,
         reflection_mode: "ask",
         max_turns_per_run: 20,
@@ -1056,6 +1068,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2600,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -1101,6 +1114,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2400,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -1148,6 +1162,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2600,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -1193,6 +1208,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2200,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -1238,6 +1254,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: Some("Allow read access to workspace manifests; keep shell execution on Ask."),
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2200,
         reflection_mode: "ask",
         max_turns_per_run: 14,
@@ -1285,6 +1302,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2400,
         reflection_mode: "auto",
         max_turns_per_run: 10,
@@ -1331,6 +1349,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2200,
         reflection_mode: "ask",
         max_turns_per_run: 10,
@@ -1376,6 +1395,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: None,
         default_mode: "readOnly",
+        default_model: None,
         memory_budget: 2400,
         reflection_mode: "auto",
         max_turns_per_run: 12,
@@ -1411,6 +1431,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         needs_setup: Some("Authorize your repository workspace under Places and configure a Focus Charter in Campaigns."),
         default_mode: "acceptEdits",
+        default_model: Some("gemini-4-neon"),
         memory_budget: 3600,
         reflection_mode: "ask",
         max_turns_per_run: 24,
@@ -1420,6 +1441,8 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
             "workspace:judgment-day",
             "workspace:blast-radius",
             "workspace:work-unit-commits",
+            "workspace:kite-delivery-loop",
+            "workspace:kite-desktop-qa",
         ],
         tool_policies: &[
             ("ctx", "allow"),
@@ -1428,6 +1451,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
             ("memory", "allow"),
             ("thread", "allow"),
             ("routine", "allow"),
+            ("campaign", "allow"),
             ("teammate", "allow"),
             ("subagents", "allow"),
             ("filesystem_write", "allow"),
@@ -1531,6 +1555,7 @@ fn template_to_json(tpl: &AgentTemplateSpec) -> Value {
         "examplePrompts": tpl.example_prompts,
         "needsSetup": tpl.needs_setup,
         "defaultMode": tpl.default_mode,
+        "defaultModel": tpl.default_model,
         "memoryBudget": tpl.memory_budget,
         "reflectionMode": tpl.reflection_mode,
         "maxTurnsPerRun": tpl.max_turns_per_run,
@@ -1861,7 +1886,7 @@ pub fn install_agent_template_at(
 
     let mut policies = serde_json::Map::new();
     for (fam, verdict) in tpl.tool_policies {
-        if CANONICAL_TOOL_FAMILIES.contains(fam) {
+        if CANONICAL_TOOL_FAMILIES.contains(fam) || *fam == "campaign" {
             policies.insert((*fam).to_string(), json!(*verdict));
         }
     }
@@ -1879,6 +1904,9 @@ pub fn install_agent_template_at(
                 a.memory_budget = Some(tpl.memory_budget);
                 a.reflection_mode = Some(tpl.reflection_mode.to_string());
                 a.default_mode = Some(tpl.default_mode.to_string());
+                if let Some(m) = tpl.default_model {
+                    a.default_model = Some(m.to_string());
+                }
                 a.allow_agent_scheduling = Some(true);
                 a.allow_agent_messaging = Some(true);
                 for p in &places {
@@ -1899,6 +1927,7 @@ pub fn install_agent_template_at(
             "engine": target_engine,
             "brief": tpl.brief,
             "defaultMode": tpl.default_mode,
+        "defaultModel": tpl.default_model,
             "memoryBudget": tpl.memory_budget,
             "reflectionMode": tpl.reflection_mode,
             "allowAgentScheduling": true,
@@ -1923,7 +1952,7 @@ pub fn install_agent_template_at(
 
     let mut cfg = load_agent_autonomy_config(&agent_id);
     for (fam, verdict) in tpl.tool_policies {
-        if CANONICAL_TOOL_FAMILIES.contains(fam) {
+        if CANONICAL_TOOL_FAMILIES.contains(fam) || *fam == "campaign" {
             cfg.tool_policies.insert((*fam).to_string(), (*verdict).to_string());
         }
     }

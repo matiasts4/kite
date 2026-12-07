@@ -112,6 +112,12 @@ mod agent_campaigns {
     pub fn get_campaign_review_digest(_request: Option<Value>) -> Result<Value, String> {
         Err(UNSUPPORTED.to_string())
     }
+    pub fn accept_campaign_slice(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn reject_campaign_slice(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
 }
 
 #[allow(dead_code)]
@@ -186,7 +192,10 @@ fn main() {
         std::process::exit(code);
     }
     if args.get(1).map(String::as_str) == Some("agent") {
-        if args.get(2).map(String::as_str) == Some("install-template") {
+        if matches!(
+            args.get(2).map(String::as_str),
+            Some("install-template" | "campaign")
+        ) {
             if let Some(gui) = sibling_gui_binary() {
                 match hidden_exec::hidden_command(&gui).args(&args[1..]).status() {
                     Ok(status) => std::process::exit(status.code().unwrap_or(1)),
@@ -196,7 +205,7 @@ fn main() {
                     }
                 }
             }
-            eprintln!("Sibling kite-code binary not found for install-template.");
+            eprintln!("Sibling kite-code binary not found for agent subcommand.");
             std::process::exit(1);
         }
         let code = cli_wire::run_cli(&args[1..], None);

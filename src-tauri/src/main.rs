@@ -292,6 +292,78 @@ fn run_install_agent_template_cli(args: &[String]) -> i32 {
     }
 }
 
+fn run_agent_campaign_cli(args: &[String]) -> i32 {
+    let parsed = match crate::dispatch::cli::parse_cmd::parse_campaign_cli_args(args) {
+        Ok(req) => req,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+    let cid = parsed.campaign_id.as_deref();
+    let sid = parsed.slice_id.as_deref();
+    let res = match parsed.action.as_str() {
+        "list" => crate::agent_campaigns::list_agent_campaigns(Some(serde_json::json!({
+            "request": { "agentId": parsed.agent_id }
+        }))),
+        "status" => {
+            let id = cid.unwrap_or_default();
+            crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
+                let found = v
+                    .get("campaigns")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|c| c.get("id").and_then(serde_json::Value::as_str) == Some(id))
+                    })
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                serde_json::json!({ "campaign": found })
+            })
+        }
+        "digest" => crate::agent_campaigns::get_campaign_review_digest(Some(serde_json::json!({
+            "request": { "campaignId": cid }
+        }))),
+        "start" => crate::agent_campaigns::start_agent_campaign(Some(serde_json::json!({
+            "request": { "campaignId": cid }
+        }))),
+        "pause" => crate::agent_campaigns::pause_agent_campaign(Some(serde_json::json!({
+            "request": { "campaignId": cid }
+        }))),
+        "resume" => crate::agent_campaigns::resume_agent_campaign(Some(serde_json::json!({
+            "request": {
+                "campaignId": cid,
+                "addQuotaBudgetPercent": parsed.add_quota_budget_percent.unwrap_or(0.0)
+            }
+        }))),
+        "approve-proposal" => {
+            crate::agent_campaigns::approve_campaign_proposal(Some(serde_json::json!({
+                "request": { "sliceId": sid, "autoStart": parsed.auto_start }
+            })))
+        }
+        "accept-slice" => crate::agent_campaigns::accept_campaign_slice(Some(serde_json::json!({
+            "request": { "sliceId": sid }
+        }))),
+        "reject-slice" => crate::agent_campaigns::reject_campaign_slice(Some(serde_json::json!({
+            "request": { "sliceId": sid, "reason": parsed.reason }
+        }))),
+        other => Err(format!("Unsupported campaign action '{other}'.")),
+    };
+    match res {
+        Ok(val) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+            );
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
 fn main() {
     // Load local .env file in development if present
     dotenvy::dotenv().ok();
@@ -338,6 +410,10 @@ fn main() {
     if args.len() >= 2 && args[1] == "agent" {
         if args.get(2).map(String::as_str) == Some("install-template") {
             let code = run_install_agent_template_cli(&args[3..]);
+            std::process::exit(code);
+        }
+        if args.get(2).map(String::as_str) == Some("campaign") {
+            let code = run_agent_campaign_cli(&args[3..]);
             std::process::exit(code);
         }
         let code = crate::dispatch_wire::run_dispatch_cli(&args[1..]);
@@ -460,6 +536,18 @@ fn main() {
                 responder.respond(response);
             });
         })
+        .register_asynchronous_uri_scheme_protocol(
+            "kite-campaign-media",
+            |_ctx, request, responder| {
+                std::thread::spawn(move || {
+                    let response =
+                        crate::agent_campaigns::media::handle_campaign_media_protocol_request(
+                            request,
+                        );
+                    responder.respond(response);
+                });
+            },
+        )
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             log_trace("Setup hook running");

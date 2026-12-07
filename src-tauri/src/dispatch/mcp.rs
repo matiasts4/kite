@@ -750,26 +750,45 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_campaign",
-            "description": "List, inspect, start, pause, resume, or inspect digest/slices for autonomous Evolution Campaigns.",
+            "description": "List, inspect, start, pause, resume, approve proposals, accept/reject slices, or inspect digest/slices for autonomous Evolution Campaigns.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "status", "start", "pause", "resume", "approve_proposal", "list_slices", "digest"],
+                        "enum": [
+                            "list",
+                            "status",
+                            "start",
+                            "pause",
+                            "resume",
+                            "approve_proposal",
+                            "accept_slice",
+                            "reject_slice",
+                            "list_slices",
+                            "digest"
+                        ],
                         "description": "Campaign action to execute."
                     },
                     "campaign_id": {
                         "type": "string",
-                        "description": "Target campaign ID (for status/start/pause/resume/list_slices)."
+                        "description": "Target campaign ID (for status/start/pause/resume/list_slices/digest)."
                     },
                     "slice_id": {
                         "type": "string",
-                        "description": "Target slice ID (for approve_proposal)."
+                        "description": "Target slice ID (for approve_proposal/accept_slice/reject_slice)."
                     },
                     "agent_id": {
                         "type": "string",
                         "description": "Optional owner agent ID filter (for list)."
+                    },
+                    "auto_start": {
+                        "type": "boolean",
+                        "description": "Whether approve_proposal should immediately start/resume the campaign (default false)."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional rejection reason (for reject_slice)."
                     },
                     "add_quota_budget_percent": {
                         "type": "number",
@@ -5776,6 +5795,58 @@ fn call_tool_with_permissions_and_context_impl<'a>(
     }
 }
 
+fn verify_campaign_owner(campaign_id: &str, caller_agent_id: Option<&str>) -> Result<(), String> {
+    let Some(caller) = caller_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let listed = crate::agent_campaigns::list_agent_campaigns(None)?;
+    let campaigns = listed
+        .get("campaigns")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Failed to list campaigns for authorization.".to_string())?;
+    let Some(campaign) = campaigns
+        .iter()
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(campaign_id))
+    else {
+        return Err(format!("Campaign '{campaign_id}' not found."));
+    };
+    let owner = campaign
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !owner.is_empty() && owner != caller {
+        return Err(format!(
+            "Permission denied: campaign '{campaign_id}' belongs to agent '{owner}', not '{caller}'."
+        ));
+    }
+    Ok(())
+}
+
+fn verify_slice_owner(slice_id: &str, caller_agent_id: Option<&str>) -> Result<(), String> {
+    let Some(caller) = caller_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let listed = crate::agent_campaigns::list_campaign_slices(None)?;
+    let slices = listed
+        .get("slices")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Failed to list campaign slices for authorization.".to_string())?;
+    let Some(slice) = slices
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(slice_id))
+    else {
+        return Err(format!("Campaign slice '{slice_id}' not found."));
+    };
+    let campaign_id = slice
+        .get("campaignId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("Campaign slice '{slice_id}' is missing campaignId."))?;
+    verify_campaign_owner(campaign_id, Some(caller))
+}
+
 fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
     let action = args
         .get("action")
@@ -5788,13 +5859,54 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let aid = args
+    let caller_agent_id = perms
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let requested_aid = args
         .get("agent_id")
         .or_else(|| args.get("agentId"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(perms.agent_id.as_deref());
+        .filter(|s| !s.is_empty());
+
+    if let (Some(caller), Some(req_aid)) = (caller_agent_id, requested_aid) {
+        if req_aid != caller {
+            return tool_result(
+                format!("Permission denied: caller agent '{caller}' cannot access campaigns for '{req_aid}'."),
+                true,
+            );
+        }
+    }
+
+    let is_mutating = matches!(
+        action,
+        "start" | "pause" | "resume" | "approve_proposal" | "accept_slice" | "reject_slice"
+    );
+    if is_mutating {
+        let campaign_policy = perms
+            .tool_policies
+            .get("campaign")
+            .map(|s| s.trim().to_ascii_lowercase());
+        if campaign_policy.as_deref() == Some("deny") {
+            return tool_result(
+                "Permission denied: 'campaign' tool policy is set to deny.",
+                true,
+            );
+        }
+        if caller_agent_id.is_some()
+            && !perms.allow_scheduling
+            && campaign_policy.as_deref() != Some("allow")
+        {
+            return tool_result(
+                "Permission denied: mutating campaigns requires allow_agent_scheduling or 'campaign' allow policy.",
+                true,
+            );
+        }
+    }
+
+    let aid = caller_agent_id.or(requested_aid);
 
     let res = match action {
         "list" => crate::agent_campaigns::list_agent_campaigns(Some(json!({
@@ -5804,6 +5916,9 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
             let Some(id) = cid else {
                 return tool_result("kite_campaign action='status' requires 'campaign_id'.", true);
             };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
             crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
                 let found = v
                     .get("campaigns")
@@ -5818,18 +5933,27 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
             let Some(id) = cid else {
                 return tool_result("kite_campaign action='start' requires 'campaign_id'.", true);
             };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
             crate::agent_campaigns::start_agent_campaign(Some(json!({ "request": { "campaignId": id } })))
         }
         "pause" => {
             let Some(id) = cid else {
                 return tool_result("kite_campaign action='pause' requires 'campaign_id'.", true);
             };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
             crate::agent_campaigns::pause_agent_campaign(Some(json!({ "request": { "campaignId": id } })))
         }
         "resume" => {
             let Some(id) = cid else {
                 return tool_result("kite_campaign action='resume' requires 'campaign_id'.", true);
             };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
             let add_pct = args
                 .get("add_quota_budget_percent")
                 .or_else(|| args.get("addQuotaBudgetPercent"))
@@ -5849,18 +5973,89 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
             let Some(id) = sid else {
                 return tool_result("kite_campaign action='approve_proposal' requires 'slice_id'.", true);
             };
+            if let Err(err) = verify_slice_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
+            let auto_start = args
+                .get("auto_start")
+                .or_else(|| args.get("autoStart"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             crate::agent_campaigns::approve_campaign_proposal(Some(json!({
-                "request": { "sliceId": id, "autoStart": true }
+                "request": { "sliceId": id, "autoStart": auto_start }
             })))
         }
-        "list_slices" => crate::agent_campaigns::list_campaign_slices(Some(json!({
-            "request": { "campaignId": cid }
-        }))),
-        "digest" => crate::agent_campaigns::get_campaign_review_digest(Some(json!({
-            "request": { "campaignId": cid }
-        }))),
+        "accept_slice" => {
+            let sid = args
+                .get("slice_id")
+                .or_else(|| args.get("sliceId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(id) = sid else {
+                return tool_result("kite_campaign action='accept_slice' requires 'slice_id'.", true);
+            };
+            if let Err(err) = verify_slice_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
+            crate::agent_campaigns::accept_campaign_slice(Some(json!({
+                "request": { "sliceId": id }
+            })))
+        }
+        "reject_slice" => {
+            let sid = args
+                .get("slice_id")
+                .or_else(|| args.get("sliceId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(id) = sid else {
+                return tool_result("kite_campaign action='reject_slice' requires 'slice_id'.", true);
+            };
+            if let Err(err) = verify_slice_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            crate::agent_campaigns::reject_campaign_slice(Some(json!({
+                "request": { "sliceId": id, "reason": reason }
+            })))
+        }
+        "list_slices" => {
+            if let Some(id) = cid {
+                if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                    return tool_result(err, true);
+                }
+            } else if caller_agent_id.is_some() {
+                return tool_result(
+                    "kite_campaign action='list_slices' requires 'campaign_id' when called by an agent.",
+                    true,
+                );
+            }
+            crate::agent_campaigns::list_campaign_slices(Some(json!({
+                "request": { "campaignId": cid }
+            })))
+        }
+        "digest" => {
+            if let Some(id) = cid {
+                if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                    return tool_result(err, true);
+                }
+            } else if caller_agent_id.is_some() {
+                return tool_result(
+                    "kite_campaign action='digest' requires 'campaign_id' when called by an agent.",
+                    true,
+                );
+            }
+            crate::agent_campaigns::get_campaign_review_digest(Some(json!({
+                "request": { "campaignId": cid }
+            })))
+        }
         other => Err(format!(
-            "Unknown kite_campaign action '{other}'. Expected: list, status, start, pause, resume, approve_proposal, list_slices, digest."
+            "Unknown kite_campaign action '{other}'. Expected: list, status, start, pause, resume, approve_proposal, accept_slice, reject_slice, list_slices, digest."
         )),
     };
 

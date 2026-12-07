@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   swarmChannelActionFromUi,
   swarmKillWorkerFromUi,
@@ -17,7 +17,6 @@ import {
   formatInspectorModelName,
   type SwarmTab,
 } from './swarmBoardHelpers';
-import { buildSwarmLivingModel } from './swarmPackModel';
 import { SwarmOverviewTab } from './SwarmOverviewTab';
 import { SwarmRawTab } from './SwarmRawTab';
 import { SwarmRosterTab } from './SwarmRosterTab';
@@ -63,18 +62,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   onCreateChannel,
   onToggleArchiveChannel,
 }) => {
-  const hasRichOverview = Boolean(
-    swarmState.viewJson ||
-      swarmState.viewHtml ||
-      (swarmState.systemAttention && swarmState.systemAttention.length > 0),
-  );
-  const livingModel = useMemo(
-    () => buildSwarmLivingModel(swarmState, subagentRuns),
-    [swarmState, subagentRuns],
-  );
-  const [activeTab, setActiveTab] = useState<SwarmTab>(() =>
-    hasRichOverview || livingModel.isStarting ? 'overview' : 'feed',
-  );
+  const [activeTab, setActiveTab] = useState<SwarmTab>('graph');
   const [selectedChannel, setSelectedChannel] = useState<string>('all');
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [composerChannel, setComposerChannel] = useState<string>('main');
@@ -88,6 +76,13 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
   const postRefs = useRef<Map<number, HTMLElement>>(new Map());
   const composerInputRef = useRef<HTMLInputElement>(null);
+  const pendingComposerFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (activeTab !== 'feed' || !pendingComposerFocusRef.current) return;
+    pendingComposerFocusRef.current = false;
+    composerInputRef.current?.focus();
+  }, [activeTab]);
 
   const members = swarmState.members ?? [];
   const posts = swarmState.posts ?? [];
@@ -304,6 +299,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   const insertComposerTarget = (rawTarget: string) => {
     const normalized = rawTarget.startsWith('@') ? rawTarget : `@${rawTarget}`;
     const clean = normalized.toLowerCase();
+    pendingComposerFocusRef.current = true;
     setActiveTab('feed');
     if (clean === '@all') {
       setSelectedChannel('all');
@@ -440,6 +436,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           }}
           onOpenFilePath={(filePath) => openFileInRightDock({ candidate: filePath })}
           onSendFeedback={(prefill) => {
+            pendingComposerFocusRef.current = true;
             setActiveTab('feed');
             setComposerText(prefill);
             composerInputRef.current?.focus();
@@ -517,63 +514,65 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         </div>
       )}
 
-      <form
-        className="swarm-board__composer"
-        data-testid="swarm-board-composer"
-        onSubmit={(e) => void handleSubmitPost(e)}
-      >
-        <div
-          className="swarm-board__quick-targets"
-          role="group"
-          aria-label="Quick mention targets"
+      {activeTab === 'feed' && (
+        <form
+          className="swarm-board__composer"
+          data-testid="swarm-board-composer"
+          onSubmit={(e) => void handleSubmitPost(e)}
         >
-          <span className="swarm-board__quick-label">Target:</span>
-          <button
-            type="button"
-            className="swarm-mention-pill"
-            onClick={() => insertComposerTarget('@coordinator')}
+          <div
+            className="swarm-board__quick-targets"
+            role="group"
+            aria-label="Quick mention targets"
           >
-            @coordinator
-          </button>
-          <button
-            type="button"
-            className="swarm-mention-pill"
-            onClick={() => insertComposerTarget('@all')}
-          >
-            @all
-          </button>
-        </div>
-        <div className="swarm-board__composer-row">
-          <SelectMenu
-            label="Target swarm channel"
-            variant="field"
-            className="swarm-board__channel-select"
-            value={composerChannel}
-            triggerLabel={`#${composerChannel}`}
-            rows={(channels.length > 0 ? channels : ['main']).map((ch) => ({
-              id: ch,
-              title: `#${ch}`,
-            }))}
-            onSelect={(id) => setComposerChannel(id)}
-          />
-          <input
-            ref={composerInputRef}
-            type="text"
-            className="swarm-board__composer-input"
-            value={composerText}
-            placeholder="Post @worker or @all to swarm board…"
-            disabled={posting}
-            onChange={(e) => setComposerText(e.target.value)}
-          />
-          <button
-            type="submit"
-            className="swarm-board__composer-submit"
-            disabled={posting || !composerText.trim()}
-          >
-            Post
-          </button>
-        </div>
-      </form>
+            <span className="swarm-board__quick-label">Target:</span>
+            <button
+              type="button"
+              className="swarm-mention-pill"
+              onClick={() => insertComposerTarget('@coordinator')}
+            >
+              @coordinator
+            </button>
+            <button
+              type="button"
+              className="swarm-mention-pill"
+              onClick={() => insertComposerTarget('@all')}
+            >
+              @all
+            </button>
+          </div>
+          <div className="swarm-board__composer-row">
+            <SelectMenu
+              label="Target swarm channel"
+              variant="field"
+              className="swarm-board__channel-select"
+              value={composerChannel}
+              triggerLabel={`#${composerChannel}`}
+              rows={(channels.length > 0 ? channels : ['main']).map((ch) => ({
+                id: ch,
+                title: `#${ch}`,
+              }))}
+              onSelect={(id) => setComposerChannel(id)}
+            />
+            <input
+              ref={composerInputRef}
+              type="text"
+              className="swarm-board__composer-input"
+              value={composerText}
+              placeholder="Post @worker or @all to swarm board…"
+              disabled={posting}
+              onChange={(e) => setComposerText(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="swarm-board__composer-submit"
+              disabled={posting || !composerText.trim()}
+            >
+              Post
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 };

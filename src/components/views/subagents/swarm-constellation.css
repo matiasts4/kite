@@ -1,0 +1,195 @@
+/* --- La Manada Orbital Constellation & Compact Replay HUD --- */
+
+.swarm-graph {
+  gap: 8px;
+  padding: 8px 12px 12px;
+}
+
+.swarm-graph__top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.swarm-graph__top-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.swarm-graph__top-caption {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption, 11px);
+  color: var(--text-secondary);
+}
+
+/* Compact Bottom Replay HUD Dock */
+.swarm-graph__hud {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  background: color-mix(in srgb, var(--glass-nested-bg, var(--block-fill)) 88%, var(--background));
+}
+
+.swarm-graph__hud-row,
+.swarm-graph__hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.swarm-graph__hud-row {
+  flex-wrap: nowrap;
+}
+
+/* Orbital Constellation SVG Canvas */
+.swarm-constellation__stage {
+  padding: 6px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-border, var(--block-stroke));
+  background: radial-gradient(
+    ellipse at 50% 48%,
+    color-mix(in srgb, var(--accent) 9%, transparent) 0%,
+    color-mix(in srgb, var(--pane) 94%, var(--background)) 76%
+  );
+  flex-shrink: 0;
+}
+
+.swarm-constellation__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+
+.swarm-constellation__terrain {
+  pointer-events: none;
+}
+
+.swarm-constellation__ridge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--block-stroke) 30%, transparent);
+  stroke-width: 1;
+}
+
+.swarm-constellation__ridge--near {
+  stroke: color-mix(in srgb, var(--accent) 16%, var(--block-stroke));
+  stroke-dasharray: 6 6;
+  opacity: 0.6;
+}
+
+.swarm-constellation__stop-alpha {
+  stop-color: var(--accent);
+}
+
+.swarm-constellation__stop-working {
+  stop-color: var(--status-running);
+}
+
+.swarm-constellation__stop-stall {
+  stop-color: var(--warning, var(--brand-amber));
+}
+
+.swarm-constellation__stop-neutral {
+  stop-color: var(--text-secondary);
+}
+
+.swarm-constellation__edge-glow {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 28%, transparent);
+  stroke-width: 6;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.swarm-constellation-node,
+.swarm-constellation-edge,
+.swarm-constellation-edge-label {
+  transition: opacity 0.16s var(--ease-out, ease-out);
+}
+
+.swarm-constellation--dimmed {
+  opacity: 0.2;
+}
+
+.swarm-constellation__glow {
+  opacity: 0.85;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.swarm-constellation__portrait {
+  transition: opacity 0.14s ease;
+}
+
+.swarm-graph-svg-node--killed .swarm-constellation__glow,
+.swarm-graph-svg-node--killed .swarm-constellation__portrait {
+  opacity: 0.48;
+}
+
+.swarm-graph-svg-node--interactive:hover .swarm-constellation__glow,
+.swarm-graph-svg-node--interactive:focus-visible .swarm-constellation__glow {
+  opacity: 1;
+}
+
+.swarm-graph-svg-node--interactive:hover .swarm-constellation__plate,
+.swarm-graph-svg-node--interactive:focus-visible .swarm-constellation__plate {
+  stroke: var(--accent);
+  stroke-width: 1.4;
+}
+
+.swarm-graph-svg-node--working .swarm-constellation__plate {
+  stroke: color-mix(in srgb, var(--status-running) 52%, var(--block-stroke));
+}
+
+.swarm-graph-svg-node--stall .swarm-constellation__plate {
+  stroke: color-mix(in srgb, var(--warning, var(--brand-amber)) 62%, var(--block-stroke));
+}
+
+.swarm-constellation__plate {
+  fill: color-mix(in srgb, var(--background) 82%, var(--pane));
+  stroke: color-mix(in srgb, var(--glass-border, var(--block-stroke)) 78%, transparent);
+  stroke-width: 1;
+}
+
+.swarm-graph-svg-node--baton .swarm-constellation__plate {
+  stroke: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.swarm-constellation__subline {
+  fill: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.swarm-constellation__title {
+  fill: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swarm-constellation-node,
+  .swarm-constellation-edge,
+  .swarm-constellation-edge-label {
+    transition: none !important;
+  }
+}

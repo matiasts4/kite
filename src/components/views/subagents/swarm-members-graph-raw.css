@@ -47,6 +47,11 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.swarm-members__group > * {
+  flex-shrink: 0;
 }
 
 .swarm-members__group-label {
@@ -104,26 +109,17 @@
 }
 
 .swarm-roster-card__activity-text {
-  background: linear-gradient(
-    90deg,
-    var(--text-secondary) 0%,
-    var(--text-primary) 45%,
-    var(--status-running) 55%,
-    var(--text-secondary) 100%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: swarm-activity-shimmer 2.2s linear infinite;
+  color: color-mix(in srgb, var(--status-running) 42%, var(--text-secondary));
+  animation: swarm-activity-pulse 1.9s ease-in-out infinite;
 }
 
-@keyframes swarm-activity-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
+@keyframes swarm-activity-pulse {
+  0%,
   100% {
-    background-position: -100% 0;
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -435,6 +431,7 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .swarm-raw__file-tabs {
@@ -498,6 +495,8 @@
 .swarm-raw__pre {
   margin: 0;
   padding: 10px 12px;
+  flex: 1 1 auto;
+  min-height: 240px;
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--glass-border, var(--block-stroke));
   background: var(--glass-code-bg, var(--block-fill));
@@ -520,10 +519,5 @@ html[data-window-state='minimized'] .swarm-graph-svg-edge--pulse {
   .swarm-roster-card__activity-text,
   .swarm-graph-svg-edge--pulse {
     animation: none !important;
-  }
-
-  .swarm-roster-card__activity-text {
-    background: none;
-    color: var(--text-primary);
   }
 }

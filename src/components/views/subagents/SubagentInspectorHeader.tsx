@@ -113,7 +113,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
       {!isDrilledIn ? (
         <div className="subagent-inspector__scope-row">
           <div
-            className="subagent-inspector__segmented"
+            className={`subagent-inspector__segmented${showSwarmSwitch ? ' subagent-inspector__segmented--with-swarm' : ''}`}
             role="tablist"
             aria-label="Agents scope"
           >
@@ -152,48 +152,48 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
             <button
               type="button"
               role="tab"
-              aria-selected={scope === 'thread'}
-              className={`subagent-inspector__segment-btn${scope === 'thread' ? ' subagent-inspector__segment-btn--active' : ''}`}
-              onClick={() => onSelectScope('thread')}
+              aria-selected={scope === 'thread' && (!showSwarmSwitch || (hasRuns && mode === 'subagent'))}
+              className={`subagent-inspector__segment-btn${
+                scope === 'thread' && (!showSwarmSwitch || (hasRuns && mode === 'subagent'))
+                  ? ' subagent-inspector__segment-btn--active'
+                  : ''
+              }`}
+              onClick={() => {
+                onSelectScope('thread');
+                if (showSwarmSwitch && hasRuns) {
+                  onSelectMode('subagent');
+                }
+              }}
             >
               <span>This Thread</span>
               {threadRunsCount > 0 && (
                 <span className="subagent-inspector__scope-count">{threadRunsCount}</span>
               )}
             </button>
+            {showSwarmSwitch && (
+              <button
+                type="button"
+                role="tab"
+                data-testid="agents-scope-swarm"
+                aria-selected={scope === 'thread' && mode === 'swarm'}
+                className={`subagent-inspector__segment-btn subagent-inspector__segment-btn--swarm${
+                  scope === 'thread' && mode === 'swarm' ? ' subagent-inspector__segment-btn--active' : ''
+                }`}
+                onClick={() => {
+                  if (scope !== 'thread') {
+                    onSelectScope('thread');
+                  }
+                  onSelectMode('swarm');
+                }}
+              >
+                <Waypoints size={11} aria-hidden="true" />
+                <span>Swarm</span>
+              </button>
+            )}
           </div>
 
-          <div className="subagent-inspector__top-actions">
-            {showSwarmSwitch && (
-              <div
-                className="subagent-inspector__segmented"
-                role="tablist"
-                aria-label="Inspector mode"
-              >
-                {hasRuns && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'subagent'}
-                    className={`subagent-inspector__segment-btn${mode === 'subagent' ? ' subagent-inspector__segment-btn--active' : ''}`}
-                    onClick={() => onSelectMode('subagent')}
-                  >
-                    Subagents
-                  </button>
-                )}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'swarm'}
-                  className={`subagent-inspector__segment-btn${mode === 'swarm' ? ' subagent-inspector__segment-btn--active' : ''}`}
-                  onClick={() => onSelectMode('swarm')}
-                >
-                  <Waypoints size={11} aria-hidden="true" />
-                  <span>Swarm Board</span>
-                </button>
-              </div>
-            )}
-            {showOpenThreadBtn && (
+          {showOpenThreadBtn && (
+            <div className="subagent-inspector__top-actions">
               <button
                 type="button"
                 className="subagent-inspector__popout-btn"
@@ -204,8 +204,8 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 <ExternalLink size={11} aria-hidden="true" />
                 <span>Open thread</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="subagent-inspector__top-row">

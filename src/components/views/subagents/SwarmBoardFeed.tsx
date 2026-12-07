@@ -17,6 +17,7 @@ import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import {
   authorToneIndex,
   formatPostTime,
+  hasDoneMarker,
   hasSeqReference,
   isStallPost,
   TOKEN_SPLIT_RE,
@@ -148,30 +149,35 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
     return `${selectedChannel}:${visiblePosts.length}:${last?.seq ?? 0}:${last?.text.length ?? 0}`;
   }, [followLive, selectedChannel, visiblePosts]);
 
-  const { handleScroll: handleLiveEdgeScroll } = useTranscriptLiveEdge(
+  const {
+    handleScroll: handleLiveEdgeScroll,
+    scrollToBottom: jumpFeedToBottom,
+  } = useTranscriptLiveEdge(
     scrollRef,
     selectedChannel,
     atBottomRef,
-    { contentKey: feedContentKey, columnSelector: ':self', edgeThresholdPx: 28 },
+    {
+      contentKey: feedContentKey,
+      columnSelector: ':self',
+      edgeThresholdPx: 28,
+      overflowPauseMinPx: 28,
+      onPauseChange: (paused) => {
+        setAtBottom(!paused);
+      },
+    },
   );
 
   const handleFeedScroll = (e: React.UIEvent<HTMLDivElement>) => {
     handleLiveEdgeScroll(e);
-    const el = scrollRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
-    atBottomRef.current = followLive && nearBottom;
-    setAtBottom(nearBottom);
+    if (!followLive) {
+      atBottomRef.current = false;
+    }
   };
 
   const scrollToLatest = () => {
     setFollowLive(true);
-    atBottomRef.current = true;
     setAtBottom(true);
-    const el = scrollRef.current;
-    if (!el) return;
-    if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    else el.scrollTop = el.scrollHeight;
+    jumpFeedToBottom();
   };
 
   const participantNames = useMemo(() => {
@@ -446,6 +452,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
             const authorKey = (post.author || 'coordinator').toLowerCase();
             const channelKey = (post.channel || 'main').replace(/^#/, '').toLowerCase();
             const stallFlagged = isStallPost(post.text);
+            const doneFlagged = !stallFlagged && hasDoneMarker(post.text);
             const isUnreadBoundary = firstUnreadSeq === post.seq;
             const isGrouped = canGroupWithPrevious(prev, post, isUnreadBoundary);
 
@@ -465,7 +472,13 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
               packChar.toneClass,
               isGrouped ? 'swarm-post-card--grouped' : '',
               highlightedSeq === post.seq ? 'swarm-post-card--highlighted' : '',
-              stallFlagged ? 'swarm-post-card--stall' : hasSeqReference(post.text) ? 'swarm-post-card--reply' : '',
+              stallFlagged
+                ? 'swarm-post-card--stall'
+                : doneFlagged
+                  ? 'swarm-post-card--done'
+                  : hasSeqReference(post.text)
+                    ? 'swarm-post-card--reply'
+                    : '',
             ].filter(Boolean).join(' ');
 
             return (
@@ -502,6 +515,16 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
                           <span className="swarm-post-card__author">@{post.author}</span>
                           {post.channel && <span className="subagent-badge">#{channelKey}</span>}
                         </>
+                      )}
+                      {doneFlagged && (
+                        <span className="swarm-post-badge swarm-post-badge--done" data-testid={`swarm-post-done-${post.seq}`}>
+                          done
+                        </span>
+                      )}
+                      {stallFlagged && (
+                        <span className="swarm-post-badge swarm-post-badge--stall" data-testid={`swarm-post-stall-${post.seq}`}>
+                          stall
+                        </span>
                       )}
                     </div>
                     <span className="swarm-post-card__time">{formatPostTime(post.createdAtUnixMs)}</span>

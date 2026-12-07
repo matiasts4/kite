@@ -188,6 +188,26 @@ export function authorToneIndex(author?: string | null): number {
   return 1 + ((hash >>> 0) % 4);
 }
 
+export function hasDoneMarker(text?: string | null): boolean {
+  return /\[done\]/i.test(text ?? '');
+}
+
+const LONG_FILE_PATH_RE = /(^|[^:/\w])((?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|]+[\\/]){2,}[^\s"'`<>|]+)/g;
+
+/**
+ * Flattens multiline activity strings and shortens long Windows/POSIX file paths
+ * so live shimmer lines and micro-bubbles never overflow narrow RightDock cards.
+ */
+export function formatCompactSwarmActivity(raw: string): string {
+  const normalized = raw.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  return normalized.replace(LONG_FILE_PATH_RE, (_full, prefix: string, pathPart: string) => {
+    const segments = pathPart.split(/[\\/]/).filter(Boolean);
+    if (segments.length <= 2) return `${prefix}${pathPart}`;
+    return `${prefix}…/${segments.slice(-2).join('/')}`;
+  });
+}
+
 export function isStallPost(text?: string | null): boolean {
   return /\[stall\]/i.test(text ?? '');
 }

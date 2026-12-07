@@ -96,9 +96,14 @@
   user-select: text;
 }
 
+.swarm-board__scroll > * {
+  flex-shrink: 0;
+}
+
 .swarm-post-card,
 .swarm-roster-card,
 .swarm-graph-card {
+  flex-shrink: 0;
   padding: 10px 12px;
   border: 1px solid var(--glass-border, var(--block-stroke));
   border-radius: var(--card-radius, 12px);
@@ -347,7 +352,7 @@
   stroke: var(--accent);
   stroke-width: 1.85;
   stroke-dasharray: 5 4;
-  animation: swarm-edge-flow 1.4s linear infinite;
+  animation: swarm-edge-flow 1.6s ease-in-out infinite;
 }
 
 .swarm-graph-svg-edge--stall {
@@ -357,8 +362,12 @@
 }
 
 @keyframes swarm-edge-flow {
-  to {
-    stroke-dashoffset: -18;
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
   }
 }
 

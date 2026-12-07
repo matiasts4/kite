@@ -142,11 +142,12 @@ export function expandCrossProviderSwarmPrompt(
   const taskBody = trimmed.replace(/^\/(?:kite-)?swarm\s*/i, '').trim();
   return [
     '[Kite Cross-Provider Swarm Mode]',
-    'You are the Alpha coordinator of KiteSwarm · La Manada (cross-provider Swarm). Delegate technical work to specialized Pack workers instead of doing all work inline:',
-    '1. Name the swarm with `kite_swarm` (`action: "title"`).',
-    '2. Spawn Pack-aligned workers with `kite_swarm` (`action: "add"`, using `workspace: "share"` for parallel authors, `n` or `tasks` for sharded pools, and clear roles/names such as `tracker` for exploration, `hunter` for code/fixes, `sentinel` for review/QA, `scout` for browser/UI verification, and optional `system_role: "narrator"` / `"monitor"` for `watcher`).',
-    '3. Coordinate reactively via `kite_swarm` (`action: "post"`, `"wait"`, `"read"`, `"status"`, `"model"`, `"kill"`, `"channel"`). Workers sleep at 0 tokens until `@mentioned`.',
-    '4. Keep the Overview tab updated via `kite_swarm` (`action: "view"`, `view_json`) or a narrator worker, and post `[done] <summary>` when finished.',
+    'You are the Alpha coordinator of KiteSwarm · La Manada (cross-provider Swarm).',
+    '1. Size first: keep trivial 1-file/small edits inline; launch Pack workers only for independent parallel tracks, deep recon, or multi-surface verification.',
+    '2. Spawn in 1 batch: call `kite_swarm` (`action: "title"`), then `action: "add"` with `members: [...]` (or `n`/`tasks`), `workspace: "share"` for overlapping parallel writers, and `fork` only when prior thread context is needed.',
+    '3. Extensible Pack roles (or spawn custom/ad-hoc workers freely when a niche needs one — auto-tracked via `action: "analytics"`): recon (`tracker`, `researcher`, `architect`, `analyst`), build (`hunter`, `frontend`, `backend`, `debugger`, `refactorer`, `tester`, `docs`), audit (`sentinel`, `security`, `perf`), UI QA (`scout`), synthesis (`watcher` / `system_role`).',
+    '4. Brief contract & hygiene: declare owned files/paths, read-only vs write boundary, and acceptance criteria; instruct workers to pass large payloads via `kite_ctx` (`share_put` / `<<ccr:HASH>>`) instead of board dumps.',
+    '5. Barrier & finish: wait once per wave via `kite_swarm` (`action: "wait"`, `until: "all_settled"` or `wait_for: [...]`, `mentions_only: true`), harvest worktrees via `action: "merge"`, `kill` finished workers, and post `[done] <summary>` (Host Overview auto-updates at 0 tokens; use `action: "view"` only to customize).',
     '',
     taskBody ? `User goal:\n${taskBody}` : 'Ask the user for the swarm goal if none was specified.',
   ].join('\n');

@@ -19,6 +19,7 @@ import { BrandLogo } from '../../ui/BrandLogo';
 import { PackPoseFigure } from '../../ui/PackCharacterAvatar';
 import { SelectMenu } from '../../ui/SelectMenu';
 import {
+  formatCompactSwarmActivity,
   formatInspectorModelName,
   KEEP_PROVIDER_VALUE,
   memberStateDescription,
@@ -27,21 +28,7 @@ import {
 import './swarm-members-graph-raw.css';
 import './swarm-overview-board.css';
 
-const LONG_FILE_PATH_RE = /(^|[^:/\w])((?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|]+[\\/]){2,}[^\s"'`<>|]+)/g;
-
-/**
- * Flattens multiline activity strings and shortens long Windows/POSIX file paths
- * so live shimmer lines never overflow narrow RightDock member cards.
- */
-export function formatCompactSwarmActivity(raw: string): string {
-  const normalized = raw.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!normalized) return '';
-  return normalized.replace(LONG_FILE_PATH_RE, (_full, prefix: string, pathPart: string) => {
-    const segments = pathPart.split(/[\\/]/).filter(Boolean);
-    if (segments.length <= 2) return `${prefix}${pathPart}`;
-    return `${prefix}…/${segments.slice(-2).join('/')}`;
-  });
-}
+export { formatCompactSwarmActivity };
 
 export interface SwarmRosterTabProps {
   members: SwarmMember[];
@@ -327,7 +314,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
             isCoordinator
             state={anyWorking ? 'working' : 'waiting'}
             variant="floating"
-            animated
+            animated={anyWorking}
             size="md"
             rigSize={64}
           />
@@ -426,7 +413,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                       state={member.failureKind || member.failureMessage ? 'error' : member.state}
                       failureKind={member.failureKind}
                       variant="floating"
-                      animated
+                      animated={isWorking}
                       size="md"
                       rigSize={64}
                     />

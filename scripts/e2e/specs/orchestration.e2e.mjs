@@ -379,7 +379,16 @@ export async function run(ctx) {
     { timeout: 20_000 },
   );
 
-  // Overview tab (default when viewJson/viewHtml exists): verify sandboxed iframe & Plain view toggle.
+  // Graph tab (default on Swarm open): verify Pack Territory map & replay controls.
+  await page.waitForSelector('[data-testid="swarm-activity-graph"]', { timeout: 10_000 });
+  await page.waitForSelector('[data-testid="swarm-territory-map"]', { timeout: 10_000 });
+  await page.waitForSelector('[data-testid="swarm-graph-controls"]', { timeout: 5_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '03-swarm-graph-default');
+
+  // Overview tab: verify sandboxed iframe & Plain view toggle.
+  const overviewTab = page.locator('[data-testid="swarm-tab-overview"]');
+  await assertVisibleAndClickableRect(overviewTab, 'Swarm Overview tab');
+  await overviewTab.click();
   await page.waitForSelector('[data-testid="swarm-overview-tab"]', { timeout: 10_000 });
   await page.waitForSelector('[data-testid="swarm-overview-iframe"]', { timeout: 10_000 });
   await captureArtifactScreenshot(page, artifactsDir, '03-swarm-overview-live');
@@ -423,19 +432,22 @@ export async function run(ctx) {
   await boardSearch.fill('');
   await captureArtifactScreenshot(page, artifactsDir, '03a-swarm-board-live');
 
-  // Activity Graph tab: verify SVG topology, replay controls, and GIF export control.
-  const activityGraphTab = page.getByRole('tab', { name: /Activity Graph/i });
-  await assertVisibleAndClickableRect(activityGraphTab, 'Swarm Activity Graph tab');
-  await activityGraphTab.click();
+  // Graph tab -> Mentions view: verify SVG topology, replay controls, and GIF export control.
+  const graphTab = page.locator('[data-testid="swarm-tab-graph"]');
+  await assertVisibleAndClickableRect(graphTab, 'Swarm Graph tab');
+  await graphTab.click();
+  const mentionsBtn = page.locator('[data-testid="swarm-graph-view-mentions"]');
+  await assertVisibleAndClickableRect(mentionsBtn, 'Swarm Graph Mentions toggle');
+  await mentionsBtn.click();
   await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 10_000 });
   await page.waitForSelector('[data-testid="swarm-graph-controls"]', { timeout: 5_000 });
   await page.waitForSelector('[data-testid="swarm-graph-export-gif"]', { timeout: 5_000 });
   await captureArtifactScreenshot(page, artifactsDir, '03b-swarm-activity-graph');
 
-  // Roster tab: verify scout & verifier member cards and Open Thread action.
-  const rosterTab = page.getByRole('tab', { name: /Roster/i });
-  await assertVisibleAndClickableRect(rosterTab, 'Swarm Roster tab');
-  await rosterTab.click();
+  // Members tab: verify scout & verifier member cards and Open Thread action.
+  const membersTab = page.locator('[data-testid="swarm-tab-members"]');
+  await assertVisibleAndClickableRect(membersTab, 'Swarm Members tab');
+  await membersTab.click();
   await page.waitForSelector('[data-testid="swarm-member-card-scout"]', { timeout: 5_000 });
   await page.waitForSelector('[data-testid="swarm-member-card-verifier"]', { timeout: 5_000 });
   await page.waitForSelector('[data-testid="swarm-member-open-thread-scout"]', { timeout: 5_000 });

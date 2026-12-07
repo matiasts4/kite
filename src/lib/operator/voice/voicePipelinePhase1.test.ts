@@ -363,6 +363,17 @@ describe('SETH Voice Mode — Phase 1 (Barge-in, Adaptive VAD, Turn Arbitrator, 
     expect(String(fetchSpy.mock.calls[2][0])).toContain('/audio/transcriptions');
   });
 
+  it('S8: transcribeWithGrokCloud returns empty string on HTTP 200 empty text instead of throwing a provider error', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ text: '' }), { status: 200 }));
+
+    const blob = new Blob([new Uint8Array(512)], { type: 'audio/wav' });
+    const res = await transcribeWithGrokCloud(blob, 'xai-key', 'https://api.x.ai/v1');
+    expect(res).toBe('');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('S4: normalizeForVoiceSpeech scrubs UUIDs, OS/repo paths, URLs, flags, SHAs, and template clichés', () => {
     const raw =
       'Abrí el hilo (ID: 550e8400-e29b-41d4-a716-446655440000) para revisar C:\\Users\\PC\\Desktop\\kite\\src\\lib\\operator\\zedVoice.ts con --via thread en https://docs.kite.dev/voice/spec y commit a1b2c3d. Seguimos conversando por acá.';

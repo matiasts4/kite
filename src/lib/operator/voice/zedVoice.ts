@@ -107,6 +107,8 @@ import {
   cleanTranscriptionText,
 } from './wavEncoder';
 import {
+  areGrokHttpSttEndpointsDead,
+  SttProviderError,
   transcribeWithGrokCloud,
   transcribeWithCloudflareWhisper,
   openGrokStreamingSttSession,
@@ -277,6 +279,19 @@ async function runRollingCloudPreview(epoch: number): Promise<void> {
     return;
   }
 
+  // Once xAI REST endpoints are proven HTTP 404 in this session and no Cloudflare fallback exists,
+  // skip repeated rolling WAV snapshot encoding/uploads while streaming WS stays active.
+  const cfgPreview = resolveGrokSttConfigSync();
+  const hasCfPreview = Boolean(cfgPreview.cfAccount.trim() && cfgPreview.cfToken.trim());
+  if (
+    !hasCfPreview &&
+    Boolean(cfgPreview.grokKey.trim()) &&
+    isXaiStreamingOnlyBaseUrl(cfgPreview.grokBaseUrl) &&
+    areGrokHttpSttEndpointsDead(cfgPreview.grokBaseUrl, cfgPreview.grokModel)
+  ) {
+    return;
+  }
+
   rollingPreviewInFlight = true;
   try {
     let previewBlob: Blob | null = null;
@@ -303,7 +318,9 @@ async function runRollingCloudPreview(epoch: number): Promise<void> {
       return;
     }
 
-    const rawText = await transcribeOperatorAudioBlob(previewBlob);
+    const rawText = await transcribeOperatorAudioBlob(previewBlob, {
+      usedStreamingWsFallback: Boolean(nativeCaptureActive || activeStreamingStt),
+    });
     if (
       !isSessionActive ||
       !isSpeechCaptureOpen ||
@@ -825,7 +842,7 @@ export function isXaiStreamingOnlyBaseUrl(baseUrl: string): boolean {
 
 async function transcribeOperatorAudioBlob(
   audioBlob: Blob,
-  options?: { usedStreamingWsFallback?: boolean }
+  _options?: { usedStreamingWsFallback?: boolean }
 ): Promise<string> {
   let { grokKey, grokBaseUrl, grokModel, cfAccount, cfToken } = resolveGrokSttConfigSync();
   try {
@@ -858,7 +875,6 @@ async function transcribeOperatorAudioBlob(
       if (
         !hasCf &&
         isExpected404 &&
-        options?.usedStreamingWsFallback &&
         isXaiStreamingOnlyBaseUrl(grokBaseUrl)
       ) {
         console.warn('[ArgosVoice] xAI HTTP fallback unavailable (404); preserving active WebSocket STT session.');
@@ -874,6 +890,14 @@ async function transcribeOperatorAudioBlob(
 
   if (grokErr) {
     const errMsg = (grokErr as Error)?.message || String(grokErr);
+    if (grokErr instanceof SttProviderError) {
+      throw new SttProviderError(
+        grokErr.code,
+        `Falló la transcripción con Grok (${errMsg}) y no hay credenciales de Cloudflare Whisper como respaldo.`,
+        grokErr.status,
+        grokErr.fatal
+      );
+    }
     throw new Error(`Falló la transcripción con Grok (${errMsg}) y no hay credenciales de Cloudflare Whisper como respaldo.`);
   }
 
@@ -1500,7 +1524,9 @@ export async function stopOperatorListening(options?: {
 
   if (discard) {
     if (wasNativeCapture) {
-      void stopNativeAudioCapture({ keepAlive: keepNativeWarm, discard: true });
+      try {
+        await stopNativeAudioCapture({ keepAlive: keepNativeWarm, discard: true });
+      } catch {}
     }
     currentOptions = {};
     activeWsHandshakeBuffer?.clear();
@@ -1853,7 +1879,9 @@ export async function releaseOperatorCapture(): Promise<void> {
     nativeCaptureActive = false;
     nativeStreamWarm = false;
     nativeDevicePref = null;
-    void stopNativeAudioCapture({ keepAlive: false, discard: true });
+    try {
+      await stopNativeAudioCapture({ keepAlive: false, discard: true });
+    } catch {}
   }
   if (nativeEventUnsub) {
     try {

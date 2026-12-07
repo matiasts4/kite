@@ -578,4 +578,61 @@ describe('zedVoice — Native Rust WASAPI Capture, Adaptive VAD, Barge-In & Stre
       expect.stringContaining('xAI HTTP fallback unavailable (404)')
     );
   });
+
+  it('S8: serializes discard stopNativeAudioCapture before next turn startNativeAudioCapture so STT config never races', async () => {
+    vi.useFakeTimers();
+    try {
+      saveOperatorConfig({
+        grokApiKey: 'xai-race-key',
+        grokBaseUrl: 'https://api.x.ai/v1',
+      });
+
+      const callOrder: string[] = [];
+      let releaseDiscardStop: (() => void) | null = null;
+      vi.mocked(ipc.invokeFlatCommand).mockImplementation(async (cmd: string, args?: any) => {
+        if (cmd === 'voice_audio_stop_capture' && args?.discard) {
+          callOrder.push('stop:discard:begin');
+          await new Promise<void>((resolve) => {
+            releaseDiscardStop = () => {
+              callOrder.push('stop:discard:end');
+              resolve();
+            };
+          });
+          return { ok: true, wavBytes: 0, sttTranscript: null };
+        }
+        if (cmd === 'voice_audio_start_capture') {
+          callOrder.push('start_capture');
+          return { ok: true, sampleRate: 16000 };
+        }
+        return { ok: true };
+      });
+
+      const turn1 = startOperatorListening({ continuous: true, language: 'es-ES' });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(callOrder).toEqual(['start_capture']);
+
+      // Starting Turn 2 while Turn 1 is still open must await Turn 1's discard stop before calling start_capture again
+      const turn2 = startOperatorListening({ continuous: true, language: 'es-ES' });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(callOrder).toEqual(['start_capture', 'stop:discard:begin']);
+
+      (releaseDiscardStop as (() => void) | null)?.();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(callOrder).toEqual([
+        'start_capture',
+        'stop:discard:begin',
+        'stop:discard:end',
+        'start_capture',
+      ]);
+
+      await expect(turn1).resolves.toBe('');
+      const releasePromise = releaseOperatorCapture();
+      await vi.advanceTimersByTimeAsync(20);
+      (releaseDiscardStop as (() => void) | null)?.();
+      await releasePromise;
+      await expect(turn2).resolves.toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

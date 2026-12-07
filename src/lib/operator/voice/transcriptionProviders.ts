@@ -39,6 +39,23 @@ export function resetSttEndpointCacheForTests(): void {
   deadSttEndpoints.clear();
 }
 
+/** Returns true when every candidate HTTP STT endpoint for this host already returned HTTP 404 in this session. */
+export function areGrokHttpSttEndpointsDead(
+  baseUrl: string = 'https://api.x.ai/v1',
+  model: string = 'grok-voice-transcribe-2.0'
+): boolean {
+  const isXai =
+    baseUrl.includes('api.x.ai') ||
+    (!baseUrl.includes('openai.com') && !baseUrl.includes('groq.com'));
+  const effectiveModel =
+    isXai && (!model || model === 'whisper-large-v3')
+      ? 'grok-voice-transcribe-2.0'
+      : model || 'grok-voice-transcribe-2.0';
+  const cacheKey = `${baseUrl.replace(/\/+$/, '')}::${effectiveModel}`;
+  const candidates = buildOrderedSttEndpoints(baseUrl, isXai, cacheKey);
+  return candidates.length > 0 && candidates.every((ep) => deadSttEndpoints.has(ep));
+}
+
 function buildOrderedSttEndpoints(baseUrl: string, isXai: boolean, cacheKey: string): string[] {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
   const defaults = isXai
@@ -138,9 +155,16 @@ export async function transcribeWithGrokCloud(
           deadSttEndpoints.delete(endpoint);
           try {
             const json = JSON.parse(res.body || '{}');
-            const resultText = json.text || (typeof json.result === 'string' ? json.result : json.result?.text) || '';
-            if (resultText && resultText.trim().length > 0) {
-              return resultText.trim();
+            const rawText =
+              typeof json.text === 'string'
+                ? json.text
+                : typeof json.result === 'string'
+                  ? json.result
+                  : typeof json.result?.text === 'string'
+                    ? json.result.text
+                    : null;
+            if (rawText !== null) {
+              return rawText.trim();
             }
           } catch {}
         }
@@ -178,9 +202,16 @@ export async function transcribeWithGrokCloud(
           cachedHealthySttEndpoint.set(cacheKey, endpoint);
           deadSttEndpoints.delete(endpoint);
           const json = (await response.json()) as any;
-          const resultText = json.text || json.result?.text || '';
-          if (resultText && resultText.trim().length > 0) {
-            return resultText.trim();
+          const rawText =
+            typeof json?.text === 'string'
+              ? json.text
+              : typeof json?.result === 'string'
+                ? json.result
+                : typeof json?.result?.text === 'string'
+                  ? json.result.text
+                  : null;
+          if (rawText !== null) {
+            return rawText.trim();
           }
         }
 

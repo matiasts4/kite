@@ -6,12 +6,13 @@ pub mod ring_buffer;
 pub mod stt_ws;
 
 use capture::{
-    ensure_capture_started, finish_capture_turn, get_capture_status, inject_virtual_wav,
+    ensure_capture_started, finish_capture_turn_with_pcm, get_capture_status, inject_virtual_wav,
     list_input_devices, mark_speech_start, set_capture_muted, snapshot_capture_turn_wav,
     subscribe_capture_frames, NativeAudioInputDevice, NativeCaptureStatus,
 };
 use serde_json::{json, Value};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Emitter;
 use tokio::sync::watch;
 
@@ -25,11 +26,13 @@ struct SttSessionConfig {
 
 struct ActiveSttStream {
     stop_tx: watch::Sender<bool>,
+    finished: Arc<AtomicBool>,
     task: tauri::async_runtime::JoinHandle<Result<String, String>>,
 }
 
 static STT_SESSION_CFG: OnceLock<Mutex<Option<SttSessionConfig>>> = OnceLock::new();
 static ACTIVE_STT_STREAM: OnceLock<Mutex<Option<ActiveSttStream>>> = OnceLock::new();
+static CAPTURE_LIFECYCLE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn stt_cfg_slot() -> &'static Mutex<Option<SttSessionConfig>> {
     STT_SESSION_CFG.get_or_init(|| Mutex::new(None))
@@ -39,7 +42,12 @@ fn stt_stream_slot() -> &'static Mutex<Option<ActiveSttStream>> {
     ACTIVE_STT_STREAM.get_or_init(|| Mutex::new(None))
 }
 
+fn capture_lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
+    CAPTURE_LIFECYCLE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 fn cancel_active_stt_stream() {
+    stt_ws::advance_stt_generation();
     let active = {
         let mut guard = stt_stream_slot().lock().unwrap();
         guard.take()
@@ -52,9 +60,13 @@ fn cancel_active_stt_stream() {
 
 fn spawn_stt_stream_if_configured(initial_pcm: Vec<i16>) {
     {
-        let guard = stt_stream_slot().lock().unwrap();
-        if guard.is_some() {
-            return;
+        let mut guard = stt_stream_slot().lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            if !existing.finished.load(Ordering::Acquire) {
+                return;
+            }
+            // Previous stream exited or errored early — drop the finished handle so a fresh WS can open.
+            let _ = guard.take();
         }
     }
     let cfg = {
@@ -67,9 +79,12 @@ fn spawn_stt_stream_if_configured(initial_pcm: Vec<i16>) {
     let Some(rx) = subscribe_capture_frames() else {
         return;
     };
+    let generation = stt_ws::next_stt_generation();
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_flag = Arc::clone(&finished);
     let (stop_tx, stop_rx) = watch::channel(false);
     let task = tauri::async_runtime::spawn(async move {
-        let res = stt_ws::stream_pcm_to_stt_ws_with_preroll(
+        let res = stt_ws::stream_pcm_to_stt_ws_with_preroll_gen(
             &cfg.api_key,
             &cfg.base_url,
             &cfg.language,
@@ -77,21 +92,32 @@ fn spawn_stt_stream_if_configured(initial_pcm: Vec<i16>) {
             initial_pcm,
             rx,
             stop_rx,
+            Some(generation),
         )
         .await;
+        finished_flag.store(true, Ordering::Release);
         if let Err(ref err) = res {
             eprintln!("[voice_audio] streaming STT error: {err}");
-            if let Some(handle) = crate::get_app_handle() {
-                let _ = handle.emit(
-                    "voice:stt-error",
-                    json!({ "error": err, "backend": "rust-ws" }),
-                );
+            if stt_ws::current_stt_generation() == generation {
+                if let Some(handle) = crate::get_app_handle() {
+                    let _ = handle.emit(
+                        "voice:stt-error",
+                        json!({ "error": err, "backend": "rust-ws" }),
+                    );
+                }
             }
         }
         res
     });
     let mut guard = stt_stream_slot().lock().unwrap();
-    *guard = Some(ActiveSttStream { stop_tx, task });
+    if let Some(prev) = guard.replace(ActiveSttStream {
+        stop_tx,
+        finished,
+        task,
+    }) {
+        let _ = prev.stop_tx.send(true);
+        prev.task.abort();
+    }
 }
 
 #[tauri::command]
@@ -111,6 +137,7 @@ pub async fn voice_audio_start_capture(
     stt_base_url: Option<String>,
     stt_language: Option<String>,
 ) -> Value {
+    let _lifecycle = capture_lifecycle_lock().lock().await;
     let rate = sample_rate.unwrap_or(16000);
     let keep = keep_existing.unwrap_or(false);
     let barge_in = from_barge_in.unwrap_or(false);
@@ -185,61 +212,104 @@ pub async fn voice_audio_stop_capture(
     discard: Option<bool>,
     trim_trailing_ms: Option<u32>,
 ) -> Value {
+    let _lifecycle = capture_lifecycle_lock().lock().await;
     let keep = keep_alive.unwrap_or(false);
     let is_discard = discard.unwrap_or(false);
     let trim_ms = trim_trailing_ms.unwrap_or(0);
 
+    let cfg_snapshot = {
+        let guard = stt_cfg_slot().lock().unwrap();
+        guard.clone()
+    };
     let active_stt = {
         let mut guard = stt_stream_slot().lock().unwrap();
         guard.take()
     };
     let mut stt_transcript: Option<String> = None;
-    if let Some(stream) = active_stt {
+    if let Some(mut stream) = active_stt {
         let _ = stream.stop_tx.send(true);
         if is_discard {
+            stt_ws::advance_stt_generation();
             stream.task.abort();
         } else {
             let task_res = tokio::time::timeout(
-                std::time::Duration::from_millis(1500),
-                stream.task,
+                std::time::Duration::from_millis(2200),
+                &mut stream.task,
             )
             .await;
-            if let Ok(Ok(Ok(txt))) = task_res {
-                let clean = txt.trim().to_string();
-                if !clean.is_empty() {
-                    stt_transcript = Some(clean);
+            match task_res {
+                Ok(Ok(Ok(txt))) => {
+                    let clean = txt.trim().to_string();
+                    if !clean.is_empty() {
+                        stt_transcript = Some(clean);
+                    }
                 }
+                Err(_) => {
+                    // Explicit abort prevents detached zombie WS connections from leaking across turns.
+                    stt_ws::advance_stt_generation();
+                    stream.task.abort();
+                }
+                Ok(_) => {}
             }
         }
     }
+    stt_ws::advance_stt_generation();
 
     if !keep {
         let mut cfg_guard = stt_cfg_slot().lock().unwrap();
         *cfg_guard = None;
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let wav = finish_capture_turn(keep, is_discard, trim_ms);
-        match wav {
-            Some(bytes) => {
-                use base64::Engine;
-                let wav_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                json!({
-                    "ok": true,
-                    "wavBytes": bytes.len(),
-                    "wavBase64": wav_base64,
-                    "sttTranscript": stt_transcript
-                })
-            }
-            None => json!({
-                "ok": true,
-                "wavBytes": 0,
-                "sttTranscript": stt_transcript
-            }),
-        }
+    let captured = tauri::async_runtime::spawn_blocking(move || {
+        finish_capture_turn_with_pcm(keep, is_discard, trim_ms)
     })
-    .await
-    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+    .await;
+
+    match captured {
+        Ok(Some((bytes, pcm_samples, captured_rate))) => {
+            // Bounded 1-shot WS replay when live streaming WS dropped/returned empty on xAI streaming-only hosts.
+            if !is_discard && stt_transcript.is_none() {
+                if let Some(cfg) = cfg_snapshot {
+                    let min_replay_samples = ((captured_rate as usize) * 3) / 10;
+                    if pcm_samples.len() >= min_replay_samples
+                        && stt_ws::is_xai_streaming_stt_base_url(&cfg.base_url)
+                    {
+                        if let Ok(Ok(replayed)) = tokio::time::timeout(
+                            std::time::Duration::from_millis(4500),
+                            stt_ws::replay_pcm_to_stt_ws(
+                                &cfg.api_key,
+                                &cfg.base_url,
+                                &cfg.language,
+                                captured_rate,
+                                pcm_samples,
+                            ),
+                        )
+                        .await
+                        {
+                            let clean = replayed.trim().to_string();
+                            if !clean.is_empty() {
+                                stt_transcript = Some(clean);
+                            }
+                        }
+                    }
+                }
+            }
+            use base64::Engine;
+            let wav_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            json!({
+                "ok": true,
+                "wavBytes": bytes.len(),
+                "wavBase64": wav_base64,
+                "sttTranscript": stt_transcript
+            })
+        }
+        Ok(None) => json!({
+            "ok": true,
+            "wavBytes": 0,
+            "sttTranscript": stt_transcript
+        }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
 }
 
 #[tauri::command]

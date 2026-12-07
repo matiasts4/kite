@@ -2,6 +2,7 @@ use crate::voice_audio::resampler::encode_pcm16_wav;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::Emitter;
 use tokio::sync::broadcast;
@@ -357,7 +358,31 @@ fn pcm16_to_le_bytes(pcm: &[i16]) -> Vec<u8> {
     bytes
 }
 
-fn emit_stt_event(event_name: &str, kind: &str, text: &str) {
+static CURRENT_STT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn next_stt_generation() -> u64 {
+    CURRENT_STT_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub fn advance_stt_generation() -> u64 {
+    next_stt_generation()
+}
+
+pub fn current_stt_generation() -> u64 {
+    CURRENT_STT_GENERATION.load(Ordering::SeqCst)
+}
+
+fn generation_is_active(generation: Option<u64>) -> bool {
+    match generation {
+        Some(expected) => current_stt_generation() == expected,
+        None => true,
+    }
+}
+
+fn emit_stt_event(event_name: &str, kind: &str, text: &str, generation: Option<u64>) {
+    if !generation_is_active(generation) {
+        return;
+    }
     if let Some(handle) = crate::get_app_handle() {
         let ev = SttTranscriptEvent {
             kind: kind.to_string(),
@@ -417,8 +442,31 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
     language: &str,
     sample_rate: u32,
     initial_pcm: Vec<i16>,
+    rx: broadcast::Receiver<Vec<i16>>,
+    stop_signal: tokio::sync::watch::Receiver<bool>,
+) -> Result<String, String> {
+    stream_pcm_to_stt_ws_with_preroll_gen(
+        api_key,
+        base_url,
+        language,
+        sample_rate,
+        initial_pcm,
+        rx,
+        stop_signal,
+        None,
+    )
+    .await
+}
+
+pub async fn stream_pcm_to_stt_ws_with_preroll_gen(
+    api_key: &str,
+    base_url: &str,
+    language: &str,
+    sample_rate: u32,
+    initial_pcm: Vec<i16>,
     mut rx: broadcast::Receiver<Vec<i16>>,
     stop_signal: tokio::sync::watch::Receiver<bool>,
+    generation: Option<u64>,
 ) -> Result<String, String> {
     let ws_url = build_stt_ws_url(base_url, language, sample_rate);
     let mut request = ws_url
@@ -429,12 +477,18 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
     request.headers_mut().insert(AUTHORIZATION, auth_val);
 
     let (ws_stream, _) = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(4),
         tokio_tungstenite::connect_async(request),
     )
     .await
     .map_err(|_| "STT WebSocket connect timeout".to_string())?
     .map_err(|e| format!("STT WebSocket handshake failed: {e}"))?;
+
+    if !generation_is_active(generation) {
+        let (mut write, _) = ws_stream.split();
+        let _ = write.close().await;
+        return Ok(String::new());
+    }
 
     let (mut write, mut read) = ws_stream.split();
     if !initial_pcm.is_empty() {
@@ -459,7 +513,7 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
         let _ = write.send(Message::Text(r#"{"type":"audio.done"}"#.to_string())).await;
         flush_sleep
             .as_mut()
-            .reset(tokio::time::Instant::now() + Duration::from_millis(1100));
+            .reset(tokio::time::Instant::now() + Duration::from_millis(1200));
     }
 
     loop {
@@ -469,7 +523,7 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
                     drain_buffered_pcm(&mut rx, &mut write).await?;
                     flushing = true;
                     let _ = write.send(Message::Text(r#"{"type":"audio.done"}"#.to_string())).await;
-                    flush_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1100));
+                    flush_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1200));
                 }
             }
             _ = &mut flush_sleep, if flushing => {
@@ -506,7 +560,7 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
                                 }
                                 interim_transcript.clear();
                                 if !final_transcript.is_empty() {
-                                    emit_stt_event("voice:stt-final", "final", &final_transcript);
+                                    emit_stt_event("voice:stt-final", "final", &final_transcript, generation);
                                 }
                                 let _ = write.close().await;
                                 break;
@@ -514,7 +568,7 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
                             SttWsFrame::Transcript { text, is_final: true } => {
                                 final_transcript = join_speech_partial(&final_transcript, &text);
                                 interim_transcript.clear();
-                                emit_stt_event("voice:stt-final", "final", &final_transcript);
+                                emit_stt_event("voice:stt-final", "final", &final_transcript, generation);
                                 if flushing {
                                     flush_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(250));
                                 }
@@ -522,13 +576,104 @@ pub async fn stream_pcm_to_stt_ws_with_preroll(
                             SttWsFrame::Transcript { text, is_final: false } => {
                                 interim_transcript = text;
                                 let combined = join_speech_partial(&final_transcript, &interim_transcript);
-                                emit_stt_event("voice:stt-partial", "partial", &combined);
+                                emit_stt_event("voice:stt-partial", "partial", &combined, generation);
                             }
                             SttWsFrame::Ignore => {}
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(err)) => return Err(format!("STT WebSocket read failed: {err}")),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(join_speech_partial(&final_transcript, &interim_transcript))
+}
+
+/// Bounded one-shot WebSocket replay for xAI streaming-only hosts when the live WS stream
+/// dropped or returned empty mid-utterance despite valid captured PCM16 speech audio.
+pub async fn replay_pcm_to_stt_ws(
+    api_key: &str,
+    base_url: &str,
+    language: &str,
+    sample_rate: u32,
+    pcm_samples: Vec<i16>,
+) -> Result<String, String> {
+    if pcm_samples.is_empty() {
+        return Ok(String::new());
+    }
+    let ws_url = build_stt_ws_url(base_url, language, sample_rate);
+    let mut request = ws_url
+        .into_client_request()
+        .map_err(|e| format!("Invalid STT WebSocket URL: {e}"))?;
+    let auth_val = HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
+        .map_err(|e| format!("Invalid STT credential header: {e}"))?;
+    request.headers_mut().insert(AUTHORIZATION, auth_val);
+
+    let (ws_stream, _) = tokio::time::timeout(
+        Duration::from_millis(3000),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| "STT WebSocket replay connect timeout".to_string())?
+    .map_err(|e| format!("STT WebSocket replay handshake failed: {e}"))?;
+
+    let (mut write, mut read) = ws_stream.split();
+    for chunk in pcm_samples.chunks(3200) {
+        let bytes = pcm16_to_le_bytes(chunk);
+        if write.send(Message::Binary(bytes)).await.is_err() {
+            let _ = write.close().await;
+            return Err("STT WebSocket replay send interrupted".to_string());
+        }
+    }
+    let _ = write
+        .send(Message::Text(r#"{"type":"audio.done"}"#.to_string()))
+        .await;
+
+    let mut final_transcript = String::new();
+    let mut interim_transcript = String::new();
+    let deadline = tokio::time::sleep(Duration::from_millis(2500));
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            _ = &mut deadline => {
+                let _ = write.close().await;
+                break;
+            }
+            incoming = read.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(txt))) => {
+                        match parse_stt_ws_frame(&txt) {
+                            SttWsFrame::Error(err_msg) => {
+                                let _ = write.close().await;
+                                return Err(err_msg);
+                            }
+                            SttWsFrame::Done { text } => {
+                                if let Some(t) = text {
+                                    final_transcript = join_speech_partial(&final_transcript, &t);
+                                } else if !interim_transcript.is_empty() {
+                                    final_transcript = join_speech_partial(&final_transcript, &interim_transcript);
+                                }
+                                interim_transcript.clear();
+                                let _ = write.close().await;
+                                break;
+                            }
+                            SttWsFrame::Transcript { text, is_final: true } => {
+                                final_transcript = join_speech_partial(&final_transcript, &text);
+                                interim_transcript.clear();
+                                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(300));
+                            }
+                            SttWsFrame::Transcript { text, is_final: false } => {
+                                interim_transcript = text;
+                            }
+                            SttWsFrame::Ignore => {}
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(err)) => return Err(format!("STT WebSocket replay read failed: {err}")),
                     _ => {}
                 }
             }
@@ -940,5 +1085,66 @@ mod tests {
         assert_eq!(rx_pcm_bytes, vec![144u8, 1, 112, 254]); // [400i16, -400i16] LE
         assert!(saw_done, "server should receive audio.done even when stopped pre-connect");
         assert_eq!(final_transcript, "pará un segundo");
+    }
+
+    #[test]
+    fn stt_generation_advances_and_invalidates_older_stream_generations() {
+        let g1 = next_stt_generation();
+        assert!(generation_is_active(Some(g1)));
+        let g2 = advance_stt_generation();
+        assert!(g2 > g1);
+        assert!(!generation_is_active(Some(g1)));
+        assert!(generation_is_active(Some(g2)));
+    }
+
+    #[tokio::test]
+    async fn replay_pcm_to_stt_ws_recovers_transcript_from_captured_pcm_over_ws() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut ws_tx, mut ws_rx) = ws_stream.split();
+            let mut total_pcm_bytes = 0usize;
+            let mut saw_done = false;
+
+            while let Some(Ok(msg)) = ws_rx.next().await {
+                match msg {
+                    Message::Binary(bytes) => total_pcm_bytes += bytes.len(),
+                    Message::Text(txt) if txt.contains(r#""type":"audio.done""#) => {
+                        saw_done = true;
+                        ws_tx
+                            .send(Message::Text(
+                                r#"{"type":"transcript","text":"repite el último despliegue","is_final":true}"#
+                                    .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        ws_tx
+                            .send(Message::Text(r#"{"type":"Done"}"#.to_string()))
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            (total_pcm_bytes, saw_done)
+        });
+
+        let base_url = format!("http://{addr}/v1");
+        let pcm = vec![120i16; 6400]; // 400ms @ 16kHz -> 12800 bytes across 2 chunks
+        let text = replay_pcm_to_stt_ws("xai-test-key", &base_url, "es-ES", 16000, pcm)
+            .await
+            .expect("WS PCM replay should recover transcript");
+        let (total_pcm_bytes, saw_done) = server_task.await.unwrap();
+
+        assert_eq!(total_pcm_bytes, 12800);
+        assert!(saw_done);
+        assert_eq!(text, "repite el último despliegue");
     }
 }

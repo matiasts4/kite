@@ -532,10 +532,14 @@ export async function executePeekWorkStatusAction(
       runningCount: radar.runningCount,
       needsYouCount: radar.needsYouCount,
       completedRecentCount: radar.completedRecentCount,
+      pendingSuggestionsCount: radar.suggestions?.length ?? 0,
+      campaignProposalsCount: radar.campaignProposals?.length ?? 0,
       agents: radar.agents.slice(0, 8),
       subagents: radar.subagents.slice(0, 8),
       threads: radar.threads.slice(0, 8),
       terminals: radar.terminals.slice(0, 6),
+      suggestions: (radar.suggestions ?? []).slice(0, 6),
+      campaignProposals: (radar.campaignProposals ?? []).slice(0, 6),
     },
   };
 }

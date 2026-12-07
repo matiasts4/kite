@@ -6,7 +6,12 @@
 // and projects proactive entries into the bound voice thread timeline without duplicating subagent alerts.
 
 import * as ipc from '../ipc';
+import { isSensitiveApprovalItem, type AgentWorkItem } from '../ipc/agentItems';
 import { buildLiveWorkRadar, type LiveWorkEntry } from './context/liveWorkRadar';
+import {
+  isDelegatedThreadTracked,
+  wasDelegatedThreadRecentlyHandled,
+} from './delegatedThreadWatcher';
 import { readThreadFinalOutput, summarizeSubagentFindingsForVoice } from './subagentReturnWatcher';
 import { voiceTurnArbitrator } from './voice/turnArbitrator';
 import { voiceSessionStore } from './voice/voiceSessionStore';
@@ -56,12 +61,73 @@ function buildCompletionNoticeEs(entry: TrackedExternalRun, replySummary?: strin
   return `${prefix} ya terminó su ejecución.`;
 }
 
-function buildNeedsYouNoticeEs(entry: LiveWorkEntry): string {
+function buildNeedsYouNoticeEs(
+  entry: LiveWorkEntry,
+  sensitiveItem?: AgentWorkItem | null
+): string {
   const prefix = entry.kind === 'agent' ? `El agente ${entry.name}` : `El hilo "${entry.name}"`;
+  const entryExt = entry as LiveWorkEntry & {
+    sensitiveModules?: string[];
+    gateKind?: string | null;
+  };
+  const modules = (
+    sensitiveItem?.sensitiveModules ??
+    entryExt.sensitiveModules ??
+    []
+  ).filter(Boolean);
+  const gateKind = sensitiveItem?.gateKind ?? entryExt.gateKind ?? null;
+  const detail = (
+    sensitiveItem?.question ||
+    sensitiveItem?.title ||
+    entry.pendingQuestion ||
+    ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (modules.length > 0) {
+    const modList = modules.join(', ');
+    return detail
+      ? `${prefix} pidió aprobación para modificar ${modList}: ${detail}.`
+      : `${prefix} pidió aprobación para modificar ${modList}.`;
+  }
+  if (gateKind) {
+    const gateDesc =
+      gateKind === 'worktree_merge_approval'
+        ? 'fusionar cambios de worktree'
+        : gateKind === 'commit_approval'
+          ? 'confirmar un commit local'
+          : 'realizar un cambio sensible';
+    return detail
+      ? `${prefix} pidió aprobación para ${gateDesc}: ${detail}.`
+      : `${prefix} pidió aprobación para ${gateDesc}.`;
+  }
   if (entry.pendingQuestion) {
     return `${prefix} espera tu confirmación: ${entry.pendingQuestion}.`;
   }
   return `${prefix} espera tu confirmación.`;
+}
+
+async function resolveSensitiveNeedsYouItem(entry: LiveWorkEntry): Promise<AgentWorkItem | null> {
+  if (entry.kind !== 'agent' || !hasTauriRuntime() || typeof ipc.listAgentWorkItems !== 'function') {
+    return null;
+  }
+  try {
+    const res = await Promise.race([
+      ipc.listAgentWorkItems(entry.id).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 300)),
+    ]);
+    if (!res || !Array.isArray(res.items)) return null;
+    const now = Date.now();
+    const activeNeedsYou = res.items.filter(
+      (it) =>
+        it.status === 'needs_you' &&
+        !(it.snoozeUntilUnixMs != null && it.snoozeUntilUnixMs > now)
+    );
+    return activeNeedsYou.find((it) => isSensitiveApprovalItem(it)) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function buildErrorNoticeEs(entry: LiveWorkEntry): string {
@@ -72,6 +138,8 @@ function buildErrorNoticeEs(entry: LiveWorkEntry): string {
 export class ExternalWorkStatusWatcher {
   private readonly options: WorkStatusWatcherOptions;
   private readonly tracked = new Map<string, TrackedExternalRun>();
+  private readonly seenSuggestionIds = new Set<string>();
+  private readonly seenCampaignProposalIds = new Set<string>();
   private initialized = false;
   private polling = false;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -141,6 +209,8 @@ export class ExternalWorkStatusWatcher {
       this.unlistenThreadEvent = null;
     }
     this.tracked.clear();
+    this.seenSuggestionIds.clear();
+    this.seenCampaignProposalIds.clear();
     this.initialized = false;
     this.lastFullSweepAt = 0;
   }
@@ -157,6 +227,8 @@ export class ExternalWorkStatusWatcher {
       // Clear tracking when voice session closes so next session starts with a clean baseline
       if (this.initialized) {
         this.tracked.clear();
+        this.seenSuggestionIds.clear();
+        this.seenCampaignProposalIds.clear();
         this.initialized = false;
       }
       this.lastFullSweepAt = 0;
@@ -229,17 +301,37 @@ export class ExternalWorkStatusWatcher {
             });
           }
         }
+        for (const s of radar.suggestions ?? []) {
+          if (s?.id) this.seenSuggestionIds.add(s.id);
+        }
+        for (const p of radar.campaignProposals ?? []) {
+          if (p?.sliceId && p.status === 'awaiting_approval') {
+            this.seenCampaignProposalIds.add(p.sliceId);
+          }
+        }
         this.initialized = true;
         return [];
       }
 
       // 1. Check transitions on currently visible entries
       for (const [key, entry] of currentById.entries()) {
+        // S5 / T8: Voice-launched threads & agents are owned by `delegatedThreadWatcher`
+        // (with WorkingContext/CCR/timeline persistence and spoken summaries). Skip here to avoid duplicates.
+        const ownedByDelegatedWatcher =
+          isDelegatedThreadTracked(entry.threadId) ||
+          isDelegatedThreadTracked(entry.id) ||
+          wasDelegatedThreadRecentlyHandled(entry.threadId) ||
+          wasDelegatedThreadRecentlyHandled(entry.id);
+        if (ownedByDelegatedWatcher) {
+          this.tracked.delete(key);
+          continue;
+        }
         const prev = this.tracked.get(key);
         const nowNeedsYou = Boolean(entry.needsYou || entry.status === 'needs_you');
 
         if (nowNeedsYou && (!prev || !prev.notifiedNeedsYou)) {
-          emittedNotices.push(buildNeedsYouNoticeEs(entry));
+          const sensitiveItem = await resolveSensitiveNeedsYouItem(entry);
+          emittedNotices.push(buildNeedsYouNoticeEs(entry, sensitiveItem));
           this.tracked.set(key, {
             id: entry.id,
             kind: entry.kind as 'agent' | 'thread',
@@ -296,13 +388,37 @@ export class ExternalWorkStatusWatcher {
       // 2. Check previously running agents that disappeared from the active set (completed)
       for (const [key, prev] of Array.from(this.tracked.entries())) {
         if (!currentById.has(key)) {
-          if (prev.kind === 'agent' && prev.status === 'running') {
+          if (
+            prev.kind === 'agent' &&
+            prev.status === 'running' &&
+            !isDelegatedThreadTracked(prev.threadId) &&
+            !isDelegatedThreadTracked(prev.id) &&
+            !wasDelegatedThreadRecentlyHandled(prev.threadId) &&
+            !wasDelegatedThreadRecentlyHandled(prev.id)
+          ) {
             const rawReply = prev.threadId ? await readReplyFn(prev.threadId).catch(() => '') : '';
             const summary = rawReply ? summarizeSubagentFindingsForVoice(rawReply, 150) : '';
             emittedNotices.push(buildCompletionNoticeEs(prev, summary || undefined));
           }
           this.tracked.delete(key);
         }
+      }
+
+      // 3. Check newly arrived pending Look-Around suggestions & awaiting_approval campaign proposals
+      // Never drop seen IDs on transient IPC timeouts/errors during an active session.
+      for (const s of radar.suggestions ?? []) {
+        if (!s?.id || this.seenSuggestionIds.has(s.id)) continue;
+        this.seenSuggestionIds.add(s.id);
+        emittedNotices.push(`${s.agentName} dejó una sugerencia nueva: "${s.title}".`);
+      }
+
+      for (const p of radar.campaignProposals ?? []) {
+        if (!p?.sliceId || p.status !== 'awaiting_approval' || this.seenCampaignProposalIds.has(p.sliceId)) {
+          continue;
+        }
+        this.seenCampaignProposalIds.add(p.sliceId);
+        const actor = p.agentName ? `El agente ${p.agentName}` : 'Una campaña';
+        emittedNotices.push(`${actor} dejó una propuesta lista para aprobar: "${p.title}".`);
       }
 
       if (this.disposed) return [];

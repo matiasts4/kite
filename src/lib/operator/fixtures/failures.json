@@ -87,5 +87,15 @@
     "trace": "2026-11-30.jsonl:l3go+unit:useOperatorTurn+operator",
     "observed": "cancelActiveTurn solo rechazaba la carrera externa en UI sin pasar AbortSignal a runOperatorTurn y dejaba activeTurnIdRef null cuando se omitía turnId.",
     "status": "encoded"
+  },
+  {
+    "id": "ambiguous-voice-campaign-approval-blocked",
+    "recordedAt": "2026-12-06",
+    "layer": "hacer",
+    "phrase": "aprueba la propuesta de refactor",
+    "expected": "Cuando hay más de una propuesta awaiting_approval coincidente (o falta confirmación explícita), resolve_proactive_item bloquea approveCampaignProposal sin gastar cuota ni mutar estado y devuelve desambiguación en español.",
+    "trace": "unit:resolveProactive",
+    "observed": "Sin guardia de desambiguación y confirmación en dos pasos, una orden de voz ambigua podría aprobar y arrancar un slice equivocado consumiendo cuota de construcción.",
+    "status": "encoded"
   }
 ]

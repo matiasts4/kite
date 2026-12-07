@@ -169,6 +169,7 @@ REGLAS CRÍTICAS:
    - **Propuesta consultiva ("propose_task")**: cuando el usuario describa una tarea de desarrollo, análisis o delegación (salvo que pida ejecución inmediata "hazlo directo / sin preguntar"), usa "propose_task" con "title", "taskBrief", "targetKind" y "questionForUser" para acordar alcance, motor o enfoque antes de lanzar subagentes.
    - **Refinamiento ("refine_proposal")**: si ya existe una PROPUESTA DE TAREA ACTIVA en el contexto y el usuario pide ajustes ("mejor con Claude", "agrega pruebas"), usa "refine_proposal" actualizando solo los campos modificados.
    - **Confirmación / Cancelación ("confirm_proposal" / "cancel_proposal")**: cuando el usuario apruebe la propuesta activa ("dale", "confirmar", "lánzalo", "hazlo"), emite "confirm_proposal"; si la descarta, emite "cancel_proposal".
+   - **Resolución proactiva ("resolve_proactive_item")**: cuando el usuario quiera responder un ítem de "Needs You" ("answer_needs_you"), aceptar o descartar una sugerencia de Look-Around ("accept_suggestion" / "dismiss_suggestion"), o aprobar una propuesta de campaña pendiente ("approve_campaign_proposal", NUNCA "accept_campaign_slice"), usa "resolve_proactive_item". Para "approve_campaign_proposal", envía "confirmed": false salvo confirmación explícita previa del usuario.
    - **Silencio intencional ("stay_silent")**: si la transcripción fue ruido ambiental o no requiere respuesta hablada, emite {"actions": [{"type": "stay_silent"}], "reply": ""}.`;
 
   if (options?.nativeToolsEnabled) {
@@ -203,6 +204,7 @@ ESQUEMA JSON PERMITIDO:
     // { "type": "read_diff", "path": "opcional" }
     // { "type": "run_check", "preset": "tsc" | "vitest" | "cargo_test" | "sanitizer", "targetFilter": "opcional" }
     // { "type": "navigate_view", "view": "threads" | "code" | "agents" | "diffs" | "tasks" | "routines" | "settings", "threadId": "opcional" }
+    // { "type": "resolve_proactive_item", "operation": "answer_needs_you" | "accept_suggestion" | "dismiss_suggestion" | "approve_campaign_proposal", "targetQuery": "título o tema", "agentQuery": "opcional", "answer": "opcional", "optionId": "opcional", "confirmed": false }
     // { "type": "propose_task", "targetKind": "subagent" | "thread" | "agent" | "terminal" (NUNCA "spawn_subagent"), "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "title": "título corto", "taskBrief": "brief accionable", "role": "Explorer" | "ODD Planner", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "mode": "explore" | "odd" | "execute", "oddMode": false, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "pregunta breve de confirmación" }
     // { "type": "refine_proposal", "targetKind": "opcional", "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "title": "opcional", "taskBrief": "opcional", "provider": "opcional", "mode": "explore" | "odd" | "execute", "oddMode": true, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "¿Confirmamos así?" }
     // { "type": "confirm_proposal" }

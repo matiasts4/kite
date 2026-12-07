@@ -402,6 +402,21 @@ export const NavigateViewActionSchema = z.object({
   taskId: z.string().optional(),
 });
 
+export const ResolveProactiveItemActionSchema = z.object({
+  type: z.literal('resolve_proactive_item'),
+  operation: z.enum([
+    'answer_needs_you',
+    'accept_suggestion',
+    'dismiss_suggestion',
+    'approve_campaign_proposal',
+  ]),
+  targetQuery: z.string().min(1),
+  agentQuery: z.string().optional(),
+  answer: z.string().optional(),
+  optionId: z.string().optional(),
+  confirmed: z.boolean().optional(),
+});
+
 export const ActionSchema = z.discriminatedUnion('type', [
   OpenTerminalsActionSchema,
   CloseTerminalsActionSchema,
@@ -437,6 +452,7 @@ export const ActionSchema = z.discriminatedUnion('type', [
   ReadDiffActionSchema,
   RunCheckActionSchema,
   NavigateViewActionSchema,
+  ResolveProactiveItemActionSchema,
 ]);
 
 export const OPERATOR_ACTION_SCHEMA = ActionSchema;
@@ -472,6 +488,7 @@ export type ManageMemoryAction = z.infer<typeof ManageMemoryActionSchema>;
 export type ReadDiffAction = z.infer<typeof ReadDiffActionSchema>;
 export type RunCheckAction = z.infer<typeof RunCheckActionSchema>;
 export type NavigateViewAction = z.infer<typeof NavigateViewActionSchema>;
+export type ResolveProactiveItemAction = z.infer<typeof ResolveProactiveItemActionSchema>;
 export type PaneLayoutOperation = ManagePaneLayoutAction['operation'];
 export type WorkspaceViewMode = NonNullable<SwitchWorkspaceAction['viewMode']>;
 
@@ -557,6 +574,7 @@ export interface ActionReceipt {
   data?: unknown;
   verification?: ActionVerification;
   error?: string;
+  errorCode?: string;
   durationMs?: number;
 }
 
@@ -1245,6 +1263,50 @@ export const OPERATOR_NATIVE_TOOLS = [
           taskId: { type: 'string' },
         },
         required: ['view'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'resolve_proactive_item',
+      description:
+        'Resolve a pending autonomous agent Needs You item, accept or dismiss a Look-Around suggestion, or approve an awaiting_approval Evolution Campaign proposal (never merges or accepts campaign slices).',
+      parameters: {
+        type: 'object',
+        properties: {
+          operation: {
+            type: 'string',
+            enum: [
+              'answer_needs_you',
+              'accept_suggestion',
+              'dismiss_suggestion',
+              'approve_campaign_proposal',
+            ],
+            description: 'Proactive resolution operation to perform.',
+          },
+          targetQuery: {
+            type: 'string',
+            description: 'Title, question, or topic of the Needs You item, suggestion, or campaign proposal.',
+          },
+          agentQuery: {
+            type: 'string',
+            description: 'Optional autonomous agent name to narrow the match.',
+          },
+          answer: {
+            type: 'string',
+            description: 'Answer text or option label/number for answer_needs_you.',
+          },
+          optionId: {
+            type: 'string',
+            description: 'Optional explicit option ID for answer_needs_you.',
+          },
+          confirmed: {
+            type: 'boolean',
+            description: 'Must be true only after the user explicitly confirms quota-spending approve_campaign_proposal.',
+          },
+        },
+        required: ['operation', 'targetQuery'],
       },
     },
   },

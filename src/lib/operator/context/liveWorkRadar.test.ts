@@ -23,6 +23,21 @@ vi.mock('../../ipc', async () => {
     listLiveChatRuns: vi.fn(async () => []),
     listAgentProfiles: vi.fn(async () => []),
     listAllSubagentRuns: vi.fn(async () => ({ runs: [], totalCount: 0 })),
+    listAgentSuggestions: vi.fn(async () => ({
+      agentId: '',
+      suggestions: [],
+      dismissedTitles: [],
+      pendingCount: 0,
+    })),
+    getCampaignReviewDigest: vi.fn(async () => ({
+      readyForReviewCount: 0,
+      awaitingApprovalCount: 0,
+      needsYouCount: 0,
+      debateRejectedCount: 0,
+      readySlices: [],
+      awaitingApprovalSlices: [],
+      campaignsCount: 0,
+    })),
     listAgentWorkItems: vi.fn(async () => ({
       agentId: '',
       items: [],
@@ -312,5 +327,83 @@ describe('liveWorkRadar & workspaceSnapshot live awareness (S1)', () => {
     expect(formatted).toContain('Orion [completed]');
     expect(formatted).toContain('Voice Mode Realtime [needs_you]');
     expect(formatted).toContain('Refactor permisos workspace [running]');
+  });
+
+  it('hydrates Look-Around suggestions without N+1 IPC on idle agents and summarizes campaign proposals in Spanish', async () => {
+    vi.mocked(ipc.listAgentProfiles).mockResolvedValueOnce([
+      { id: 'ag-nova', name: 'Nova', engine: 'claude' } as any,
+      { id: 'ag-orion', name: 'Orion', engine: 'codex' } as any,
+    ]);
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_rail_activity') {
+        return [
+          { agentId: 'ag-nova', pendingSuggestionsCount: 1 },
+          { agentId: 'ag-orion', pendingSuggestionsCount: 0 },
+        ];
+      }
+      return { summaries: [] };
+    });
+    vi.mocked(ipc.listAgentSuggestions).mockResolvedValueOnce({
+      agentId: 'ag-nova',
+      suggestions: [
+        {
+          id: 'sug-1',
+          agentId: 'ag-nova',
+          title: 'Optimizar caché de radar',
+          why: 'Reduce latencia',
+          ask: 'Optimiza el caché de radar',
+          status: 'pending',
+          createdAtUnixMs: Date.now(),
+        },
+      ],
+      dismissedTitles: [],
+      pendingCount: 1,
+    });
+    vi.mocked(ipc.getCampaignReviewDigest).mockResolvedValueOnce({
+      readyForReviewCount: 1,
+      awaitingApprovalCount: 1,
+      needsYouCount: 0,
+      debateRejectedCount: 0,
+      awaitingApprovalSlices: [
+        {
+          id: 'slice-await',
+          campaignId: 'camp-1',
+          focusId: 'f-1',
+          title: 'Endurecer validación de voz',
+          summary: 'Guardia de confirmación',
+          status: 'awaiting_approval',
+          createdAtUnixMs: 1,
+          updatedAtUnixMs: 2,
+        },
+      ],
+      readySlices: [
+        {
+          id: 'slice-ready',
+          campaignId: 'camp-1',
+          focusId: 'f-2',
+          title: 'Refactor de badges',
+          summary: 'Listo',
+          status: 'ready_for_review',
+          createdAtUnixMs: 1,
+          updatedAtUnixMs: 1,
+        },
+      ],
+      campaignsCount: 1,
+    });
+
+    const radar = await buildLiveWorkRadar({ workspaceId: 'ws-kite' });
+
+    expect(ipc.listAgentSuggestions).toHaveBeenCalledTimes(1);
+    expect(ipc.listAgentSuggestions).toHaveBeenCalledWith('ag-nova', 'pending');
+    expect(radar.suggestions).toHaveLength(1);
+    expect(radar.suggestions?.[0].agentName).toBe('Nova');
+    expect(radar.campaignProposals).toHaveLength(2);
+
+    const briefing = formatLiveWorkBriefingEs(radar);
+    expect(briefing).toContain('Look-Around');
+    expect(briefing).toContain('Optimizar caché de radar');
+    expect(briefing).toContain('esperando aprobación');
+    expect(briefing).toContain('Endurecer validación de voz');
+    expect(briefing).toContain('para revisar');
   });
 });

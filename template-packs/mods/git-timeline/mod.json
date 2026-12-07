@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 2,
+  "id": "git-timeline",
+  "name": "Historial y Ramas Git",
+  "version": "1.0.0",
+  "description": "Grafo visual de commits, ramas locales, worktrees activos y estado dirty con salto directo a Diffs y análisis asistido.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "navigation",
+  "runtimeKind": "declarative",
+  "tags": ["git", "commits", "ramas", "worktrees", "historial"],
+  "iconName": "folder-git",
+  "allowedRegions": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "workspace-row.badge"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "workspace-row.badge"],
+  "defaultSlots": ["right-dock", "workspace-row.badge"],
+  "dataSources": ["diffs", "workspace"],
+  "dataSlices": ["git"],
+  "defaultScope": "workspace",
+  "configSchema": [
+    {
+      "key": "commitLimit",
+      "label": "Commits recientes",
+      "description": "Cantidad máxima de commits mostrados en la línea temporal.",
+      "kind": "number",
+      "defaultValue": 12,
+      "min": 5,
+      "max": 30,
+      "step": 1,
+      "scope": "workspace"
+    },
+    {
+      "key": "showWorktrees",
+      "label": "Mostrar worktrees",
+      "description": "Resalta los worktrees vinculados y sus ramas activas.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "git-timeline-summary",
+      "kind": "kv-grid",
+      "label": "Estado Git",
+      "itemsSource": "git",
+      "dataKey": "workspace.changedCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "workspace.changedCount", "op": "gt", "value": 0 }, "tone": "warn" }
+      ],
+      "action": "panel.open:diffs",
+      "actionLabel": "Ver diffs",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "git-recent-changes",
+      "kind": "item-list",
+      "label": "Cambios recientes",
+      "itemsSource": "git",
+      "maxItems": 6,
+      "tone": "neutral",
+      "action": "panel.open:diffs",
+      "actionLabel": "Diffs",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 2,
+  "id": "agent-trail",
+  "name": "Mapa de Actividad",
+  "version": "1.0.0",
+  "description": "Línea temporal de pasos, archivos tocados y duración de agentes y subagentes activos con salto directo al hilo o archivo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["agentes", "actividad", "traza", "subagentes", "archivos"],
+  "iconName": "activity",
+  "allowedRegions": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+  "defaultSlots": ["right-dock", "status-bar"],
+  "dataSources": ["agents", "subagents", "threads", "diffs"],
+  "dataSlices": ["agents", "threads", "git"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "showCompletedAgents",
+      "label": "Incluir agentes finalizados",
+      "description": "Conserva los pasos recientes de subagentes completados en la línea de tiempo.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    },
+    {
+      "key": "maxTrailEntries",
+      "label": "Entradas máximas",
+      "description": "Número máximo de nodos visibles en el mapa de actividad.",
+      "kind": "number",
+      "defaultValue": 8,
+      "min": 4,
+      "max": 20,
+      "step": 2,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "agent-trail-pill",
+      "kind": "status-pill",
+      "label": "Actividad de agentes",
+      "dataKey": "agents.runningCount",
+      "secondaryDataKey": "agents.totalCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "agents.needsYouCount", "op": "gt", "value": 0 }, "tone": "warn" },
+        { "when": { "key": "agents.runningCount", "op": "gt", "value": 0 }, "tone": "ok" }
+      ],
+      "action": "panel.open:agents",
+      "actionLabel": "Agentes",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "agent-trail-list",
+      "kind": "item-list",
+      "label": "Pasos recientes",
+      "itemsSource": "agents",
+      "maxItems": 6,
+      "tone": "neutral",
+      "action": "panel.open:agents",
+      "actionLabel": "Ver hilos",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    }
+  ]
+}

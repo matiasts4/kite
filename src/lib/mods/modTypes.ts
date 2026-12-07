@@ -1,3 +1,19 @@
+import {
+  GALLERY_PREVIEW_VARIANTS,
+  TRUSTED_GALLERY_PREVIEW_HOSTS,
+  isGalleryPreviewVariant,
+  type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
+} from '../templates/templateTypes';
+
+export {
+  GALLERY_PREVIEW_VARIANTS,
+  TRUSTED_GALLERY_PREVIEW_HOSTS,
+  isGalleryPreviewVariant,
+  type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
+};
+
 export const MOD_SCHEMA_VERSION = 1 as const;
 export const MOD_SCHEMA_V2_VERSION = 2 as const;
 export const MOD_SUPPORTED_SCHEMA_VERSIONS = [1, 2] as const;
@@ -236,6 +252,7 @@ export const MOD_WIDGET_ACTIONS = [
   'stage.open:plans-board',
   'stage.open:default',
   'settings.open:customizations',
+  'settings.open:layouts-mods',
 ] as const;
 export type ModWidgetAction = (typeof MOD_WIDGET_ACTIONS)[number];
 
@@ -553,6 +570,9 @@ export interface KiteModManifest {
   sandboxRef?: ModSandboxRef;
   configSchema?: ModConfigField[];
   defaultScope?: ModScope;
+  previewImageUrl?: string;
+  previewImages?: GalleryPreviewImagesMap;
+  previewImageSha256?: string;
 }
 
 export type ModValidationResult =
@@ -685,6 +705,20 @@ export const KITE_MOD_JSON_SCHEMA = {
         mcpToolName: { type: 'string', minLength: 1, maxLength: 64 },
       },
     },
+    previewImageUrl: { type: 'string', minLength: 1, maxLength: 512 },
+    previewImages: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        default: { type: 'string', minLength: 1, maxLength: 512 },
+        thread: { type: 'string', minLength: 1, maxLength: 512 },
+        code: { type: 'string', minLength: 1, maxLength: 512 },
+        'right-dock': { type: 'string', minLength: 1, maxLength: 512 },
+        sidebar: { type: 'string', minLength: 1, maxLength: 512 },
+        'status-bar': { type: 'string', minLength: 1, maxLength: 512 },
+      },
+    },
+    previewImageSha256: { type: 'string', pattern: '^[0-9a-fA-F]{64}$' },
   },
 } as const;
 

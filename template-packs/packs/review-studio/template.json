@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 2,
+  "id": "review-studio",
+  "name": "Review Studio",
+  "version": "1.0.0",
+  "description": "Estudio de revisión centrado en diffs con bandeja de triaje, dock derecho al 34% para agentes, Show y archivos, y tira inferior desplegable.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["review", "diffs", "triage", "studio", "show"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "editorial-minimal",
+      "stagePreset": "review-studio",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "full",
+      "sidebarMode": "triage-inbox",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "peek-strip",
+      "dockRatioPct": 34,
+      "recommendedMods": ["git-timeline", "quality-gate-pulse", "prompt-deck"],
+      "accent": "#f59e0b",
+      "surface": "#14110b",
+      "ink": "#fef3c7",
+      "muted": "#211b12",
+      "palette": ["#14110b", "#211b12", "#f59e0b", "#fef3c7"],
+      "badge": "Studio"
+    },
+    "swatches": ["#14110b", "#211b12", "#f59e0b", "#fbbf24", "#fef3c7"]
+  },
+  "shapes": {
+    "radiusPreset": "soft",
+    "borderProfile": "hairline"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "editorial-minimal",
+    "tabStrip": "segmented"
+  },
+  "iconProfile": "lucide-default",
+  "layout": {
+    "stagePreset": "review-studio",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "full",
+    "sidebarMode": "triage-inbox",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "peek-strip",
+      "heightPx": 210,
+      "defaultPanels": ["terminal", "odd-tracker"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 244,
+      "dockRatioPct": 34,
+      "bottomDockHeightPx": 210
+    },
+    "recommendedMods": ["git-timeline", "quality-gate-pulse", "prompt-deck"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 18 },
+        { "role": "main-stage", "weight": 48 },
+        { "role": "right-dock", "weight": 34, "panelIds": ["agents", "show", "files"] },
+        { "role": "bottom-drawer", "weight": 18, "panelIds": ["terminal", "odd-tracker"] }
+      ]
+    },
+    "defaultDockPanels": ["agents", "show", "files"]
+  },
+  "options": [
+    {
+      "id": "sidebar-mode",
+      "label": "Sidebar",
+      "kind": "choice",
+      "defaultValue": "triage-inbox",
+      "choices": [
+        {
+          "value": "triage-inbox",
+          "label": "Triage Inbox",
+          "patch": {
+            "sidebarMode": "triage-inbox",
+            "sidebarVisibility": "visible"
+          }
+        },
+        {
+          "value": "icon-rail",
+          "label": "Icon Rail",
+          "patch": {
+            "sidebarMode": "icon-rail",
+            "sidebarVisibility": "visible"
+          }
+        }
+      ]
+    },
+    {
+      "id": "diff-mode",
+      "label": "Vista Diff",
+      "kind": "choice",
+      "defaultValue": "split",
+      "choices": [
+        {
+          "value": "split",
+          "label": "Dividida",
+          "patch": {
+            "readingMeasure": "fluid"
+          }
+        },
+        {
+          "value": "unified",
+          "label": "Unificada",
+          "patch": {
+            "readingMeasure": "focused"
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "aurora-studio",
+    "accent": "#f59e0b",
+    "translucent": true,
+    "opacity": 84,
+    "blur": 16,
+    "contrast": 58
+  }
+}

@@ -4,6 +4,9 @@ use crate::persist::{app_state_get, app_state_set_checked};
 use crate::template_catalog::catalog::{
     fetch_template_catalog, install_template_from_catalog, TemplateCatalogFetchResult,
 };
+use crate::template_catalog::preview_images::{
+    read_gallery_preview_image_sync, GalleryPreviewImageDto,
+};
 use crate::template_catalog::schema::{is_valid_template_slug, DEFAULT_TEMPLATE_ID};
 use crate::template_catalog::store::{
     list_installed_templates as list_installed_templates_sync,
@@ -130,4 +133,18 @@ pub async fn set_active_template_id(id: String) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("set_active_template_id task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn read_gallery_preview_image(
+    kind: String,
+    id: String,
+    variant: Option<String>,
+    preview_url: Option<String>,
+) -> Result<Option<GalleryPreviewImageDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_gallery_preview_image_sync(&kind, &id, variant.as_deref(), preview_url.as_deref())
+    })
+    .await
+    .map_err(|e| format!("read_gallery_preview_image task failed: {e}"))?
 }

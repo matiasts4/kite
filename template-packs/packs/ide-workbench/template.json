@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 2,
+  "id": "ide-workbench",
+  "name": "IDE Workbench",
+  "version": "1.0.0",
+  "description": "Espacio IDE completo con explorador de archivos primero de 256 px, vista dividida en paralelo, drawer inferior abierto y dock derecho al 28%.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["ide", "files-first", "split-pair", "terminal", "workbench"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "flush-ide",
+      "stagePreset": "default",
+      "stageArrangement": "split-pair",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "full",
+      "sidebarMode": "files-first",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "open",
+      "dockRatioPct": 28,
+      "recommendedMods": ["scripts-runner", "git-timeline", "local-ports-watcher"],
+      "accent": "#34d399",
+      "surface": "#0b1412",
+      "ink": "#ecfdf5",
+      "muted": "#142420",
+      "palette": ["#0b1412", "#142420", "#34d399", "#ecfdf5"],
+      "badge": "IDE"
+    },
+    "swatches": ["#0b1412", "#142420", "#34d399", "#6ee7b7", "#ecfdf5"]
+  },
+  "shapes": {
+    "radiusPreset": "sharp",
+    "borderProfile": "crisp"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "flush-ide",
+    "tabStrip": "underline"
+  },
+  "iconProfile": "thin-editorial",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "split-pair",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "full",
+    "sidebarMode": "files-first",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "open",
+      "heightPx": 220,
+      "defaultPanels": ["terminal", "diffs", "tasks"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 256,
+      "dockRatioPct": 28,
+      "bottomDockHeightPx": 220
+    },
+    "recommendedMods": ["scripts-runner", "git-timeline", "local-ports-watcher"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 20 },
+        { "role": "main-stage", "weight": 52 },
+        { "role": "right-dock", "weight": 28, "panelIds": ["agents", "skills", "odd-tracker"] },
+        { "role": "bottom-drawer", "weight": 24, "panelIds": ["terminal", "diffs", "tasks"] }
+      ]
+    },
+    "defaultDockPanels": ["agents", "skills", "odd-tracker"]
+  },
+  "options": [
+    {
+      "id": "sidebar-mode",
+      "label": "Panel lateral",
+      "kind": "choice",
+      "defaultValue": "files-first",
+      "choices": [
+        {
+          "value": "files-first",
+          "label": "Archivos primero",
+          "patch": {
+            "sidebarMode": "files-first",
+            "sidebarVisibility": "visible"
+          }
+        },
+        {
+          "value": "workspace-tree",
+          "label": "Workspaces",
+          "patch": {
+            "sidebarMode": "workspace-tree",
+            "sidebarVisibility": "visible"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bottom-drawer",
+      "label": "Drawer inferior",
+      "kind": "choice",
+      "defaultValue": "open",
+      "choices": [
+        {
+          "value": "open",
+          "label": "Abierto",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "open"
+            }
+          }
+        },
+        {
+          "value": "peek-strip",
+          "label": "Peek",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "peek-strip"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "catppuccin-mocha",
+    "accent": "#34d399",
+    "translucent": false,
+    "opacity": 94,
+    "blur": 0,
+    "contrast": 64
+  }
+}

@@ -22,10 +22,22 @@ export type QuotasVisualizerVariant = (typeof QUOTAS_VISUALIZER_VARIANTS)[number
 export const SIDEBAR_VARIANTS = ['full', 'compact-rail'] as const;
 export type SidebarVariant = (typeof SIDEBAR_VARIANTS)[number];
 
-export const SIDEBAR_MODES = ['workspace-tree', 'triage-inbox', 'icon-rail', 'hidden'] as const;
+export const SIDEBAR_MODES = [
+  'workspace-tree',
+  'triage-inbox',
+  'files-first',
+  'icon-rail',
+  'hidden',
+] as const;
 export type SidebarMode = (typeof SIDEBAR_MODES)[number];
 
-export const STAGE_PRESETS = ['default', 'command-center', 'plans-board'] as const;
+export const STAGE_PRESETS = [
+  'default',
+  'command-center',
+  'plans-board',
+  'agent-board',
+  'review-studio',
+] as const;
 export type StagePreset = (typeof STAGE_PRESETS)[number];
 
 export const STAGE_ARRANGEMENTS = ['single', 'split-pair', 'command-center', 'plans-board'] as const;

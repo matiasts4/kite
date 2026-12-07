@@ -129,6 +129,76 @@ describe('normalizeBackendTemplateManifest', () => {
     expect(unsafeName).toBeNull();
   });
 
+  it('accepts relative previewImageUrl, allowlisted previewImages, and previewImageSha256 while rejecting unsafe variants', () => {
+    const validSha = 'a'.repeat(64);
+    const withPreviews = normalizeBackendTemplateManifest(
+      makeValidDto({
+        preview: {
+          wireframe: { surfaceStyle: 'islands' },
+          swatches: ['#0d1117', '#58a6ff'],
+          previewImageUrl: 'previews/layouts/studio-flush.webp',
+          previewImages: {
+            default: 'previews/layouts/studio-flush.webp',
+            thread: 'previews/layouts/studio-flush.webp',
+            code: 'https://templates.kitecode.dev/v1/previews/layouts/studio-flush--code.webp',
+          },
+          previewImageSha256: validSha.toUpperCase(),
+        },
+      })
+    );
+    expect(withPreviews).not.toBeNull();
+    expect(withPreviews?.preview.previewImageUrl).toBe('previews/layouts/studio-flush.webp');
+    expect(withPreviews?.preview.previewImages).toEqual({
+      default: 'previews/layouts/studio-flush.webp',
+      thread: 'previews/layouts/studio-flush.webp',
+      code: 'https://templates.kitecode.dev/v1/previews/layouts/studio-flush--code.webp',
+    });
+    expect(withPreviews?.preview.previewImageSha256).toBe(validSha);
+
+    // Reject unknown variant key, traversal, javascript:, data:, untrusted host, and invalid sha256.
+    const badVariant = normalizeBackendTemplateManifest(
+      makeValidDto({
+        preview: {
+          wireframe: { surfaceStyle: 'islands' },
+          swatches: ['#0d1117'],
+          previewImages: {
+            unknown: 'previews/layouts/studio-flush.webp',
+          } as unknown as NonNullable<InstalledTemplateManifestDto['manifest']['preview']['previewImages']>,
+        },
+      })
+    );
+    expect(badVariant).toBeNull();
+
+    for (const badRef of [
+      '../secret.webp',
+      'javascript:alert(1)',
+      'data:image/png;base64,abc',
+      'https://evil.example/preview.webp',
+    ]) {
+      const rejected = normalizeBackendTemplateManifest(
+        makeValidDto({
+          preview: {
+            wireframe: { surfaceStyle: 'islands' },
+            swatches: ['#0d1117'],
+            previewImages: { default: badRef },
+          },
+        })
+      );
+      expect(rejected, `expected ${badRef} to be rejected`).toBeNull();
+    }
+
+    const badSha = normalizeBackendTemplateManifest(
+      makeValidDto({
+        preview: {
+          wireframe: { surfaceStyle: 'islands' },
+          swatches: ['#0d1117'],
+          previewImageSha256: 'not-valid-hex',
+        },
+      })
+    );
+    expect(badSha).toBeNull();
+  });
+
   it('preserves 100% of v2 backend manifest fields with zero silently dropped properties', () => {
     const v2Dto = makeValidDto({
       schemaVersion: 2,

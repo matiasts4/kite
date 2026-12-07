@@ -2,13 +2,13 @@ use crate::persist::{app_state_get, app_state_set_checked};
 use crate::template_catalog::catalog::{
     bundled_offline_template_entries, fetch_bundled_offline_template_catalog_at,
     fetch_template_catalog_at, install_template_from_catalog_at, is_trusted_https_url,
-    BUNDLED_OFFLINE_TEMPLATE_SOURCE,
+    HttpFetchError, BUNDLED_OFFLINE_TEMPLATE_SOURCE,
 };
 use crate::template_catalog::commands::{
     get_active_template_id, install_template_pack, list_installed_templates,
-    list_template_catalog, read_installed_template_manifest, resolve_active_template_id_at,
-    set_active_template_id, uninstall_template_pack, validate_active_template_id_at,
-    ACTIVE_TEMPLATE_APP_STATE_KEY,
+    list_template_catalog, read_gallery_preview_image, read_installed_template_manifest,
+    resolve_active_template_id_at, set_active_template_id, uninstall_template_pack,
+    validate_active_template_id_at, ACTIVE_TEMPLATE_APP_STATE_KEY,
 };
 use crate::template_catalog::mod_catalog::{
     bundled_offline_mod_entries, fetch_bundled_offline_mod_catalog_at, fetch_mod_catalog_at,
@@ -31,6 +31,10 @@ use crate::template_catalog::mod_store::{
     install_mod_pack_bytes_at, list_installed_mods_at, list_installed_mods_with_warnings_at,
     mods_dir, read_installed_mod_manifest_at, sideload_local_mod_pack_at, uninstall_mod_pack_at,
     ModPackKind, MAX_MOD_ARCHIVE_BYTES,
+};
+use crate::template_catalog::preview_images::{
+    detect_preview_image_mime, read_gallery_preview_image_at,
+    read_gallery_preview_image_at_with_fetcher, PreviewImageRoots, MAX_PREVIEW_IMAGE_BYTES,
 };
 use crate::template_catalog::schema::{
     parse_and_validate_manifest, DEFAULT_TEMPLATE_ID, MAX_MANIFEST_BYTES,
@@ -1872,8 +1876,11 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
     let offline_templates =
         fetch_template_catalog_at(&templates_root, Some(BUNDLED_OFFLINE_TEMPLATE_SOURCE)).unwrap();
     assert!(offline_templates.offline);
-    assert!(offline_templates.entries.len() >= 6);
+    assert!(offline_templates.entries.len() >= 9);
+    assert!(offline_templates.entries.iter().any(|e| e.id == "agent-kanban"));
     assert!(offline_templates.entries.iter().any(|e| e.id == "code-cockpit"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "ide-workbench"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "review-studio"));
     assert!(offline_templates.entries.iter().any(|e| e.id == "swarm-deck"));
     assert_eq!(
         bundled_offline_template_entries(&[]).len(),
@@ -1883,14 +1890,19 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
     let offline_mods =
         fetch_mod_catalog_at(&mods_root, Some(BUNDLED_OFFLINE_MOD_SOURCE)).unwrap();
     assert!(offline_mods.offline_fallback);
-    assert_eq!(offline_mods.entries.len(), 10);
+    assert_eq!(offline_mods.entries.len(), 15);
     assert!(offline_mods.entries.iter().any(|e| e.id == "agent-pulse"));
+    assert!(offline_mods.entries.iter().any(|e| e.id == "agent-trail"));
     assert!(offline_mods.entries.iter().any(|e| e.id == "approvals-triage"));
+    assert!(offline_mods.entries.iter().any(|e| e.id == "git-timeline"));
     assert!(offline_mods.entries.iter().any(|e| e.id == "git-worktree-pulse"));
+    assert!(offline_mods.entries.iter().any(|e| e.id == "prompt-deck"));
     assert!(offline_mods.entries.iter().any(|e| e.id == "swarm-mini-tree"));
     assert!(offline_mods.entries.iter().any(|e| e.id == "quality-gate-pulse"));
     assert!(offline_mods.entries.iter().any(|e| e.id == "context-cost-meter"));
     assert!(offline_mods.entries.iter().any(|e| e.id == "local-ports-watcher"));
+    assert!(offline_mods.entries.iter().any(|e| e.id == "scripts-runner"));
+    assert!(offline_mods.entries.iter().any(|e| e.id == "session-radar"));
     assert_eq!(
         bundled_offline_mod_entries(&[]).len(),
         offline_mods.entries.len()
@@ -2009,4 +2021,495 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
         assert!(uninstalled.removed);
         assert!(!mods_dir().join(&cmd_mod_id).exists());
     });
+}
+
+fn minimal_webp_bytes() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&12u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8 ");
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
+fn minimal_png_bytes() -> Vec<u8> {
+    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]
+}
+
+#[test]
+fn preview_metadata_schema_and_catalog_parity_accepts_valid_and_rejects_unsafe() {
+    let sha = "a".repeat(64);
+
+    // 1. Template manifest accepts relative previewImageUrl, allowlisted previewImages, and sha256.
+    let mut tpl = sample_manifest_value("focus-preview", "2.0.0", false);
+    tpl["preview"]["previewImageUrl"] = json!("previews/layouts/focus-preview.webp");
+    tpl["preview"]["previewImages"] = json!({
+        "default": "previews/layouts/focus-preview.webp",
+        "thread": "previews/layouts/focus-preview.webp",
+        "code": "https://templates.kitecode.dev/v1/previews/layouts/focus-preview--code.webp"
+    });
+    tpl["preview"]["previewImageSha256"] = json!(sha.to_uppercase());
+    let parsed_tpl = parse_and_validate_manifest(&serde_json::to_vec(&tpl).unwrap(), false)
+        .expect("template manifest with relative previewImageUrl and previewImages validates");
+    assert_eq!(
+        parsed_tpl.preview.preview_image_url.as_deref(),
+        Some("previews/layouts/focus-preview.webp")
+    );
+    assert_eq!(
+        parsed_tpl
+            .preview
+            .preview_images
+            .as_ref()
+            .and_then(|m| m.get("code"))
+            .map(String::as_str),
+        Some("https://templates.kitecode.dev/v1/previews/layouts/focus-preview--code.webp")
+    );
+
+    // Rejects unknown variant key, traversal, javascript:, data:, untrusted https host, and bad sha256.
+    let mut bad_variant = tpl.clone();
+    bad_variant["preview"]["previewImages"] = json!({ "invalid-region": "previews/layouts/x.webp" });
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&bad_variant).unwrap(), false).is_err());
+
+    for bad_ref in [
+        "../secret.webp",
+        "previews/../secret.webp",
+        "javascript:alert(1)",
+        "data:image/webp;base64,AA==",
+        "https://evil.example/x.webp",
+        "http://templates.kitecode.dev/x.webp",
+    ] {
+        let mut bad_map = tpl.clone();
+        bad_map["preview"]["previewImages"] = json!({ "default": bad_ref });
+        assert!(
+            parse_and_validate_manifest(&serde_json::to_vec(&bad_map).unwrap(), false).is_err(),
+            "expected template previewImages value '{bad_ref}' to be rejected"
+        );
+    }
+
+    let mut bad_sha = tpl.clone();
+    bad_sha["preview"]["previewImageSha256"] = json!("not-a-sha256");
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&bad_sha).unwrap(), false).is_err());
+
+    // 2. Mod manifest accepts previewImageUrl, previewImages, and previewImageSha256.
+    let mut mod_json = sample_mod_manifest_value("focus-timer", "2.0.0");
+    mod_json["previewImageUrl"] = json!("previews/mods/focus-timer.webp");
+    mod_json["previewImages"] = json!({
+        "default": "previews/mods/focus-timer.webp",
+        "right-dock": "previews/mods/focus-timer.webp",
+        "sidebar": "previews/mods/focus-timer--sidebar.webp",
+        "status-bar": "https://cdn.kitecode.dev/v1/previews/mods/focus-timer--status-bar.webp"
+    });
+    mod_json["previewImageSha256"] = json!(sha);
+    let parsed_mod = parse_and_validate_mod_manifest(&serde_json::to_vec(&mod_json).unwrap())
+        .expect("mod manifest with preview metadata validates");
+    assert_eq!(
+        parsed_mod.preview_image_url.as_deref(),
+        Some("previews/mods/focus-timer.webp")
+    );
+    assert_eq!(parsed_mod.preview_images.as_ref().map(|m| m.len()), Some(4));
+
+    let mut bad_mod_variant = mod_json.clone();
+    bad_mod_variant["previewImages"] = json!({ "bottom-secret": "previews/mods/focus-timer.webp" });
+    assert!(parse_and_validate_mod_manifest(&serde_json::to_vec(&bad_mod_variant).unwrap()).is_err());
+
+    let mut bad_mod_url = mod_json.clone();
+    bad_mod_url["previewImageUrl"] = json!("https://untrusted.example/mod.webp");
+    assert!(parse_and_validate_mod_manifest(&serde_json::to_vec(&bad_mod_url).unwrap()).is_err());
+
+    // 3. Template & Mod local catalog feeds preserve relative previewImageUrl + previewImages.
+    let tmp = TempTestDir::new("preview-catalog-parity");
+    let tpl_pack_bytes = serde_json::to_vec(&tpl).unwrap();
+    let tpl_pack_sha = sha256_hex(&tpl_pack_bytes);
+    fs::write(tmp.path.join("focus-preview.json"), &tpl_pack_bytes).unwrap();
+    let tpl_feed_path = tmp.path.join("catalog.json");
+    fs::write(
+        &tpl_feed_path,
+        serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "templates": [{
+                "id": "focus-preview",
+                "name": "Focus Preview",
+                "version": "2.0.0",
+                "description": "Catalog preview parity check.",
+                "packKind": "manifest",
+                "downloadUrl": "focus-preview.json",
+                "downloadSizeBytes": tpl_pack_bytes.len(),
+                "sha256": tpl_pack_sha,
+                "previewImageUrl": "previews/layouts/focus-preview.webp",
+                "previewImages": {
+                    "default": "previews/layouts/focus-preview.webp",
+                    "code": "previews/layouts/focus-preview--code.webp"
+                },
+                "previewImageSha256": sha,
+                "wireframe": { "surfaceStyle": "islands" },
+                "swatches": ["#090a0c", "#5c8fff"]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let tpl_catalog = fetch_template_catalog_at(
+        &tmp.path.join("templates"),
+        Some(&to_file_url(&tpl_feed_path)),
+    )
+    .expect("template catalog with relative previewImageUrl parses");
+    assert_eq!(tpl_catalog.entries.len(), 1);
+    assert_eq!(
+        tpl_catalog.entries[0].preview_image_url.as_deref(),
+        Some("previews/layouts/focus-preview.webp")
+    );
+    assert_eq!(
+        tpl_catalog.entries[0]
+            .preview_images
+            .as_ref()
+            .and_then(|m| m.get("code"))
+            .map(String::as_str),
+        Some("previews/layouts/focus-preview--code.webp")
+    );
+    assert_eq!(
+        tpl_catalog.entries[0].preview_image_sha256.as_deref(),
+        Some(sha.as_str())
+    );
+
+    let mod_pack_bytes = serde_json::to_vec(&mod_json).unwrap();
+    let mod_pack_sha = sha256_hex(&mod_pack_bytes);
+    fs::write(tmp.path.join("focus-timer.json"), &mod_pack_bytes).unwrap();
+    let mod_feed_path = tmp.path.join("mods-catalog.json");
+    fs::write(
+        &mod_feed_path,
+        serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "mods": [{
+                "id": "focus-timer",
+                "name": "Focus Timer",
+                "version": "2.0.0",
+                "description": "Mod catalog preview parity check.",
+                "author": "Kite Code",
+                "minKiteVersion": "0.1.0",
+                "category": "workflow",
+                "runtimeKind": "declarative",
+                "iconName": "timer",
+                "allowedRegions": ["right-dock", "sidebar"],
+                "defaultRegion": "right-dock",
+                "dataSources": ["workspace"],
+                "tags": ["focus"],
+                "packKind": "manifest",
+                "downloadUrl": "focus-timer.json",
+                "downloadSizeBytes": mod_pack_bytes.len(),
+                "sha256": mod_pack_sha,
+                "previewImageUrl": "previews/mods/focus-timer.webp",
+                "previewImages": {
+                    "default": "previews/mods/focus-timer.webp",
+                    "sidebar": "previews/mods/focus-timer--sidebar.webp"
+                },
+                "previewImageSha256": sha
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mod_catalog = fetch_mod_catalog_at(
+        &tmp.path.join("mods"),
+        Some(&to_file_url(&mod_feed_path)),
+    )
+    .expect("mod catalog with relative previewImageUrl parses");
+    assert_eq!(mod_catalog.entries.len(), 1);
+    assert_eq!(
+        mod_catalog.entries[0].preview_image_url.as_deref(),
+        Some("previews/mods/focus-timer.webp")
+    );
+    assert_eq!(
+        mod_catalog.entries[0]
+            .preview_images
+            .as_ref()
+            .and_then(|m| m.get("sidebar"))
+            .map(String::as_str),
+        Some("previews/mods/focus-timer--sidebar.webp")
+    );
+}
+
+#[test]
+fn read_gallery_preview_image_enforces_security_boundaries_and_resolution_cascade() {
+    let tmp = TempTestDir::new("gallery-preview-ipc");
+    let dist_previews = tmp.path.join("dist-previews");
+    let templates_root = tmp.path.join("templates");
+    let mods_root = tmp.path.join("mods");
+    let cache_root = tmp.path.join("cache");
+    fs::create_dir_all(dist_previews.join("layouts")).unwrap();
+    fs::create_dir_all(dist_previews.join("mods")).unwrap();
+    fs::create_dir_all(&templates_root).unwrap();
+    fs::create_dir_all(&mods_root).unwrap();
+    fs::create_dir_all(&cache_root).unwrap();
+
+    let roots = PreviewImageRoots {
+        dist_previews_root: Some(dist_previews.clone()),
+        templates_root: templates_root.clone(),
+        mods_root: mods_root.clone(),
+        cache_root: cache_root.clone(),
+    };
+
+    let webp = minimal_webp_bytes();
+    let png = minimal_png_bytes();
+
+    // 1. Magic-byte & size cap validation.
+    assert_eq!(detect_preview_image_mime(&webp).unwrap(), "image/webp");
+    assert_eq!(detect_preview_image_mime(&png).unwrap(), "image/png");
+    assert!(detect_preview_image_mime(b"<svg onload=alert(1)></svg>").is_err());
+    assert!(detect_preview_image_mime(b"").is_err());
+    let mut oversized = minimal_webp_bytes();
+    oversized.resize(MAX_PREVIEW_IMAGE_BYTES + 1, 0);
+    assert!(detect_preview_image_mime(&oversized).is_err());
+
+    // 2. Fail-loud input & traversal guards.
+    assert!(read_gallery_preview_image_at(&roots, "theme", "default", None, None).is_err());
+    assert!(read_gallery_preview_image_at(&roots, "mod", "default", None, None).is_err());
+    assert!(read_gallery_preview_image_at(&roots, "layout", "../escape", None, None).is_err());
+    assert!(read_gallery_preview_image_at(&roots, "layout", "a/b", None, None).is_err());
+    assert!(read_gallery_preview_image_at(&roots, "layout", "default", Some("bogus"), None).is_err());
+    assert!(read_gallery_preview_image_at(
+        &roots,
+        "layout",
+        "default",
+        None,
+        Some("https://evil.example/preview.webp")
+    )
+    .is_err());
+    assert!(read_gallery_preview_image_at(
+        &roots,
+        "layout",
+        "default",
+        None,
+        Some("javascript:alert(1)")
+    )
+    .is_err());
+    let outside_file = tmp.path.join("outside.webp");
+    fs::write(&outside_file, &webp).unwrap();
+    assert!(read_gallery_preview_image_at(
+        &roots,
+        "layout",
+        "default",
+        None,
+        Some(&to_file_url(&outside_file))
+    )
+    .is_err());
+
+    // 3. Step 1: local-dist resolution + variant mapping (no silent wrong-variant substitution).
+    fs::write(dist_previews.join("layouts").join("default.webp"), &webp).unwrap();
+    fs::write(dist_previews.join("layouts").join("focus-studio.webp"), &webp).unwrap();
+    fs::write(dist_previews.join("layouts").join("focus-studio--code.png"), &png).unwrap();
+
+    let default_dto = read_gallery_preview_image_at(&roots, "layout", "default", None, None)
+        .unwrap()
+        .expect("default layout preview resolves from local-dist");
+    assert_eq!(default_dto.source, "local-dist");
+    assert_eq!(default_dto.mime_type, "image/webp");
+    assert_eq!(default_dto.variant, "default");
+    assert!(default_dto.data_url.starts_with("data:image/webp;base64,"));
+
+    // Thread variant falls back cleanly to base layout capture; code variant only matches --code.
+    let thread_dto =
+        read_gallery_preview_image_at(&roots, "layout", "focus-studio", Some("thread"), None)
+            .unwrap()
+            .expect("thread variant falls back to base focus-studio.webp");
+    assert_eq!(thread_dto.mime_type, "image/webp");
+    assert_eq!(thread_dto.variant, "thread");
+
+    let code_dto =
+        read_gallery_preview_image_at(&roots, "layout", "focus-studio", Some("code"), None)
+            .unwrap()
+            .expect("code variant loads focus-studio--code.png");
+    assert_eq!(code_dto.mime_type, "image/png");
+    assert_eq!(code_dto.variant, "code");
+
+    let missing_default_code =
+        read_gallery_preview_image_at(&roots, "layout", "default", Some("code"), None).unwrap();
+    assert!(
+        missing_default_code.is_none(),
+        "missing code variant must NOT silently substitute default.webp"
+    );
+
+    // file:// strictly inside dist_previews succeeds.
+    let inside_file_url = to_file_url(&dist_previews.join("layouts").join("default.webp"));
+    let inside_dto =
+        read_gallery_preview_image_at(&roots, "layout", "default", None, Some(&inside_file_url))
+            .unwrap()
+            .expect("file:// inside dist/previews resolves");
+    assert_eq!(inside_dto.source, "local-dist");
+
+    // 4. Step 2: installed-pack resolution + non-image rejection.
+    let installed_mod_dir = mods_root.join("local-pulse");
+    fs::create_dir_all(&installed_mod_dir).unwrap();
+    fs::write(installed_mod_dir.join("preview.webp"), &webp).unwrap();
+    fs::write(installed_mod_dir.join("preview--sidebar.png"), &png).unwrap();
+
+    let mod_dock =
+        read_gallery_preview_image_at(&roots, "mod", "local-pulse", Some("right-dock"), None)
+            .unwrap()
+            .expect("right-dock falls back to installed preview.webp");
+    assert_eq!(mod_dock.source, "installed-pack");
+    assert_eq!(mod_dock.mime_type, "image/webp");
+
+    let mod_sidebar =
+        read_gallery_preview_image_at(&roots, "mod", "local-pulse", Some("sidebar"), None)
+            .unwrap()
+            .expect("sidebar resolves preview--sidebar.png");
+    assert_eq!(mod_sidebar.source, "installed-pack");
+    assert_eq!(mod_sidebar.mime_type, "image/png");
+
+    assert!(
+        read_gallery_preview_image_at(&roots, "mod", "local-pulse", Some("status-bar"), None)
+            .unwrap()
+            .is_none()
+    );
+
+    // Spoofed HTML bytes disguised as preview.png fail magic-byte guard.
+    let spoofed_dir = mods_root.join("spoofed-mod");
+    fs::create_dir_all(&spoofed_dir).unwrap();
+    fs::write(spoofed_dir.join("preview.png"), b"<html>not a png</html>").unwrap();
+    assert!(read_gallery_preview_image_at(&roots, "mod", "spoofed-mod", None, None).is_err());
+
+    // 5. Step 3 & Step 4: trusted HTTPS fetch -> atomic disk cache -> subsequent cache hit.
+    let trusted_url = "https://templates.kitecode.dev/v1/previews/mods/remote-mod.webp";
+    let mut fetch_calls = 0usize;
+    let remote_dto = read_gallery_preview_image_at_with_fetcher(
+        &roots,
+        "mod",
+        "remote-mod",
+        Some("default"),
+        Some(trusted_url),
+        |url, timeout, max_bytes| {
+            fetch_calls += 1;
+            assert_eq!(url, trusted_url);
+            assert_eq!(timeout, 15);
+            assert_eq!(max_bytes, MAX_PREVIEW_IMAGE_BYTES);
+            Ok(webp.clone())
+        },
+    )
+    .unwrap()
+    .expect("remote trusted HTTPS fetch returns image");
+    assert_eq!(fetch_calls, 1);
+    assert_eq!(remote_dto.source, "remote");
+    assert!(cache_root.join("mods").join("remote-mod").join("remote-mod.webp").is_file());
+
+    // Second call hits AppData disk cache without invoking fetcher.
+    let cached_dto = read_gallery_preview_image_at_with_fetcher(
+        &roots,
+        "mod",
+        "remote-mod",
+        Some("default"),
+        Some(trusted_url),
+        |_url, _t, _m| panic!("fetcher should not be called on cache hit"),
+    )
+    .unwrap()
+    .expect("subsequent call resolves from disk cache");
+    assert_eq!(cached_dto.source, "cache");
+    assert_eq!(cached_dto.data_url, remote_dto.data_url);
+
+    // Offline / 404 remote degrades cleanly to Ok(None); PayloadLimit / bad magic fails loud.
+    let offline = read_gallery_preview_image_at_with_fetcher(
+        &roots,
+        "mod",
+        "offline-mod",
+        None,
+        Some("https://templates.kitecode.dev/v1/previews/mods/offline-mod.webp"),
+        |_, _, _| Err(HttpFetchError::HttpStatus("HTTP 404".to_string())),
+    )
+    .unwrap();
+    assert!(offline.is_none());
+
+    assert!(read_gallery_preview_image_at_with_fetcher(
+        &roots,
+        "mod",
+        "bad-remote-mod",
+        None,
+        Some("https://templates.kitecode.dev/v1/previews/mods/bad-remote-mod.webp"),
+        |_, _, _| Ok(b"<svg></svg>".to_vec()),
+    )
+    .is_err());
+
+    // 6. Async Tauri command entry point validates invalid inputs cleanly.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        assert!(read_gallery_preview_image(
+            "invalid".to_string(),
+            "default".to_string(),
+            None,
+            None,
+        )
+        .await
+        .is_err());
+    });
+}
+
+#[test]
+fn template_schema_v2_accepts_agent_board_review_studio_and_files_first_enums() {
+    use crate::template_catalog::schema::{SidebarMode, StagePreset};
+
+    let mut agent_kanban = sample_manifest_value("agent-kanban", "2.0.0", false);
+    agent_kanban["schemaVersion"] = json!(2);
+    agent_kanban["preview"]["wireframe"]["stagePreset"] = json!("agent-board");
+    agent_kanban["preview"]["wireframe"]["sidebarMode"] = json!("icon-rail");
+    agent_kanban["layout"]["stagePreset"] = json!("agent-board");
+    agent_kanban["layout"]["sidebarMode"] = json!("icon-rail");
+
+    let parsed_agent = parse_and_validate_manifest(&serde_json::to_vec(&agent_kanban).unwrap(), false)
+        .expect("agent-board stagePreset should parse");
+    assert_eq!(parsed_agent.layout.stage_preset, Some(StagePreset::AgentBoard));
+    assert_eq!(
+        parsed_agent.preview.wireframe.stage_preset,
+        Some(StagePreset::AgentBoard)
+    );
+
+    let mut ide_workbench = sample_manifest_value("ide-workbench", "2.0.0", false);
+    ide_workbench["schemaVersion"] = json!(2);
+    ide_workbench["preview"]["wireframe"]["sidebarMode"] = json!("files-first");
+    ide_workbench["layout"]["sidebarMode"] = json!("files-first");
+    ide_workbench["layout"]["stageArrangement"] = json!("split-pair");
+    ide_workbench["options"] = json!([
+        {
+            "id": "sidebar-mode",
+            "label": "Sidebar",
+            "kind": "choice",
+            "defaultValue": "files-first",
+            "choices": [
+                {
+                    "value": "files-first",
+                    "label": "Files First",
+                    "patch": { "sidebarMode": "files-first" }
+                },
+                {
+                    "value": "workspace-tree",
+                    "label": "Workspaces",
+                    "patch": { "sidebarMode": "workspace-tree" }
+                }
+            ]
+        }
+    ]);
+
+    let parsed_ide = parse_and_validate_manifest(&serde_json::to_vec(&ide_workbench).unwrap(), false)
+        .expect("files-first sidebarMode should parse");
+    assert_eq!(parsed_ide.layout.sidebar_mode, Some(SidebarMode::FilesFirst));
+    assert_eq!(
+        parsed_ide.preview.wireframe.sidebar_mode,
+        Some(SidebarMode::FilesFirst)
+    );
+
+    let mut review_studio = sample_manifest_value("review-studio", "2.0.0", false);
+    review_studio["schemaVersion"] = json!(2);
+    review_studio["preview"]["wireframe"]["stagePreset"] = json!("review-studio");
+    review_studio["preview"]["wireframe"]["sidebarMode"] = json!("triage-inbox");
+    review_studio["layout"]["stagePreset"] = json!("review-studio");
+    review_studio["layout"]["sidebarMode"] = json!("triage-inbox");
+
+    let parsed_review = parse_and_validate_manifest(&serde_json::to_vec(&review_studio).unwrap(), false)
+        .expect("review-studio stagePreset should parse");
+    assert_eq!(
+        parsed_review.layout.stage_preset,
+        Some(StagePreset::ReviewStudio)
+    );
+    assert_eq!(
+        parsed_review.preview.wireframe.stage_preset,
+        Some(StagePreset::ReviewStudio)
+    );
 }

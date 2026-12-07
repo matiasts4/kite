@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 2,
+  "id": "agent-kanban",
+  "name": "Agent Board",
+  "version": "1.0.0",
+  "description": "Tablero Kanban de agentes en tiempo real con rail de iconos compacto, dock derecho al 34% para diffs, agentes y Show, y barra de estado.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["kanban", "agents", "triage", "board", "icon-rail"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "islands",
+      "stagePreset": "agent-board",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "visible",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "icon-rail",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "closed",
+      "dockRatioPct": 34,
+      "recommendedMods": ["approvals-triage", "agent-trail", "session-radar"],
+      "accent": "#38bdf8",
+      "surface": "#0b1120",
+      "ink": "#e2e8f0",
+      "muted": "#162033",
+      "palette": ["#0b1120", "#162033", "#38bdf8", "#e2e8f0"],
+      "badge": "Board"
+    },
+    "swatches": ["#0b1120", "#162033", "#38bdf8", "#818cf8", "#e2e8f0"]
+  },
+  "shapes": {
+    "radiusPreset": "default",
+    "borderProfile": "elevated"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "islands",
+    "tabStrip": "pills"
+  },
+  "iconProfile": "bold-geometric",
+  "layout": {
+    "stagePreset": "agent-board",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "icon-rail",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "visible",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "closed",
+      "heightPx": 200,
+      "defaultPanels": ["terminal"]
+    },
+    "statusBar": "visible",
+    "proportions": {
+      "sidebarWidthPx": 196,
+      "dockRatioPct": 34,
+      "bottomDockHeightPx": 200
+    },
+    "recommendedMods": ["approvals-triage", "agent-trail", "session-radar"],
+    "regions": {
+      "direction": "row",
+      "regions": [
+        { "role": "sidebar", "weight": 12 },
+        { "role": "main-stage", "weight": 54 },
+        { "role": "right-dock", "weight": 34, "panelIds": ["diffs", "agents", "show"] },
+        { "role": "bottom-drawer", "weight": 18, "panelIds": ["terminal"] }
+      ]
+    },
+    "defaultDockPanels": ["diffs", "agents", "show"]
+  },
+  "options": [
+    {
+      "id": "columns",
+      "label": "Columnas",
+      "kind": "choice",
+      "defaultValue": "4-col",
+      "choices": [
+        {
+          "value": "4-col",
+          "label": "4 columnas (Triage)",
+          "patch": {
+            "readingMeasure": "fluid"
+          }
+        },
+        {
+          "value": "3-col",
+          "label": "3 columnas (Compacto)",
+          "patch": {
+            "readingMeasure": "focused"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sidebar-mode",
+      "label": "Sidebar",
+      "kind": "choice",
+      "defaultValue": "icon-rail",
+      "choices": [
+        {
+          "value": "icon-rail",
+          "label": "Icon Rail",
+          "patch": {
+            "sidebarMode": "icon-rail",
+            "sidebarVisibility": "visible"
+          }
+        },
+        {
+          "value": "hidden",
+          "label": "Oculta",
+          "patch": {
+            "sidebarMode": "hidden",
+            "sidebarVisibility": "hidden"
+          }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "tokyo-night",
+    "accent": "#38bdf8",
+    "translucent": false,
+    "opacity": 92,
+    "blur": 0,
+    "contrast": 66
+  }
+}

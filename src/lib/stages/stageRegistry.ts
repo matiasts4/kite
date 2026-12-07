@@ -1,4 +1,8 @@
-export type CustomWorkspaceStageId = 'command-center' | 'plans-board';
+export type CustomWorkspaceStageId =
+  | 'command-center'
+  | 'plans-board'
+  | 'agent-board'
+  | 'review-studio';
 
 export type WorkspaceStageId = 'default' | CustomWorkspaceStageId;
 
@@ -27,6 +31,22 @@ export const CUSTOM_WORKSPACE_STAGES: readonly WorkspaceStageDefinition[] = [
     description: 'Track tasks and ODD specifications across pending, active, and completed states.',
     iconName: 'kanban',
     shortcutHint: 'Ctrl+Shift+B',
+  },
+  {
+    id: 'agent-board',
+    title: 'Agent Board',
+    shortLabel: 'Agents',
+    description: 'Triage active, waiting, and review-ready agent threads across workspaces.',
+    iconName: 'kanban',
+    shortcutHint: 'Ctrl+Shift+A',
+  },
+  {
+    id: 'review-studio',
+    title: 'Review Studio',
+    shortLabel: 'Review',
+    description: 'Inspect changed files, unified or split diffs, and agent review feedback.',
+    iconName: 'radar',
+    shortcutHint: 'Ctrl+Shift+R',
   },
 ] as const;
 

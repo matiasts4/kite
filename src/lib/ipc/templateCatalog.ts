@@ -4,6 +4,7 @@ import {
   validateTemplateManifest,
   type BottomDrawerVisibility,
   type ChatComposerVariant,
+  type GalleryPreviewImagesMap,
   type KiteTemplateManifest,
   type LayoutRegionDirection,
   type LayoutRegionRole,
@@ -73,6 +74,8 @@ export interface TemplateCatalogEntryDto {
   downloadSizeBytes: number;
   sha256: string;
   previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
   wireframe: TemplateWireframeDto;
   swatches: string[];
   installed: boolean;
@@ -100,6 +103,8 @@ export interface InstalledTemplateDto {
   previewWireframe: TemplateWireframeDto;
   swatches: string[];
   previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
   previewImageAsset?: string | null;
 }
 
@@ -155,6 +160,8 @@ export interface BackendTemplateManifestDto {
     wireframe: TemplateWireframeDto;
     swatches?: string[];
     previewImageUrl?: string | null;
+    previewImages?: GalleryPreviewImagesMap | null;
+    previewImageSha256?: string | null;
     previewImageAsset?: string | null;
   };
   shapes: {
@@ -503,6 +510,10 @@ export function normalizeBackendTemplateManifest(
       wireframe: resolveWireframeVariant(raw.preview?.wireframe, surfaceStyle, density),
       swatches,
       ...(raw.preview?.previewImageUrl ? { previewImageUrl: raw.preview.previewImageUrl } : {}),
+      ...(raw.preview?.previewImages != null ? { previewImages: raw.preview.previewImages } : {}),
+      ...(raw.preview?.previewImageSha256
+        ? { previewImageSha256: raw.preview.previewImageSha256 }
+        : {}),
       ...(raw.preview?.previewImageAsset
         ? { previewAssetPath: raw.preview.previewImageAsset }
         : {}),

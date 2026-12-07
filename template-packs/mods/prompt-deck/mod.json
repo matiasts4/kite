@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 2,
+  "id": "prompt-deck",
+  "name": "Biblioteca de Prompts",
+  "version": "1.0.0",
+  "description": "Macros y prompts reutilizables por workspace o globales con variables dinámicas de rama y archivo, edición rápida e inserción en un clic.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["prompts", "macros", "composer", "plantillas", "atajos"],
+  "iconName": "sparkles",
+  "allowedRegions": ["composer.toolbar", "sidebar.mod-dock", "right-dock", "command-palette.commands"],
+  "defaultRegion": "composer.toolbar",
+  "allowedSlots": ["composer.toolbar", "sidebar.mod-dock", "right-dock", "command-palette.commands"],
+  "defaultSlots": ["composer.toolbar", "right-dock"],
+  "dataSources": ["workspace", "threads"],
+  "dataSlices": ["git", "session", "threads"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "autoFocusComposer",
+      "label": "Enfocar composer al insertar",
+      "description": "Coloca el cursor en el composer inmediatamente después de insertar una macro.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    },
+    {
+      "key": "showBuiltInPresets",
+      "label": "Incluir presets integrados",
+      "description": "Muestra los prompts predefinidos de auditoría, explicación de diffs y pruebas.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "prompt-explain-diff",
+      "kind": "action-bar",
+      "label": "Explicar cambios actuales",
+      "tone": "accent",
+      "intent": {
+        "type": "prompt.insert",
+        "text": "Explica los cambios actuales del workspace archivo por archivo y señala posibles riesgos."
+      },
+      "actionLabel": "Explicar diff",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "prompt-fix-tests",
+      "kind": "action-bar",
+      "label": "Corregir tests fallidos",
+      "tone": "ok",
+      "intent": {
+        "type": "prompt.insert",
+        "text": "Ejecuta las pruebas relevantes, diagnostica los fallos y aplica la corrección mínima."
+      },
+      "actionLabel": "Fix tests",
+      "compactInStatusBar": false,
+      "slots": ["composer.toolbar", "right-dock", "sidebar.mod-dock"]
+    }
+  ]
+}

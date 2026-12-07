@@ -2,6 +2,7 @@ import { invokeFlatCommand, isTauriEnvironment } from './core';
 import { replaceInstalledMods } from '../mods/modRegistry';
 import { validateModManifest } from '../mods/modSchema';
 import type {
+  GalleryPreviewImagesMap,
   KiteModManifest,
   ModCategory,
   ModDataSliceKey,
@@ -35,6 +36,9 @@ export interface ModCatalogEntryDto {
   downloadUrl: string;
   downloadSizeBytes: number;
   sha256: string;
+  previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
   installed: boolean;
   installedVersion?: string | null;
   updateAvailable: boolean;
@@ -68,6 +72,9 @@ export interface InstalledModDto {
   diskSizeBytes: number;
   sha256: string;
   installedAtMs: number;
+  previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
 }
 
 export interface InstalledModManifestDto {

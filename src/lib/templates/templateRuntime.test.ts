@@ -374,4 +374,70 @@ describe('templateRuntime (S2 + S3)', () => {
     expect(document.documentElement.hasAttribute('data-shell-side-dock-split')).toBe(false);
     expect(document.documentElement.style.getPropertyValue('--layout-bottom-height')).toBe('');
   });
+
+  it('supports agent-board, review-studio stagePresets and files-first sidebarMode with clean reset on default', () => {
+    resetLayoutPreferencesForTests();
+
+    const ideWorkbench = makeManifest('ide-workbench', {
+      schemaVersion: 2,
+      layout: {
+        sidebarPosition: 'left',
+        dockPosition: 'right',
+        sidebarMode: 'files-first',
+        stageArrangement: 'split-pair',
+        defaultDockPanels: ['agents', 'skills'],
+      },
+      options: [
+        {
+          id: 'sidebar-mode',
+          label: 'Panel lateral',
+          kind: 'choice',
+          defaultValue: 'files-first',
+          choices: [
+            { value: 'files-first', label: 'Archivos primero', patch: { sidebarMode: 'files-first' } },
+            { value: 'workspace-tree', label: 'Workspaces', patch: { sidebarMode: 'workspace-tree' } },
+          ],
+        },
+      ],
+    });
+    const ideRes = applyTemplateToDocument(ideWorkbench);
+    expect(ideRes.fellBack).toBe(false);
+    expect(document.documentElement.getAttribute('data-shell-sidebar-mode')).toBe('files-first');
+
+    setLayoutOption('ide-workbench', 'sidebar-mode', 'workspace-tree');
+    expect(document.documentElement.getAttribute('data-shell-sidebar-mode')).toBe('workspace-tree');
+
+    const agentBoard = makeManifest('agent-kanban', {
+      schemaVersion: 2,
+      layout: {
+        sidebarPosition: 'left',
+        dockPosition: 'right',
+        sidebarMode: 'icon-rail',
+        stagePreset: 'agent-board',
+        defaultDockPanels: ['diffs', 'agents', 'show'],
+      },
+    });
+    const agentRes = applyTemplateToDocument(agentBoard);
+    expect(agentRes.fellBack).toBe(false);
+    expect(document.documentElement.getAttribute('data-shell-stage-preset')).toBe('agent-board');
+
+    const reviewStudio = makeManifest('review-studio', {
+      schemaVersion: 2,
+      layout: {
+        sidebarPosition: 'left',
+        dockPosition: 'right',
+        sidebarMode: 'triage-inbox',
+        stagePreset: 'review-studio',
+        defaultDockPanels: ['agents', 'show', 'files'],
+      },
+    });
+    const reviewRes = applyTemplateToDocument(reviewStudio);
+    expect(reviewRes.fellBack).toBe(false);
+    expect(document.documentElement.getAttribute('data-shell-stage-preset')).toBe('review-studio');
+    expect(document.documentElement.getAttribute('data-shell-sidebar-mode')).toBe('triage-inbox');
+
+    applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
+    expect(document.documentElement.hasAttribute('data-shell-stage-preset')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-sidebar-mode')).toBe(false);
+  });
 });

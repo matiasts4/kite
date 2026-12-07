@@ -17,11 +17,12 @@ use crate::template_catalog::mod_store::{
     MAX_MOD_ARCHIVE_BYTES,
 };
 use crate::template_catalog::schema::{
-    is_valid_strict_slug, validate_safe_text, DEFAULT_TEMPLATE_ID,
+    is_valid_strict_slug, validate_preview_image_ref, validate_preview_image_sha256,
+    validate_preview_images_map, validate_safe_text, DEFAULT_TEMPLATE_ID,
 };
 use crate::template_catalog::store::normalize_sha256_hex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_OFFICIAL_MOD_FEED_URL: &str =
@@ -55,6 +56,12 @@ pub struct ModCatalogEntryDto {
     pub download_url: String,
     pub download_size_bytes: u64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_images: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_sha256: Option<String>,
     pub installed: bool,
     pub installed_version: Option<String>,
     pub update_available: bool,
@@ -105,6 +112,12 @@ struct RawModFeedEntry {
     download_url: String,
     download_size_bytes: u64,
     sha256: String,
+    #[serde(default)]
+    preview_image_url: Option<String>,
+    #[serde(default)]
+    preview_images: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    preview_image_sha256: Option<String>,
 }
 
 fn validate_and_convert_mod_feed_entry(
@@ -202,6 +215,38 @@ fn validate_and_convert_mod_feed_entry(
     let sha256 = normalize_sha256_hex(&raw.sha256)?;
     let download_url = resolve_entry_download_location(&raw.download_url, feed_base_dir)?;
 
+    let preview_image_url = match raw.preview_image_url.as_deref() {
+        Some(preview_url) => Some(validate_preview_image_ref(
+            "modCatalog.entry.previewImageUrl",
+            preview_url,
+            true,
+        )?),
+        None => None,
+    };
+    let preview_images = match raw.preview_images {
+        Some(map) => {
+            validate_preview_images_map("modCatalog.entry.previewImages", &map)?;
+            let mut normalized = BTreeMap::new();
+            for (k, v) in map {
+                let clean = validate_preview_image_ref(
+                    &format!("modCatalog.entry.previewImages.{k}"),
+                    &v,
+                    true,
+                )?;
+                normalized.insert(k, clean);
+            }
+            Some(normalized)
+        }
+        None => None,
+    };
+    let preview_image_sha256 = match raw.preview_image_sha256.as_deref() {
+        Some(sha) => Some(validate_preview_image_sha256(
+            "modCatalog.entry.previewImageSha256",
+            sha,
+        )?),
+        None => None,
+    };
+
     let local_match = installed.iter().find(|item| item.id == raw.id);
     let (is_installed, installed_version, update_available) = match local_match {
         Some(local) => (
@@ -233,6 +278,9 @@ fn validate_and_convert_mod_feed_entry(
         download_url,
         download_size_bytes: raw.download_size_bytes,
         sha256,
+        preview_image_url,
+        preview_images,
+        preview_image_sha256,
         installed: is_installed,
         installed_version,
         update_available,
@@ -265,6 +313,28 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/agent-pulse.json",
       "downloadSizeBytes": 2053,
       "sha256": "3bad0917f6d4c00f9d88e2bf17c5d66cbdb761ebc788d1f04899877cff4b3d2a"
+    },
+    {
+      "id": "agent-trail",
+      "name": "Mapa de Actividad",
+      "version": "1.0.0",
+      "description": "Línea temporal de pasos, archivos tocados y duración de agentes y subagentes activos con salto directo al hilo o archivo.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "category": "telemetry",
+      "runtimeKind": "declarative",
+      "iconName": "activity",
+      "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+      "defaultRegion": "right-dock",
+      "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+      "defaultSlots": ["right-dock", "status-bar"],
+      "dataSources": ["agents", "subagents", "threads", "diffs"],
+      "dataSlices": ["agents", "threads", "git"],
+      "tags": ["agentes", "actividad", "traza", "subagentes", "archivos"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/agent-trail.json",
+      "downloadSizeBytes": 2639,
+      "sha256": "8b4780c570ccde61f7834fa99455b6375ef8d91afc12d45fe8213cef1db6ea75"
     },
     {
       "id": "approvals-triage",
@@ -333,6 +403,28 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "sha256": "15ddc69b9b5dffacf0f14fd374cf552e055f054a9ad0a955a907bdc24dae12e1"
     },
     {
+      "id": "git-timeline",
+      "name": "Historial y Ramas Git",
+      "version": "1.0.0",
+      "description": "Grafo visual de commits, ramas locales, worktrees activos y estado dirty con salto directo a Diffs y análisis asistido.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "category": "navigation",
+      "runtimeKind": "declarative",
+      "iconName": "folder-git",
+      "allowedRegions": ["right-dock", "sidebar"],
+      "defaultRegion": "right-dock",
+      "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "workspace-row.badge"],
+      "defaultSlots": ["right-dock", "workspace-row.badge"],
+      "dataSources": ["diffs", "workspace"],
+      "dataSlices": ["git"],
+      "tags": ["git", "commits", "ramas", "worktrees", "historial"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/git-timeline.json",
+      "downloadSizeBytes": 2381,
+      "sha256": "d7fb1c29d8c898b135f59ac2387d75d992210e0c936168abf05efe82387ea26c"
+    },
+    {
       "id": "git-worktree-pulse",
       "name": "Pulso Git y Worktrees",
       "version": "1.0.0",
@@ -399,6 +491,28 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "sha256": "8fbe2855c9ba6d795a8017eca4d84f364da8b5e5495322d8803f70e6f306f216"
     },
     {
+      "id": "prompt-deck",
+      "name": "Biblioteca de Prompts",
+      "version": "1.0.0",
+      "description": "Macros y prompts reutilizables por workspace o globales con variables dinámicas de rama y archivo, edición rápida e inserción en un clic.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "category": "workflow",
+      "runtimeKind": "declarative",
+      "iconName": "sparkles",
+      "allowedRegions": ["status-bar", "sidebar", "right-dock"],
+      "defaultRegion": "status-bar",
+      "allowedSlots": ["composer.toolbar", "sidebar.mod-dock", "right-dock", "command-palette.commands"],
+      "defaultSlots": ["composer.toolbar", "right-dock"],
+      "dataSources": ["workspace", "threads"],
+      "dataSlices": ["git", "session", "threads"],
+      "tags": ["prompts", "macros", "composer", "plantillas", "atajos"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/prompt-deck.json",
+      "downloadSizeBytes": 2443,
+      "sha256": "bab6aae9d73f24b38f48314652dcf97d49cfaeef248f65643406dc1946ed6149"
+    },
+    {
       "id": "quality-gate-pulse",
       "name": "Pulso de Quality Gate",
       "version": "1.0.0",
@@ -441,6 +555,50 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/scratchpad.json",
       "downloadSizeBytes": 1079,
       "sha256": "f2c356ec282b3af141e457a2118da0dc4c740c5600b5b84ad1bdd8b7be916dcf"
+    },
+    {
+      "id": "scripts-runner",
+      "name": "Ejecutor de Scripts",
+      "version": "1.0.0",
+      "description": "Detecta scripts de package.json, Cargo.toml y Makefile para ejecutarlos en terminal o pedirle al agente que los depure en un clic.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "category": "workflow",
+      "runtimeKind": "declarative",
+      "iconName": "flame",
+      "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+      "defaultRegion": "right-dock",
+      "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "composer.toolbar"],
+      "defaultSlots": ["right-dock", "sidebar.mod-dock"],
+      "dataSources": ["workspace", "tasks"],
+      "dataSlices": ["tasks", "session"],
+      "tags": ["scripts", "npm", "cargo", "makefile", "terminal"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/scripts-runner.json",
+      "downloadSizeBytes": 2543,
+      "sha256": "0be39085c3ef398c8b43c59d3b90ee6630529df87a1a386e8af3224c5efbf320"
+    },
+    {
+      "id": "session-radar",
+      "name": "Radar de Sesión y Cuotas",
+      "version": "1.0.0",
+      "description": "Tablero interactivo de presión de contexto, margen de cuotas por proveedor, tendencia de actividad y compactación rápida /compact.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "category": "telemetry",
+      "runtimeKind": "declarative",
+      "iconName": "gauge",
+      "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+      "defaultRegion": "right-dock",
+      "allowedSlots": ["right-dock", "sidebar.footer-slot", "status-bar", "thread-row.badge"],
+      "defaultSlots": ["right-dock", "status-bar"],
+      "dataSources": ["quotas", "threads", "workspace"],
+      "dataSlices": ["quotas", "threads", "session"],
+      "tags": ["cuotas", "contexto", "radar", "sesion", "compactar"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/session-radar.json",
+      "downloadSizeBytes": 2963,
+      "sha256": "45173e1eb10a09c3f98505bc90a014bc68f732c36b71091a7ac32594e329c360"
     },
     {
       "id": "swarm-mini-tree",

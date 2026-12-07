@@ -1,7 +1,7 @@
 //! Strict data-only `KiteTemplateManifest` (schemaVersion: 1 | 2) parser and security validator.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const TEMPLATE_SCHEMA_VERSION: u32 = 1;
 pub const TEMPLATE_SCHEMA_VERSION_V2: u32 = 2;
@@ -20,6 +20,19 @@ pub const MAX_TEMPLATE_OPTIONS: usize = 3;
 pub const MAX_OPTION_CHOICES: usize = 6;
 
 pub const ALLOWED_ASSET_EXTENSIONS: &[&str] = &["webp", "png", "jpg", "jpeg"];
+
+pub const ALLOWED_PREVIEW_VARIANTS: &[&str] = &[
+    "default",
+    "thread",
+    "code",
+    "right-dock",
+    "sidebar",
+    "status-bar",
+];
+
+pub fn is_allowed_preview_variant(raw: &str) -> bool {
+    ALLOWED_PREVIEW_VARIANTS.contains(&raw)
+}
 
 pub const KNOWN_DOCK_PANEL_IDS: &[&str] = &[
     "agents",
@@ -98,6 +111,7 @@ pub enum SidebarMode {
     #[default]
     WorkspaceTree,
     TriageInbox,
+    FilesFirst,
     IconRail,
     Hidden,
 }
@@ -109,6 +123,8 @@ pub enum StagePreset {
     Default,
     CommandCenter,
     PlansBoard,
+    AgentBoard,
+    ReviewStudio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -292,9 +308,13 @@ pub struct TemplatePreviewSpec {
     pub wireframe: TemplateWireframeDescriptor,
     #[serde(default)]
     pub swatches: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_image_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_images: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_image_asset: Option<String>,
 }
 
@@ -686,12 +706,18 @@ pub fn is_allowed_asset_filename(name: &str) -> bool {
 
 pub fn validate_relative_raster_asset_path(label: &str, raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 {
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_whitespace) {
         return Err(format!("Template asset path '{label}' is invalid."));
     }
     if trimmed.contains(['\0', '\r', '\n', '\\', ':']) || contains_unsafe_injection(trimmed) {
         return Err(format!(
             "Template asset path '{label}' contains disallowed characters or drive/URI prefixes."
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return Err(format!(
+            "Template asset path '{label}' contains encoded path traversal sequences."
         ));
     }
     if trimmed.starts_with('/') {
@@ -720,6 +746,84 @@ pub fn validate_relative_raster_asset_path(label: &str, raw: &str) -> Result<Str
     }
 
     Ok(clean_segments.join("/"))
+}
+
+pub fn validate_preview_image_sha256(label: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "Preview SHA-256 '{label}' must be a 64-character hexadecimal digest."
+        ));
+    }
+    Ok(trimmed)
+}
+
+pub fn validate_preview_image_ref(
+    label: &str,
+    raw: &str,
+    require_trusted_https: bool,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err(format!(
+            "Preview image reference '{label}' is invalid or too long."
+        ));
+    }
+    if trimmed.chars().any(char::is_whitespace) || contains_unsafe_injection(trimmed) {
+        return Err(format!(
+            "Preview image reference '{label}' contains whitespace or disallowed injection tokens."
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return Err(format!(
+            "Preview image reference '{label}' contains encoded path traversal sequences."
+        ));
+    }
+    if lower.starts_with("https://") {
+        validate_https_url(label, trimmed)?;
+        if require_trusted_https
+            && !crate::template_catalog::catalog::is_trusted_https_url(trimmed)
+        {
+            return Err(format!(
+                "Untrusted preview image origin '{trimmed}' in '{label}'."
+            ));
+        }
+        return Ok(trimmed.to_string());
+    }
+    if lower.contains("://")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("vbscript:")
+        || trimmed.contains(':')
+    {
+        return Err(format!(
+            "Preview image reference '{label}' must be a trusted https:// URL or a safe relative raster image path."
+        ));
+    }
+    validate_relative_raster_asset_path(label, trimmed)
+}
+
+pub fn validate_preview_images_map(
+    label: &str,
+    map: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if map.len() > ALLOWED_PREVIEW_VARIANTS.len() {
+        return Err(format!(
+            "Preview map '{label}' exceeds maximum of {} variants.",
+            ALLOWED_PREVIEW_VARIANTS.len()
+        ));
+    }
+    for (variant, raw_ref) in map {
+        if !is_allowed_preview_variant(variant) {
+            return Err(format!(
+                "Invalid preview variant '{variant}' in '{label}' (allowed: {}).",
+                ALLOWED_PREVIEW_VARIANTS.join(", ")
+            ));
+        }
+        validate_preview_image_ref(&format!("{label}.{variant}"), raw_ref, true)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_bounded_f32(
@@ -963,7 +1067,13 @@ pub fn validate_manifest(
         validate_safe_color(&format!("preview.swatches[{idx}]"), swatch)?;
     }
     if let Some(url) = manifest.preview.preview_image_url.as_deref() {
-        validate_https_url("preview.previewImageUrl", url)?;
+        validate_preview_image_ref("preview.previewImageUrl", url, false)?;
+    }
+    if let Some(images) = manifest.preview.preview_images.as_ref() {
+        validate_preview_images_map("preview.previewImages", images)?;
+    }
+    if let Some(sha) = manifest.preview.preview_image_sha256.as_deref() {
+        validate_preview_image_sha256("preview.previewImageSha256", sha)?;
     }
     if let Some(asset) = manifest.preview.preview_image_asset.as_deref() {
         validate_relative_raster_asset_path("preview.previewImageAsset", asset)?;

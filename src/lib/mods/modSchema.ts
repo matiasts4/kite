@@ -1,5 +1,6 @@
 import { validateAndNormalizeModIntent } from './modIntentDispatcher';
 import {
+  GALLERY_PREVIEW_VARIANTS,
   MAX_MOD_CONFIG_FIELDS,
   MAX_MOD_DATA_SOURCES,
   MAX_MOD_ITEM_LIST_ITEMS,
@@ -22,12 +23,15 @@ import {
   MOD_WIDGET_ACTIONS,
   MOD_WIDGET_KINDS,
   MOD_WIDGET_TONES,
+  TRUSTED_GALLERY_PREVIEW_HOSTS,
   isModDataSliceKey,
   isModExtensionSlot,
   isModRegion,
   mapDataSourceToSliceKeys,
   mapSliceKeyToLegacyDataSource,
   normalizeModRegion,
+  type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
   type KiteModManifest,
   type ModCategory,
   type ModConfigEnumOption,
@@ -56,8 +60,10 @@ const TOP_LEVEL_KEYS = new Set([
   'schemaVersion', 'id', 'name', 'version', 'description', 'author', 'minKiteVersion',
   'category', 'runtimeKind', 'tags', 'iconName', 'allowedRegions', 'defaultRegion',
   'allowedSlots', 'defaultSlots', 'dataSources', 'dataSlices', 'widgets', 'sandboxRef',
-  'configSchema', 'defaultScope',
+  'configSchema', 'defaultScope', 'previewImageUrl', 'previewImages', 'previewImageSha256',
 ]);
+const PREVIEW_VARIANT_KEY_SET = new Set<string>(GALLERY_PREVIEW_VARIANTS);
+const TRUSTED_PREVIEW_HOST_SET = new Set<string>(TRUSTED_GALLERY_PREVIEW_HOSTS);
 const WIDGET_KEYS = new Set([
   'id', 'kind', 'label', 'dataKey', 'secondaryDataKey', 'tone', 'action', 'actionLabel',
   'compactInStatusBar', 'itemsSource', 'maxItems', 'itemAction', 'intent', 'showWhen',
@@ -78,6 +84,8 @@ const CONFIG_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/;
 const DOTTED_KEY_RE = /^[a-zA-Z][a-zA-Z0-9._-]{0,63}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const RELATIVE_VIEW_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
+const RASTER_IMAGE_EXT_RE = /\.(?:webp|png|jpe?g)$/i;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const INJECTION_RE =
   /(?:url\s*\(|@import|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|data\s*:\s*image\/svg\+xml|[;{}<>]|[\x00-\x1f\x7f])/i;
 
@@ -129,6 +137,38 @@ function isSafeRelativeViewPath(value: unknown): value is string {
     return false;
   }
   return RELATIVE_VIEW_PATH_RE.test(trimmed);
+}
+
+function isSafePreviewRelativePath(value: unknown): value is string {
+  if (!isSafeRelativeViewPath(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.includes(':') || /\s/.test(trimmed)) return false;
+  const segments = trimmed.split('/');
+  if (segments.some((seg) => !seg || seg.startsWith('.'))) return false;
+  return RASTER_IMAGE_EXT_RE.test(trimmed);
+}
+
+function isTrustedPreviewHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512 || INJECTION_RE.test(trimmed) || /\s/.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      TRUSTED_PREVIEW_HOST_SET.has(parsed.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_RE.test(value.trim());
 }
 
 function isEnumValue<T extends string>(value: unknown, allowed: readonly T[]): value is T {
@@ -773,6 +813,46 @@ export function validateModManifest(input: unknown, rawByteLength?: number): Mod
     else defaultScope = input.defaultScope;
   }
 
+  let previewImageUrl: string | undefined;
+  if (input.previewImageUrl !== undefined) {
+    if (!isTrustedPreviewHttpsUrl(input.previewImageUrl) && !isSafePreviewRelativePath(input.previewImageUrl)) {
+      errors.push('previewImageUrl must be a trusted https:// URL or safe relative raster image path');
+    } else {
+      previewImageUrl = input.previewImageUrl.trim();
+    }
+  }
+
+  let previewImages: GalleryPreviewImagesMap | undefined;
+  if (input.previewImages !== undefined) {
+    if (!isPlainObject(input.previewImages)) {
+      errors.push('previewImages must be an object');
+    } else {
+      checkObjectKeys(input.previewImages, PREVIEW_VARIANT_KEY_SET, 'previewImages', errors);
+      const cleanMap: GalleryPreviewImagesMap = {};
+      for (const variant of GALLERY_PREVIEW_VARIANTS) {
+        const entryVal = input.previewImages[variant];
+        if (entryVal === undefined) continue;
+        if (!isTrustedPreviewHttpsUrl(entryVal) && !isSafePreviewRelativePath(entryVal)) {
+          errors.push(
+            `previewImages.${variant} must be a trusted https:// URL or safe relative raster image path`
+          );
+        } else {
+          cleanMap[variant as GalleryPreviewVariant] = entryVal.trim();
+        }
+      }
+      previewImages = cleanMap;
+    }
+  }
+
+  let previewImageSha256: string | undefined;
+  if (input.previewImageSha256 !== undefined) {
+    if (!isValidSha256Hex(input.previewImageSha256)) {
+      errors.push('previewImageSha256 must be a 64-character hexadecimal SHA-256 digest');
+    } else {
+      previewImageSha256 = input.previewImageSha256.trim().toLowerCase();
+    }
+  }
+
   const widgets = validateWidgets(input.widgets, runtimeKind, errors);
   const sandboxRef = validateSandboxRef(input.sandboxRef, runtimeKind, errors);
   const configSchema = validateConfigSchema(input.configSchema, errors);
@@ -803,6 +883,9 @@ export function validateModManifest(input: unknown, rawByteLength?: number): Mod
       ...(sandboxRef ? { sandboxRef } : {}),
       ...(configSchema && configSchema.length > 0 ? { configSchema } : {}),
       ...(defaultScope ? { defaultScope } : {}),
+      ...(previewImageUrl ? { previewImageUrl } : {}),
+      ...(previewImages !== undefined ? { previewImages } : {}),
+      ...(previewImageSha256 ? { previewImageSha256 } : {}),
     },
   };
 }

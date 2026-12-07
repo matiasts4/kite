@@ -24,6 +24,7 @@ const server = spawn(process.execPath, [path.join(root, 'server', 'server.mjs')]
   env: serverEnv,
   stdio: 'inherit',
   shell: false,
+  windowsHide: true,
 });
 
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
@@ -39,6 +40,7 @@ const vite = spawn(
     },
     stdio: 'inherit',
     shell: false,
+    windowsHide: true,
   }
 );
 

@@ -41,8 +41,8 @@ const formatDuration = (ms) => {
   return min > 0 ? `${min}m ${sec}s` : `${sec}s`;
 };
 const step = (m) => console.log(`\n\x1b[36m▶ ${m}\x1b[0m`);
-const run = (cmd) => execSync(cmd, { cwd: root, stdio: 'inherit' });
-const out = (cmd) => execSync(cmd, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const run = (cmd) => execSync(cmd, { cwd: root, stdio: 'inherit', windowsHide: true });
+const out = (cmd) => execSync(cmd, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
 
 const VERSION_FILES = [
   'package.json',
@@ -465,7 +465,7 @@ if (github) {
   const noteFile = path.join(outDir, 'NOTES.md');
   fs.writeFileSync(noteFile, notes);
   const assets = built.flatMap((b) => [path.join(outDir, b.assetName), path.join(outDir, `${b.key}-${b.mName}`)]);
-  const r = spawnSync('gh', ['release', 'create', `v${next}`, ...assets, '--title', `v${next}`, '--notes-file', noteFile], { cwd: root, stdio: 'inherit' });
+  const r = spawnSync('gh', ['release', 'create', `v${next}`, ...assets, '--title', `v${next}`, '--notes-file', noteFile], { cwd: root, stdio: 'inherit', windowsHide: true });
   if (r.status !== 0) { console.error('gh release create falló. Artefactos en ' + outDir); process.exit(1); }
   console.log(`\n\x1b[32m✔ Release v${next} publicada en GitHub (${formatDuration(Date.now() - publishStart)} | Total: ${formatDuration(Date.now() - releaseStart)}).\x1b[0m`);
   process.exit(0);

@@ -158,7 +158,7 @@ function askLoopback(id, request) {
       request.cwd || '',
       JSON.stringify(argv),
     ],
-    { timeout: waitMs + 200, encoding: 'utf8' }
+    { timeout: waitMs + 200, encoding: 'utf8', windowsHide: true }
   );
   if (child.status !== 0 || !child.stdout) return null;
   try {

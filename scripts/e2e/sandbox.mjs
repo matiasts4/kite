@@ -46,10 +46,12 @@ export function ensureWindowsFixedWebView2Dir() {
       execFileSync('curl.exe', ['-fsSL', '--retry', '2', '-o', archivePath, nupkgUrl], {
         stdio: 'inherit',
         timeout: 240_000,
+        windowsHide: true,
       });
       execFileSync('tar.exe', ['-xf', archivePath, '-C', DEFAULT_FIXED_WEBVIEW2_ROOT], {
         stdio: 'inherit',
         timeout: 120_000,
+        windowsHide: true,
       });
     } finally {
       try {
@@ -191,6 +193,7 @@ export function killProcessTree(pid) {
       execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
         stdio: 'ignore',
         timeout: 8000,
+        windowsHide: true,
       });
       return;
     } catch {
@@ -222,6 +225,7 @@ export function killSandboxWebViewProcesses(webviewUserDataDir) {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       stdio: 'ignore',
       timeout: 8000,
+      windowsHide: true,
     });
   } catch {
     // Best-effort cleanup of WebView2 renderer helpers.

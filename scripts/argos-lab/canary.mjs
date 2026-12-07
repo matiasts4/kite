@@ -83,9 +83,11 @@ async function runDirectNodeCanary({ apiKey, baseUrl, voiceId, model }) {
   let agyOk = false;
   try {
     agyVersion = execFileSync('agy', ['--version'], {
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
       encoding: 'utf8',
       timeout: 8000,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     }).trim();
     agyOk = agyVersion.length > 0;
   } catch (err) {
@@ -161,6 +163,7 @@ function invokeRustCanaryProbe(testName, markerPrefix) {
       encoding: 'utf8',
       timeout: 120_000,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
   } catch (err) {
     exitErr = err;

@@ -281,6 +281,10 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
               label="Owner agent"
               value={agentId}
               rows={agentRows}
+              triggerLabel={
+                agentRows.find((r) => r.id === agentId)?.title ?? 'Select agent…'
+              }
+              triggerEngine={agentRows.find((r) => r.id === agentId)?.engine}
               onSelect={(id) => setAgentId(id)}
             />
           </div>
@@ -291,6 +295,10 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
               label="Target workspace"
               value={workspaceId}
               rows={workspaceRows}
+              triggerLabel={
+                workspaceRows.find((r) => r.id === workspaceId)?.title ??
+                'No workspace bound'
+              }
               onSelect={(id) => setWorkspaceId(id)}
             />
           </div>
@@ -301,6 +309,10 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
               label="Campaign execution mode"
               value={executionMode}
               rows={executionModeRows}
+              triggerLabel={
+                executionModeRows.find((r) => r.id === executionMode)?.title ??
+                'Autonomous (auto build)'
+              }
               onSelect={(id) => setExecutionMode(id as CampaignExecutionMode)}
             />
           </div>

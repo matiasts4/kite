@@ -138,6 +138,9 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
           label="Focus execution mode"
           value={modeValue}
           rows={modeRows}
+          triggerLabel={
+            modeRows.find((r) => r.id === modeValue)?.title ?? 'Inherit campaign mode'
+          }
           onSelect={(id) =>
             onChange({
               executionMode:

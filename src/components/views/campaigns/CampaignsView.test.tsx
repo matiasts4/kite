@@ -396,6 +396,20 @@ describe('CampaignsView', () => {
     // Re-open, apply Canary preset, enable Dry-Run, and save
     fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply Canary Preset' }));
+
+    // Every SelectMenu trigger must render a visible selected label (never blank)
+    expect(screen.getByRole('combobox', { name: 'Owner agent' })).toHaveTextContent(
+      'Evolution Architect',
+    );
+    expect(screen.getByRole('combobox', { name: 'Target workspace' })).toHaveTextContent(
+      'kite',
+    );
+    expect(screen.getByRole('combobox', { name: 'Campaign execution mode' })).toHaveTextContent(
+      'Propose First (approval gate)',
+    );
+    expect(screen.getByRole('combobox', { name: 'Focus execution mode' })).toHaveTextContent(
+      'Inherit campaign mode',
+    );
     fireEvent.change(screen.getByPlaceholderText(/Overnight Thread/i), {
       target: { value: 'Canary Smoke' },
     });

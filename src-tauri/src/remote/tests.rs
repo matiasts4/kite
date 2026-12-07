@@ -3753,11 +3753,18 @@ async fn ws_campaign_and_agent_hitl_rpcs_and_evidence_auth() {
         &mut ws_rx,
         "a1",
         "agent.suggestions.list",
-        json!({}),
+        json!({ "agentId": "test-evolution-architect" }),
     )
     .await;
     assert_eq!(suggestions["ok"], true, "agent.suggestions.list failed: {suggestions}");
 
-    let items = ws_rpc_call(&mut ws_tx, &mut ws_rx, "a2", "agent.items.list", json!({})).await;
+    let items = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "a2",
+        "agent.items.list",
+        json!({ "agentId": "test-evolution-architect" }),
+    )
+    .await;
     assert_eq!(items["ok"], true, "agent.items.list failed: {items}");
 }

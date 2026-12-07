@@ -398,7 +398,7 @@ pub fn parse_output_json_array(output: Option<&str>) -> Option<Vec<Value>> {
     None
 }
 
-pub(crate) fn is_shell_wrapper_name(clean_name: &str) -> bool {
+pub fn is_shell_wrapper_name(clean_name: &str) -> bool {
     matches!(
         clean_name.trim().to_ascii_lowercase().replace(' ', "_").as_str(),
         "run_command"

@@ -1170,14 +1170,16 @@ fn dry_run_mode_halts_cleanly_after_blind_debate_with_zero_builds() {
     camp.dry_run = true;
     store.save_campaign(&camp).unwrap();
 
-    let mut exec = MockExecutor::new();
-    exec.proposals
+    let exec = MockExecutor::new();
+    exec.scouts
+        .lock()
+        .unwrap()
         .push_back(Ok(sample_proposal("f1", "Dry Run Candidate")));
 
     let cancel = AtomicBool::new(false);
     run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
 
-    assert_eq!(*exec.build_calls.lock().unwrap(), 0);
+    assert_eq!(*exec.build_call_count.lock().unwrap(), 0);
     let final_camp = store.get_campaign(&camp.id).unwrap().unwrap();
     assert_eq!(final_camp.status, "completed");
     let slices = store.list_slices(&camp.id).unwrap();

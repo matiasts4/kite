@@ -293,7 +293,7 @@ fn run_install_agent_template_cli(args: &[String]) -> i32 {
 }
 
 fn run_agent_campaign_cli(args: &[String]) -> i32 {
-    let parsed = match crate::dispatch::cli::parse_cmd::parse_campaign_cli_args(args) {
+    let parsed = match crate::dispatch::cli::parse_campaign_cli_args(args) {
         Ok(req) => req,
         Err(err) => {
             eprintln!("{err}");

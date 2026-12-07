@@ -165,68 +165,6 @@ fn test_legacy_ticket_issue_deserialization_without_new_fields() {
 }
 
 #[test]
-fn test_save_issue_create_and_update_traceability_fields() {
-    let created = ticket_call(Some(json!({
-        "tool": "save_issue",
-        "title": "Verify voice handoff",
-        "description": "Test description",
-        "state": "Review",
-        "oddPath": "odd/tasks/voice-mode.md",
-        "sourceAgent": "antigravity",
-        "sourceThreadId": "thread:thr-save-1"
-    })));
-    assert_eq!(created["ok"], true);
-    let id = created["result"]["id"].as_str().expect("created id").to_string();
-    assert_eq!(created["result"]["oddPath"], "odd/tasks/voice-mode.md");
-    assert_eq!(created["result"]["sourceAgent"], "antigravity");
-    assert_eq!(created["result"]["sourceThreadId"], "thread:thr-save-1");
-
-    let updated = ticket_call(Some(json!({
-        "tool": "save_issue",
-        "issue": {
-            "id": id,
-            "oddPath": "odd/tasks/qa-task-handoff-and-tickets-ux.md",
-            "sourceAgent": "opencode",
-            "sourceThreadId": "ses_nested_99"
-        }
-    })));
-    assert_eq!(updated["ok"], true);
-    assert_eq!(updated["result"]["oddPath"], "odd/tasks/qa-task-handoff-and-tickets-ux.md");
-    assert_eq!(updated["result"]["sourceAgent"], "opencode");
-    assert_eq!(updated["result"]["sourceThreadId"], "ses_nested_99");
-
-    let snap = ticket_snapshot();
-    let issues = snap["issues"].as_array().expect("issues array");
-    let found = issues.iter().find(|i| i["id"] == id).expect("persisted issue");
-    assert_eq!(found["oddPath"], "odd/tasks/qa-task-handoff-and-tickets-ux.md");
-    assert_eq!(found["sourceAgent"], "opencode");
-    assert_eq!(found["sourceThreadId"], "ses_nested_99");
-}
-
-#[test]
-fn test_ticket_connect_and_configuration_use_kite_command() {
-    let connected = ticket_connect(Some(json!({
-        "name": "OpenCode QA",
-        "readOnly": true
-    })));
-    let conn_id = connected["id"].as_str().expect("connection id").to_string();
-    assert_eq!(connected["mcpServers"]["kite-tasks"]["command"], "kite");
-    let args = connected["mcpServers"]["kite-tasks"]["args"]
-        .as_array()
-        .expect("args array");
-    assert_eq!(args[0], "mcp");
-    assert_eq!(args[1], "tasks");
-    assert_eq!(args[2], "--connection-id");
-    assert_eq!(args[3], conn_id);
-    assert_eq!(args[4], "--read-only");
-
-    let cfg = ticket_configuration(Some(json!({ "id": conn_id })));
-    assert_eq!(cfg["mcpServers"]["kite-tasks"]["command"], "kite");
-    assert_eq!(cfg["mcpServers"]["kite-tasks"]["args"][0], "mcp");
-    assert_eq!(cfg["mcpServers"]["kite-tasks"]["args"][1], "tasks");
-}
-
-#[test]
 fn test_mcp_create_get_update_list_traceability_and_kite_address_fallback() {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _env_lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());

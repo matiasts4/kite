@@ -7,7 +7,7 @@ use super::types::*;
 
 /// Text carried by a thought frame. Empty markers and ordinary answer deltas return `None`.
 fn clean_content_delta_or_raw(raw: &str, trimmed_line: &str) -> AcpStreamEvent {
-    let clean = crate::chat::threads::sanitize_chat_text(raw);
+    let clean = crate::sanitize::sanitize_chat_text(raw);
     if clean.is_empty() {
         AcpStreamEvent::Raw {
             line: trimmed_line.to_string(),
@@ -114,7 +114,7 @@ pub fn parse_acp_stream_value(
                         .and_then(|v| v.as_str());
                     if let Some(d) = delta {
                         if !d.is_empty() {
-                            let clean = crate::chat::threads::sanitize_chat_text(d);
+                            let clean = crate::sanitize::sanitize_chat_text(d);
                             if !clean.is_empty() {
                                 return Some(AcpStreamEvent::ContentDelta { text: clean });
                             }

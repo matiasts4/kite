@@ -1,0 +1,7 @@
+[package]
+name = "kite-exec"
+version = "0.1.0"
+edition = "2021"
+description = "Hidden-console and Job-Object subprocess execution for Kite Code"
+
+[dependencies]

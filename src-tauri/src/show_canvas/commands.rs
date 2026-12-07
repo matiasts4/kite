@@ -246,3 +246,22 @@ pub async fn show_read_local_image(path: String) -> Result<String, String> {
         .await
         .map_err(|e| format!("show_read_local_image task failed: {e}"))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::read_local_image_data_url;
+
+    #[test]
+    fn read_local_image_data_url_checks_extension_and_encodes_base64() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-show-cmd-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let png_path = dir.join("dot.png");
+        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let data_url = read_local_image_data_url(&png_path.to_string_lossy()).unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

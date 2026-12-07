@@ -103,6 +103,9 @@ const AGY_PER_THREAD_ENV_KEYS: &[&str] = &[
     "KITE_SESSION_ID",
     "KITE_MODEL",
     "KITE_AGENT_NAME",
+    "KITE_SUBAGENT_ROLE",
+    "KITE_SWARM_MEMBER",
+    "KITE_ROLE",
     "KITE_WORKSPACE_ID",
     "KITE_PROJECT",
     "KITE_AGENT_ID",
@@ -115,6 +118,9 @@ const AGY_PER_THREAD_ENV_KEYS: &[&str] = &[
 ];
 
 const AGY_EXTRA_STRIP_ENV_KEYS: &[&str] = &[
+    "KITE_SUBAGENT_ROLE",
+    "KITE_SWARM_MEMBER",
+    "KITE_ROLE",
     "KITE_WORKSPACE_ID",
     "KITE_PROJECT",
     "KITE_AGENT_ID",
@@ -139,12 +145,12 @@ fn is_per_thread_env_key(key: &str) -> bool {
 }
 
 /// Scrubs per-thread identity and policy variables (`KITE_ADDRESS`, `KITE_THREAD_ID`,
-/// `KITE_SESSION_ID`, `KITE_MODEL`, `KITE_AGENT_NAME`, `KITE_WORKSPACE_ID`, `KITE_PROJECT`,
-/// `KITE_AGENT_ID`, `KITE_ALLOW_SCHEDULING`, `KITE_ALLOW_MESSAGING`, `KITE_DISABLED_PLUGINS`,
-/// `KITE_TOOL_POLICIES`, `KITE_AUTHORIZED_ROOTS`, `KITE_ACTIVE_SIDECARS_JSON`) before spawning a
-/// shared multiplexed daemon so Thread #1's identity never leaks to sibling sessions or shared
-/// stdio MCP children, while preserving Thread Mode detection via `KITE_THREAD_MODE=1` and
-/// `KITE_MULTIPLEXED_DAEMON=1`.
+/// `KITE_SESSION_ID`, `KITE_MODEL`, `KITE_AGENT_NAME`, `KITE_SUBAGENT_ROLE`, `KITE_SWARM_MEMBER`,
+/// `KITE_ROLE`, `KITE_WORKSPACE_ID`, `KITE_PROJECT`, `KITE_AGENT_ID`, `KITE_ALLOW_SCHEDULING`,
+/// `KITE_ALLOW_MESSAGING`, `KITE_DISABLED_PLUGINS`, `KITE_TOOL_POLICIES`, `KITE_AUTHORIZED_ROOTS`,
+/// `KITE_ACTIVE_SIDECARS_JSON`) before spawning a shared multiplexed daemon so Thread #1's
+/// identity never leaks to sibling sessions or shared stdio MCP children, while preserving Thread
+/// Mode detection via `KITE_THREAD_MODE=1` and `KITE_MULTIPLEXED_DAEMON=1`.
 pub fn shared_daemon_env(extra_env: &[(String, String)]) -> Vec<(String, String)> {
     let mut is_thread_mode = false;
     let mut out: Vec<(String, String)> = Vec::with_capacity(extra_env.len() + 2);
@@ -4485,6 +4491,75 @@ mod tests {
                 "{preserved_k} must remain intact: {scrubbed:?}"
             );
         }
+    }
+
+    #[test]
+    fn swarm_workers_share_env_fingerprint_and_pool_key_across_roles_and_member_names() {
+        let workers = [
+            ("worker-1", "hunter", "hunter", "thr-w1"),
+            ("worker-2", "backend", "backend", "thr-w2"),
+            ("worker-3", "frontend", "frontend", "thr-w3"),
+            ("worker-4", "tester", "tester", "thr-w4"),
+            ("worker-5", "sentinel", "sentinel", "thr-w5"),
+        ];
+        let mut envs: Vec<Vec<(String, String)>> = Vec::with_capacity(workers.len());
+        for (member, subagent_role, role, thread_id) in workers {
+            envs.push(vec![
+                ("KITE_DISPATCH".to_string(), "1".to_string()),
+                ("KITE_THREAD_MODE".to_string(), "1".to_string()),
+                ("KITE_SWARM_MEMBER".to_string(), member.to_string()),
+                ("KITE_SUBAGENT_ROLE".to_string(), subagent_role.to_string()),
+                ("KITE_ROLE".to_string(), role.to_string()),
+                ("KITE_THREAD_ID".to_string(), thread_id.to_string()),
+                ("GEMINI_HOME".to_string(), "/accounts/agy-shared".to_string()),
+            ]);
+        }
+        let baseline_fp = compute_env_fingerprint(&envs[0]);
+        let baseline_key = pool_key_for_tier(Some("conn-swarm"), DaemonTier::Full, &envs[0]);
+        for (idx, env) in envs.iter().enumerate().skip(1) {
+            assert_eq!(
+                compute_env_fingerprint(env),
+                baseline_fp,
+                "worker {} must share compute_env_fingerprint",
+                idx + 1
+            );
+            assert_eq!(
+                pool_key_for_tier(Some("conn-swarm"), DaemonTier::Full, env),
+                baseline_key,
+                "worker {} must share pool_key_for_tier",
+                idx + 1
+            );
+        }
+    }
+
+    #[test]
+    fn shared_daemon_env_strips_role_and_swarm_member_case_insensitively() {
+        let env = vec![
+            ("KITE_THREAD_MODE".to_string(), "1".to_string()),
+            ("kite_subagent_role".to_string(), "backend".to_string()),
+            ("Kite_Swarm_Member".to_string(), "worker-3".to_string()),
+            ("KITE_ROLE".to_string(), "sentinel".to_string()),
+            ("GEMINI_HOME".to_string(), "/accounts/agy-1".to_string()),
+        ];
+        let scrubbed = shared_daemon_env(&env);
+        for forbidden in ["KITE_SUBAGENT_ROLE", "KITE_SWARM_MEMBER", "KITE_ROLE"] {
+            assert!(
+                !scrubbed.iter().any(|(k, _)| k.eq_ignore_ascii_case(forbidden)),
+                "{forbidden} must be stripped from shared_daemon_env: {scrubbed:?}"
+            );
+        }
+        assert!(
+            scrubbed
+                .iter()
+                .any(|(k, v)| k == "KITE_THREAD_MODE" && v == "1"),
+            "KITE_THREAD_MODE=1 must be preserved: {scrubbed:?}"
+        );
+        assert!(
+            scrubbed
+                .iter()
+                .any(|(k, v)| k == "KITE_MULTIPLEXED_DAEMON" && v == "1"),
+            "KITE_MULTIPLEXED_DAEMON=1 must be preserved: {scrubbed:?}"
+        );
     }
 
     #[test]

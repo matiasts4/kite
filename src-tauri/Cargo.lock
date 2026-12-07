@@ -2285,15 +2285,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kite-acp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kite-code"
-version = "0.1.107"
+version = "0.1.110"
 dependencies = [
  "base64 0.22.1",
  "cpal",
  "dotenvy",
  "futures-util",
+ "kite-acp",
  "kite-ctx",
  "kite-ctx-qa",
+ "kite-exec",
+ "kite-show",
+ "kite-tickets",
  "portable-pty",
  "regex",
  "reqwest 0.12.28",
@@ -2336,6 +2348,29 @@ dependencies = [
  "kite-ctx",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kite-exec"
+version = "0.1.0"
+
+[[package]]
+name = "kite-show"
+version = "0.1.0"
+dependencies = [
+ "kite-exec",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "kite-tickets"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

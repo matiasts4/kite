@@ -74,8 +74,77 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn app_data_folder() -> &'static str {
+    if cfg!(debug_assertions) {
+        "Kite Code Dev"
+    } else {
+        "Kite Code"
+    }
+}
+
+#[cfg(test)]
+fn is_isolated_test_appdata(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase().replace('\\', "/");
+    let norm_trimmed = norm.trim_end_matches('/');
+    if norm_trimmed.is_empty() {
+        return false;
+    }
+    let temp_norm = std::env::temp_dir()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    let temp_trimmed = temp_norm.trim_end_matches('/');
+    (!temp_trimmed.is_empty() && norm_trimmed.starts_with(temp_trimmed))
+        || norm_trimmed.contains("f5-routines-test")
+        || norm_trimmed.contains("kite-test")
+        || norm_trimmed.contains("kite-cargo-test")
+        || !norm_trimmed.ends_with("/appdata/roaming")
+}
+
+#[cfg(test)]
+fn resolve_test_roaming_app_dir(appdata: Option<&str>, fallback: &Path) -> PathBuf {
+    if let Some(raw) = appdata.filter(|raw| is_isolated_test_appdata(raw)) {
+        return PathBuf::from(raw).join(app_data_folder());
+    }
+    fallback.join(app_data_folder())
+}
+
+pub fn default_roaming_app_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        static TEST_APPDATA_ROOT: OnceLock<PathBuf> = OnceLock::new();
+        let fallback = TEST_APPDATA_ROOT.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!(
+                "kite-show-cargo-test-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        });
+        let appdata = std::env::var("APPDATA").ok();
+        return resolve_test_roaming_app_dir(appdata.as_deref(), fallback);
+    }
+    #[cfg(not(test))]
+    {
+        let base = std::env::var("APPDATA")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
+                    .unwrap_or_else(|| std::env::temp_dir().join("kite-appdata"))
+            });
+        base.join(app_data_folder())
+    }
+}
+
 pub fn default_show_root() -> PathBuf {
-    crate::persist::roaming_app_dir().join("show")
+    default_roaming_app_dir().join("show")
 }
 
 pub fn sanitize_thread_id(raw: &str) -> String {
@@ -266,7 +335,7 @@ fn hydrate_view(thread_dir: &Path, mut view: ShowViewSpec) -> ShowViewSpec {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("HEAD");
                     let args = ["-C", &repo_path, "diff", base, "--"];
-                    match crate::hidden_exec::run_in_dir(
+                    match kite_exec::run_in_dir(
                         Path::new("git"),
                         &args,
                         Some(Path::new(&repo_path)),
@@ -858,7 +927,7 @@ pub fn run_log_command_in(
     #[cfg(not(windows))]
     let (program, args) = (Path::new("sh"), ["-c", command.as_str()]);
 
-    let out = crate::hidden_exec::run_in_dir(
+    let out = kite_exec::run_in_dir(
         program,
         &args,
         cwd_opt,

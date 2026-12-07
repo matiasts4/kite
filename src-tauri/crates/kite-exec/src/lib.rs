@@ -1213,7 +1213,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn run_in_dir_uses_requested_working_directory_and_wraps_batch_or_npm_commands() {
-        let dir = std::env::temp_dir().join(format!("kite-hidden-cwd-{}", uuid::Uuid::new_v4().simple()));
+        let unique_suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kite-hidden-cwd-{}-{}",
+            std::process::id(),
+            unique_suffix
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let out = run_in_dir(
             Path::new("cmd.exe"),

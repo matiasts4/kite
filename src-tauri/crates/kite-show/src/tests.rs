@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::commands::read_local_image_data_url;
 use super::store::{
     delete_view_in, export_browser_page_in, format_answer_text, get_version_in, get_view_in,
     list_versions_in, list_views_in, now_ms, record_and_deliver_answer_with, record_answer_in,
@@ -380,12 +379,6 @@ fn log_command_requires_explicit_approval_and_browser_export_escapes_html() {
     let html = std::fs::read_to_string(&exported.file_path).unwrap();
     assert!(!html.contains("<script>alert(1)</script>"));
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-
-    // Local image helper checks extension and encodes base64
-    let png_path = tmp.path.join("dot.png");
-    std::fs::write(&png_path, b"\x89PNG\r\n\x1a\n").unwrap();
-    let data_url = read_local_image_data_url(&png_path.to_string_lossy()).unwrap();
-    assert!(data_url.starts_with("data:image/png;base64,"));
 }
 
 #[test]

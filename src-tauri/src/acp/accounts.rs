@@ -1,7 +1,101 @@
 //! ACP account management and provider MCP server discovery.
 
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+/// Returns `true` when `name` looks like an Antigravity ACP per-session schema
+/// cache directory ending with `_<8-hex-digits>` (e.g. `kite-dispatch_3619f333`).
+pub(crate) fn is_hashed_acp_session_cache_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    let Some((prefix, suffix)) = trimmed.rsplit_once('_') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && suffix.len() == 8
+        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn collapse_doubled_server_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.len() >= 3 && trimmed.len() % 2 == 1 {
+        let mid = trimmed.len() / 2;
+        if trimmed.as_bytes()[mid] == b'_' {
+            let left = &trimmed[..mid];
+            let right = &trimmed[mid + 1..];
+            if !left.is_empty() && left.eq_ignore_ascii_case(right) {
+                return Some(left.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_mcp_servers_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    parsed
+        .get("mcpServers")
+        .or_else(|| parsed.get("mcp_servers"))
+        .and_then(Value::as_object)
+        .cloned()
+}
+
+fn is_mcp_entry_disabled_in_config(cfg: &Value) -> bool {
+    cfg.as_object().is_some_and(|obj| {
+        obj.get("disabled").and_then(Value::as_bool) == Some(true)
+            || obj.get("enabled").and_then(Value::as_bool) == Some(false)
+    })
+}
+
+fn extract_mcp_transport_label(cfg: &Value) -> &str {
+    cfg.get("command")
+        .or_else(|| cfg.get("url"))
+        .or_else(|| cfg.get("serverUrl"))
+        .or_else(|| cfg.get("server_url"))
+        .or_else(|| cfg.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("stdio")
+}
+
+fn merge_plugin_metadata_into_server(existing: &mut Value, plugin_srv: &Value) {
+    let Some(existing_obj) = existing.as_object_mut() else {
+        return;
+    };
+    let is_builtin = existing_obj
+        .get("builtin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !is_builtin {
+        let has_plugin_id = existing_obj
+            .get("pluginId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_plugin_id {
+            if let Some(pid) = plugin_srv
+                .get("pluginId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                existing_obj.insert("pluginId".to_string(), Value::String(pid.to_string()));
+            }
+        }
+    }
+    if let Some(plugin_tools) = plugin_srv.get("tools").and_then(Value::as_array) {
+        if !plugin_tools.is_empty() {
+            let existing_len = existing_obj
+                .get("tools")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            if existing_len == 0 || plugin_tools.len() > existing_len {
+                existing_obj.insert("tools".to_string(), Value::Array(plugin_tools.clone()));
+                existing_obj.insert("toolCount".to_string(), json!(plugin_tools.len()));
+            }
+        }
+    }
+}
 
 pub fn user_home_dir() -> PathBuf {
     if let Ok(p) = std::env::var("USERPROFILE") {
@@ -71,7 +165,54 @@ fn list_provider_mcp_servers_with_home_and_plugins(
     let mut providers: Vec<Value> = Vec::new();
     let mut all_servers: Vec<Value> = Vec::new();
 
-    // 1. Built-in Kite Native MCP (Available to all providers)
+    // Scan Antigravity schema cache (~/.gemini/antigravity-cli/mcp/*) first so both
+    // Kite Native `kite-dispatch` and configured Antigravity servers can be enriched with tools,
+    // while strictly skipping hashed ACP session caches (`_<8hex>`).
+    let mut schema_tools: HashMap<String, (String, Vec<String>, String)> = HashMap::new();
+    let agy_mcp_dir = home.join(".gemini").join("antigravity-cli").join("mcp");
+    if agy_mcp_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&agy_mcp_dir) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()).map(str::trim) else {
+                    continue;
+                };
+                if dir_name.is_empty() || is_hashed_acp_session_cache_name(dir_name) {
+                    continue;
+                }
+                let mut tools: Vec<String> = Vec::new();
+                if let Ok(files) = std::fs::read_dir(&dir) {
+                    for f in files.flatten() {
+                        let path = f.path();
+                        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                                tools.push(stem.to_string());
+                            }
+                        }
+                    }
+                }
+                tools.sort();
+                let canonical = crate::plugins::canonical_mcp_server_key(dir_name);
+                let display_name = collapse_doubled_server_name(dir_name)
+                    .unwrap_or_else(|| dir_name.to_string());
+                let dir_str = dir.to_string_lossy().to_string();
+                let should_insert = match schema_tools.get(&canonical) {
+                    Some((_, existing_tools, _)) => tools.len() > existing_tools.len(),
+                    None => true,
+                };
+                if should_insert {
+                    schema_tools.insert(canonical, (display_name, tools, dir_str));
+                }
+            }
+        }
+    }
+
+    // 1. Built-in Kite Native MCPs (Available to all providers)
     let kite_builtin = json!({
         "id": "mcp:kite:kite-tasks",
         "name": "kite-tasks",
@@ -87,78 +228,199 @@ fn list_provider_mcp_servers_with_home_and_plugins(
     });
     all_servers.push(kite_builtin.clone());
 
-    // 2. Antigravity Native MCPs (~/.gemini/antigravity-cli/mcp/* and ~/.gemini/antigravity/mcp_config.json)
+    let dispatch_tools = schema_tools
+        .get("kite-dispatch")
+        .map(|(_, tools, _)| tools.clone())
+        .unwrap_or_default();
+    let kite_dispatch_builtin = json!({
+        "id": "mcp:kite:kite-dispatch",
+        "name": "kite-dispatch",
+        "provider": "kite",
+        "providerLabel": "Kite Native",
+        "transport": "http",
+        "status": "connected",
+        "builtin": true,
+        "description": "Kite subagent, swarm, browser, Android & context orchestration MCP server.",
+        "toolCount": dispatch_tools.len(),
+        "tools": dispatch_tools,
+        "sourcePath": "kite dispatch mcp"
+    });
+    all_servers.push(kite_dispatch_builtin);
+
+    // 2. Antigravity Native MCPs (real config files + plugins + non-duplicate schema dirs)
     let mut agy_servers: Vec<Value> = Vec::new();
-    let agy_mcp_dir = home.join(".gemini").join("antigravity-cli").join("mcp");
-    if agy_mcp_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&agy_mcp_dir) {
-            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-            dirs.sort();
-            for dir in dirs {
-                let Some(server_name) = dir.file_name().and_then(|n| n.to_str()).map(String::from) else {
+    let mut seen_agy_canonical: HashSet<String> = HashSet::new();
+    let mut configured_plugin_keys: HashSet<String> = HashSet::new();
+
+    let agy_config_candidates = [
+        (
+            home.join(".gemini").join("config").join("mcp_config.json"),
+            "~/.gemini/config/mcp_config.json",
+        ),
+        (
+            home.join(".gemini")
+                .join("antigravity-cli")
+                .join("mcp_config.json"),
+            "~/.gemini/antigravity-cli/mcp_config.json",
+        ),
+        (
+            home.join(".gemini")
+                .join("antigravity")
+                .join("mcp_config.json"),
+            "~/.gemini/antigravity/mcp_config.json",
+        ),
+        (
+            home.join(".gemini").join("settings.json"),
+            "~/.gemini/settings.json",
+        ),
+    ];
+
+    for (cfg_path, cfg_label) in &agy_config_candidates {
+        if !cfg_path.is_file() {
+            continue;
+        }
+        let Some(obj) = read_mcp_servers_object(cfg_path) else {
+            continue;
+        };
+        for (raw_name, cfg) in &obj {
+            let name = raw_name.trim();
+            if name.is_empty() || is_mcp_entry_disabled_in_config(cfg) {
+                continue;
+            }
+            let canon = crate::plugins::canonical_mcp_server_key(name);
+            if canon == "kite-dispatch" || !seen_agy_canonical.insert(canon.clone()) {
+                continue;
+            }
+            let cmd = extract_mcp_transport_label(cfg);
+            let tools = schema_tools
+                .get(&canon)
+                .map(|(_, t, _)| t.clone())
+                .unwrap_or_default();
+            let srv = json!({
+                "id": format!("mcp:antigravity:{}", name),
+                "name": name,
+                "provider": "antigravity",
+                "providerLabel": "Antigravity",
+                "transport": cmd,
+                "status": "configured",
+                "builtin": false,
+                "description": format!("Configured in {} ({})", cfg_label, cmd),
+                "toolCount": tools.len(),
+                "tools": tools,
+                "sourcePath": cfg_path.to_string_lossy().to_string()
+            });
+            agy_servers.push(srv.clone());
+            all_servers.push(srv);
+        }
+    }
+
+    let agy_plugins_dir = home.join(".gemini").join("config").join("plugins");
+    if agy_plugins_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&agy_plugins_dir) {
+            let mut plugin_dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            plugin_dirs.sort();
+            for plugin_dir in plugin_dirs {
+                let Some(dir_name) = plugin_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::trim)
+                else {
                     continue;
                 };
-                let mut tools: Vec<String> = Vec::new();
-                if let Ok(files) = std::fs::read_dir(&dir) {
-                    for f in files.flatten() {
-                        let path = f.path();
-                        if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                                tools.push(stem.to_string());
-                            }
-                        }
-                    }
+                if dir_name.is_empty() || dir_name.eq_ignore_ascii_case("kite-dispatch") {
+                    continue;
                 }
-                tools.sort();
-                let srv = json!({
-                    "id": format!("mcp:antigravity:{}", server_name),
-                    "name": server_name,
-                    "provider": "antigravity",
-                    "providerLabel": "Antigravity",
-                    "transport": "native-schema",
-                    "status": "ready",
-                    "builtin": false,
-                    "description": format!("Antigravity native MCP server ({} tools discovered)", tools.len()),
-                    "toolCount": tools.len(),
-                    "tools": tools,
-                    "sourcePath": dir.to_string_lossy().to_string()
-                });
-                agy_servers.push(srv.clone());
-                all_servers.push(srv);
+                let plugin_mcp_path = plugin_dir.join("mcp_config.json");
+                if !plugin_mcp_path.is_file() {
+                    continue;
+                }
+                let Some(obj) = read_mcp_servers_object(&plugin_mcp_path) else {
+                    continue;
+                };
+                for (raw_name, cfg) in &obj {
+                    let entry_name = raw_name.trim();
+                    if entry_name.is_empty() || is_mcp_entry_disabled_in_config(cfg) {
+                        continue;
+                    }
+                    let server_name = if dir_name.eq_ignore_ascii_case(entry_name) {
+                        entry_name.to_string()
+                    } else {
+                        format!("{dir_name}_{entry_name}")
+                    };
+                    let canon = crate::plugins::canonical_mcp_server_key(&server_name);
+                    if canon == "kite-dispatch"
+                        || entry_name.eq_ignore_ascii_case("kite-dispatch")
+                        || !seen_agy_canonical.insert(canon.clone())
+                    {
+                        continue;
+                    }
+                    configured_plugin_keys.insert(canon.clone());
+                    let entry_canon = crate::plugins::canonical_mcp_server_key(entry_name);
+                    let tools = schema_tools
+                        .get(&canon)
+                        .or_else(|| schema_tools.get(&entry_canon))
+                        .map(|(_, t, _)| t.clone())
+                        .unwrap_or_default();
+                    let cmd = extract_mcp_transport_label(cfg);
+                    let srv = json!({
+                        "id": format!("mcp:antigravity:{}", server_name),
+                        "name": server_name,
+                        "provider": "antigravity",
+                        "providerLabel": "Antigravity",
+                        "transport": cmd,
+                        "status": "configured",
+                        "builtin": false,
+                        "description": format!("Configured in Antigravity plugin '{}' ({})", dir_name, cmd),
+                        "toolCount": tools.len(),
+                        "tools": tools,
+                        "sourcePath": plugin_mcp_path.to_string_lossy().to_string()
+                    });
+                    agy_servers.push(srv.clone());
+                    all_servers.push(srv);
+                }
             }
         }
     }
 
-    // Also inspect ~/.gemini/antigravity/mcp_config.json if present
-    let agy_config_path = home.join(".gemini").join("antigravity").join("mcp_config.json");
-    if agy_config_path.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&agy_config_path) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                if let Some(obj) = parsed.get("mcpServers").and_then(|v| v.as_object()) {
-                    for (name, cfg) in obj {
-                        let id = format!("mcp:antigravity:{}", name);
-                        if !agy_servers.iter().any(|s| s.get("id").and_then(|v| v.as_str()) == Some(&id)) {
-                            let cmd = cfg.get("command").and_then(|v| v.as_str()).unwrap_or("stdio");
-                            let srv = json!({
-                                "id": id,
-                                "name": name,
-                                "provider": "antigravity",
-                                "providerLabel": "Antigravity",
-                                "transport": cmd,
-                                "status": "configured",
-                                "builtin": false,
-                                "description": format!("Configured in mcp_config.json ({})", cmd),
-                                "toolCount": 0,
-                                "tools": [],
-                                "sourcePath": agy_config_path.to_string_lossy().to_string()
-                            });
-                            agy_servers.push(srv.clone());
-                            all_servers.push(srv);
-                        }
-                    }
-                }
-            }
+    let mut remaining_schemas: Vec<(String, String, Vec<String>, String)> = schema_tools
+        .into_iter()
+        .map(|(canon, (display, tools, path))| (canon, display, tools, path))
+        .collect();
+    remaining_schemas.sort_by(|a, b| a.1.cmp(&b.1));
+
+    for (canon_key, display_name, tools, dir_str) in remaining_schemas {
+        if canon_key == "kite-dispatch" || seen_agy_canonical.contains(&canon_key) {
+            continue;
         }
+        let bare_suffix = format!("_{canon_key}");
+        if configured_plugin_keys
+            .iter()
+            .any(|k| k.ends_with(&bare_suffix))
+            || seen_agy_canonical
+                .iter()
+                .any(|k| k.ends_with(&bare_suffix))
+        {
+            continue;
+        }
+        let srv = json!({
+            "id": format!("mcp:antigravity:{}", display_name),
+            "name": display_name,
+            "provider": "antigravity",
+            "providerLabel": "Antigravity",
+            "transport": "native-schema",
+            "status": "ready",
+            "builtin": false,
+            "description": format!("Antigravity native MCP server ({} tools discovered)", tools.len()),
+            "toolCount": tools.len(),
+            "tools": tools,
+            "sourcePath": dir_str
+        });
+        agy_servers.push(srv.clone());
+        all_servers.push(srv);
     }
 
     providers.push(json!({
@@ -382,16 +644,44 @@ fn list_provider_mcp_servers_with_home_and_plugins(
         "servers": opencode_servers
     }));
 
-    // 8. Active Extension / Plugin MCP servers
+    // 8. Active Extension / Plugin MCP servers (canonically deduplicated & merged)
     let mut added_plugin_servers: Vec<Value> = Vec::new();
     for srv in plugin_servers {
         let Some(srv_id) = srv.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if !all_servers
-            .iter()
-            .any(|existing| existing.get("id").and_then(Value::as_str) == Some(srv_id))
-        {
+        let srv_canon = crate::plugins::canonical_mcp_server_key(srv_id);
+        let mut matched = false;
+        for existing in &mut all_servers {
+            let Some(existing_id) = existing.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if existing_id == srv_id
+                || (!srv_canon.is_empty()
+                    && crate::plugins::canonical_mcp_server_key(existing_id) == srv_canon)
+            {
+                merge_plugin_metadata_into_server(existing, &srv);
+                matched = true;
+            }
+        }
+        if matched {
+            for prov in &mut providers {
+                if let Some(prov_servers) = prov.get_mut("servers").and_then(Value::as_array_mut) {
+                    for existing in prov_servers {
+                        let Some(existing_id) = existing.get("id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if existing_id == srv_id
+                            || (!srv_canon.is_empty()
+                                && crate::plugins::canonical_mcp_server_key(existing_id)
+                                    == srv_canon)
+                        {
+                            merge_plugin_metadata_into_server(existing, &srv);
+                        }
+                    }
+                }
+            }
+        } else {
             added_plugin_servers.push(srv.clone());
             all_servers.push(srv);
         }
@@ -571,6 +861,188 @@ mod tests {
         assert!(!empty_providers
             .iter()
             .any(|p| p.get("provider").and_then(|v| v.as_str()) == Some("plugins")));
+
+        let _ = std::fs::remove_dir_all(&temp_home);
+    }
+
+    #[test]
+    fn antigravity_discovery_filters_hashed_session_caches_and_deduplicates_plugins() {
+        let temp_home = std::env::temp_dir().join(format!(
+            "kite-agy-dedup-acct-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mcp_cache = temp_home.join(".gemini").join("antigravity-cli").join("mcp");
+        let plugins_root = temp_home.join(".gemini").join("config").join("plugins");
+
+        // 10 hashed kite-dispatch_<8hex> + 5 hashed gentle-ai-engram_engram_<8hex>
+        for i in 0..10 {
+            let dir = mcp_cache.join(format!("kite-dispatch_3619f33{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("kite_batch_search.json"), "{}").unwrap();
+        }
+        for i in 0..5 {
+            let dir = mcp_cache.join(format!("gentle-ai-engram_engram_5e5cd47{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("mem_search.json"), "{}").unwrap();
+        }
+
+        // Doubled kite-dispatch_kite-dispatch schema + bare engram + context7
+        let doubled_dispatch = mcp_cache.join("kite-dispatch_kite-dispatch");
+        std::fs::create_dir_all(&doubled_dispatch).unwrap();
+        std::fs::write(doubled_dispatch.join("kite_batch_search.json"), "{}").unwrap();
+        std::fs::write(doubled_dispatch.join("kite_outline.json"), "{}").unwrap();
+
+        let bare_engram = mcp_cache.join("engram");
+        std::fs::create_dir_all(&bare_engram).unwrap();
+        std::fs::write(bare_engram.join("mem_save.json"), "{}").unwrap();
+        std::fs::write(bare_engram.join("mem_search.json"), "{}").unwrap();
+
+        let context7_dir = mcp_cache.join("context7");
+        std::fs::create_dir_all(&context7_dir).unwrap();
+        std::fs::write(context7_dir.join("query-docs.json"), "{}").unwrap();
+
+        // Plugin configs: gentle-ai-engram (engram), supabase (mcp), kite-dispatch (kite-dispatch)
+        let engram_plugin = plugins_root.join("gentle-ai-engram");
+        std::fs::create_dir_all(&engram_plugin).unwrap();
+        std::fs::write(
+            engram_plugin.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "engram": { "command": "engram.exe", "args": ["mcp"] },
+                    "disabled-tool": { "command": "x", "disabled": true }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let supabase_plugin = plugins_root.join("supabase");
+        std::fs::create_dir_all(&supabase_plugin).unwrap();
+        std::fs::write(
+            supabase_plugin.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "mcp": { "type": "http", "url": "https://mcp.supabase.com/mcp" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let dispatch_plugin = plugins_root.join("kite-dispatch");
+        std::fs::create_dir_all(&dispatch_plugin).unwrap();
+        std::fs::write(
+            dispatch_plugin.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-dispatch": { "type": "http", "url": "http://127.0.0.1:45210/mcp" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(is_hashed_acp_session_cache_name("kite-dispatch_3619f333"));
+        assert!(is_hashed_acp_session_cache_name("gentle-ai-engram_engram_5e5cd478"));
+        assert!(!is_hashed_acp_session_cache_name("gentle-ai-engram_engram"));
+        assert!(!is_hashed_acp_session_cache_name("_12345678"));
+        assert!(!is_hashed_acp_session_cache_name("context7"));
+
+        let plugin_entries = vec![
+            json!({
+                "id": "gentle-ai-engram_engram",
+                "name": "engram",
+                "provider": "kite",
+                "providerLabel": "Extension",
+                "transport": "stdio",
+                "status": "configured",
+                "builtin": false,
+                "pluginId": "gentle-ai-engram",
+                "tools": []
+            }),
+            json!({
+                "id": "supabase_mcp",
+                "name": "mcp",
+                "provider": "kite",
+                "providerLabel": "Extension",
+                "transport": "http",
+                "status": "configured",
+                "builtin": false,
+                "pluginId": "supabase",
+                "tools": []
+            }),
+            json!({
+                "id": "android-cli_adb",
+                "name": "adb",
+                "provider": "kite",
+                "providerLabel": "Extension",
+                "transport": "stdio",
+                "status": "configured",
+                "builtin": false,
+                "pluginId": "android-cli",
+                "tools": []
+            }),
+        ];
+
+        let res = list_provider_mcp_servers_with_home_and_plugins(&temp_home, None, plugin_entries);
+        let all_servers = res["allServers"].as_array().unwrap();
+
+        // 0 hashed entries
+        assert!(!all_servers.iter().any(|s| {
+            let name = s["name"].as_str().unwrap_or("");
+            is_hashed_acp_session_cache_name(name)
+        }));
+
+        // Exactly 1 kite-dispatch (builtin Kite Native, enriched from collapsed schema)
+        let dispatches: Vec<&Value> = all_servers
+            .iter()
+            .filter(|s| s["name"] == "kite-dispatch")
+            .collect();
+        assert_eq!(dispatches.len(), 1);
+        assert_eq!(dispatches[0]["id"], "mcp:kite:kite-dispatch");
+        assert_eq!(dispatches[0]["builtin"], true);
+        assert_eq!(dispatches[0]["toolCount"], 2);
+
+        // Exactly 1 gentle-ai-engram_engram (with pluginId merged and tools from bare engram schema), 0 bare engram
+        let engrams: Vec<&Value> = all_servers
+            .iter()
+            .filter(|s| s["name"].as_str().unwrap_or("").contains("engram"))
+            .collect();
+        assert_eq!(engrams.len(), 1);
+        assert_eq!(engrams[0]["id"], "mcp:antigravity:gentle-ai-engram_engram");
+        assert_eq!(engrams[0]["pluginId"], "gentle-ai-engram");
+        assert_eq!(engrams[0]["toolCount"], 2);
+
+        // Exactly 1 supabase_mcp (with pluginId merged)
+        let supabases: Vec<&Value> = all_servers
+            .iter()
+            .filter(|s| s["name"] == "supabase_mcp")
+            .collect();
+        assert_eq!(supabases.len(), 1);
+        assert_eq!(supabases[0]["id"], "mcp:antigravity:supabase_mcp");
+        assert_eq!(supabases[0]["pluginId"], "supabase");
+
+        // Exactly 1 context7
+        let ctx7s: Vec<&Value> = all_servers
+            .iter()
+            .filter(|s| s["name"] == "context7")
+            .collect();
+        assert_eq!(ctx7s.len(), 1);
+        assert_eq!(ctx7s[0]["id"], "mcp:antigravity:context7");
+        assert_eq!(ctx7s[0]["toolCount"], 1);
+
+        // Non-overlapping plugin server still present under plugins
+        assert_eq!(
+            all_servers
+                .iter()
+                .filter(|s| s["id"] == "android-cli_adb")
+                .count(),
+            1
+        );
+        // disabled-tool skipped
+        assert!(!all_servers
+            .iter()
+            .any(|s| s["name"].as_str().unwrap_or("").contains("disabled-tool")));
 
         let _ = std::fs::remove_dir_all(&temp_home);
     }

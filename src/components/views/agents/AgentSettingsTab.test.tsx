@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentSettingsTab, type AgentSettingsDraft } from './AgentSettingsTab';
+import {
+  AgentMcpSection,
+  canonicalMcpKey,
+  isHashedSessionMcpName,
+} from './sections/AgentMcpSection';
 import * as pluginHook from '../plugins/usePluginConnections';
 import * as ipc from '../../../lib/ipc';
 
@@ -382,6 +387,217 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
       expect(
         screen.getByText(/Interactive agent chats are not stopped by this timer/i)
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('Canonical MCP Deduplication & Filtering (S7)', () => {
+    it('normalizes canonical MCP keys and detects hashed session cache names', () => {
+      expect(canonicalMcpKey('  mcp:antigravity:supabase_mcp  ')).toBe('supabase_mcp');
+      expect(canonicalMcpKey('mcp:kite:kite-tasks')).toBe('kite-tasks');
+      expect(canonicalMcpKey('kite-dispatch_kite-dispatch')).toBe('kite-dispatch');
+      expect(canonicalMcpKey('mcp:antigravity:kite-dispatch_kite-dispatch')).toBe('kite-dispatch');
+      expect(canonicalMcpKey('gentle-ai-engram_engram')).toBe('gentle-ai-engram_engram');
+
+      expect(isHashedSessionMcpName('kite-dispatch_3619f333')).toBe(true);
+      expect(isHashedSessionMcpName('gentle-ai-engram_engram_5e5cd478')).toBe(true);
+      expect(isHashedSessionMcpName('mcp:antigravity:kite-dispatch_3619f333')).toBe(true);
+      expect(isHashedSessionMcpName('supabase_mcp')).toBe(false);
+      expect(isHashedSessionMcpName('kite-dispatch')).toBe(false);
+    });
+
+    it('filters hashed session cache rows and collapses doubled kite-dispatch_kite-dispatch rows', async () => {
+      vi.spyOn(pluginHook, 'usePluginConnections').mockReturnValue({
+        connections: [],
+        ready: true,
+        error: null,
+        pending: false,
+        action: vi.fn(),
+        refresh: vi.fn(),
+      });
+
+      vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+        if (cmd === 'list_provider_mcp_servers') {
+          return {
+            allServers: [
+              {
+                id: 'mcp:antigravity:kite-dispatch_3619f333',
+                name: 'kite-dispatch_3619f333',
+                provider: 'antigravity',
+                providerLabel: 'Antigravity',
+                toolCount: 4,
+                tools: ['t1', 't2', 't3', 't4'],
+              },
+              {
+                id: 'mcp:antigravity:gentle-ai-engram_engram_5e5cd478',
+                name: 'gentle-ai-engram_engram_5e5cd478',
+                provider: 'antigravity',
+                providerLabel: 'Antigravity',
+                toolCount: 2,
+                tools: ['mem_save', 'mem_search'],
+              },
+              {
+                id: 'mcp:antigravity:kite-dispatch_kite-dispatch',
+                name: 'kite-dispatch_kite-dispatch',
+                provider: 'antigravity',
+                providerLabel: 'Antigravity',
+                toolCount: 2,
+                tools: ['kite_show', 'kite_ctx'],
+              },
+              {
+                id: 'mcp:antigravity:kite-dispatch',
+                name: 'kite-dispatch',
+                provider: 'antigravity',
+                providerLabel: 'Antigravity',
+                toolCount: 2,
+                tools: ['kite_ctx', 'kite_swarm'],
+              },
+            ],
+          };
+        }
+        return {};
+      });
+
+      render(
+        <AgentMcpSection
+          engine="antigravity"
+          disabledPluginIds={[]}
+          onToggleServer={vi.fn()}
+        />
+      );
+
+      const dispatchSwitches = await screen.findAllByRole('switch', {
+        name: /Enable kite-dispatch for this agent/i,
+      });
+      expect(dispatchSwitches).toHaveLength(1);
+      expect(screen.queryByRole('switch', { name: /3619f333/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('switch', { name: /5e5cd478/i })).not.toBeInTheDocument();
+      expect(screen.queryByText('kite-dispatch_kite-dispatch')).not.toBeInTheDocument();
+      expect(screen.getByText(/3 tools/)).toBeInTheDocument();
+    });
+
+    it('renders plugin MCP servers appearing in both list_provider_mcp_servers and usePluginConnections only once', async () => {
+      vi.spyOn(pluginHook, 'usePluginConnections').mockReturnValue({
+        connections: [
+          { id: 'supabase', state: 'connected', account: 'team-org', message: null },
+        ],
+        ready: true,
+        error: null,
+        pending: false,
+        action: vi.fn(),
+        refresh: vi.fn(),
+      });
+
+      vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+        if (cmd === 'list_provider_mcp_servers') {
+          return {
+            allServers: [
+              {
+                id: 'mcp:antigravity:supabase_mcp',
+                name: 'supabase_mcp',
+                provider: 'antigravity',
+                providerLabel: 'Antigravity',
+                pluginId: 'supabase',
+                toolCount: 5,
+                tools: ['execute_sql', 'list_tables', 'apply_migration', 'get_logs', 'get_project'],
+              },
+              {
+                id: 'supabase_mcp',
+                name: 'supabase_mcp',
+                provider: 'kite',
+                providerLabel: 'Extension',
+                pluginId: 'supabase',
+                toolCount: 0,
+                tools: [],
+              },
+            ],
+          };
+        }
+        return {};
+      });
+
+      const user = userEvent.setup();
+      render(
+        <AgentMcpSection
+          engine="antigravity"
+          disabledPluginIds={[]}
+          onToggleServer={vi.fn()}
+        />
+      );
+
+      expect(await screen.findAllByRole('switch', { name: /supabase/i })).toHaveLength(1);
+
+      await user.click(screen.getByRole('button', { name: /All Providers/i }));
+      expect(screen.getAllByRole('switch', { name: /supabase/i })).toHaveLength(1);
+    });
+
+    it('matches disabledPluginIds canonically whether stored as mcp:antigravity:context7 or context7', async () => {
+      vi.spyOn(pluginHook, 'usePluginConnections').mockReturnValue({
+        connections: [],
+        ready: true,
+        error: null,
+        pending: false,
+        action: vi.fn(),
+        refresh: vi.fn(),
+      });
+
+      vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+        if (cmd === 'list_provider_mcp_servers') {
+          return {
+            allServers: [
+              {
+                id: 'mcp:antigravity:context7',
+                name: 'context7',
+                provider: 'antigravity',
+                providerLabel: 'Antigravity',
+                toolCount: 2,
+                tools: ['resolve-library-id', 'query-docs'],
+              },
+            ],
+          };
+        }
+        return {};
+      });
+
+      const user = userEvent.setup();
+      const onToggleServer = vi.fn();
+      const { rerender } = render(
+        <AgentMcpSection
+          engine="antigravity"
+          disabledPluginIds={['context7']}
+          onToggleServer={onToggleServer}
+        />
+      );
+
+      const switchWithBareDisabled = await screen.findByRole('switch', {
+        name: /Enable context7 for this agent/i,
+      });
+      expect(switchWithBareDisabled).toHaveAttribute('aria-checked', 'false');
+
+      // Re-enabling passes the stored disabled ID so AgentSettingsTab can remove it
+      await user.click(switchWithBareDisabled);
+      expect(onToggleServer).toHaveBeenCalledWith('context7');
+
+      rerender(
+        <AgentMcpSection
+          engine="antigravity"
+          disabledPluginIds={['mcp:antigravity:context7']}
+          onToggleServer={onToggleServer}
+        />
+      );
+      expect(
+        screen.getByRole('switch', { name: /Enable context7 for this agent/i })
+      ).toHaveAttribute('aria-checked', 'false');
+
+      rerender(
+        <AgentMcpSection
+          engine="antigravity"
+          disabledPluginIds={[]}
+          onToggleServer={onToggleServer}
+        />
+      );
+      expect(
+        screen.getByRole('switch', { name: /Enable context7 for this agent/i })
+      ).toHaveAttribute('aria-checked', 'true');
     });
   });
 });

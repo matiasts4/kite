@@ -94,12 +94,25 @@ pub struct TranscriptCatchupState {
     pub catchup_activated: bool,
     pub last_verdict_key: Option<(i64, u8, Instant)>,
     pub last_verdict: Option<TranscriptVerdict>,
+    pub last_live_stdout_at_ms: Option<i64>,
+    pub last_error_step_created_at_ms: Option<i64>,
 }
 
 impl TranscriptCatchupState {
     pub fn has_open_async_work(&self) -> bool {
         self.has_open_async_work || !self.pending_bg_task_tools.is_empty()
     }
+
+    /// Records live ACP stdout progress (`text`/`activity`) so fallback verdict stability
+    /// clocks reset whenever the provider resumes streaming after a transient error.
+    pub fn note_live_stdout_activity(&mut self, now_unix_ms: i64) {
+        self.last_live_stdout_at_ms = Some(
+            self.last_live_stdout_at_ms
+                .map_or(now_unix_ms, |prev| prev.max(now_unix_ms)),
+        );
+        self.last_verdict_key = None;
+    }
+
     /// Returns `(ok, error_message)` once a terminal transcript verdict has remained stable
     /// past its settle grace window and stdout has also stayed silent for `COMPLETED_SETTLE_GRACE`.
     pub fn ready_to_settle(
@@ -125,15 +138,25 @@ impl TranscriptCatchupState {
                 immediate,
             } => {
                 let (_, _, since) = self.last_verdict_key.filter(|(s, kind, _)| *s == *step_index && *kind == 2)?;
+                let superseded_by_live_stdout = !*immediate
+                    && self
+                        .last_live_stdout_at_ms
+                        .zip(self.last_error_step_created_at_ms)
+                        .is_some_and(|(live_ms, err_ms)| live_ms >= err_ms.saturating_add(1_000));
                 let grace = if *immediate {
                     IMMEDIATE_ERROR_SETTLE_GRACE
-                } else if is_in_flight_api_retry_error(message) {
+                } else if is_in_flight_api_retry_error(message) || superseded_by_live_stdout {
                     API_RETRY_ERROR_SETTLE_GRACE
                 } else {
                     TRANSIENT_ERROR_SETTLE_GRACE
                 };
+                let required_silence = if superseded_by_live_stdout {
+                    grace
+                } else {
+                    COMPLETED_SETTLE_GRACE
+                };
                 if now.saturating_duration_since(since) >= grace
-                    && stdout_silent_for >= COMPLETED_SETTLE_GRACE
+                    && stdout_silent_for >= required_silence
                 {
                     Some((false, message.clone()))
                 } else {
@@ -580,7 +603,35 @@ fn clean_error_text(step: &TranscriptStep) -> String {
         .to_string()
 }
 
+pub(crate) fn parse_retries_remaining(msg: &str) -> Option<u32> {
+    let search_slice =
+        if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(msg) {
+            msg.rfind('}').map(|idx| &msg[idx + 1..]).unwrap_or(msg)
+        } else {
+            msg
+        };
+    let lower = search_slice.to_ascii_lowercase();
+    let pos = lower.rfind("retries remaining:")?;
+    let tail = lower[pos + "retries remaining:".len()..].trim_start();
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+fn format_recovery_notice_error(err: &str) -> String {
+    if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(err) {
+        crate::chat::turn_pipeline::coalescer::format_malformed_function_call_summary(err)
+    } else {
+        err.to_string()
+    }
+}
+
 fn is_immediate_terminal_error(msg: &str) -> bool {
+    if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(msg) {
+        return false;
+    }
     let lower = msg.to_ascii_lowercase();
     lower.contains("attempt 5")
         || lower.contains("individual quota reached")
@@ -591,11 +642,15 @@ fn is_immediate_terminal_error(msg: &str) -> bool {
         || lower.contains("unauthorized")
 }
 
-/// Matches early provider retry errors (`API error (attempt 1)`..`attempt 4`) that are still
-/// backing off/retrying unless they already indicate an immediate quota or auth failure.
+/// Matches early provider retry errors (`API error (attempt 1)`..`attempt 4`) or self-healing
+/// Antigravity retries (`Retries remaining: N` with `N > 0`) that are still backing off/retrying
+/// unless they already indicate an immediate quota or auth failure.
 pub(crate) fn is_in_flight_api_retry_error(msg: &str) -> bool {
     if is_immediate_terminal_error(msg) {
         return false;
+    }
+    if parse_retries_remaining(msg).is_some_and(|remaining| remaining > 0) {
+        return true;
     }
     let lower = msg.to_ascii_lowercase();
     (1..=4).any(|attempt| lower.contains(&format!("api error (attempt {attempt})")))
@@ -1736,6 +1791,15 @@ pub fn poll_transcript_catchup_in_dir(
     }
 
     state.catchup_activated = true;
+    state.last_error_step_created_at_ms = match &verdict {
+        TranscriptVerdict::TerminalError { step_index, .. } => state
+            .cached_steps
+            .iter()
+            .rev()
+            .find(|s| s.step_index == *step_index)
+            .and_then(|s| s.created_at_ms),
+        _ => None,
+    };
     state.record_verdict_stability(&verdict, Instant::now());
     let floor_step = last_stdout_step_index.unwrap_or(-1);
     let seed_step = state
@@ -1865,10 +1929,11 @@ pub fn poll_transcript_catchup_in_dir(
             if step.step_index > seed_step {
                 let err = clean_error_text(step);
                 if !err.is_empty() {
+                    let display_err = format_recovery_notice_error(&err);
                     emit_notice_item(
                         thread_id,
                         run_id,
-                        &format!("antigravity stream interrupted; continuing turn recovery: {err}"),
+                        &format!("antigravity stream interrupted; continuing turn recovery: {display_err}"),
                     );
                     projected = true;
                 }
@@ -4695,5 +4760,61 @@ mod tests {
                 .is_some(),
             "Retries remaining: 0 must not wait 120s"
         );
+    }
+
+    #[test]
+    fn live_stdout_activity_after_error_resets_verdict_timer_and_extends_grace() {
+        let err_created_ms = 1_796_602_923_000i64;
+        let err_verdict = TranscriptVerdict::TerminalError {
+            step_index: 52,
+            message: "The stream was interrupted.".to_string(),
+            immediate: false,
+        };
+        let mut state = TranscriptCatchupState {
+            last_error_step_created_at_ms: Some(err_created_ms),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        state.record_verdict_stability(&err_verdict, t0);
+
+        // Live ACP stdout thinking arrives 9s AFTER step 52 -> resets last_verdict_key!
+        state.note_live_stdout_activity(err_created_ms + 9_000);
+        assert_eq!(
+            state.ready_to_settle(&err_verdict, t0 + Duration::from_secs(35), Duration::from_secs(12)),
+            None,
+            "live stdout must clear stale verdict stability key so reconnect silence cannot instant-kill"
+        );
+
+        // Even after re-recording stability on step 52, superseded_by_live_stdout extends grace to 120s
+        // AND requires full 120s of stdout silence.
+        let t1 = t0 + Duration::from_secs(21);
+        state.record_verdict_stability(&err_verdict, t1);
+        assert_eq!(
+            state.ready_to_settle(&err_verdict, t1 + Duration::from_secs(30), Duration::from_secs(42)),
+            None,
+            "error already superseded by live stdout must not settle at 30s"
+        );
+        assert_eq!(
+            state.ready_to_settle(&err_verdict, t1 + API_RETRY_ERROR_SETTLE_GRACE, Duration::from_secs(30)),
+            None,
+            "error superseded by live stdout must also require stdout_silent_for >= grace"
+        );
+        assert!(
+            state
+                .ready_to_settle(
+                    &err_verdict,
+                    t1 + API_RETRY_ERROR_SETTLE_GRACE,
+                    API_RETRY_ERROR_SETTLE_GRACE,
+                )
+                .is_some(),
+            "superseded error must still settle cleanly once truly silent for full retry grace"
+        );
+
+        // Recovery notice formatting strips raw malformed tool payload while preserving retry suffix.
+        let raw_malformed = "A response attempt was discarded because it contained an improperly formatted function call: Malformed function call: call:default_api:call_mcp_tool{Arguments:{content: \"secret fetch_quota payload\"}}\nPlease use a properly formatted function call\nRetries remaining: 3";
+        let notice = format_recovery_notice_error(raw_malformed);
+        assert!(notice.contains("call:default_api:call_mcp_tool"), "{notice}");
+        assert!(notice.contains("Retries remaining: 3"), "{notice}");
+        assert!(!notice.contains("fetch_quota"), "{notice}");
     }
 }

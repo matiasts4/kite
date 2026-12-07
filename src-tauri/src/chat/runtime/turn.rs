@@ -562,6 +562,13 @@ pub(crate) fn pump_persistent_session_with_permit(
             } else {
                 last_progress = Instant::now();
                 last_stdout_event = Instant::now();
+                if is_ag_driver
+                    && events
+                        .iter()
+                        .any(|e| matches!(e.kind.as_str(), "text" | "activity"))
+                {
+                    fallback.note_live_stdout_activity(now_ms());
+                }
                 if quiet_noted {
                     prune_quiet_turn_note(&thread_id, Some(&run_id));
                     quiet_noted = false;

@@ -2356,7 +2356,7 @@ fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
     })
 }
 
-fn extract_text_from_cli_output(raw: &str) -> String {
+pub(crate) fn extract_text_from_cli_output(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
         let receipt = val.get("receipt").unwrap_or(&val);

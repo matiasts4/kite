@@ -10,14 +10,18 @@ import {
 import { useWorkspaceStage } from './useWorkspaceStage';
 
 describe('stageRegistry & useWorkspaceStage (S1)', () => {
-  it('registers command-center and plans-board definitions with expected metadata', () => {
-    expect(CUSTOM_WORKSPACE_STAGES).toHaveLength(2);
+  it('registers command-center, plans-board, agent-board, and review-studio definitions with expected metadata', () => {
+    expect(CUSTOM_WORKSPACE_STAGES).toHaveLength(4);
     expect(CUSTOM_WORKSPACE_STAGES.map((s) => s.id)).toEqual([
       'command-center',
       'plans-board',
+      'agent-board',
+      'review-studio',
     ]);
     expect(getWorkspaceStageDefinition('command-center')?.title).toBe('Command Center');
     expect(getWorkspaceStageDefinition('plans-board')?.title).toBe('Plans Board');
+    expect(getWorkspaceStageDefinition('agent-board')?.title).toBe('Agent Board');
+    expect(getWorkspaceStageDefinition('review-studio')?.title).toBe('Review Studio');
     expect(getWorkspaceStageDefinition('default')).toBeNull();
     expect(getWorkspaceStageDefinition('unknown')).toBeNull();
   });
@@ -25,6 +29,8 @@ describe('stageRegistry & useWorkspaceStage (S1)', () => {
   it('validates custom workspace stage IDs accurately', () => {
     expect(isCustomWorkspaceStageId('command-center')).toBe(true);
     expect(isCustomWorkspaceStageId('plans-board')).toBe(true);
+    expect(isCustomWorkspaceStageId('agent-board')).toBe(true);
+    expect(isCustomWorkspaceStageId('review-studio')).toBe(true);
     expect(isCustomWorkspaceStageId('default')).toBe(false);
     expect(isCustomWorkspaceStageId('invalid')).toBe(false);
     expect(isCustomWorkspaceStageId(null)).toBe(false);

@@ -71,6 +71,74 @@ describe('modCatalog IPC + pack validation', () => {
     }
   });
 
+  it('validates optional previewImageUrl, previewImages, and previewImageSha256 on mod manifests and rejects unsafe inputs', () => {
+    const rawFocusTimer = JSON.parse(
+      fs.readFileSync(path.resolve('template-packs', 'mods', 'focus-timer', 'mod.json'), 'utf8')
+    );
+    const validSha = 'b'.repeat(64);
+    const valid = normalizeBackendModManifest({
+      id: 'focus-timer',
+      diskSizeBytes: 2048,
+      manifest: {
+        ...rawFocusTimer,
+        previewImageUrl: 'previews/mods/focus-timer.webp',
+        previewImages: {
+          default: 'previews/mods/focus-timer.webp',
+          'right-dock': 'previews/mods/focus-timer.webp',
+          sidebar: 'previews/mods/focus-timer--sidebar.webp',
+          'status-bar': 'https://cdn.kitecode.dev/v1/previews/mods/focus-timer--status-bar.webp',
+        },
+        previewImageSha256: validSha.toUpperCase(),
+      },
+    });
+    expect(valid).not.toBeNull();
+    expect(valid?.previewImageUrl).toBe('previews/mods/focus-timer.webp');
+    expect(valid?.previewImages?.sidebar).toBe('previews/mods/focus-timer--sidebar.webp');
+    expect(valid?.previewImageSha256).toBe(validSha);
+
+    // Reject unknown variant key, traversal, javascript:, data:, untrusted host, and bad sha256.
+    expect(
+      normalizeBackendModManifest({
+        id: 'focus-timer',
+        diskSizeBytes: 2048,
+        manifest: {
+          ...rawFocusTimer,
+          previewImages: { 'bad-region': 'previews/mods/focus-timer.webp' },
+        },
+      })
+    ).toBeNull();
+
+    for (const badRef of [
+      '../escape.webp',
+      'javascript:alert(1)',
+      'data:image/webp;base64,AA==',
+      'https://untrusted.example/mod.webp',
+    ]) {
+      expect(
+        normalizeBackendModManifest({
+          id: 'focus-timer',
+          diskSizeBytes: 2048,
+          manifest: {
+            ...rawFocusTimer,
+            previewImages: { default: badRef },
+          },
+        }),
+        `expected ${badRef} to fail validation`
+      ).toBeNull();
+    }
+
+    expect(
+      normalizeBackendModManifest({
+        id: 'focus-timer',
+        diskSizeBytes: 2048,
+        manifest: {
+          ...rawFocusTimer,
+          previewImageSha256: 'short',
+        },
+      })
+    ).toBeNull();
+  });
+
   it('returns safe offline fallback when not running inside Tauri runtime', async () => {
     const catalog = await listModCatalog();
     expect(catalog.offlineFallback).toBe(true);

@@ -20,58 +20,39 @@ const VALID_OPTION_KINDS = new Set(['switch', 'choice']);
 const VALID_MOD_CATEGORIES = new Set(['telemetry', 'workflow', 'navigation', 'extension']);
 const VALID_MOD_RUNTIMES = new Set(['declarative', 'sandboxed-sidecar', 'sandboxed-mcp']);
 const VALID_MOD_SLOTS = new Set([
-  'right-dock',
-  'bottom-drawer',
-  'sidebar',
-  'status-bar',
-  'sidebar.top-bar',
-  'sidebar.mod-dock',
-  'sidebar.footer-slot',
-  'thread-row.badge',
-  'workspace-row.badge',
-  'agent-row.badge',
-  'composer.toolbar',
-  'command-palette.commands',
+  'right-dock', 'bottom-drawer', 'sidebar', 'status-bar',
+  'sidebar.top-bar', 'sidebar.mod-dock', 'sidebar.footer-slot',
+  'thread-row.badge', 'workspace-row.badge', 'agent-row.badge',
+  'composer.toolbar', 'command-palette.commands',
 ]);
 const VALID_MOD_DATA_SLICES = new Set([
-  'quotas',
-  'oddSpecs',
-  'tasks',
-  'skills',
-  'git',
-  'agents',
-  'asks',
-  'threads',
-  'ports',
-  'session',
+  'quotas', 'oddSpecs', 'tasks', 'skills', 'git', 'agents', 'asks', 'threads', 'ports', 'session',
 ]);
 const VALID_MOD_CONFIG_KINDS = new Set(['boolean', 'enum', 'number', 'string']);
+const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar'];
+const PREVIEW_EXTS = ['.webp', '.png'];
+const BUILTIN_LAYOUT_IDS = ['default'];
+const BUILTIN_MOD_IDS = ['show', 'odd-tracker', 'quotas', 'skills'];
 
 function normalizeCoarseModRegion(slot) {
-  switch (slot) {
-    case 'right-dock':
-    case 'bottom-drawer':
-      return 'right-dock';
-    case 'sidebar':
-    case 'sidebar.top-bar':
-    case 'sidebar.mod-dock':
-    case 'sidebar.footer-slot':
-    case 'thread-row.badge':
-    case 'workspace-row.badge':
-    case 'agent-row.badge':
-      return 'sidebar';
-    case 'status-bar':
-    case 'composer.toolbar':
-    case 'command-palette.commands':
-      return 'status-bar';
-    default:
-      return 'right-dock';
+  if (slot === 'right-dock' || slot === 'bottom-drawer') return 'right-dock';
+  if (
+    slot === 'sidebar' || slot === 'sidebar.top-bar' || slot === 'sidebar.mod-dock' ||
+    slot === 'sidebar.footer-slot' || slot === 'thread-row.badge' ||
+    slot === 'workspace-row.badge' || slot === 'agent-row.badge'
+  ) {
+    return 'sidebar';
   }
+  if (slot === 'status-bar' || slot === 'composer.toolbar' || slot === 'command-palette.commands') {
+    return 'status-bar';
+  }
+  return 'right-dock';
 }
 
 function parseArgs(argv) {
   let sourceDir = path.join(REPO_ROOT, 'template-packs', 'packs');
   let modsDir = path.join(REPO_ROOT, 'template-packs', 'mods');
+  let previewsDir = path.join(REPO_ROOT, 'template-packs', 'previews');
   let outDir = path.join(REPO_ROOT, 'template-packs', 'dist');
   let baseUrl = '';
 
@@ -81,24 +62,79 @@ function parseArgs(argv) {
       sourceDir = path.resolve(REPO_ROOT, argv[++i]);
     } else if (arg === '--mods-dir' && argv[i + 1]) {
       modsDir = path.resolve(REPO_ROOT, argv[++i]);
+    } else if (arg === '--previews-dir' && argv[i + 1]) {
+      previewsDir = path.resolve(REPO_ROOT, argv[++i]);
+    } else if (arg === '--no-previews') {
+      previewsDir = null;
     } else if (arg === '--out-dir' && argv[i + 1]) {
       outDir = path.resolve(REPO_ROOT, argv[++i]);
     } else if (arg === '--base-url' && argv[i + 1]) {
       baseUrl = argv[++i].trim().replace(/\/+$/, '');
     }
   }
-  return { sourceDir, modsDir, outDir, baseUrl };
+  return { sourceDir, modsDir, previewsDir, outDir, baseUrl };
+}
+
+function sha256Hex(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+function findVariantPreviewFile(kindDir, id, variant) {
+  const stem = variant === 'default' ? id : `${id}--${variant}`;
+  for (const ext of PREVIEW_EXTS) {
+    const fileName = `${stem}${ext}`;
+    const fullPath = path.join(kindDir, fileName);
+    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+      return { fileName, fullPath };
+    }
+  }
+  return null;
+}
+
+function discoverAndCopyPreviews(previewsDir, outPreviewsDir, kindPlural, id, baseUrl) {
+  if (!previewsDir) return null;
+  const kindSrcDir = path.join(previewsDir, kindPlural);
+  if (!fs.existsSync(kindSrcDir)) return null;
+
+  const previewImages = {};
+  const copiedFiles = [];
+  let primaryUrl = null;
+  let primarySha256 = null;
+
+  for (const variant of ALLOWED_PREVIEW_VARIANTS) {
+    const found = findVariantPreviewFile(kindSrcDir, id, variant);
+    if (!found) continue;
+
+    const destDir = path.join(outPreviewsDir, kindPlural);
+    fs.mkdirSync(destDir, { recursive: true });
+    const bytes = fs.readFileSync(found.fullPath);
+    fs.writeFileSync(path.join(destDir, found.fileName), bytes);
+
+    const relUrl = `previews/${kindPlural}/${found.fileName}`;
+    const resolvedUrl = baseUrl ? `${baseUrl}/${relUrl}` : relUrl;
+    previewImages[variant] = resolvedUrl;
+    copiedFiles.push({ variant, fileName: found.fileName, bytes: bytes.length });
+
+    if (variant === 'default' || primaryUrl === null) {
+      primaryUrl = resolvedUrl;
+      primarySha256 = sha256Hex(bytes);
+    }
+  }
+
+  if (copiedFiles.length === 0) return null;
+  return {
+    previewImageUrl: primaryUrl,
+    previewImages,
+    previewImageSha256: primarySha256,
+    copiedFiles,
+  };
 }
 
 function assertSafeOptions(options, dirName) {
   if (options === undefined) return;
-  if (!Array.isArray(options)) {
-    throw new Error(`Pack '${dirName}' field 'options' must be an array.`);
-  }
+  if (!Array.isArray(options)) throw new Error(`Pack '${dirName}' field 'options' must be an array.`);
   if (options.length > MAX_TEMPLATE_OPTIONS) {
-    throw new Error(
-      `Pack '${dirName}' declares ${options.length} options; maximum allowed is ${MAX_TEMPLATE_OPTIONS}.`
-    );
+    throw new Error(`Pack '${dirName}' declares ${options.length} options; maximum allowed is ${MAX_TEMPLATE_OPTIONS}.`);
   }
   const seenOptionIds = new Set();
   for (const opt of options) {
@@ -108,9 +144,7 @@ function assertSafeOptions(options, dirName) {
     if (typeof opt.id !== 'string' || !SLUG_RE.test(opt.id)) {
       throw new Error(`Pack '${dirName}' option has invalid id '${opt.id}'.`);
     }
-    if (seenOptionIds.has(opt.id)) {
-      throw new Error(`Pack '${dirName}' contains duplicate option id '${opt.id}'.`);
-    }
+    if (seenOptionIds.has(opt.id)) throw new Error(`Pack '${dirName}' contains duplicate option id '${opt.id}'.`);
     seenOptionIds.add(opt.id);
     if (typeof opt.label !== 'string' || !opt.label.trim() || INJECTION_RE.test(opt.label)) {
       throw new Error(`Pack '${dirName}' option '${opt.id}' has missing or unsafe label.`);
@@ -122,34 +156,26 @@ function assertSafeOptions(options, dirName) {
       if (typeof opt.defaultValue !== 'boolean') {
         throw new Error(`Pack '${dirName}' switch option '${opt.id}' must have boolean defaultValue.`);
       }
-    } else {
-      if (!Array.isArray(opt.choices) || opt.choices.length < 2 || opt.choices.length > MAX_OPTION_CHOICES) {
-        throw new Error(
-          `Pack '${dirName}' choice option '${opt.id}' must declare 2..${MAX_OPTION_CHOICES} choices.`
-        );
+      continue;
+    }
+    if (!Array.isArray(opt.choices) || opt.choices.length < 2 || opt.choices.length > MAX_OPTION_CHOICES) {
+      throw new Error(`Pack '${dirName}' choice option '${opt.id}' must declare 2..${MAX_OPTION_CHOICES} choices.`);
+    }
+    const values = new Set();
+    for (const choice of opt.choices) {
+      if (!choice || typeof choice !== 'object') {
+        throw new Error(`Pack '${dirName}' option '${opt.id}' contains an invalid choice.`);
       }
-      const values = new Set();
-      for (const choice of opt.choices) {
-        if (!choice || typeof choice !== 'object') {
-          throw new Error(`Pack '${dirName}' option '${opt.id}' contains an invalid choice.`);
-        }
-        if (typeof choice.value !== 'string' || !SLUG_RE.test(choice.value)) {
-          throw new Error(`Pack '${dirName}' option '${opt.id}' has invalid choice value '${choice.value}'.`);
-        }
-        if (
-          typeof choice.label !== 'string' ||
-          !choice.label.trim() ||
-          INJECTION_RE.test(choice.label)
-        ) {
-          throw new Error(`Pack '${dirName}' option '${opt.id}' choice '${choice.value}' has unsafe label.`);
-        }
-        values.add(choice.value);
+      if (typeof choice.value !== 'string' || !SLUG_RE.test(choice.value)) {
+        throw new Error(`Pack '${dirName}' option '${opt.id}' has invalid choice value '${choice.value}'.`);
       }
-      if (typeof opt.defaultValue !== 'string' || !values.has(opt.defaultValue)) {
-        throw new Error(
-          `Pack '${dirName}' choice option '${opt.id}' defaultValue '${opt.defaultValue}' must match a choice.`
-        );
+      if (typeof choice.label !== 'string' || !choice.label.trim() || INJECTION_RE.test(choice.label)) {
+        throw new Error(`Pack '${dirName}' option '${opt.id}' choice '${choice.value}' has unsafe label.`);
       }
+      values.add(choice.value);
+    }
+    if (typeof opt.defaultValue !== 'string' || !values.has(opt.defaultValue)) {
+      throw new Error(`Pack '${dirName}' choice option '${opt.id}' defaultValue '${opt.defaultValue}' must match a choice.`);
     }
   }
 }
@@ -158,29 +184,12 @@ function buildCatalogWireframe(manifest) {
   const wf = { ...(manifest.preview?.wireframe ?? {}) };
   const layout = manifest.layout && typeof manifest.layout === 'object' ? manifest.layout : null;
   if (layout) {
-    if (wf.sidebarPosition === undefined && layout.sidebarPosition) {
-      wf.sidebarPosition = layout.sidebarPosition;
-    }
-    if (wf.dockPosition === undefined && layout.dockPosition) {
-      wf.dockPosition = layout.dockPosition;
-    }
-    if (wf.stagePreset === undefined && layout.stagePreset) {
-      wf.stagePreset = layout.stagePreset;
-    }
-    if (wf.statusBar === undefined && layout.statusBar) {
-      wf.statusBar = layout.statusBar;
-    }
-    if (wf.sidebarVariant === undefined && layout.sidebarVariant) {
-      wf.sidebarVariant = layout.sidebarVariant;
-    }
-    if (wf.sidebarMode === undefined && layout.sidebarMode) {
-      wf.sidebarMode = layout.sidebarMode;
-    }
-    if (wf.stageArrangement === undefined && layout.stageArrangement) {
-      wf.stageArrangement = layout.stageArrangement;
-    }
-    if (wf.readingMeasure === undefined && layout.readingMeasure) {
-      wf.readingMeasure = layout.readingMeasure;
+    const copyKeys = [
+      'sidebarPosition', 'dockPosition', 'stagePreset', 'statusBar',
+      'sidebarVariant', 'sidebarMode', 'stageArrangement', 'readingMeasure',
+    ];
+    for (const key of copyKeys) {
+      if (wf[key] === undefined && layout[key]) wf[key] = layout[key];
     }
     if (wf.sideDockSplit === undefined && typeof layout.sideDockSplit === 'boolean') {
       wf.sideDockSplit = layout.sideDockSplit;
@@ -191,46 +200,33 @@ function buildCatalogWireframe(manifest) {
     if (wf.dockRatioPct === undefined && typeof layout.proportions?.dockRatioPct === 'number') {
       wf.dockRatioPct = layout.proportions.dockRatioPct;
     }
-    if (
-      wf.recommendedMods === undefined &&
-      Array.isArray(layout.recommendedMods) &&
-      layout.recommendedMods.length > 0
-    ) {
+    if (wf.recommendedMods === undefined && Array.isArray(layout.recommendedMods) && layout.recommendedMods.length > 0) {
       wf.recommendedMods = [...layout.recommendedMods];
     }
   }
   if (wf.surfaceStyle === undefined) {
-    const surfaceStyle =
-      typeof manifest.surfaceStyle === 'string'
-        ? manifest.surfaceStyle
-        : manifest.surfaceStyle?.chrome;
-    if (surfaceStyle) {
-      wf.surfaceStyle = surfaceStyle;
-    }
+    const surfaceStyle = typeof manifest.surfaceStyle === 'string'
+      ? manifest.surfaceStyle
+      : manifest.surfaceStyle?.chrome;
+    if (surfaceStyle) wf.surfaceStyle = surfaceStyle;
   }
   return wf;
 }
 
 function assertSafeManifest(manifest, dirName) {
-  if (!manifest || typeof manifest !== 'object') {
-    throw new Error(`Pack '${dirName}' manifest must be a JSON object.`);
-  }
+  if (!manifest || typeof manifest !== 'object') throw new Error(`Pack '${dirName}' manifest must be a JSON object.`);
   if (!SUPPORTED_TEMPLATE_SCHEMA_VERSIONS.has(manifest.schemaVersion)) {
     throw new Error(`Pack '${dirName}' must declare schemaVersion 1 or 2.`);
   }
   if (typeof manifest.id !== 'string' || !SLUG_RE.test(manifest.id) || manifest.id === 'default') {
     throw new Error(`Pack '${dirName}' has invalid or reserved id '${manifest.id}'.`);
   }
-  if (manifest.id !== dirName) {
-    throw new Error(`Pack folder '${dirName}' must match manifest id '${manifest.id}'.`);
-  }
+  if (manifest.id !== dirName) throw new Error(`Pack folder '${dirName}' must match manifest id '${manifest.id}'.`);
   for (const field of ['name', 'version', 'description']) {
     if (typeof manifest[field] !== 'string' || !manifest[field].trim()) {
       throw new Error(`Pack '${dirName}' missing non-empty '${field}'.`);
     }
-    if (INJECTION_RE.test(manifest[field])) {
-      throw new Error(`Pack '${dirName}' field '${field}' failed safety check.`);
-    }
+    if (INJECTION_RE.test(manifest[field])) throw new Error(`Pack '${dirName}' field '${field}' failed safety check.`);
   }
   if (!manifest.preview || typeof manifest.preview.wireframe !== 'object') {
     throw new Error(`Pack '${dirName}' missing preview.wireframe object.`);
@@ -239,43 +235,29 @@ function assertSafeManifest(manifest, dirName) {
 }
 
 function assertSafeModManifest(manifest, dirName) {
-  if (!manifest || typeof manifest !== 'object') {
-    throw new Error(`Mod '${dirName}' manifest must be a JSON object.`);
-  }
+  if (!manifest || typeof manifest !== 'object') throw new Error(`Mod '${dirName}' manifest must be a JSON object.`);
   if (!SUPPORTED_MOD_SCHEMA_VERSIONS.has(manifest.schemaVersion)) {
     throw new Error(`Mod '${dirName}' must declare schemaVersion 1 or 2.`);
   }
   if (typeof manifest.id !== 'string' || !SLUG_RE.test(manifest.id) || manifest.id === 'default') {
     throw new Error(`Mod '${dirName}' has invalid or reserved id '${manifest.id}'.`);
   }
-  if (manifest.id !== dirName) {
-    throw new Error(`Mod folder '${dirName}' must match manifest id '${manifest.id}'.`);
-  }
+  if (manifest.id !== dirName) throw new Error(`Mod folder '${dirName}' must match manifest id '${manifest.id}'.`);
   for (const field of ['name', 'version', 'description', 'author', 'minKiteVersion']) {
     if (typeof manifest[field] !== 'string' || !manifest[field].trim()) {
       throw new Error(`Mod '${dirName}' missing non-empty '${field}'.`);
     }
-    if (INJECTION_RE.test(manifest[field])) {
-      throw new Error(`Mod '${dirName}' field '${field}' failed safety check.`);
-    }
+    if (INJECTION_RE.test(manifest[field])) throw new Error(`Mod '${dirName}' field '${field}' failed safety check.`);
   }
-  if (!VALID_MOD_CATEGORIES.has(manifest.category)) {
-    throw new Error(`Mod '${dirName}' has invalid category '${manifest.category}'.`);
-  }
-  if (!VALID_MOD_RUNTIMES.has(manifest.runtimeKind)) {
-    throw new Error(`Mod '${dirName}' has invalid runtimeKind '${manifest.runtimeKind}'.`);
-  }
+  if (!VALID_MOD_CATEGORIES.has(manifest.category)) throw new Error(`Mod '${dirName}' has invalid category '${manifest.category}'.`);
+  if (!VALID_MOD_RUNTIMES.has(manifest.runtimeKind)) throw new Error(`Mod '${dirName}' has invalid runtimeKind '${manifest.runtimeKind}'.`);
   if (!Array.isArray(manifest.allowedRegions) || manifest.allowedRegions.length === 0) {
     throw new Error(`Mod '${dirName}' must declare at least 1 allowedRegion.`);
   }
   const seenRegions = new Set();
   for (const region of manifest.allowedRegions) {
-    if (!VALID_MOD_SLOTS.has(region)) {
-      throw new Error(`Mod '${dirName}' has invalid region '${region}'.`);
-    }
-    if (seenRegions.has(region)) {
-      throw new Error(`Mod '${dirName}' has duplicate allowedRegion '${region}'.`);
-    }
+    if (!VALID_MOD_SLOTS.has(region)) throw new Error(`Mod '${dirName}' has invalid region '${region}'.`);
+    if (seenRegions.has(region)) throw new Error(`Mod '${dirName}' has duplicate allowedRegion '${region}'.`);
     seenRegions.add(region);
   }
   let effectiveSlots = manifest.allowedRegions;
@@ -285,20 +267,14 @@ function assertSafeModManifest(manifest, dirName) {
     }
     const seenSlots = new Set();
     for (const slot of manifest.allowedSlots) {
-      if (!VALID_MOD_SLOTS.has(slot)) {
-        throw new Error(`Mod '${dirName}' has invalid allowedSlot '${slot}'.`);
-      }
-      if (seenSlots.has(slot)) {
-        throw new Error(`Mod '${dirName}' has duplicate allowedSlot '${slot}'.`);
-      }
+      if (!VALID_MOD_SLOTS.has(slot)) throw new Error(`Mod '${dirName}' has invalid allowedSlot '${slot}'.`);
+      if (seenSlots.has(slot)) throw new Error(`Mod '${dirName}' has duplicate allowedSlot '${slot}'.`);
       seenSlots.add(slot);
     }
     effectiveSlots = manifest.allowedSlots;
   }
   if (!manifest.allowedRegions.includes(manifest.defaultRegion) || !effectiveSlots.includes(manifest.defaultRegion)) {
-    throw new Error(
-      `Mod '${dirName}' defaultRegion '${manifest.defaultRegion}' must be in allowedRegions and allowedSlots.`
-    );
+    throw new Error(`Mod '${dirName}' defaultRegion '${manifest.defaultRegion}' must be in allowedRegions and allowedSlots.`);
   }
   if (manifest.defaultSlots !== undefined) {
     if (!Array.isArray(manifest.defaultSlots) || manifest.defaultSlots.length === 0) {
@@ -311,17 +287,11 @@ function assertSafeModManifest(manifest, dirName) {
     }
   }
   if (manifest.dataSlices !== undefined) {
-    if (!Array.isArray(manifest.dataSlices)) {
-      throw new Error(`Mod '${dirName}' dataSlices must be an array.`);
-    }
+    if (!Array.isArray(manifest.dataSlices)) throw new Error(`Mod '${dirName}' dataSlices must be an array.`);
     const seenSlices = new Set();
     for (const slice of manifest.dataSlices) {
-      if (!VALID_MOD_DATA_SLICES.has(slice)) {
-        throw new Error(`Mod '${dirName}' has invalid dataSlice '${slice}'.`);
-      }
-      if (seenSlices.has(slice)) {
-        throw new Error(`Mod '${dirName}' has duplicate dataSlice '${slice}'.`);
-      }
+      if (!VALID_MOD_DATA_SLICES.has(slice)) throw new Error(`Mod '${dirName}' has invalid dataSlice '${slice}'.`);
+      if (seenSlices.has(slice)) throw new Error(`Mod '${dirName}' has duplicate dataSlice '${slice}'.`);
       seenSlices.add(slice);
     }
   }
@@ -343,16 +313,16 @@ function assertSafeModManifest(manifest, dirName) {
       }
     }
   }
-  if (manifest.runtimeKind === 'declarative') {
-    if (!Array.isArray(manifest.widgets) || manifest.widgets.length === 0) {
-      throw new Error(`Declarative mod '${dirName}' must declare at least 1 widget.`);
-    }
+  if (manifest.runtimeKind === 'declarative' && (!Array.isArray(manifest.widgets) || manifest.widgets.length === 0)) {
+    throw new Error(`Declarative mod '${dirName}' must declare at least 1 widget.`);
   }
 }
 
 export function buildTemplateCatalog(options = {}) {
   const sourceDir = options.sourceDir ?? path.join(REPO_ROOT, 'template-packs', 'packs');
   const modsDir = options.modsDir ?? path.join(REPO_ROOT, 'template-packs', 'mods');
+  const previewsDir =
+    options.previewsDir === undefined ? path.join(REPO_ROOT, 'template-packs', 'previews') : options.previewsDir;
   const outDir = options.outDir ?? path.join(REPO_ROOT, 'template-packs', 'dist');
   const baseUrl = (options.baseUrl ?? '').trim().replace(/\/+$/, '');
 
@@ -362,9 +332,17 @@ export function buildTemplateCatalog(options = {}) {
 
   const outPacksDir = path.join(outDir, 'packs');
   const outModsDir = path.join(outDir, 'mods');
+  const outPreviewsDir = path.join(outDir, 'previews');
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outPacksDir, { recursive: true });
   fs.mkdirSync(outModsDir, { recursive: true });
+
+  const packagedPreviews = { layouts: {}, mods: {} };
+
+  for (const builtinId of BUILTIN_LAYOUT_IDS) {
+    const previewMeta = discoverAndCopyPreviews(previewsDir, outPreviewsDir, 'layouts', builtinId, baseUrl);
+    if (previewMeta) packagedPreviews.layouts[builtinId] = previewMeta;
+  }
 
   const packEntries = fs
     .readdirSync(sourceDir, { withFileTypes: true })
@@ -373,23 +351,33 @@ export function buildTemplateCatalog(options = {}) {
     .sort();
 
   const templates = [];
-
   for (const dirName of packEntries) {
     const manifestPath = path.join(sourceDir, dirName, 'template.json');
     if (!fs.existsSync(manifestPath)) continue;
 
-    const rawText = fs.readFileSync(manifestPath, 'utf8');
-    const manifest = JSON.parse(rawText);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assertSafeManifest(manifest, dirName);
 
-    const canonicalJson = `${JSON.stringify(manifest, null, 2)}\n`;
-    const packBytes = Buffer.from(canonicalJson, 'utf8');
-    const sha256 = crypto.createHash('sha256').update(packBytes).digest('hex');
+    const previewMeta = discoverAndCopyPreviews(previewsDir, outPreviewsDir, 'layouts', manifest.id, baseUrl);
+    if (previewMeta) packagedPreviews.layouts[manifest.id] = previewMeta;
 
+    const resolvedPreviewUrl = previewMeta?.previewImageUrl ?? manifest.preview.previewImageUrl;
+    const packagedManifest = previewMeta
+      ? {
+          ...manifest,
+          preview: {
+            ...manifest.preview,
+            ...(resolvedPreviewUrl ? { previewImageUrl: resolvedPreviewUrl } : {}),
+            previewImages: previewMeta.previewImages,
+            previewImageSha256: previewMeta.previewImageSha256,
+          },
+        }
+      : manifest;
+
+    const packBytes = Buffer.from(`${JSON.stringify(packagedManifest, null, 2)}\n`, 'utf8');
+    const sha256 = sha256Hex(packBytes);
     const packFileName = `${manifest.id}.json`;
     fs.writeFileSync(path.join(outPacksDir, packFileName), packBytes);
-
-    const downloadUrl = baseUrl ? `${baseUrl}/packs/${packFileName}` : `packs/${packFileName}`;
 
     templates.push({
       id: manifest.id,
@@ -400,24 +388,23 @@ export function buildTemplateCatalog(options = {}) {
       ...(manifest.minKiteVersion ? { minKiteVersion: manifest.minKiteVersion } : {}),
       tags: Array.isArray(manifest.tags) ? manifest.tags : [],
       packKind: 'manifest',
-      downloadUrl,
+      downloadUrl: baseUrl ? `${baseUrl}/packs/${packFileName}` : `packs/${packFileName}`,
       downloadSizeBytes: packBytes.length,
       sha256,
-      ...(manifest.preview.previewImageUrl
-        ? { previewImageUrl: manifest.preview.previewImageUrl }
-        : {}),
+      ...(resolvedPreviewUrl ? { previewImageUrl: resolvedPreviewUrl } : {}),
+      ...(previewMeta ? { previewImages: previewMeta.previewImages, previewImageSha256: previewMeta.previewImageSha256 } : {}),
       wireframe: buildCatalogWireframe(manifest),
       swatches: Array.isArray(manifest.preview.swatches) ? manifest.preview.swatches : [],
     });
   }
 
-  const catalog = {
-    schemaVersion: 1,
-    templates,
-  };
-
   const catalogPath = path.join(outDir, 'catalog.json');
-  fs.writeFileSync(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(catalogPath, `${JSON.stringify({ schemaVersion: 1, templates }, null, 2)}\n`, 'utf8');
+
+  for (const builtinModId of BUILTIN_MOD_IDS) {
+    const previewMeta = discoverAndCopyPreviews(previewsDir, outPreviewsDir, 'mods', builtinModId, baseUrl);
+    if (previewMeta) packagedPreviews.mods[builtinModId] = previewMeta;
+  }
 
   const mods = [];
   if (fs.existsSync(modsDir)) {
@@ -431,27 +418,32 @@ export function buildTemplateCatalog(options = {}) {
       const modManifestPath = path.join(modsDir, dirName, 'mod.json');
       if (!fs.existsSync(modManifestPath)) continue;
 
-      const rawText = fs.readFileSync(modManifestPath, 'utf8');
-      const manifest = JSON.parse(rawText);
+      const manifest = JSON.parse(fs.readFileSync(modManifestPath, 'utf8'));
       assertSafeModManifest(manifest, dirName);
 
-      const canonicalJson = `${JSON.stringify(manifest, null, 2)}\n`;
-      const modBytes = Buffer.from(canonicalJson, 'utf8');
-      const sha256 = crypto.createHash('sha256').update(modBytes).digest('hex');
+      const previewMeta = discoverAndCopyPreviews(previewsDir, outPreviewsDir, 'mods', manifest.id, baseUrl);
+      if (previewMeta) packagedPreviews.mods[manifest.id] = previewMeta;
 
+      const resolvedPreviewUrl = previewMeta?.previewImageUrl ?? manifest.previewImageUrl;
+      const packagedManifest = previewMeta
+        ? {
+            ...manifest,
+            ...(resolvedPreviewUrl ? { previewImageUrl: resolvedPreviewUrl } : {}),
+            previewImages: previewMeta.previewImages,
+            previewImageSha256: previewMeta.previewImageSha256,
+          }
+        : manifest;
+
+      const modBytes = Buffer.from(`${JSON.stringify(packagedManifest, null, 2)}\n`, 'utf8');
+      const sha256 = sha256Hex(modBytes);
       const modFileName = `${manifest.id}.json`;
       fs.writeFileSync(path.join(outModsDir, modFileName), modBytes);
-
-      const downloadUrl = baseUrl ? `${baseUrl}/mods/${modFileName}` : `mods/${modFileName}`;
 
       const coarseAllowedRegions = [];
       for (const slot of manifest.allowedRegions) {
         const coarse = normalizeCoarseModRegion(slot);
-        if (!coarseAllowedRegions.includes(coarse)) {
-          coarseAllowedRegions.push(coarse);
-        }
+        if (!coarseAllowedRegions.includes(coarse)) coarseAllowedRegions.push(coarse);
       }
-      const coarseDefaultRegion = normalizeCoarseModRegion(manifest.defaultRegion);
       const allowedSlots =
         Array.isArray(manifest.allowedSlots) && manifest.allowedSlots.length > 0
           ? [...manifest.allowedSlots]
@@ -478,44 +470,46 @@ export function buildTemplateCatalog(options = {}) {
         runtimeKind: manifest.runtimeKind,
         iconName: manifest.iconName,
         allowedRegions: coarseAllowedRegions,
-        defaultRegion: coarseDefaultRegion,
+        defaultRegion: normalizeCoarseModRegion(manifest.defaultRegion),
         ...(allowedSlots ? { allowedSlots } : {}),
         ...(defaultSlots ? { defaultSlots } : {}),
         dataSources: Array.isArray(manifest.dataSources) ? manifest.dataSources : [],
         ...(dataSlices ? { dataSlices } : {}),
         tags: Array.isArray(manifest.tags) ? manifest.tags : [],
         packKind: 'manifest',
-        downloadUrl,
+        downloadUrl: baseUrl ? `${baseUrl}/mods/${modFileName}` : `mods/${modFileName}`,
         downloadSizeBytes: modBytes.length,
         sha256,
+        ...(resolvedPreviewUrl ? { previewImageUrl: resolvedPreviewUrl } : {}),
+        ...(previewMeta ? { previewImages: previewMeta.previewImages, previewImageSha256: previewMeta.previewImageSha256 } : {}),
       });
     }
   }
 
-  const modsCatalog = {
-    schemaVersion: 1,
-    mods,
-  };
-
   const modsCatalogPath = path.join(outDir, 'mods-catalog.json');
-  fs.writeFileSync(modsCatalogPath, `${JSON.stringify(modsCatalog, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(modsCatalogPath, `${JSON.stringify({ schemaVersion: 1, mods }, null, 2)}\n`, 'utf8');
 
-  return { catalogPath, modsCatalogPath, outDir, templates, mods };
+  return { catalogPath, modsCatalogPath, outDir, templates, mods, previews: packagedPreviews };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const opts = parseArgs(process.argv.slice(2));
   const result = buildTemplateCatalog(opts);
+  const layoutPreviewCount = Object.values(result.previews.layouts).reduce((n, p) => n + p.copiedFiles.length, 0);
+  const modPreviewCount = Object.values(result.previews.mods).reduce((n, p) => n + p.copiedFiles.length, 0);
   console.log(
     `[templates:build-catalog] Built ${result.templates.length} layout pack(s) -> ${path.relative(REPO_ROOT, result.catalogPath).replace(/\\/g, '/')}`
   );
   for (const t of result.templates) {
-    console.log(`  - ${t.id} v${t.version} (${t.downloadSizeBytes} B, sha256:${t.sha256.slice(0, 12)}...)`);
+    const pCount = t.previewImages ? Object.keys(t.previewImages).length : 0;
+    console.log(`  - ${t.id} v${t.version} (${t.downloadSizeBytes} B, sha256:${t.sha256.slice(0, 12)}..., previews:${pCount})`);
   }
   console.log(
     `[templates:build-catalog] Built ${result.mods.length} region mod(s) -> ${path.relative(REPO_ROOT, result.modsCatalogPath).replace(/\\/g, '/')}`
   );
   for (const m of result.mods) {
-    console.log(`  - ${m.id} v${m.version} (${m.downloadSizeBytes} B, sha256:${m.sha256.slice(0, 12)}...)`);
+    const pCount = m.previewImages ? Object.keys(m.previewImages).length : 0;
+    console.log(`  - ${m.id} v${m.version} (${m.downloadSizeBytes} B, sha256:${m.sha256.slice(0, 12)}..., previews:${pCount})`);
   }
+  console.log(`[templates:build-catalog] Packaged ${layoutPreviewCount} layout preview(s) and ${modPreviewCount} mod preview(s) into dist/previews/.`);
 }

@@ -4,6 +4,7 @@ import {
 } from '../themeCustomizations';
 import {
   CHAT_COMPOSER_VARIANTS,
+  GALLERY_PREVIEW_VARIANTS,
   KNOWN_DOCK_PANEL_IDS,
   LAYOUT_PROPORTIONS_BOUNDS,
   LAYOUT_REGION_DIRECTIONS,
@@ -35,6 +36,9 @@ import {
   TEMPLATE_SIDEBAR_POSITIONS,
   TEMPLATE_SURFACE_STYLES,
   TEMPLATE_TAB_STYLES,
+  TRUSTED_GALLERY_PREVIEW_HOSTS,
+  type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
   type ReadingMeasure,
   type RegionVisibility,
   type SidebarMode,
@@ -93,7 +97,16 @@ const TOP_LEVEL_KEYS = new Set([
   'assets',
 ]);
 
-const PREVIEW_KEYS = new Set(['wireframe', 'swatches', 'previewImageUrl', 'previewAssetPath']);
+const PREVIEW_KEYS = new Set([
+  'wireframe',
+  'swatches',
+  'previewImageUrl',
+  'previewImages',
+  'previewImageSha256',
+  'previewAssetPath',
+]);
+const PREVIEW_VARIANT_KEY_SET = new Set<string>(GALLERY_PREVIEW_VARIANTS);
+const TRUSTED_PREVIEW_HOST_SET = new Set<string>(TRUSTED_GALLERY_PREVIEW_HOSTS);
 const SHAPES_KEYS = new Set(['profile', 'borderStyle', 'radiusOverrides']);
 const RADIUS_KEYS = new Set<TemplateRadiusTier>(['xs', 'sm', 'md', 'lg', 'xl']);
 const SPACING_KEYS = new Set<keyof TemplateSpacingOverrides>([
@@ -159,6 +172,8 @@ const TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[0-9.%\s,/]+\s*\))$/;
 const RELATIVE_ASSET_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
+const RASTER_IMAGE_EXT_RE = /\.(?:webp|png|jpe?g)$/i;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const INJECTION_RE =
   /(?:url\s*\(|@import|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|data\s*:\s*image\/svg\+xml|[;{}<>]|[\x00-\x1f\x7f])/i;
 
@@ -250,6 +265,29 @@ function isSafeAssetPath(value: unknown): value is string {
   return RELATIVE_ASSET_PATH_RE.test(trimmed);
 }
 
+function isSafePreviewRelativePath(value: unknown): value is string {
+  if (!isSafeAssetPath(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.includes(':') || /\s/.test(trimmed)) return false;
+  const segments = trimmed.split('/');
+  if (segments.some((seg) => !seg || seg.startsWith('.'))) return false;
+  return RASTER_IMAGE_EXT_RE.test(trimmed);
+}
+
+function isTrustedPreviewHttpsUrl(value: unknown): value is string {
+  if (!isSafeHttpsUrl(value)) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return TRUSTED_PREVIEW_HOST_SET.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isValidSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_RE.test(value.trim());
+}
+
 function isEnumValue<T extends string>(value: unknown, allowed: readonly T[]): value is T {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value);
 }
@@ -291,10 +329,43 @@ function validatePreview(raw: unknown, errors: string[]): TemplatePreviewDescrip
 
   let previewImageUrl: string | undefined;
   if (raw.previewImageUrl !== undefined) {
-    if (!isSafeHttpsUrl(raw.previewImageUrl)) {
-      errors.push('preview.previewImageUrl must be a safe https:// URL');
+    if (!isSafeHttpsUrl(raw.previewImageUrl) && !isSafePreviewRelativePath(raw.previewImageUrl)) {
+      errors.push(
+        'preview.previewImageUrl must be a safe https:// URL or relative raster image path'
+      );
     } else {
       previewImageUrl = raw.previewImageUrl.trim();
+    }
+  }
+
+  let previewImages: GalleryPreviewImagesMap | undefined;
+  if (raw.previewImages !== undefined) {
+    if (!isPlainObject(raw.previewImages)) {
+      errors.push('preview.previewImages must be an object');
+    } else {
+      checkObjectKeys(raw.previewImages, PREVIEW_VARIANT_KEY_SET, 'preview.previewImages', errors);
+      const cleanMap: GalleryPreviewImagesMap = {};
+      for (const variant of GALLERY_PREVIEW_VARIANTS) {
+        const entryVal = raw.previewImages[variant];
+        if (entryVal === undefined) continue;
+        if (!isTrustedPreviewHttpsUrl(entryVal) && !isSafePreviewRelativePath(entryVal)) {
+          errors.push(
+            `preview.previewImages.${variant} must be a trusted https:// URL or safe relative raster image path`
+          );
+        } else {
+          cleanMap[variant as GalleryPreviewVariant] = entryVal.trim();
+        }
+      }
+      previewImages = cleanMap;
+    }
+  }
+
+  let previewImageSha256: string | undefined;
+  if (raw.previewImageSha256 !== undefined) {
+    if (!isValidSha256Hex(raw.previewImageSha256)) {
+      errors.push('preview.previewImageSha256 must be a 64-character hexadecimal SHA-256 digest');
+    } else {
+      previewImageSha256 = raw.previewImageSha256.trim().toLowerCase();
     }
   }
 
@@ -313,6 +384,8 @@ function validatePreview(raw: unknown, errors: string[]): TemplatePreviewDescrip
       : 'split-islands',
     swatches,
     ...(previewImageUrl ? { previewImageUrl } : {}),
+    ...(previewImages !== undefined ? { previewImages } : {}),
+    ...(previewImageSha256 ? { previewImageSha256 } : {}),
     ...(previewAssetPath ? { previewAssetPath } : {}),
   };
 }

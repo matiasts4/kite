@@ -118,7 +118,9 @@ function parseLegacyActionString(action: string): NormalizedResult {
     return { ok: true, intent: { type: 'stage.open', stageId } };
   }
   if (action.startsWith('settings.open:')) {
-    return { ok: true, intent: { type: 'settings.open', tab: action.slice('settings.open:'.length) } };
+    const rawTab = action.slice('settings.open:'.length);
+    const tab = rawTab === 'customizations' ? 'layouts-mods' : rawTab;
+    return { ok: true, intent: { type: 'settings.open', tab } };
   }
   return fail('disallowed-intent', `Unsupported legacy mod action "${action}"`);
 }
@@ -158,7 +160,13 @@ export function validateAndNormalizeModIntent(input: ModIntent | unknown): Norma
       if (typeof input.tab !== 'string' || !SLUG_RE.test(input.tab)) {
         return fail('unsafe-payload', 'settings.open requires a valid tab slug');
       }
-      return { ok: true, intent: { type: 'settings.open', tab: input.tab } };
+      return {
+        ok: true,
+        intent: {
+          type: 'settings.open',
+          tab: input.tab === 'customizations' ? 'layouts-mods' : input.tab,
+        },
+      };
     case 'prompt.insert': {
       if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 4000 || /\x00/.test(input.text)) {
         return fail('unsafe-payload', 'prompt.insert requires non-empty text (<= 4000 chars, no null bytes)');

@@ -78,6 +78,31 @@ export const TEMPLATE_PREVIEW_WIREFRAMES = [
 ] as const;
 export type TemplatePreviewWireframe = (typeof TEMPLATE_PREVIEW_WIREFRAMES)[number];
 
+export const GALLERY_PREVIEW_VARIANTS = [
+  'default',
+  'thread',
+  'code',
+  'right-dock',
+  'sidebar',
+  'status-bar',
+] as const;
+export type GalleryPreviewVariant = (typeof GALLERY_PREVIEW_VARIANTS)[number];
+export type GalleryPreviewImagesMap = Partial<Record<GalleryPreviewVariant, string>>;
+
+export const TRUSTED_GALLERY_PREVIEW_HOSTS = [
+  'templates.kitecode.dev',
+  'cdn.kitecode.dev',
+  'releases.kitecode.dev',
+  'kitecode.dev',
+] as const;
+
+export function isGalleryPreviewVariant(value: unknown): value is GalleryPreviewVariant {
+  return (
+    typeof value === 'string' &&
+    (GALLERY_PREVIEW_VARIANTS as readonly string[]).includes(value)
+  );
+}
+
 export const CANONICAL_DOCK_PANEL_IDS: ReadonlySet<string> = new Set<string>(
   CANONICAL_DOCK_PANEL_LIST
 );
@@ -177,6 +202,8 @@ export interface TemplatePreviewDescriptor {
   wireframe: TemplatePreviewWireframe;
   swatches: string[];
   previewImageUrl?: string;
+  previewImages?: GalleryPreviewImagesMap;
+  previewImageSha256?: string;
   previewAssetPath?: string;
 }
 
@@ -313,7 +340,20 @@ export const KITE_TEMPLATE_JSON_SCHEMA = {
       properties: {
         wireframe: { type: 'string', enum: [...TEMPLATE_PREVIEW_WIREFRAMES] },
         swatches: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } },
-        previewImageUrl: { type: 'string', format: 'uri', pattern: '^https://' },
+        previewImageUrl: { type: 'string', minLength: 1, maxLength: 512 },
+        previewImages: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            default: { type: 'string', minLength: 1, maxLength: 512 },
+            thread: { type: 'string', minLength: 1, maxLength: 512 },
+            code: { type: 'string', minLength: 1, maxLength: 512 },
+            'right-dock': { type: 'string', minLength: 1, maxLength: 512 },
+            sidebar: { type: 'string', minLength: 1, maxLength: 512 },
+            'status-bar': { type: 'string', minLength: 1, maxLength: 512 },
+          },
+        },
+        previewImageSha256: { type: 'string', pattern: '^[0-9a-fA-F]{64}$' },
         previewAssetPath: { type: 'string', maxLength: 200 },
       },
     },

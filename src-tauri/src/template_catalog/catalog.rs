@@ -2,16 +2,17 @@
 
 use crate::plugin_runtime::catalog::is_newer_version;
 use crate::template_catalog::schema::{
-    is_valid_template_slug, validate_https_url, validate_safe_color, validate_safe_text,
-    validate_wireframe, TemplateWireframeDescriptor, DEFAULT_TEMPLATE_ID, MAX_PREVIEW_TAGS,
-    MAX_SWATCHES, SUPPORTED_TEMPLATE_SCHEMA_VERSIONS,
+    is_valid_template_slug, validate_https_url, validate_preview_image_ref,
+    validate_preview_image_sha256, validate_preview_images_map, validate_safe_color,
+    validate_safe_text, validate_wireframe, TemplateWireframeDescriptor, DEFAULT_TEMPLATE_ID,
+    MAX_PREVIEW_TAGS, MAX_SWATCHES, SUPPORTED_TEMPLATE_SCHEMA_VERSIONS,
 };
 use crate::template_catalog::store::{
     install_template_pack_bytes_at, list_installed_templates_at, normalize_sha256_hex,
     templates_dir, InstalledTemplateDto, TemplatePackKind, MAX_ARCHIVE_BYTES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -48,8 +49,12 @@ pub struct TemplateCatalogEntryDto {
     pub download_url: String,
     pub download_size_bytes: u64,
     pub sha256: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_images: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_sha256: Option<String>,
     pub wireframe: TemplateWireframeDescriptor,
     #[serde(default)]
     pub swatches: Vec<String>,
@@ -94,6 +99,10 @@ struct RawTemplateFeedEntry {
     sha256: String,
     #[serde(default)]
     preview_image_url: Option<String>,
+    #[serde(default)]
+    preview_images: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    preview_image_sha256: Option<String>,
     wireframe: TemplateWireframeDescriptor,
     #[serde(default)]
     swatches: Vec<String>,
@@ -422,15 +431,37 @@ fn validate_and_convert_feed_entry(
     let sha256 = normalize_sha256_hex(&raw.sha256)?;
     let download_url = resolve_entry_download_location(&raw.download_url, feed_base_dir)?;
 
-    if let Some(preview_url) = raw.preview_image_url.as_deref() {
-        validate_https_url("catalog.entry.previewImageUrl", preview_url)?;
-        if !is_trusted_https_url(preview_url) {
-            return Err(format!(
-                "Untrusted previewImageUrl origin '{preview_url}' for '{}'.",
-                raw.id
-            ));
+    let preview_image_url = match raw.preview_image_url.as_deref() {
+        Some(preview_url) => Some(validate_preview_image_ref(
+            "catalog.entry.previewImageUrl",
+            preview_url,
+            true,
+        )?),
+        None => None,
+    };
+    let preview_images = match raw.preview_images {
+        Some(map) => {
+            validate_preview_images_map("catalog.entry.previewImages", &map)?;
+            let mut normalized = BTreeMap::new();
+            for (k, v) in map {
+                let clean = validate_preview_image_ref(
+                    &format!("catalog.entry.previewImages.{k}"),
+                    &v,
+                    true,
+                )?;
+                normalized.insert(k, clean);
+            }
+            Some(normalized)
         }
-    }
+        None => None,
+    };
+    let preview_image_sha256 = match raw.preview_image_sha256.as_deref() {
+        Some(sha) => Some(validate_preview_image_sha256(
+            "catalog.entry.previewImageSha256",
+            sha,
+        )?),
+        None => None,
+    };
 
     validate_wireframe(&raw.wireframe)?;
     if raw.swatches.len() > MAX_SWATCHES {
@@ -465,7 +496,9 @@ fn validate_and_convert_feed_entry(
         download_url,
         download_size_bytes: raw.download_size_bytes,
         sha256,
-        preview_image_url: raw.preview_image_url,
+        preview_image_url,
+        preview_images,
+        preview_image_sha256,
         wireframe: raw.wireframe,
         swatches: raw.swatches,
         installed: is_installed,
@@ -479,6 +512,41 @@ pub const BUNDLED_OFFLINE_TEMPLATE_SOURCE: &str = "bundled://templates/catalog.j
 const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
   "schemaVersion": 1,
   "templates": [
+    {
+      "id": "agent-kanban",
+      "name": "Agent Board",
+      "version": "1.0.0",
+      "description": "Tablero Kanban de agentes en tiempo real con rail de iconos compacto, dock derecho al 34% para diffs, agentes y Show, y barra de estado.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "tags": ["kanban", "agents", "triage", "board", "icon-rail"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/agent-kanban.json",
+      "downloadSizeBytes": 4078,
+      "sha256": "df3f85af6cbc504aaf9d42d29b6c3dfbbe1d0eb7121b0b7543c9fbe8229f7226",
+      "wireframe": {
+        "sidebarPosition": "left",
+        "dockPosition": "right",
+        "surfaceStyle": "islands",
+        "stagePreset": "agent-board",
+        "stageArrangement": "single",
+        "readingMeasure": "fluid",
+        "statusBar": "visible",
+        "sidebarVariant": "compact-rail",
+        "sidebarMode": "icon-rail",
+        "sideDockSplit": false,
+        "bottomDrawerVisibility": "closed",
+        "dockRatioPct": 34,
+        "recommendedMods": ["approvals-triage", "agent-trail", "session-radar"],
+        "accent": "#38bdf8",
+        "surface": "#0b1120",
+        "ink": "#e2e8f0",
+        "muted": "#162033",
+        "palette": ["#0b1120", "#162033", "#38bdf8", "#e2e8f0"],
+        "badge": "Board"
+      },
+      "swatches": ["#0b1120", "#162033", "#38bdf8", "#818cf8", "#e2e8f0"]
+    },
     {
       "id": "code-cockpit",
       "name": "Code Cockpit",
@@ -549,6 +617,41 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "swatches": ["#0e0b16", "#181326", "#a855f7", "#c084fc", "#f5f3ff"]
     },
     {
+      "id": "ide-workbench",
+      "name": "IDE Workbench",
+      "version": "1.0.0",
+      "description": "Espacio IDE completo con explorador de archivos primero de 256 px, vista dividida en paralelo, drawer inferior abierto y dock derecho al 28%.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "tags": ["ide", "files-first", "split-pair", "terminal", "workbench"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/ide-workbench.json",
+      "downloadSizeBytes": 4300,
+      "sha256": "917c2483377f1455dc8294a58f4da48fe756aa30385d375f30cffd464927eec8",
+      "wireframe": {
+        "sidebarPosition": "left",
+        "dockPosition": "right",
+        "surfaceStyle": "flush-ide",
+        "stagePreset": "default",
+        "stageArrangement": "split-pair",
+        "readingMeasure": "fluid",
+        "statusBar": "visible",
+        "sidebarVariant": "full",
+        "sidebarMode": "files-first",
+        "sideDockSplit": false,
+        "bottomDrawerVisibility": "open",
+        "dockRatioPct": 28,
+        "recommendedMods": ["scripts-runner", "git-timeline", "local-ports-watcher"],
+        "accent": "#34d399",
+        "surface": "#0b1412",
+        "ink": "#ecfdf5",
+        "muted": "#142420",
+        "palette": ["#0b1412", "#142420", "#34d399", "#ecfdf5"],
+        "badge": "IDE"
+      },
+      "swatches": ["#0b1412", "#142420", "#34d399", "#6ee7b7", "#ecfdf5"]
+    },
+    {
       "id": "mission-control",
       "name": "Mission Control",
       "version": "2.0.0",
@@ -616,6 +719,41 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "badge": "Plans"
       },
       "swatches": ["#12100e", "#1d1916", "#e07a5f", "#f2cc8f", "#f5efe6"]
+    },
+    {
+      "id": "review-studio",
+      "name": "Review Studio",
+      "version": "1.0.0",
+      "description": "Estudio de revisión centrado en diffs con bandeja de triaje, dock derecho al 34% para agentes, Show y archivos, y tira inferior desplegable.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "tags": ["review", "diffs", "triage", "studio", "show"],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/review-studio.json",
+      "downloadSizeBytes": 4165,
+      "sha256": "82819fdb1a2bd60ad520c78f08d41cc95d863c3795f0e40d2a3a94bafba52ec9",
+      "wireframe": {
+        "sidebarPosition": "left",
+        "dockPosition": "right",
+        "surfaceStyle": "editorial-minimal",
+        "stagePreset": "review-studio",
+        "stageArrangement": "single",
+        "readingMeasure": "fluid",
+        "statusBar": "visible",
+        "sidebarVariant": "full",
+        "sidebarMode": "triage-inbox",
+        "sideDockSplit": false,
+        "bottomDrawerVisibility": "peek-strip",
+        "dockRatioPct": 34,
+        "recommendedMods": ["git-timeline", "quality-gate-pulse", "prompt-deck"],
+        "accent": "#f59e0b",
+        "surface": "#14110b",
+        "ink": "#fef3c7",
+        "muted": "#211b12",
+        "palette": ["#14110b", "#211b12", "#f59e0b", "#fef3c7"],
+        "badge": "Studio"
+      },
+      "swatches": ["#14110b", "#211b12", "#f59e0b", "#fbbf24", "#fef3c7"]
     },
     {
       "id": "swarm-deck",

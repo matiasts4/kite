@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 2,
+  "id": "session-radar",
+  "name": "Radar de Sesión y Cuotas",
+  "version": "1.0.0",
+  "description": "Tablero interactivo de presión de contexto, margen de cuotas por proveedor, tendencia de actividad y compactación rápida /compact.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["cuotas", "contexto", "radar", "sesion", "compactar"],
+  "iconName": "gauge",
+  "allowedRegions": ["right-dock", "sidebar.footer-slot", "status-bar", "thread-row.badge"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "sidebar.footer-slot", "status-bar", "thread-row.badge"],
+  "defaultSlots": ["right-dock", "status-bar"],
+  "dataSources": ["quotas", "threads", "workspace"],
+  "dataSlices": ["quotas", "threads", "session"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "alertThresholdPct",
+      "label": "Umbral de alerta (%)",
+      "description": "Porcentaje de contexto o cuota que activa el tono de advertencia.",
+      "kind": "number",
+      "defaultValue": 80,
+      "min": 50,
+      "max": 95,
+      "step": 5,
+      "scope": "global"
+    },
+    {
+      "key": "compactViewInFooter",
+      "label": "Modo compacto en footer",
+      "description": "Reduce la altura de las barras cuando se monta en el pie de la sidebar.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "session-quota-meter",
+      "kind": "progress-meter",
+      "label": "Margen de cuota",
+      "dataKey": "quotas.summaryPct",
+      "secondaryDataKey": "quotas.activeLabel",
+      "tone": "ok",
+      "toneRules": [
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "danger" }, "tone": "danger" },
+        { "when": { "key": "quotas.statusTone", "op": "eq", "value": "warn" }, "tone": "warn" }
+      ],
+      "action": "panel.open:quotas",
+      "actionLabel": "Cuotas",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "session-activity-sparkline",
+      "kind": "sparkline",
+      "label": "Ritmo de sesión",
+      "dataKey": "quotas.summaryPct",
+      "itemsSource": "threads",
+      "seriesKey": "threads.contextPct",
+      "tone": "accent",
+      "action": "panel.open:quotas",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "sidebar.footer-slot"]
+    },
+    {
+      "id": "session-compact-action",
+      "kind": "action-bar",
+      "label": "Compactar hilo",
+      "tone": "warn",
+      "intent": { "type": "prompt.insert", "text": "/compact" },
+      "actionLabel": "/compact",
+      "compactInStatusBar": true
+    }
+  ]
+}

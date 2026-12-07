@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 2,
+  "id": "scripts-runner",
+  "name": "Ejecutor de Scripts",
+  "version": "1.0.0",
+  "description": "Detecta scripts de package.json, Cargo.toml y Makefile para ejecutarlos en terminal o pedirle al agente que los depure en un clic.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["scripts", "npm", "cargo", "makefile", "terminal"],
+  "iconName": "flame",
+  "allowedRegions": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "composer.toolbar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "composer.toolbar"],
+  "defaultSlots": ["right-dock", "sidebar.mod-dock"],
+  "dataSources": ["workspace", "tasks"],
+  "dataSlices": ["tasks", "session"],
+  "defaultScope": "workspace",
+  "configSchema": [
+    {
+      "key": "showCargoTargets",
+      "label": "Incluir targets de Cargo",
+      "description": "Lista binarios y scripts detectados en Cargo.toml junto a los de package.json.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "workspace"
+    },
+    {
+      "key": "defaultRunner",
+      "label": "Filtro inicial",
+      "description": "Categoría mostrada por defecto al abrir el ejecutor.",
+      "kind": "enum",
+      "defaultValue": "all",
+      "options": [
+        { "value": "all", "label": "Todos" },
+        { "value": "npm", "label": "npm" },
+        { "value": "cargo", "label": "Cargo" }
+      ],
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "scripts-workspace-pill",
+      "kind": "status-pill",
+      "label": "Scripts del proyecto",
+      "dataKey": "workspace.name",
+      "secondaryDataKey": "tasks.pendingCount",
+      "tone": "accent",
+      "action": "panel.open:terminal",
+      "actionLabel": "Terminal",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "scripts-debug-action",
+      "kind": "action-bar",
+      "label": "Depurar script con agente",
+      "tone": "neutral",
+      "intent": {
+        "type": "prompt.insert",
+        "text": "Ejecuta los scripts relevantes del workspace y depura cualquier error encontrado."
+      },
+      "actionLabel": "Pedir al agente",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "composer.toolbar"]
+    }
+  ]
+}

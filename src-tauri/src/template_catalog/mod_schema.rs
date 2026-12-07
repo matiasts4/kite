@@ -1,11 +1,13 @@
 //! Strict data-only `KiteModManifest` (schemaVersion: 1 | 2) parser and security validator.
 
 use crate::template_catalog::schema::{
-    contains_unsafe_injection, is_valid_strict_slug, validate_safe_text, DEFAULT_TEMPLATE_ID,
+    contains_unsafe_injection, is_valid_strict_slug, validate_preview_image_ref,
+    validate_preview_image_sha256, validate_preview_images_map, validate_safe_text,
+    DEFAULT_TEMPLATE_ID,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const MOD_SCHEMA_VERSION: u32 = 1;
 pub const MOD_SCHEMA_VERSION_V2: u32 = 2;
@@ -521,6 +523,12 @@ pub struct KiteModManifest {
     pub config_schema: Vec<ModConfigField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_scope: Option<ModConfigScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_images: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1463,6 +1471,16 @@ pub fn validate_mod_manifest(manifest: &KiteModManifest) -> Result<(), String> {
                 );
             }
         }
+    }
+
+    if let Some(url) = manifest.preview_image_url.as_deref() {
+        validate_preview_image_ref("previewImageUrl", url, true)?;
+    }
+    if let Some(images) = manifest.preview_images.as_ref() {
+        validate_preview_images_map("previewImages", images)?;
+    }
+    if let Some(sha) = manifest.preview_image_sha256.as_deref() {
+        validate_preview_image_sha256("previewImageSha256", sha)?;
     }
 
     Ok(())

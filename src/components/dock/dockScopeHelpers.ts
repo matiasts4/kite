@@ -563,3 +563,41 @@ export function applyCloseBottomDrawerTab(prev: DockScopeState, tabId: string): 
     bottomDrawerActiveTabId: nextActive,
   };
 }
+
+/** Returns terminal sessionIds currently visible inside a dock scope (RightDock primary/split + BottomDrawer). */
+export function collectVisibleDockTerminalSessionIds(state: DockScopeState): string[] {
+  const ids: string[] = [];
+  if (state.visible) {
+    const activeTab = state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
+    if (activeTab?.kind === 'terminal' && activeTab.terminalSessionId) {
+      ids.push(activeTab.terminalSessionId);
+    }
+    if (state.sideDockSplit.enabled) {
+      const secondaryCandidates = state.tabs.filter((t) => t.id !== activeTab?.id);
+      const secondaryTab =
+        secondaryCandidates.find((t) => t.id === state.sideDockSplit.secondaryTabId) ??
+        secondaryCandidates[0] ??
+        null;
+      if (
+        secondaryTab?.kind === 'terminal' &&
+        secondaryTab.terminalSessionId &&
+        !ids.includes(secondaryTab.terminalSessionId)
+      ) {
+        ids.push(secondaryTab.terminalSessionId);
+      }
+    }
+  }
+  if (state.bottomDrawerVisibility === 'open') {
+    const bottomActive =
+      state.bottomDrawerTabs.find((t) => t.id === state.bottomDrawerActiveTabId) ??
+      state.bottomDrawerTabs[0];
+    if (
+      bottomActive?.kind === 'terminal' &&
+      bottomActive.terminalSessionId &&
+      !ids.includes(bottomActive.terminalSessionId)
+    ) {
+      ids.push(bottomActive.terminalSessionId);
+    }
+  }
+  return ids;
+}

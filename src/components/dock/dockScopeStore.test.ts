@@ -18,6 +18,7 @@ import {
   updateDockScopeFiles,
   updateDockScopeDiffs,
   deleteDockScopeState,
+  rebindDockScopeState,
   openOrCreateDockTerminalTab,
   updateDockTerminalTab,
   subscribeDockScopeRemovals,
@@ -464,5 +465,27 @@ describe('dockScopeStore', () => {
     expect(getDockScopeState(scopeA).tabs.map((t) => t.id)).toEqual(['agents', 'files']);
     expect(getDockScopeState(scopeA).activeTabId).toBe('files');
     expect(getDockScopeState(scopeA).bottomDrawerVisibility).toBe('closed');
+  });
+
+  it('rebinds ephemeral draft dock scope visibility, tabs, width, and runtime snapshots to the materialized thread scope', () => {
+    const draftScope = resolveDockScopeKey('chat', 'draft-99');
+    const realScope = resolveDockScopeKey('chat', 't-real-99');
+
+    setDockScopeVisible(draftScope, true);
+    ensureDockScopeTab(
+      draftScope,
+      { id: 'sidecar:swarm/swarm_board', kind: 'sidecar', sidecarId: 'swarm/swarm_board', title: 'Swarm' },
+      { activate: true, openDock: true }
+    );
+    setDockScopeWidth(draftScope, 520, 1366);
+
+    const moved = rebindDockScopeState(draftScope, realScope);
+    expect(moved).toBe(true);
+    const realState = getDockScopeState(realScope);
+    expect(realState.visible).toBe(true);
+    expect(realState.activeTabId).toBe('sidecar:swarm/swarm_board');
+    expect(realState.tabs.some((t) => t.id === 'sidecar:swarm/swarm_board')).toBe(true);
+    expect(realState.width).toBe(520);
+    expect(getDockScopeState(draftScope).visible).toBe(false);
   });
 });

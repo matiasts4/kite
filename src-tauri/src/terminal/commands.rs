@@ -20,6 +20,27 @@ use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+fn instance_effective_engine(inst: &TerminalInstance) -> (String, bool) {
+    let fallback_shell = inst.fallback_shell;
+    if fallback_shell || is_generic_shell_engine(&inst.engine) {
+        let child_agent = inst
+            .detected_agent_engine
+            .lock()
+            .ok()
+            .and_then(|d| d.clone());
+        let effective = child_agent.unwrap_or_else(|| {
+            if fallback_shell {
+                "powershell".to_string()
+            } else {
+                inst.engine.clone()
+            }
+        });
+        (effective, fallback_shell)
+    } else {
+        (canonical_agent_engine(&inst.engine), false)
+    }
+}
+
 fn update_instance_geometry_and_metadata(
     inst: &TerminalInstance,
     workspace_id: Option<&str>,
@@ -95,6 +116,8 @@ pub fn start_terminal_sync(request: serde_json::Value) -> serde_json::Value {
                 "rootPid": res.get("rootPid").cloned().unwrap_or(serde_json::Value::Null),
                 "spawnedAtUnixMs": res.get("spawnedAtUnixMs").cloned().unwrap_or(serde_json::Value::Null),
                 "channelId": res.get("channelId").cloned().unwrap_or(serde_json::Value::Null),
+                "effectiveEngine": res.get("effectiveEngine").cloned().unwrap_or(serde_json::Value::Null),
+                "fallbackShell": res.get("fallbackShell").cloned().unwrap_or(serde_json::Value::Bool(false)),
             });
         }
         // The daemon did not answer: fall back to an in-process spawn.
@@ -194,12 +217,13 @@ pub fn start_terminal_local_sync(request: serde_json::Value) -> serde_json::Valu
                 rows,
             );
             let sb = snapshot_scrollback_for_attach(&session_id, inst, preserve_unread_buffer);
-            Some((sb, inst.root_pid, inst.spawned_at_unix_ms))
+            let (effective_engine, fallback_shell) = instance_effective_engine(inst);
+            Some((sb, inst.root_pid, inst.spawned_at_unix_ms, effective_engine, fallback_shell))
         } else {
             None
         }
     };
-    if let Some((sb, root_pid, spawned_at_unix_ms)) = existing_scrollback {
+    if let Some((sb, root_pid, spawned_at_unix_ms, effective_engine, fallback_shell)) = existing_scrollback {
         capture_terminal_lifecycle(
             &session_id,
             true,
@@ -214,7 +238,9 @@ pub fn start_terminal_local_sync(request: serde_json::Value) -> serde_json::Valu
             "host": { "backend": "conpty", "buildNumber": 22631 },
             "restore": { "kind": "reattached" },
             "rootPid": root_pid,
-            "spawnedAtUnixMs": spawned_at_unix_ms
+            "spawnedAtUnixMs": spawned_at_unix_ms,
+            "effectiveEngine": effective_engine,
+            "fallbackShell": fallback_shell
         });
     }
 
@@ -289,14 +315,16 @@ pub fn start_terminal_local_sync(request: serde_json::Value) -> serde_json::Valu
         disk_scrollback_bytes.as_ref().map(Vec::len),
     );
 
-    let (root_pid, spawned_at_unix_ms) = get_terminals()
+    let (root_pid, spawned_at_unix_ms, effective_engine, fallback_shell) = get_terminals()
         .lock()
         .ok()
         .and_then(|map| {
-            map.get(&session_id)
-                .map(|inst| (inst.root_pid, inst.spawned_at_unix_ms))
+            map.get(&session_id).map(|inst| {
+                let (eff, fb) = instance_effective_engine(inst);
+                (inst.root_pid, inst.spawned_at_unix_ms, eff, fb)
+            })
         })
-        .unwrap_or((0, now_unix_ms()));
+        .unwrap_or_else(|| (0, now_unix_ms(), engine.to_string(), false));
 
     serde_json::json!({
         "sessionId": session_id,
@@ -305,7 +333,9 @@ pub fn start_terminal_local_sync(request: serde_json::Value) -> serde_json::Valu
         "host": { "backend": "conpty", "buildNumber": 22631 },
         "restore": { "kind": "startedFresh", "reason": "noConversation" },
         "rootPid": root_pid,
-        "spawnedAtUnixMs": spawned_at_unix_ms
+        "spawnedAtUnixMs": spawned_at_unix_ms,
+        "effectiveEngine": effective_engine,
+        "fallbackShell": fallback_shell
     })
 }
 
@@ -348,6 +378,8 @@ pub fn attach_terminal_sync(request: serde_json::Value) -> serde_json::Value {
                 "channelId": res.get("channelId").cloned().unwrap_or(serde_json::Value::Null),
                 "rootPid": res.get("rootPid").cloned().unwrap_or(serde_json::Value::Null),
                 "exited": exited,
+                "effectiveEngine": res.get("effectiveEngine").cloned().unwrap_or(serde_json::Value::Null),
+                "fallbackShell": res.get("fallbackShell").cloned().unwrap_or(serde_json::Value::Bool(false)),
                 "host": { "backend": "conpty", "buildNumber": 22631 },
                 "restore": { "kind": if attached_to_existing { "reattached" } else { "restoredFromDisk" } },
             });
@@ -615,11 +647,19 @@ pub fn attach_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
         scrollback_byte_len,
     );
 
+    let (effective_engine, fallback_shell) = get_terminals()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session_id).map(|inst| instance_effective_engine(inst)))
+        .unwrap_or_else(|| (requested_engine.unwrap_or("powershell").to_string(), false));
+
     serde_json::json!({
         "sessionId": session_id,
         "attachedToExisting": attached_to_existing,
         "scrollbackBase64": scrollback_base64,
         "screenSeed": screen_seed.is_some(),
+        "effectiveEngine": effective_engine,
+        "fallbackShell": fallback_shell,
         "host": { "backend": "conpty", "buildNumber": 22631 },
         "restore": { "kind": if attached_to_existing { "reattached" } else { "restoredFromDisk" } }
     })

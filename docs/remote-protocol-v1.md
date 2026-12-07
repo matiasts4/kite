@@ -86,6 +86,54 @@ Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`).
 - **`416 Range Not Satisfiable`**: Returned for unsatisfiable byte ranges when `Range` is evaluated, including `Content-Range: bytes */<total>`, `Accept-Ranges: bytes`, `ETag: "<sha256>"`, and `X-Kite-Apk-Sha256: <sha256>`.
 - **`404 Not Found`**: No published mobile APK manifest or binary is available.
 
+### `GET /api/v1/workspace/file/preview` & `GET | HEAD /api/v1/workspace/file/raw`
+Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Query: `?path=<encodedPath>[&workspaceId=<id>][&relativeTo=<encodedPath>]`.
+- Resolves Markdown (`.md`, `.markdown`, `.mdx`, up to 1 MiB) and raster images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, up to `15 MiB`) inside registered workspace roots and allowed Kite directories.
+- Raster images stored in thread-scoped `chat-attachments/<threadId>/<resourceId>/` and Kite QA/browser screenshot artifact directories (`%TEMP%/kite-android-qa`, `kite-browser-qa`, `kite-qa`, `screenshots`, `browser-screenshots`, `qa-artifacts`) resolve with strict canonical path containment and are strictly **image-only** (non-image files inside attachment/artifact directories return `415 Unsupported Media Type`; path traversal returns `400 Bad Request`; > `15 MiB` returns `413 Payload Too Large`).
+- Raw streams return `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Accept-Ranges: bytes`, and `Cache-Control: private, max-age=30`.
+
+### `POST /api/v1/threads/:id/attachments`
+Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Maximum JSON request body: `15 MiB` (decoded binary cap: `10 MiB`).
+- `:id` must match `[A-Za-z0-9_-]{1,80}` (`400 Bad Request` otherwise).
+- Request JSON:
+  ```json
+  {
+    "displayName": "capture.png",
+    "mimeType": "image/png",
+    "dataBase64": "<raw-base64-or-data-url>"
+  }
+  ```
+- Supported MIME types: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/bmp`, `text/plain` (`415 Unsupported Media Type` otherwise).
+- Responses:
+  - `200 OK`:
+    ```json
+    {
+      "ok": true,
+      "attachment": {
+        "resourceId": "uuid-v4",
+        "displayName": "capture.png",
+        "isDirectory": false,
+        "byteSize": 48210,
+        "mimeType": "image/png",
+        "path": "C:\\Users\\...\\chat-attachments\\<threadId>\\<resourceId>\\capture.png"
+      }
+    }
+    ```
+  - `400 Bad Request`: Invalid `threadId`, malformed JSON, or invalid base64.
+  - `401 Unauthorized`: Missing, invalid, or revoked device token.
+  - `413 Payload Too Large`: JSON or decoded payload exceeds the `10 MiB` binary limit.
+  - `415 Unsupported Media Type`: Disallowed MIME type.
+
+### `GET /__kite_preview__/open?session=<previewSessionToken>` & Authenticated Root Reverse Proxy (`/*`)
+Supports live local web preview over LAN and Tailscale without exposing the session token in visible URLs:
+- `GET /__kite_preview__/open?session=<token>`: validates an active, device-bound 64-hex preview session token (30m TTL).
+  - Valid token -> `302 Found` with `Location: /`, `Set-Cookie: kite_preview_session=<token>; Path=/; HttpOnly; SameSite=Lax`, and `Cache-Control: no-store`.
+  - Missing/invalid/expired/revoked token -> `401 Unauthorized` with `Cache-Control: no-store`.
+- Any HTTP request (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, body cap `16 MiB`) whose path is **not** a reserved Kite Remote control endpoint AND carries a valid `Cookie: kite_preview_session=<token>` is reverse-proxied strictly to `http://127.0.0.1:<validatedPort><path><query>`:
+  - **Reserved control routes (never proxied)**: `/__kite_preview__/*`, `/ws`, `/ws/*`, `/api/v1/health`, `/api/v1/session`, `/api/v1/pair`, `/api/v1/mobile/*`, `/api/v1/workspace/*`, `/api/v1/threads/*` (enforced after percent-decoding and lexical normalization).
+  - **Security guardrails**: target strictly `127.0.0.1:<validatedPort>` (zero SSRF), strips hop-by-hop headers, rewrites `Host: 127.0.0.1:<port>`, strips `kite_preview_session` from forwarded upstream `Cookie` headers, blocks upstream `Set-Cookie` from overwriting `kite_preview_session`, and rewrites upstream loopback `Location` redirects (`http://localhost:<port>/...`, `http://127.0.0.1:<port>/...`, `http://[::1]:<port>/...`) back to relative `/...`.
+  - Requests without a valid `kite_preview_session` cookie are never proxied (`401 Unauthorized` for invalid/expired cookie, `404 Not Found` when absent).
+
 ---
 
 ## 3. WebSocket Endpoint (`/ws`)
@@ -158,7 +206,7 @@ Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`).
   - Each `ThreadSummary` includes `revision` (`string | number | null`) and `itemCount` (`number`) so remote clients can detect transcript changes without reloading full payloads.
 - **`thread.load`** `{ "threadId": string, "agentId"?: string, "subscribe"?: boolean, "knownRevision"?: string | number }` -> Full projected `ExtendedChatThread` JSON, OR `{ "notModified": true, "threadId": string, "revision": string | number }` when `knownRevision` matches the thread's current revision (auto-subscribes caller to live updates if active or when `subscribe: true` in both cases).
 - **`thread.create`** `{ "kind": "general" | "agent", "workspaceId"?: string, "provider"?: string, "agentId"?: string, "model"?: string, "mode"?: string, "plan"?: boolean }` -> Created `ExtendedChatThread` JSON
-- **`thread.send`** `{ "threadId": string, "prompt": string, "agentId"?: string, "provider"?: string, "model"?: string, "mode"?: string, "plan"?: boolean, "clientMessageId"?: string }` -> Starts turn via `start_chat_turn` / `start_agent_chat_turn`, auto-subscribes caller to `threadId`, returns `{ "schemaVersion": 1, "runId": string, "thread": ExtendedChatThread, "clientMessageId"?: string }`
+- **`thread.send`** `{ "threadId": string, "prompt"?: string, "attachments"?: StagedAttachmentPayload[], "attachmentIds"?: string[], "agentId"?: string, "provider"?: string, "model"?: string, "mode"?: string, "plan"?: boolean, "clientMessageId"?: string }` -> Starts turn via `start_chat_turn` / `start_agent_chat_turn`, auto-subscribes caller to `threadId`, returns `{ "schemaVersion": 1, "runId": string, "thread": ExtendedChatThread, "clientMessageId"?: string }`. `prompt` may be empty (`""`) when `attachments` or `attachmentIds` is non-empty; staged attachments appear on the resulting user `ChatItem.attachments`.
 - **`thread.cancel`** `{ "threadId": string, "agentId"?: string }` -> `{ "ok": true, "threadId": string }`
 - **`thread.configure`** `{ "threadId": string, "provider"?: string, "model"?: string, "mode"?: string, "plan"?: boolean, "effort"?: string }` -> Updated `ExtendedChatThread` JSON
 - **`thread.approve`** `{ "threadId": string, "approvalId"?: string, "requestId"?: string, "decision": "allowOnce" | "allowForSession" | "alwaysAllow" | "deny" | "denyAndStop" }` -> Updated `ExtendedChatThread` JSON
@@ -198,6 +246,25 @@ Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`).
 - **`voice.realtime.audio`** `{ "pcm16Base64": string, "sampleRate": number }` -> `{ "ok": boolean }`
 - **`voice.realtime.truncate`** `{ "itemId": string, "audioEndMs": number }` -> `{ "ok": boolean }`
 - **`voice.realtime.stop`** `{}` -> `{ "ok": boolean }`
+
+### Local Web Preview
+- **`preview.servers`** `{ "extraPorts"?: number[] }` -> `{ "servers": Array<{ "url": string, "host": string, "port": number, "source": string, "frameworkHint": string | null, "titleHint": string | null, "reachable": boolean }> }`
+  - Discovers active loopback HTTP dev servers across `COMMON_DEV_PORTS`, open Desktop browser surfaces, and optional `extraPorts` (excluding privileged ports `< 1024`, non-HTTP ports, and Kite Remote's own gateway port).
+- **`preview.start`** `{ "port": number, "workspaceId"?: string }` ->
+  ```json
+  {
+    "sessionId": "uuid-v4",
+    "token": "64-hex-char-token",
+    "port": 5173,
+    "frameworkHint": "Vite",
+    "titleHint": "My App",
+    "bootstrapPath": "/__kite_preview__/open?session=<token>",
+    "cookieName": "kite_preview_session",
+    "expiresAtUnixMs": 1791772000000
+  }
+  ```
+  - Validates that `port` is an active discovered loopback HTTP server (`>= 1024`, not Kite Remote's own port). Bounded to 8 active sessions per gateway, 30-minute TTL, bound to the calling `deviceId`, and auto-revoked on `preview.stop` or device revocation.
+- **`preview.stop`** `{ "sessionId": string }` -> `{ "ok": true, "sessionId": string, "stopped": boolean }`
 
 ---
 

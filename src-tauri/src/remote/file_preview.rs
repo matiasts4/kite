@@ -324,16 +324,36 @@ fn resolve_preview_file_inner(
         }
     }
 
-    // 3. Allowed non-workspace roots (`roaming_app_dir`, `temp_dir`, `$HOME/.kite`, `$HOME/.gemini/antigravity/brain`, `$HOME/.gemini/antigravity-cli/brain`).
+    // 3. Allowed image-only attachment/QA artifact roots and broader non-workspace roots.
     if is_abs {
+        for canon_artifact in allowed_image_only_artifact_roots() {
+            if let Some(canon_file) = verify_contained_file(&canon_artifact, candidate_path) {
+                return build_resolved_file(None, None, canon_file);
+            }
+        }
         for canon_allowed in allowed_non_workspace_roots() {
             if let Some(canon_file) = verify_contained_file(&canon_allowed, candidate_path) {
                 return build_resolved_file(None, None, canon_file);
             }
         }
-    } else if let Some(ref rt) = clean_rel_to {
-        if let Some(found) = resolve_relative_to_allowed_non_workspace(&clean, rt)? {
-            return build_resolved_file(None, None, found);
+    } else {
+        let normalized_rel = clean.replace('\\', "/");
+        let trimmed_rel = normalized_rel.trim_start_matches("./").trim_start_matches('/');
+        if let Some(sub) = trimmed_rel.strip_prefix("chat-attachments/") {
+            if !sub.is_empty() {
+                for canon_att_root in chat_attachment_roots() {
+                    if let Some(canon_file) =
+                        lexical_resolve_inside_root(&canon_att_root, Path::new(""), Path::new(sub))?
+                    {
+                        return build_resolved_file(None, None, canon_file);
+                    }
+                }
+            }
+        }
+        if let Some(ref rt) = clean_rel_to {
+            if let Some(found) = resolve_relative_to_allowed_non_workspace(&clean, rt)? {
+                return build_resolved_file(None, None, found);
+            }
         }
     }
 
@@ -535,6 +555,12 @@ fn build_resolved_file(
 ) -> Result<ResolvedRawFile, PreviewResolveError> {
     // Defense in depth: verify the canonicalized file extension is allowlisted.
     let (kind, mime_type) = classify_preview_extension(&canon_file)?;
+    if kind != PreviewKind::Image && is_under_image_only_artifact_root(&canon_file) {
+        return Err(PreviewResolveError::UnsupportedFileType(
+            "Only raster image files can be served from attachment and QA artifact directories."
+                .to_string(),
+        ));
+    }
     let meta = std::fs::metadata(&canon_file)
         .map_err(|e| PreviewResolveError::NotFound(format!("Unable to inspect file: {e}")))?;
     if !meta.is_file() {
@@ -652,24 +678,80 @@ fn dfs_find_in_workspace(canon_root: &Path, clean_candidate: &str) -> Option<Pat
     ci_fallback
 }
 
+fn push_canon_dir(roots: &mut Vec<PathBuf>, p: PathBuf) {
+    if let Ok(canon) = p.canonicalize() {
+        if canon.is_dir() && !roots.contains(&canon) {
+            roots.push(canon);
+        }
+    }
+}
+
+fn chat_attachment_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let app_folder = crate::persist::app_data_folder();
+    push_canon_dir(
+        &mut roots,
+        crate::chat::utils::user_roaming_appdata_dir()
+            .join(&app_folder)
+            .join("chat-attachments"),
+    );
+    push_canon_dir(
+        &mut roots,
+        crate::persist::roaming_app_dir().join("chat-attachments"),
+    );
+    roots
+}
+
+fn allowed_image_only_artifact_roots() -> Vec<PathBuf> {
+    let mut roots = chat_attachment_roots();
+    let temp = std::env::temp_dir();
+    for sub in ["kite-android-qa", "kite-browser-qa", "kite-qa"] {
+        push_canon_dir(&mut roots, temp.join(sub));
+    }
+    let roaming = crate::persist::roaming_app_dir();
+    let user_roaming = crate::chat::utils::user_roaming_appdata_dir()
+        .join(crate::persist::app_data_folder());
+    for sub in ["screenshots", "browser-screenshots", "qa-artifacts"] {
+        push_canon_dir(&mut roots, roaming.join(sub));
+        push_canon_dir(&mut roots, user_roaming.join(sub));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            let kite_home = PathBuf::from(trimmed).join(".kite");
+            push_canon_dir(&mut roots, kite_home.join("screenshots"));
+            push_canon_dir(&mut roots, kite_home.join("qa-artifacts"));
+        }
+    }
+    roots
+}
+
+fn is_under_image_only_artifact_root(canon_file: &Path) -> bool {
+    allowed_image_only_artifact_roots()
+        .iter()
+        .any(|root| canon_file.starts_with(root))
+}
+
 fn allowed_non_workspace_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    let mut push_canon = |p: PathBuf| {
-        if let Ok(canon) = p.canonicalize() {
-            if canon.is_dir() && !roots.contains(&canon) {
-                roots.push(canon);
-            }
-        }
-    };
-    push_canon(crate::persist::roaming_app_dir());
-    push_canon(std::env::temp_dir());
+    push_canon_dir(&mut roots, crate::persist::roaming_app_dir());
+    push_canon_dir(&mut roots, std::env::temp_dir());
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let trimmed = home.trim();
         if !trimmed.is_empty() {
             let home_path = PathBuf::from(trimmed);
-            push_canon(home_path.join(".kite"));
-            push_canon(home_path.join(".gemini").join("antigravity").join("brain"));
-            push_canon(home_path.join(".gemini").join("antigravity-cli").join("brain"));
+            push_canon_dir(&mut roots, home_path.join(".kite"));
+            push_canon_dir(
+                &mut roots,
+                home_path.join(".gemini").join("antigravity").join("brain"),
+            );
+            push_canon_dir(
+                &mut roots,
+                home_path
+                    .join(".gemini")
+                    .join("antigravity-cli")
+                    .join("brain"),
+            );
         }
     }
     roots
@@ -918,7 +1000,7 @@ fn metadata_modified_ms(meta: &Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-fn plain_path(path: &Path) -> String {
+pub(crate) fn plain_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")

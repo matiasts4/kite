@@ -240,10 +240,10 @@ pub fn report_terminal_agent_detected_local(request: serde_json::Value) -> serde
         map.get(session_id).cloned()
     };
     if let Some(inst) = instance {
-        // If this terminal instance is a generic shell (e.g. powershell, cmd, bash, terminal),
-        // we must not blindly trust stdout text scraping unless an actual child agent process
-        // is running under this shell.
-        if crate::session_resolver::is_generic_shell_engine(&inst.engine) {
+        // If this terminal instance is a generic shell (e.g. powershell, cmd, bash, terminal,
+        // or a missing-CLI fallback shell), we must not blindly trust stdout text scraping unless
+        // an actual child agent process is running under this shell.
+        if inst.fallback_shell || crate::session_resolver::is_generic_shell_engine(&inst.engine) {
             let root_pid = inst.child.lock().ok().and_then(|c| c.process_id());
             let has_child_agent = root_pid.and_then(crate::session_resolver::detect_child_agent_in_shell);
             if has_child_agent.as_deref() != Some(canonical.as_str()) && has_child_agent.is_none() {
@@ -260,4 +260,64 @@ pub fn report_terminal_agent_detected_local(request: serde_json::Value) -> serde
         let _ = crate::terminal::try_bind_provider_session_id(session_id, &inst);
     }
     serde_json::Value::Null
+}
+
+pub fn probe_terminal_child_agent(request: serde_json::Value) -> serde_json::Value {
+    let req = request.get("request").unwrap_or(&request);
+    let session_id = req.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+    if should_proxy_to_core_daemon(session_id) {
+        if let Ok(res) = crate::core_daemon::send_core_daemon_rpc(
+            "session.probe_child_agent",
+            Some(req.clone()),
+        ) {
+            return res;
+        }
+    }
+    probe_terminal_child_agent_local(request)
+}
+
+pub fn probe_terminal_child_agent_local(request: serde_json::Value) -> serde_json::Value {
+    let req = request.get("request").unwrap_or(&request);
+    let session_id = req.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+    if session_id.is_empty() {
+        return serde_json::json!({
+            "found": false,
+            "isPlainShell": true,
+            "activeEngine": serde_json::Value::Null
+        });
+    }
+
+    let instance = {
+        let map = get_terminals().lock().unwrap();
+        map.get(session_id).cloned()
+    };
+    let Some(inst) = instance else {
+        return serde_json::json!({
+            "found": false,
+            "isPlainShell": true,
+            "activeEngine": serde_json::Value::Null
+        });
+    };
+
+    let is_shell = inst.fallback_shell
+        || crate::session_resolver::is_generic_shell_engine(&inst.engine);
+    if !is_shell {
+        return serde_json::json!({
+            "found": true,
+            "isPlainShell": false,
+            "activeEngine": crate::session_resolver::canonical_agent_engine(&inst.engine)
+        });
+    }
+
+    let root_pid = inst.child.lock().ok().and_then(|c| c.process_id());
+    let child_agent = root_pid.and_then(crate::session_resolver::detect_child_agent_in_shell);
+    if let Ok(mut det) = inst.detected_agent_engine.lock() {
+        *det = child_agent.clone();
+    }
+
+    serde_json::json!({
+        "found": true,
+        "isPlainShell": true,
+        "activeEngine": child_agent
+    })
 }

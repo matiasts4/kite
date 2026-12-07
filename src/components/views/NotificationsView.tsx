@@ -24,6 +24,7 @@ export interface NotificationsViewProps {
   onNavigateThread?: (threadId: string, agentId?: string | null) => void;
   onNavigateTerminal?: (sessionId: string, workspaceId?: string | null) => void;
   onNavigateMode?: (mode: 'agent' | 'code' | 'chat') => void;
+  onOpenCampaigns?: () => void;
   onClose?: () => void;
   onOpenSettings?: () => void;
   externalSnapshot?: NotificationsSnapshot | null;
@@ -172,6 +173,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onNavigateThread,
   onNavigateTerminal,
   onNavigateMode,
+  onOpenCampaigns,
   onClose,
   onOpenSettings,
   externalSnapshot,
@@ -291,6 +293,15 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     }
     if (rec.kind?.kind === 'modelQuotaExhausted' || rec.target?.source === 'accountVault') {
       openSettingsTab('quotas', rec.target?.id || undefined);
+      onClose?.();
+      return;
+    }
+    if (
+      rec.kind?.kind === 'campaignQuotaWarning' ||
+      rec.kind?.kind === 'campaignQuotaPaused' ||
+      rec.target?.source === 'campaigns'
+    ) {
+      onOpenCampaigns?.();
       onClose?.();
       return;
     }
@@ -596,7 +607,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     if (
       (rec.kind?.kind === 'settled' && rec.kind.outcome === 'failed') ||
       (rec.kind?.kind === 'autoSwitchConfirm' && rec.resolution === 'abandoned') ||
-      rec.kind?.kind === 'modelQuotaExhausted'
+      rec.kind?.kind === 'modelQuotaExhausted' ||
+      rec.kind?.kind === 'campaignQuotaPaused'
     ) {
       return <CircleAlertIcon size={15} strokeWidth={1.8} />;
     }
@@ -611,9 +623,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     }
     if (
       (rec.kind?.kind === 'settled' && rec.kind.outcome === 'failed') ||
-      rec.kind?.kind === 'modelQuotaExhausted'
+      rec.kind?.kind === 'modelQuotaExhausted' ||
+      rec.kind?.kind === 'campaignQuotaPaused'
     ) {
       return 'notification-row__icon--failed';
+    }
+    if (rec.kind?.kind === 'campaignQuotaWarning') {
+      return 'notification-row__icon--waiting';
     }
     return 'notification-row__icon--done';
   };

@@ -216,7 +216,7 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
     let isRunning = false;
     let lastRenderTime = 0;
     let lastCalmSignature = '';
-    const startTime = startTimeRef.current;
+    let pausedAt: number | null = null;
 
     const lastWrittenStyles = {
       level: -1,
@@ -229,7 +229,7 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
 
     const renderFrame = (now: number) => {
       const curState = stateRef.current;
-      const elapsedSec = (now - startTime) * 0.001;
+      const elapsedSec = (now - startTimeRef.current) * 0.001;
       const rawInputLevel = getLevelRef.current
         ? getLevelRef.current()
         : levelPropRef.current ?? 0;
@@ -400,8 +400,27 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       rafId = window.requestAnimationFrame(tick);
     };
 
+    const pauseLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      isRunning = false;
+      if (pausedAt === null) {
+        pausedAt = performance.now();
+      }
+    };
+
     const startLoop = () => {
       if (isRunning || isDisposed || isMotionReduced() || isWindowMinimized()) return;
+      if (pausedAt !== null) {
+        const pauseDelta = Math.max(0, performance.now() - pausedAt);
+        startTimeRef.current += pauseDelta;
+        if (rippleStartRef.current > 0) {
+          rippleStartRef.current += pauseDelta;
+        }
+        pausedAt = null;
+      }
       if (isCalmWithoutActivity()) {
         const sig = `${stateRef.current}|${modeRef.current}|${(levelPropRef.current ?? 0).toFixed(3)}`;
         if (sig !== lastCalmSignature) {
@@ -419,22 +438,39 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
     wakeLoopRef.current = startLoop;
 
     const handleVisibilityChange = () => {
-      if (!isWindowMinimized()) {
+      if (isWindowMinimized()) {
+        pauseLoop();
+      } else {
         startLoop();
       }
     };
 
-    startLoop();
+    if (isWindowMinimized()) {
+      pausedAt = performance.now();
+    } else {
+      startLoop();
+    }
 
+    let windowStateObserver: MutationObserver | null = null;
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
+      if (typeof MutationObserver !== 'undefined') {
+        windowStateObserver = new MutationObserver(handleVisibilityChange);
+        windowStateObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-window-state'],
+        });
+      }
     }
 
     return () => {
       isDisposed = true;
       isRunning = false;
       wakeLoopRef.current = null;
-      window.cancelAnimationFrame(rafId);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
+      windowStateObserver?.disconnect();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }

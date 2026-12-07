@@ -142,7 +142,8 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
             (activeCtx.workMode === 'chat' && activeCtx.threadSurface === 'agent')) &&
             entry.targetId === activeCtx.selectedAgentThreadId) ||
           (activeCtx.workMode === 'code' &&
-            entry.targetId === activeCtx.activeTerminalSessionId));
+            entry.targetId === activeCtx.activeTerminalSessionId) ||
+          Boolean(activeCtx.visibleTerminalSessionIds?.includes(entry.targetId)));
       const untargetedSameModule =
         entry.targetId === null && entry.module !== null && entry.module === activeCtx.workMode;
       if (sameThread || untargetedSameModule) {
@@ -256,6 +257,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
     options?.activeContext?.openThreadIds,
     options?.activeContext?.selectedAgentThreadId,
     options?.activeContext?.activeTerminalSessionId,
+    options?.activeContext?.visibleTerminalSessionIds,
     options?.activeContext?.settingsOpen,
     options?.activeContext?.routinesOpen,
   ]);

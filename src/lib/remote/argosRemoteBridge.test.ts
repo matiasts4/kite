@@ -110,8 +110,12 @@ describe('argosRemoteBridge', () => {
       overallSuccess: true,
       providerId: 'grok',
       model: undefined,
+      argosMs: expect.any(Number),
+      totalMs: expect.any(Number),
     });
     expect(result?.ok).toBe(true);
+    expect(result?.argosMs).toEqual(expect.any(Number));
+    expect(result?.totalMs).toEqual(expect.any(Number));
   });
 
   it('falls back to voiceSessionStore draftProposal when activeProposal is not set', async () => {
@@ -173,23 +177,32 @@ describe('argosRemoteBridge', () => {
     expect(sendReply).toHaveBeenCalledWith('req-err-1', {
       ok: false,
       error: 'Proveedor sin cuota disponible',
+      errorCode: 'argos_transient_error',
+      retryable: true,
       turnId: 'turn-err',
       transcript: 'Abre un agente',
       receipts: [],
       proposal: null,
+      argosMs: expect.any(Number),
+      totalMs: expect.any(Number),
     });
     expect(outcome).toEqual(
-      expect.objectContaining({ ok: false, error: 'Proveedor sin cuota disponible' })
+      expect.objectContaining({
+        ok: false,
+        error: 'Proveedor sin cuota disponible',
+        errorCode: 'argos_transient_error',
+        retryable: true,
+      })
     );
     warnSpy.mockRestore();
   });
 
-  it('replies with ok false when transcript is empty', async () => {
+  it('replies with ok false and non-retryable empty_transcript when transcript is empty', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const runTurn = vi.fn();
     const sendReply = vi.fn().mockResolvedValue(undefined);
 
-    await handleArgosRemoteTurnRequest(
+    const outcome = await handleArgosRemoteTurnRequest(
       { requestId: 'req-empty', transcript: '   ' },
       { runOperatorTurn: runTurn, replyRemoteArgosTurn: sendReply }
     );
@@ -199,10 +212,160 @@ describe('argosRemoteBridge', () => {
       'req-empty',
       expect.objectContaining({
         ok: false,
+        errorCode: 'empty_transcript',
+        retryable: false,
         error: expect.stringMatching(/transcripción/i),
+        totalMs: expect.any(Number),
       })
     );
+    expect(outcome?.argosMs).toBeUndefined();
     warnSpy.mockRestore();
+  });
+
+  it('records deterministic stage latency telemetry (sttMs, argosMs, totalMs) and fallbackUsed', async () => {
+    let clock = 1000;
+    const now = () => clock;
+
+    const runTurn = vi.fn().mockImplementation(async () => {
+      clock += 275;
+      return {
+        turnId: 'turn-lat-1',
+        plan: { strategy: 'heuristic', actions: [] },
+        receipts: [],
+        reply: 'Fallback aplicado.',
+        overallSuccess: true,
+        durationMs: 275,
+        strategy: 'heuristic',
+        fallbackReason: 'LLM unavailable',
+      } satisfies OperatorTurnResult;
+    });
+    const sendReply = vi.fn().mockImplementation(async () => {
+      clock += 5;
+    });
+
+    const outcome = await handleArgosRemoteTurnRequest(
+      {
+        requestId: 'req-lat-1',
+        transcript: 'Estado',
+        sttMs: 142.4,
+      },
+      {
+        runOperatorTurn: runTurn,
+        getSnapshot: () => makeBaseSnapshot(),
+        getDraftProposal: () => null,
+        replyRemoteArgosTurn: sendReply,
+        now,
+      }
+    );
+
+    expect(outcome).toEqual(
+      expect.objectContaining({
+        ok: true,
+        sttMs: 142,
+        argosMs: 275,
+        totalMs: 275,
+        fallbackUsed: true,
+      })
+    );
+  });
+
+  it('times out hung operator turns with retryable argos_timeout error', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const runTurn = vi.fn().mockImplementation(() => new Promise<OperatorTurnResult>(() => {}));
+      const sendReply = vi.fn().mockResolvedValue(undefined);
+
+      const pending = handleArgosRemoteTurnRequest(
+        {
+          requestId: 'req-timeout-1',
+          turnId: 'turn-timeout-1',
+          transcript: 'Ejecuta algo lento',
+          timeoutMs: 250,
+        },
+        {
+          runOperatorTurn: runTurn,
+          replyRemoteArgosTurn: sendReply,
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(260);
+      const outcome = await pending;
+
+      expect(outcome).toEqual(
+        expect.objectContaining({
+          ok: false,
+          errorCode: 'argos_timeout',
+          retryable: true,
+          argosMs: expect.any(Number),
+          totalMs: expect.any(Number),
+        })
+      );
+      expect(sendReply).toHaveBeenCalledWith(
+        'req-timeout-1',
+        expect.objectContaining({
+          ok: false,
+          errorCode: 'argos_timeout',
+          retryable: true,
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates concurrent in-flight requestIds across reconnect/replay in initArgosRemoteBridge', async () => {
+    let listenerCb: ((event: { payload: any }) => void) | null = null;
+    const unlistenSpy = vi.fn();
+    mockListen.mockImplementation(async (_eventName: string, cb: (event: { payload: any }) => void) => {
+      listenerCb = cb;
+      return unlistenSpy;
+    });
+
+    let resolveTurn!: (val: OperatorTurnResult) => void;
+    const runTurn = vi.fn().mockImplementation(
+      () =>
+        new Promise<OperatorTurnResult>((resolve) => {
+          resolveTurn = resolve;
+        })
+    );
+    const sendReply = vi.fn().mockResolvedValue(undefined);
+
+    const cleanup = initArgosRemoteBridge({
+      runOperatorTurn: runTurn,
+      getSnapshot: () => makeBaseSnapshot(),
+      getDraftProposal: () => null,
+      replyRemoteArgosTurn: sendReply,
+    });
+
+    await vi.waitFor(() => {
+      expect(listenerCb).not.toBeNull();
+    });
+
+    listenerCb!({ payload: { requestId: 'req-dup', transcript: 'Primera vez' } });
+    listenerCb!({ payload: { requestId: 'req-dup', transcript: 'Reenvío duplicado' } });
+
+    await vi.waitFor(() => {
+      expect(runTurn).toHaveBeenCalledTimes(1);
+    });
+
+    resolveTurn({
+      turnId: 'turn-dup',
+      plan: { strategy: 'heuristic', actions: [] },
+      receipts: [],
+      reply: 'Listo.',
+      overallSuccess: true,
+      durationMs: 12,
+      strategy: 'heuristic',
+    });
+
+    await vi.waitFor(() => {
+      expect(sendReply).toHaveBeenCalledTimes(1);
+    });
+
+    cleanup();
+    expect(unlistenSpy).toHaveBeenCalledTimes(1);
   });
 
   it('subscribes to remote:argos-turn-request via Tauri listen and cleans up cleanly', async () => {

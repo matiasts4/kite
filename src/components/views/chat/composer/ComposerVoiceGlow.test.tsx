@@ -470,4 +470,68 @@ describe('ComposerVoiceGlow — Ambient Horizon WebGL Glow & Concentric Ring (S1
     expect(gl.drawArrays).toHaveBeenCalledTimes(1);
     expect(rafCallbacks.size).toBe(0);
   });
+
+  it('pauses rAF immediately on document.hidden and html[data-window-state="minimized"] and resumes without timestamp jump', async () => {
+    const gl = createMockWebGLContext();
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => gl) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    render(<ComposerVoiceGlow active={true} muted={false} micLevel={0.4} speakerLevel={0} />);
+    act(() => {
+      flushRaf(16);
+    });
+    const timeBeforePause = gl.__uniform1fCalls.get('uTime')?.slice(-1)[0] ?? 0;
+    expect(rafCallbacks.size).toBeGreaterThan(0);
+
+    // Minimize window via data-window-state -> cancels pending rAF immediately
+    await act(async () => {
+      document.documentElement.setAttribute('data-window-state', 'minimized');
+      await Promise.resolve();
+    });
+    expect(window.cancelAnimationFrame).toHaveBeenCalled();
+    expect(rafCallbacks.size).toBe(0);
+
+    // Advance clock by 60s while minimized
+    nowMs += 60_000;
+
+    // Restore window -> resumes rAF and uTime does NOT jump by 60s
+    await act(async () => {
+      document.documentElement.setAttribute('data-window-state', 'normal');
+      await Promise.resolve();
+    });
+    expect(rafCallbacks.size).toBeGreaterThan(0);
+
+    act(() => {
+      flushRaf(16);
+    });
+    const timeAfterResume = gl.__uniform1fCalls.get('uTime')?.slice(-1)[0] ?? 0;
+    expect(timeAfterResume - timeBeforePause).toBeLessThan(0.2);
+
+    // Also pause on document.hidden === true
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(rafCallbacks.size).toBe(0);
+
+    // Restore visibility
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(rafCallbacks.size).toBeGreaterThan(0);
+  });
+
+  it('uses compositor-only transitions in ComposerVoiceGlow.css without filter blur or box-shadow transitions', async () => {
+    const fsModule = await import(/* @vite-ignore */ ['node', 'fs'].join(':'));
+    const pathModule = await import(/* @vite-ignore */ ['node', 'path'].join(':'));
+    const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
+    const css = fsModule.readFileSync(
+      pathModule.resolve(cwd, 'src/components/views/chat/composer/ComposerVoiceGlow.css'),
+      'utf8',
+    );
+    expect(css).not.toMatch(/filter:\s*blur\(/i);
+    expect(css).not.toMatch(/transition:[^;]*box-shadow/i);
+    expect(css).not.toMatch(/transition:[^;]*\bbottom\b/i);
+    expect(css).toMatch(/translate3d\(/i);
+  });
 });

@@ -226,4 +226,121 @@ describe('terminalRegistry — Prompt readiness & startup decontamination', () =
       vi.useRealTimers();
     }
   });
+
+  it('never promotes plain shells running interactive TUI menus like gentle-ai or emits working/done/waitingForYou states', () => {
+    vi.useFakeTimers();
+    const updates: Array<{ sessionId: string; engine: string; state: string; latestLine: string | null }> = [];
+    const onUpdate = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (d?.sessionId === 'ps-gentle-ai' || d?.sessionId === 'omitted-engine-shell') {
+        updates.push({
+          sessionId: d.sessionId,
+          engine: d.engine,
+          state: d.state,
+          latestLine: d.latestLine ?? null,
+        });
+      }
+    };
+    window.addEventListener('kite:terminal-agent-update', onUpdate);
+
+    try {
+      const sid = 'ps-gentle-ai';
+      recordTerminalOutput(
+        sid,
+        [
+          'Gentle AI CLI v1.4.0',
+          'Select agents to configure?',
+          '  [x] Claude Code',
+          '  [ ] OpenCode',
+          '  [ ] Google Gemini',
+          '  [ ] Cursor Agent',
+          '⠋ Installing selected components...',
+          '↑/↓ navigate • space toggle • enter confirm',
+        ].join('\n'),
+        { engine: 'powershell', workspaceId: 'ws-1' },
+      );
+
+      markTerminalInputSubmitted(sid, { engine: 'powershell', workspaceId: 'ws-1' });
+      recordTerminalOutput(
+        sid,
+        'Choose installation scope?\n> Global configuration\n  Project configuration\nSelect an option',
+        { engine: 'powershell', workspaceId: 'ws-1' },
+      );
+
+      vi.advanceTimersByTime(2500);
+
+      const tracked = getActiveAgentTerminals().find((t) => t.sessionId === sid);
+      expect(tracked?.engine).toBe('powershell');
+      expect(tracked?.state).toBe('idle');
+      expect(updates.filter((u) => u.state !== 'idle' && u.state !== 'exited')).toHaveLength(0);
+
+      // Omitted/empty engine on non-agent shell output falls back to 'terminal', never 'antigravity'
+      recordTerminalOutput('omitted-engine-shell', 'PS C:\\repo> dir\nAGENTS.md\nClaude Code notes\n');
+      vi.advanceTimersByTime(2500);
+      const omittedTracked = getActiveAgentTerminals().find((t) => t.sessionId === 'omitted-engine-shell');
+      expect(omittedTracked?.engine).toBe('terminal');
+      expect(omittedTracked?.state).toBe('idle');
+    } finally {
+      window.removeEventListener('kite:terminal-agent-update', onUpdate);
+      markTerminalExited('ps-gentle-ai');
+      markTerminalExited('omitted-engine-shell');
+      vi.useRealTimers();
+    }
+  });
+
+  it('in Tauri runtime, gates plain-shell agent promotion on Rust probe_terminal_child_agent and demotes on exit', async () => {
+    const prevTauriInternals = (window as any).__TAURI_INTERNALS__;
+    (window as any).__TAURI_INTERNALS__ = {};
+    let probeEngine: string | null = null;
+    const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+      if (cmd === 'probe_terminal_child_agent') {
+        return { found: true, isPlainShell: true, activeEngine: probeEngine } as never;
+      }
+      return undefined as never;
+    });
+
+    const sid = 'tauri-probe-shell';
+    try {
+      // Even a strict CLI banner string inside powershell does NOT promote when no child agent process exists
+      recordTerminalOutput(sid, 'OpenCode v0.2.0\nReading configuration...\n', {
+        engine: 'powershell',
+        workspaceId: 'ws-1',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(invokeSpy).toHaveBeenCalledWith('probe_terminal_child_agent', { sessionId: sid });
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.engine).toBe('powershell');
+
+      // When Rust confirms an actual child agent process is running, it promotes
+      probeEngine = 'claude-code';
+      recordTerminalOutput(sid, 'Welcome to Claude Code v1.0.0\n❯ ', {
+        engine: 'powershell',
+        workspaceId: 'ws-1',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getActiveAgentTerminals().find((t) => t.sessionId === sid)?.engine).toBe('claude-code');
+
+      // When the child agent exits and PowerShell prompt returns, probe demotes back to powershell idle
+      probeEngine = null;
+      recordTerminalOutput(sid, 'PS C:\\Users\\Dev> ', {
+        engine: 'powershell',
+        workspaceId: 'ws-1',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      const demoted = getActiveAgentTerminals().find((t) => t.sessionId === sid);
+      expect(demoted?.engine).toBe('powershell');
+      expect(demoted?.state).toBe('idle');
+    } finally {
+      markTerminalExited(sid);
+      if (prevTauriInternals === undefined) {
+        delete (window as any).__TAURI_INTERNALS__;
+      } else {
+        (window as any).__TAURI_INTERNALS__ = prevTauriInternals;
+      }
+      invokeSpy.mockRestore();
+    }
+  });
 });

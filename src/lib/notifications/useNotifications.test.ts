@@ -571,5 +571,45 @@ describe('useNotifications hook', () => {
 
     rerender({ workMode: 'chat' });
     expect(toast.dismiss).toHaveBeenCalledWith('approval-toast');
+
+    // Opening a Thread dock terminal in visibleTerminalSessionIds also dismisses its approval toast
+    vi.mocked(toast.dismiss).mockClear();
+    const dockApproval = {
+      id: 'ask-dock-term-1',
+      isRead: false,
+      isWaitingForInput: true,
+      kind: { kind: 'needsInput', requestKind: 'question' },
+      target: { source: 'terminal', id: 'dock-term-1' },
+    };
+    vi.mocked(invokeCommand)
+      .mockResolvedValueOnce(
+        snapshot({ id: 'seed-3', isRead: true, kind: { kind: 'settled', outcome: 'completed' } })
+      )
+      .mockResolvedValueOnce(snapshot(dockApproval));
+
+    const { result: res3, rerender: rerender3 } = renderHook(
+      ({ visibleTerminalSessionIds }: { visibleTerminalSessionIds: string[] }) =>
+        useNotifications({
+          activeContext: {
+            workMode: 'chat',
+            threadSurface: 'thread',
+            selectedThreadId: 'thread-dock-1',
+            visibleTerminalSessionIds,
+            settingsOpen: false,
+            routinesOpen: false,
+          },
+        }),
+      { initialProps: { visibleTerminalSessionIds: [] as string[] } }
+    );
+
+    await waitFor(() => expect(res3.current.snapshot?.records[0]?.id).toBe('seed-3'));
+    await act(async () => {
+      await res3.current.refresh();
+    });
+    expect(toast.agentApproval).toHaveBeenCalledTimes(3);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    rerender3({ visibleTerminalSessionIds: ['dock-term-1'] });
+    expect(toast.dismiss).toHaveBeenCalledWith('approval-toast');
   });
 });

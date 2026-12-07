@@ -86,8 +86,9 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
     typeof voice.handsFreeReplyUntilMs === 'number' &&
     voice.handsFreeReplyUntilMs > Date.now() &&
     Boolean(voice.isListening);
+  const hasVoiceError = Boolean(voice.voiceError?.message) && !voice.micMuted;
   const showFlatlineWarning = Boolean(
-    micFlatlined && !voice.micMuted && !voice.isPausedForDictation
+    micFlatlined && !voice.micMuted && !voice.isPausedForDictation && !hasVoiceError
   );
   const showSpeedControl =
     playbackSpeed !== undefined || Boolean(onCyclePlaybackSpeed) || Boolean(onChangePlaybackSpeed);
@@ -97,6 +98,7 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
   const statusText = (() => {
     if (voice.micMuted) return 'Micrófono en pausa';
     if (voice.isPausedForDictation) return 'En pausa por dictado';
+    if (hasVoiceError) return voice.voiceError!.message;
     if (showFlatlineWarning) return 'Sin señal de micrófono';
     if (isThinking) return voice.activeTurnDetail || 'Ejecutando en el espacio de trabajo…';
     if (isSpeaking) return 'Respondiendo en voz alta…';
@@ -109,12 +111,28 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
 
   const statusTone = voice.micMuted
     ? 'muted'
+    : hasVoiceError
+    ? 'error'
     : voice.isPausedForDictation || showFlatlineWarning
     ? 'paused'
     : isThinking
     ? 'thinking'
     : isSpeaking
     ? 'speaking'
+    : voice.isTranscribing || isTransitioningMic
+    ? 'transcribing'
+    : 'listening';
+
+  const voiceState = hasVoiceError
+    ? 'error'
+    : isThinking
+    ? 'thinking'
+    : isSpeaking
+    ? 'speaking'
+    : voice.micMuted
+    ? 'muted'
+    : voice.isPausedForDictation || showFlatlineWarning
+    ? 'paused'
     : voice.isTranscribing || isTransitioningMic
     ? 'transcribing'
     : 'listening';
@@ -146,21 +164,25 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
       data-testid="voice-mode-footer-bar"
       data-thread-id={threadId || undefined}
       data-transport={effectiveTransport}
+      data-voice-state={voiceState}
       className={`kite-composer-footer kite-voice-footer ${className}`.trim()}
     >
       {/* Left cluster — tactile live voice status capsule */}
-      <div className="kite-composer-footer-left flex items-center gap-1.5">
+      <div className="kite-composer-footer-left flex items-center gap-1.5 min-w-0">
         <span
           data-testid="voice-live-status-pill"
-          className="kite-voice-status"
+          className="kite-voice-status min-w-0"
           data-tone={statusTone}
+          data-voice-state={voiceState}
+          data-error={hasVoiceError || undefined}
           data-flatlined={showFlatlineWarning || undefined}
           role="status"
-          aria-live="polite"
+          aria-live={hasVoiceError ? 'assertive' : 'polite'}
+          aria-atomic="true"
         >
-          <span className="kite-voice-status__dot" aria-hidden="true" />
-          <span className="kite-voice-status__text">{statusText}</span>
-          <span className="kite-voice-status__bars" aria-hidden="true">
+          <span className="kite-voice-status__dot shrink-0" aria-hidden="true" />
+          <span className="kite-voice-status__text truncate">{statusText}</span>
+          <span className="kite-voice-status__bars shrink-0" aria-hidden="true">
             <span className="kite-voice-status__bar" />
             <span className="kite-voice-status__bar" />
             <span className="kite-voice-status__bar" />

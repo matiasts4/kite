@@ -26,6 +26,7 @@ import {
   sanitizeDiffsState,
   sanitizeFilesState,
   sanitizeSideDockSplit,
+  threadIdFromDockScopeKey,
   type BottomDrawerVisibility,
   type DockDiffsScopeState,
   type DockFilesScopeState,
@@ -54,6 +55,7 @@ export {
   MAX_BOTTOM_DRAWER_HEIGHT_PX, MAX_PERSISTED_THREAD_SCOPES, MAX_SIDE_DOCK_SPLIT_RATIO_PCT,
   MIN_BOTTOM_DRAWER_HEIGHT_PX, MIN_SIDE_DOCK_SPLIT_RATIO_PCT,
   STORAGE_KEY_DOCK_SCOPES, STORAGE_KEY_VISIBLE,
+  collectVisibleDockTerminalSessionIds,
   computeSeededDockScopeState, resolveDockScopeKey, resolveScopedDockWidth, threadIdFromDockScopeKey,
   type BottomDrawerVisibility, type DockDiffsScopeState, type DockFilesScopeState,
   type DockScopeKey, type DockScopeState, type LayoutBottomDrawerSeed,
@@ -367,6 +369,45 @@ export function deleteDockScopeState(scopeKey: DockScopeKey): DockScopeState | n
   return removedState;
 }
 
+export function rebindDockScopeState(fromScopeKey: DockScopeKey, toScopeKey: DockScopeKey): boolean {
+  if (
+    !fromScopeKey ||
+    !toScopeKey ||
+    fromScopeKey === toScopeKey ||
+    fromScopeKey === 'code' ||
+    toScopeKey === 'code'
+  ) {
+    return false;
+  }
+  ensureHydrated();
+
+  const runtimeSnapshot = filesRuntimeSnapshots.get(fromScopeKey);
+  if (runtimeSnapshot !== undefined) {
+    if (!filesRuntimeSnapshots.has(toScopeKey)) {
+      filesRuntimeSnapshots.set(toScopeKey, runtimeSnapshot);
+    }
+    filesRuntimeSnapshots.delete(fromScopeKey);
+  }
+
+  const fromState = scopesMap.get(fromScopeKey);
+  if (!fromState) {
+    return false;
+  }
+
+  if (!scopesMap.has(toScopeKey)) {
+    scopesMap.set(toScopeKey, {
+      ...cloneScopeState(fromState),
+      updatedAt: Date.now(),
+    });
+  }
+  scopesMap.delete(fromScopeKey);
+  preLayoutSnapshot?.scopes.delete(fromScopeKey);
+  cleanupScopeFilesStorage(fromScopeKey);
+  persistScopes();
+  notify();
+  return true;
+}
+
 export function getFilesRuntimeSnapshot<T>(scopeKey: DockScopeKey): T | null {
   return (filesRuntimeSnapshots.get(scopeKey) as T | undefined) ?? null;
 }
@@ -535,6 +576,91 @@ export function restorePreLayoutDockSnapshot(scopeKey?: DockScopeKey): RestorePr
 export function getPreLayoutDockSnapshotLayoutId(): string | null {
   ensureHydrated();
   return preLayoutSnapshot?.activeLayoutId ?? null;
+}
+
+export interface DockTerminalSessionMatch {
+  scopeKey: DockScopeKey;
+  threadId: string | null;
+  region: 'right-dock' | 'bottom-drawer';
+  tabId: string;
+}
+
+export function findDockTerminalScopeBySessionId(
+  sessionId: string
+): DockTerminalSessionMatch | null {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid) return null;
+  ensureHydrated();
+  for (const [scopeKey, state] of scopesMap.entries()) {
+    const rightMatch = state.tabs.find(
+      (t) => t.kind === 'terminal' && t.terminalSessionId === sid
+    );
+    if (rightMatch) {
+      return {
+        scopeKey,
+        threadId: threadIdFromDockScopeKey(scopeKey),
+        region: 'right-dock',
+        tabId: rightMatch.id,
+      };
+    }
+    const bottomMatch = state.bottomDrawerTabs.find(
+      (t) => t.kind === 'terminal' && t.terminalSessionId === sid
+    );
+    if (bottomMatch) {
+      return {
+        scopeKey,
+        threadId: threadIdFromDockScopeKey(scopeKey),
+        region: 'bottom-drawer',
+        tabId: bottomMatch.id,
+      };
+    }
+  }
+  return null;
+}
+
+export function focusDockTerminalSession(sessionId: string): DockTerminalSessionMatch | null {
+  const match = findDockTerminalScopeBySessionId(sessionId);
+  if (!match) return null;
+  if (match.region === 'right-dock') {
+    commitScopeUpdate(match.scopeKey, (prev) => ({
+      ...prev,
+      visible: true,
+      activeTabId: match.tabId,
+    }));
+  } else {
+    setBottomDrawerActiveTab(match.scopeKey, match.tabId, { openDrawer: true });
+  }
+  return match;
+}
+
+export function navigateToTerminalTarget(
+  sessionId: string,
+  workspaceId: string | null | undefined,
+  handlers: {
+    setSelectedWorkspaceId?: (id: string | null) => void;
+    setThreadSurface?: (surface: 'thread' | 'agent') => void;
+    setSelectedThreadId?: (id: string | null) => void;
+    setWorkMode: (mode: 'chat' | 'agent' | 'code') => void;
+  }
+): void {
+  if (workspaceId) {
+    handlers.setSelectedWorkspaceId?.(workspaceId);
+  }
+  const match = focusDockTerminalSession(sessionId);
+  if (match?.threadId) {
+    handlers.setThreadSurface?.('thread');
+    handlers.setSelectedThreadId?.(match.threadId);
+    handlers.setWorkMode('chat');
+    return;
+  }
+  handlers.setWorkMode('code');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('kite:focus-terminal-session', {
+        detail: { sessionId, workspaceId },
+      })
+    );
+  }
 }
 
 export function resetDockScopeStoreForTest(): void {

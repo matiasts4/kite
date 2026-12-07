@@ -1,8 +1,10 @@
 import { invokeCommand } from '../ipc';
 import { suppressProactiveAnnouncement } from '../operator/proactiveWatcher';
 import {
+  cleanAnsi,
   getActiveAgentTerminals,
   isNoisyActivityLine,
+  isPlainShellEngine,
   normalizeTerminalEngine,
   type ActiveAgentTerminal,
 } from '../terminalRegistry';
@@ -161,19 +163,13 @@ function isAgentEngine(engine: string, settings: BridgeSettings): boolean {
   if (settings.strictEngines) {
     return Boolean(engine) && settings.engines.has(engine);
   }
-  if (!engine) return true;
-  if (TERMINAL_BRIDGE_PLAIN_SHELLS.includes(engine)) return settings.includeShellSessions;
+  if (isPlainShellEngine(engine)) return settings.includeShellSessions;
   return true;
-}
-
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
 }
 
 function summarizeLine(line?: string | null): string {
   if (typeof line !== 'string') return '';
-  let cleaned = stripAnsi(line);
+  let cleaned = cleanAnsi(line);
   cleaned = cleaned.replace(/[\u2800-\u28FF]/g, ' ');
   cleaned = cleaned.replace(/[✔✓•●○◆◇■□▶►]/g, ' ');
   cleaned = cleaned.replace(/^[>#$*\-\u2013\u2014\s]+/, '');

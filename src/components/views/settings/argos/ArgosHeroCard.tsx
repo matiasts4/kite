@@ -74,9 +74,9 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
                   <motion.span
                     className="settings-badge"
                     data-tone="running"
-                    initial={{ opacity: 0, y: -3, filter: 'blur(2px)' }}
-                    animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                    exit={{ opacity: 0, y: -2, filter: 'blur(2px)' }}
+                    initial={{ opacity: 0, y: -3, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -2, scale: 0.96 }}
                     transition={tweens.swap}
                   >
                     Guardado

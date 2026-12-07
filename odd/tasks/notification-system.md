@@ -146,7 +146,7 @@ Every user-facing notification (`NotificationRecord`, in-app toast, Notification
 ### S8. Target-Aware & App-Focus Delivery Policy
 Notification delivery on newly arrived unread notifications obeys the user's exact viewing context (updated via `odd/tasks/agent-completion-signals-and-unified-agents-dock.md` `S2`):
 - **Viewing the exact originating thread, agent chat, or terminal inside focused Kite** (no `Settings` or `Routines` overlay covering it): Play the audio cue only (`finishSoundEnabled`), with **no** in-app toast and **no** OS notification.
-- **Viewing any different thread, agent chat, terminal, module, or when `Settings` / `Routines` overlay is open inside focused Kite**: Play the audio cue (`finishSoundEnabled`) **and** show an interactive in-app toast (`Sileo`) naming the characteristic actor with a click action that navigates directly to that agent/thread/terminal.
+- **Viewing any different thread, agent chat, terminal, module, or when `Settings` / `Routines` overlay is open inside focused Kite**: Play the audio cue (`finishSoundEnabled`) **and** show an interactive in-app toast (`Sileo`) naming the characteristic actor with a click action that navigates directly to that agent/thread/terminal. Note: terminals currently visible inside `RightDock` or `BottomDrawer` in Thread/Agent mode count as actively viewed (`S13`).
 - **Outside Kite (another application; window unfocused or minimized)**: Play the audio cue (deferring to OS toast audio when minimized to avoid WebView suspension and double chimes) **and** dispatch a Windows native OS Toast notification (when `osNotificationsEnabled` is enabled; for `needsInput`, also retain an in-app approval card if needed).
 - Subagent and swarm worker child threads remain silent (`S1` invariant preserved).
 
@@ -157,7 +157,7 @@ Notification delivery on newly arrived unread notifications obeys the user's exa
 - Wire `NotificationsTab.tsx` test button to preview both the audio chime and a live Windows OS toast when enabled.
 
 ### S10. Always-On Terminal Attention Bridge & Real-Time Push
-- Mount `terminalNotificationBridge` unconditionally at the application root (`App.tsx`) listening to `kite:terminal-agent-update` (`working -> done | waitingForYou | exited (error)` for agent engines, ignoring plain shells), decoupled from Argos voice strip (Argos passes `reportAttention: () => {}` to avoid duplicates).
+- Mount `terminalNotificationBridge` unconditionally at the application root (`App.tsx`) listening to `kite:terminal-agent-update` (`working -> done | waitingForYou | exited (error)` for verified agent engines only, ignoring all plain shells and unverified text scraping per `S13`), decoupled from Argos voice strip (Argos passes `reportAttention: () => {}` to avoid duplicates).
 - Emit Tauri event `kite://notifications-updated` from Rust after notification persistence mutations (never while holding mutexes) so `useNotifications` refreshes in real time without waiting for polling intervals.
 - Remove unguarded direct `playApprovalChime()` from `turnPolling.ts` and trigger `kite:notifications-refresh` instead so sound cues always flow through the centralized policy.
 
@@ -165,7 +165,17 @@ Notification delivery on newly arrived unread notifications obeys the user's exa
 - Clicking a notification row in `NotificationsView` or an action button on an in-app toast navigates directly to the target:
   - `agentChat`: switches `workMode` to `'agent'`, selects `profileId`, sets `agentViewMode` to `'chats'`, selects `selectedAgentThreadId = target.id`, closes Settings/Routines.
   - `codeThread`: switches `workMode` to `'chat'`, selects `selectedThreadId = target.id`, closes Settings/Routines.
-  - `terminal` / `codeTerminal`: switches `workMode` to `'code'`, selects `workspaceId` if present, dispatches `kite:focus-terminal-session` to focus the pane/tab, closes Settings/Routines.
+  - `terminal` / `codeTerminal`: if the session belongs to a Thread/Agent `RightDock` or `BottomDrawer` scope, focuses that thread and activates the dock terminal tab; otherwise switches `workMode` to `'code'`, selects `workspaceId` if present, dispatches `kite:focus-terminal-session` to focus the pane/tab, and closes Settings/Routines.
+
+### S13. Process-Verified Terminal Agent Detection & Thread-Dock Visibility
+- **No false agent promotion from stdout text**:
+  - `detectEngineFromText` in `src/lib/terminalRegistry.ts` matches only strict CLI startup banners (never loose mentions of `"Claude Code"`, `"OpenCode"`, `"Google Gemini"`, `"Cursor"`, etc. inside interactive TUI installers/menus like `gentle-ai` or command logs) and defaults empty/missing engines to `'terminal'`, never `'antigravity'`.
+  - In the Tauri desktop runtime, plain-shell sessions (`''`, `'terminal'`, `'powershell'`, `'pwsh'`, `'cmd'`, `'bash'`, `'zsh'`, `'sh'`, or missing-CLI fallback `powershell.exe` instances) NEVER promote themselves to an agent engine from stdout scraping alone; promotion requires live OS process-tree confirmation via `probe_terminal_child_agent` (`detect_child_agent_in_shell`), and demotes back to the base shell (`'idle'`) as soon as a child agent process exits.
+- **Plain shells stay out of agent state transitions & notifications**:
+  - `recordTerminalOutput` keeps plain shells in `'idle'` (never entering `'working'`, `'done'`, or `'waitingForYou'`, and ignoring TUI navigation legend footers in `isChromeFooterLine`).
+  - `terminalNotificationBridge.ts` and `proactiveWatcher.ts` reuse `isPlainShellEngine` so all plain shells and empty/unknown engines never report attention or speak unless `includeShellSessions` is explicitly enabled.
+- **Dock-visible terminals suppress lateral toasts**:
+  - `App.tsx` tracks `visibleTerminalSessionIds` from active `CodeWorkspace`, `RightDock` (primary and split tabs), and `BottomDrawerHost`, passing them into `useNotifications` / `evaluateNotificationDelivery` so viewing a terminal inside Thread/Agent mode suppresses redundant lateral Sileo toasts and clears matching approval toasts.
 
 ### S12. Approval Toast Formatting, Layout Containment & Auto-Dismiss Lifecycle
 - **Visual Format & Width Containment (`toast.css`, `toast.ts`, `presentation.ts`)**:
@@ -262,6 +272,12 @@ Slices: A = T0–T1; B = T2–T3; C = T4–T5. All complete.
 - [x] **T12** (`S7, S8, S12`, Risk: `item 3 (shared toast styling/API, useNotifications toast lifecycle, and Rust settle.rs notification cleanup)`, route: `inline`): Fix Sileo approval toast formatting (`text-transform: none`, width/ellipsis containment inside SVG capsule bounds, concise non-overflowing approval title with wrapped thread context, amber shield icon, auto-expanded body, compact `28px`/`8px` non-underlined `Review` button) and eliminate permanently stuck approval toasts (finite `12s` duration, dismiss on `Review` click, live `useNotifications` dismissal on resolution/read/removal/context focus, and Rust `finish_run_with_options` cleanup of lingering `isWaitingForInput` records).
   - Evidence: Vitest 11 affected files (134/134 passed, plus `toast.test.ts` 7/7 re-run after final `toast.css` polish); Rust focused suite (`--test-threads=1`, 95/95 passed, incl. `finish_run_resolves_lingering_waiting_approval_notifications_on_cancel_or_settle`); `tsc --noEmit` 0 errors; `vite build` succeeded; `verify-ipc` PASS, scoped `verify-design` (`toast.css`, `toast.ts`, `ChatComposer.tsx`) 0 errors, `audit-references.mjs --check` CLEAN; Desktop CDP E2E `thread-streaming` PASS + `ui-layout` PASS + live CDP approval toast captures (`1366x840` & `960x680` + post-`Review` `REMAINING_TOASTS_AFTER_REVIEW: 0`); Independent QA & Visual Verifier (`thread:fd72e106-be0c-42b4-90b3-b29f3cd1a959`) returned `APPROVE` (`T12 / S7, S8, S12`: PASS).
 
+### Slice F — Process-Verified Terminal Detection & Thread-Dock Visibility
+
+- [ ] **T13** (`S8, S10, S11, S13`, Risk: `item 3 (shared terminalRegistry, deliveryPolicy, terminalNotificationBridge, proactiveWatcher, and new probe_terminal_child_agent IPC contract), item 4 (async child-agent probe ordering)`, route: `inline`): Eliminate false agent detection and lateral toast spam when running interactive TUI CLIs (e.g. `gentle-ai`) inside Thread/Code terminals (`probe_terminal_child_agent` + `fallback_shell` tracking in Rust, strict CLI banner + process-tree verification/demotion + plain-shell state isolation in `terminalRegistry.ts`, unified `isPlainShellEngine` filtering in `terminalNotificationBridge.ts` / `proactiveWatcher.ts`, and `visibleTerminalSessionIds` + dock terminal deep navigation across `App.tsx`, `deliveryPolicy.ts`, `useNotifications.ts`, `dockScopeStore.ts`, `useAppGlobalEvents.ts`, and `DockTerminalView.tsx`).
+  - Evidence (post-final-edit): `verify:ipc` PASS (`540` registered / `541` `#[tauri::command]` / `0` new broken contracts); `verify:design` on 31 Slice F files PASS (`0` errors, 1 pre-existing warning at `TerminalCanvasSurface.tsx:920`); `tsc --noEmit` PASS; 14 scoped Vitest suites (`142/142` passed); Rust `--no-default-features` unit tests (`notifications::` `10/10`, `session_resolver::` `16/16`, `core_daemon::` `18/18` sequential, `terminal::tests::` `35/35` sequential unsandboxed — `79/79` passed); rebuilt debug binaries (`src-tauri/target/debug/deps/kite_code.exe` @ `14:07:05`, `deps/kite.exe`); CDP Desktop E2E `3/3` passed (`DESKTOP-SMOKE-01`, `RIGHT-DOCK-TERM-01`, `UI-LAYOUT-01` at `test-results/e2e/2026-12-06T17-13-41-069Z`); Round 2 Independent QA & Visual Verifier (`thread:ebba6aab-b8ed-4121-a158-69d4641c4697`) confirmed `spawn.rs:173-199` fix, untouched `TitleBar.tsx`, `consoleErrors=0`/`pageErrors=0`, and `12/12` PNG screenshots visually clean.
+  - External Blocker keeping `T13` `[ ]`: `verify:gate` (`test-results/quality-gate/2026-12-06T15-24-54-754Z/report.json`) returned `FAILED` due solely to external workspace blockers outside Slice F: (1) pre-existing sanitizer leak at `odd/tasks/gallery-quick-preview-and-show-polish.md:111`; (2) unrelated concurrent failure/timeout in `dispatch::cli_wire::mcp::tests::tools_list_exposes_all_five_typed_subagent_and_swarm_tools`; and (3) `src-tauri/target/debug/kite-code.exe` locked by a running host process (`Acceso denegado`) preventing top-level overwrite without `KITE_E2E_BIN=src-tauri\target\debug\deps\kite_code.exe`. Close the running dev binary and clear (1)–(2) to re-run zero-exit `verify:gate` and check `[x]`.
+
 ---
 
 ## Non-regression and verification
@@ -279,6 +295,13 @@ Slices: A = T0–T1; B = T2–T3; C = T4–T5. All complete.
 
 - `src-tauri/Cargo.toml`
 - `src-tauri/src/main.rs`
+- `src-tauri/src/core_daemon/server.rs`
+- `src-tauri/src/terminal.rs`
+- `src-tauri/src/terminal/commands.rs`
+- `src-tauri/src/terminal/diagnostics.rs`
+- `src-tauri/src/terminal/quiesce.rs`
+- `src-tauri/src/terminal/spawn.rs`
+- `src-tauri/src/terminal_tests.rs`
 - `src-tauri/src/notifications.rs`
 - `src-tauri/src/chat/runtime/settle.rs`
 - `src-tauri/src/chat/runtime/pipeline.rs`
@@ -289,11 +312,21 @@ Slices: A = T0–T1; B = T2–T3; C = T4–T5. All complete.
 - `src/types/index.ts`
 - `src/App.tsx`
 - `src/lib/toast.ts`
+- `src/lib/terminalRegistry.ts`
+- `src/lib/terminalRegistry.test.ts`
 - `src/lib/notifications/presentation.ts` (new)
 - `src/lib/notifications/deliveryPolicy.ts` (new)
 - `src/lib/notifications/terminalNotificationBridge.ts` (new)
 - `src/lib/notifications/useNotifications.ts`
 - `src/lib/operator/proactiveWatcher.ts`
+- `src/components/dock/dockScopeHelpers.ts`
+- `src/components/dock/dockScopeStore.ts`
+- `src/components/views/DockTerminalView.tsx`
+- `src/components/views/TerminalCanvasSurface.tsx`
+- `src/components/views/terminal/canvas/terminalCanvasTypes.ts`
+- `src/components/views/terminal/canvas/useTerminalSnapshotPoller.ts`
+- `src/components/views/terminal/useTerminalSession.ts`
+- `src/components/views/TerminalView.tsx`
 - `src/components/views/NotificationsView.tsx`
 - `src/components/app/AppNotificationsPopover.tsx`
 - `src/components/app/useAppGlobalEvents.ts`
@@ -317,3 +350,10 @@ Slices: A = T0–T1; B = T2–T3; C = T4–T5. All complete.
 - **L3 (2026-11-27, Slice E)**:
   > "Otra cosa importante a corregir es, el componente de la izquierda, o sea de la derecha, perdón. De las notificaciones toast. Cuando me está pidiendo permiso. Eh, no me gusta el cómo se ve y además se queda esperando siempre." / "si me parece correcto, A ver, más que nada con el problema de la notificación toast, ¿está también en el formato, en cómo aparece? Que aparece mal, claramente. Y también en, que se queda ahí, literalmente. Es decir, no desaparece. Esas son las cosas que habría que corregir."
   - Audited screenshot and `sileo` internals (`node_modules/sileo/dist/index.js`, `styles.css`, `src/lib/toast.ts`, `src/lib/toast.css`, `src/lib/notifications/useNotifications.ts`, `src/lib/notifications/presentation.ts`, `src-tauri/src/chat/runtime/settle.rs`): Sileo's `text-transform: capitalize` mangled titles into Title Case; long `codeThread` titles exceeded Sileo's fixed `WIDTH = 350` SVG filter bounds so `pillX` went negative and chopped off the dark background behind the floating icon; `duration: null` disabled Sileo's auto-expand (hiding description + `Review` button) and left the toast pinned forever because neither `Review` click nor `useNotifications` ever dismissed tracked toast IDs, and `finish_run_with_options` did not clear lingering `isWaitingForInput` records on settle/cancel. Added `S12` and opened `T12`.
+- **L4 (2026-12-06, Slice F)**:
+  > "Recientemente estuve probando cositas en la terminal y hubo algunos errores por los cuales saltaron notificaciones. Específicamente estuve ejecutando en la terminal desde la parte de Dread, y bueno. Ejecuté Gentle AI. Gentle AI se puede ejecutar en terminal, te da varias opciones al ejecutar ese comando, y lo que pasaba era que cada vez que yo hacía como una acción en esa serie de comandos. Me saltaba una notificación. Toast en la zona lateral. Indicándome la última línea de esas opciones de comandos, cosa que está errónea porque no hay ningún agente ni nada trabajando entonces. Tenemos que realizar esa serie de correcciones y detecciones. ¿Correctas? A la hora de notificar correctamente, o sea, no había por qué notificar ahí."
+  - Audited `terminalRegistry.ts`, `terminalNotificationBridge.ts`, `proactiveWatcher.ts`, `deliveryPolicy.ts`, `App.tsx`, `DockTerminalView.tsx`, `useTerminalSession.ts`, and Rust `terminal/{spawn,commands,diagnostics}.rs`: (1) `detectEngineFromText` matched bare mentions of `"Claude Code"` / `"OpenCode"` inside `gentle-ai`'s interactive option menu and permanently promoted `powershell` to an agent engine in frontend state despite Rust `diagnostics.rs` rejecting `report_terminal_agent_detected` when no child agent existed; (2) plain shells still entered `'working'`/`'done'`/`'waitingForYou'` via `hasWorkingMarkers` and empty/unknown engines defaulted to `'antigravity'` or `isAgentEngine === true`; (3) `App.tsx` passed `activeTerminalSessionId: workMode === 'code' ? ... : null` and `deliveryPolicy.ts` checked `workMode === 'code'` only, so terminals actively viewed inside Thread/Agent `RightDock`/`BottomDrawer` triggered lateral Sileo toasts. Added `S13` and opened `T13`.
+- **L5 (2026-12-06, Slice F verification closeout)**:
+  - Completed implementation across Rust (`terminal.rs`, `terminal/{spawn,commands,diagnostics,quiesce}.rs`, `core_daemon/server.rs`, `main.rs`, `terminal_tests.rs`) and frontend (`terminalRegistry.ts`, `terminalNotificationBridge.ts`, `proactiveWatcher.ts`, `deliveryPolicy.ts`, `useNotifications.ts`, `dockScopeHelpers.ts`, `dockScopeStore.ts`, `App.tsx`, `AppNotificationsPopover.tsx`, `useAppGlobalEvents.ts`, `DockTerminalView.tsx`, `TerminalView.tsx`, `TerminalCanvasSurface.tsx`, `useTerminalSession.ts`, `terminalCanvasTypes.ts`, `useTerminalSnapshotPoller.ts`, plus Vitest suites).
+  - Addressed Round 1 Independent Verifier observation in `terminal/spawn.rs` (moved `initial_detected_agent` assignment inside `resolve_engine_program(hybrid_agent)` success branch and set `fallback_shell = true` on its missing-CLI `powershell.exe` fallback).
+  - Post-final-edit checks: `verify:ipc` PASS, `verify:design` on 31 Slice F files PASS, `tsc --noEmit` PASS, 14 Vitest files (`142/142`) PASS, Rust `--no-default-features` (`notifications::` `10/10`, `session_resolver::` `16/16`, `core_daemon::` `18/18`, `terminal::tests::` `35/35`) PASS, fresh debug binary `src-tauri/target/debug/deps/kite_code.exe` (`14:07:05`), CDP Desktop E2E `3/3` PASS (`test-results/e2e/2026-12-06T17-13-41-069Z`), and Round 2 Independent QA & Visual Verifier (`thread:ebba6aab-b8ed-4121-a158-69d4641c4697`) visually cleared `12/12` PNGs and `3/3` `process-logs.txt`. `T13` remains `[ ]` strictly due to external repo blockers keeping `verify:gate` non-zero (pre-existing sanitizer leak at `odd/tasks/gallery-quick-preview-and-show-polish.md:111`, unrelated concurrent `dispatch::` test failure, and host-locked `target/debug/kite-code.exe`).

@@ -1,5 +1,9 @@
 use crate::remote::auth::{host_name, percent_decode, AuthStore, PairError, PairedDeviceInfo};
 use crate::remote::events::RemoteEventBus;
+use crate::remote::preview_proxy::{
+    extract_preview_cookie, handle_preview_bootstrap, is_reserved_control_path, proxy_http_request,
+    PreviewSessionStore, MAX_PROXY_BODY_BYTES, PREVIEW_BOOTSTRAP_PATH,
+};
 use crate::remote::rpc::{dispatch_frame, RpcContext};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -18,8 +22,10 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
-const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_PAIR_BODY_BYTES: usize = 64 * 1024;
+const MAX_ATTACHMENT_BODY_BYTES: usize = 15 * 1024 * 1024;
+const MAX_ATTACHMENT_DECODED_BYTES: usize = 10 * 1024 * 1024;
 const HEARTBEAT_SECS: u64 = 25;
 const ENDPOINT_WATCHER_INTERVAL_SECS: u64 = 15;
 const MAX_IN_FLIGHT_RPCS: usize = 16;
@@ -28,6 +34,7 @@ pub struct ServerHandle {
     pub local_addr: SocketAddr,
     pub shutdown_tx: watch::Sender<bool>,
     pub join_handle: tokio::task::JoinHandle<()>,
+    pub preview_sessions: Arc<PreviewSessionStore>,
 }
 
 pub async fn start_server(
@@ -35,17 +42,28 @@ pub async fn start_server(
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
 ) -> Result<ServerHandle, String> {
+    start_server_with_previews(bind_addr, auth, events, Arc::new(PreviewSessionStore::new())).await
+}
+
+pub async fn start_server_with_previews(
+    bind_addr: SocketAddr,
+    auth: Arc<AuthStore>,
+    events: Arc<RemoteEventBus>,
+    preview_sessions: Arc<PreviewSessionStore>,
+) -> Result<ServerHandle, String> {
     let listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("Failed binding remote gateway on {bind_addr}: {e}"))?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| format!("Failed reading local address: {e}"))?;
+    preview_sessions.set_gateway_port(local_addr.port());
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     crate::remote::mobile_update::spawn_update_watcher(Arc::clone(&events), shutdown_rx.clone());
     #[cfg(not(test))]
     spawn_endpoint_watcher(Arc::clone(&events), shutdown_rx.clone());
 
+    let preview_sessions_loop = Arc::clone(&preview_sessions);
     let join_handle = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -60,9 +78,10 @@ pub async fn start_server(
                         Ok((stream, _)) => {
                             let auth_c = Arc::clone(&auth);
                             let events_c = Arc::clone(&events);
+                            let previews_c = Arc::clone(&preview_sessions_loop);
                             let shutdown_c = shutdown_rx.clone();
                             tokio::spawn(async move {
-                                handle_connection(stream, auth_c, events_c, shutdown_c).await;
+                                handle_connection(stream, auth_c, events_c, previews_c, shutdown_c).await;
                             });
                         }
                         Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
@@ -72,7 +91,12 @@ pub async fn start_server(
         }
     });
 
-    Ok(ServerHandle { local_addr, shutdown_tx, join_handle })
+    Ok(ServerHandle {
+        local_addr,
+        shutdown_tx,
+        join_handle,
+        preview_sessions,
+    })
 }
 
 #[cfg(not(test))]
@@ -148,6 +172,7 @@ async fn handle_connection(
     stream: TcpStream,
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
+    preview_sessions: Arc<PreviewSessionStore>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
     let head = match peek_http_head(&stream).await {
@@ -166,9 +191,9 @@ async fn handle_connection(
     });
 
     if is_ws_upgrade && (path == "/ws" || path.starts_with("/ws/")) {
-        handle_ws_connection(stream, auth, events, shutdown_rx).await;
+        handle_ws_connection(stream, auth, events, preview_sessions, shutdown_rx).await;
     } else {
-        handle_http_connection(stream, auth, events).await;
+        handle_http_connection(stream, auth, events, preview_sessions).await;
     }
 }
 
@@ -250,6 +275,7 @@ async fn handle_ws_connection(
     stream: TcpStream,
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
+    preview_sessions: Arc<PreviewSessionStore>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let authed_slot: Arc<Mutex<Option<(PairedDeviceInfo, bool)>>> = Arc::new(Mutex::new(None));
@@ -293,6 +319,8 @@ async fn handle_ws_connection(
         auth,
         events: Arc::clone(&events),
         subscribed_threads: Arc::clone(&subscribed_threads),
+        device_id: device.id.clone(),
+        preview_sessions,
     });
     let rpc_sem = Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_RPCS));
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
@@ -398,10 +426,182 @@ struct PairBody {
     platform: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StageAttachmentBody {
+    display_name: Option<String>,
+    mime_type: Option<String>,
+    data_base64: String,
+}
+
+enum HttpBodyError {
+    TooLarge,
+    Invalid(&'static str),
+    Io,
+}
+
+fn is_valid_thread_segment(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn parse_thread_attachments_route(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/v1/threads/")?;
+    let raw_id = rest.strip_suffix("/attachments")?;
+    if raw_id.is_empty() || raw_id.contains('/') || raw_id.contains('\\') {
+        return None;
+    }
+    let decoded = percent_decode(raw_id);
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn strip_data_url_prefix(raw: &str) -> (Option<&str>, &str) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("data:") {
+        if let Some((meta, payload)) = rest.split_once(',') {
+            let meta_lower = meta.to_ascii_lowercase();
+            if meta_lower.ends_with(";base64") {
+                let mime = meta[..meta.len() - 7].trim();
+                let mime_opt = if mime.is_empty() { None } else { Some(mime) };
+                return (mime_opt, payload.trim());
+            }
+        }
+    }
+    (None, trimmed)
+}
+
+fn is_allowed_mobile_attachment_mime(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/webp"
+            | "image/gif"
+            | "image/bmp"
+            | "text/plain"
+    )
+}
+
+async fn read_http_body(
+    stream: &mut TcpStream,
+    initial_body: Vec<u8>,
+    content_len: Option<usize>,
+    is_chunked: bool,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpBodyError> {
+    if is_chunked {
+        return read_chunked_http_body(stream, initial_body, max_bytes).await;
+    }
+    let expected = content_len.unwrap_or(0);
+    if expected > max_bytes || initial_body.len() > max_bytes {
+        return Err(HttpBodyError::TooLarge);
+    }
+    let mut body = initial_body;
+    let mut tmp = [0u8; 8192];
+    while body.len() < expected {
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await
+        else {
+            return Err(HttpBodyError::Io);
+        };
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+        if body.len() > max_bytes {
+            return Err(HttpBodyError::TooLarge);
+        }
+    }
+    if expected > 0 && body.len() > expected {
+        body.truncate(expected);
+    }
+    Ok(body)
+}
+
+async fn read_chunked_http_body(
+    stream: &mut TcpStream,
+    mut raw: Vec<u8>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpBodyError> {
+    let mut decoded = Vec::new();
+    let mut cursor = 0usize;
+    let mut tmp = [0u8; 8192];
+
+    loop {
+        let line_end = loop {
+            if let Some(rel) = find_subslice(&raw[cursor..], b"\r\n") {
+                break cursor + rel;
+            }
+            if raw.len().saturating_sub(cursor) > 1024 {
+                return Err(HttpBodyError::Invalid("Malformed chunked header"));
+            }
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await
+            else {
+                return Err(HttpBodyError::Io);
+            };
+            if n == 0 {
+                return Err(HttpBodyError::Invalid("Unexpected EOF in chunked body"));
+            }
+            raw.extend_from_slice(&tmp[..n]);
+        };
+
+        let size_line = String::from_utf8_lossy(&raw[cursor..line_end]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| HttpBodyError::Invalid("Invalid chunk size"))?;
+        cursor = line_end + 2;
+
+        if chunk_size == 0 {
+            break;
+        }
+        if decoded.len().saturating_add(chunk_size) > max_bytes {
+            return Err(HttpBodyError::TooLarge);
+        }
+
+        let needed_end = cursor
+            .checked_add(chunk_size)
+            .and_then(|v| v.checked_add(2))
+            .ok_or(HttpBodyError::TooLarge)?;
+        while raw.len() < needed_end {
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await
+            else {
+                return Err(HttpBodyError::Io);
+            };
+            if n == 0 {
+                return Err(HttpBodyError::Invalid("Unexpected EOF in chunk payload"));
+            }
+            raw.extend_from_slice(&tmp[..n]);
+        }
+
+        decoded.extend_from_slice(&raw[cursor..cursor + chunk_size]);
+        if &raw[cursor + chunk_size..cursor + chunk_size + 2] != b"\r\n" {
+            return Err(HttpBodyError::Invalid("Missing CRLF after chunk"));
+        }
+        cursor = needed_end;
+        if cursor > 65536 {
+            raw.drain(..cursor);
+            cursor = 0;
+        }
+    }
+
+    Ok(decoded)
+}
+
 async fn handle_http_connection(
     mut stream: TcpStream,
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
+    preview_sessions: Arc<PreviewSessionStore>,
 ) {
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
@@ -433,28 +633,46 @@ async fn handle_http_connection(
     let raw_target = parts.next().unwrap_or("/");
     let (path, raw_query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
 
-    let mut content_len: usize = 0;
+    let mut content_len: Option<usize> = None;
+    let mut is_chunked = false;
     let mut auth_header: Option<String> = None;
     let mut range_header: Option<String> = None;
     let mut if_range_header: Option<String> = None;
     let mut if_match_header: Option<String> = None;
+    let mut raw_headers: Vec<(String, String)> = Vec::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim();
+            let val = v.trim();
+            raw_headers.push((key.to_string(), val.to_string()));
             if key.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(v.trim().to_string());
+                auth_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("range") {
-                range_header = Some(v.trim().to_string());
+                range_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("if-range") {
-                if_range_header = Some(v.trim().to_string());
+                if_range_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("if-match") {
-                if_match_header = Some(v.trim().to_string());
+                if_match_header = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("transfer-encoding") {
+                if val.to_ascii_lowercase().contains("chunked") {
+                    is_chunked = true;
+                }
             } else if key.eq_ignore_ascii_case("content-length") {
-                match v.trim().parse::<usize>() {
-                    Ok(len) if len <= MAX_PAIR_BODY_BYTES => content_len = len,
-                    Ok(_) => {
-                        let _ = write_http(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" }))).await;
-                        return;
+                match val.parse::<usize>() {
+                    Ok(len) => {
+                        if let Some(prev) = content_len {
+                            if prev != len {
+                                let _ = write_http(
+                                    &mut stream,
+                                    400,
+                                    "Bad Request",
+                                    Some(json!({ "error": "Conflicting Content-Length headers" })),
+                                )
+                                .await;
+                                return;
+                            }
+                        }
+                        content_len = Some(len);
                     }
                     Err(_) => {
                         let _ = write_http(&mut stream, 400, "Bad Request", Some(json!({ "error": "Invalid Content-Length" }))).await;
@@ -465,29 +683,204 @@ async fn handle_http_connection(
         }
     }
 
-    let body_start = header_end + sep_len;
-    let mut body = buf[body_start..].to_vec();
-    if body.len() > MAX_PAIR_BODY_BYTES {
-        let _ = write_http(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" }))).await;
+    if is_chunked && content_len.is_some() {
+        let _ = write_http(
+            &mut stream,
+            400,
+            "Bad Request",
+            Some(json!({ "error": "Conflicting Transfer-Encoding and Content-Length headers" })),
+        )
+        .await;
         return;
     }
-    while body.len() < content_len {
-        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp)).await else {
-            return;
-        };
-        if n == 0 { break; }
-        body.extend_from_slice(&tmp[..n]);
-        if body.len() > MAX_PAIR_BODY_BYTES {
-            let _ = write_http(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" }))).await;
+
+    let body_start = header_end + sep_len;
+    let initial_body = buf[body_start..].to_vec();
+
+    if method == "GET" && path == PREVIEW_BOOTSTRAP_PATH {
+        let session_tok = parse_query_str(raw_query, "session");
+        let is_https = raw_headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("x-forwarded-proto")
+                && v.split(',')
+                    .next()
+                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        });
+        handle_preview_bootstrap(
+            &mut stream,
+            session_tok.as_deref(),
+            is_https,
+            &auth,
+            &preview_sessions,
+        )
+        .await;
+        return;
+    }
+
+    if method == "POST" {
+        if let Some(thread_id) = parse_thread_attachments_route(path) {
+            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
+                .await
+                .is_none()
+            {
+                return;
+            }
+            if !is_valid_thread_segment(&thread_id) {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "Invalid threadId", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            }
+            let body = match read_http_body(
+                &mut stream,
+                initial_body,
+                content_len,
+                is_chunked,
+                MAX_ATTACHMENT_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(HttpBodyError::TooLarge) => {
+                    let _ = write_http(
+                        &mut stream,
+                        413,
+                        "Payload Too Large",
+                        Some(json!({ "error": "Attachment payload exceeds the 10 MiB limit", "code": "payload_too_large" })),
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Invalid(msg)) => {
+                    let _ = write_http(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "invalid_params" })),
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Io) => return,
+            };
+
+            let Ok(req) = serde_json::from_slice::<StageAttachmentBody>(&body) else {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "Malformed JSON payload", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            };
+            let display_name = req
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("attachment")
+                .to_string();
+            let (data_url_mime, clean_b64) = strip_data_url_prefix(&req.data_base64);
+            if clean_b64.is_empty() {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "dataBase64 is required", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            }
+            let explicit_mime = req
+                .mime_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(data_url_mime);
+            let mut effective_mime =
+                crate::chat_attachments::infer_mime_type(&display_name, explicit_mime);
+            if effective_mime.eq_ignore_ascii_case("image/jpg") {
+                effective_mime = "image/jpeg".to_string();
+            }
+            if !is_allowed_mobile_attachment_mime(&effective_mime) {
+                let _ = write_http(
+                    &mut stream,
+                    415,
+                    "Unsupported Media Type",
+                    Some(json!({ "error": format!("Unsupported attachment MIME type '{effective_mime}'"), "code": "unsupported_media_type" })),
+                )
+                .await;
+                return;
+            }
+            let clean_b64_owned = clean_b64.to_string();
+            let stage_res = tokio::task::spawn_blocking(move || {
+                let compact_len = clean_b64_owned
+                    .bytes()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .count();
+                if compact_len > (MAX_ATTACHMENT_DECODED_BYTES / 3) * 4 + 4 {
+                    return Err((413u16, "Payload Too Large", "payload_too_large", "Attachment exceeds 10 MiB limit"));
+                }
+                let Some(decoded) = crate::chat_attachments::decode_base64(&clean_b64_owned) else {
+                    return Err((400u16, "Bad Request", "invalid_params", "Invalid base64 attachment data"));
+                };
+                if decoded.is_empty() {
+                    return Err((400u16, "Bad Request", "invalid_params", "Attachment payload cannot be empty"));
+                }
+                if decoded.len() > MAX_ATTACHMENT_DECODED_BYTES {
+                    return Err((413u16, "Payload Too Large", "payload_too_large", "Attachment exceeds 10 MiB limit"));
+                }
+                crate::chat_attachments::stage_blob_attachment_with_mime(
+                    &thread_id,
+                    &display_name,
+                    Some(&effective_mime),
+                    &clean_b64_owned,
+                )
+                .ok_or((500u16, "Internal Server Error", "internal_error", "Failed staging attachment"))
+            })
+            .await;
+
+            match stage_res {
+                Ok(Ok(staged)) => {
+                    let _ = write_http(
+                        &mut stream,
+                        200,
+                        "OK",
+                        Some(json!({ "ok": true, "attachment": staged })),
+                    )
+                    .await;
+                }
+                Ok(Err((status, reason, code, msg))) => {
+                    let _ = write_http(
+                        &mut stream,
+                        status,
+                        reason,
+                        Some(json!({ "error": msg, "code": code })),
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Attachment worker failed", "code": "internal_error" })),
+                    )
+                    .await;
+                }
+            }
             return;
         }
     }
-    if body.len() > content_len && content_len > 0 {
-        body.truncate(content_len);
-    }
 
     match (method.as_str(), path) {
-        ("OPTIONS", _) => { let _ = write_http(&mut stream, 204, "No Content", None).await; }
+        ("OPTIONS", p) if is_reserved_control_path(p) || extract_preview_cookie(&raw_headers).is_none() => {
+            let _ = write_http(&mut stream, 204, "No Content", None).await;
+        }
         ("GET", "/api/v1/health") => {
             let payload = json!({
                 "ok": true,
@@ -849,6 +1242,26 @@ async fn handle_http_connection(
             }
         }
         ("POST", "/api/v1/pair") => {
+            let body = match read_http_body(
+                &mut stream,
+                initial_body,
+                content_len,
+                is_chunked,
+                MAX_PAIR_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(HttpBodyError::TooLarge) => {
+                    let _ = write_http(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" }))).await;
+                    return;
+                }
+                Err(HttpBodyError::Invalid(msg)) => {
+                    let _ = write_http(&mut stream, 400, "Bad Request", Some(json!({ "error": msg }))).await;
+                    return;
+                }
+                Err(HttpBodyError::Io) => return,
+            };
             let Ok(req) = serde_json::from_slice::<PairBody>(&body) else {
                 let _ = write_http(&mut stream, 400, "Bad Request", Some(json!({ "error": "Malformed JSON payload" }))).await;
                 return;
@@ -884,7 +1297,58 @@ async fn handle_http_connection(
                 }
             }
         }
-        _ => { let _ = write_http(&mut stream, 404, "Not Found", Some(json!({ "error": "Not found" }))).await; }
+        _ => {
+            if !is_reserved_control_path(path) {
+                if let Some(cookie_tok) = extract_preview_cookie(&raw_headers) {
+                    if let Some(session) = preview_sessions.validate_token(&cookie_tok, &auth) {
+                        let body = match read_http_body(
+                            &mut stream,
+                            initial_body,
+                            content_len,
+                            is_chunked,
+                            MAX_PROXY_BODY_BYTES,
+                        )
+                        .await
+                        {
+                            Ok(b) => b,
+                            Err(HttpBodyError::TooLarge) => {
+                                let _ = write_http(
+                                    &mut stream,
+                                    413,
+                                    "Payload Too Large",
+                                    Some(json!({ "error": "Preview proxy body exceeds 16 MiB limit", "code": "payload_too_large" })),
+                                )
+                                .await;
+                                return;
+                            }
+                            Err(HttpBodyError::Invalid(msg)) => {
+                                let _ = write_http(
+                                    &mut stream,
+                                    400,
+                                    "Bad Request",
+                                    Some(json!({ "error": msg, "code": "invalid_request" })),
+                                )
+                                .await;
+                                return;
+                            }
+                            Err(HttpBodyError::Io) => return,
+                        };
+                        proxy_http_request(&mut stream, &session, &method, raw_target, &raw_headers, body)
+                            .await;
+                        return;
+                    }
+                    let _ = write_http(
+                        &mut stream,
+                        401,
+                        "Unauthorized",
+                        Some(json!({ "error": "Invalid or expired preview session", "code": "unauthorized" })),
+                    )
+                    .await;
+                    return;
+                }
+            }
+            let _ = write_http(&mut stream, 404, "Not Found", Some(json!({ "error": "Not found" }))).await;
+        }
     }
 }
 

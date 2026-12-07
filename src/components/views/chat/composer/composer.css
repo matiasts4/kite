@@ -548,7 +548,7 @@
   position: fixed;
   z-index: 1000;
   border-radius: var(--card-radius, 12px);
-  background: var(--glass-overlay-bg, color-mix(in srgb, var(--menu-plate, #1c1c22) 98%, transparent));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
   -webkit-backdrop-filter: var(--glass-overlay-blur, blur(24px));
   backdrop-filter: var(--glass-overlay-blur, blur(24px));
   border: 1px solid var(--glass-border, var(--vl-stroke, rgba(255, 255, 255, 0.1)));
@@ -562,7 +562,7 @@
 }
 
 [data-theme='light'] .kite-floating-card {
-  background: var(--glass-overlay-bg, color-mix(in srgb, #ffffff 98%, transparent));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
   border-color: var(--glass-border, var(--vl-stroke, rgba(0, 0, 0, 0.12)));
   box-shadow: var(--glass-shadow, 0 16px 36px -12px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.04));
 }
@@ -750,7 +750,7 @@
 
 .kite-model-rail {
   width: 2.875rem; /* 46px */
-  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 52%, transparent);
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 72%, transparent);
   border-right: 1px solid var(--glass-border, var(--separator));
   padding: 0.5rem 0;
   display: flex;
@@ -1955,7 +1955,7 @@ html[data-motion='reduce'] .kite-composer-main--voice-active::before {
   flex: none;
   padding: 10px 12px 12px;
   border-top: 1px solid var(--vl-stroke);
-  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 58%, transparent);
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 76%, transparent);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2209,7 +2209,7 @@ html[data-motion='reduce'] .kite-composer-main--voice-active::before {
   flex-direction: column;
   gap: 2px;
   border-radius: var(--card-radius, 12px);
-  background: var(--glass-overlay-bg, var(--menu-plate, var(--pane)));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
   border: 1px solid var(--glass-border, var(--separator));
   box-shadow: var(--glass-shadow);
   -webkit-backdrop-filter: var(--glass-overlay-blur, blur(18px));

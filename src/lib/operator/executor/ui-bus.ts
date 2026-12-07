@@ -12,7 +12,7 @@ export type UiRequestKind =
   | 'query-status';
 
 export interface NavigateViewPayload {
-  view: 'threads' | 'code' | 'agents' | 'diffs' | 'tasks' | 'routines' | 'settings';
+  view: 'threads' | 'code' | 'agents' | 'diffs' | 'tasks' | 'routines' | 'campaigns' | 'settings';
   threadId?: string;
   filePath?: string;
   taskId?: string;

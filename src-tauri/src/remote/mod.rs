@@ -2,6 +2,7 @@ pub mod auth;
 pub mod events;
 pub mod file_preview;
 pub mod mobile_update;
+pub mod preview_proxy;
 pub mod rpc;
 pub mod server;
 pub mod tailscale;
@@ -11,6 +12,7 @@ pub mod tests;
 
 use auth::{AuthStore, PairedDeviceInfo, PairingInfo};
 use events::RemoteEventBus;
+use preview_proxy::PreviewSessionStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -51,6 +53,7 @@ struct RunningServer {
 struct RemoteGatewayRuntime {
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
+    preview_sessions: Arc<PreviewSessionStore>,
     server_gate: tokio::sync::Mutex<Option<RunningServer>>,
     sync_shutdown: Mutex<Option<watch::Sender<bool>>>,
     actual_port: AtomicU16,
@@ -65,6 +68,7 @@ fn runtime() -> &'static Arc<RemoteGatewayRuntime> {
         Arc::new(RemoteGatewayRuntime {
             auth: Arc::new(AuthStore::new(AuthStore::default_path())),
             events: RemoteEventBus::new(),
+            preview_sessions: Arc::new(PreviewSessionStore::new()),
             server_gate: tokio::sync::Mutex::new(None),
             sync_shutdown: Mutex::new(None),
             actual_port: AtomicU16::new(0),
@@ -115,6 +119,8 @@ impl RemoteGatewayRuntime {
         if needs_stop {
             if let Some(old) = guard.take() {
                 self.actual_port.store(0, Ordering::Relaxed);
+                self.preview_sessions.set_gateway_port(0);
+                self.preview_sessions.revoke_all();
                 *self.sync_shutdown.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = old.shutdown_tx.send(true);
                 let _ = old.join_handle.await;
@@ -128,10 +134,18 @@ impl RemoteGatewayRuntime {
             } else {
                 SocketAddr::from(([0, 0, 0, 0], cfg.port))
             };
-            match server::start_server(bind_addr, Arc::clone(&self.auth), Arc::clone(&self.events)).await {
+            match server::start_server_with_previews(
+                bind_addr,
+                Arc::clone(&self.auth),
+                Arc::clone(&self.events),
+                Arc::clone(&self.preview_sessions),
+            )
+            .await
+            {
                 Ok(handle) => {
                     let bound_port = handle.local_addr.port();
                     self.actual_port.store(bound_port, Ordering::Relaxed);
+                    self.preview_sessions.set_gateway_port(bound_port);
                     *self.sync_shutdown.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(handle.shutdown_tx.clone());
                     *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -270,6 +284,8 @@ pub fn shutdown_remote_gateway() {
         let _ = tx.send(true);
     }
     rt.actual_port.store(0, Ordering::Relaxed);
+    rt.preview_sessions.set_gateway_port(0);
+    rt.preview_sessions.revoke_all();
     rt.events.disconnect_all();
 }
 
@@ -408,6 +424,7 @@ pub async fn remote_gateway_revoke_device(device_id: String) -> Result<Vec<Paire
         .await
         .map_err(|e| format!("Failed revoking remote device: {e}"))??;
     if removed {
+        rt.preview_sessions.revoke_device(device_id.trim());
         rt.events.disconnect_device(device_id.trim());
         rt.events.publish(
             "gateway.devices_changed",

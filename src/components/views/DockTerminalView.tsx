@@ -8,6 +8,7 @@ import {
   SquareTerminalIcon,
 } from '../code/codeIcons';
 import { CheckGlyph } from '../dockIcons';
+import { markTerminalRead } from '../../lib/terminalRegistry';
 import './dock-terminal.css';
 
 export interface DockTerminalEngineOption {
@@ -93,6 +94,15 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
       return () => window.cancelAnimationFrame(rafId);
     }
   }, [isResizingOrGliding, sessionId]);
+
+  useEffect(() => {
+    if (!isFocused || isRenaming || menuOpen) return;
+    if (typeof document !== 'undefined') {
+      if (document.hidden || document.visibilityState === 'hidden') return;
+      if (typeof document.hasFocus === 'function' && !document.hasFocus()) return;
+    }
+    markTerminalRead(sessionId);
+  }, [isFocused, isRenaming, menuOpen, sessionId]);
 
   useEffect(() => {
     if (!menuOpen) return;

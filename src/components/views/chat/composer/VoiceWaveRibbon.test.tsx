@@ -106,4 +106,62 @@ describe('VoiceWaveRibbon', () => {
     expect(ctx.stroke).toHaveBeenCalledTimes(3);
     expect(rafSpy).not.toHaveBeenCalled();
   });
+
+  it('pauses rAF on document.hidden and html[data-window-state="minimized"] and resumes cleanly', async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+    const ctx = createMock2dContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+
+    render(<VoiceWaveRibbon active level={0.35} speaking />);
+    expect(rafCallbacks.size).toBeGreaterThan(0);
+
+    // Minimize via data-window-state -> immediately cancels pending rAF
+    document.documentElement.setAttribute('data-window-state', 'minimized');
+    await Promise.resolve();
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(rafCallbacks.size).toBe(0);
+
+    // Restore -> resumes rAF
+    document.documentElement.setAttribute('data-window-state', 'normal');
+    await Promise.resolve();
+    expect(rafCallbacks.size).toBeGreaterThan(0);
+
+    // Hidden via document.hidden -> cancels pending rAF
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(rafCallbacks.size).toBe(0);
+
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(rafCallbacks.size).toBeGreaterThan(0);
+    document.documentElement.removeAttribute('data-window-state');
+  });
+
+  it('distinguishes listening, thinking, speaking, and error voice states', () => {
+    const ctx = createMock2dContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+
+    const { rerender } = render(<VoiceWaveRibbon active level={0.2} speaking={false} state="listening" />);
+    const canvas = screen.getByTestId('voice-wave-ribbon');
+    expect(canvas).toHaveAttribute('data-voice-state', 'listening');
+    expect(canvas.style.contain).toBe('layout style paint');
+
+    rerender(<VoiceWaveRibbon active level={0.2} speaking={false} state="thinking" />);
+    expect(canvas).toHaveAttribute('data-voice-state', 'thinking');
+
+    rerender(<VoiceWaveRibbon active level={0.6} speaking state="speaking" />);
+    expect(canvas).toHaveAttribute('data-voice-state', 'speaking');
+
+    rerender(<VoiceWaveRibbon active level={0.1} speaking={false} state="error" />);
+    expect(canvas).toHaveAttribute('data-voice-state', 'error');
+  });
 });

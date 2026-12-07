@@ -4,8 +4,10 @@
 // or dies with an error — without spamming speech on noisy output or manual closes.
 import { invokeCommand } from '../ipc';
 import {
+  cleanAnsi,
   getActiveAgentTerminals,
   isNoisyActivityLine,
+  isPlainShellEngine,
   normalizeTerminalEngine,
 } from '../terminalRegistry';
 import type { ActiveAgentTerminal } from '../terminalRegistry';
@@ -187,15 +189,10 @@ function isAgentEngine(engine: string, settings: WatcherSettings): boolean {
   if (settings.strictEngines) {
     return Boolean(engine) && settings.engines.has(engine);
   }
-  // Unknown engines stay announced: agents are the default, plain shells are the exception.
-  if (!engine) return true;
-  if (PLAIN_SHELL_ENGINES.includes(engine)) return settings.includeShellSessions;
+  if (isPlainShellEngine(engine) || PLAIN_SHELL_ENGINES.includes(engine)) {
+    return settings.includeShellSessions;
+  }
   return true;
-}
-
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
 }
 
 /**
@@ -204,7 +201,7 @@ function stripAnsi(text: string): string {
  */
 function summarizeLine(line?: string | null): string {
   if (typeof line !== 'string') return '';
-  let cleaned = stripAnsi(line);
+  let cleaned = cleanAnsi(line);
   cleaned = cleaned.replace(/[\u2800-\u28FF]/g, ' ');
   cleaned = cleaned.replace(/[✔✓•●○◆◇■□▶►]/g, ' ');
   cleaned = cleaned.replace(/^[>#$*\-\u2013\u2014\s]+/, '');

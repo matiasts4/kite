@@ -92,4 +92,25 @@ describe('composer menu motion', () => {
     expect(visualLangCss).toContain('--glass-composer-bg:');
     expect(visualLangCss).toContain('--glass-composer-strip-bg:');
   });
+
+  it('uses higher-opacity --glass-popover-bg for the model picker and floating composer menus', async () => {
+    const composerCss = await readRepoFile('src/components/views/chat/composer/composer.css');
+    const visualLangCss = await readRepoFile('src/visual-language.css');
+    const chatCoreCss = await readRepoFile('src/components/views/chat/styles/chat-core.css');
+
+    expect(visualLangCss).toContain('--glass-popover-bg:');
+    expect(visualLangCss).toContain('clamp(88%, calc(var(--theme-surface-opacity, 56%) + 36%), 96%)');
+    expect(visualLangCss).toContain('clamp(90%, calc(var(--theme-surface-opacity, 56%) + 38%), 97%)');
+
+    const floatingCardBlock = composerCss.match(/\.kite-floating-card\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(floatingCardBlock).toContain('var(--glass-popover-bg');
+    expect(floatingCardBlock).not.toContain('var(--glass-overlay-bg');
+
+    const modelRailBlock = composerCss.match(/\.kite-model-rail\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(modelRailBlock).toContain('72%');
+    const thinkingPanelBlock = composerCss.match(/\.kite-model-thinking-panel\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(thinkingPanelBlock).toContain('76%');
+
+    expect(chatCoreCss).toContain('var(--glass-popover-bg');
+  });
 });

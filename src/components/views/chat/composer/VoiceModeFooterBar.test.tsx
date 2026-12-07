@@ -260,4 +260,54 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
     );
     expect(screen.getByTestId('voice-playback-speed-btn')).toHaveTextContent('1.25x');
   });
+
+  it('surfaces listening, thinking, speaking, and error states with accessible live-region cues and zero layout shift', () => {
+    voiceSessionStore.startSession('thread-test-1', 'thread');
+    act(() => {
+      voiceSessionStore.setVoiceRuntimeState({ isListening: true });
+    });
+
+    render(<VoiceModeFooterBar threadId="thread-test-1" hasDraftText={false} />);
+    const footer = screen.getByTestId('voice-mode-footer-bar');
+    const pill = screen.getByTestId('voice-live-status-pill');
+
+    expect(footer).toHaveAttribute('data-voice-state', 'listening');
+    expect(pill).toHaveAttribute('data-voice-state', 'listening');
+    expect(pill).toHaveAttribute('aria-live', 'polite');
+    expect(pill).toHaveAttribute('aria-atomic', 'true');
+    expect(pill.querySelector('.kite-voice-status__text')).toHaveClass('truncate');
+
+    act(() => {
+      voiceSessionStore.setActiveTurnStage('planning', 'Analizando cambios…');
+    });
+    expect(footer).toHaveAttribute('data-voice-state', 'thinking');
+    expect(pill).toHaveAttribute('data-voice-state', 'thinking');
+    expect(pill).toHaveAttribute('data-tone', 'thinking');
+
+    act(() => {
+      voiceSessionStore.setActiveTurnStage('speaking');
+    });
+    expect(footer).toHaveAttribute('data-voice-state', 'speaking');
+    expect(pill).toHaveAttribute('data-voice-state', 'speaking');
+    expect(pill).toHaveAttribute('data-tone', 'speaking');
+
+    act(() => {
+      voiceSessionStore.setActiveTurnStage(undefined, undefined);
+      voiceSessionStore.setVoiceError({
+        message: 'Error de conexión de audio',
+        at: Date.now(),
+        retryable: true,
+      });
+    });
+    expect(footer).toHaveAttribute('data-voice-state', 'error');
+    expect(pill).toHaveAttribute('data-voice-state', 'error');
+    expect(pill).toHaveAttribute('data-tone', 'error');
+    expect(pill).toHaveAttribute('data-error', 'true');
+    expect(pill).toHaveAttribute('aria-live', 'assertive');
+    expect(pill).toHaveTextContent('Error de conexión de audio');
+
+    act(() => {
+      voiceSessionStore.setVoiceError(null);
+    });
+  });
 });

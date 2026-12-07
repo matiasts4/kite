@@ -129,6 +129,18 @@ pub use store::{
 };
 pub use tokens::{estimate_tokens, sha256_hex, short_hash, SavingsReceipt};
 
+/// Constructs a `std::process::Command` that never allocates a visible Windows console window.
+pub fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Result produced by [`ContextEngine::pack_voice_context_with_budget`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VoiceContextPack {

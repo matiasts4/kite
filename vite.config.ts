@@ -4,6 +4,14 @@ import react from '@vitejs/plugin-react';
 
 const BROWSER_LANE_API = process.env.KITE_BROWSER_API_URL || 'http://127.0.0.1:1421';
 
+function resolveVitestMaxWorkers(): number {
+  const raw = process.env.VITEST_MAX_WORKERS;
+  if (!raw) return 2;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return 2;
+  return Math.max(1, Math.min(4, parsed));
+}
+
 // Kite exclusively uses `@pierre/highlights` (`PREFERRED_DIFF_HIGHLIGHTER = 'highlights'`).
 // `@pierre/diffs` dynamically imports Shiki/TextMate backends in both the main bundle
 // and its `?worker` bundle, which otherwise emits ~700 unused grammar chunks (~22 MB).
@@ -112,12 +120,45 @@ export default defineConfig(({ command, mode }) => ({
   test: {
     globals: true,
     environment: 'jsdom',
+    environmentMatchGlobs: [
+      ['src/lib/operator/planner/**/*.test.ts', 'node'],
+      ['src/lib/operator/providers/resolvePlanner.test.ts', 'node'],
+      ['src/lib/operator/fixtures/**/*.test.ts', 'node'],
+      ['src/lib/operator/config/**/*.test.ts', 'node'],
+      ['src/lib/remote/qrSvg.test.ts', 'node'],
+      ['src/lib/show/**/*.test.ts', 'node'],
+      ['src/lib/session/**/*.test.ts', 'node'],
+      ['src/lib/storage/**/*.test.ts', 'node'],
+      ['src/components/code/**/*.test.ts', 'node'],
+      ['src/components/views/diffs/**/*.test.ts', 'node'],
+      ['src/components/views/files/**/*.test.ts', 'node'],
+      ['src/components/dock/dockConfig.test.ts', 'node'],
+      ['src/motion/animate/**/*.test.ts', 'node'],
+      ['src/motion/standard/**/*.test.ts', 'node'],
+      ['src/lib/packCharacters.test.ts', 'node'],
+      ['src/lib/agentInboxLoop.test.ts', 'node'],
+      ['src/lib/agentNames.test.ts', 'node'],
+      ['src/lib/browserOcclusion.test.ts', 'node'],
+      ['src/lib/contextMonitor.test.ts', 'node'],
+      ['src/lib/headroomMonitor.test.ts', 'node'],
+      ['src/lib/newThreadRequest.test.ts', 'node'],
+      ['src/lib/terminalSprites.test.ts', 'node'],
+      ['src/visual-language.test.ts', 'node'],
+      ['src/lib/quota/sessionDetection.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/binarySnapshotDecoder.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/binarySnapshotSpec.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/cursorPaintPhase.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/outputClock.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/ptyResizeGate.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/snapshotApply.test.ts', 'node'],
+      ['src/components/views/terminal/canvas/terminalGridText.test.ts', 'node'],
+    ],
     setupFiles: ['./src/test/setup.ts'],
     // Motion adds transform/collect work to many suites; 5s is tight on a
     // loaded local machine, so allow slow UI interaction tests to finish.
     testTimeout: 15000,
     minWorkers: 1,
-    maxWorkers: 2,
-    exclude: ['**/node_modules/**', '**/dist/**', '**/scratch/**', '**/scripts/**'],
+    maxWorkers: resolveVitestMaxWorkers(),
+    exclude: ['**/node_modules/**', '**/dist/**', '**/.kite/**', '**/scratch/**', '**/scripts/**'],
   },
 }));

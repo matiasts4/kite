@@ -170,6 +170,19 @@ pub fn run_in_dir(
     }
 }
 
+/// Constructs a `std::process::Command` that never allocates a visible Windows console window.
+#[allow(dead_code)]
+pub fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Spawns `program` with `args` attached to a hidden console on Windows,
 /// returning a streaming child process with stdin, stdout, and stderr streams.
 pub fn spawn_streaming(

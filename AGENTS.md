@@ -87,6 +87,14 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
    - Follow `.agents/skills/port-from-product/SKILL.md` when triggered.
 4. **Manual QA Task Handoff (Key Areas)**:
    - For changes touching **Voice Mode**, **Zed / SETH Assistant**, or **Agent / Orchestration**, follow `.agents/skills/qa-task-handoff/SKILL.md`: propose **one consolidated verification task** in **Kite Tasks** (with `oddPath`, `sourceAgent`, and `sourceThreadId` traceability) at closeout and wait for user confirmation unless explicitly requested.
+5. **Windows Subprocess & Test Hygiene (Zero Console Popups)**:
+   - **Rust (prod & `#[cfg(test)]`)**: never call raw `Command::new(...)`; use `crate::hidden_exec::hidden_command(...)` (`kite-code`), `kite_ctx::hidden_command(...)` (`kite-ctx`), or `crate::git::run_git(...)`. Enforced mechanically by `verify:design` (`no-unhidden-rust-command`).
+   - **Node scripts (`scripts/`, `video/scripts/`, `.kite/`)**: always pass `windowsHide: true` on `spawn`/`spawnSync`/`exec`/`execSync`/`execFile`/`execFileSync`. Enforced mechanically by `verify:design` (`no-unhidden-node-spawn`).
+   - **Ad-hoc shell commands**: before invoking `agy.exe` directly from PowerShell/shell, set `$env:AGY_CLI_DISABLE_AUTO_UPDATE = "true"` (and `CreateNoWindow = $true` when using `ProcessStartInfo`) so `agy --bg-updater` never triggers a Windows Console Delegation flash.
+6. **Swarm & Multi-Agent Test Hygiene**:
+   - Swarm workers MUST run targeted single-file or module checks ONLY (`npx vitest run <file>`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::`, or isolated crate tests).
+   - NEVER pass `--no-default-features` on `kite-code` (invalidates the warm `custom-protocol` Cargo cache).
+   - Defer full `tsc --noEmit` and `npm run verify:gate` to the post-merge coordinator or Sentinel verifier.
 
 ---
 

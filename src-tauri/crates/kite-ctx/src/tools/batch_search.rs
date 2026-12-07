@@ -1882,7 +1882,7 @@ mod tests {
             vec!["config", "user.name", "Kite Test"],
             vec!["config", "user.email", "kite-test@example.com"],
         ] {
-            let status = Command::new("git")
+            let status = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())
@@ -1899,7 +1899,7 @@ mod tests {
         )
         .unwrap();
         for args in [vec!["add", "."], vec!["commit", "-m", "init"]] {
-            let status = Command::new("git")
+            let status = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())
@@ -2120,7 +2120,7 @@ mod tests {
             fs::write(root.join(format!("src/mod_{idx:02}.rs")), body).unwrap();
         }
         for args in [vec!["add", "."], vec!["commit", "-m", "bench fixtures"]] {
-            let st = Command::new("git")
+            let st = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())

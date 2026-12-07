@@ -1,9 +1,13 @@
-import '@testing-library/jest-dom';
-import { MotionGlobalConfig } from 'motion-utils';
+export {};
 
-// jsdom has no layout engine and real Motion animations starve the test runner.
-// Production and the browser lane keep the real animations.
-MotionGlobalConfig.skipAnimations = true;
+if (typeof window !== 'undefined') {
+  await import('@testing-library/jest-dom' as string);
+  const { MotionGlobalConfig } = await import('motion-utils');
+
+  // jsdom has no layout engine and real Motion animations starve the test runner.
+  // Production and the browser lane keep the real animations.
+  MotionGlobalConfig.skipAnimations = true;
+}
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {

@@ -113,7 +113,14 @@ pub fn spawn_panel(panel: OnDemandPanel) -> Result<(), String> {
         let fallback = host_path(&current);
         return Err(format!("on-demand host is not built ({})", fallback.display()));
     };
-    let child = Command::new(&host)
+    let mut cmd = Command::new(&host);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = cmd
         .arg("--panel")
         .arg(panel.as_str())
         .spawn()

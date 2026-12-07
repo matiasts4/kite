@@ -5,7 +5,7 @@
 //! first chunk or the segment is closing, and a failed process becomes a
 //! structured failure instead of assistant text.
 
-mod coalescer;
+pub(crate) mod coalescer;
 mod events;
 mod frames;
 mod tracker;

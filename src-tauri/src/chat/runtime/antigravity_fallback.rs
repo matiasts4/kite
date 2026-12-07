@@ -605,7 +605,7 @@ fn clean_error_text(step: &TranscriptStep) -> String {
 
 pub(crate) fn parse_retries_remaining(msg: &str) -> Option<u32> {
     let search_slice =
-        if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(msg) {
+        if crate::chat::turn_pipeline::is_malformed_function_call_message(msg) {
             msg.rfind('}').map(|idx| &msg[idx + 1..]).unwrap_or(msg)
         } else {
             msg
@@ -621,15 +621,15 @@ pub(crate) fn parse_retries_remaining(msg: &str) -> Option<u32> {
 }
 
 fn format_recovery_notice_error(err: &str) -> String {
-    if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(err) {
-        crate::chat::turn_pipeline::coalescer::format_malformed_function_call_summary(err)
+    if crate::chat::turn_pipeline::is_malformed_function_call_message(err) {
+        crate::chat::turn_pipeline::format_malformed_function_call_summary(err)
     } else {
         err.to_string()
     }
 }
 
 fn is_immediate_terminal_error(msg: &str) -> bool {
-    if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(msg) {
+    if crate::chat::turn_pipeline::is_malformed_function_call_message(msg) {
         return false;
     }
     let lower = msg.to_ascii_lowercase();

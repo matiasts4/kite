@@ -99,8 +99,9 @@
   z-index: 2;
   padding: 0;
   border-bottom: 1px solid var(--show-stroke-strong);
-  background: color-mix(in srgb, var(--glass-sticky-pane-bg, var(--show-raised)) 92%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--glass-sticky-pane-bg, var(--show-raised)) 96%, var(--bg));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   text-align: left;
   user-select: none;
 }

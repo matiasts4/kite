@@ -187,7 +187,9 @@
 
 .tpl-card__preview {
   position: relative;
-  height: 102px;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  flex: none;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
   background: var(--tpl-surface, var(--vl-surface-canvas));
@@ -213,10 +215,12 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: var(--pill-radius, 9999px);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   background: color-mix(in srgb, var(--glass-overlay-bg, var(--vl-surface-raised)) 92%, transparent);
+  backdrop-filter: blur(6px);
+  box-shadow: var(--vl-inset);
   color: var(--text-primary);
   font-size: var(--text-badge, 10px);
   font-weight: var(--weight-semibold, 600);
@@ -233,8 +237,15 @@
 .tpl-card__thumb-img {
   width: 100%;
   height: 100%;
+  aspect-ratio: 16 / 10;
   object-fit: cover;
+  object-position: top left;
   display: block;
+  transition: transform var(--duration-ink, 150ms) var(--ease-ink, ease);
+}
+
+.tpl-card__preview--interactive:hover .tpl-card__thumb-img {
+  transform: scale(1.015);
 }
 
 .tpl-wireframe {
@@ -697,6 +708,22 @@
   border-color: color-mix(in srgb, var(--status-running) 45%, transparent);
   background: color-mix(in srgb, var(--status-running) 14%, transparent);
   color: var(--status-running);
+}
+
+.tpl-card__badge--legacy {
+  border-color: color-mix(in srgb, var(--warning, var(--danger)) 48%, transparent);
+  background: color-mix(in srgb, var(--warning, var(--danger)) 14%, transparent);
+  color: var(--warning, var(--danger));
+}
+
+.tpl-card__legacy-hint {
+  padding: 6px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--warning, var(--danger)) 32%, transparent);
+  background: color-mix(in srgb, var(--warning, var(--danger)) 8%, transparent);
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+  line-height: 1.35;
 }
 
 .tpl-card__desc {

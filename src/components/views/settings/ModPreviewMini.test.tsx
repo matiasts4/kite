@@ -1,8 +1,23 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ModPreviewMini, resolvePreviewRegions } from './ModPreviewMini';
+import { clearGalleryPreviewImageCacheForTests } from './useGalleryPreviewImage';
 import type { ModCategory, ModExtensionSlot, ModRegion, ModRuntimeKind } from '../../../lib/mods/modTypes';
+
+const previewIpcMocks = vi.hoisted(() => ({
+  readGalleryPreviewImage: vi.fn(),
+}));
+
+vi.mock('../../../lib/ipc/galleryPreviews', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/galleryPreviews')>(
+    '../../../lib/ipc/galleryPreviews'
+  );
+  return {
+    ...actual,
+    readGalleryPreviewImage: previewIpcMocks.readGalleryPreviewImage,
+  };
+});
 
 interface CuratedCase {
   id: string;
@@ -30,6 +45,12 @@ const CURATED_MOD_CASES: CuratedCase[] = [
 ];
 
 describe('ModPreviewMini', () => {
+  beforeEach(() => {
+    clearGalleryPreviewImageCacheForTests();
+    previewIpcMocks.readGalleryPreviewImage.mockReset();
+    previewIpcMocks.readGalleryPreviewImage.mockResolvedValue(null);
+  });
+
   it('shows only supported region preview tabs and switches live across Dock, Barra lateral, and Estado', async () => {
     const user = userEvent.setup();
     render(
@@ -138,5 +159,106 @@ describe('ModPreviewMini', () => {
       expect(screen.getByTestId(`mod-preview-mini-${entry.id}`)).toHaveTextContent(entry.expected);
       unmount();
     }
+  });
+
+  it('renders real screenshot thumbnails per region, switches captures across tabs, falls back cleanly when missing, and triggers click-to-expand', async () => {
+    const user = userEvent.setup();
+    const onQuickPreview = vi.fn();
+
+    previewIpcMocks.readGalleryPreviewImage.mockImplementation(
+      async ({ variant }: { variant?: string }) => {
+        if (variant === 'right-dock') {
+          return {
+            dataUrl: 'data:image/webp;base64,UklGRkYAAABXRUJQ',
+            mimeType: 'image/webp',
+            bytes: 1024,
+            source: 'local-dist',
+            variant: 'right-dock',
+          };
+        }
+        if (variant === 'sidebar') {
+          return {
+            dataUrl: 'data:image/webp;base64,UklGRkYAAABTSURF',
+            mimeType: 'image/webp',
+            bytes: 980,
+            source: 'local-dist',
+            variant: 'sidebar',
+          };
+        }
+        return null;
+      }
+    );
+
+    render(
+      <ModPreviewMini
+        allowedRegions={['right-dock', 'sidebar', 'status-bar']}
+        category="workflow"
+        defaultRegion="right-dock"
+        modId="show"
+        name="Show Canvas"
+        onQuickPreview={onQuickPreview}
+        previewImages={{
+          'right-dock': 'previews/mods/show-right-dock.webp',
+          sidebar: 'previews/mods/show-sidebar.webp',
+        }}
+        runtimeKind="declarative"
+      />
+    );
+
+    const preview = screen.getByTestId('mod-preview-mini-show');
+    const dockImg = await within(preview).findByTestId('mod-preview-img-show');
+    expect(dockImg).toHaveAttribute('src', 'data:image/webp;base64,UklGRkYAAABXRUJQ');
+    expect(dockImg).toHaveAttribute('alt', 'Vista previa real de Show Canvas');
+    expect(dockImg).toHaveAttribute('data-preview-region', 'right-dock');
+    expect(preview).toHaveTextContent('Ampliar');
+
+    // Clicking the preview stage opens Quick Preview
+    await user.click(dockImg);
+    expect(onQuickPreview).toHaveBeenCalledTimes(1);
+
+    // Switching to Barra lateral swaps to sidebar screenshot without firing expand
+    await user.click(within(preview).getByRole('tab', { name: 'Barra lateral' }));
+    await waitFor(() => {
+      const sideImg = within(preview).getByTestId('mod-preview-img-show');
+      expect(sideImg).toHaveAttribute('src', 'data:image/webp;base64,UklGRkYAAABTSURF');
+      expect(sideImg).toHaveAttribute('data-preview-region', 'sidebar');
+    });
+    expect(onQuickPreview).toHaveBeenCalledTimes(1);
+
+    // Switching to Estado where no capture exists falls back seamlessly to schematic preview
+    await user.click(within(preview).getByRole('tab', { name: 'Estado' }));
+    await waitFor(() => {
+      expect(within(preview).queryByTestId('mod-preview-img-show')).toBeNull();
+    });
+    expect(preview).toHaveTextContent(/Show · 1 pendiente/i);
+  });
+
+  it('falls back to schematic preview when a real mod screenshot fails to decode', async () => {
+    previewIpcMocks.readGalleryPreviewImage.mockResolvedValueOnce({
+      dataUrl: 'data:image/webp;base64,BROKEN',
+      mimeType: 'image/webp',
+      bytes: 64,
+      source: 'local-dist',
+      variant: 'right-dock',
+    });
+
+    render(
+      <ModPreviewMini
+        allowedRegions={['right-dock']}
+        category="telemetry"
+        defaultRegion="right-dock"
+        modId="quotas"
+        name="Cuotas y Costo"
+        runtimeKind="declarative"
+      />
+    );
+
+    const img = await screen.findByTestId('mod-preview-img-quotas');
+    fireEvent.error(img);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('mod-preview-img-quotas')).toBeNull();
+    });
+    expect(screen.getByTestId('mod-preview-mini-quotas')).toHaveTextContent(/78%|Cuota/i);
   });
 });

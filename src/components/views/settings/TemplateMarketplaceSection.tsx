@@ -40,6 +40,7 @@ import {
 } from '../../../lib/templates/templateRuntime';
 import { useLayoutScopeBindings } from '../../../lib/templates/useSurfaceSlot';
 import { normalizeWorkMode, readSavedWorkMode } from '../../../lib/kitePrefs';
+import { openMarketplace } from '../../../lib/marketplaceNav';
 import { AlertCircleIcon, CheckIcon, RefreshCwIcon, SparklesIcon, XIcon } from './icons';
 import {
   GalleryQuickPreviewModal,
@@ -559,6 +560,13 @@ export const TemplateMarketplaceSection: React.FC = () => {
     }
   };
 
+  const handleCleanupLegacyLayouts = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      await handleUninstallLayout(id);
+    }
+  };
+
   const handleInstallMod = async (entry: ModCatalogEntryDto, enableAfter: boolean) => {
     setBusyPackId(entry.id);
     setActionError(null);
@@ -672,28 +680,40 @@ export const TemplateMarketplaceSection: React.FC = () => {
           </p>
         </div>
 
-        <fieldset aria-label="Categoría de galería" className="ui-segmented">
+        <div className="tpl-marketplace__toolbar-right">
           <button
-            aria-pressed={pillar === 'layouts'}
-            className="ui-segmented__item"
-            data-testid="gallery-pillar-layouts"
-            onClick={() => handleSelectPillar('layouts')}
+            className="secondary-button tpl-marketplace__refresh-btn"
+            data-testid="settings-open-full-marketplace"
+            onClick={() => openMarketplace({ pillar, subTab })}
             type="button"
           >
-            {pillar === 'layouts' && <SegmentedIndicator group="settings-gallery-pillar" />}
-            <span>Layouts</span>
+            <SparklesIcon aria-hidden="true" size={13} />
+            <span>Abrir Galería completa</span>
           </button>
-          <button
-            aria-pressed={pillar === 'mods'}
-            className="ui-segmented__item"
-            data-testid="gallery-pillar-mods"
-            onClick={() => handleSelectPillar('mods')}
-            type="button"
-          >
-            {pillar === 'mods' && <SegmentedIndicator group="settings-gallery-pillar" />}
-            <span>Mods</span>
-          </button>
-        </fieldset>
+
+          <fieldset aria-label="Categoría de galería" className="ui-segmented">
+            <button
+              aria-pressed={pillar === 'layouts'}
+              className="ui-segmented__item"
+              data-testid="gallery-pillar-layouts"
+              onClick={() => handleSelectPillar('layouts')}
+              type="button"
+            >
+              {pillar === 'layouts' && <SegmentedIndicator group="settings-gallery-pillar" />}
+              <span>Layouts</span>
+            </button>
+            <button
+              aria-pressed={pillar === 'mods'}
+              className="ui-segmented__item"
+              data-testid="gallery-pillar-mods"
+              onClick={() => handleSelectPillar('mods')}
+              type="button"
+            >
+              {pillar === 'mods' && <SegmentedIndicator group="settings-gallery-pillar" />}
+              <span>Mods</span>
+            </button>
+          </fieldset>
+        </div>
       </div>
 
       <div className="tpl-marketplace__controls-row">
@@ -888,6 +908,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
           manifestById={manifestById}
           onApplyLayout={(id, optIns) => void handleApplyLayout(id, optIns)}
           onChangeOptInsForLayout={(id, next) => setOptInsForLayout(id, next)}
+          onCleanupLegacyLayouts={(ids) => void handleCleanupLegacyLayouts(ids)}
           onInstallLayout={(item, previewAfter) => void handleInstallLayout(item, previewAfter)}
           onMarkImageFailed={markImageFailed}
           onPreviewLayout={(id, name) => void handlePreviewInstalledLayout(id, name)}
@@ -930,9 +951,12 @@ export const TemplateMarketplaceSection: React.FC = () => {
         activeIndex={quickPreviewActiveIndex}
         activeTemplate={activeTemplate}
         busyPackId={busyPackId}
+        getLayoutOptIns={getOptInsForLayout}
         isOpen={Boolean(quickPreview && quickPreviewItems.length > 0)}
         items={quickPreviewItems}
-        onApplyLayout={(id) => void handleApplyLayout(id, getOptInsForLayout(id))}
+        manifestById={manifestById}
+        onApplyLayout={(id, optIns) => void handleApplyLayout(id, optIns ?? getOptInsForLayout(id))}
+        onChangeLayoutOptIns={setOptInsForLayout}
         onClose={() => setQuickPreview(null)}
         onInstallLayout={(entry, previewAfter) => void handleInstallLayout(entry, previewAfter)}
         onInstallMod={(entry, enableAfter) => void handleInstallMod(entry, enableAfter)}
@@ -942,7 +966,12 @@ export const TemplateMarketplaceSection: React.FC = () => {
           if (!nextItem) return;
           setQuickPreview((prev) => (prev ? { ...prev, activeId: nextItem.id } : prev));
         }}
+        onSelectScope={setSelectedScope}
         onToggleMod={(id) => toggleRegionMod(id)}
+        onUninstallLayout={(id) => void handleUninstallLayout(id)}
+        onUninstallMod={(id) => void handleUninstallMod(id)}
+        selectedScope={selectedScope}
+        workspaceContext={workspaceContext}
       />
     </section>
   );

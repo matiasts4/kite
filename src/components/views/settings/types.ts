@@ -7,6 +7,7 @@ export type SettingsTabId =
   | 'general'
   | 'appearance'
   | 'customizations'
+  | 'layouts-mods'
   | 'voice'
   | 'models'
   | 'keybindings'

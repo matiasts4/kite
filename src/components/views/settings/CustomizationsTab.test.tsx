@@ -509,7 +509,7 @@ describe('CustomizationsTab UI overhaul', () => {
     });
   });
 
-  it('renders the Visual Templates section on Installed tab with Default (Built-in) and 0 B extra', async () => {
+  it('keeps Personalización focused on appearance without mounting Layouts y Mods gallery (S8)', () => {
     render(
       <CustomizationsTab
         mode="dark"
@@ -524,8 +524,7 @@ describe('CustomizationsTab UI overhaul', () => {
       />
     );
 
-    expect(screen.getByRole('heading', { name: /Galería de Layouts y Mods/i })).toBeInTheDocument();
-    expect(await screen.findByTestId('template-installed-card-default')).toHaveTextContent(/0 B extra/i);
-    expect(screen.getByTestId('template-memory-strip')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Galería de Layouts y Mods/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('template-memory-strip')).not.toBeInTheDocument();
   });
 });

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
+import type { GalleryPreviewImagesMap } from '../../../lib/ipc/galleryPreviews';
 import {
   listInstalledModsWithWarnings,
   sideloadLocalModPack,
@@ -205,6 +206,8 @@ export interface InstalledModCardProps {
   assignedRegion?: ModRegion;
   assignedRegions?: ModExtensionSlot[];
   workspaceId?: string | null;
+  previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   isBusy: boolean;
   onToggle: (id: string) => void;
   onSelectRegion?: (id: string, region: ModRegion) => void;
@@ -222,6 +225,8 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
   assignedRegion,
   assignedRegions,
   workspaceId,
+  previewImageUrl,
+  previewImages,
   isBusy,
   onToggle,
   onToggleRegion,
@@ -313,6 +318,8 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
         modId={manifest.id}
         name={manifest.name}
         onQuickPreview={onQuickPreview}
+        previewImages={previewImages ?? manifest.previewImages ?? null}
+        previewImageUrl={previewImageUrl ?? manifest.previewImageUrl ?? null}
         runtimeKind={manifest.runtimeKind}
         widgets={manifest.widgets}
       />
@@ -510,6 +517,8 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
         modId={entry.id}
         name={entry.name}
         onQuickPreview={onQuickPreview}
+        previewImages={entry.previewImages ?? null}
+        previewImageUrl={entry.previewImageUrl ?? null}
         runtimeKind={entry.runtimeKind}
       />
 
@@ -824,34 +833,41 @@ export const ModsPillarView: React.FC<ModsPillarViewProps> = ({
           </div>
         ) : (
           <div className="mod-gallery__grid" data-testid="mods-installed-grid">
-            {filteredInstalled.map((entry) => (
-              <InstalledModCard
-                key={entry.manifest.id}
-                assignedRegion={getModRegion(entry.manifest.id) ?? entry.manifest.defaultRegion}
-                diskSizeBytes={installedModSizeById.get(entry.manifest.id)}
-                entry={entry}
-                hasUpdate={Boolean(modCatalogById.get(entry.manifest.id)?.updateAvailable)}
-                isBusy={busyPackId === entry.manifest.id}
-                isEnabled={isModEnabled(entry.manifest.id)}
-                onQuickPreview={
-                  onQuickPreviewMod
-                    ? () =>
-                        onQuickPreviewMod(
-                          entry.manifest.id,
-                          filteredInstalled.map((item) => item.manifest.id)
-                        )
-                    : undefined
-                }
-                onSelectRegion={onSelectRegion}
-                onToggle={onToggleMod}
-                onUninstall={entry.origin === 'installed' ? onUninstallMod : undefined}
-                onUpdate={(id) => {
-                  const catalogEntry = modCatalogById.get(id);
-                  if (catalogEntry) onInstallMod(catalogEntry, false);
-                }}
-                workspaceId={workspaceId}
-              />
-            ))}
+            {filteredInstalled.map((entry) => {
+              const catalogEntry = modCatalogById.get(entry.manifest.id);
+              return (
+                <InstalledModCard
+                  key={entry.manifest.id}
+                  assignedRegion={getModRegion(entry.manifest.id) ?? entry.manifest.defaultRegion}
+                  diskSizeBytes={installedModSizeById.get(entry.manifest.id)}
+                  entry={entry}
+                  hasUpdate={Boolean(catalogEntry?.updateAvailable)}
+                  isBusy={busyPackId === entry.manifest.id}
+                  isEnabled={isModEnabled(entry.manifest.id)}
+                  onQuickPreview={
+                    onQuickPreviewMod
+                      ? () =>
+                          onQuickPreviewMod(
+                            entry.manifest.id,
+                            filteredInstalled.map((item) => item.manifest.id)
+                          )
+                      : undefined
+                  }
+                  onSelectRegion={onSelectRegion}
+                  onToggle={onToggleMod}
+                  onUninstall={entry.origin === 'installed' ? onUninstallMod : undefined}
+                  onUpdate={(id) => {
+                    const target = modCatalogById.get(id);
+                    if (target) onInstallMod(target, false);
+                  }}
+                  previewImages={catalogEntry?.previewImages ?? entry.manifest.previewImages ?? null}
+                  previewImageUrl={
+                    catalogEntry?.previewImageUrl ?? entry.manifest.previewImageUrl ?? null
+                  }
+                  workspaceId={workspaceId}
+                />
+              );
+            })}
             {installedModsLoading && (
               <div className="tpl-marketplace__empty">Sincronizando mods locales...</div>
             )}

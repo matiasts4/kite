@@ -464,6 +464,26 @@ export const SmartphoneNfcIcon: React.FC<IconProps> = ({ size = 14, strokeWidth 
   </svg>
 );
 
+export const LayoutTemplateIcon: React.FC<IconProps> = ({ size = 14, strokeWidth = 1.75, className = '', style }) => (
+  <svg
+    aria-hidden="true"
+    className={className}
+    fill="none"
+    height={size}
+    stroke="currentColor"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    strokeWidth={strokeWidth}
+    style={style}
+    viewBox="0 0 24 24"
+    width={size}
+  >
+    <rect height="7" rx="1" width="18" x="3" y="3" />
+    <rect height="7" rx="1" width="9" x="3" y="14" />
+    <rect height="7" rx="1" width="5" x="16" y="14" />
+  </svg>
+);
+
 export const ArrowDownToLineIcon: React.FC<IconProps> = ({ size = 14, strokeWidth = 1.75, className = '', style }) => (
   <svg
     aria-hidden="true"

@@ -52,6 +52,7 @@ export function buildGalleryQuickPreviewItems({
     const out: GalleryQuickPreviewItem[] = [];
     for (const id of quickPreview.orderedIds) {
       if (id === DEFAULT_KITE_TEMPLATE.id) {
+        const defaultCatalog = layoutCatalogById.get(DEFAULT_KITE_TEMPLATE.id);
         out.push({
           kind: 'layout',
           id: DEFAULT_KITE_TEMPLATE.id,
@@ -80,6 +81,14 @@ export function buildGalleryQuickPreviewItems({
           layout: DEFAULT_KITE_TEMPLATE.layout,
           swatches: DEFAULT_KITE_TEMPLATE.preview.swatches,
           tags: [],
+          previewImageUrl:
+            DEFAULT_KITE_TEMPLATE.preview.previewImageUrl ??
+            defaultCatalog?.previewImageUrl ??
+            null,
+          previewImages:
+            DEFAULT_KITE_TEMPLATE.preview.previewImages ??
+            defaultCatalog?.previewImages ??
+            null,
           allowRemoteImage: false,
           isInstalled: true,
           isActive: isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id),
@@ -91,24 +100,35 @@ export function buildGalleryQuickPreviewItems({
       const pack = installedById.get(id);
       if (!pack) continue;
       const manifest = manifestById.get(id) ?? null;
+      const catalogEntry = layoutCatalogById.get(pack.id);
       out.push({
         kind: 'layout',
         id: pack.id,
         name: pack.name,
         version: pack.version,
-        description: pack.description,
+        description: catalogEntry?.description ?? pack.description,
         sizeLabel: formatBytes(pack.diskSizeBytes),
         wireframe: pack.previewWireframe,
         layout: manifest ? resolveEffectiveLayoutStructure(manifest) : null,
         swatches: pack.swatches,
         tags: pack.tags,
+        previewImageUrl:
+          catalogEntry?.previewImageUrl ??
+          pack.previewImageUrl ??
+          manifest?.preview.previewImageUrl ??
+          null,
+        previewImages:
+          catalogEntry?.previewImages ??
+          pack.previewImages ??
+          manifest?.preview.previewImages ??
+          null,
         allowRemoteImage: false,
         isInstalled: true,
         isActive: isLayoutActiveForScope(pack.id),
-        hasUpdate: Boolean(layoutCatalogById.get(pack.id)?.updateAvailable),
+        hasUpdate: Boolean(catalogEntry?.updateAvailable),
         themeDefaults: manifest?.themeDefaults ?? null,
         recommendedMods: manifest?.layout.recommendedMods ?? pack.previewWireframe.recommendedMods,
-        catalogEntry: layoutCatalogById.get(pack.id),
+        catalogEntry,
       });
     }
     return out;
@@ -131,7 +151,8 @@ export function buildGalleryQuickPreviewItems({
         layout: manifest ? resolveEffectiveLayoutStructure(manifest) : null,
         swatches: entry.swatches,
         tags: entry.tags,
-        previewImageUrl: entry.previewImageUrl,
+        previewImageUrl: entry.previewImageUrl ?? manifest?.preview.previewImageUrl ?? null,
+        previewImages: entry.previewImages ?? manifest?.preview.previewImages ?? null,
         allowRemoteImage: !layoutCatalog?.offline,
         isInstalled: entry.installed,
         isActive: isLayoutActiveForScope(entry.id),
@@ -152,6 +173,7 @@ export function buildGalleryQuickPreviewItems({
       if (!entry) continue;
       const { manifest, origin } = entry;
       const isOfficial = origin === 'built-in';
+      const catalogEntry = modCatalogById.get(manifest.id);
       out.push({
         kind: 'mod',
         id: manifest.id,
@@ -174,9 +196,11 @@ export function buildGalleryQuickPreviewItems({
         isOfficial,
         isInstalled: true,
         isEnabled: isModEnabled(manifest.id),
-        hasUpdate: Boolean(modCatalogById.get(manifest.id)?.updateAvailable),
+        hasUpdate: Boolean(catalogEntry?.updateAvailable),
+        previewImageUrl: catalogEntry?.previewImageUrl ?? manifest.previewImageUrl ?? null,
+        previewImages: catalogEntry?.previewImages ?? manifest.previewImages ?? null,
         widgets: manifest.widgets,
-        catalogEntry: modCatalogById.get(manifest.id),
+        catalogEntry,
       });
     }
     return out;
@@ -208,6 +232,8 @@ export function buildGalleryQuickPreviewItems({
       isInstalled: entry.installed,
       isEnabled: isModEnabled(entry.id),
       hasUpdate: entry.updateAvailable,
+      previewImageUrl: entry.previewImageUrl ?? null,
+      previewImages: entry.previewImages ?? null,
       catalogEntry: entry,
     });
   }

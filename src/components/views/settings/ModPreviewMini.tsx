@@ -1,4 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Maximize2 } from 'lucide-react';
+import {
+  pickGalleryPreviewUrl,
+  type GalleryPreviewImagesMap,
+} from '../../../lib/ipc/galleryPreviews';
 import type {
   ModCategory,
   ModExtensionSlot,
@@ -6,6 +11,7 @@ import type {
   ModRuntimeKind,
   ModWidgetConfig,
 } from '../../../lib/mods/modTypes';
+import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 import './mod-preview-mini.css';
 
 export type PreviewRegionKey = 'right-dock' | 'sidebar' | 'status-bar';
@@ -85,11 +91,22 @@ export interface ModPreviewMiniProps {
   allowedSlots?: readonly ModExtensionSlot[];
   defaultRegion?: ModRegion;
   widgets?: readonly ModWidgetConfig[];
+  previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   onQuickPreview?: () => void;
 }
 
 export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
-  modId, name, runtimeKind, allowedRegions, allowedSlots, defaultRegion, widgets, onQuickPreview,
+  modId,
+  name,
+  runtimeKind,
+  allowedRegions,
+  allowedSlots,
+  defaultRegion,
+  widgets,
+  previewImageUrl,
+  previewImages,
+  onQuickPreview,
 }) => {
   const regions = useMemo(
     () => resolvePreviewRegions(allowedRegions, allowedSlots, defaultRegion),
@@ -102,6 +119,22 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
   useEffect(() => {
     if (!regions.includes(selectedRegion)) setSelectedRegion(initialRegion);
   }, [regions, selectedRegion, initialRegion]);
+
+  const resolvedPreviewUrl = pickGalleryPreviewUrl({
+    kind: 'mod',
+    variant: selectedRegion,
+    previewImages,
+    previewImageUrl,
+  });
+  const { dataUrl, containerRef } = useGalleryPreviewImage({
+    kind: 'mod',
+    id: modId,
+    variant: selectedRegion,
+    previewUrl: resolvedPreviewUrl,
+    eager: false,
+  });
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const showRealImg = Boolean(dataUrl && failedSrc !== dataUrl);
 
   const spec = CURATED_SPECS[modId] ?? buildFallbackSpec(name, runtimeKind, widgets);
 
@@ -126,9 +159,11 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
       </div>
 
       <div
+        ref={containerRef}
         aria-label={onQuickPreview ? `Abrir vista rápida de ${name}` : undefined}
-        className={`mod-mini__stage${onQuickPreview ? ' mod-mini__stage--interactive' : ''}`}
+        className={`mod-mini__stage${showRealImg ? ' mod-mini__stage--image' : ''}${onQuickPreview ? ' mod-mini__stage--interactive' : ''}`}
         data-preview-frame={selectedRegion}
+        data-preview-mode={showRealImg ? 'image' : 'schematic'}
         onClick={onQuickPreview}
         onKeyDown={
           onQuickPreview
@@ -143,7 +178,27 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
         role={onQuickPreview ? 'button' : undefined}
         tabIndex={onQuickPreview ? 0 : undefined}
       >
-        {selectedRegion === 'right-dock' && (
+        {onQuickPreview && (
+          <span aria-hidden="true" className="mod-mini__expand-pill">
+            <Maximize2 size={11} />
+            <span>Ampliar</span>
+          </span>
+        )}
+        {showRealImg ? (
+          <img
+            alt={`Vista previa real de ${name || modId}`}
+            className="mod-mini__thumb-img"
+            data-preview-region={selectedRegion}
+            data-preview-variant={selectedRegion}
+            data-testid={`mod-preview-img-${modId}`}
+            decoding="async"
+            loading="lazy"
+            onError={() => setFailedSrc(dataUrl)}
+            src={dataUrl!}
+          />
+        ) : (
+          <>
+            {selectedRegion === 'right-dock' && (
           <div className="mod-mini__dock">
             <div className="mod-mini__head">
               <span className="mod-mini__title-wrap">
@@ -214,6 +269,8 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
               <span className="mod-mini__meta">Kite</span>
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

@@ -35,10 +35,6 @@ const INTERACTIVE_RENDERER_SPECS: ReadonlyArray<{
     load: () => import('./apps/ScratchpadMod').then((m) => ({ default: m.ScratchpadMod })),
   },
   {
-    id: 'bomb-sprint',
-    load: () => import('./apps/BombSprintMod').then((m) => ({ default: m.BombSprintMod })),
-  },
-  {
     id: 'kite-verse',
     load: () => import('./apps/KiteVerseMod').then((m) => ({ default: m.KiteVerseMod })),
   },
@@ -63,6 +59,41 @@ const HIGH_UTILITY_RENDERER_SPECS: ReadonlyArray<{
     load: () =>
       import('./widgets/LocalPortsWatcherMod').then((m) => ({
         default: m.LocalPortsWatcherMod,
+      })),
+  },
+  {
+    id: 'scripts-runner',
+    load: () =>
+      import('./widgets/ScriptsRunnerMod').then((m) => ({
+        default: m.ScriptsRunnerMod,
+      })),
+  },
+  {
+    id: 'git-timeline',
+    load: () =>
+      import('./widgets/GitTimelineMod').then((m) => ({
+        default: m.GitTimelineMod,
+      })),
+  },
+  {
+    id: 'prompt-deck',
+    load: () =>
+      import('./widgets/PromptDeckMod').then((m) => ({
+        default: m.PromptDeckMod,
+      })),
+  },
+  {
+    id: 'agent-trail',
+    load: () =>
+      import('./widgets/AgentTrailMod').then((m) => ({
+        default: m.AgentTrailMod,
+      })),
+  },
+  {
+    id: 'session-radar',
+    load: () =>
+      import('./widgets/SessionRadarMod').then((m) => ({
+        default: m.SessionRadarMod,
       })),
   },
 ];

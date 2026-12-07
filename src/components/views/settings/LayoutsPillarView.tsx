@@ -8,7 +8,8 @@ import {
   DEFAULT_KITE_TEMPLATE,
   type KiteTemplateManifest,
 } from '../../../lib/templates/templateSchema';
-import { AlertCircleIcon } from './icons';
+import { filterLegacyV1InstalledLayouts } from '../../../lib/templates/legacyPacks';
+import { AlertCircleIcon, TrashIcon } from './icons';
 import type { GallerySubTab } from './ModGalleryToolbar';
 import {
   DefaultTemplateCard,
@@ -38,6 +39,7 @@ export interface LayoutsPillarViewProps {
   onInstallLayout: (entry: TemplateCatalogEntryDto, previewAfter: boolean) => void;
   onPreviewLayout: (id: string, name: string) => void;
   onUninstallLayout: (id: string) => void;
+  onCleanupLegacyLayouts?: (ids: string[]) => void;
   onMarkImageFailed: (id: string) => void;
   onQuickPreview: (
     source: 'layouts-installed' | 'layouts-catalog',
@@ -66,47 +68,84 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
   onInstallLayout,
   onPreviewLayout,
   onUninstallLayout,
+  onCleanupLegacyLayouts,
   onMarkImageFailed,
   onQuickPreview,
 }) => {
   if (subTab === 'installed') {
+    const legacyPacks = filterLegacyV1InstalledLayouts(installedLayouts);
     return (
-      <div className="tpl-marketplace__grid" data-testid="template-installed-grid">
-        <DefaultTemplateCard
-          applyLabel={selectedScope === 'global' ? 'Restablecer a Default' : 'Aplicar Default'}
-          busy={busyPackId !== null}
-          isActive={isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)}
-          onApply={() => onApplyLayout(DEFAULT_KITE_TEMPLATE.id)}
-          onImageError={onMarkImageFailed}
-          onQuickPreview={() =>
-            onQuickPreview('layouts-installed', installedLayoutIds, DEFAULT_KITE_TEMPLATE.id)
-          }
-        />
-        {installedLayouts.map((pack) => (
-          <InstalledTemplateCard
-            key={pack.id}
-            hasUpdate={Boolean(layoutCatalogById.get(pack.id)?.updateAvailable)}
-            imageFailed={Boolean(failedImages[pack.id])}
-            isActive={isLayoutActiveForScope(pack.id)}
-            isBusy={busyPackId === pack.id}
-            manifest={manifestById.get(pack.id) ?? null}
-            onApply={(id, optIns) => onApplyLayout(id, optIns)}
-            onChangeOptIns={(next) => onChangeOptInsForLayout(pack.id, next)}
-            onImageError={onMarkImageFailed}
-            onPreview={(id, name) => onPreviewLayout(id, name)}
-            onQuickPreview={() => onQuickPreview('layouts-installed', installedLayoutIds, pack.id)}
-            onUninstall={(id) => onUninstallLayout(id)}
-            onUpdate={(item) => {
-              const entry = layoutCatalogById.get(item.id);
-              if (entry) onInstallLayout(entry, false);
-            }}
-            optIns={getOptInsForLayout(pack.id)}
-            pack={pack}
-          />
-        ))}
-        {installedLayoutsLoading && installedLayouts.length === 0 && (
-          <div className="tpl-marketplace__empty">Cargando layouts locales...</div>
+      <div className="tpl-marketplace">
+        {legacyPacks.length > 0 && (
+          <div
+            className="tpl-marketplace__banner tpl-marketplace__banner--notice"
+            data-testid="legacy-v1-cleanup-banner"
+            role="status"
+          >
+            <div className="tpl-marketplace__banner-copy">
+              <span className="tpl-marketplace__banner-title">
+                <AlertCircleIcon aria-hidden="true" size={14} />{' '}
+                {`Detectamos ${legacyPacks.length} pack${legacyPacks.length === 1 ? '' : 's'} legacy v1 (${legacyPacks.map((p) => p.name).join(', ')})`}
+              </span>
+              <span>
+                Fueron retirados y reemplazados por los layouts estructurales v2 con vista previa
+                real. Puedes eliminarlos en un clic para mantener tu lista limpia.
+              </span>
+            </div>
+            {onCleanupLegacyLayouts && (
+              <div className="tpl-marketplace__banner-actions">
+                <button
+                  className="secondary-button tpl-marketplace__banner-btn"
+                  data-testid="cleanup-legacy-v1-btn"
+                  disabled={busyPackId !== null}
+                  onClick={() => onCleanupLegacyLayouts(legacyPacks.map((p) => p.id))}
+                  type="button"
+                >
+                  <TrashIcon aria-hidden="true" size={12} />
+                  <span>Limpiar packs legacy</span>
+                </button>
+              </div>
+            )}
+          </div>
         )}
+        <div className="tpl-marketplace__grid" data-testid="template-installed-grid">
+          <DefaultTemplateCard
+            applyLabel={selectedScope === 'global' ? 'Restablecer a Default' : 'Aplicar Default'}
+            busy={busyPackId !== null}
+            isActive={isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)}
+            onApply={() => onApplyLayout(DEFAULT_KITE_TEMPLATE.id)}
+            onImageError={onMarkImageFailed}
+            onQuickPreview={() =>
+              onQuickPreview('layouts-installed', installedLayoutIds, DEFAULT_KITE_TEMPLATE.id)
+            }
+          />
+          {installedLayouts.map((pack) => (
+            <InstalledTemplateCard
+              key={pack.id}
+              catalogEntry={layoutCatalogById.get(pack.id) ?? null}
+              hasUpdate={Boolean(layoutCatalogById.get(pack.id)?.updateAvailable)}
+              imageFailed={Boolean(failedImages[pack.id])}
+              isActive={isLayoutActiveForScope(pack.id)}
+              isBusy={busyPackId === pack.id}
+              manifest={manifestById.get(pack.id) ?? null}
+              onApply={(id, optIns) => onApplyLayout(id, optIns)}
+              onChangeOptIns={(next) => onChangeOptInsForLayout(pack.id, next)}
+              onImageError={onMarkImageFailed}
+              onPreview={(id, name) => onPreviewLayout(id, name)}
+              onQuickPreview={() => onQuickPreview('layouts-installed', installedLayoutIds, pack.id)}
+              onUninstall={(id) => onUninstallLayout(id)}
+              onUpdate={(item) => {
+                const entry = layoutCatalogById.get(item.id);
+                if (entry) onInstallLayout(entry, false);
+              }}
+              optIns={getOptInsForLayout(pack.id)}
+              pack={pack}
+            />
+          ))}
+          {installedLayoutsLoading && installedLayouts.length === 0 && (
+            <div className="tpl-marketplace__empty">Cargando layouts locales...</div>
+          )}
+        </div>
       </div>
     );
   }

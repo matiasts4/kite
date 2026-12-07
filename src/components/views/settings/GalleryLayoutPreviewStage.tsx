@@ -1,5 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Columns, FolderTree, Inbox, Layers, Terminal } from 'lucide-react';
+import {
+  Columns,
+  FolderTree,
+  Image as ImageIcon,
+  Inbox,
+  LayoutGrid,
+  Layers,
+  Terminal,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  pickGalleryPreviewUrl,
+  type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
+} from '../../../lib/ipc/galleryPreviews';
 import type { TemplateCatalogEntryDto, TemplateWireframeDto } from '../../../lib/ipc/templateCatalog';
 import type {
   EffectiveLayoutStructure,
@@ -8,6 +23,7 @@ import type {
   TemplateThemeDefaults,
 } from '../../../lib/templates/templateSchema';
 import { deriveWireframeGeometry, safeCssColor, type DerivedWireframeGeometry } from './TemplateMarketplaceCards';
+import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 
 export interface LayoutQuickPreviewItem {
   kind: 'layout';
@@ -21,6 +37,7 @@ export interface LayoutQuickPreviewItem {
   swatches: string[];
   tags: string[];
   previewImageUrl?: string | null;
+  previewImages?: GalleryPreviewImagesMap | null;
   allowRemoteImage: boolean;
   isInstalled: boolean;
   isActive: boolean;
@@ -32,16 +49,20 @@ export interface LayoutQuickPreviewItem {
 }
 
 type PreviewWorkMode = 'thread' | 'code';
+type LayoutPreviewViewMode = 'image' | 'schematic';
 type ZoneKey = 'sidebar' | 'main' | 'dock' | 'bottom' | 'statusbar';
 
 const SIDEBAR_LABELS: Record<DerivedWireframeGeometry['sidebarMode'], string> = {
   'workspace-tree': 'Árbol de workspaces',
+  'files-first': 'Explorador de archivos',
   'icon-rail': 'Icon Rail compacto',
   'triage-inbox': 'Bandeja Triage Inbox',
   hidden: 'Oculta',
 };
 
 const STAGE_LABELS = (geo: DerivedWireframeGeometry): string => {
+  if (geo.stagePreset === 'agent-board') return 'Agent Board (Kanban)';
+  if (geo.stagePreset === 'review-studio') return 'Review Studio (Diffs)';
   if (geo.stageArrangement === 'command-center') return 'Command Center (2×2)';
   if (geo.stageArrangement === 'plans-board') return 'Plans Board (Kanban)';
   if (geo.stageArrangement === 'split-pair') return 'Split Par (2 paneles)';
@@ -95,15 +116,81 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
   item,
   activeTemplate,
 }) => {
-  const [previewMode, setPreviewMode] = useState<PreviewWorkMode>('thread');
+  const previewImages = item.previewImages ?? item.catalogEntry?.previewImages ?? null;
+  const previewImageUrl = item.previewImageUrl ?? item.catalogEntry?.previewImageUrl ?? null;
+  const initialPreviewMode: PreviewWorkMode =
+    item.id === 'code-cockpit' && Boolean(previewImages?.code) ? 'code' : 'thread';
+
+  const [previewMode, setPreviewMode] = useState<PreviewWorkMode>(initialPreviewMode);
+  const [userViewMode, setUserViewMode] = useState<LayoutPreviewViewMode | null>(null);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [failedDataUrl, setFailedDataUrl] = useState<string | null>(null);
   const [pinnedZone, setPinnedZone] = useState<ZoneKey | null>(null);
   const [hoveredZone, setHoveredZone] = useState<ZoneKey | null>(null);
   const highlightedZone = hoveredZone ?? pinnedZone;
 
   useEffect(() => {
+    setPreviewMode(initialPreviewMode);
+    setUserViewMode(null);
+    setIsZoomed(false);
+    setFailedDataUrl(null);
     setPinnedZone(null);
     setHoveredZone(null);
-  }, [item.id]);
+  }, [item.id, initialPreviewMode]);
+
+  const activeVariant: GalleryPreviewVariant = previewMode === 'code' ? 'code' : 'default';
+  const activePreviewUrl = pickGalleryPreviewUrl({
+    kind: 'layout',
+    variant: activeVariant,
+    previewImages,
+    previewImageUrl,
+  });
+  const defaultPreviewUrl = pickGalleryPreviewUrl({
+    kind: 'layout',
+    variant: 'default',
+    previewImages,
+    previewImageUrl,
+  });
+
+  const activePreview = useGalleryPreviewImage({
+    kind: 'layout',
+    id: item.id,
+    variant: activeVariant,
+    previewUrl: activePreviewUrl,
+    eager: true,
+  });
+
+  const shouldFallbackToDefault =
+    previewMode === 'code' && !activePreview.loading && activePreview.dataUrl === null;
+
+  const defaultFallbackPreview = useGalleryPreviewImage({
+    kind: 'layout',
+    id: item.id,
+    variant: 'default',
+    previewUrl: defaultPreviewUrl,
+    eager: true,
+    enabled: shouldFallbackToDefault,
+  });
+
+  const rawDataUrl =
+    activePreview.dataUrl ?? (shouldFallbackToDefault ? defaultFallbackPreview.dataUrl : null);
+  const displayDataUrl = rawDataUrl && rawDataUrl !== failedDataUrl ? rawDataUrl : null;
+  const isUsingPrimaryFallback =
+    shouldFallbackToDefault && activePreview.dataUrl === null && displayDataUrl !== null;
+  const hasRealImage = displayDataUrl !== null;
+  const effectiveView: LayoutPreviewViewMode =
+    userViewMode === 'schematic' ? 'schematic' : hasRealImage ? 'image' : 'schematic';
+
+  const handleSelectPreviewMode = (nextMode: PreviewWorkMode) => {
+    setPreviewMode(nextMode);
+    setIsZoomed(false);
+    setFailedDataUrl(null);
+  };
+
+  const handleSelectViewMode = (nextView: LayoutPreviewViewMode) => {
+    setUserViewMode(nextView);
+    setIsZoomed(false);
+  };
 
   const geo = useMemo(
     () => deriveWireframeGeometry(item.wireframe, item.layout),
@@ -173,43 +260,186 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
   return (
     <div className="gqp-stage" data-testid="gallery-layout-preview-stage">
       <div className="gqp-stage__bar">
-        <span className="gqp-stage__hint">
-          Previsualización estructural completa en Modo Thread y Modo Code
-        </span>
-        <div aria-label="Modo de previsualización" className="gqp-segmented" role="group">
+        <div aria-label="Tipo de vista previa del layout" className="gqp-segmented" role="group">
           <button
-            aria-pressed={previewMode === 'thread'}
+            aria-pressed={effectiveView === 'image'}
             className="gqp-segmented__btn"
-            data-testid="layout-preview-mode-thread"
-            onClick={() => setPreviewMode('thread')}
+            data-testid="layout-preview-view-image"
+            disabled={!hasRealImage}
+            onClick={() => handleSelectViewMode('image')}
+            title={hasRealImage ? 'Ver captura real del escritorio' : 'Captura real no disponible para este layout'}
             type="button"
           >
-            Modo Thread
+            <ImageIcon aria-hidden="true" size={12} />
+            <span>Captura real</span>
           </button>
           <button
-            aria-pressed={previewMode === 'code'}
+            aria-pressed={effectiveView === 'schematic'}
             className="gqp-segmented__btn"
-            data-testid="layout-preview-mode-code"
-            onClick={() => setPreviewMode('code')}
+            data-testid="layout-preview-view-schematic"
+            onClick={() => handleSelectViewMode('schematic')}
             type="button"
           >
-            Modo Code
+            <LayoutGrid aria-hidden="true" size={12} />
+            <span>Esquema y cambios</span>
           </button>
+        </div>
+
+        <div className="gqp-stage__controls">
+          <div aria-label="Modo de previsualización" className="gqp-segmented" role="group">
+            <button
+              aria-pressed={previewMode === 'thread'}
+              className="gqp-segmented__btn"
+              data-testid="layout-preview-mode-thread"
+              onClick={() => handleSelectPreviewMode('thread')}
+              type="button"
+            >
+              Modo Thread
+            </button>
+            <button
+              aria-pressed={previewMode === 'code'}
+              className="gqp-segmented__btn"
+              data-testid="layout-preview-mode-code"
+              onClick={() => handleSelectPreviewMode('code')}
+              type="button"
+            >
+              Modo Code
+            </button>
+          </div>
         </div>
       </div>
 
-      <div
-        className="gqp-shell-frame"
-        data-bottom-drawer={geo.bottomDrawerVisibility}
-        data-dock-wide={geo.isWideDock ? 'true' : 'false'}
-        data-has-side-dock={geo.hasSideDock ? 'true' : 'false'}
-        data-highlighted-zone={highlightedZone ?? 'none'}
-        data-preview-mode={previewMode}
-        data-sidebar={geo.sidebarPosition}
-        data-sidebar-mode={geo.sidebarMode}
-        data-sidebar-variant={geo.sidebarVariant}
-        style={shellVars}
-      >
+      {effectiveView === 'image' && displayDataUrl ? (
+        <>
+          <div
+            className="gqp-real-frame"
+            data-preview-mode={previewMode}
+            data-testid="layout-real-preview-frame"
+            data-zoomed={isZoomed ? 'true' : 'false'}
+          >
+            <div className="gqp-real-frame__head">
+              <div className="gqp-real-frame__head-left">
+                <div aria-hidden="true" className="gqp-shell-lights">
+                  <span className="gqp-shell-light" />
+                  <span className="gqp-shell-light" />
+                  <span className="gqp-shell-light" />
+                </div>
+                <span className="gqp-real-frame__title">
+                  {`${item.name} · ${
+                    isUsingPrimaryFallback
+                      ? 'Captura principal (Modo Thread)'
+                      : previewMode === 'code'
+                        ? 'Modo Code'
+                        : 'Modo Thread'
+                  }`}
+                </span>
+              </div>
+
+              <div className="gqp-real-frame__head-right">
+                <button
+                  aria-label={isZoomed ? 'Restaurar zoom 1x' : 'Acercar captura 1.5x'}
+                  aria-pressed={isZoomed}
+                  className="gqp-zoom-btn"
+                  data-testid="layout-preview-zoom-toggle"
+                  onClick={() => setIsZoomed((z) => !z)}
+                  type="button"
+                >
+                  {isZoomed ? <ZoomOut aria-hidden="true" size={13} /> : <ZoomIn aria-hidden="true" size={13} />}
+                  <span>{isZoomed ? '1.5×' : '1×'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              className={`gqp-real-frame__viewport${isZoomed ? ' gqp-real-frame__viewport--zoomed' : ''}`}
+            >
+              <img
+                alt={`Vista previa real del layout ${item.name} (${previewMode === 'code' ? 'Modo Code' : 'Modo Thread'})`}
+                className={`gqp-real-frame__img${isZoomed ? ' gqp-real-frame__img--zoomed' : ''}`}
+                data-preview-mode={previewMode}
+                data-testid="layout-real-preview-img"
+                data-variant={isUsingPrimaryFallback ? 'default' : activeVariant}
+                decoding="async"
+                onClick={() => setIsZoomed((z) => !z)}
+                onError={() => setFailedDataUrl(displayDataUrl)}
+                src={displayDataUrl}
+              />
+            </div>
+
+            {isUsingPrimaryFallback && (
+              <div className="gqp-real-frame__caption" data-testid="layout-preview-fallback-caption">
+                Mostrando la captura principal (Modo Thread): este layout no incluye una captura dedicada para Modo Code.
+              </div>
+            )}
+          </div>
+
+          <div className="gqp-real-summary">
+            <div className="gqp-real-summary__card" data-testid="layout-preview-diff">
+              <span className="gqp-detail-label">
+                {`Qué cambia vs tu layout actual (${activeTemplate.name})`}
+              </span>
+              {diffs.length === 0 ? (
+                <p className="gqp-detail-text">
+                  Comparte la misma estructura base que tu layout activo.
+                </p>
+              ) : (
+                <div className="gqp-real-summary__diffs">
+                  {diffs.map((row) => (
+                    <span key={row.label} className="gqp-real-diff-pill" title={`${row.label}: ${row.value}`}>
+                      <span className="gqp-real-diff-pill__key">{row.label}:</span>
+                      <span className="gqp-real-diff-pill__val">{row.value}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="gqp-real-summary__card">
+              <span className="gqp-detail-label">Paleta y mods sugeridos</span>
+              <div className="gqp-real-summary__meta-row">
+                <div className="gqp-swatches" aria-label="Paleta del layout">
+                  {item.swatches.slice(0, 4).map((sw, idx) => {
+                    const safe = safeCssColor(sw);
+                    if (!safe) return null;
+                    return (
+                      <span
+                        key={`${sw}-${idx}`}
+                        className="gqp-swatch"
+                        style={{ '--swatch-color': safe } as React.CSSProperties}
+                        title={safe}
+                      />
+                    );
+                  })}
+                </div>
+                {recommendedMods.length > 0 ? (
+                  <div className="gqp-chip-list">
+                    {recommendedMods.map((modId) => (
+                      <span key={modId} className="gqp-meta-chip gqp-meta-chip--accent">
+                        +{modId}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="gqp-detail-text">Sin mods adicionales.</span>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div
+            className="gqp-shell-frame"
+            data-bottom-drawer={geo.bottomDrawerVisibility}
+            data-dock-wide={geo.isWideDock ? 'true' : 'false'}
+            data-has-side-dock={geo.hasSideDock ? 'true' : 'false'}
+            data-highlighted-zone={highlightedZone ?? 'none'}
+            data-preview-mode={previewMode}
+            data-sidebar={geo.sidebarPosition}
+            data-sidebar-mode={geo.sidebarMode}
+            data-sidebar-variant={geo.sidebarVariant}
+            style={shellVars}
+          >
         <div className="gqp-shell-titlebar">
           <div className="gqp-shell-lights" aria-hidden="true">
             <span className="gqp-shell-light" />
@@ -237,7 +467,7 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
                   <div className="gqp-shell-item">A</div>
                   <div className="gqp-shell-item">F</div>
                 </>
-              ) : previewMode === 'code' ? (
+              ) : previewMode === 'code' || geo.sidebarMode === 'files-first' ? (
                 <>
                   <div className="gqp-shell-item gqp-shell-item--accent">src/App.tsx</div>
                   <div className="gqp-shell-item">src/views/settings</div>
@@ -267,7 +497,33 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
               <Columns size={11} />
             </div>
 
-            {geo.stageArrangement === 'command-center' ? (
+            {geo.stagePreset === 'agent-board' ? (
+              <div className="gqp-shell-kanban">
+                <div className="gqp-shell-dock-pane">
+                  <span className="gqp-shell-zone__label">Atención</span>
+                  <div className="gqp-shell-item gqp-shell-item--accent">Aprobar bash</div>
+                </div>
+                <div className="gqp-shell-dock-pane">
+                  <span className="gqp-shell-zone__label">Trabajando</span>
+                  <div className="gqp-shell-item">Refactor UI</div>
+                </div>
+                <div className="gqp-shell-dock-pane">
+                  <span className="gqp-shell-zone__label">Revisar</span>
+                  <div className="gqp-shell-item">6 diffs</div>
+                </div>
+              </div>
+            ) : geo.stagePreset === 'review-studio' ? (
+              <div className="gqp-shell-split">
+                <div className="gqp-shell-dock-pane">
+                  <div className="gqp-shell-item gqp-shell-item--accent">M App.tsx (+42/-8)</div>
+                  <div className="gqp-shell-item">M Sidebar.tsx (+18/-3)</div>
+                </div>
+                <div className="gqp-shell-dock-pane">
+                  <div className="gqp-shell-item gqp-shell-item--accent">Diff Split / Unificado</div>
+                  <div className="gqp-shell-item">Pedir revisión al agente</div>
+                </div>
+              </div>
+            ) : geo.stageArrangement === 'command-center' ? (
               <div className="gqp-shell-grid-2x2">
                 <div className="gqp-shell-item gqp-shell-item--accent">Agente 1 · Activo</div>
                 <div className="gqp-shell-item">Agente 2 · Revisión</div>
@@ -458,6 +714,8 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

@@ -13,6 +13,11 @@ import {
   type ModQuickPreviewItem,
 } from './GalleryQuickPreviewModal';
 import { TemplateMarketplaceSection } from './TemplateMarketplaceSection';
+import { clearGalleryPreviewImageCacheForTests } from './useGalleryPreviewImage';
+
+const galleryPreviewMocks = vi.hoisted(() => ({
+  readGalleryPreviewImage: vi.fn(),
+}));
 
 const templateIpcMocks = vi.hoisted(() => ({
   listTemplateCatalog: vi.fn(),
@@ -46,6 +51,13 @@ vi.mock('../../../lib/ipc/modCatalog', async () => {
     '../../../lib/ipc/modCatalog'
   );
   return { ...actual, ...modIpcMocks };
+});
+
+vi.mock('../../../lib/ipc/galleryPreviews', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/galleryPreviews')>(
+    '../../../lib/ipc/galleryPreviews'
+  );
+  return { ...actual, ...galleryPreviewMocks };
 });
 
 const SAMPLE_MOD_CATALOG_ENTRY: ModCatalogEntryDto = {
@@ -199,7 +211,9 @@ describe('GalleryQuickPreviewModal', () => {
     resetLayoutPreferencesForTests();
     resetModRegistryForTests();
     resetRegionModsState();
+    clearGalleryPreviewImageCacheForTests();
     vi.clearAllMocks();
+    galleryPreviewMocks.readGalleryPreviewImage.mockResolvedValue(null);
     templateIpcMocks.listInstalledTemplates.mockResolvedValue([]);
     templateIpcMocks.setActiveTemplateId.mockImplementation(async (id: string) => id);
     modIpcMocks.listInstalledMods.mockResolvedValue([]);
@@ -382,5 +396,315 @@ describe('GalleryQuickPreviewModal', () => {
     const modModal = screen.getByTestId('gallery-quick-preview-modal');
     expect(modModal).toHaveTextContent('Show Canvas');
     expect(within(modModal).getByTestId('quick-preview-show-native')).toBeInTheDocument();
+  });
+
+  it('renders Layout real screenshot by default, switches Thread/Code variants, toggles zoom, and switches to schematic', async () => {
+    const user = userEvent.setup();
+    const layoutWithImages: LayoutQuickPreviewItem = {
+      ...SAMPLE_LAYOUT_ITEM,
+      previewImageUrl: 'previews/layouts/mission-control/default.webp',
+      previewImages: {
+        default: 'previews/layouts/mission-control/default.webp',
+        code: 'previews/layouts/mission-control/code.webp',
+      },
+    };
+
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(async (params) => {
+      if (params.kind === 'layout' && params.id === 'mission-control' && params.variant === 'default') {
+        return {
+          dataUrl: 'data:image/webp;base64,LAYOUT_DEFAULT',
+          mimeType: 'image/webp',
+          bytes: 4096,
+          source: 'local-dist',
+          variant: 'default',
+        };
+      }
+      if (params.kind === 'layout' && params.id === 'mission-control' && params.variant === 'code') {
+        return {
+          dataUrl: 'data:image/webp;base64,LAYOUT_CODE',
+          mimeType: 'image/webp',
+          bytes: 4200,
+          source: 'local-dist',
+          variant: 'code',
+        };
+      }
+      return null;
+    });
+
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[layoutWithImages]}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+
+    const stage = screen.getByTestId('gallery-layout-preview-stage');
+    const realImg = await within(stage).findByTestId('layout-real-preview-img');
+    expect(realImg).toHaveAttribute('src', 'data:image/webp;base64,LAYOUT_DEFAULT');
+    expect(within(stage).getByTestId('layout-preview-view-image')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(stage).getByTestId('layout-preview-diff')).toHaveTextContent(/Command Center/i);
+    expect(stage).toHaveTextContent('+quotas');
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
+      kind: 'layout',
+      id: 'mission-control',
+      variant: 'default',
+      previewUrl: 'previews/layouts/mission-control/default.webp',
+    });
+
+    // Toggle zoom on via button and off via image click
+    const zoomBtn = within(stage).getByTestId('layout-preview-zoom-toggle');
+    expect(zoomBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(zoomBtn);
+    expect(zoomBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(within(stage).getByTestId('layout-real-preview-frame')).toHaveAttribute('data-zoomed', 'true');
+
+    await user.click(realImg);
+    expect(zoomBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(within(stage).getByTestId('layout-real-preview-frame')).toHaveAttribute('data-zoomed', 'false');
+
+    // Switch Modo Thread -> Modo Code -> requests code variant
+    await user.click(within(stage).getByTestId('layout-preview-mode-code'));
+    await waitFor(() => {
+      expect(within(stage).getByTestId('layout-real-preview-img')).toHaveAttribute(
+        'src',
+        'data:image/webp;base64,LAYOUT_CODE'
+      );
+    });
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
+      kind: 'layout',
+      id: 'mission-control',
+      variant: 'code',
+      previewUrl: 'previews/layouts/mission-control/code.webp',
+    });
+
+    // Switch to Esquema y cambios and back to Captura real
+    await user.click(within(stage).getByTestId('layout-preview-view-schematic'));
+    expect(within(stage).getByTestId('layout-preview-view-schematic')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(stage).queryByTestId('layout-real-preview-img')).toBeNull();
+    expect(stage).toHaveTextContent('Code · Workspace');
+
+    await user.click(within(stage).getByTestId('layout-preview-view-image'));
+    expect(within(stage).getByTestId('layout-real-preview-img')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,LAYOUT_CODE'
+    );
+  });
+
+  it('falls back gracefully to primary layout capture with caption when Modo Code capture is absent', async () => {
+    const user = userEvent.setup();
+    const layoutOnlyDefault: LayoutQuickPreviewItem = {
+      ...SAMPLE_LAYOUT_ITEM,
+      previewImageUrl: 'previews/layouts/mission-control/default.webp',
+    };
+
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(async (params) => {
+      if (params.kind === 'layout' && params.variant === 'default') {
+        return {
+          dataUrl: 'data:image/webp;base64,LAYOUT_PRIMARY_ONLY',
+          mimeType: 'image/webp',
+          bytes: 3800,
+          source: 'local-dist',
+          variant: 'default',
+        };
+      }
+      return null;
+    });
+
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[layoutOnlyDefault]}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+
+    const stage = screen.getByTestId('gallery-layout-preview-stage');
+    await within(stage).findByTestId('layout-real-preview-img');
+
+    await user.click(within(stage).getByTestId('layout-preview-mode-code'));
+    const fallbackCaption = await within(stage).findByTestId('layout-preview-fallback-caption');
+    expect(fallbackCaption).toBeInTheDocument();
+    expect(within(stage).getByTestId('layout-real-preview-img')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,LAYOUT_PRIMARY_ONLY'
+    );
+  });
+
+  it('renders Mod real screenshot by default, switches region captures, toggles zoom, and falls back to interactive view', async () => {
+    const user = userEvent.setup();
+    const showWithImages: ModQuickPreviewItem = {
+      ...SHOW_MOD_ITEM,
+      previewImageUrl: 'previews/mods/show/default.webp',
+      previewImages: {
+        default: 'previews/mods/show/default.webp',
+        sidebar: 'previews/mods/show/sidebar.webp',
+      },
+    };
+
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(async (params) => {
+      if (params.kind === 'mod' && params.id === 'show' && params.variant === 'right-dock') {
+        return {
+          dataUrl: 'data:image/webp;base64,MOD_SHOW_DOCK',
+          mimeType: 'image/webp',
+          bytes: 5120,
+          source: 'local-dist',
+          variant: 'right-dock',
+        };
+      }
+      if (params.kind === 'mod' && params.id === 'show' && params.variant === 'sidebar') {
+        return {
+          dataUrl: 'data:image/webp;base64,MOD_SHOW_SIDEBAR',
+          mimeType: 'image/webp',
+          bytes: 3400,
+          source: 'local-dist',
+          variant: 'sidebar',
+        };
+      }
+      return null;
+    });
+
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[showWithImages]}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+
+    const stage = screen.getByTestId('gallery-mod-preview-stage');
+    const modImg = await within(stage).findByTestId('mod-real-preview-img');
+    expect(modImg).toHaveAttribute('src', 'data:image/webp;base64,MOD_SHOW_DOCK');
+    expect(within(stage).getByTestId('mod-preview-view-image')).toHaveAttribute('aria-pressed', 'true');
+    expect(stage).not.toHaveTextContent(SHOW_MOD_ITEM.description);
+    expect(screen.getByTestId('gallery-detail-inspector-mod')).toHaveTextContent(
+      SHOW_MOD_ITEM.description
+    );
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
+      kind: 'mod',
+      id: 'show',
+      variant: 'right-dock',
+      previewUrl: 'previews/mods/show/default.webp',
+    });
+
+    // Zoom toggle
+    const zoomBtn = within(stage).getByTestId('mod-preview-zoom-toggle');
+    await user.click(zoomBtn);
+    expect(zoomBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(within(stage).getByTestId('mod-real-preview-frame')).toHaveAttribute('data-zoomed', 'true');
+
+    // Switch to Barra lateral -> loads sidebar real capture & resets zoom
+    await user.click(within(stage).getByTestId('gallery-mod-region-sidebar'));
+    await waitFor(() => {
+      expect(within(stage).getByTestId('mod-real-preview-img')).toHaveAttribute(
+        'src',
+        'data:image/webp;base64,MOD_SHOW_SIDEBAR'
+      );
+    });
+    expect(within(stage).getByTestId('mod-real-preview-frame')).toHaveAttribute('data-zoomed', 'false');
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
+      kind: 'mod',
+      id: 'show',
+      variant: 'sidebar',
+      previewUrl: 'previews/mods/show/sidebar.webp',
+    });
+
+    // Switch to Vista interactiva and back to Captura real
+    await user.click(within(stage).getByTestId('mod-preview-view-interactive'));
+    expect(within(stage).getByTestId('mod-preview-view-interactive')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(stage).queryByTestId('mod-real-preview-img')).toBeNull();
+    expect(within(stage).getByTestId('show-sidebar-widget')).toBeInTheDocument();
+
+    await user.click(within(stage).getByTestId('mod-preview-view-image'));
+    expect(within(stage).getByTestId('mod-real-preview-img')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,MOD_SHOW_SIDEBAR'
+    );
+
+    // Switch to Barra de estado (no capture -> null) -> graceful interactive fallback with zero broken <img>
+    await user.click(within(stage).getByTestId('gallery-mod-region-status-bar'));
+    await waitFor(() => {
+      expect(within(stage).getByTestId('show-statusbar-chip')).toBeInTheDocument();
+    });
+    expect(within(stage).queryByTestId('mod-real-preview-img')).toBeNull();
+    expect(within(stage).getByTestId('mod-preview-view-image')).toBeDisabled();
+  });
+
+  it('defaults code-cockpit quick preview to Modo Code when code capture exists and switches cleanly to Modo Thread', async () => {
+    const user = userEvent.setup();
+    const codeCockpitItem: LayoutQuickPreviewItem = {
+      ...SAMPLE_LAYOUT_ITEM,
+      id: 'code-cockpit',
+      name: 'Code Cockpit',
+      previewImageUrl: 'previews/layouts/code-cockpit.webp',
+      previewImages: {
+        default: 'previews/layouts/code-cockpit.webp',
+        code: 'previews/layouts/code-cockpit--code.webp',
+      },
+    };
+
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(async (params) => {
+      if (params.kind === 'layout' && params.id === 'code-cockpit' && params.variant === 'code') {
+        return {
+          dataUrl: 'data:image/webp;base64,COCKPIT_CODE',
+          mimeType: 'image/webp',
+          bytes: 4096,
+          source: 'local-dist',
+          variant: 'code',
+        };
+      }
+      if (params.kind === 'layout' && params.id === 'code-cockpit' && params.variant === 'default') {
+        return {
+          dataUrl: 'data:image/webp;base64,COCKPIT_THREAD',
+          mimeType: 'image/webp',
+          bytes: 4000,
+          source: 'local-dist',
+          variant: 'default',
+        };
+      }
+      return null;
+    });
+
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[codeCockpitItem]}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+
+    const stage = screen.getByTestId('gallery-layout-preview-stage');
+    const codeImg = await within(stage).findByTestId('layout-real-preview-img');
+    expect(codeImg).toHaveAttribute('src', 'data:image/webp;base64,COCKPIT_CODE');
+    expect(within(stage).getByTestId('layout-preview-mode-code')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(stage).getByTestId('layout-preview-mode-thread')).toHaveAttribute('aria-pressed', 'false');
+    expect(stage).toHaveTextContent('Code Cockpit · Modo Code');
+    expect(within(stage).queryByTestId('layout-preview-fallback-caption')).toBeNull();
+
+    await user.click(within(stage).getByTestId('layout-preview-mode-thread'));
+    await waitFor(() => {
+      expect(within(stage).getByTestId('layout-real-preview-img')).toHaveAttribute(
+        'src',
+        'data:image/webp;base64,COCKPIT_THREAD'
+      );
+    });
+    expect(stage).toHaveTextContent('Code Cockpit · Modo Thread');
+    expect(within(stage).queryByTestId('layout-preview-fallback-caption')).toBeNull();
   });
 });

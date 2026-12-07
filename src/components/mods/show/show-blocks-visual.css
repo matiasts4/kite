@@ -433,8 +433,9 @@
   padding: 7px 10px;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--show-stroke-strong);
-  background: color-mix(in srgb, var(--glass-overlay-bg, var(--show-raised)) 92%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--glass-overlay-bg, var(--show-raised)) 96%, var(--bg));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: var(--vl-shadow-card);
   pointer-events: none;
   font-size: 11px;

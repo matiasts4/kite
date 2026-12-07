@@ -227,11 +227,18 @@ export interface SubagentStepPreview {
   streaming?: boolean;
 }
 
+export interface SubagentChangedFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
 export interface SubagentChangedFilesSummary {
   filesCount: number;
   addedLines: number;
   removedLines: number;
   paths?: string[];
+  files?: SubagentChangedFile[];
 }
 
 export interface SubagentRunUsage {

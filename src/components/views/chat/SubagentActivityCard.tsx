@@ -155,6 +155,7 @@ export function areSubagentRunCardsEqual(
     (a.changedFilesSummary?.filesCount ?? 0) === (b.changedFilesSummary?.filesCount ?? 0) &&
     (a.changedFilesSummary?.addedLines ?? 0) === (b.changedFilesSummary?.addedLines ?? 0) &&
     (a.changedFilesSummary?.removedLines ?? 0) === (b.changedFilesSummary?.removedLines ?? 0) &&
+    (a.changedFilesSummary?.files?.length ?? 0) === (b.changedFilesSummary?.files?.length ?? 0) &&
     (a.items?.length ?? 0) === (b.items?.length ?? 0)
   );
 }
@@ -297,7 +298,9 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
         filesCount: summary.filesCount,
         addedLines: summary.addedLines ?? 0,
         removedLines: summary.removedLines ?? 0,
-        focusPaths: summary.paths ?? [],
+        focusPaths: summary.files?.length
+          ? summary.files.map((file) => file.path)
+          : (summary.paths ?? []),
       };
     }
     const runItems = run?.items ?? [];

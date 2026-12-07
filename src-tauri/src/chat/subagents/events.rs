@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -616,36 +616,84 @@ pub(super) fn summarize_recent_steps(items: &[Value], max: usize) -> Vec<Value> 
     previews
 }
 
-fn normalize_changed_file_key(raw: &str) -> String {
+fn strip_worktree_segment(slash_path: &str) -> String {
+    let lower = slash_path.to_ascii_lowercase();
+    if let Some(pos) = lower.find("/.kite/worktrees/") {
+        let rest_start = pos + "/.kite/worktrees/".len();
+        if let Some(next_slash) = slash_path[rest_start..].find('/') {
+            let suffix = &slash_path[rest_start + next_slash + 1..];
+            if !suffix.is_empty() {
+                return format!("{}/{}", &slash_path[..pos], suffix);
+            }
+        }
+    }
+    if lower.starts_with(".kite/worktrees/") {
+        let rest_start = ".kite/worktrees/".len();
+        if let Some(next_slash) = slash_path[rest_start..].find('/') {
+            let suffix = &slash_path[rest_start + next_slash + 1..];
+            if !suffix.is_empty() {
+                return suffix.to_string();
+            }
+        }
+    }
+    slash_path.to_string()
+}
+
+fn clean_display_path(raw: &str) -> String {
     let trimmed = raw.trim();
-    if cfg!(windows) {
-        trimmed.replace('\\', "/").to_ascii_lowercase()
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let slash = trimmed.replace('\\', "/");
+    let stripped = strip_worktree_segment(&slash);
+    if stripped != slash && trimmed.contains('\\') && !trimmed.contains('/') {
+        stripped.replace('/', "\\")
+    } else if stripped != slash {
+        stripped
     } else {
         trimmed.to_string()
     }
 }
 
-fn extract_diff_git_paths(text: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    for line in text.lines() {
-        let Some(rest) = line.strip_prefix("diff --git ") else {
-            continue;
-        };
-        if let Some((_, b_side)) = rest.rsplit_once(" b/") {
-            let clean = b_side.trim();
-            if !clean.is_empty() && clean != "/dev/null" {
-                paths.push(clean.to_string());
-                continue;
-            }
-        }
-        if let Some((a_side, _)) = rest.split_once(" b/") {
-            let clean = a_side.strip_prefix("a/").unwrap_or(a_side).trim();
-            if !clean.is_empty() && clean != "/dev/null" {
-                paths.push(clean.to_string());
-            }
+fn normalize_changed_file_key(raw: &str) -> String {
+    let mut cleaned = raw.trim().replace('\\', "/");
+    if cleaned.len() >= 7 && cleaned[..7].eq_ignore_ascii_case("file://") {
+        cleaned = cleaned[7..].to_string();
+    }
+    if let Some(rest) = cleaned.strip_prefix("//?/") {
+        cleaned = rest.to_string();
+    }
+    cleaned = cleaned
+        .trim_end_matches('/')
+        .trim_start_matches("./")
+        .to_string();
+    let stripped = strip_worktree_segment(&cleaned);
+    if cfg!(windows) {
+        stripped.to_ascii_lowercase()
+    } else {
+        stripped
+    }
+}
+
+fn parse_diff_git_header_path(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("diff --git ")?;
+    if let Some((_, b_side)) = rest.rsplit_once(" b/") {
+        let clean = b_side.trim();
+        if !clean.is_empty() && clean != "/dev/null" {
+            return Some(clean.to_string());
         }
     }
-    paths
+    if let Some((a_side, _)) = rest.split_once(" b/") {
+        let clean = a_side.strip_prefix("a/").unwrap_or(a_side).trim();
+        if !clean.is_empty() && clean != "/dev/null" {
+            return Some(clean.to_string());
+        }
+    }
+    None
+}
+
+fn extract_diff_git_paths(text: &str) -> Vec<String> {
+    text.lines().filter_map(parse_diff_git_header_path).collect()
 }
 
 fn count_unified_diff_lines(text: &str) -> (usize, usize) {
@@ -672,90 +720,265 @@ fn count_unified_diff_lines(text: &str) -> (usize, usize) {
     (added, removed)
 }
 
-pub(super) fn summarize_changed_files(items: &[Value]) -> Option<Value> {
-    const CHANGED_TOOL_KINDS: [&str; 4] = ["fileChange", "edit", "delete", "move"];
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut unique_paths: Vec<String> = Vec::new();
-    let mut total_added = 0usize;
-    let mut total_removed = 0usize;
+fn extract_diff_git_sections(text: &str) -> Vec<(String, usize, usize)> {
+    let mut sections: Vec<(String, usize, usize)> = Vec::new();
+    let mut current_path: Option<String> = None;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut in_diff = false;
 
-    for item in items {
-        let tool_kind = item.get("toolKind").and_then(Value::as_str).unwrap_or("");
-        let is_changed_kind = CHANGED_TOOL_KINDS.contains(&tool_kind);
-        let explicit_added = item
-            .get("addedLines")
-            .or_else(|| item.pointer("/diff/additions"))
-            .and_then(Value::as_u64);
-        let explicit_removed = item
-            .get("removedLines")
-            .or_else(|| item.pointer("/diff/deletions"))
-            .and_then(Value::as_u64);
-        let has_explicit_counts = explicit_added.is_some() || explicit_removed.is_some();
+    for line in text.lines() {
+        if let Some(next_path) = parse_diff_git_header_path(line) {
+            if let Some(prev) = current_path.take() {
+                sections.push((prev, added, removed));
+            }
+            current_path = Some(next_path);
+            added = 0;
+            removed = 0;
+            in_diff = true;
+            continue;
+        }
+        if line.starts_with("@@ -") {
+            in_diff = true;
+            continue;
+        }
+        if !in_diff {
+            continue;
+        }
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("index ") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
 
-        let diff_text = item
-            .get("diff")
-            .and_then(Value::as_str)
-            .or_else(|| item.get("patch").and_then(Value::as_str))
-            .or_else(|| {
-                item.get("text")
-                    .and_then(Value::as_str)
-                    .filter(|t| t.contains("diff --git") || t.contains("@@ -"))
-            })
-            .or_else(|| {
-                item.get("detail")
-                    .and_then(Value::as_str)
-                    .filter(|t| t.contains("diff --git") || t.contains("@@ -"))
+    if let Some(prev) = current_path {
+        sections.push((prev, added, removed));
+    }
+    sections
+}
+
+#[derive(Default)]
+struct ChangedFileAccumulator {
+    seen_index: HashMap<String, usize>,
+    files: Vec<SubagentChangedFile>,
+    total_added: usize,
+    total_removed: usize,
+}
+
+impl ChangedFileAccumulator {
+    fn record(&mut self, raw_path: &str, additions: usize, deletions: usize) {
+        let key = normalize_changed_file_key(raw_path);
+        if key.is_empty() {
+            return;
+        }
+        let display = clean_display_path(raw_path);
+        self.total_added += additions;
+        self.total_removed += deletions;
+        if let Some(&idx) = self.seen_index.get(&key) {
+            self.files[idx].additions += additions;
+            self.files[idx].deletions += deletions;
+            if self.files[idx].path.to_ascii_lowercase().contains(".kite/worktrees/")
+                && !display.to_ascii_lowercase().contains(".kite/worktrees/")
+            {
+                self.files[idx].path = display;
+            }
+        } else {
+            let idx = self.files.len();
+            self.seen_index.insert(key, idx);
+            self.files.push(SubagentChangedFile {
+                path: display,
+                additions,
+                deletions,
             });
-        let has_diff_markers = diff_text.is_some();
-
-        if !is_changed_kind && !has_explicit_counts && !has_diff_markers {
-            continue;
         }
+    }
 
-        let mut item_paths: Vec<String> = Vec::new();
-        if let Some(fp) = item
-            .get("filePath")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            item_paths.push(fp.to_string());
-        } else if let Some(text) = diff_text {
-            item_paths.extend(extract_diff_git_paths(text));
-        }
-        if item_paths.is_empty() {
-            continue;
-        }
+    fn collect_items(&mut self, items: &[Value]) {
+        const CHANGED_TOOL_KINDS: [&str; 4] = ["fileChange", "edit", "delete", "move"];
+        for item in items {
+            let tool_kind = item.get("toolKind").and_then(Value::as_str).unwrap_or("");
+            let is_changed_kind = CHANGED_TOOL_KINDS.contains(&tool_kind);
+            let explicit_added = item
+                .get("addedLines")
+                .or_else(|| item.pointer("/diff/additions"))
+                .and_then(Value::as_u64);
+            let explicit_removed = item
+                .get("removedLines")
+                .or_else(|| item.pointer("/diff/deletions"))
+                .and_then(Value::as_u64);
+            let has_explicit_counts = explicit_added.is_some() || explicit_removed.is_some();
 
-        for raw_path in item_paths {
-            let key = normalize_changed_file_key(&raw_path);
-            if !key.is_empty() && seen_keys.insert(key) {
-                unique_paths.push(raw_path.trim().to_string());
+            let diff_text = item
+                .get("diff")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("patch").and_then(Value::as_str))
+                .or_else(|| {
+                    item.get("text")
+                        .and_then(Value::as_str)
+                        .filter(|t| t.contains("diff --git") || t.contains("@@ -"))
+                })
+                .or_else(|| {
+                    item.get("detail")
+                        .and_then(Value::as_str)
+                        .filter(|t| t.contains("diff --git") || t.contains("@@ -"))
+                });
+            let has_diff_markers = diff_text.is_some();
+
+            if !is_changed_kind && !has_explicit_counts && !has_diff_markers {
+                continue;
+            }
+
+            if let Some(fp) = item
+                .get("filePath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (add, rem) = if has_explicit_counts {
+                    (
+                        explicit_added.unwrap_or(0) as usize,
+                        explicit_removed.unwrap_or(0) as usize,
+                    )
+                } else if let Some(text) = diff_text {
+                    count_unified_diff_lines(text)
+                } else {
+                    (0, 0)
+                };
+                self.record(fp, add, rem);
+                continue;
+            }
+
+            if let Some(text) = diff_text {
+                let sections = extract_diff_git_sections(text);
+                if !sections.is_empty() {
+                    let section_sum_add: usize = sections.iter().map(|s| s.1).sum();
+                    let section_sum_rem: usize = sections.iter().map(|s| s.2).sum();
+                    if has_explicit_counts
+                        && sections.len() == 1
+                        && (section_sum_add == 0 && section_sum_rem == 0)
+                    {
+                        self.record(
+                            &sections[0].0,
+                            explicit_added.unwrap_or(0) as usize,
+                            explicit_removed.unwrap_or(0) as usize,
+                        );
+                    } else {
+                        for (path, add, rem) in sections {
+                            self.record(&path, add, rem);
+                        }
+                    }
+                } else {
+                    for path in extract_diff_git_paths(text) {
+                        self.record(&path, 0, 0);
+                    }
+                }
             }
         }
+    }
 
-        if has_explicit_counts {
-            total_added += explicit_added.unwrap_or(0) as usize;
-            total_removed += explicit_removed.unwrap_or(0) as usize;
-        } else if let Some(text) = diff_text {
-            let (add, rem) = count_unified_diff_lines(text);
-            total_added += add;
-            total_removed += rem;
+    fn collect_nested_runs(&mut self, nested_runs: &[Value]) {
+        for run in nested_runs {
+            if let Some(summary_files) = run
+                .pointer("/changedFilesSummary/files")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+            {
+                for file_val in summary_files {
+                    if let Some(path) = file_val.get("path").and_then(Value::as_str) {
+                        let add = file_val
+                            .get("additions")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        let del = file_val
+                            .get("deletions")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        self.record(path, add, del);
+                    }
+                }
+                continue;
+            }
+
+            if let Some(run_items) = run
+                .get("items")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+            {
+                self.collect_items(run_items);
+                continue;
+            }
+
+            if let Some(summary) = run.get("changedFilesSummary").filter(|v| v.is_object()) {
+                let paths: Vec<&str> = summary
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let add = summary
+                    .get("addedLines")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let rem = summary
+                    .get("removedLines")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                if paths.len() == 1 {
+                    self.record(paths[0], add, rem);
+                } else {
+                    for p in paths {
+                        self.record(p, 0, 0);
+                    }
+                    self.total_added += add;
+                    self.total_removed += rem;
+                }
+            }
         }
     }
 
-    if unique_paths.is_empty() {
-        return None;
+    fn into_summary(self) -> Option<Value> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let files_count = self.files.len();
+        let paths: Vec<String> = self.files.iter().take(8).map(|f| f.path.clone()).collect();
+        serde_json::to_value(SubagentChangedFilesSummary {
+            files_count,
+            added_lines: self.total_added,
+            removed_lines: self.total_removed,
+            paths,
+            files: self.files,
+        })
+        .ok()
     }
+}
 
-    let files_count = unique_paths.len();
-    unique_paths.truncate(8);
-    serde_json::to_value(SubagentChangedFilesSummary {
-        files_count,
-        added_lines: total_added,
-        removed_lines: total_removed,
-        paths: unique_paths,
-    })
-    .ok()
+pub(super) fn summarize_changed_files(items: &[Value]) -> Option<Value> {
+    summarize_changed_files_from_items_and_runs(items, &[])
+}
+
+pub(super) fn summarize_changed_files_from_items_and_runs(
+    items: &[Value],
+    nested_runs: &[Value],
+) -> Option<Value> {
+    let mut acc = ChangedFileAccumulator::default();
+    acc.collect_items(items);
+    acc.collect_nested_runs(nested_runs);
+    acc.into_summary()
+}
+
+pub(super) fn sync_run_changed_files_summary(
+    run: &mut Value,
+    items: &[Value],
+    nested_runs: &[Value],
+) {
+    if let Some(summary) = summarize_changed_files_from_items_and_runs(items, nested_runs) {
+        run["changedFilesSummary"] = summary;
+    } else if let Some(obj) = run.as_object_mut() {
+        obj.remove("changedFilesSummary");
+    }
 }
 

@@ -138,6 +138,21 @@ describe('dedupeSubagentRuns and matchSubagentRun parallel collision recovery', 
     const dedupedA = dedupeSubagentRuns([ghostRunningFirst, completedRealSecond]);
     expect(dedupedA).toHaveLength(1);
     expect(dedupedA[0]?.status).toBe('completed');
+
+    const withRichSummary: SubagentRun = {
+      ...ghostRunningFirst,
+      changedFilesSummary: {
+        filesCount: 1,
+        addedLines: 5,
+        removedLines: 1,
+        paths: ['src/kept.ts'],
+        files: [{ path: 'src/kept.ts', additions: 5, deletions: 1 }],
+      },
+    };
+    const mergedPreservingSummary = dedupeSubagentRuns([withRichSummary, completedRealSecond]);
+    expect(mergedPreservingSummary[0]?.changedFilesSummary?.files).toEqual([
+      { path: 'src/kept.ts', additions: 5, deletions: 1 },
+    ]);
     expect(dedupedA[0]?.stepCount).toBe(167);
     expect(dedupedA[0]?.parentToolCallId).toBe('t_7301502a_293');
 

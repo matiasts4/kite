@@ -50,6 +50,12 @@ describe('diffPreviewNav', () => {
       'src/components/App.tsx'
     );
     expect(
+      stripWorkspacePathPrefix(
+        'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\.kite\\worktrees\\subagent-abc123\\src\\components\\App.tsx',
+        'kite'
+      )
+    ).toBe('src/components/App.tsx');
+    expect(
       resolveRepoDiffPaths(
         [
           'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\README.md',

@@ -235,6 +235,7 @@ pub fn ingest_nested_subagent_frame(
                 upsert_nested_item(&mut existing, item);
             }
             let (step_count, latest_activity) = summarize_run_progress(&existing);
+            sync_run_changed_files_summary(run, &existing, &[]);
             run["items"] = Value::Array(existing);
             run["stepCount"] = json!(step_count);
             if let Some(ref latest) = latest_activity {
@@ -433,6 +434,7 @@ pub fn build_subagent_detail(thread_id: &str, subagent_id: &str) -> Option<Value
                     let filtered =
                         filter_subagent_stream_items(&items, initial_prompt.as_deref());
                     let (steps, latest) = summarize_run_progress(&filtered);
+                    sync_run_changed_files_summary(&mut run, &filtered, &[]);
                     run["items"] = Value::Array(filtered);
                     run["stepCount"] = json!(steps);
                     if let Some(l) = latest {
@@ -445,6 +447,11 @@ pub fn build_subagent_detail(thread_id: &str, subagent_id: &str) -> Option<Value
 
     if let Some(existing_items) = run.get("items").and_then(Value::as_array).cloned() {
         let filtered = filter_subagent_stream_items(&existing_items, initial_prompt.as_deref());
+        if run.pointer("/changedFilesSummary/files").is_none() {
+            if let Some(summary) = summarize_changed_files(&filtered) {
+                run["changedFilesSummary"] = summary;
+            }
+        }
         run["items"] = Value::Array(filtered);
     }
 

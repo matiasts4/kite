@@ -380,6 +380,7 @@ fn apply_parsed_transcript_items(
                         upsert_nested_item(&mut existing, item);
                     }
                     let (step_count, latest_activity) = summarize_run_progress(&existing);
+                    sync_run_changed_files_summary(run, &existing, &[]);
                     run["items"] = Value::Array(existing);
                     run["stepCount"] = json!(step_count);
                     if let Some(ref latest) = latest_activity {

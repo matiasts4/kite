@@ -58,12 +58,18 @@ function normalizePath(raw: string): string {
     .replace(/^\.\//, '');
 }
 
+export function stripSubagentWorktreePrefix(normalizedPath: string): string {
+  return normalizedPath.replace(/(?:^|\/)\.kite\/worktrees\/[^/]+\//i, (match) =>
+    match.startsWith('/') ? '/' : ''
+  );
+}
+
 /**
  * Strips the host filesystem prefix before `workspaceName` (or falls back to
  * repo anchor segments) so workspace-relative paths stay concise.
  */
 export function stripWorkspacePathPrefix(filePath: string, workspaceName?: string | null): string {
-  const normalized = normalizePath(filePath);
+  const normalized = stripSubagentWorktreePrefix(normalizePath(filePath));
   if (!normalized) return '';
   if (!/^[A-Za-z]:\//.test(normalized) && !normalized.startsWith('/')) {
     return normalized;

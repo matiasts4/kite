@@ -1,8 +1,9 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { motion } from 'motion/react';
+import { ArrowDown } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { shift, tweens } from '../../../motion/standard/tokens';
+import { shift, springs, tweens } from '../../../motion/standard/tokens';
 import {
   FolderIcon,
   FileCodeIcon,
@@ -279,6 +280,7 @@ interface SingleThreadTranscriptProps {
   transcriptRef: React.RefObject<HTMLDivElement>;
   onScroll: React.UIEventHandler<HTMLDivElement>;
   onEnsureAllVisible: () => void;
+  onBeforeTurnNavigate: () => void;
   onShowEarlier: () => void;
   enterFor: (id: string) => boolean;
   onRewindTranscript: (messageId: string) => Promise<void>;
@@ -309,6 +311,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   transcriptRef,
   onScroll,
   onEnsureAllVisible,
+  onBeforeTurnNavigate,
   onShowEarlier,
   enterFor,
   onRewindTranscript,
@@ -328,6 +331,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
         running={running}
         transcriptRef={transcriptRef}
         onEnsureAllVisible={onEnsureAllVisible}
+        onBeforeNavigate={onBeforeTurnNavigate}
       />
       <div
         className="chat-transcript"
@@ -541,6 +545,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const [hiddenFromId, setHiddenFromId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
   const [dismissedReflectionNote, setDismissedReflectionNote] = useState<string | null>(null);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
   const [pendingScrollItem, setPendingScrollItem] = useState<{ itemId: string; nonce: number } | null>(null);
   const scrollNonceRef = useRef(0);
   const searchHighlightTimerRef = useRef<number | null>(null);
@@ -564,6 +569,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   useEffect(() => {
     setHiddenFromId(null);
     setVisibleLimit(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
+    setAutoScrollPaused(false);
     const pending = consumePendingScrollToThreadItem(thread.id);
     setPendingScrollItem(pending ? { itemId: pending.itemId, nonce: ++scrollNonceRef.current } : null);
   }, [thread.id]);
@@ -1199,13 +1205,20 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       liveVoiceTurn?.detail,
     ],
   );
-  const { handleScroll: handleTranscriptScroll, syncLiveEdge } = useTranscriptLiveEdge(
+  const {
+    handleScroll: handleTranscriptScroll,
+    scrollToBottom,
+    pauseLiveEdge,
+    syncLiveEdge,
+  } = useTranscriptLiveEdge(
     transcriptRef,
     thread.id,
     atLiveEdgeRef,
     {
       contentKey: transcriptScrollKeys.contentKey,
       followTrigger: `${transcriptScrollKeys.followTrigger}:${voiceTurns.length}:${liveVoiceTurn?.turnId ?? ''}`,
+      overflowPauseMinPx: 48,
+      onPauseChange: setAutoScrollPaused,
     },
   );
   const handleEnsureAllVisible = useCallback(() => {
@@ -1236,7 +1249,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       return;
     }
 
-    atLiveEdgeRef.current = false;
+    pauseLiveEdge();
     const highlightEl = (target.closest('.chat-turn') as HTMLElement | null) ?? target;
     if (typeof highlightEl.scrollIntoView === 'function') {
       highlightEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1260,8 +1273,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       searchHighlightTimerRef.current = null;
     }, 1800);
     setPendingScrollItem(null);
-  }, [pendingScrollItem, thread.id, timelineItems.length, displayedRows.length, totalRows]);
+  }, [pendingScrollItem, thread.id, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
   const handleShowEarlier = useCallback(() => {
+    pauseLiveEdge();
     if (!transcriptRef.current) {
       setVisibleLimit((prev) => prev + 200);
       return;
@@ -1274,7 +1288,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         transcriptRef.current.scrollTop += diff;
       }
     });
-  }, []);
+  }, [pauseLiveEdge]);
   const handleDismissReflection = useCallback((note: string | null) => {
     setDismissedReflectionNote(note);
   }, []);
@@ -1371,52 +1385,92 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           >
             {/* Layout body: renders null when isDraft to prevent empty transcript pushing hero up */}
             <div className="chat-thread-layout__body">
-              {isDraft ? null : (
-                <SingleThreadTranscript
-                  threadId={thread.id}
-                  activeWsId={activeWsId ?? null}
-                  timelineItems={timelineItems}
-                  displayedRows={displayedRows}
-                  totalRows={totalRows}
-                  liveWorkIdx={liveWorkIdx}
-                  running={running}
-                  pendingApproval={thread.pendingApproval}
-                  quotaHandoffOffer={thread.quotaHandoffOffer}
-                  reflectionCandidate={thread.reflectionCandidate}
-                  dismissedReflectionNote={dismissedReflectionNote}
-                  stoppedByBuilder={Boolean(thread.stoppedByBuilder)}
-                  durationSeconds={thread.usage?.durationSeconds}
-                  subagentRuns={thread.subagentRuns}
-                  swarmState={thread.swarmState ?? null}
-                  isFileRestoreAllowed={isFileRestoreAllowed}
-                  transcriptRef={transcriptRef}
-                  onScroll={handleTranscriptScroll}
-                  onEnsureAllVisible={handleEnsureAllVisible}
-                  onShowEarlier={handleShowEarlier}
-                  enterFor={enterFor}
-                  onRewindTranscript={rewindFromMessage}
-                  onRestoreFiles={handleRestoreFiles}
-                  onEditUserMessage={handleEditUserMessage}
-                  onDismissReflection={handleDismissReflection}
-                  voiceTranscriptCard={
-                    !isVoiceActiveHere && latestThreadReceipt ? (
-                      <VoiceTranscriptCard receipt={latestThreadReceipt} />
-                    ) : null
-                  }
-                />
-              )}
+              <AnimatePresence initial={false}>
+                {isDraft ? null : (
+                  <motion.div
+                    key="thread-transcript"
+                    initial={reduceMotion ? false : { opacity: 0, y: shift.handoff }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={
+                      reduceMotion
+                        ? { opacity: 0, transition: tweens.instant }
+                        : { opacity: 0, transition: tweens.swap }
+                    }
+                    transition={reduceMotion ? tweens.instant : tweens.fade}
+                    style={{
+                      display: 'flex',
+                      flex: '1 1 0',
+                      minWidth: 0,
+                      minHeight: 0,
+                      flexDirection: 'column',
+                    }}
+                  >
+                    <SingleThreadTranscript
+                      threadId={thread.id}
+                      activeWsId={activeWsId ?? null}
+                      timelineItems={timelineItems}
+                      displayedRows={displayedRows}
+                      totalRows={totalRows}
+                      liveWorkIdx={liveWorkIdx}
+                      running={running}
+                      pendingApproval={thread.pendingApproval}
+                      quotaHandoffOffer={thread.quotaHandoffOffer}
+                      reflectionCandidate={thread.reflectionCandidate}
+                      dismissedReflectionNote={dismissedReflectionNote}
+                      stoppedByBuilder={Boolean(thread.stoppedByBuilder)}
+                      durationSeconds={thread.usage?.durationSeconds}
+                      subagentRuns={thread.subagentRuns}
+                      swarmState={thread.swarmState ?? null}
+                      isFileRestoreAllowed={isFileRestoreAllowed}
+                      transcriptRef={transcriptRef}
+                      onScroll={handleTranscriptScroll}
+                      onEnsureAllVisible={handleEnsureAllVisible}
+                      onBeforeTurnNavigate={pauseLiveEdge}
+                      onShowEarlier={handleShowEarlier}
+                      enterFor={enterFor}
+                      onRewindTranscript={rewindFromMessage}
+                      onRestoreFiles={handleRestoreFiles}
+                      onEditUserMessage={handleEditUserMessage}
+                      onDismissReflection={handleDismissReflection}
+                      voiceTranscriptCard={
+                        !isVoiceActiveHere && latestThreadReceipt ? (
+                          <VoiceTranscriptCard receipt={latestThreadReceipt} />
+                        ) : null
+                      }
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              {!isDraft && autoScrollPaused ? (
+                <button
+                  type="button"
+                  className="chat-transcript__jump-latest"
+                  data-testid="thread-jump-latest"
+                  onClick={scrollToBottom}
+                >
+                  <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
+                  <span>Jump to latest</span>
+                </button>
+              ) : null}
             </div>
 
             {/* Draft hero rendered when empty */}
-            {isDraft ? (
-              <motion.div
-                initial={reduceMotion ? false : { y: shift.handoff }}
-                animate={{ y: 0 }}
-                transition={reduceMotion ? tweens.instant : tweens.fade}
-                className={`${agentName ? 'chat-draft-hero agent-chat-hero' : 'chat-draft-hero'}${
-                  isVoiceActiveHere ? ' chat-draft-hero--voice' : ''
-                } scroll-quiet`}
-              >
+            <AnimatePresence initial={false} mode="popLayout">
+              {isDraft ? (
+                <motion.div
+                  key="thread-draft-hero"
+                  initial={reduceMotion ? false : { opacity: 0, y: shift.handoff }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={
+                    reduceMotion
+                      ? { opacity: 0, transition: tweens.instant }
+                      : { opacity: 0, y: -10, scale: 0.98, transition: tweens.swap }
+                  }
+                  transition={reduceMotion ? tweens.instant : tweens.fade}
+                  className={`${agentName ? 'chat-draft-hero agent-chat-hero' : 'chat-draft-hero'}${
+                    isVoiceActiveHere ? ' chat-draft-hero--voice' : ''
+                  } scroll-quiet`}
+                >
                 {isVoiceActiveHere ? (
                   <div
                     ref={voiceStageRef}
@@ -1566,10 +1620,18 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                     <span>Add a folder</span>
                   </button>
                 )}
-              </motion.div>
-            ) : null}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
 
-            {/* Composer Area with Proposed Plan Panel mounted directly above */}
+            <motion.div
+              layout={reduceMotion ? false : 'position'}
+              layoutDependency={isDraft}
+              transition={reduceMotion ? tweens.instant : springs.selection}
+              className="chat-thread-layout__composer chat-thread-layout__composer--thread"
+              data-testid="thread-composer-region"
+            >
+              {/* Composer Area with Proposed Plan Panel mounted directly above */}
             {activePlan && !isPlanDismissed && (
               <div style={{ width: '100%', display: 'flex', justifyContent: 'center', padding: '0 var(--space-6)', boxSizing: 'border-box' }}>
                 <ChatPlanPanel
@@ -1791,6 +1853,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               pendingApproval={session?.pendingApprovals[0] ?? thread.pendingApproval}
               onApprovalDecision={onApprovalDecision}
             />
+            </motion.div>
 
             <div aria-hidden="true" className="chat-thread-layout__tail" />
           </div>

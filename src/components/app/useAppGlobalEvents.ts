@@ -7,6 +7,7 @@ import { openSidecarInRightDock } from '../../lib/sidecarNav';
 import {
   type DockScopeKey,
   ensureDockScopeTab,
+  navigateToTerminalTarget,
   openOrCreateDockTerminalTab,
   resolveDockScopeKey,
   subscribeDockScopeRemovals,
@@ -186,15 +187,12 @@ export function useAppGlobalEvents({
         setRoutinesOpen(false);
       },
       onNavigateTerminal: (sessionId, workspaceId) => {
-        if (workspaceId) {
-          setSelectedWorkspaceId(workspaceId);
-        }
-        setWorkMode('code');
-        window.dispatchEvent(
-          new CustomEvent('kite:focus-terminal-session', {
-            detail: { sessionId, workspaceId },
-          })
-        );
+        navigateToTerminalTarget(sessionId, workspaceId, {
+          setSelectedWorkspaceId,
+          setThreadSurface,
+          setSelectedThreadId,
+          setWorkMode,
+        });
         setSettingsOpen(false);
         setRoutinesOpen(false);
       },
@@ -1040,6 +1038,7 @@ export function useAppGlobalEvents({
         const bridgedAgentEvents = [
           'kite:agent-items-changed',
           'kite:agent-suggestions-changed',
+          'kite:agent-campaigns-changed',
           'kite:agent-group-updated',
           'kite:agent-turn-settled',
           'kite:thread-settled',

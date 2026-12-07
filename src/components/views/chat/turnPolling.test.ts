@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtendedChatThread } from './types';
-import { applyDeltaTextIdempotent, pollTurnUpdates } from './turnPolling';
+import { applyDeltaTextIdempotent, pollTurnUpdates, resolveTurnPollTiming } from './turnPolling';
 import { invokeCommand } from '../../../lib/ipc';
 import { playApprovalChime } from '../../../lib/notifications/audioCues';
 
@@ -59,6 +59,7 @@ describe('pollTurnUpdates synchronization & settlement', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    document.documentElement.removeAttribute('data-window-state');
   });
 
   it('clears in-flight tool statuses and reconciles persisted items when resyncRequired or finished without events', async () => {
@@ -900,5 +901,213 @@ describe('pollTurnUpdates synchronization & settlement', () => {
 
     expect(state['thread-dedupe-1'].items[0].text).toBe('Linea 1\nLinea 2\nLinea 3\n');
     expect(state['thread-dedupe-1'].items[0].streaming).toBe(false);
+  });
+
+  it('resolves visibility-aware poll timings and drains hasMore immediately across all tiers', async () => {
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const setDocHidden = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => hidden,
+      });
+    };
+
+    try {
+      setDocHidden(false);
+      document.documentElement.removeAttribute('data-window-state');
+
+      expect(resolveTurnPollTiming('t-1')).toEqual({ waitMs: 350, delayMs: 16 });
+      expect(resolveTurnPollTiming('t-1', () => true)).toEqual({ waitMs: 350, delayMs: 16 });
+      expect(resolveTurnPollTiming('t-bg', () => false)).toEqual({ waitMs: 1000, delayMs: 350 });
+
+      document.documentElement.setAttribute('data-window-state', 'minimized');
+      expect(resolveTurnPollTiming('t-1', () => true)).toEqual({ waitMs: 1200, delayMs: 1000 });
+
+      document.documentElement.removeAttribute('data-window-state');
+      setDocHidden(true);
+      expect(resolveTurnPollTiming('t-1', () => true)).toEqual({ waitMs: 1200, delayMs: 1000 });
+      setDocHidden(false);
+
+      // Verify background thread polls with waitMs=1000 and 350ms timer gap
+      let threadsMap: Record<string, ExtendedChatThread> = {
+        'thread-bg': { ...makeRunningThread(), id: 'thread-bg' },
+      };
+      const setThreadsMap = vi.fn((updater: any) => {
+        threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+      });
+      const activePollRunsRef = { current: new Set<string>(['run-bg-1']) };
+
+      vi.mocked(invokeCommand)
+        .mockResolvedValueOnce({
+          schemaVersion: 1,
+          runId: 'run-bg-1',
+          nextSequence: 1,
+          finished: false,
+          hasMore: false,
+          resyncRequired: false,
+          events: [],
+        })
+        .mockResolvedValueOnce({
+          schemaVersion: 1,
+          runId: 'run-bg-1',
+          nextSequence: 2,
+          finished: false,
+          hasMore: true,
+          resyncRequired: false,
+          events: [{ sequence: 2, kind: 'delta', itemId: 'asst-1', text: 'chunk1' }],
+        })
+        .mockResolvedValueOnce({
+          schemaVersion: 1,
+          runId: 'run-bg-1',
+          nextSequence: 3,
+          finished: true,
+          hasMore: false,
+          resyncRequired: false,
+          events: [{ sequence: 3, kind: 'finished', ok: true, stoppedByBuilder: false }],
+        });
+
+      await pollTurnUpdates({
+        runId: 'run-bg-1',
+        threadId: 'thread-bg',
+        afterSeq: 0,
+        agentId: null,
+        isMountedRef: { current: true },
+        activePollRunsRef,
+        setThreadsMap,
+        setIsRunning: vi.fn(),
+        notifyThreadsChanged: vi.fn(),
+        isThreadVisible: () => false,
+      });
+
+      expect(vi.mocked(invokeCommand)).toHaveBeenNthCalledWith(
+        1,
+        'read_chat_turn_updates',
+        expect.objectContaining({ threadId: 'thread-bg', waitMs: 1000 })
+      );
+
+      // Should NOT fire at 200ms (since delayMs is 350ms for background)
+      await vi.advanceTimersByTimeAsync(200);
+      expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(1);
+
+      // Fires after 350ms; response #2 has hasMore=true -> drains at 0ms
+      await vi.advanceTimersByTimeAsync(150);
+      expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(3);
+      expect(activePollRunsRef.current.has('run-bg-1')).toBe(false);
+
+      // Verify minimized state uses waitMs=1200 and 1000ms timer gap
+      vi.mocked(invokeCommand).mockClear();
+      document.documentElement.setAttribute('data-window-state', 'minimized');
+      const activeRunsMin = { current: new Set<string>(['run-min-1']) };
+      threadsMap = { 'thread-min': { ...makeRunningThread(), id: 'thread-min' } };
+
+      vi.mocked(invokeCommand)
+        .mockResolvedValueOnce({
+          schemaVersion: 1,
+          runId: 'run-min-1',
+          nextSequence: 1,
+          finished: false,
+          hasMore: false,
+          resyncRequired: false,
+          events: [],
+        })
+        .mockResolvedValueOnce({
+          schemaVersion: 1,
+          runId: 'run-min-1',
+          nextSequence: 2,
+          finished: true,
+          hasMore: false,
+          resyncRequired: false,
+          events: [{ sequence: 2, kind: 'finished', ok: true, stoppedByBuilder: false }],
+        });
+
+      await pollTurnUpdates({
+        runId: 'run-min-1',
+        threadId: 'thread-min',
+        afterSeq: 0,
+        agentId: null,
+        isMountedRef: { current: true },
+        activePollRunsRef: activeRunsMin,
+        setThreadsMap,
+        setIsRunning: vi.fn(),
+        notifyThreadsChanged: vi.fn(),
+        isThreadVisible: () => true,
+      });
+
+      expect(vi.mocked(invokeCommand)).toHaveBeenNthCalledWith(
+        1,
+        'read_chat_turn_updates',
+        expect.objectContaining({ threadId: 'thread-min', waitMs: 1200 })
+      );
+
+      await vi.advanceTimersByTimeAsync(900);
+      expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(2);
+      expect(activeRunsMin.current.has('run-min-1')).toBe(false);
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      }
+      document.documentElement.removeAttribute('data-window-state');
+    }
+  });
+
+  it('applies >=50ms backoff on empty events: [] responses for visible threads instead of polling at 16ms', async () => {
+    let threadsMap: Record<string, ExtendedChatThread> = {
+      'thread-empty': { ...makeRunningThread(), id: 'thread-empty' },
+    };
+    const setThreadsMap = vi.fn((updater) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+    });
+    const activePollRunsRef = { current: new Set<string>(['run-empty-1']) };
+
+    vi.mocked(invokeCommand)
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-empty-1',
+        nextSequence: 0,
+        finished: false,
+        hasMore: false,
+        resyncRequired: false,
+        events: [],
+      })
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-empty-1',
+        nextSequence: 1,
+        finished: true,
+        hasMore: false,
+        resyncRequired: false,
+        events: [],
+      });
+
+    await pollTurnUpdates({
+      runId: 'run-empty-1',
+      threadId: 'thread-empty',
+      afterSeq: 0,
+      agentId: null,
+      isMountedRef: { current: true },
+      activePollRunsRef,
+      setThreadsMap,
+      setIsRunning: vi.fn(),
+      notifyThreadsChanged: vi.fn(),
+      isThreadVisible: () => true,
+    });
+
+    expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(1);
+
+    // Must NOT fire at 16ms (or 40ms) when events is []
+    await vi.advanceTimersByTimeAsync(40);
+    expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(1);
+
+    // Fires at >=50ms and completes cleanly on finished: true with events: []
+    await vi.advanceTimersByTimeAsync(15);
+    expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(2);
+    expect(activePollRunsRef.current.has('run-empty-1')).toBe(false);
   });
 });

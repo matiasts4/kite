@@ -151,6 +151,7 @@ export interface ThreadTurnRailProps {
   running?: boolean;
   transcriptRef: React.RefObject<HTMLDivElement | null>;
   onEnsureAllVisible?: () => void;
+  onBeforeNavigate?: () => void;
 }
 
 export const ThreadTurnRail: React.FC<ThreadTurnRailProps> = React.memo(({
@@ -158,6 +159,7 @@ export const ThreadTurnRail: React.FC<ThreadTurnRailProps> = React.memo(({
   running = false,
   transcriptRef,
   onEnsureAllVisible,
+  onBeforeNavigate,
 }) => {
   const turns = useMemo(() => buildThreadTurns(items, running), [items, running]);
   const [activeIndex, setActiveIndex] = useState<number>(() => Math.max(0, turns.length - 1));
@@ -220,7 +222,7 @@ export const ThreadTurnRail: React.FC<ThreadTurnRailProps> = React.memo(({
     if (!container || currentTurns.length === 0) return;
 
     const { scrollTop, scrollHeight, clientHeight, clientWidth } = container;
-    if (scrollHeight - scrollTop - clientHeight <= 36) {
+    if (scrollHeight - scrollTop - clientHeight <= 48) {
       commitActiveIndex(currentTurns.length - 1);
       return;
     }
@@ -285,23 +287,43 @@ export const ThreadTurnRail: React.FC<ThreadTurnRailProps> = React.memo(({
     });
   }, [syncActiveFromScroll]);
 
+  const hasTurns = turns.length > 0;
   useEffect(() => {
     const container = transcriptRef.current;
-    if (!container || turns.length === 0) return;
-    syncActiveFromScroll();
+    if (!container || !hasTurns) return;
     container.addEventListener('scroll', scheduleSyncFromScroll, { passive: true });
     return () => {
       container.removeEventListener('scroll', scheduleSyncFromScroll);
       cancelScheduledSync();
     };
-  }, [transcriptRef, turns.length, syncActiveFromScroll, scheduleSyncFromScroll, cancelScheduledSync]);
+  }, [transcriptRef, hasTurns, scheduleSyncFromScroll, cancelScheduledSync]);
+
+  useEffect(() => {
+    const container = transcriptRef.current;
+    if (!container || turns.length === 0) return;
+    const { scrollTop, scrollHeight, clientHeight } = container;
+    if (scrollHeight - scrollTop - clientHeight <= 48) {
+      cancelScheduledSync();
+      commitActiveIndex(turns.length - 1);
+      return;
+    }
+    scheduleSyncFromScroll();
+    return () => {
+      cancelScheduledSync();
+    };
+  }, [transcriptRef, turns, commitActiveIndex, scheduleSyncFromScroll, cancelScheduledSync]);
 
   const handleSelectTurn = useCallback(
     (turn: ThreadTurnEntry) => {
+      onBeforeNavigate?.();
       commitActiveIndex(turn.index);
       const scrollTarget = () => {
         const root = transcriptRef.current ?? document;
-        const target = root.querySelector<HTMLElement>(`[data-turn-user-id="${turn.userItemId}"]`);
+        const escapedId =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(turn.userItemId)
+            : turn.userItemId.replace(/["\\]/g, '\\$&');
+        const target = root.querySelector<HTMLElement>(`[data-turn-user-id="${escapedId}"]`);
         if (target && typeof target.scrollIntoView === 'function') {
           target.scrollIntoView({ behavior: 'smooth', block: 'start' });
           return true;
@@ -316,7 +338,7 @@ export const ThreadTurnRail: React.FC<ThreadTurnRailProps> = React.memo(({
         });
       }
     },
-    [transcriptRef, onEnsureAllVisible, commitActiveIndex],
+    [transcriptRef, onEnsureAllVisible, onBeforeNavigate, commitActiveIndex],
   );
 
   if (turns.length === 0) return null;

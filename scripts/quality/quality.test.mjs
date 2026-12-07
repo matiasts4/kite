@@ -573,3 +573,319 @@ test('verify-gate handoff markdown differentiates Tier 2 inline review from Tier
   });
   assert.ok(verifierMd.includes('## Independent Verifier Contract'));
 });
+
+test('verify-design blocks raw Rust Command::new without CREATE_NO_WINDOW while allowing hidden helpers and cfg(not(windows))', () => {
+  const rustSrc = `
+    use std::process::Command;
+
+    pub fn bad_prod() {
+        let _ = Command::new("git").args(["status"]).output();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn bad_test_spawn() {
+            let _ = std::process::Command::new("cmd").args(["/C", "echo hi"]).output();
+        }
+    }
+
+    pub fn good_with_flag() {
+        let mut cmd = Command::new("git");
+        cmd.creation_flags(0x0800_0000);
+        let _ = cmd.output();
+    }
+
+    pub fn good_helper() {
+        let _ = crate::hidden_exec::hidden_command("git").output();
+        let _ = Command::new("explorer").arg(".").spawn();
+    }
+
+    #[cfg(not(windows))]
+    pub fn good_unix_only() {
+        let _ = Command::new("tailscale").output();
+    }
+
+    pub fn allowed_escape() {
+        // kite-design-ok: intentional desktop GUI launch expires=2028-01-01
+        let _ = Command::new("kite-code").spawn();
+    }
+  `;
+
+  const findings = lintFileContent('src-tauri/src/demo.rs', rustSrc, GATE_CONFIG.design, {
+    now: '2026-12-06',
+  });
+  const rustFindings = findings.filter((f) => f.ruleId === 'no-unhidden-rust-command');
+  assert.deepEqual(
+    rustFindings.map((f) => f.line),
+    [5, 13],
+  );
+});
+
+test('verify-design blocks Node child_process spawns missing windowsHide: true and honors escapes', () => {
+  const nodeSrc = `
+    import { execFile, execSync, spawn } from 'node:child_process';
+    import { promisify } from 'node:util';
+    const execFileAsync = promisify(execFile);
+
+    export async function badCalls() {
+      execSync('git status', { encoding: 'utf8' });
+      await execFileAsync(
+        'ffmpeg.exe',
+        ['-y', '-i', 'in.mp4', 'out(1).mp4'],
+        { maxBuffer: 1024 },
+      );
+      spawn('agy.exe', ['--version'], {
+        stdio: 'inherit',
+        windowsHide: false,
+      });
+    }
+
+    export async function goodCalls() {
+      execSync('git status', { encoding: 'utf8', windowsHide: true });
+      await execFileAsync('git', ['init'], { windowsHide: true });
+      const rx = /ok/.exec('ok');
+      // kite-design-ok: Tauri desktop GUI window must show for WebView2 CDP capture expires=2028-01-01
+      spawn('kite-code.exe', [], { windowsHide: false });
+      return rx;
+    }
+  `;
+
+  const findings = lintFileContent('scripts/demo-check.mjs', nodeSrc, GATE_CONFIG.design, {
+    now: '2026-12-06',
+  });
+  const nodeFindings = findings.filter((f) => f.ruleId === 'no-unhidden-node-spawn');
+  assert.deepEqual(
+    nodeFindings.map((f) => f.line),
+    [7, 8, 13],
+  );
+
+  // Non-child_process files must not trigger even if a helper is named exec(...)
+  const plainJs = `export function run() { return /a/.exec('a'); }\n`;
+  assert.equal(lintFileContent('scripts/plain.mjs', plainJs, GATE_CONFIG.design).length, 0);
+});
+
+test('verify-design blocks non-compositor infinite CSS animations and background-clip: text loops while allowing compositor-only and finite keyframes', () => {
+  const css = `
+    .bad-shimmer {
+      -webkit-background-clip: text;
+      background-clip: text;
+      animation: shimmer-pos 2s linear infinite;
+    }
+    @keyframes shimmer-pos {
+      0% { background-position: 100% 0; }
+      100% { background-position: -100% 0; }
+    }
+
+    .bad-edge {
+      animation: dash-flow 1.4s linear infinite;
+    }
+    @keyframes dash-flow {
+      to { stroke-dashoffset: -18; }
+    }
+
+    .bad-longhand {
+      animation-name: glow-pulse;
+      animation-duration: 1.5s;
+      animation-iteration-count: infinite;
+    }
+    @keyframes glow-pulse {
+      0%, 100% { box-shadow: 0 0 0 transparent; }
+      50% { box-shadow: 0 0 12px var(--accent); }
+    }
+
+    .bad-filter-width {
+      animation: blur-grow 2s ease infinite;
+    }
+    @keyframes blur-grow {
+      0% { filter: blur(0); width: 10px; }
+      100% { backdrop-filter: blur(4px); height: 20px; }
+    }
+
+    .good-compositor {
+      will-change: opacity, transform;
+      animation: pulse-ok 1.8s ease-in-out infinite;
+    }
+    @keyframes pulse-ok {
+      0%, 100% { opacity: 0.6; transform: scale(0.95); }
+      50% { opacity: 1; transform: scale(1); }
+    }
+
+    .good-finite {
+      animation: finite-expand 0.3s ease-out 1, pulse-ok 2s ease-in-out 0.3s infinite;
+    }
+    @keyframes finite-expand {
+      from { width: 0; stroke-width: 1; }
+      to { width: 100px; stroke-width: 2; }
+    }
+
+    .good-static-bgclip {
+      -webkit-background-clip: text;
+      background-clip: text;
+    }
+
+    .escaped-shimmer {
+      /* kite-design-ok: intentional legacy test fixture expires=2028-01-01 */
+      animation: escaped-move 2s linear infinite;
+    }
+    @keyframes escaped-move {
+      from { background-position: 0 0; }
+      to { background-position: 100% 0; }
+    }
+  `;
+
+  const findings = lintFileContent('src/components/views/demo/anim.css', css, GATE_CONFIG.design, {
+    now: '2026-12-06',
+  });
+  const animFindings = findings.filter((f) => f.ruleId === 'no-noncompositor-infinite-animation');
+
+  // Expect:
+  // - bad-shimmer: bg-clip+infinite (line 5) + background-position x2 (lines 8, 9)
+  // - bad-edge: stroke-dashoffset (line 16)
+  // - bad-longhand: box-shadow x2 (lines 25, 26)
+  // - bad-filter-width: filter + width (line 33) + backdrop-filter + height (line 34)
+  // Zero findings for good-compositor, good-finite (including stroke-width), good-static-bgclip, and escaped-shimmer!
+  assert.ok(animFindings.some((f) => f.line === 5 && f.detail === undefined && f.message.includes('background-clip: text')));
+  assert.ok(animFindings.some((f) => f.line === 8 && f.message.includes('background-position')));
+  assert.ok(animFindings.some((f) => f.line === 9 && f.message.includes('background-position')));
+  assert.ok(animFindings.some((f) => f.line === 16 && f.message.includes('stroke-dashoffset')));
+  assert.ok(animFindings.some((f) => f.line === 25 && f.message.includes('box-shadow')));
+  assert.ok(animFindings.some((f) => f.line === 26 && f.message.includes('box-shadow')));
+  assert.ok(animFindings.filter((f) => f.line === 33).length === 2);
+  assert.ok(animFindings.filter((f) => f.line === 34).length === 2);
+  assert.equal(animFindings.length, 10);
+
+  // Minified bundles stay excluded
+  assert.equal(
+    lintFileContent('src/bundle.css', css, GATE_CONFIG.design, { now: '2026-12-06' }).length,
+    0,
+  );
+  assert.equal(
+    lintFileContent('src/chunks.css', css, GATE_CONFIG.design, { now: '2026-12-06' }).length,
+    0,
+  );
+});
+
+test('verify-gate uses vitest related for scoped src/ changes and falls back on --spec or --all', () => {
+  const scoped = planGateExecution(
+    GATE_CONFIG,
+    ['src/components/code/treeUtils.ts', 'src/visual-language.css'],
+    { tier: 'micro' },
+  );
+  assert.deepEqual(scoped.vitestRelatedFiles, [
+    'src/components/code/treeUtils.ts',
+    'src/visual-language.css',
+  ]);
+  assert.equal(scoped.shouldRunTsc, true);
+  assert.equal(scoped.shouldRunQualityTests, false);
+
+  const withSpecOverride = planGateExecution(
+    GATE_CONFIG,
+    ['src/components/views/chat/ChatComposer.tsx'],
+    { tier: 'scoped', specs: ['thread-streaming'] },
+  );
+  assert.deepEqual(withSpecOverride.vitestRelatedFiles, []);
+  assert.ok(withSpecOverride.vitestPaths.includes('src/components/views/chat'));
+
+  const withAllFlag = planGateExecution(
+    GATE_CONFIG,
+    ['src/components/code/treeUtils.ts'],
+    { all: true },
+  );
+  assert.deepEqual(withAllFlag.vitestRelatedFiles, []);
+  assert.equal(withAllFlag.shouldRunTsc, true);
+  assert.equal(withAllFlag.shouldRunQualityTests, true);
+});
+
+test('verify-gate skips tsc without src/ or contracts/, runs quality.test.mjs only on scripts/quality/, and derives Rust module filters', () => {
+  const rustOnly = planGateExecution(
+    GATE_CONFIG,
+    ['src-tauri/src/terminal_host/pty.rs'],
+    { tier: 'micro' },
+  );
+  assert.equal(rustOnly.hasSrcChanges, false);
+  assert.equal(rustOnly.hasContractChanges, false);
+  assert.equal(rustOnly.shouldRunTsc, false);
+  assert.equal(rustOnly.shouldRunQualityTests, false);
+  assert.deepEqual(rustOnly.cargoFilters, ['--bin kite-code terminal_host::']);
+
+  const crateOnly = planGateExecution(
+    GATE_CONFIG,
+    ['src-tauri/crates/kite-acp/src/stream.rs', 'src-tauri/crates/kite-exec/src/lib.rs'],
+    { tier: 'micro' },
+  );
+  assert.deepEqual(crateOnly.cargoFilters, ['-p kite-acp', '-p kite-exec']);
+
+  const showCrate = planGateExecution(
+    GATE_CONFIG,
+    ['src-tauri/crates/kite-show/src/store.rs'],
+    { tier: 'micro' },
+  );
+  assert.ok(showCrate.cargoFilters.includes('-p kite-show'));
+
+  const contractsOnly = planGateExecution(
+    GATE_CONFIG,
+    ['contracts/events.ts'],
+    { tier: 'micro' },
+  );
+  assert.equal(contractsOnly.hasContractChanges, true);
+  assert.equal(contractsOnly.shouldRunTsc, true);
+  assert.equal(contractsOnly.shouldRunQualityTests, false);
+
+  const qualityOnly = planGateExecution(
+    GATE_CONFIG,
+    ['scripts/quality/verify-gate.mjs'],
+    { tier: 'micro' },
+  );
+  assert.equal(qualityOnly.shouldRunTsc, false);
+  assert.equal(qualityOnly.shouldRunQualityTests, true);
+});
+
+test('verify-design blocks transform-box: fill-box + infinite transform keyframes while allowing HTML transform and opacity-only SVG animations', () => {
+  const css = `
+    .bad-same-rule {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: bad-spin 1s linear infinite;
+    }
+    .bad-split-target {
+      transform-box: fill-box;
+    }
+    .parent[data-active='true'] .bad-split-target {
+      animation: bad-scale 1.2s ease-in-out infinite;
+    }
+    .good-html-transform {
+      transform-origin: center;
+      animation: good-scale 1s ease-in-out infinite;
+    }
+    .good-svg-opacity {
+      transform-box: fill-box;
+      animation: good-fade 1.5s ease-in-out infinite;
+    }
+    @keyframes bad-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes bad-scale {
+      0%, 100% { transform: scale(0.9); }
+      50% { transform: scale(1.1); }
+    }
+    @keyframes good-scale {
+      0%, 100% { transform: scale(0.9); }
+      50% { transform: scale(1.1); }
+    }
+    @keyframes good-fade {
+      0%, 100% { opacity: 0.4; }
+      50% { opacity: 1; }
+    }
+  `;
+
+  const findings = lintFileContent('src/components/ui/demo-svg.css', css, GATE_CONFIG.design, {
+    now: '2026-12-06',
+  });
+  const fillBoxFindings = findings.filter((f) => f.ruleId === 'no-svg-fillbox-infinite-transform');
+  assert.equal(fillBoxFindings.length, 2);
+  assert.ok(fillBoxFindings.some((f) => f.message.includes('bad-spin')));
+  assert.ok(fillBoxFindings.some((f) => f.message.includes('bad-scale')));
+});

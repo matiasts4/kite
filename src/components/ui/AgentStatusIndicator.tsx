@@ -218,89 +218,38 @@ export function classifyAttentionTool(toolName?: string | null): AttentionToolKi
   return 'shield';
 }
 
-const MATRIX_3X3_CELLS: ReadonlyArray<{ x: number; y: number; wave: number }> = [
-  { x: 2.2, y: 2.2, wave: 1 },
-  { x: 6.8, y: 2.2, wave: 2 },
-  { x: 11.4, y: 2.2, wave: 3 },
-  { x: 2.2, y: 6.8, wave: 2 },
-  { x: 6.8, y: 6.8, wave: 3 },
-  { x: 11.4, y: 6.8, wave: 4 },
-  { x: 2.2, y: 11.4, wave: 3 },
-  { x: 6.8, y: 11.4, wave: 4 },
-  { x: 11.4, y: 11.4, wave: 5 },
-];
+const MATRIX_3X3_WAVES: readonly number[] = [1, 2, 3, 2, 3, 4, 3, 4, 5];
 
 const RunningActivityGlyph: React.FC<{ variant: AgentActivityIndicatorStyle; size: number }> = ({
   variant,
   size,
 }) => {
+  const boxStyle = { width: size, height: size };
   switch (variant) {
     case 'pulse-aura':
       return (
-        <svg
+        <span
           aria-hidden="true"
-          focusable="false"
           data-testid="agent-activity-pulse-aura"
           className="agent-activity-glyph agent-activity-pulse-aura"
-          width={size}
-          height={size}
-          viewBox="0 0 16 16"
-          fill="none"
+          style={boxStyle}
         >
-          <circle
-            className="agent-activity-pulse-aura__ring"
-            cx="8"
-            cy="8"
-            r="5.25"
-            stroke="currentColor"
-            strokeWidth="1.4"
-          />
-          <circle
-            className="agent-activity-pulse-aura__core"
-            cx="8"
-            cy="8"
-            r="2.65"
-            fill="currentColor"
-          />
-        </svg>
+          <span className="agent-activity-pulse-aura__ring" />
+          <span className="agent-activity-pulse-aura__core" />
+        </span>
       );
     case 'signal-bars':
       return (
-        <svg
+        <span
           aria-hidden="true"
-          focusable="false"
           data-testid="agent-activity-signal-bars"
           className="agent-activity-glyph agent-activity-signal-bars"
-          width={size}
-          height={size}
-          viewBox="0 0 16 16"
-          fill="currentColor"
+          style={boxStyle}
         >
-          <rect
-            className="agent-activity-signal-bars__bar agent-activity-signal-bars__bar--1"
-            x="2.2"
-            y="3"
-            width="2.4"
-            height="10"
-            rx="1.2"
-          />
-          <rect
-            className="agent-activity-signal-bars__bar agent-activity-signal-bars__bar--2"
-            x="6.8"
-            y="3"
-            width="2.4"
-            height="10"
-            rx="1.2"
-          />
-          <rect
-            className="agent-activity-signal-bars__bar agent-activity-signal-bars__bar--3"
-            x="11.4"
-            y="3"
-            width="2.4"
-            height="10"
-            rx="1.2"
-          />
-        </svg>
+          <span className="agent-activity-signal-bars__bar agent-activity-signal-bars__bar--1" />
+          <span className="agent-activity-signal-bars__bar agent-activity-signal-bars__bar--2" />
+          <span className="agent-activity-signal-bars__bar agent-activity-signal-bars__bar--3" />
+        </span>
       );
     case 'kite-diamond':
       return (
@@ -330,60 +279,32 @@ const RunningActivityGlyph: React.FC<{ variant: AgentActivityIndicatorStyle; siz
       );
     case 'matrix-3x3':
       return (
-        <svg
+        <span
           aria-hidden="true"
-          focusable="false"
           data-testid="agent-activity-matrix-3x3"
           className="agent-activity-glyph agent-activity-matrix-3x3"
-          width={size}
-          height={size}
-          viewBox="0 0 16 16"
-          fill="currentColor"
+          style={boxStyle}
         >
-          {MATRIX_3X3_CELLS.map((cell, index) => (
-            <rect
+          {MATRIX_3X3_WAVES.map((wave, index) => (
+            <span
               key={index}
-              className={`agent-activity-matrix-3x3__cell agent-activity-matrix-3x3__cell--w${cell.wave}`}
-              x={cell.x}
-              y={cell.y}
-              width="2.4"
-              height="2.4"
-              rx="0.65"
+              className={`agent-activity-matrix-3x3__cell agent-activity-matrix-3x3__cell--w${wave}`}
             />
           ))}
-        </svg>
+        </span>
       );
     case 'wave-dots':
       return (
-        <svg
+        <span
           aria-hidden="true"
-          focusable="false"
           data-testid="agent-activity-wave-dots"
           className="agent-activity-glyph agent-activity-wave-dots"
-          width={size}
-          height={size}
-          viewBox="0 0 16 16"
-          fill="currentColor"
+          style={boxStyle}
         >
-          <circle
-            className="agent-activity-wave-dots__dot agent-activity-wave-dots__dot--1"
-            cx="3.2"
-            cy="8"
-            r="1.7"
-          />
-          <circle
-            className="agent-activity-wave-dots__dot agent-activity-wave-dots__dot--2"
-            cx="8"
-            cy="8"
-            r="1.7"
-          />
-          <circle
-            className="agent-activity-wave-dots__dot agent-activity-wave-dots__dot--3"
-            cx="12.8"
-            cy="8"
-            r="1.7"
-          />
-        </svg>
+          <span className="agent-activity-wave-dots__dot agent-activity-wave-dots__dot--1" />
+          <span className="agent-activity-wave-dots__dot agent-activity-wave-dots__dot--2" />
+          <span className="agent-activity-wave-dots__dot agent-activity-wave-dots__dot--3" />
+        </span>
       );
     case 'radar-sweep':
       return (
@@ -450,49 +371,17 @@ const RunningActivityGlyph: React.FC<{ variant: AgentActivityIndicatorStyle; siz
     case 'matrix-grid':
     default:
       return (
-        <svg
+        <span
           aria-hidden="true"
-          focusable="false"
           data-testid="agent-activity-matrix-grid"
           className="agent-activity-glyph agent-activity-matrix-grid"
-          width={size}
-          height={size}
-          viewBox="0 0 16 16"
-          fill="currentColor"
+          style={boxStyle}
         >
-          <rect
-            className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--1"
-            x="2.5"
-            y="2.5"
-            width="4.5"
-            height="4.5"
-            rx="1.2"
-          />
-          <rect
-            className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--2"
-            x="9"
-            y="2.5"
-            width="4.5"
-            height="4.5"
-            rx="1.2"
-          />
-          <rect
-            className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--3"
-            x="9"
-            y="9"
-            width="4.5"
-            height="4.5"
-            rx="1.2"
-          />
-          <rect
-            className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--4"
-            x="2.5"
-            y="9"
-            width="4.5"
-            height="4.5"
-            rx="1.2"
-          />
-        </svg>
+          <span className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--1" />
+          <span className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--2" />
+          <span className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--4" />
+          <span className="agent-activity-matrix-grid__cell agent-activity-matrix-grid__cell--3" />
+        </span>
       );
   }
 };

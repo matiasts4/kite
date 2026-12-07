@@ -1,7 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { DIFF_SURFACE_THEME_UNSAFE_CSS } from '../../lib/diffs/diffRendering';
-import { render, screen } from '@testing-library/react';
-import { StageBackdrop } from './StageBackdrop';
+import { render, screen, waitFor } from '@testing-library/react';
+import {
+  MAX_BLURRED_BACKDROP_CACHE_ENTRIES,
+  StageBackdrop,
+  clearBlurredBackdropCacheForTest,
+  setBlurredBackdropRasterizerForTest,
+} from './StageBackdrop';
 import { ThemeHeroFigure } from './ThemeHeroFigure';
 import { ChatHome } from '../views/chat/ChatHome';
 import { ChatView } from '../views/ChatView';
@@ -27,6 +32,12 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.removeAttribute('data-motion');
+    clearBlurredBackdropCacheForTest();
+  });
+
+  afterEach(() => {
+    clearBlurredBackdropCacheForTest();
+    vi.restoreAllMocks();
   });
 
   it('renders StageBackdrop preset scenes, custom image, dimming, blur, and film grain', () => {
@@ -471,7 +482,10 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     const indexCss = fs.readFileSync('src/index.css', 'utf8');
 
     expect(themeVisualsCss).not.toContain('feTurbulence');
-    expect(themeVisualsCss).not.toContain('transform: translateZ(0)');
+    const translateZMatches = themeVisualsCss.match(/transform:\s*translateZ\(0\)/g) ?? [];
+    expect(translateZMatches).toHaveLength(1);
+    expect(themeVisualsCss).toMatch(/\.stage-backdrop\s*\{[^}]*isolation:\s*isolate;[^}]*contain:\s*strict;/);
+    expect(themeVisualsCss).toMatch(/\.stage-backdrop__canvas\s*\{\s*transform:\s*translateZ\(0\);/);
     expect(themeVisualsCss).not.toContain('perspective(');
     expect(themeVisualsCss).not.toContain('rotateY(');
     expect(themeVisualsCss).not.toContain('rotateX(');
@@ -484,5 +498,96 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
 
     expect(indexCss).toMatch(/\.mode-layer\s*\{[^}]*display:\s*none;/);
     expect(indexCss).toMatch(/\.mode-layer--visible\s*\{[^}]*display:\s*flex;/);
+  });
+
+  it('pre-renders blurred backdrop offscreen, removes live CSS filter once ready, evicts LRU blob URLs, and falls back cleanly', async () => {
+    const revokeSpy = vi.fn();
+    const originalRevoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = revokeSpy;
+
+    try {
+      const rasterizer = vi.fn(async (url: string, blur: number) => {
+        return `blob:preblurred-${encodeURIComponent(url)}-${blur}`;
+      });
+      setBlurredBackdropRasterizerForTest(rasterizer);
+
+      const makeState = (preset: 'lunar-eclipse' | 'aurora-mesh' | 'alpine-dusk' | 'tokyo-rain', blur: number) =>
+        sanitizeThemeCustomizations({
+          ...DEFAULT_THEME_CUSTOMIZATIONS,
+          backdrop: {
+            preset,
+            customImageUrl: '',
+            dimming: 30,
+            blur,
+            grain: false,
+          },
+        });
+
+      const { rerender } = render(<StageBackdrop customizations={makeState('lunar-eclipse', 5)} />);
+
+      // Instant first paint uses live CSS blur fallback until async pre-blur settles
+      const scene = screen.getByTestId('stage-backdrop-scene-lunar-eclipse');
+      expect(scene.style.filter).toBe('blur(5px)');
+
+      await waitFor(() => {
+        expect(screen.getByTestId('stage-backdrop').getAttribute('data-backdrop-preblurred')).toBe('true');
+      });
+      expect(screen.getByTestId('stage-backdrop-scene-lunar-eclipse').style.filter).toBe('');
+      expect(
+        screen.getByTestId('stage-backdrop-wallpaper-lunar-eclipse').getAttribute('style')
+      ).toContain('blob:preblurred-');
+
+      // Populate up to MAX_BLURRED_BACKDROP_CACHE_ENTRIES (3) then add a 4th to force LRU eviction
+      expect(MAX_BLURRED_BACKDROP_CACHE_ENTRIES).toBe(3);
+
+      rerender(<StageBackdrop customizations={makeState('aurora-mesh', 5)} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('stage-backdrop-wallpaper-aurora-mesh').getAttribute('style')).toContain(
+          'aurora-mesh'
+        );
+      });
+
+      rerender(<StageBackdrop customizations={makeState('alpine-dusk', 6)} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('stage-backdrop-wallpaper-alpine-dusk').getAttribute('style')).toContain(
+          'alpine-dusk'
+        );
+      });
+      expect(revokeSpy).not.toHaveBeenCalled();
+
+      // 4th distinct entry evicts the oldest ('lunar-eclipse|5') and revokes its blob URL
+      rerender(<StageBackdrop customizations={makeState('tokyo-rain', 8)} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('stage-backdrop-wallpaper-tokyo-rain').getAttribute('style')).toContain(
+          'tokyo-rain'
+        );
+      });
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+      expect(revokeSpy).toHaveBeenCalledWith(
+        'blob:preblurred-%2Fwallpapers%2Flunar-eclipse.jpg-5'
+      );
+
+      // Re-rendering cached 'aurora-mesh|5' hits cache without re-invoking rasterizer
+      const callsBeforeCacheHit = rasterizer.mock.calls.length;
+      rerender(<StageBackdrop customizations={makeState('aurora-mesh', 5)} />);
+      expect(screen.getByTestId('stage-backdrop').getAttribute('data-backdrop-preblurred')).toBe('true');
+      expect(rasterizer).toHaveBeenCalledTimes(callsBeforeCacheHit);
+
+      // blur === 0 never invokes rasterizer and omits pre-blurred / filter attributes
+      rerender(<StageBackdrop customizations={makeState('lunar-eclipse', 0)} />);
+      expect(rasterizer).toHaveBeenCalledTimes(callsBeforeCacheHit);
+      expect(screen.getByTestId('stage-backdrop').getAttribute('data-backdrop-preblurred')).toBeNull();
+      expect(screen.getByTestId('stage-backdrop-scene-lunar-eclipse').style.filter).toBe('');
+
+      // Decode failure falls back cleanly to live CSS blur with zero uncaught errors
+      setBlurredBackdropRasterizerForTest(async () => null);
+      rerender(<StageBackdrop customizations={makeState('lunar-eclipse', 7)} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('stage-backdrop-scene-lunar-eclipse').style.filter).toBe('blur(7px)');
+      });
+      expect(screen.getByTestId('stage-backdrop').getAttribute('data-backdrop-preblurred')).toBeNull();
+    } finally {
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });

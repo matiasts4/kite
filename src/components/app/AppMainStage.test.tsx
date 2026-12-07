@@ -61,6 +61,39 @@ vi.mock('../views/stages/PlansBoardStage', () => ({
     </div>
   ),
 }));
+vi.mock('../views/stages/AgentBoardStage', () => ({
+  AgentBoardStage: ({ onCloseStage }: { onCloseStage: () => void }) => (
+    <div data-testid="stage-agent-board">
+      <button type="button" onClick={onCloseStage}>
+        Close Agent Board
+      </button>
+    </div>
+  ),
+}));
+vi.mock('../views/stages/ReviewStudioStage', () => ({
+  ReviewStudioStage: ({
+    workspaceName,
+    onCloseStage,
+  }: {
+    workspaceName?: string | null;
+    onCloseStage: () => void;
+  }) => (
+    <div data-testid="stage-review-studio" data-workspace-name={workspaceName ?? ''}>
+      <button type="button" onClick={onCloseStage}>
+        Close Review Studio
+      </button>
+    </div>
+  ),
+}));
+vi.mock('../views/marketplace/MarketplaceView', () => ({
+  MarketplaceView: ({ onClose }: { onClose: () => void }) => (
+    <div data-testid="stage-marketplace-view">
+      <button type="button" onClick={onClose}>
+        Close Marketplace
+      </button>
+    </div>
+  ),
+}));
 
 describe('AppMainStage lazy mode mounting', () => {
   afterEach(() => {
@@ -356,6 +389,62 @@ describe('AppMainStage lazy mode mounting', () => {
 
     rerender(<AppMainStage {...baseProps} activeWorkspaceStage="plans-board" />);
     expect(await screen.findByTestId('stage-plans-board')).toBeInTheDocument();
+
+    rerender(<AppMainStage {...baseProps} activeWorkspaceStage="agent-board" />);
+    expect(await screen.findByTestId('stage-agent-board')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Close Agent Board'));
+    expect(onCloseWorkspaceStage).toHaveBeenCalledTimes(2);
+
+    rerender(<AppMainStage {...baseProps} activeWorkspaceStage="review-studio" />);
+    const reviewStage = await screen.findByTestId('stage-review-studio');
+    expect(reviewStage).toHaveAttribute('data-workspace-name', 'kite');
+  });
+
+  it('mounts MarketplaceView full-stage when marketplaceOpen is true and closes cleanly via onClose', async () => {
+    const setMarketplaceOpen = vi.fn();
+    render(
+      <AppMainStage
+        workMode="chat"
+        setWorkMode={vi.fn()}
+        loading={false}
+        error={null}
+        workspaces={[{ id: 'ws-1', displayName: 'kite', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true }]}
+        agents={[]}
+        setAgents={vi.fn()}
+        selectedWorkspaceId="ws-1"
+        setSelectedWorkspaceId={vi.fn()}
+        selectedAgentId={null}
+        setSelectedAgentId={vi.fn()}
+        selectedThreadId={null}
+        agentEditorOpen={false}
+        setAgentEditorOpen={vi.fn()}
+        agentViewMode="chats"
+        setAgentViewMode={vi.fn()}
+        routinesOpen={false}
+        setRoutinesOpen={vi.fn()}
+        marketplaceOpen={true}
+        setMarketplaceOpen={setMarketplaceOpen}
+        setSettingsOpen={vi.fn()}
+        hasOpenedChat={true}
+        loadBootstrap={vi.fn()}
+        loadThreads={vi.fn()}
+        handleAddWorkspace={vi.fn()}
+        handleCodeSessions={vi.fn()}
+        requestedCodeTabId={null}
+        setRequestedCodeTabId={vi.fn()}
+        newSessionRequest={0}
+      />
+    );
+
+    const view = await screen.findByTestId('stage-marketplace-view');
+    expect(view).toBeInTheDocument();
+    expect(screen.getByTestId('stage-chat-view').closest('.mode-layer')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    );
+
+    fireEvent.click(screen.getByText('Close Marketplace'));
+    expect(setMarketplaceOpen).toHaveBeenCalledWith(false);
   });
 
   it('applies focused reading measure and split-pair stage arrangement with <=960px responsive fold', async () => {

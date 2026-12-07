@@ -113,6 +113,51 @@
         "errorLines": 1000,
         "message": "Newly created file exceeds maintainable module size threshold.",
         "fixHint": "Decompose into cohesive sub-modules, hooks, or domain stylesheets before growing a monolith."
+      },
+      {
+        "id": "no-unhidden-rust-command",
+        "enabled": true,
+        "severity": "error",
+        "include": ["src-tauri/**/*.rs", "crates/**/*.rs"],
+        "exclude": [],
+        "message": "Raw Rust Command::new(...) without CREATE_NO_WINDOW flashes an external console window on Windows during tests and agent runs.",
+        "fixHint": "Use crate::hidden_exec::hidden_command(...) (kite-code), kite_ctx::hidden_command(...) (kite-ctx), crate::git::run_git(...), or apply .creation_flags(0x0800_0000) under #[cfg(windows)]."
+      },
+      {
+        "id": "no-unhidden-node-spawn",
+        "enabled": true,
+        "severity": "error",
+        "include": ["scripts/**/*.{mjs,js,ts}", "video/scripts/**/*.{mjs,js,ts}", ".kite/sanitizer/**/*.{mjs,js}"],
+        "exclude": ["scripts/quality/quality.test.mjs"],
+        "message": "Node child_process call without windowsHide: true flashes an external console window on Windows.",
+        "fixHint": "Pass windowsHide: true in the child_process options object (and env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true' when invoking agy.exe)."
+      },
+      {
+        "id": "no-noncompositor-infinite-animation",
+        "enabled": true,
+        "severity": "error",
+        "include": ["src/**/*.css"],
+        "exclude": ["src/bundle.css", "src/chunks.css"],
+        "forbiddenProps": [
+          "background-position",
+          "box-shadow",
+          "stroke-dashoffset",
+          "filter",
+          "backdrop-filter",
+          "width",
+          "height"
+        ],
+        "message": "Infinite CSS animation mutates non-compositor properties or background-clip: text, forcing continuous main-thread/GPU repaints.",
+        "fixHint": "Animate compositor-only properties (opacity, transform) on infinite loops, or annotate intentional exceptions with /* kite-design-ok: <reason> expires=YYYY-MM-DD */."
+      },
+      {
+        "id": "no-svg-fillbox-infinite-transform",
+        "enabled": true,
+        "severity": "error",
+        "include": ["src/**/*.css"],
+        "exclude": ["src/bundle.css", "src/chunks.css"],
+        "message": "SVG child transform animation with transform-box: fill-box cannot be GPU-composited in Chromium/Blink and forces continuous full-document layouts.",
+        "fixHint": "Replace with pure HTML <span> compositor elements, animate opacity only on SVG children, or rotate the outer <svg> without transform-box: fill-box."
       }
     ]
   },
@@ -193,18 +238,22 @@
         "patterns": [
           "src/components/views/agents/**",
           "src/components/views/AgentsView.tsx",
+          "src/components/views/campaigns/**",
+          "src/components/views/CampaignsView.tsx",
+          "src/lib/ipc/agentCampaigns.ts",
           "src/components/views/routines/**",
           "src/components/views/RoutinesView.tsx",
           "src/components/sidebar/AgentRoster.tsx",
           "src-tauri/src/agents.rs",
+          "src-tauri/src/agent_campaigns/**",
           "src-tauri/src/agent_mind/**",
           "src-tauri/src/agent_playbooks.rs",
           "src-tauri/src/routines.rs",
           "src-tauri/src/local_autopilot.rs"
         ],
-        "vitestPaths": ["src/components/views/agents", "src/components/views/routines", "src/components/sidebar/AgentRoster.test.tsx"],
-        "cargoFilters": ["agents", "agent_mind", "agent_playbooks", "routines", "local_autopilot"],
-        "e2eSpecs": ["agents-routines"],
+        "vitestPaths": ["src/components/views/agents", "src/components/views/campaigns", "src/components/views/routines", "src/components/sidebar/AgentRoster.test.tsx"],
+        "cargoFilters": ["agents", "agent_campaigns", "agent_mind", "agent_playbooks", "routines", "local_autopilot"],
+        "e2eSpecs": ["agents-routines", "campaigns"],
         "visualReview": true
       },
       {
@@ -272,10 +321,12 @@
         "patterns": [
           "src/components/views/tickets/**",
           "src-tauri/src/local_tasks.rs",
-          "src-tauri/src/tickets.rs"
+          "src-tauri/src/tickets.rs",
+          "src-tauri/src/tickets/**",
+          "src-tauri/crates/kite-tickets/**"
         ],
         "vitestPaths": ["src/components/views/tickets"],
-        "cargoFilters": ["local_tasks"],
+        "cargoFilters": ["-p kite-tickets", "--bin kite-code tickets::", "--bin kite-code local_tasks"],
         "e2eSpecs": ["settings-tasks"],
         "visualReview": true
       },
@@ -332,7 +383,8 @@
           "src/components/mods/show/**",
           "src/lib/show/**",
           "src/lib/ipc/showCanvas*",
-          "src-tauri/src/show_canvas/**"
+          "src-tauri/src/show_canvas/**",
+          "src-tauri/crates/kite-show/**"
         ],
         "vitestPaths": [
           "src/lib/show",
@@ -343,8 +395,32 @@
           "src/components/mods/RegionModHost.test.tsx",
           "src/components/RightDock.test.tsx"
         ],
-        "cargoFilters": ["show_canvas"],
+        "cargoFilters": ["-p kite-show", "--bin kite-code show_canvas::"],
         "e2eSpecs": ["show-canvas", "settings-tasks"],
+        "visualReview": true
+      },
+      {
+        "id": "marketplace-and-mods",
+        "patterns": [
+          "src/components/views/marketplace/**",
+          "src/components/views/stages/**",
+          "src/components/mods/**",
+          "src/components/sidebar/SidebarFilesExplorerBand*",
+          "src/lib/marketplaceNav.ts",
+          "src/lib/ipc/workspaceMods*",
+          "src/lib/templates/**",
+          "src-tauri/src/template_catalog/**",
+          "src-tauri/src/workspace_mods_ipc.rs"
+        ],
+        "vitestPaths": [
+          "src/components/views/marketplace",
+          "src/components/views/stages/AgentBoardAndReviewStudio.test.tsx",
+          "src/components/mods/widgets/InteractiveModsV3.test.tsx",
+          "src/components/mods/RegionModHost.test.tsx",
+          "src/lib/ipc/workspaceMods.test.ts"
+        ],
+        "cargoFilters": ["--bin kite-code template_catalog", "--bin kite-code workspace_mods_ipc"],
+        "e2eSpecs": ["settings-tasks", "ui-layout"],
         "visualReview": true
       },
       {

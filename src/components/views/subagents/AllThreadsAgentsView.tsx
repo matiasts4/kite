@@ -6,12 +6,14 @@ import { BrandLogo } from '../../ui/BrandLogo';
 import { formatRelativeTime } from '../../sidebar/types';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
 import { SubagentRunCard } from './SubagentRunCard';
-import type { AllThreadsAgentEntry } from './useAllThreadsAgents';
+import type { AllThreadsAgentEntry, AllThreadsHistoryScope } from './useAllThreadsAgents';
 
 export interface AllThreadsAgentsViewProps {
   workspaceId: string | null;
   selectedThreadId?: string | null;
   entries: AllThreadsAgentEntry[];
+  historyScope?: AllThreadsHistoryScope;
+  historyCount?: number;
   loading: boolean;
   stoppingThreadId?: string | null;
   stoppingRunKey?: string | null;
@@ -20,6 +22,7 @@ export interface AllThreadsAgentsViewProps {
   onToggleThreadSubagents: (threadId: string, expanded: boolean) => void;
   onInspectSubagent: (entry: GlobalSubagentEntry) => void;
   onStopSubagent: (entry: GlobalSubagentEntry) => void;
+  onChangeHistoryScope?: (scope: AllThreadsHistoryScope) => void;
   onStartAgent?: () => void;
 }
 
@@ -57,6 +60,8 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
   workspaceId,
   selectedThreadId = null,
   entries,
+  historyScope = 'session',
+  historyCount = 0,
   loading,
   stoppingThreadId = null,
   stoppingRunKey = null,
@@ -65,6 +70,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
   onToggleThreadSubagents,
   onInspectSubagent,
   onStopSubagent,
+  onChangeHistoryScope,
   onStartAgent,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'live' | 'unread'>('all');
@@ -249,6 +255,33 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             </button>
           </div>
         )}
+
+        <div
+          className="subagent-inspector__segmented"
+          role="tablist"
+          aria-label="Session history scope"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={historyScope === 'session'}
+            className={`subagent-inspector__segment-btn${historyScope === 'session' ? ' subagent-inspector__segment-btn--active' : ''}`}
+            onClick={() => onChangeHistoryScope?.('session')}
+          >
+            This session
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={historyScope === 'all'}
+            className={`subagent-inspector__segment-btn${historyScope === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
+            onClick={() => onChangeHistoryScope?.('all')}
+          >
+            {historyCount > 0 && historyScope === 'session'
+              ? `All history (${historyCount})`
+              : 'All history'}
+          </button>
+        </div>
       </div>
 
       {!loading && visibleEntries.length === 0 ? (
@@ -261,14 +294,18 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
               ? 'No agents working right now'
               : statusFilter === 'unread'
                 ? 'No unread replies'
-                : 'No active agents or threads yet'}
+                : historyScope === 'session'
+                  ? 'No threads active in this session yet'
+                  : 'No active agents or threads yet'}
           </strong>
           <span>
             {statusFilter === 'live'
               ? 'All threads and agent terminals are currently settled.'
               : statusFilter === 'unread'
                 ? 'Completed replies waiting for your review appear here with a green dot.'
-                : 'Threads, Agent Chats, and Code Mode agent terminals appear here as soon as you start one.'}
+                : historyScope === 'session'
+                  ? 'Threads, Agent Chats, and Code Mode terminals started or opened in this session appear here.'
+                  : 'Threads, Agent Chats, and Code Mode agent terminals appear here as soon as you start one.'}
           </span>
           <div className="subagent-inspector__empty-actions">
             {statusFilter !== 'all' && workspaceScoped.length > 0 ? (
@@ -279,16 +316,29 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
               >
                 Show all ({workspaceScoped.length})
               </button>
-            ) : onStartAgent ? (
-              <button
-                type="button"
-                className="primary-button"
-                onClick={onStartAgent}
-              >
-                <Plus size={13} aria-hidden="true" />
-                <span>Start an agent</span>
-              </button>
-            ) : null}
+            ) : (
+              <>
+                {historyScope === 'session' && historyCount > 0 && onChangeHistoryScope && (
+                  <button
+                    type="button"
+                    className="subagent-inspector__empty-cta"
+                    onClick={() => onChangeHistoryScope('all')}
+                  >
+                    Show all history ({historyCount})
+                  </button>
+                )}
+                {onStartAgent && (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={onStartAgent}
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    <span>Start an agent</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
       ) : (

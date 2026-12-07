@@ -12,7 +12,7 @@ import {
 } from '../../lib/diffs/readableSyntaxTheme';
 import { PREFERRED_DIFF_HIGHLIGHTER } from '../../lib/diffs/syntaxHighlighting';
 
-export const DIFF_WORKER_IDLE_DISPOSE_MS = 60_000;
+export const DIFF_WORKER_IDLE_DISPOSE_MS = 5_000;
 
 let activeConsumers = 0;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -90,7 +90,7 @@ export function __resetDiffWorkerPoolForTests(): void {
 /**
  * Provides a shared, ref-counted `@pierre/diffs` syntax-highlighting WorkerPool
  * capped at 1–2 workers when running in browser/Tauri environments, and disposes
- * idle workers after 60s of inactivity once all consumers unmount or go hidden.
+ * idle workers after 5s of inactivity once all consumers unmount or go hidden.
  */
 export function DiffWorkerPoolProvider({
   children,

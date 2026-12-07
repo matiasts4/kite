@@ -138,12 +138,17 @@ export interface SidebarProps {
   onMoveWorkspace?: (workspaceId: string, toIndex: number) => void;
   onMoveAgent?: (agentId: string, toIndex: number) => void;
   onOpenCommandPalette?: () => void;
+  marketplaceOpen?: boolean;
+  onOpenMarketplace?: () => void;
   onOpenTemplates?: () => void;
   onOpenRooms?: () => void;
   onOpenAgentsHub?: (tab?: 'agents' | 'templates' | 'environment') => void;
   onOpenNeedsYou?: () => void;
   needsYouCount?: number;
-  activeAgentNav?: 'needsYou' | 'routines' | 'templates' | 'rooms' | 'hub' | null;
+  onOpenCampaigns?: () => void;
+  campaignsOpen?: boolean;
+  campaignsReadyCount?: number;
+  activeAgentNav?: 'needsYou' | 'routines' | 'campaigns' | 'templates' | 'rooms' | 'hub' | null;
   groupRooms?: Array<{ id: string; name: string; memberAgentIds: string[] }>;
   selectedGroupId?: string | null;
   onSelectGroupRoom?: (id: string) => void;

@@ -18,6 +18,48 @@ import { pollTurnUpdates } from '../turnPolling';
 import { readThreadSendBinding } from './useChatConnectionBindings';
 import { pruneThreadsMapLru } from './useChatGridPersistence';
 
+export function createClientUserItemId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `u${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+  return `u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function buildOptimisticUserTurnPayload(
+  rawPrompt: string,
+  provider: string,
+  attachments: ChatAttachment[],
+  userItemId?: string
+): { expandedPrompt: string; promptText: string; userItem: ChatItem } {
+  const expandedPrompt = expandMentions(expandCitations(rawPrompt));
+  const agentMentions = mentionSpans(rawPrompt).filter((span) => span.mention.kind === 'agent');
+  const uniqueAgentMentions = Array.from(
+    new Map(agentMentions.map((span) => [span.mention.id, span.mention])).values()
+  );
+  const basePromptText =
+    uniqueAgentMentions.length > 0
+      ? `${expandedPrompt}\n\n[Specialist routing: ${uniqueAgentMentions
+          .map((m) => `@${m.label || m.id} (agent:${m.id})`)
+          .join(', ')}]`
+      : expandedPrompt;
+  const promptText = expandCrossProviderSwarmPrompt(basePromptText, provider);
+
+  const userItem: ChatItem = {
+    id: userItemId || createClientUserItemId(),
+    kind: 'user',
+    text: expandedPrompt,
+    title: null,
+    detail: null,
+    status: 'completed',
+    streaming: false,
+    exitCode: null,
+    createdAtUnixMs: Date.now(),
+    attachments,
+  };
+
+  return { expandedPrompt, promptText, userItem };
+}
+
 export interface UseChatTurnActionsOptions {
   agentId?: string | null;
   threadsMap: Record<string, ExtendedChatThread>;
@@ -33,6 +75,7 @@ export interface UseChatTurnActionsOptions {
   activePollThreadsRef?: MutableRefObject<Map<string, string>>;
   reconcileThread?: (threadId: string) => Promise<void> | void;
   getProtectedThreadIds?: (extraId?: string | null) => string[];
+  isThreadVisible?: (threadId: string) => boolean;
 }
 
 export function useChatTurnActions({
@@ -50,9 +93,12 @@ export function useChatTurnActions({
   activePollThreadsRef,
   reconcileThread,
   getProtectedThreadIds,
+  isThreadVisible,
 }: UseChatTurnActionsOptions) {
   const [isRunning, setIsRunningState] = useState<Record<string, boolean>>({});
   const isRunningRef = useRef<Record<string, boolean>>(isRunning);
+  const isThreadVisibleRef = useRef(isThreadVisible);
+  isThreadVisibleRef.current = isThreadVisible;
   const [liveRuns, setLiveRuns] = useState<LiveChatRun[]>([]);
   const [hasCheckedLiveRuns, setHasCheckedLiveRuns] = useState(false);
   const isCheckingLiveRunsRef = useRef(false);
@@ -91,6 +137,9 @@ export function useChatTurnActions({
       setIsRunning,
       notifyThreadsChanged,
       reconcileThread,
+      isThreadVisible: isThreadVisible
+        ? (tid) => isThreadVisibleRef.current?.(tid) ?? true
+        : undefined,
     });
   };
 
@@ -186,27 +235,21 @@ export function useChatTurnActions({
     overridePrompt?: string,
     overrideThread?: ExtendedChatThread,
     planAction?: PlanActionPayload,
-    overrideAttachments?: ChatAttachment[]
+    overrideAttachments?: ChatAttachment[],
+    sendOptions?: { preseededUserItem?: ChatItem }
   ): Promise<boolean> => {
     const thread = overrideThread || threadsMap[threadId];
     const rawPrompt = (overridePrompt !== undefined ? overridePrompt : promptMap[threadId] || '').trim();
-    const expandedPrompt = expandMentions(expandCitations(rawPrompt));
-    const agentMentions = mentionSpans(rawPrompt).filter((span) => span.mention.kind === 'agent');
-    const uniqueAgentMentions = Array.from(
-      new Map(agentMentions.map((span) => [span.mention.id, span.mention])).values()
-    );
-    const basePromptText =
-      uniqueAgentMentions.length > 0
-        ? `${expandedPrompt}\n\n[Specialist routing: ${uniqueAgentMentions
-            .map((m) => `@${m.label || m.id} (agent:${m.id})`)
-            .join(', ')}]`
-        : expandedPrompt;
-    const promptText = expandCrossProviderSwarmPrompt(
-      basePromptText,
-      thread?.provider ?? ''
-    );
     const currentAttachments =
       overrideAttachments !== undefined ? overrideAttachments : (attachmentsMap[threadId] || []);
+    const preseededUserItem = sendOptions?.preseededUserItem;
+    const { expandedPrompt, promptText, userItem } = buildOptimisticUserTurnPayload(
+      rawPrompt,
+      thread?.provider ?? '',
+      currentAttachments,
+      preseededUserItem?.id
+    );
+    const resolvedUserItem = preseededUserItem ?? userItem;
 
     if (
       !promptText &&
@@ -252,7 +295,13 @@ export function useChatTurnActions({
     }
 
     if (expandedPrompt.length > 120_000) return false;
-    if ((!expandedPrompt && currentAttachments.length === 0) || !thread || isRunningRef.current[threadId]) return false;
+    if (
+      (!expandedPrompt && currentAttachments.length === 0) ||
+      !thread ||
+      (!preseededUserItem && isRunningRef.current[threadId])
+    ) {
+      return false;
+    }
 
     if (overridePrompt === undefined) {
       setPromptMap((prev) => ({ ...prev, [threadId]: '' }));
@@ -261,19 +310,6 @@ export function useChatTurnActions({
       writeAttachments(threadId, []);
     }
 
-    const userItem: ChatItem = {
-      id: `u-${Date.now()}`,
-      kind: 'user',
-      text: expandedPrompt,
-      title: null,
-      detail: null,
-      status: 'completed',
-      streaming: false,
-      exitCode: null,
-      createdAtUnixMs: Date.now(),
-      attachments: currentAttachments,
-    };
-
     const boundThread = threadWithResolvedBinding(thread);
     const sendBinding = readThreadSendBinding(boundThread);
 
@@ -281,12 +317,14 @@ export function useChatTurnActions({
 
     setThreadsMap((prev) => {
       const t = prev[threadId] || boundThread;
+      const alreadyHasUserItem = t.items.some((item) => item.id === resolvedUserItem.id);
+      const nextItems = alreadyHasUserItem ? t.items : [...t.items, resolvedUserItem];
       const { [threadId]: _reordered, ...rest } = prev;
       const updated = {
         ...rest,
         [threadId]: {
           ...t,
-          items: [...t.items, userItem],
+          items: nextItems,
           status: 'running' as const,
           stoppedByBuilder: false,
           turnFailure: undefined,
@@ -309,6 +347,7 @@ export function useChatTurnActions({
           threadId,
           prompt: promptText,
           ...displayPromptField,
+          userItemId: resolvedUserItem.id,
           mode: thread.mode,
           provider: thread.provider,
           ...(thread.orchestrator ? { orchestrator: thread.orchestrator } : {}),
@@ -321,6 +360,7 @@ export function useChatTurnActions({
           threadId,
           prompt: promptText,
           ...displayPromptField,
+          userItemId: resolvedUserItem.id,
           mode: thread.mode,
           provider: thread.provider,
           model: thread.model ?? null,

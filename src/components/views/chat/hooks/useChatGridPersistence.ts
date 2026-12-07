@@ -671,7 +671,7 @@ export function useChatGridPersistence({
     if (agentId || embedded) return;
     const persistedIds = gridThreadIds.filter((id) => !isEphemeralDraftId(id));
     const persistedFocused = isEphemeralDraftId(focusedThreadId) ? null : focusedThreadId;
-    emitThreadGridChanged(persistedIds, persistedFocused);
+    emitThreadGridChanged(persistedIds, persistedFocused, gridThreadIds.length);
   }, [agentId, embedded, gridThreadIds, focusedThreadId]);
 
   const persistAgentTabOrder = async (ids: string[]) => {

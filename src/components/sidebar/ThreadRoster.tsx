@@ -3,6 +3,7 @@ import {
   Check,
   Clock,
   Columns2,
+  Compass,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -10,7 +11,6 @@ import {
   MoreHorizontal,
   RotateCcw,
   Rows2,
-  SquarePen,
   Waypoints,
 } from 'lucide-react';
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
@@ -170,6 +170,9 @@ export interface ThreadRosterProps {
   renderAgentsBand?: (ctx: { searchQuery: string; statusFilter: ThreadStatusFilter }) => React.ReactNode;
   onOpenRoutines?: () => void;
   routinesOpen?: boolean;
+  onOpenCampaigns?: () => void;
+  campaignsOpen?: boolean;
+  campaignsReadyCount?: number;
 }
 
 function getStatusDotClass(status?: string, unread?: boolean): string {
@@ -273,6 +276,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   renderAgentsBand,
   onOpenRoutines,
   routinesOpen = false,
+  onOpenCampaigns,
+  campaignsOpen = false,
+  campaignsReadyCount = 0,
 }) => {
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
@@ -938,7 +944,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         groupIndex,
         groupLength: group.length,
         primaryActionTitle: 'New Thread…',
-        primaryActionIcon: <SquarePen size={13} aria-hidden="true" />,
+        primaryActionIcon: <PlusIcon size={13} />,
         pinNoun: 'Project',
         removeDetail: 'Keeps project files and threads.',
         readOnly,
@@ -1617,7 +1623,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 title="New thread"
                 onClick={onNewChat}
               >
-                <SquarePen size={14} aria-hidden="true" />
+                <PlusIcon size={14} />
               </button>
             ) : null}
           </div>
@@ -1718,6 +1724,23 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             >
               <Clock size={13} aria-hidden="true" />
               <span>Routines</span>
+            </button>
+          ) : null}
+
+          {onOpenCampaigns ? (
+            <button
+              type="button"
+              aria-label="Campaigns"
+              aria-pressed={campaignsOpen}
+              className={`chat-rail__more sidebar__routines-button${
+                campaignsOpen ? ' sidebar__routines-button--active' : ''
+              }`}
+              onClick={onOpenCampaigns}
+            >
+              <Compass size={13} aria-hidden="true" />
+              <span>
+                Campaigns{campaignsReadyCount > 0 ? ` (${campaignsReadyCount})` : ''}
+              </span>
             </button>
           ) : null}
 
@@ -1839,7 +1862,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               title="New thread"
               onClick={onNewChat}
             >
-              <SquarePen size={14} aria-hidden="true" />
+              <PlusIcon size={14} />
             </button>
           ) : null}
         </div>
@@ -2056,7 +2079,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       title={`New thread in ${ws.displayName}`}
                       aria-label={`New thread in ${ws.displayName}`}
                     >
-                      <SquarePen size={13} aria-hidden="true" />
+                      <PlusIcon size={13} />
                     </button>
                   </div>
                 </div>
@@ -2153,6 +2176,23 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           >
             <Clock size={13} aria-hidden="true" />
             <span>Routines</span>
+          </button>
+        ) : null}
+
+        {onOpenCampaigns ? (
+          <button
+            type="button"
+            aria-label="Campaigns"
+            aria-pressed={campaignsOpen}
+            className={`chat-rail__more sidebar__routines-button${
+              campaignsOpen ? ' sidebar__routines-button--active' : ''
+            }`}
+            onClick={onOpenCampaigns}
+          >
+            <Compass size={13} aria-hidden="true" />
+            <span>
+              Campaigns{campaignsReadyCount > 0 ? ` (${campaignsReadyCount})` : ''}
+            </span>
           </button>
         ) : null}
 

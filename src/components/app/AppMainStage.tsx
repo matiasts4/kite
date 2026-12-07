@@ -24,6 +24,8 @@ const loadChatView = () =>
   import('../views/ChatView').then((m) => ({ default: m.ChatView }));
 const loadRoutinesView = () =>
   import('../views/RoutinesView').then((m) => ({ default: m.RoutinesView }));
+const loadCampaignsView = () =>
+  import('../views/CampaignsView').then((m) => ({ default: m.CampaignsView }));
 const loadCommandCenterStage = () =>
   import('../views/stages/CommandCenterStage').then((m) => ({
     default: m.CommandCenterStage,
@@ -32,13 +34,29 @@ const loadPlansBoardStage = () =>
   import('../views/stages/PlansBoardStage').then((m) => ({
     default: m.PlansBoardStage,
   }));
+const loadMarketplaceView = () =>
+  import('../views/marketplace/MarketplaceView').then((m) => ({
+    default: m.MarketplaceView,
+  }));
+const loadAgentBoardStage = () =>
+  import('../views/stages/AgentBoardStage').then((m) => ({
+    default: m.AgentBoardStage,
+  }));
+const loadReviewStudioStage = () =>
+  import('../views/stages/ReviewStudioStage').then((m) => ({
+    default: m.ReviewStudioStage,
+  }));
 
 const AgentsView = lazy(loadAgentsView);
 const CodeWorkspace = lazy(loadCodeWorkspace);
 const ChatView = lazy(loadChatView);
 const RoutinesView = lazy(loadRoutinesView);
+const CampaignsView = lazy(loadCampaignsView);
 const CommandCenterStage = lazy(loadCommandCenterStage);
 const PlansBoardStage = lazy(loadPlansBoardStage);
+const MarketplaceView = lazy(loadMarketplaceView);
+const AgentBoardStage = lazy(loadAgentBoardStage);
+const ReviewStudioStage = lazy(loadReviewStudioStage);
 
 const StageLoadingFallback: React.FC = () => (
   <div
@@ -83,6 +101,11 @@ export interface AppMainStageProps {
   onDeleteAgent?: (id: string) => void | Promise<void>;
   routinesOpen: boolean;
   setRoutinesOpen: (open: boolean) => void;
+  campaignsOpen?: boolean;
+  setCampaignsOpen?: (open: boolean) => void;
+  marketplaceOpen?: boolean;
+  setMarketplaceOpen?: (open: boolean) => void;
+  onCampaignDigestCountChange?: (readyCount: number) => void;
   setSettingsOpen: (open: boolean) => void;
   hasOpenedChat: boolean;
   loadBootstrap: () => Promise<void>;
@@ -126,6 +149,11 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   onDeleteAgent,
   routinesOpen,
   setRoutinesOpen,
+  campaignsOpen = false,
+  setCampaignsOpen,
+  marketplaceOpen = false,
+  setMarketplaceOpen,
+  onCampaignDigestCountChange,
   setSettingsOpen,
   hasOpenedChat,
   loadBootstrap,
@@ -169,6 +197,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       void loadCodeWorkspace().catch(() => {});
       void loadChatView().catch(() => {});
       void loadRoutinesView().catch(() => {});
+      void loadCampaignsView().catch(() => {});
     };
     const w = typeof window !== 'undefined'
       ? (window as Window & {
@@ -250,6 +279,14 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     setRoutinesOpen(false);
   }, [setRoutinesOpen]);
 
+  const handleCloseCampaigns = useCallback(() => {
+    setCampaignsOpen?.(false);
+  }, [setCampaignsOpen]);
+
+  const handleCloseMarketplace = useCallback(() => {
+    setMarketplaceOpen?.(false);
+  }, [setMarketplaceOpen]);
+
   const handleOpenRoutineThread = useCallback(
     (agentId: string | null | undefined, threadId: string | null | undefined) => {
       setRoutinesOpen(false);
@@ -278,7 +315,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       window.dispatchEvent(new Event('resize'));
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [workMode, effectiveThreadSurface, routinesOpen]);
+  }, [workMode, effectiveThreadSurface, routinesOpen, campaignsOpen, marketplaceOpen]);
 
   const renderFallbackView = () => {
     if (!isTauriEnvironment()) {
@@ -472,10 +509,30 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
 
   const isCustomStageActive =
     !routinesOpen &&
-    (activeWorkspaceStage === 'command-center' || activeWorkspaceStage === 'plans-board');
-  const isAgentLayerVisible = isAgentSurfaceSelected && !routinesOpen && !isCustomStageActive;
-  const isCodeLayerVisible = isCodeSurfaceSelected && !routinesOpen && !isCustomStageActive;
-  const isChatLayerVisible = isChatSurfaceSelected && !routinesOpen && !isCustomStageActive;
+    !campaignsOpen &&
+    !marketplaceOpen &&
+    (activeWorkspaceStage === 'command-center' ||
+      activeWorkspaceStage === 'plans-board' ||
+      activeWorkspaceStage === 'agent-board' ||
+      activeWorkspaceStage === 'review-studio');
+  const isAgentLayerVisible =
+    isAgentSurfaceSelected &&
+    !routinesOpen &&
+    !campaignsOpen &&
+    !marketplaceOpen &&
+    !isCustomStageActive;
+  const isCodeLayerVisible =
+    isCodeSurfaceSelected &&
+    !routinesOpen &&
+    !campaignsOpen &&
+    !marketplaceOpen &&
+    !isCustomStageActive;
+  const isChatLayerVisible =
+    isChatSurfaceSelected &&
+    !routinesOpen &&
+    !campaignsOpen &&
+    !marketplaceOpen &&
+    !isCustomStageActive;
 
   const activeWorkspace = workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? workspaces[0] ?? null;
 
@@ -664,6 +721,34 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
               </div>
             </div>
           )}
+          {campaignsOpen && (
+            <div className="mode-layer mode-layer--visible">
+              <div className="main-pane__surface">
+                <ErrorBoundary name="CampaignsView">
+                  <Suspense fallback={<StageLoadingFallback />}>
+                    <CampaignsView
+                      agents={agents}
+                      workspaces={workspaces}
+                      workspaceId={selectedWorkspaceId}
+                      onBack={handleCloseCampaigns}
+                      onDigestCountChange={onCampaignDigestCountChange}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
+            </div>
+          )}
+          {marketplaceOpen && (
+            <div className="mode-layer mode-layer--visible" data-testid="marketplace-stage-layer">
+              <div className="main-pane__surface">
+                <ErrorBoundary name="MarketplaceView">
+                  <Suspense fallback={<StageLoadingFallback />}>
+                    <MarketplaceView onClose={handleCloseMarketplace} />
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
+            </div>
+          )}
           {isCustomStageActive && (
             <div className="mode-layer mode-layer--visible" data-testid="workspace-stage-layer">
               <div className="main-pane__surface">
@@ -678,12 +763,30 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                         onOpenPlansBoard={() => onOpenWorkspaceStage?.('plans-board')}
                         onCloseStage={() => onCloseWorkspaceStage?.()}
                       />
-                    ) : (
+                    ) : activeWorkspaceStage === 'plans-board' ? (
                       <PlansBoardStage
                         workspacePath={activeWorkspace?.id ?? null}
                         workspaceName={activeWorkspace?.displayName || null}
                         onOpenThread={handleOpenThreadFromStage}
                         onOpenCommandCenter={() => onOpenWorkspaceStage?.('command-center')}
+                        onCloseStage={() => onCloseWorkspaceStage?.()}
+                      />
+                    ) : activeWorkspaceStage === 'agent-board' ? (
+                      <AgentBoardStage
+                        workspaces={workspaces}
+                        threads={threads ?? []}
+                        agents={agents}
+                        selectedWorkspaceId={selectedWorkspaceId}
+                        onSelectThread={handleOpenThreadFromStage}
+                        onOpenCommandCenter={() => onOpenWorkspaceStage?.('command-center')}
+                        onCloseStage={() => onCloseWorkspaceStage?.()}
+                      />
+                    ) : (
+                      <ReviewStudioStage
+                        workspaceId={selectedWorkspaceId}
+                        workspaceName={
+                          workspaces.find((w) => w.id === selectedWorkspaceId)?.displayName ?? null
+                        }
                         onCloseStage={() => onCloseWorkspaceStage?.()}
                       />
                     )}

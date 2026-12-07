@@ -10,6 +10,10 @@ import {
   accountVaultStore,
   resetAccountVaultStoreForTest,
 } from '../../lib/accounts/accountVaultStore';
+import {
+  openOrCreateDockTerminalTab,
+  resetDockScopeStoreForTest,
+} from '../dock/dockScopeStore';
 
 const tauriMocks = vi.hoisted(() => {
   const listeners = new Map<string, Array<(event: { payload: any }) => void>>();
@@ -568,6 +572,7 @@ describe('useAppGlobalEvents Hook', () => {
     const setSelectedAgentThreadId = vi.fn();
     const setSelectedThreadId = vi.fn();
     const setAgentViewMode = vi.fn();
+    const setThreadSurface = vi.fn();
     const focusEvents: CustomEvent[] = [];
     const onFocusTerminal = (e: Event) => focusEvents.push(e as CustomEvent);
     window.addEventListener('kite:focus-terminal-session', onFocusTerminal);
@@ -583,6 +588,7 @@ describe('useAppGlobalEvents Hook', () => {
           setSelectedAgentThreadId,
           setSelectedThreadId,
           setAgentViewMode,
+          setThreadSurface,
           setRightDockVisible: vi.fn(),
           setIsCommandPaletteOpen: vi.fn(),
           onAddWorkspace: vi.fn(),
@@ -614,6 +620,22 @@ describe('useAppGlobalEvents Hook', () => {
       expect(setWorkMode).toHaveBeenCalledWith('code');
       expect(focusEvents).toHaveLength(1);
       expect(focusEvents[0].detail).toEqual({ sessionId: 'term-1', workspaceId: 'ws-99' });
+
+      // Thread dock terminal navigates back to the originating thread and opens its RightDock tab instead of forcing Code mode
+      resetDockScopeStoreForTest();
+      const dockTab = openOrCreateDockTerminalTab('thread:chat-dock-9', {
+        sessionId: 'dock-term-nav-9',
+        engine: 'codex',
+        openDock: false,
+      });
+      setWorkMode.mockClear();
+      setSelectedThreadId.mockClear();
+      nav.onNavigateTerminal('dock-term-nav-9', 'ws-99');
+      expect(setThreadSurface).toHaveBeenCalledWith('thread');
+      expect(setSelectedThreadId).toHaveBeenCalledWith('chat-dock-9');
+      expect(setWorkMode).toHaveBeenCalledWith('chat');
+      expect(dockTab.terminalSessionId).toBe('dock-term-nav-9');
+      resetDockScopeStoreForTest();
     } finally {
       window.removeEventListener('kite:focus-terminal-session', onFocusTerminal);
     }

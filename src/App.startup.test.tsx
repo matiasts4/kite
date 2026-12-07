@@ -13,6 +13,10 @@ vi.mock('./lib/ipc', () => ({
   getBootstrap: mockGetBootstrap,
   getAuthBootstrap: mockGetAuthBootstrap,
   getCreditsBalance: mockGetCreditsBalance,
+  getCampaignReviewDigest: vi.fn().mockResolvedValue({
+    readyForReviewCount: 0,
+    awaitingApprovalCount: 0,
+  }),
   listChatSummaries: mockListChatSummaries,
   listArchivedChats: mockListArchivedChats,
   markChatThreadRead: vi.fn().mockResolvedValue({ changed: false }),

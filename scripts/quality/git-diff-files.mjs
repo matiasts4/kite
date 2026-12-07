@@ -73,7 +73,7 @@ export function matchesAnyGlob(relPath, patterns = []) {
  */
 export function walkFiles(dirAbs, repoRoot, opts = {}) {
   const {
-    ignoreDirs = new Set(['node_modules', 'target', 'dist', '.git', '.codegraph', 'test-results', 'releases', 'scratch']),
+    ignoreDirs = new Set(['node_modules', 'target', 'dist', '.git', '.codegraph', '.remotion', 'test-results', 'releases', 'scratch']),
     extensions = null,
   } = opts;
 
@@ -107,6 +107,7 @@ function runGit(args, cwd) {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
   });
 }
 

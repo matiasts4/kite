@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import {
+  SESSION_THREAD_TOUCHED_EVENT,
+  resetSessionThreadActivityForTest,
+  setSessionStartedAtMsForTest,
+} from '../../../lib/sessionThreadActivity';
 import { SubagentInspectorView } from './SubagentInspectorView';
 import type { ExtendedChatThread, LiveChatRun } from '../chat/types';
 import type { ChatThreadSummary } from '../../sidebar/types';
@@ -126,6 +131,7 @@ function makeLoadedThread(id: string, title: string): ExtendedChatThread {
 describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetSessionThreadActivityForTest();
     loadChatThreadMock.mockResolvedValue(null);
     getThreadSubagentDetailMock.mockResolvedValue(null);
     getThreadSwarmStateMock.mockResolvedValue(null);
@@ -152,6 +158,7 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
 
   it('defaults to All Threads when opened directly and shows main threads (with & without subagents), unread green dot, agent chats, and code mode agent terminals while excluding plain shells', async () => {
     const now = Date.now();
+    setSessionStartedAtMsForTest(now - 60_000);
     const summaries: ChatThreadSummary[] = [
       {
         id: 'thread-running-no-subs',
@@ -402,6 +409,7 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
 
   it('navigates cleanly to Agent Chats and Code Mode agent terminals on card click', async () => {
     const now = Date.now();
+    setSessionStartedAtMsForTest(now - 60_000);
     listAllAgentChatSummariesMock.mockResolvedValue([
       {
         id: 'agent-thread-99',
@@ -490,8 +498,9 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     expect(listAllSubagentRunsMock).not.toHaveBeenCalled();
   });
 
-  it('caps settled idle threads to 8 even when they have historical subagent counts', async () => {
+  it('caps settled idle threads to 8 when All history is toggled even when they have historical subagent counts', async () => {
     const now = Date.now();
+    setSessionStartedAtMsForTest(now);
     const idleThreads: ChatThreadSummary[] = Array.from({ length: 12 }, (_, idx) => ({
       id: `idle-sub-thread-${idx}`,
       title: `Historical Thread ${idx}`,
@@ -510,10 +519,69 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
     await screen.findByTestId('all-threads-agents-view');
 
+    expect(await screen.findByTestId('all-threads-agents-empty')).toHaveTextContent(
+      'No threads active in this session yet',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Show all history \(12\)/i }));
+
     await waitFor(() => {
       expect(screen.getAllByTestId('all-threads-agent-card')).toHaveLength(8);
     });
     expect(screen.getByRole('button', { name: /Show 4 older threads/i })).toBeInTheDocument();
     expect(listAllSubagentRunsMock).not.toHaveBeenCalled();
+  });
+
+  it('starts cleanly empty on fresh boot despite 50 historical DB threads and surfaces an old thread immediately when touched', async () => {
+    const now = Date.now();
+    setSessionStartedAtMsForTest(now);
+    const historicalThreads: ChatThreadSummary[] = Array.from({ length: 50 }, (_, idx) => ({
+      id: `hist-thread-${idx}`,
+      title: `Old Session Thread ${idx}`,
+      workspaceId: 'ws-kite',
+      provider: 'claude',
+      status: 'idle',
+      unread: idx % 5 === 0,
+      hasContent: true,
+      updatedAtUnixMs: now - (idx + 1) * 3_600_000,
+    }));
+    listChatSummariesMock.mockResolvedValue(historicalThreads);
+
+    render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
+    await screen.findByTestId('all-threads-agents-view');
+
+    const sessionTab = screen.getByRole('tab', { name: /This session/i });
+    const allHistoryTab = screen.getByRole('tab', { name: /All history \(50\)/i });
+    expect(sessionTab).toHaveAttribute('aria-selected', 'true');
+    expect(allHistoryTab).toHaveAttribute('aria-selected', 'false');
+
+    expect(await screen.findByTestId('all-threads-agents-empty')).toHaveTextContent(
+      'No threads active in this session yet',
+    );
+    expect(screen.queryAllByTestId('all-threads-agent-card')).toHaveLength(0);
+
+    // Touching/continuing an old thread brings it into This session immediately
+    window.dispatchEvent(
+      new CustomEvent(SESSION_THREAD_TOUCHED_EVENT, {
+        detail: { threadId: 'hist-thread-7' },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('all-threads-agent-card')).toHaveLength(1);
+    });
+    expect(screen.getByText('Old Session Thread 7')).toBeInTheDocument();
+
+    // Toggling All history shows historical threads, and toggling back hides them again
+    fireEvent.click(screen.getByRole('tab', { name: /All history/i }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('all-threads-agent-card').length).toBeGreaterThan(1);
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /This session/i }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('all-threads-agent-card')).toHaveLength(1);
+    });
+    expect(screen.getByText('Old Session Thread 7')).toBeInTheDocument();
   });
 });

@@ -316,3 +316,27 @@ button.triage-inbox__section-header:hover { background: var(--hover-fill); color
     flex-direction: column;
   }
 }
+
+/* --- 6. Sidebar Marketplace Nav & Files-First Toggle Pill --- */
+.sidebar__nav-footer {
+  padding-top: 4px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: none;
+}
+
+.sidebar__files-return-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 2px 4px 6px;
+  flex: none;
+}
+
+.sidebar__files-return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

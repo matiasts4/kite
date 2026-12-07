@@ -209,6 +209,579 @@ function findStaticInlineStyles(rawSource, forbiddenProps) {
   return findings;
 }
 
+const NON_WINDOWS_CFG_RE = /#\[\s*cfg\s*\([^)]*(?:not\s*\(\s*windows\s*\)|unix|target_os\s*=\s*"(?:macos|linux)")/;
+const RUST_GUI_OR_POSIX_BIN_RE = /\bCommand::new\s*\(\s*"(?:explorer|open|xdg-open|ps|kill|sh|bash|osascript|notify-send)"\s*\)/;
+const RUST_HIDDEN_FLAG_RE = /(?:creation_flags|CREATE_NO_WINDOW|configure_hidden_window|apply_no_window|core_daemon_creation_flags)/;
+
+function findUnhiddenRustCommands(cleanLines) {
+  const findings = [];
+  let braceDepth = 0;
+  let pendingNonWindows = false;
+  let nonWindowsExitDepth = null;
+
+  for (let i = 0; i < cleanLines.length; i += 1) {
+    const line = cleanLines[i];
+    const trimmed = line.trim();
+    const depthAtStart = braceDepth;
+
+    if (NON_WINDOWS_CFG_RE.test(trimmed)) {
+      pendingNonWindows = true;
+    }
+
+    const inNonWindows = pendingNonWindows || nonWindowsExitDepth !== null;
+    if (!inNonWindows && /\bCommand::new\s*\(/.test(line) && !RUST_GUI_OR_POSIX_BIN_RE.test(line)) {
+      // Collect bounded context within the current function/block (never bleed past its closing `}`).
+      const preLines = [];
+      for (let b = i - 1; b >= Math.max(0, i - 4); b -= 1) {
+        if (cleanLines[b].includes('}') || /\bfn\s+/.test(cleanLines[b])) {
+          if (/\bfn\s+hidden_command\b/.test(cleanLines[b])) {
+            preLines.push(cleanLines[b]);
+          }
+          break;
+        }
+        preLines.push(cleanLines[b]);
+      }
+
+      const forwardLines = [line];
+      let scanDepth = depthAtStart;
+      const lineCode = line.replace(/"(?:\\.|[^"\\])*"/g, '""');
+      for (const ch of lineCode) {
+        if (ch === '{') scanDepth += 1;
+        else if (ch === '}') scanDepth -= 1;
+      }
+      if (scanDepth >= depthAtStart) {
+        for (let f = i + 1; f < Math.min(cleanLines.length, i + 30); f += 1) {
+          const fLine = cleanLines[f];
+          forwardLines.push(fLine);
+          const fCode = fLine.replace(/"(?:\\.|[^"\\])*"/g, '""');
+          for (const ch of fCode) {
+            if (ch === '{') scanDepth += 1;
+            else if (ch === '}') scanDepth -= 1;
+          }
+          if (scanDepth < depthAtStart) break;
+        }
+      }
+
+      const preCtx = preLines.join('\n');
+      const scopedCtx = `${preCtx}\n${forwardLines.join('\n')}`;
+      const isHelperDef = /\bfn\s+hidden_command\b/.test(preCtx);
+      if (!isHelperDef && !RUST_HIDDEN_FLAG_RE.test(scopedCtx)) {
+        findings.push({ line: i + 1 });
+      }
+    }
+
+    // Track brace depth for #[cfg(not(windows))] items/blocks (skip string literals crudely).
+    const codeOnly = line.replace(/"(?:\\.|[^"\\])*"/g, '""');
+    for (const ch of codeOnly) {
+      if (ch === '{') {
+        if (pendingNonWindows && nonWindowsExitDepth === null) {
+          nonWindowsExitDepth = braceDepth;
+          pendingNonWindows = false;
+        }
+        braceDepth += 1;
+      } else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+        if (nonWindowsExitDepth !== null && braceDepth <= nonWindowsExitDepth) {
+          nonWindowsExitDepth = null;
+        }
+      } else if (ch === ';' && pendingNonWindows && nonWindowsExitDepth === null) {
+        pendingNonWindows = false;
+      }
+    }
+  }
+
+  return findings;
+}
+
+function extractBalancedParenCall(text, openParenIdx) {
+  let idx = openParenIdx + 1;
+  let depth = 1;
+  let quote = null;
+
+  while (idx < text.length && depth > 0) {
+    const ch = text[idx];
+    if (quote) {
+      if (ch === '\\' && idx + 1 < text.length) {
+        idx += 2;
+        continue;
+      }
+      if (ch === quote || (ch === '\n' && quote !== '`')) {
+        quote = null;
+      }
+      idx += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+    }
+    idx += 1;
+  }
+
+  return text.slice(openParenIdx, idx);
+}
+
+function findUnhiddenNodeSpawns(cleanLines) {
+  const cleanText = cleanLines.join('\n');
+  if (!/\bchild_process\b/.test(cleanText)) {
+    return [];
+  }
+
+  const findings = [];
+  const callRe = /(?<![.\w$])(spawn|spawnSync|execFile|execFileSync|execFileAsync|execSync|exec)\s*\(/g;
+  let match;
+
+  while ((match = callRe.exec(cleanText)) !== null) {
+    const lineNum = lineNumberAt(cleanText, match.index);
+    const lineText = cleanLines[lineNum - 1] || '';
+    const beforeMatch = lineText.slice(0, lineText.indexOf(match[1]));
+    if (/^\s*(?:import|export)\b/.test(lineText) || /\bfunction\s+$/.test(beforeMatch) || /\b(?:promisify|require)\s*\($/.test(beforeMatch)) {
+      continue;
+    }
+
+    const openParenIdx = match.index + match[0].length - 1;
+    const callExpr = extractBalancedParenCall(cleanText, openParenIdx);
+    const hasExplicitFalse = /\bwindowsHide\s*:\s*false\b/.test(callExpr);
+    const hasHideTrue = /\bwindowsHide\s*:\s*true\b/.test(callExpr);
+
+    if (hasExplicitFalse || !hasHideTrue) {
+      findings.push({
+        line: lineNum,
+        fnName: match[1],
+        explicitFalse: hasExplicitFalse,
+      });
+    }
+  }
+
+  return findings;
+}
+
+function splitCssTopLevelCommas(value) {
+  const parts = [];
+  let start = 0;
+  let parenDepth = 0;
+  let quote = null;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < value.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === ',' && parenDepth === 0) {
+      parts.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+function stripBalancedParens(text) {
+  let out = '';
+  let depth = 0;
+  let quote = null;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < text.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === ')') {
+      if (depth > 0) depth -= 1;
+      out += ' ';
+      continue;
+    }
+    if (depth === 0) out += ch;
+  }
+  return out;
+}
+
+function extractCssDeclarations(bodyText, bodyStartOffset, fullText) {
+  const decls = [];
+  let start = 0;
+  let parenDepth = 0;
+  let quote = null;
+
+  const pushSlice = (relStart, relEnd) => {
+    const raw = bodyText.slice(relStart, relEnd);
+    const leadingWs = raw.search(/\S/);
+    if (leadingWs === -1) return;
+    const trimmed = raw.slice(leadingWs).trim();
+    const m = /^([a-zA-Z0-9_-]+)\s*:\s*([\s\S]+)$/.exec(trimmed);
+    if (!m) return;
+    decls.push({
+      prop: m[1].toLowerCase(),
+      value: m[2].trim(),
+      line: lineNumberAt(fullText, bodyStartOffset + relStart + leadingWs),
+    });
+  };
+
+  for (let i = 0; i < bodyText.length; i += 1) {
+    const ch = bodyText[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < bodyText.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === ';' && parenDepth === 0) {
+      pushSlice(start, i);
+      start = i + 1;
+    }
+  }
+  if (start < bodyText.length) {
+    pushSlice(start, bodyText.length);
+  }
+  return decls;
+}
+
+function parseCssBlocks(cleanText) {
+  const ruleBlocks = [];
+  const keyframeBlocks = [];
+  const stack = [];
+  let stmtStart = 0;
+  let parenDepth = 0;
+  let quote = null;
+
+  for (let i = 0; i < cleanText.length; i += 1) {
+    const ch = cleanText[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < cleanText.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote || ch === '\n') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      const top = stack[stack.length - 1];
+      if (!top || top.kind === 'at-wrapper') {
+        stmtStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      const rawHeader = cleanText.slice(stmtStart, i);
+      const leadingWs = rawHeader.search(/\S/);
+      const header = leadingWs === -1 ? '' : rawHeader.slice(leadingWs).trim();
+      const headerIdx = leadingWs === -1 ? stmtStart : stmtStart + leadingWs;
+      const headerLine = lineNumberAt(cleanText, headerIdx);
+      const parent = stack[stack.length - 1];
+
+      if (parent && parent.kind === 'keyframes') {
+        stack.push({ kind: 'stop', openBraceIdx: i, parent });
+      } else {
+        const kfMatch = /^@(?:-webkit-|-moz-)?keyframes\s+([a-zA-Z0-9_-]+)/i.exec(header);
+        if (kfMatch) {
+          stack.push({
+            kind: 'keyframes',
+            name: kfMatch[1],
+            headerLine,
+            openBraceIdx: i,
+            stops: [],
+          });
+        } else if (header.startsWith('@')) {
+          stack.push({ kind: 'at-wrapper', openBraceIdx: i });
+        } else {
+          stack.push({ kind: 'rule', header, headerLine, openBraceIdx: i });
+        }
+      }
+      stmtStart = i + 1;
+      continue;
+    }
+    if (ch === '}') {
+      const block = stack.pop();
+      if (block) {
+        const bodyStart = block.openBraceIdx + 1;
+        const bodyText = cleanText.slice(bodyStart, i);
+        if (block.kind === 'stop' && block.parent) {
+          block.parent.stops.push({ bodyStart, bodyText });
+        } else if (block.kind === 'keyframes') {
+          keyframeBlocks.push({
+            name: block.name,
+            headerLine: block.headerLine,
+            stops: block.stops,
+          });
+        } else if (block.kind === 'rule') {
+          ruleBlocks.push({
+            header: block.header,
+            headerLine: block.headerLine,
+            bodyStart,
+            bodyText,
+          });
+        }
+      }
+      stmtStart = i + 1;
+    }
+  }
+
+  return { ruleBlocks, keyframeBlocks };
+}
+
+function extractInfiniteKeyframeRefs(decls, definedKfNames) {
+  const animDecls = decls.filter(
+    (d) => d.prop === 'animation' || d.prop === '-webkit-animation',
+  );
+  const iterCountDecl = decls.find(
+    (d) =>
+      (d.prop === 'animation-iteration-count' ||
+        d.prop === '-webkit-animation-iteration-count') &&
+      /\binfinite\b/i.test(d.value),
+  );
+  const animNameDecl = decls.find(
+    (d) =>
+      (d.prop === 'animation-name' || d.prop === '-webkit-animation-name') &&
+      !/^none$/i.test(d.value),
+  );
+
+  let infiniteAnimDecl = null;
+  const refs = [];
+  for (const d of animDecls) {
+    for (const layer of splitCssTopLevelCommas(d.value)) {
+      const outer = stripBalancedParens(layer);
+      if (!/\binfinite\b/i.test(outer)) continue;
+      if (!infiniteAnimDecl) infiniteAnimDecl = d;
+      const tokens = outer.match(/[a-zA-Z_-][a-zA-Z0-9_-]*/g) || [];
+      for (const tok of tokens) {
+        if (definedKfNames.has(tok)) {
+          refs.push({ name: tok, lines: [d.line] });
+        }
+      }
+    }
+  }
+
+  if (iterCountDecl && animNameDecl) {
+    for (const name of splitCssTopLevelCommas(animNameDecl.value)) {
+      const cleanName = name.trim();
+      if (definedKfNames.has(cleanName)) {
+        refs.push({ name: cleanName, lines: [animNameDecl.line, iterCountDecl.line] });
+      }
+    }
+  }
+
+  return { infiniteAnimDecl, iterCountDecl, animNameDecl, refs };
+}
+
+function extractSubjectSelectorKeys(rawSelector) {
+  const normalized = rawSelector.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  const keys = [normalized];
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let lastCombinatorIdx = -1;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    else if (bracketDepth === 0 && parenDepth === 0 && (ch === ' ' || ch === '>' || ch === '+' || ch === '~')) {
+      lastCombinatorIdx = i;
+    }
+  }
+  const subject = normalized.slice(lastCombinatorIdx + 1).replace(/::?[a-zA-Z0-9_-]+(?:\([^)]*\))?/g, '').trim();
+  if (subject && subject !== '*' && subject !== normalized) {
+    keys.push(subject);
+  }
+  return keys;
+}
+
+function findSvgFillboxInfiniteTransforms(cleanLines) {
+  const cleanText = cleanLines.join('\n');
+  const { ruleBlocks, keyframeBlocks } = parseCssBlocks(cleanText);
+  const definedKfNames = new Set(keyframeBlocks.map((k) => k.name));
+
+  const kfTransformLines = new Map();
+  for (const kf of keyframeBlocks) {
+    const lines = [];
+    for (const stop of kf.stops) {
+      const decls = extractCssDeclarations(stop.bodyText, stop.bodyStart, cleanText);
+      for (const d of decls) {
+        const normProp = d.prop.replace(/^-(?:webkit|moz|o|ms)-/, '');
+        if (normProp === 'transform') {
+          lines.push(d.line);
+        }
+      }
+    }
+    if (lines.length > 0) {
+      kfTransformLines.set(kf.name, { headerLine: kf.headerLine, lines });
+    }
+  }
+
+  const fillBoxSubjects = new Map();
+  const parsedRules = ruleBlocks.map((rule) => {
+    const decls = extractCssDeclarations(rule.bodyText, rule.bodyStart, cleanText);
+    const fillBoxDecl = decls.find(
+      (d) => d.prop === 'transform-box' && /\bfill-box\b/i.test(d.value),
+    );
+    if (fillBoxDecl) {
+      for (const sel of splitCssTopLevelCommas(rule.header)) {
+        for (const key of extractSubjectSelectorKeys(sel)) {
+          if (!fillBoxSubjects.has(key)) fillBoxSubjects.set(key, []);
+          fillBoxSubjects.get(key).push(fillBoxDecl.line);
+        }
+      }
+    }
+    return { rule, decls, fillBoxDecl };
+  });
+
+  const findings = [];
+  for (const { rule, decls, fillBoxDecl } of parsedRules) {
+    const { refs } = extractInfiniteKeyframeRefs(decls, definedKfNames);
+    const transformRefs = refs.filter((r) => kfTransformLines.has(r.name));
+    if (transformRefs.length === 0) continue;
+
+    let matchedFillBoxLines = fillBoxDecl ? [fillBoxDecl.line] : [];
+    if (matchedFillBoxLines.length === 0) {
+      for (const sel of splitCssTopLevelCommas(rule.header)) {
+        for (const key of extractSubjectSelectorKeys(sel)) {
+          const lines = fillBoxSubjects.get(key);
+          if (lines && lines.length > 0) {
+            matchedFillBoxLines = lines;
+            break;
+          }
+        }
+        if (matchedFillBoxLines.length > 0) break;
+      }
+    }
+
+    if (matchedFillBoxLines.length === 0) continue;
+
+    for (const ref of transformRefs) {
+      const kfInfo = kfTransformLines.get(ref.name);
+      findings.push({
+        line: ref.lines[0],
+        altLines: [rule.headerLine, ...matchedFillBoxLines, kfInfo.headerLine, ...kfInfo.lines],
+        detail: `transform-box: fill-box combined with infinite transform @keyframes '${ref.name}'`,
+      });
+    }
+  }
+
+  return findings;
+}
+
+function findNonCompositorInfiniteAnimations(cleanLines, forbiddenProps) {
+  const cleanText = cleanLines.join('\n');
+  const { ruleBlocks, keyframeBlocks } = parseCssBlocks(cleanText);
+
+  const findings = [];
+  const definedKfNames = new Set(keyframeBlocks.map((k) => k.name));
+  const infiniteRefsByKf = new Map();
+
+  for (const rule of ruleBlocks) {
+    const decls = extractCssDeclarations(rule.bodyText, rule.bodyStart, cleanText);
+    const bgClipDecl = decls.find(
+      (d) =>
+        (d.prop === 'background-clip' || d.prop === '-webkit-background-clip') &&
+        /^text\b/i.test(d.value),
+    );
+    const { infiniteAnimDecl, iterCountDecl, animNameDecl, refs } = extractInfiniteKeyframeRefs(
+      decls,
+      definedKfNames,
+    );
+
+    for (const ref of refs) {
+      if (!infiniteRefsByKf.has(ref.name)) infiniteRefsByKf.set(ref.name, []);
+      infiniteRefsByKf.get(ref.name).push(...ref.lines);
+    }
+
+    if (bgClipDecl && (infiniteAnimDecl || (iterCountDecl && animNameDecl))) {
+      const reportDecl = infiniteAnimDecl || iterCountDecl;
+      findings.push({
+        line: reportDecl.line,
+        altLines: [bgClipDecl.line, rule.headerLine],
+        detail: 'background-clip: text combined with infinite animation',
+      });
+    }
+  }
+
+  const forbiddenSet = new Set((forbiddenProps || []).map((p) => p.toLowerCase()));
+  for (const kf of keyframeBlocks) {
+    const refLines = infiniteRefsByKf.get(kf.name);
+    if (!refLines || refLines.length === 0) continue;
+    for (const stop of kf.stops) {
+      const decls = extractCssDeclarations(stop.bodyText, stop.bodyStart, cleanText);
+      for (const d of decls) {
+        const normProp = d.prop.replace(/^-(?:webkit|moz|o|ms)-/, '');
+        if (forbiddenSet.has(normProp)) {
+          findings.push({
+            line: d.line,
+            altLines: [kf.headerLine, ...refLines],
+            detail: `@keyframes ${kf.name} animates '${d.prop}' in an infinite loop`,
+          });
+        }
+      }
+    }
+  }
+
+  return findings;
+}
+
+function deriveScanDirs(designConfig) {
+  const roots = new Set(['src']);
+  for (const rule of designConfig.rules || []) {
+    if (!rule.enabled) continue;
+    for (const pattern of rule.include || []) {
+      const normalized = String(pattern || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      const wildcardIdx = normalized.search(/[*?{]/);
+      const staticPrefix = (wildcardIdx === -1 ? normalized : normalized.slice(0, wildcardIdx)).replace(/\/+$/, '');
+      if (staticPrefix) {
+        roots.add(staticPrefix);
+      }
+    }
+  }
+  const sorted = Array.from(roots).sort((a, b) => a.length - b.length);
+  return sorted.filter((dir) => !sorted.some((other) => other !== dir && dir.startsWith(`${other}/`)));
+}
+
 /**
  * Lint a single file's content against declarative design rules.
  */
@@ -406,6 +979,75 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
           fixHint: rule.fixHint,
         });
       }
+      continue;
+    }
+
+    if (rule.id === 'no-unhidden-rust-command') {
+      const hits = findUnhiddenRustCommands(cleanLines);
+      for (const hit of hits) {
+        if (checkEscape(hit.line - 1, rule.id)) continue;
+        findings.push({
+          ruleId: rule.id,
+          severity: rule.severity,
+          file: normalized,
+          line: hit.line,
+          message: rule.message,
+          fixHint: rule.fixHint,
+        });
+      }
+      continue;
+    }
+
+    if (rule.id === 'no-unhidden-node-spawn') {
+      const hits = findUnhiddenNodeSpawns(cleanLines);
+      for (const hit of hits) {
+        if (checkEscape(hit.line - 1, rule.id)) continue;
+        const detail = hit.explicitFalse ? `explicit windowsHide: false on ${hit.fnName}()` : `missing windowsHide: true on ${hit.fnName}()`;
+        findings.push({
+          ruleId: rule.id,
+          severity: rule.severity,
+          file: normalized,
+          line: hit.line,
+          message: `${rule.message} (${detail}).`,
+          fixHint: rule.fixHint,
+        });
+      }
+      continue;
+    }
+
+    if (rule.id === 'no-noncompositor-infinite-animation') {
+      const hits = findNonCompositorInfiniteAnimations(cleanLines, rule.forbiddenProps || []);
+      for (const hit of hits) {
+        const uniqueLines = Array.from(new Set([hit.line, ...(hit.altLines || [])]));
+        const escaped = uniqueLines.some((lineNum) => checkEscape(lineNum - 1, rule.id));
+        if (escaped) continue;
+        findings.push({
+          ruleId: rule.id,
+          severity: rule.severity,
+          file: normalized,
+          line: hit.line,
+          message: `${rule.message} (${hit.detail}).`,
+          fixHint: rule.fixHint,
+        });
+      }
+      continue;
+    }
+
+    if (rule.id === 'no-svg-fillbox-infinite-transform') {
+      const hits = findSvgFillboxInfiniteTransforms(cleanLines);
+      for (const hit of hits) {
+        const uniqueLines = Array.from(new Set([hit.line, ...(hit.altLines || [])]));
+        const escaped = uniqueLines.some((lineNum) => checkEscape(lineNum - 1, rule.id));
+        if (escaped) continue;
+        findings.push({
+          ruleId: rule.id,
+          severity: rule.severity,
+          file: normalized,
+          line: hit.line,
+          message: `${rule.message} (${hit.detail}).`,
+          fixHint: rule.fixHint,
+        });
+      }
     }
   }
 
@@ -418,7 +1060,7 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
 export function verifyDesignWorkspace(repoRoot, designConfig, options = {}) {
   const { files, addedFiles, scopeLabel } = resolveTargetFiles(repoRoot, {
     ...options,
-    scanDirs: ['src'],
+    scanDirs: options.scanDirs || deriveScanDirs(designConfig),
   });
 
   const errors = [];

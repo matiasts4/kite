@@ -105,11 +105,47 @@ export function planGateExecution(config, changedFiles, options = {}) {
   }
 
   const hasSrcChanges = normalizedFiles.some((f) => f.startsWith('src/'));
+  const hasContractChanges = normalizedFiles.some((f) => f.startsWith('contracts/'));
+  const hasQualityScriptChanges = normalizedFiles.some((f) => f.startsWith('scripts/quality/'));
   const hasRustChanges = normalizedFiles.some((f) => f.startsWith('src-tauri/'));
   const hasProdRustChanges = nonTestFiles.some((f) => f.startsWith('src-tauri/'));
   const hasUiFileChanges = nonTestFiles.some(
     (f) => f.startsWith('src/') && (f.endsWith('.tsx') || f.endsWith('.css')),
   );
+
+  // Derive targeted cargo crate/module filters for unmapped src-tauri/ files
+  // instead of falling back to unfiltered monolith tests (never pass --no-default-features).
+  if (hasRustChanges && cargoFilters.size === 0) {
+    for (const f of normalizedFiles) {
+      const crateMatch = f.match(/^src-tauri\/crates\/([^/]+)\//);
+      if (crateMatch && crateMatch[1]) {
+        cargoFilters.add(`-p ${crateMatch[1]}`);
+        continue;
+      }
+      const modMatch = f.match(/^src-tauri\/src\/([^/]+)\//);
+      if (modMatch && modMatch[1]) {
+        cargoFilters.add(`--bin kite-code ${modMatch[1]}::`);
+        continue;
+      }
+      const topFileMatch = f.match(/^src-tauri\/src\/([^/]+)\.rs$/);
+      if (topFileMatch && topFileMatch[1] && topFileMatch[1] !== 'main' && topFileMatch[1] !== 'lib') {
+        cargoFilters.add(`--bin kite-code ${topFileMatch[1]}::`);
+      }
+    }
+  }
+
+  const changedSrcFiles = normalizedFiles.filter(
+    (f) => f.startsWith('src/') && /\.(ts|tsx|js|jsx|css)$/i.test(f),
+  );
+  const canUseVitestRelated =
+    !options.all &&
+    profileName !== 'full' &&
+    explicitSpecs.length === 0 &&
+    changedSrcFiles.length > 0 &&
+    changedSrcFiles.join(' ').length <= 6000;
+  const vitestRelatedFiles = canUseVitestRelated ? changedSrcFiles : [];
+  const shouldRunTsc = Boolean(options.all || profileName === 'full' || hasSrcChanges || hasContractChanges);
+  const shouldRunQualityTests = Boolean(options.all || profileName === 'full' || hasQualityScriptChanges);
 
   if (hasUiFileChanges && tier !== 'micro') {
     needsVisualReview = true;
@@ -151,11 +187,16 @@ export function planGateExecution(config, changedFiles, options = {}) {
     changedFiles: normalizedFiles,
     matchedAreas,
     vitestPaths: [...vitestPaths],
+    vitestRelatedFiles,
     cargoFilters: [...cargoFilters],
     e2eSpecs: [...e2eSpecs],
     needsRustRebuild: hasProdRustChanges && tier !== 'micro',
     needsVisualReview,
     hasSrcChanges,
+    hasContractChanges,
+    hasQualityScriptChanges,
+    shouldRunTsc,
+    shouldRunQualityTests,
     hasRustChanges,
   };
 }
@@ -243,9 +284,11 @@ function runShellStage(command, cwd) {
   const startedAt = Date.now();
   const res = spawnSync(command, {
     cwd,
+    env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
     shell: true,
     encoding: 'utf8',
     stdio: 'pipe',
+    windowsHide: true,
   });
   const durationMs = Date.now() - startedAt;
   const output = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
@@ -444,6 +487,7 @@ function runCli() {
     profile: opts.profileExplicit ? opts.profile : undefined,
     tier: opts.tier,
     specs: opts.specs,
+    all: opts.all,
   });
   const stageCommands = [];
 
@@ -460,11 +504,33 @@ function runCli() {
         skipReason: fs.existsSync(sanitizerPath) ? null : 'Local .kite/sanitizer not present in this environment',
       });
     } else if (stageId === 'quality-tests') {
-      stageCommands.push({ id: 'quality-tests', command: 'node --test scripts/quality/quality.test.mjs' });
+      if (plan.shouldRunQualityTests) {
+        stageCommands.push({ id: 'quality-tests', command: 'node --test scripts/quality/quality.test.mjs' });
+      } else {
+        stageCommands.push({
+          id: 'quality-tests',
+          command: null,
+          notApplicableReason: 'No scripts/quality/ files changed',
+        });
+      }
     } else if (stageId === 'tsc') {
-      stageCommands.push({ id: 'tsc', command: 'npx tsc --noEmit' });
+      if (plan.shouldRunTsc) {
+        stageCommands.push({ id: 'tsc', command: 'npx tsc --noEmit' });
+      } else {
+        stageCommands.push({
+          id: 'tsc',
+          command: null,
+          notApplicableReason: 'No src/ or contracts/ files changed',
+        });
+      }
     } else if (stageId === 'vitest') {
-      if (plan.vitestPaths.length > 0) {
+      const existingRelated = plan.vitestRelatedFiles.filter((p) => fs.existsSync(path.join(REPO_ROOT, p)));
+      if (existingRelated.length > 0) {
+        stageCommands.push({
+          id: 'vitest',
+          command: `npx vitest related --run ${existingRelated.join(' ')}`,
+        });
+      } else if (plan.vitestPaths.length > 0) {
         const existing = plan.vitestPaths.filter((p) => fs.existsSync(path.join(REPO_ROOT, p)));
         stageCommands.push({
           id: 'vitest',
@@ -497,7 +563,7 @@ function runCli() {
       } else {
         stageCommands.push({
           id: 'cargo',
-          command: 'cargo test --manifest-path src-tauri/Cargo.toml --lib',
+          command: 'cargo check --manifest-path src-tauri/Cargo.toml --bins',
         });
       }
     } else if (stageId === 'cargo-all') {

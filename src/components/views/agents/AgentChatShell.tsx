@@ -1,9 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { ArrowDown } from 'lucide-react';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { shift, tweens } from '../../../motion/standard/tokens';
+import { shift, springs, tweens } from '../../../motion/standard/tokens';
 import {
   PlusIcon,
   ArchiveIcon,
@@ -815,7 +816,12 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   }, [contextMenu]);
 
   const atLiveEdgeRef = useRef(true);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
   const threadId = activeThread?.id ?? null;
+
+  useEffect(() => {
+    setAutoScrollPaused(false);
+  }, [threadId]);
   const effectiveThreadId = activeThread?.id || 'draft';
   const activeItems = Array.isArray(activeThread?.items) ? activeThread.items : [];
   const voice = useVoiceSession();
@@ -971,6 +977,18 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     return liveVoiceTurn ? [...merged, liveVoiceStageItem(liveVoiceTurn)] : merged;
   }, [activeItems, voiceTurns, liveVoiceTurn]);
   const effectiveIsDraft = isDraft && voiceTurns.length === 0 && !liveVoiceTurn;
+  const materializedTranscriptKeysRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    const onMaterialized = (e: Event) => {
+      const { draftId, realId } = (e as CustomEvent<{ draftId?: string; realId?: string }>).detail ?? {};
+      if (!draftId || !realId) return;
+      const stableKey = materializedTranscriptKeysRef.current.get(draftId) ?? draftId;
+      materializedTranscriptKeysRef.current.set(realId, stableKey);
+    };
+    window.addEventListener('kite:thread-materialized', onMaterialized);
+    return () => window.removeEventListener('kite:thread-materialized', onMaterialized);
+  }, []);
+  const transcriptMotionKey = materializedTranscriptKeysRef.current.get(effectiveThreadId) ?? effectiveThreadId;
 
   const startVoiceMode = useCallback(async () => {
     const isBlank = Boolean(activeThread?.id) && activeItems.length === 0 && voiceTurns.length === 0 && !running;
@@ -1008,21 +1026,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     () => (running || Boolean(liveVoiceTurn) ? liveActivityRowIndex(displayedTranscriptRows) : -1),
     [running, liveVoiceTurn, displayedTranscriptRows],
   );
-  const handleShowEarlier = useCallback(() => {
-    const el = transcriptRef.current;
-    if (!el) {
-      setVisibleLimit((prev) => prev + 200);
-      return;
-    }
-    const prevScrollHeight = el.scrollHeight;
-    setVisibleLimit((prev) => prev + 200);
-    requestAnimationFrame(() => {
-      if (transcriptRef.current) {
-        const diff = transcriptRef.current.scrollHeight - prevScrollHeight;
-        transcriptRef.current.scrollTop += diff;
-      }
-    });
-  }, []);
   const composerChangedFilesProps = React.useMemo(
     () => buildComposerChangedFilesProps(timelineItems, effectiveWsId, effectiveWorkspaceName),
     [timelineItems, effectiveWsId, effectiveWorkspaceName],
@@ -1039,15 +1042,38 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       ),
     [timelineItems, displayedTranscriptRows.length, running, activeThread?.pendingApproval, activeThread?.quotaHandoffOffer, activeThread?.reflectionCandidate, liveVoiceTurn?.stage, liveVoiceTurn?.detail],
   );
-  const { handleScroll: handleTranscriptScroll, syncLiveEdge } = useTranscriptLiveEdge(
+  const {
+    handleScroll: handleTranscriptScroll,
+    scrollToBottom,
+    pauseLiveEdge,
+    syncLiveEdge,
+  } = useTranscriptLiveEdge(
     transcriptRef,
     threadId,
     atLiveEdgeRef,
     {
       contentKey: transcriptScrollKeys.contentKey,
       followTrigger: transcriptScrollKeys.followTrigger,
+      overflowPauseMinPx: 48,
+      onPauseChange: setAutoScrollPaused,
     },
   );
+  const handleShowEarlier = useCallback(() => {
+    pauseLiveEdge();
+    const el = transcriptRef.current;
+    if (!el) {
+      setVisibleLimit((prev) => prev + 200);
+      return;
+    }
+    const prevScrollHeight = el.scrollHeight;
+    setVisibleLimit((prev) => prev + 200);
+    requestAnimationFrame(() => {
+      if (transcriptRef.current) {
+        const diff = transcriptRef.current.scrollHeight - prevScrollHeight;
+        transcriptRef.current.scrollTop += diff;
+      }
+    });
+  }, [pauseLiveEdge]);
   const onChangePromptRef = useRef(onChangePrompt);
   onChangePromptRef.current = onChangePrompt;
 
@@ -1433,7 +1459,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             <AnimatePresence initial={false}>
               {effectiveIsDraft ? null : (
                 <AgentTranscriptMotion
-                  key={effectiveThreadId}
+                  key={transcriptMotionKey}
                   reducedMotion={reducedMotion}
                   transcriptRef={transcriptRef}
                   onScroll={handleTranscriptScroll}
@@ -1465,34 +1491,58 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 </AgentTranscriptMotion>
               )}
             </AnimatePresence>
+            {!effectiveIsDraft && autoScrollPaused ? (
+              <button
+                type="button"
+                className="chat-transcript__jump-latest"
+                data-testid="thread-jump-latest"
+                onClick={scrollToBottom}
+              >
+                <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
+                <span>Jump to latest</span>
+              </button>
+            ) : null}
           </div>
 
-          {effectiveIsDraft ? (
-            <motion.div
-              key="agent-draft-hero"
-              initial={reducedMotion ? false : { opacity: 0, y: shift.handoff }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={reducedMotion ? tweens.instant : tweens.fade}
-              className="chat-draft-hero agent-chat-hero scroll-quiet"
-            >
-              <AgentAvatar
-                id={agentId}
-                name={agentName}
-                avatar={agentAvatar}
-                variant="hero"
-                size={96}
-                interactive
-                mood={prompt.trim().length > 0 ? 'curious' : 'idle'}
-                state={running ? 'running' : 'idle'}
-                triggerKey={effectiveThreadId ?? agentId}
-                label={`${agentName} companion`}
-              />
-              <h1>What should we build?</h1>
-              <p>Pick a thread above or start typing below to hand real work to {agentName}.</p>
-            </motion.div>
-          ) : null}
+          <AnimatePresence initial={false} mode="popLayout">
+            {effectiveIsDraft ? (
+              <motion.div
+                key="agent-draft-hero"
+                initial={reducedMotion ? false : { opacity: 0, y: shift.handoff }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  reducedMotion
+                    ? { opacity: 0, transition: tweens.instant }
+                    : { opacity: 0, y: -10, scale: 0.98, transition: tweens.swap }
+                }
+                transition={reducedMotion ? tweens.instant : tweens.fade}
+                className="chat-draft-hero agent-chat-hero scroll-quiet"
+              >
+                <AgentAvatar
+                  id={agentId}
+                  name={agentName}
+                  avatar={agentAvatar}
+                  variant="hero"
+                  size={96}
+                  interactive
+                  mood={prompt.trim().length > 0 ? 'curious' : 'idle'}
+                  state={running ? 'running' : 'idle'}
+                  triggerKey={effectiveThreadId ?? agentId}
+                  label={`${agentName} companion`}
+                />
+                <h1>What should we build?</h1>
+                <p>Pick a thread above or start typing below to hand real work to {agentName}.</p>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
 
-          <div className="chat-thread-layout__composer">
+          <motion.div
+            layout={reducedMotion ? false : 'position'}
+            layoutDependency={effectiveIsDraft}
+            transition={reducedMotion ? tweens.instant : springs.selection}
+            className="chat-thread-layout__composer"
+            data-testid="thread-composer-region"
+          >
             {session && <SessionLifecycleBar projection={session} />}
             {failureBanner}
 
@@ -1596,7 +1646,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               pendingApproval={session?.pendingApprovals[0] ?? activeThread?.pendingApproval}
               onApprovalDecision={onApprovalDecision}
             />
-          </div>
+          </motion.div>
 
           <div aria-hidden="true" className="chat-thread-layout__tail" />
         </div>

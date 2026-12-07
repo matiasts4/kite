@@ -84,12 +84,11 @@ export async function fetchSharedLiveChatRuns(force = false): Promise<SharedLive
       const changed = lastRuns === null || !areLiveChatRunsEqual(lastRuns, runs);
       if (changed) {
         lastRuns = runs;
+        for (const listener of listeners) {
+          listener(runs);
+        }
       }
-      const next = lastRuns ?? runs;
-      for (const listener of listeners) {
-        listener(next);
-      }
-      return next;
+      return lastRuns ?? runs;
     })
     .catch(() => null)
     .finally(() => {

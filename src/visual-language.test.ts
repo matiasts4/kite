@@ -108,6 +108,16 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(glassMenuRule).toContain('var(--menu-plate');
     expect(glassMenuRule).not.toContain('var(--glass-overlay-bg');
     expect(glassMenuRule).toContain('backdrop-filter: none !important;');
+    expect(glassMenuRule).toContain('.chat-thread-header__menu');
+
+    const headerCss = fs.readFileSync(
+      path.resolve('src/components/views/chat/styles/chat-header-citations.css'),
+      'utf8'
+    );
+    const headerMenuRule = headerCss.match(/\.chat-thread-header__menu\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(headerMenuRule).toContain('var(--menu-plate');
+    expect(headerMenuRule).not.toContain('var(--glass-overlay-bg');
+    expect(headerMenuRule).toContain('backdrop-filter: none;');
   });
 
   it('separates glass border hierarchy, lifts elevated card fills, and calibrates modal cards', () => {
@@ -126,5 +136,15 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(settingsCss).not.toMatch(/color:\s*var\(--danger-fill/);
     expect(settingsCss).not.toContain('calc(var(--radius-chip, 6px) + 1px)');
     expect(settingsCss).toMatch(/\.ui-segmented__item\s*\{[^}]*height:\s*var\(--vl-control-sm,\s*26px\)/);
+  });
+
+  it('positions chat-thread-layout for AnimatePresence popLayout and removes tail flex-grow transition', () => {
+    const chatCoreCss = fs.readFileSync(
+      path.resolve('src/components/views/chat/styles/chat-core.css'),
+      'utf8'
+    );
+    expect(chatCoreCss).toMatch(/\.chat-thread-layout\{[^}]*position:relative/);
+    expect(chatCoreCss).not.toContain('.chat-thread-layout__tail{transition:flex-grow');
+    expect(chatCoreCss).toContain('.chat-thread-layout > .chat-thread-layout__composer--thread');
   });
 });

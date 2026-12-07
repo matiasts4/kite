@@ -126,6 +126,9 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   const {
     entries: allThreadsEntries,
     counts: allThreadsCounts,
+    historyScope: allThreadsHistoryScope,
+    setHistoryScope: setAllThreadsHistoryScope,
+    historyCount: allThreadsHistoryCount,
     loading: allThreadsLoading,
     refresh: refreshAllThreads,
     setThreadSubagentsExpanded,
@@ -353,6 +356,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       setScope('thread');
       setSelectedSubagentId(null);
       setFromSwarmRoster(false);
+      setMode(hasRuns ? 'subagent' : hasSwarm ? 'swarm' : 'subagent');
     } else if (nextScope === 'subagents') {
       setGlobalTarget(null);
       setScope('subagents');
@@ -498,6 +502,8 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
           workspaceId={workspaceId}
           selectedThreadId={selectedThreadId}
           entries={allThreadsEntries}
+          historyScope={allThreadsHistoryScope}
+          historyCount={allThreadsHistoryCount}
           loading={allThreadsLoading}
           stoppingThreadId={stoppingThreadId}
           stoppingRunKey={stoppingRunKey}
@@ -506,6 +512,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
           onToggleThreadSubagents={setThreadSubagentsExpanded}
           onInspectSubagent={handleInspectFromAll}
           onStopSubagent={handleStopGlobalEntry}
+          onChangeHistoryScope={setAllThreadsHistoryScope}
           onStartAgent={onStartAgent}
         />
       ) : scope === 'subagents' && !globalTarget ? (

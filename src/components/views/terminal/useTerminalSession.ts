@@ -37,6 +37,8 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
 
   const [sessionId, setSessionId] = useState<string>(propSessionId || '');
   const [engine, setEngine] = useState<string>(initialEngine);
+  const [effectiveEngine, setEffectiveEngine] = useState<string>(initialEngine);
+  const [isFallbackShell, setIsFallbackShell] = useState<boolean>(false);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'running' | 'exited' | 'terminated'>('idle');
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [oscTitle, setOscTitle] = useState<string>('');
@@ -72,6 +74,8 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
     if (initialEngine && initialEngine !== engineRef.current) {
       engineRef.current = initialEngine;
       setEngine(initialEngine);
+      setEffectiveEngine(initialEngine);
+      setIsFallbackShell(false);
     }
   }, [initialEngine]);
 
@@ -113,6 +117,8 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
 
     setSessionId(newSessionId);
     sessionIdRef.current = newSessionId;
+    setEffectiveEngine(currentEngine);
+    setIsFallbackShell(false);
     activeMountedSessions.add(newSessionId);
     stopParkedPolling(newSessionId);
     setStatus('connecting');
@@ -162,7 +168,10 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
 
       if (!restartedAgent) {
         const autoApprove = isAgentEngine(currentEngine);
-        await invokeCommand(attachExisting ? 'attach_terminal' : 'start_terminal', {
+        const startRes = await invokeCommand<{
+          effectiveEngine?: string | null;
+          fallbackShell?: boolean;
+        }>(attachExisting ? 'attach_terminal' : 'start_terminal', {
           sessionId: newSessionId,
           engine: currentEngine,
           owner,
@@ -177,6 +186,15 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
           mode: 'snapshot_bin',
           live: true,
         });
+        if (isMountedRef.current && startGenRef.current === gen && startRes) {
+          if (startRes.fallbackShell) {
+            setIsFallbackShell(true);
+            setEffectiveEngine(startRes.effectiveEngine?.trim() || 'powershell');
+          } else if (typeof startRes.effectiveEngine === 'string' && startRes.effectiveEngine.trim()) {
+            setIsFallbackShell(false);
+            setEffectiveEngine(startRes.effectiveEngine.trim());
+          }
+        }
       }
 
       if (isMountedRef.current && startGenRef.current === gen) {
@@ -226,6 +244,8 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
     sessionId,
     setSessionId,
     engine,
+    effectiveEngine,
+    isFallbackShell,
     setEngine,
     status,
     setStatus,

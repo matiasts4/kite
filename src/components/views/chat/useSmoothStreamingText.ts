@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-export const SMOOTH_STREAM_MIN_FRAME_MS = 15;
-export const SMOOTH_STREAM_BYPASS_CHARS = 6_000;
+export const SMOOTH_STREAM_MIN_FRAME_MS = 33;
+export const SMOOTH_STREAM_BYPASS_CHARS = 2_500;
 
 export interface SmoothStreamingOptions {
   /** Reveal initial text smoothly from the start when a brand-new live row mounts. */
@@ -135,8 +135,8 @@ export function useSmoothStreamingText(
         lastCommitTimeRef.current !== null
           ? now - lastCommitTimeRef.current
           : SMOOTH_STREAM_MIN_FRAME_MS;
-      // Throttle 120Hz+ displays to ~60fps while allowing synchronous unit-test flushes
-      // (elapsed < 4ms) and standard 60Hz vsyncs (~16.6ms) to advance on every frame.
+      // Throttle 60Hz+ displays to ~30fps while allowing synchronous unit-test flushes
+      // (elapsed < 4ms) to advance immediately.
       if (elapsed >= 4 && elapsed < SMOOTH_STREAM_MIN_FRAME_MS) {
         frameIdRef.current = requestAnimationFrame(step);
         return;

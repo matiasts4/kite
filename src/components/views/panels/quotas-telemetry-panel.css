@@ -911,21 +911,21 @@
   height: 84px;
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--block-stroke, var(--vl-stroke));
-  background: linear-gradient(
-    90deg,
-    var(--qt-sub-surface) 25%,
-    color-mix(in srgb, var(--text-primary) 6%, var(--qt-sub-surface)) 50%,
-    var(--qt-sub-surface) 75%
-  );
-  background-size: 200% 100%;
+  background: var(--qt-sub-surface);
+  will-change: opacity;
   animation: quotas-shimmer 1.4s ease-in-out infinite;
 }
 
 @keyframes quotas-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
+  0%,
   100% {
-    background-position: -200% 0;
+    opacity: 0.56;
   }
+  50% {
+    opacity: 1;
+  }
+}
+
+html[data-window-state='minimized'] .quotas-panel__skeleton-card {
+  animation-play-state: paused !important;
 }

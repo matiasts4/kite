@@ -205,7 +205,7 @@ pub(super) fn infer_system_role(name: &str, explicit: Option<&str>) -> String {
 }
 
 pub(super) fn classify_failure_kind(msg: &str) -> &'static str {
-    if crate::chat::turn_pipeline::coalescer::is_malformed_function_call_message(msg) {
+    if crate::chat::turn_pipeline::is_malformed_function_call_message(msg) {
         return "error";
     }
     let lower = msg.to_ascii_lowercase();

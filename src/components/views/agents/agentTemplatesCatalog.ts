@@ -668,8 +668,6 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
       'workspace:judgment-day',
       'workspace:blast-radius',
       'workspace:work-unit-commits',
-      'global:kite-delivery-loop',
-      'global:kite-desktop-qa',
     ],
   },
 ];

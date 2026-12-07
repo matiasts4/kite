@@ -1441,8 +1441,6 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
             "workspace:judgment-day",
             "workspace:blast-radius",
             "workspace:work-unit-commits",
-            "workspace:kite-delivery-loop",
-            "workspace:kite-desktop-qa",
         ],
         tool_policies: &[
             ("ctx", "allow"),

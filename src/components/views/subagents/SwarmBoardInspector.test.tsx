@@ -117,6 +117,14 @@ describe('SwarmBoardInspector', () => {
     expect(screen.getByTestId('swarm-board-status')).toHaveTextContent('Live');
     expect(screen.getByTestId('swarm-board-status')).toHaveTextContent('1 active');
 
+    // Defaults to Graph (Pack Territory) view on open (S17)
+    expect(screen.getByTestId('swarm-tab-graph')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('swarm-activity-graph')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-territory-map')).toBeInTheDocument();
+
+    // Switch to Board Feed and verify channel filters, #seq pills, and @mention pills
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
+
     // All posts initially visible
     expect(screen.getByTestId('swarm-post-1')).toBeInTheDocument();
     expect(screen.getByTestId('swarm-post-2')).toBeInTheDocument();
@@ -199,6 +207,7 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
     const input = screen.getByPlaceholderText(/Post @worker or @all/i);
     fireEvent.change(input, { target: { value: '@reviewer check token validation' } });
     fireEvent.submit(screen.getByTestId('swarm-board-composer'));
@@ -250,7 +259,8 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
-    // Filter to #api channel first
+    // Switch to Board Feed and filter to #api channel first
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
     fireEvent.click(screen.getByRole('button', { name: '#api' }));
 
     // Clicking inline @all mention pill resets filter to All, focuses composer, and seeds @all
@@ -312,6 +322,7 @@ describe('SwarmBoardInspector', () => {
     expect(document.querySelector('.swarm-board__overview [data-testid="pack-character-avatar"]')).toBeNull();
 
     // Feed shows author tones and reply/stall left accents
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
     expect(screen.getByTestId('swarm-post-1').className).toContain('swarm-author-tone--0');
     expect(screen.getByTestId('swarm-post-2').className).toContain('swarm-post-card--reply');
     expect(screen.getByTestId('swarm-post-3').className).toContain('swarm-post-card--stall');
@@ -487,10 +498,15 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
-    // Defaults to Overview tab when rich viewJson / systemAttention exists
+    // Defaults to Graph tab even when rich viewJson / systemAttention exists (S17)
+    expect(screen.getByTestId('swarm-tab-graph')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('swarm-activity-graph')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-tab-badge-overview')).toHaveTextContent('2');
+
+    // Switch to Overview tab and inspect narrator status, system attention, and iframe/plain toggle
+    fireEvent.click(screen.getByTestId('swarm-tab-overview'));
     expect(screen.getByTestId('swarm-overview-status')).toBeInTheDocument();
     expect(screen.getByTestId('swarm-overview-system')).toHaveTextContent('Rate limited (429)');
-    expect(screen.getByTestId('swarm-tab-badge-overview')).toHaveTextContent('2');
     expect(screen.getByTestId('swarm-overview-iframe')).toBeInTheDocument();
 
     // Toggle to Plain view and inspect structured overview sections
@@ -608,7 +624,8 @@ describe('SwarmBoardInspector', () => {
         />,
       );
 
-      // 1. Body-less <html> viewHtml still receives bridge script inside srcDoc
+      // 1. Switch to Overview -> body-less <html> viewHtml still receives bridge script inside srcDoc
+      fireEvent.click(screen.getByTestId('swarm-tab-overview'));
       const iframe = screen.getByTestId('swarm-overview-iframe') as HTMLIFrameElement;
       expect(iframe.getAttribute('srcdoc') ?? '').toContain('kite-swarm-overview');
 
@@ -680,6 +697,11 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
+    // Defaults to Graph tab even while assembling (S17), with Onboarding stage intact under Overview
+    expect(screen.getByTestId('swarm-tab-graph')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('swarm-territory-map')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('swarm-tab-overview'));
     const onboarding = screen.getByTestId('swarm-onboarding');
     expect(onboarding).toBeInTheDocument();
     expect(onboarding).toHaveTextContent('Your pack is assembling');
@@ -789,11 +811,12 @@ describe('SwarmBoardInspector', () => {
       />,
     );
 
-    // Minimalist header & monochrome underline tabs with keyboard navigation
+    // Minimalist header & monochrome underline tabs defaulting to Graph with keyboard navigation
     const overviewTab = screen.getByTestId('swarm-tab-overview');
     const feedTab = screen.getByTestId('swarm-tab-feed');
     const membersTab = screen.getByTestId('swarm-tab-members');
-    expect(feedTab).toHaveClass('swarm-board__tab--active');
+    const graphTab = screen.getByTestId('swarm-tab-graph');
+    expect(graphTab).toHaveClass('swarm-board__tab--active');
     expect(feedTab).toHaveTextContent(/Board\s*3/);
     expect(membersTab).toHaveTextContent(/Members\s*3/);
 
@@ -856,5 +879,114 @@ describe('SwarmBoardInspector', () => {
     expect(formatCompactSwarmActivity('Running Vitest on checkout.ts')).toBe(
       'Running Vitest on checkout.ts',
     );
+  });
+
+  it('scopes Board composer strictly to Feed tab, marks [done]/[stall] badges, and keeps 16+ posts uncollapsed (S13, S14, S16)', () => {
+    const sixteenPostsSwarm: SwarmState = {
+      ...sampleSwarm,
+      posts: Array.from({ length: 16 }, (_, idx) => {
+        const seq = idx + 1;
+        if (seq === 2) {
+          return {
+            seq,
+            author: 'parser',
+            channel: 'api',
+            text: '[done] Schema parser completed and verified against #1',
+            mentions: [],
+            createdAtUnixMs: 1_700_000_000_000 + seq * 1_000,
+          };
+        }
+        if (seq === 3) {
+          return {
+            seq,
+            author: 'monitor',
+            channel: 'main',
+            text: '[stall] @docs awaiting handoff from #2',
+            mentions: ['docs'],
+            createdAtUnixMs: 1_700_000_000_000 + seq * 1_000,
+          };
+        }
+        return {
+          seq,
+          author: seq % 2 === 0 ? 'parser' : 'coordinator',
+          channel: 'main',
+          text: `Update #${seq}: verifying swarm post layout and scroll integrity`,
+          mentions: [],
+          createdAtUnixMs: 1_700_000_000_000 + seq * 1_000,
+        };
+      }),
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={sixteenPostsSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    // Starts on Graph (composer hidden); switching to Board shows composer, all 16 posts, and [done]/[stall] badges
+    expect(screen.queryByTestId('swarm-board-composer')).toBeNull();
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
+    expect(screen.getByTestId('swarm-board-composer')).toBeInTheDocument();
+    for (let seq = 1; seq <= 16; seq += 1) {
+      expect(screen.getByTestId(`swarm-post-${seq}`)).toBeInTheDocument();
+    }
+    expect(screen.getByTestId('swarm-post-2').className).toContain('swarm-post-card--done');
+    expect(screen.getByTestId('swarm-post-done-2')).toHaveTextContent('done');
+    expect(screen.getByTestId('swarm-post-stall-3')).toHaveTextContent('stall');
+
+    // Context-aware composer stays hidden on Overview, Members, Graph, and Raw tabs (S14)
+    for (const tabTestId of ['swarm-tab-overview', 'swarm-tab-members', 'swarm-tab-graph', 'swarm-tab-raw']) {
+      fireEvent.click(screen.getByTestId(tabTestId));
+      expect(screen.queryByTestId('swarm-board-composer')).toBeNull();
+    }
+
+    // Overview feedback form jumps back to Board and pre-fills the composer
+    fireEvent.click(screen.getByTestId('swarm-tab-overview'));
+    const feedbackInput = screen.getByPlaceholderText('Send feedback to @coordinator…');
+    fireEvent.change(feedbackInput, { target: { value: 'Ship phase 2' } });
+    fireEvent.submit(feedbackInput.closest('form')!);
+    expect(screen.getByTestId('swarm-board-composer')).toBeInTheDocument();
+    const boardInput = screen.getByPlaceholderText(/Post @worker or @all/i) as HTMLInputElement;
+    expect(boardInput.value).toContain('@coordinator Ship phase 2');
+  });
+
+  it('pins Swarm Board Feed to the latest post via Jump to latest without re-pausing', () => {
+    const { container } = render(
+      <SwarmBoardInspector
+        swarmState={sampleSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
+    const feed = container.querySelector('.swarm-board__scroll') as HTMLDivElement | null;
+    expect(feed).not.toBeNull();
+
+    let scrollHeight = 1400;
+    const clientHeight = 360;
+    let scrollTop = 1040;
+    Object.defineProperty(feed!, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(feed!, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(feed!, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Scrolling up shows Jump to latest
+    scrollTop = 100;
+    fireEvent.scroll(feed!);
+    const jumpBtn = screen.getByTestId('swarm-board-latest');
+    expect(jumpBtn).toBeInTheDocument();
+
+    // Clicking Jump to latest pins straight to bottom and hides the pill
+    fireEvent.click(jumpBtn);
+    expect(scrollTop).toBe(1040);
+    expect(screen.queryByTestId('swarm-board-latest')).toBeNull();
   });
 });

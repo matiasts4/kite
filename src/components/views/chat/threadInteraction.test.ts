@@ -697,8 +697,12 @@ describe('file restore on the thread row', () => {
     expect(screen.getByRole('button', { name: 'Restore files too' })).toBeEnabled();
   });
 
-  it('invokes onNewThread without passing click event arguments', () => {
-    const onNewThread = vi.fn();
+  it('renders side-panel-toggle in SingleThreadPane header instead of New thread and dispatches kite:toggle-right-dock', () => {
+    const toggleDetails: Array<{ threadId?: string }> = [];
+    const onToggleDock = (event: Event) => {
+      toggleDetails.push((event as CustomEvent<{ threadId?: string }>).detail ?? {});
+    };
+    window.addEventListener('kite:toggle-right-dock', onToggleDock);
     const thread = railThread({
       id: 'thread-1',
       title: 'Thread',
@@ -717,7 +721,7 @@ describe('file restore on the thread row', () => {
       titleInput: '',
       onFocus: () => undefined,
       onClosePane: () => undefined,
-      onNewThread,
+      onNewThread: () => undefined,
       onStartRename: () => undefined,
       onSaveRename: () => undefined,
       onChangeTitleInput: () => undefined,
@@ -732,10 +736,14 @@ describe('file restore on the thread row', () => {
       onUpdateConfig: () => undefined,
       onApprovalDecision: () => undefined,
     };
-    render(createElement(SingleThreadPane, { thread, ...props }));
-    fireEvent.click(screen.getByRole('button', { name: 'New thread' }));
-    expect(onNewThread).toHaveBeenCalledTimes(1);
-    expect(onNewThread).toHaveBeenCalledWith();
+    try {
+      render(createElement(SingleThreadPane, { thread, ...props }));
+      expect(screen.queryByRole('button', { name: 'New thread' })).toBeNull();
+      fireEvent.click(screen.getByTestId('side-panel-toggle'));
+      expect(toggleDetails).toEqual([{ threadId: 'thread-1' }]);
+    } finally {
+      window.removeEventListener('kite:toggle-right-dock', onToggleDock);
+    }
   });
 
   it('derives running in ThreadGrid from thread.status === running even when isRunning map is false', () => {
@@ -1111,6 +1119,17 @@ describe('file restore on the thread row', () => {
     expect(expanded).toContain('tracker');
     expect(expanded).toContain('hunter');
     expect(expanded).toContain('sentinel');
+    expect(expanded).toContain('scout');
+    expect(expanded).toContain('watcher');
+    expect(expanded).toContain('backend');
+    expect(expanded).toContain('frontend');
+    expect(expanded).toContain('security');
+    expect(expanded).toContain('members');
+    expect(expanded).toContain('kite_ctx');
+    expect(expanded).toContain('all_settled');
+    expect(expanded).toContain('wait_for');
+    expect(expanded).toContain('merge');
+    expect(expanded).toContain('analytics');
     expect(expanded).toContain('kite_swarm');
     expect(expanded).toContain('audit auth');
     expect(expandCrossProviderSwarmPrompt('/swarm audit auth', 'antigravity', 'native')).toBe(

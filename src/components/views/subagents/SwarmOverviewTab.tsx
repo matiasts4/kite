@@ -499,7 +499,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
           isCoordinator
           state={model.coordinator.status === 'working' ? 'working' : 'waiting'}
           variant="floating"
-          animated
+          animated={model.coordinator.status === 'working'}
           size="md"
           rigSize={72}
         />
@@ -553,7 +553,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                       state={memberPoseState(living)}
                       failureKind={living.member.failureKind}
                       variant="floating"
-                      animated
+                      animated={living.status === 'working'}
                       size="sm"
                       rigSize={48}
                     />
@@ -691,9 +691,17 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                     return (
                       <g key={w.key}>
                         <path d={pathD} className="swarm-onboarding__wire-path" />
-                        <circle r="3" className="swarm-onboarding__wire-dot">
-                          <animateMotion dur={`${1.6 + idx * 0.25}s`} repeatCount="indefinite" path={pathD} />
-                        </circle>
+                        <circle
+                          cx={16}
+                          cy={48}
+                          r={3}
+                          className="swarm-onboarding__wire-dot"
+                          style={{
+                            '--wire-dx': '148px',
+                            '--wire-dy': `${ty - 48}px`,
+                            animationDelay: `${idx * 250}ms`,
+                          } as React.CSSProperties}
+                        />
                       </g>
                     );
                   })}
@@ -707,7 +715,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                         systemRole={w.systemRole}
                         state={w.state}
                         variant="floating"
-                        animated
+                        animated={w.state === 'working'}
                         size="sm"
                         rigSize={56}
                       />

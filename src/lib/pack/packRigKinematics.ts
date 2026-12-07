@@ -484,7 +484,7 @@ export function renderPackRigFrame(
 
   ctx.clearRect(0, 0, canvasSize, canvasSize);
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = canvasSize <= 96 ? 'medium' : 'high';
 
   // Z1: Far Hind Leg
   draw3BoneLeg(ctx, images, breed.legs.hindFar, pHF.x, pHF.y, legScale, pose.hindFar);

@@ -224,11 +224,6 @@
   pointer-events: none;
 }
 
-.pack-pose-stage--floating .pack-pose-stage__img,
-.pack-pose-stage--floating .pack-pose-stage__canvas {
-  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--background) 62%, transparent));
-}
-
 .pack-pose-stage--sm .pack-pose-stage__img {
   max-height: 54px;
 }
@@ -262,33 +257,23 @@
   white-space: nowrap;
 }
 
-/* Shared live activity shimmer text */
+/* Shared live activity shimmer text (compositor-only opacity pulse) */
 .pack-shimmer-text {
   display: inline-block;
   max-width: 100%;
   min-width: 0;
   color: var(--text-secondary);
-  background: linear-gradient(
-    90deg,
-    var(--text-secondary) 0%,
-    var(--text-secondary) 36%,
-    var(--text-primary) 50%,
-    var(--text-secondary) 64%,
-    var(--text-secondary) 100%
-  );
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: pack-shimmer 2s linear infinite;
+  will-change: opacity;
+  animation: pack-shimmer 2s ease-in-out infinite;
 }
 
 @keyframes pack-shimmer {
-  0% {
-    background-position: 120% 0;
-  }
+  0%,
   100% {
-    background-position: -120% 0;
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -304,10 +289,14 @@
   }
 }
 
+html[data-window-state='minimized'] .pack-shimmer-text,
+html[data-window-state='minimized'] .pack-avatar__dot--working {
+  animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pack-shimmer-text,
   .pack-avatar__dot--working {
     animation: none;
-    -webkit-text-fill-color: currentColor;
   }
 }

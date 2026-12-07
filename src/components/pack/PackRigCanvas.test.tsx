@@ -81,6 +81,7 @@ function createMockCanvasContext() {
 }
 
 afterEach(() => {
+  document.documentElement.removeAttribute('data-window-state');
   cleanup();
   vi.restoreAllMocks();
 });
@@ -300,9 +301,10 @@ describe('<PackRigCanvas />', () => {
       expect(canvas.getAttribute('data-pack-status')).toBe('error');
     });
 
-    // Switch to idle -> drops budget to 15 FPS
+    // Switch to idle -> drops budget to 15 FPS and pauses continuous rAF loop
     rerender(<PackRigCanvas breed="b1-prowl" gait="idle" size={96} />);
     expect(canvas.getAttribute('data-pack-target-fps')).toBe('15');
+    expect(canvas.getAttribute('data-pack-active')).toBe('false');
 
     // Switch to run with explicit maxFps=30 -> capped at 30 FPS
     rerender(<PackRigCanvas breed="b1-prowl" gait="run" maxFps={30} size={220} />);
@@ -343,5 +345,173 @@ describe('<PackRigCanvas />', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     expect(canvas.getAttribute('data-pack-active')).toBe('true');
+  });
+
+  it('pauses requestAnimationFrame loop when data-window-state="minimized" and resumes on restore', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          ...DISK_MANIFEST,
+          breeds: [DISK_MANIFEST.breeds[0]],
+        }),
+      }))
+    );
+
+    class MockImage {
+      decoding = 'async';
+      naturalWidth = 64;
+      naturalHeight = 64;
+      width = 64;
+      height = 64;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal('Image', MockImage);
+
+    const { ctx } = createMockCanvasContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => nextRafId++);
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    document.documentElement.setAttribute('data-window-state', 'minimized');
+    const { getByTestId } = render(<PackRigCanvas breed="b1-prowl" gait="walk" size={96} />);
+    const canvas = getByTestId('pack-rig-canvas-b1-prowl');
+
+    await waitFor(() => {
+      expect(canvas.getAttribute('data-pack-status')).toBe('ready');
+    });
+    expect(canvas.getAttribute('data-pack-active')).toBe('false');
+    expect(rafSpy).not.toHaveBeenCalled();
+
+    // Restoring window state resumes rAF scheduling
+    act(() => {
+      document.documentElement.removeAttribute('data-window-state');
+    });
+    await waitFor(() => {
+      expect(canvas.getAttribute('data-pack-active')).toBe('true');
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Minimizing again cancels active rAF and schedules 0 new frames
+    rafSpy.mockClear();
+    cancelRafSpy.mockClear();
+    act(() => {
+      document.documentElement.setAttribute('data-window-state', 'minimized');
+    });
+    await waitFor(() => {
+      expect(canvas.getAttribute('data-pack-active')).toBe('false');
+    });
+    expect(cancelRafSpy).toHaveBeenCalledWith(1);
+    expect(rafSpy).not.toHaveBeenCalled();
+  });
+
+  it('uses medium imageSmoothingQuality for small canvases (<=96px) and high for larger canvases', () => {
+    const breed = DISK_MANIFEST.breeds[0];
+    const images = createFakeImageMap(breed);
+    const pose = evaluatePackRigPose(0.25, 'walk');
+
+    const small = createMockCanvasContext();
+    renderPackRigFrame(small.ctx, breed, images, 64, pose);
+    expect(small.ctx.imageSmoothingQuality).toBe('medium');
+
+    const large = createMockCanvasContext();
+    renderPackRigFrame(large.ctx, breed, images, 128, pose);
+    expect(large.ctx.imageSmoothingQuality).toBe('high');
+  });
+
+  it('draws one static pose with zero rAF for idle gait, and timer-paces low-FPS walk loops', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          ...DISK_MANIFEST,
+          breeds: [DISK_MANIFEST.breeds[0]],
+        }),
+      }))
+    );
+
+    class MockImage {
+      decoding = 'async';
+      naturalWidth = 64;
+      naturalHeight = 64;
+      width = 64;
+      height = 64;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal('Image', MockImage);
+
+    const { ctx } = createMockCanvasContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+
+    const { getByTestId, rerender, unmount } = render(
+      <PackRigCanvas breed="b1-prowl" gait="idle" size={96} />
+    );
+    const canvas = getByTestId('pack-rig-canvas-b1-prowl');
+
+    await waitFor(() => {
+      expect(canvas.getAttribute('data-pack-status')).toBe('ready');
+    });
+
+    expect(canvas.getAttribute('data-pack-active')).toBe('false');
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(ctx.clearRect).toHaveBeenCalledTimes(1);
+
+    let nextTimerId = 100;
+    const timerCallbacks = new Map<number, () => void>();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout').mockImplementation(((cb: TimerHandler) => {
+      const id = nextTimerId++;
+      if (typeof cb === 'function') timerCallbacks.set(id, cb as () => void);
+      return id;
+    }) as typeof window.setTimeout);
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (typeof id === 'number') timerCallbacks.delete(id);
+    }) as typeof window.clearTimeout);
+
+    // Switch to walk at 96px (targetFps = 30 < 60): initial frame via rAF, subsequent via setTimeout -> rAF
+    rerender(<PackRigCanvas breed="b1-prowl" gait="walk" size={96} />);
+    expect(canvas.getAttribute('data-pack-active')).toBe('true');
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+
+    const firstCb = rafCallbacks.get(1);
+    rafCallbacks.delete(1);
+    act(() => {
+      firstCb?.(100);
+    });
+
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+    const scheduledDelay = setTimeoutSpy.mock.calls[0]?.[1];
+    expect(typeof scheduledDelay).toBe('number');
+    expect(scheduledDelay as number).toBeGreaterThan(0);
+
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(100);
+    expect(cancelRafSpy).not.toHaveBeenCalled();
   });
 });

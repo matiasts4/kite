@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'motion/react';
 import { ChevronRight } from 'lucide-react';
 import type { ChatItem, SwarmState } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
@@ -8,7 +7,6 @@ import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { plainPreviewLine } from './SubagentActivityCard';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { tweens } from '../../../motion/standard/tokens';
 import {
   getActiveSubagentInspection,
   getActiveSwarmCardItemId,
@@ -208,12 +206,15 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
     </>
   );
 
+  const shouldAnimateEnter = enter && !prefersReducedMotion();
+
   return (
-    <motion.div
-      className="chat-subagent-card-wrap"
-      initial={enter && !prefersReducedMotion() ? { opacity: 0, y: 4 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      transition={tweens.reveal}
+    <div
+      className={
+        shouldAnimateEnter
+          ? 'chat-subagent-card-wrap chat-subagent-card-wrap--enter'
+          : 'chat-subagent-card-wrap'
+      }
     >
       {isInspectable ? (
         <button
@@ -230,6 +231,6 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
           {content}
         </div>
       )}
-    </motion.div>
+    </div>
   );
 };

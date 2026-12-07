@@ -31,10 +31,15 @@ const cachedBreedImages = new Map<PackBreedId, Promise<PackRigImageMap>>();
 
 function loadPackManifest(): Promise<PackRigManifest> {
   if (!cachedManifestPromise) {
-    cachedManifestPromise = fetch('/assets/pack/rig/rig-manifest.json').then((res) => {
-      if (!res.ok) throw new Error(`Failed to load Pack rig manifest (${res.status})`);
-      return res.json() as Promise<PackRigManifest>;
-    });
+    cachedManifestPromise = fetch('/assets/pack/rig/rig-manifest.json')
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to load Pack rig manifest (${res.status})`);
+        return res.json() as Promise<PackRigManifest>;
+      })
+      .catch((err) => {
+        cachedManifestPromise = null;
+        throw err;
+      });
   }
   return cachedManifestPromise;
 }
@@ -108,6 +113,11 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   );
+  const [isWindowMinimized, setIsWindowMinimized] = useState<boolean>(() =>
+    typeof document === 'undefined'
+      ? false
+      : document.documentElement?.getAttribute('data-window-state') === 'minimized'
+  );
   const [isInViewport, setIsInViewport] = useState<boolean>(true);
 
   const prefersReduced =
@@ -116,7 +126,13 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const targetFps = resolvePackRigTargetFps(gait, size, maxFps);
-  const isLoopActive = !paused && !prefersReduced && isDocumentVisible && isInViewport;
+  const isLoopActive =
+    gait !== 'idle' &&
+    !paused &&
+    !prefersReduced &&
+    isDocumentVisible &&
+    !isWindowMinimized &&
+    isInViewport;
 
   const animRef = useRef<{
     phase: number;
@@ -140,6 +156,24 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const root = document.documentElement;
+    const syncWindowState = () => {
+      setIsWindowMinimized(root.getAttribute('data-window-state') === 'minimized');
+    };
+    syncWindowState();
+    if (typeof MutationObserver !== 'function') return;
+    const observer = new MutationObserver(syncWindowState);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-window-state'],
+    });
+    return () => {
+      observer.disconnect();
     };
   }, []);
 
@@ -206,6 +240,21 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
 
     const minFrameIntervalMs = 1000 / targetFps;
     let rafId = 0;
+    let timerId = 0;
+    let disposed = false;
+
+    const scheduleNextFrame = (delayMs: number) => {
+      if (disposed || !isLoopActive) return;
+      if (targetFps < 60 && delayMs > 0) {
+        timerId = window.setTimeout(() => {
+          timerId = 0;
+          if (disposed) return;
+          rafId = window.requestAnimationFrame(renderFrame);
+        }, delayMs);
+      } else {
+        rafId = window.requestAnimationFrame(renderFrame);
+      }
+    };
 
     const drawCurrentPose = () => {
       const state = animRef.current;
@@ -230,10 +279,13 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
     };
 
     const renderFrame = (ts: number) => {
+      rafId = 0;
+      if (disposed) return;
       const state = animRef.current;
       if (state.lastDrawTs !== null && ts - state.lastDrawTs < minFrameIntervalMs - 0.5) {
         if (isLoopActive) {
-          rafId = window.requestAnimationFrame(renderFrame);
+          const remainingMs = Math.max(1, Math.round(minFrameIntervalMs - (ts - state.lastDrawTs)));
+          scheduleNextFrame(remainingMs);
         }
         return;
       }
@@ -255,21 +307,24 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
       drawCurrentPose();
 
       if (isLoopActive) {
-        rafId = window.requestAnimationFrame(renderFrame);
+        const delayMs = targetFps < 60 ? Math.max(1, Math.round(minFrameIntervalMs - 4)) : 0;
+        scheduleNextFrame(delayMs);
       }
     };
 
     animRef.current.lastDrawTs = null;
     if (isLoopActive) {
-      rafId = window.requestAnimationFrame(renderFrame);
+      scheduleNextFrame(0);
     } else {
       drawCurrentPose();
     }
 
     return () => {
+      disposed = true;
+      if (timerId) window.clearTimeout(timerId);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [loaded, size, speed, targetFps, isLoopActive, separateHead, headExtraDeg, showGroundGuide]);
+  }, [loaded, gait, size, speed, targetFps, isLoopActive, separateHead, headExtraDeg, showGroundGuide]);
 
   return (
     <canvas

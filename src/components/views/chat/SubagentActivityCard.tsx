@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
 import { ChevronRight, FileDiff, GitBranch, Square } from 'lucide-react';
 import type { ChatItem, SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
@@ -8,7 +7,6 @@ import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { ActivityGlyph } from './activityGlyph';
 import { LiveElapsedClock } from './LiveElapsedClock';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { tweens } from '../../../motion/standard/tokens';
 import { openDiffsInRightDock } from '../../../lib/diffPreviewNav';
 import { stopSubagentRun } from '../../../lib/ipc/chat';
 import { changedFilesForTurn } from './pane/threadTurnHelpers';
@@ -514,12 +512,15 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
     .filter(Boolean)
     .join(' ');
 
+  const shouldAnimateEnter = enter && !prefersReducedMotion();
+
   return (
-    <motion.div
-      className="chat-subagent-card-wrap"
-      initial={enter && !prefersReducedMotion() ? { opacity: 0, y: 4 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      transition={tweens.reveal}
+    <div
+      className={
+        shouldAnimateEnter
+          ? 'chat-subagent-card-wrap chat-subagent-card-wrap--enter'
+          : 'chat-subagent-card-wrap'
+      }
     >
       <div className={shellClass}>
         {isInspectable ? (
@@ -576,7 +577,7 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
           </div>
         ) : null}
       </div>
-    </motion.div>
+    </div>
   );
 };
 

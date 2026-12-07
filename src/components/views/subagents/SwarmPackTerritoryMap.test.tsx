@@ -81,16 +81,28 @@ describe('SwarmPackTerritoryMap', () => {
     expect(svg.querySelectorAll('.swarm-clearing').length).toBeGreaterThanOrEqual(3);
     expect(svg.querySelectorAll('.swarm-hex')).toHaveLength(0);
 
-    // Center-to-center clearing distance is spacious (>= 210px)
-    const coordCircle = screen.getByTestId('swarm-territory-cell-__coordinator__').querySelector('circle');
-    const workingCircle = screen.getByTestId('swarm-territory-cell-_working').querySelector('circle');
-    expect(coordCircle).not.toBeNull();
-    expect(workingCircle).not.toBeNull();
+    // Circle-free Open clearing: zero <circle> rings in cells or terrain, organic ridge paths & ground pools spaced >= 210px (S17)
+    expect(svg.querySelectorAll('.swarm-clearing circle')).toHaveLength(0);
+    expect(svg.querySelectorAll('.swarm-territory__terrain circle')).toHaveLength(0);
+    expect(svg.querySelectorAll('.swarm-territory__ridge').length).toBeGreaterThanOrEqual(2);
+
+    const coordGround = screen.getByTestId('swarm-territory-cell-__coordinator__').querySelector('ellipse.swarm-clearing__ground');
+    const workingGround = screen.getByTestId('swarm-territory-cell-_working').querySelector('ellipse.swarm-clearing__ground');
+    expect(coordGround).not.toBeNull();
+    expect(workingGround).not.toBeNull();
     const dist = Math.hypot(
-      Number(workingCircle!.getAttribute('cx')) - Number(coordCircle!.getAttribute('cx')),
-      Number(workingCircle!.getAttribute('cy')) - Number(coordCircle!.getAttribute('cy')),
+      Number(workingGround!.getAttribute('cx')) - Number(coordGround!.getAttribute('cx')),
+      Number(workingGround!.getAttribute('cy')) - Number(coordGround!.getAttribute('cy')),
     );
     expect(dist).toBeGreaterThanOrEqual(210);
+
+    // Enlarged stage-tier Pack figures for Alpha and workers
+    expect(
+      screen.getByTestId('swarm-territory-member-coordinator').querySelector('.pack-pose-stage--stage'),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId('swarm-territory-member-tracker').querySelector('.pack-pose-stage--stage'),
+    ).not.toBeNull();
 
     // Switch to Hex mode
     fireEvent.click(screen.getByTestId('swarm-territory-mode-hex'));
@@ -245,9 +257,89 @@ describe('SwarmPackTerritoryMap', () => {
     expect(screen.getByTestId('swarm-graph-expand-all')).toBeInTheDocument();
     expect(screen.getByTestId('swarm-graph-export-gif')).toBeInTheDocument();
 
-    // Switch back to Pack territory
+    // Back to Pack territory
     fireEvent.click(screen.getByTestId('swarm-graph-view-territory'));
     expect(screen.getByTestId('swarm-territory-map')).toBeInTheDocument();
     expect(screen.queryByTestId('swarm-topology-svg')).toBeNull();
+  });
+
+  it('renders Tactical Pack Field terrain, Alpha sonar, live activity micro-bubble, and Orbital Constellation hover-focus dimming (S15)', () => {
+    const activeSwarm: SwarmState = {
+      ...baseSwarm,
+      members: [
+        {
+          name: 'tracker',
+          role: 'Explore repo layout',
+          provider: 'gemini',
+          model: 'gemini-2.5-flash',
+          state: 'working',
+          currentActivity: 'Reading C:/Users/PC/Desktop/Proyectos/kite/src/components/RightDock.tsx',
+          channels: ['main'],
+        },
+        {
+          name: 'hunter',
+          role: 'Implement parser',
+          provider: 'claude',
+          model: 'claude-sonnet-4-6',
+          state: 'waiting',
+          channels: ['main'],
+        },
+        {
+          name: 'sentinel',
+          role: 'Review diffs',
+          provider: 'codex',
+          model: 'gpt-5.3-codex',
+          state: 'waiting',
+          channels: ['main'],
+        },
+      ],
+    };
+
+    const graphData = buildSwarmGraphData(activeSwarm.posts, activeSwarm.members);
+    render(
+      <SwarmActivityGraph
+        members={activeSwarm.members}
+        parentModelLabel="Opus 4.6"
+        graphData={graphData}
+        posts={activeSwarm.posts}
+        swarmState={activeSwarm}
+      />,
+    );
+
+    // Circle-free Organic Pack Territory: contour ridges, active Alpha ground breath, zero radar circles, and live micro-bubble (S17)
+    const territorySvg = screen.getByTestId('swarm-territory-svg');
+    expect(territorySvg.querySelectorAll('.swarm-territory__ridge').length).toBeGreaterThanOrEqual(2);
+    expect(territorySvg.querySelector('.swarm-clearing__ground--active')).not.toBeNull();
+    expect(territorySvg.querySelector('.swarm-clearing__sonar')).toBeNull();
+    expect(territorySvg.querySelector('.swarm-territory__contour')).toBeNull();
+    expect(territorySvg.querySelector('animateMotion')).toBeNull();
+    const trackerBubble = screen.getByTestId('swarm-territory-bubble-tracker');
+    expect(trackerBubble).toHaveTextContent('Reading …/components/RightDock.tsx');
+
+    // Switch to Mentions -> circle-free unclipped enlarged sculpted busts with hover-focus dimming & compact HUD (S17)
+    fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
+    const constellationSvg = screen.getByTestId('swarm-topology-svg');
+    expect(constellationSvg.querySelector('.swarm-constellation__guide-ring')).toBeNull();
+    expect(constellationSvg.querySelector('.swarm-constellation__halo')).toBeNull();
+    expect(constellationSvg.querySelectorAll('clipPath')).toHaveLength(0);
+    expect(constellationSvg.querySelectorAll('circle')).toHaveLength(0);
+    expect(constellationSvg.querySelectorAll('.swarm-constellation__ridge').length).toBeGreaterThanOrEqual(2);
+    const coordImg = screen.getByTestId('swarm-topology-coordinator').querySelector('image');
+    const trackerImg = screen.getByTestId('swarm-topology-node-tracker').querySelector('image');
+    expect(Number(coordImg?.getAttribute('width'))).toBeGreaterThanOrEqual(96);
+    expect(Number(trackerImg?.getAttribute('width'))).toBeGreaterThanOrEqual(78);
+    expect(screen.getByTestId('swarm-graph-top-strip')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-graph-controls')).toBeInTheDocument();
+
+    const trackerNode = screen.getByTestId('swarm-topology-node-tracker');
+    const sentinelNode = screen.getByTestId('swarm-topology-node-sentinel');
+    fireEvent.mouseEnter(trackerNode);
+    expect(constellationSvg).toHaveAttribute('data-focused-node', 'tracker');
+    expect(sentinelNode.getAttribute('class')).toContain('swarm-constellation--dimmed');
+    expect(trackerNode.getAttribute('class')).not.toContain('swarm-constellation--dimmed');
+
+    fireEvent.mouseLeave(trackerNode);
+    expect(constellationSvg).toHaveAttribute('data-focused-node', '');
+    expect(sentinelNode.getAttribute('class')).not.toContain('swarm-constellation--dimmed');
   });
 });

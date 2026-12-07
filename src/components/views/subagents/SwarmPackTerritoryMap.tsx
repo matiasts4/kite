@@ -3,6 +3,7 @@ import { LocateFixed, Minus, Plus, X } from 'lucide-react';
 import { PACK_CHARACTERS } from '../../../lib/packCharacters';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
 import { PackCharacterAvatar, PackPoseFigure } from '../../ui/PackCharacterAvatar';
+import { formatCompactSwarmActivity } from './swarmBoardHelpers';
 import { buildSwarmLivingModel, type SwarmLivingMember, type SwarmTerritoryCell } from './swarmPackModel';
 import './swarm-pack-territory.css';
 
@@ -36,17 +37,17 @@ interface PlacedMemberToken {
   crowded: boolean;
 }
 
-const HEX_R = 96;
-const HEX_STRIDE = 108;
+const HEX_R = 114;
+const HEX_STRIDE = 126;
 const HEX_ANGLES = [-120, -60, 0, 60, 120, 180];
-const CLEARING_R = 88;
-const COORD_CLEARING_R = 94;
-const OPEN_RING_RX = 248;
-const OPEN_RING_RY = 216;
-const WORLD_PAD_X = 136;
-const WORLD_PAD_TOP = 148;
-const WORLD_PAD_BOTTOM = 128;
+const OPEN_RING_RX = 198;
+const OPEN_RING_RY = 248;
+const WORLD_PAD_X = 110;
+const WORLD_PAD_TOP = 116;
+const WORLD_PAD_BOTTOM = 84;
 const COORDINATOR_CELL_ID = '__coordinator__';
+const ALPHA_RIG_SIZE = 132;
+const WORKER_RIG_SIZE = 118;
 
 const RING1_AXIAL: ReadonlyArray<[number, number]> = [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 1], [-1, 0]];
 const BALANCED_RING1_SLOTS: Record<number, readonly number[]> = {
@@ -58,8 +59,8 @@ const BALANCED_RING1_SLOTS: Record<number, readonly number[]> = {
 };
 
 const OPEN_ANGLES: Record<number, readonly number[]> = {
-  3: [-150, -30, 90],
-  4: [-145, -35, 35, 145],
+  3: [-136, -44, 90],
+  4: [-135, -45, 45, 135],
   5: [-90, -18, 54, 126, 198],
   6: [-90, -30, 30, 90, 150, 210],
 };
@@ -104,15 +105,15 @@ function openClearingCoords(rawCells: SwarmTerritoryCell[]): Array<{ cell: Swarm
   if (count === 0) return [{ cell: null, rx: 0, ry: 0 }];
   if (count === 1) {
     return [
-      { cell: null, rx: -128, ry: 0 },
-      { cell: rawCells[0], rx: 128, ry: 0 },
+      { cell: null, rx: -116, ry: 0 },
+      { cell: rawCells[0], rx: 116, ry: 0 },
     ];
   }
   if (count === 2) {
     return [
-      { cell: null, rx: 0, ry: -98 },
-      { cell: rawCells[0], rx: -116, ry: 98 },
-      { cell: rawCells[1], rx: 116, ry: 98 },
+      { cell: null, rx: 0, ry: -104 },
+      { cell: rawCells[0], rx: -116, ry: 104 },
+      { cell: rawCells[1], rx: 116, ry: 104 },
     ];
   }
 
@@ -135,8 +136,8 @@ function openClearingCoords(rawCells: SwarmTerritoryCell[]): Array<{ cell: Swarm
       const rad = (deg * Math.PI) / 180;
       out.push({
         cell: rawCells[i],
-        rx: 455 * Math.cos(rad),
-        ry: 395 * Math.sin(rad),
+        rx: 385 * Math.cos(rad),
+        ry: 335 * Math.sin(rad),
       });
     }
   }
@@ -154,11 +155,11 @@ function buildHexPath(cx: number, cy: number, radius: number): string {
 
 function memberSlotOffset(idx: number, count: number): [number, number] {
   if (count <= 1) return [0, -2];
-  if (count === 2) return idx === 0 ? [-42, 0] : [42, 0];
-  if (count === 3) return idx === 0 ? [0, -22] : idx === 1 ? [-42, 22] : [42, 22];
-  if (count === 4) return [idx % 2 === 0 ? -40 : 40, idx < 2 ? -20 : 22];
+  if (count === 2) return idx === 0 ? [-58, -10] : [58, -10];
+  if (count === 3) return idx === 0 ? [0, -28] : idx === 1 ? [-58, 26] : [58, 26];
+  if (count === 4) return [idx % 2 === 0 ? -54 : 54, idx < 2 ? -26 : 26];
   const angle = -Math.PI / 2 + (idx * Math.PI * 2) / count;
-  const radius = count <= 6 ? 40 : 48;
+  const radius = count <= 6 ? 54 : 62;
   return [Math.cos(angle) * radius, Math.sin(angle) * radius];
 }
 
@@ -351,6 +352,10 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
 
   const lod: 'full' | 'mid' | 'tiny' = zoom < 0.65 ? 'tiny' : zoom < 0.95 ? 'mid' : 'full';
   const selectedCell = useMemo(() => layout.cells.find((c) => c.id === selectedCellId) ?? null, [layout.cells, selectedCellId]);
+  const coordPos = layout.posByMember.get('coordinator');
+  const beamTargetX = model.latestBeam?.to[0] ? layout.posByMember.get(model.latestBeam.to[0])?.x : undefined;
+  const hasActivePackPulse = model.activeWorkers.length > 0 || Boolean(model.latestBeam);
+  const labelPillWidth = (text: string) => Math.max(58, Math.min(144, text.length * 6.2 + 16));
 
   const waitArrows = useMemo(() => {
     const arrows: Array<{ id: string; d: string }> = [];
@@ -376,16 +381,23 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
       .map((t) => {
         const toPos = layout.posByMember.get(t);
         if (!toPos || (toPos.x === fromPos.x && toPos.y === fromPos.y)) return null;
-        return { id: `${beam.seq}-${beam.from}-${t}`, d: quadCurve(fromPos.x, fromPos.y, toPos.x, toPos.y, 0.18) };
+        return {
+          id: `${beam.seq}-${beam.from}-${t}`,
+          d: quadCurve(fromPos.x, fromPos.y, toPos.x, toPos.y, 0.18),
+          fromX: fromPos.x,
+          fromY: fromPos.y,
+          dx: toPos.x - fromPos.x,
+          dy: toPos.y - fromPos.y,
+        };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [model.latestBeam, layout.posByMember]);
 
   const fitScale = useMemo(() => {
     if (viewportSize.w <= 0 || viewportSize.h <= 0) return 1;
-    const availW = Math.max(220, viewportSize.w - 20);
-    const availH = Math.max(220, viewportSize.h - 46);
-    return Math.max(0.45, Math.min(1, availW / layout.worldW, availH / layout.worldH));
+    const availW = Math.max(240, viewportSize.w - 14);
+    const availH = Math.max(240, viewportSize.h - 24);
+    return Math.max(0.55, Math.min(1, availW / layout.worldW, availH / layout.worldH));
   }, [viewportSize.w, viewportSize.h, layout.worldW, layout.worldH]);
   const effectiveScale = Number((fitScale * zoom).toFixed(3));
 
@@ -521,17 +533,40 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               </radialGradient>
             </defs>
 
+            <g className="swarm-territory__terrain" aria-hidden="true">
+              <path
+                d={`M 0 ${(layout.worldH * 0.34).toFixed(1)} Q ${(layout.worldW * 0.28).toFixed(1)} ${(layout.worldH * 0.24).toFixed(1)}, ${(layout.worldW * 0.54).toFixed(1)} ${(layout.worldH * 0.33).toFixed(1)} T ${layout.worldW} ${(layout.worldH * 0.28).toFixed(1)}`}
+                className="swarm-territory__ridge"
+              />
+              <path
+                d={`M 0 ${(layout.worldH * 0.64).toFixed(1)} Q ${(layout.worldW * 0.32).toFixed(1)} ${(layout.worldH * 0.56).toFixed(1)}, ${(layout.worldW * 0.62).toFixed(1)} ${(layout.worldH * 0.66).toFixed(1)} T ${layout.worldW} ${(layout.worldH * 0.60).toFixed(1)}`}
+                className="swarm-territory__ridge swarm-territory__ridge--mid"
+              />
+              <path
+                d={`M 0 ${(layout.worldH * 0.86).toFixed(1)} Q ${(layout.worldW * 0.36).toFixed(1)} ${(layout.worldH * 0.79).toFixed(1)}, ${(layout.worldW * 0.68).toFixed(1)} ${(layout.worldH * 0.88).toFixed(1)} T ${layout.worldW} ${(layout.worldH * 0.82).toFixed(1)}`}
+                className="swarm-territory__ridge swarm-territory__ridge--near"
+              />
+            </g>
+
             <g className="swarm-territory__flows" aria-hidden="true">
               {waitArrows.map((arrow) => (
                 <path key={arrow.id} d={arrow.d} fill="none" className="swarm-territory__wait-arrow" markerEnd={`url(#${waitMarkerId})`} />
               ))}
               {beamCurves.map((beam, idx) => (
                 <g key={beam.id}>
+                  <path d={beam.d} fill="none" className="swarm-territory__beam-glow" />
                   <path id={`${beamId}-${idx}`} d={beam.d} fill="none" className="swarm-territory__beam" />
                   {!prefersReducedMotion && (
-                    <circle r={3.5} className="swarm-territory__beam-dot">
-                      <animateMotion dur="1.8s" repeatCount="indefinite" path={beam.d} />
-                    </circle>
+                    <circle
+                      cx={beam.fromX}
+                      cy={beam.fromY}
+                      r={4}
+                      className="swarm-territory__beam-dot"
+                      style={{
+                        '--beam-dx': `${beam.dx}px`,
+                        '--beam-dy': `${beam.dy}px`,
+                      } as React.CSSProperties}
+                    />
                   )}
                 </g>
               ))}
@@ -548,8 +583,18 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                 ].filter(Boolean).join(' ');
 
                 if (territoryMode === 'open') {
-                  const clearingR = cell.isCoordinator ? COORD_CLEARING_R : CLEARING_R;
-                  const arcR = clearingR - 6;
+                  const spreadX = cell.members.length >= 2 ? 32 : 0;
+                  const groundRx = (cell.isCoordinator ? 84 : 76) + spreadX;
+                  const groundRy = cell.isCoordinator ? 22 : 19;
+                  const groundCy = cell.cy + (cell.isCoordinator ? 46 : cell.members.length >= 2 ? 52 : 42);
+                  const rawLabel = cell.title.length > 18 ? `${cell.title.slice(0, 17)}…` : cell.title;
+                  const shortTitle = cell.total > 0 ? `${rawLabel} · ${cell.done}/${cell.total}` : rawLabel;
+                  const pillW = Math.max(76, labelPillWidth(shortTitle) + 8);
+                  const pillH = cell.total > 0 ? 22 : 19;
+                  const pillY = cell.cy - (cell.isCoordinator ? 82 : cell.members.length >= 2 ? 86 : 74);
+                  const barW = pillW - 18;
+                  const hitW = Math.max(pillW + 24, groundRx * 2);
+                  const hitH = groundCy + groundRy - pillY + 12;
                   return (
                     <g
                       key={cell.id}
@@ -566,32 +611,66 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                         }
                       }}
                     >
-                      <circle cx={cell.cx} cy={cell.cy} r={clearingR} fill={`url(#${clearingGradientId(uid, cell)})`} className="swarm-clearing__aura" />
-                      <circle cx={cell.cx} cy={cell.cy} r={arcR} className="swarm-clearing__ring" />
-                      {ratio > 0 && (
-                        <circle
-                          cx={cell.cx}
-                          cy={cell.cy}
-                          r={arcR}
-                          pathLength={1}
-                          strokeDasharray={`${ratio} ${Math.max(0.001, 1 - ratio)}`}
-                          transform={`rotate(-90 ${cell.cx} ${cell.cy})`}
-                          className="swarm-clearing__progress"
-                        />
-                      )}
-                      <text x={cell.cx} y={cell.cy - clearingR - 10} textAnchor="middle" className="swarm-clearing__label">
-                        {cell.title.length > 22 ? `${cell.title.slice(0, 21)}…` : cell.title}
+                      <rect
+                        x={cell.cx - hitW / 2}
+                        y={pillY - 4}
+                        width={hitW}
+                        height={hitH}
+                        rx={12}
+                        className="swarm-clearing__hit"
+                      />
+                      <ellipse
+                        cx={cell.cx}
+                        cy={groundCy}
+                        rx={groundRx}
+                        ry={groundRy}
+                        fill={`url(#${clearingGradientId(uid, cell)})`}
+                        className={`swarm-clearing__ground${cell.isCoordinator && hasActivePackPulse && !prefersReducedMotion ? ' swarm-clearing__ground--active' : ''}`}
+                      />
+                      <path
+                        d={`M ${(cell.cx - groundRx * 0.56).toFixed(1)} ${(groundCy + 1).toFixed(1)} Q ${cell.cx.toFixed(1)} ${(groundCy + 7).toFixed(1)} ${(cell.cx + groundRx * 0.56).toFixed(1)} ${(groundCy + 1).toFixed(1)}`}
+                        className="swarm-clearing__footing"
+                      />
+                      <rect
+                        x={cell.cx - pillW / 2}
+                        y={pillY}
+                        width={pillW}
+                        height={pillH}
+                        rx={8}
+                        className="swarm-clearing__label-bg"
+                      />
+                      <text x={cell.cx} y={pillY + 13} textAnchor="middle" className="swarm-clearing__label">
+                        {shortTitle}
                       </text>
                       {cell.total > 0 && (
-                        <text x={cell.cx + clearingR * 0.56} y={cell.cy + clearingR + 14} textAnchor="middle" className="swarm-clearing__count">
-                          {cell.done}/{cell.total}
-                        </text>
+                        <>
+                          <rect
+                            x={cell.cx - barW / 2}
+                            y={pillY + 17.5}
+                            width={barW}
+                            height={2}
+                            rx={1}
+                            className="swarm-clearing__progress-track"
+                          />
+                          {ratio > 0 && (
+                            <rect
+                              x={cell.cx - barW / 2}
+                              y={pillY + 17.5}
+                              width={Math.max(4, barW * ratio)}
+                              height={2}
+                              rx={1}
+                              className="swarm-clearing__progress-fill"
+                            />
+                          )}
+                        </>
                       )}
                     </g>
                   );
                 }
 
                 const hexD = buildHexPath(cell.cx, cell.cy, HEX_R);
+                const innerHexD = buildHexPath(cell.cx, cell.cy, HEX_R - 8);
+                const hexFlatHalfH = HEX_R * 0.866;
                 return (
                   <g
                     key={cell.id}
@@ -609,11 +688,12 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                     }}
                   >
                     <path d={hexD} className="swarm-hex__fill" />
+                    <path d={innerHexD} className="swarm-hex__inner" />
                     {ratio > 0 && <path d={hexD} pathLength={1} strokeDasharray={`${ratio} ${Math.max(0.001, 1 - ratio)}`} className="swarm-hex__progress" />}
-                    <text x={cell.cx} y={cell.cy - HEX_R + 22} textAnchor="middle" className="swarm-hex__label">
+                    <text x={cell.cx} y={cell.cy - hexFlatHalfH + 16} textAnchor="middle" className="swarm-hex__label">
                       {cell.title.length > 18 ? `${cell.title.slice(0, 17)}…` : cell.title}
                     </text>
-                    {cell.total > 0 && <text x={cell.cx} y={cell.cy + HEX_R - 14} textAnchor="middle" className="swarm-hex__count">{cell.done}/{cell.total}</text>}
+                    {cell.total > 0 && <text x={cell.cx} y={cell.cy + hexFlatHalfH - 8} textAnchor="middle" className="swarm-hex__count">{cell.done}/{cell.total}</text>}
                   </g>
                 );
               })}
@@ -625,12 +705,22 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               const charMeta = PACK_CHARACTERS[living.archetype];
               const useFigure = lod !== 'tiny' && !crowded;
               const idProps = packIdentityProps(living);
+              const faceLeft = living.isCoordinator
+                ? Boolean(coordPos && typeof beamTargetX === 'number' && beamTargetX < coordPos.x - 24)
+                : Boolean(coordPos && x > coordPos.x + 24);
+              const showMicroBubble =
+                lod === 'full' &&
+                !crowded &&
+                Boolean(living.nowLine) &&
+                (living.status === 'working' || (model.latestBeam?.from === living.key));
+              const bubbleText = showMicroBubble ? formatCompactSwarmActivity(living.nowLine) : '';
+
               return (
                 <button
                   key={living.key}
                   type="button"
                   data-testid={`swarm-territory-member-${living.key}`}
-                  className={`swarm-territory__token swarm-territory__token--${living.status}${lod === 'tiny' ? ' swarm-territory__token--tiny' : ''}`}
+                  className={`swarm-territory__token swarm-territory__token--${living.status}${living.isCoordinator ? ' swarm-territory__token--coordinator' : ''}${lod === 'tiny' ? ' swarm-territory__token--tiny' : ''}`}
                   style={{ left: x, top: y }}
                   title={`@${living.rawName} · ${charMeta.name} (${statusBadgeLabel(living)})`}
                   onClick={(e) => {
@@ -640,13 +730,15 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                   }}
                 >
                   {useFigure ? (
-                    <PackPoseFigure
-                      {...idProps}
-                      variant="floating"
-                      animated
-                      size="md"
-                      rigSize={living.isCoordinator ? 84 : 76}
-                    />
+                    <span className={`swarm-territory__wolf-wrap${faceLeft ? ' swarm-territory__wolf-wrap--flip-x' : ''}`}>
+                      <PackPoseFigure
+                        {...idProps}
+                        variant="floating"
+                        animated={living.status === 'working'}
+                        size="stage"
+                        rigSize={living.isCoordinator ? ALPHA_RIG_SIZE : WORKER_RIG_SIZE}
+                      />
+                    </span>
                   ) : (
                     <PackCharacterAvatar {...idProps} size="xs" showStateDot />
                   )}
@@ -654,6 +746,11 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                     <span className="swarm-territory__token-name">
                       <span className={`swarm-territory__status-dot swarm-territory__status-dot--${living.status}`} aria-hidden="true" />
                       <span className="swarm-territory__token-name-text">{living.isCoordinator ? 'Alpha' : `@${living.rawName}`}</span>
+                    </span>
+                  )}
+                  {bubbleText && (
+                    <span className="swarm-territory__micro-bubble" data-testid={`swarm-territory-bubble-${living.key}`}>
+                      {bubbleText}
                     </span>
                   )}
                 </button>

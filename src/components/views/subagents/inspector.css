@@ -788,7 +788,7 @@
   padding: 0 12px;
   border: 1px solid var(--glass-border, var(--control-stroke));
   border-radius: var(--radius-pill, 9999px);
-  background: var(--glass-elevated-bg, var(--composer));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--composer)));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   color: var(--text-primary);
@@ -967,8 +967,6 @@
   background: var(--glass-elevated-bg, color-mix(in srgb, var(--block-fill) 60%, transparent));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
 }
 
 .subagent-global__group--current {

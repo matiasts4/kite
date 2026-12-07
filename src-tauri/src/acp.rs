@@ -3,15 +3,11 @@
 //! and live thought/tool delta dispatch.
 
 pub mod accounts;
-pub mod stream;
-pub mod types;
-
-#[cfg(test)]
-mod tests;
 
 pub use accounts::*;
-pub use stream::*;
-pub use types::*;
+pub use kite_acp::{sanitize, stream, types};
+pub use kite_acp::stream::*;
+pub use kite_acp::types::*;
 
 /// Discovers native MCP servers grouped by provider (Antigravity, Claude Code, Codex, Cursor, Gemini, and Kite built-in).
 #[tauri::command]

@@ -1,9 +1,17 @@
 [workspace]
-members = [".", "crates/kite-ctx", "crates/kite-ctx-qa"]
+members = [
+    ".",
+    "crates/kite-ctx",
+    "crates/kite-ctx-qa",
+    "crates/kite-exec",
+    "crates/kite-acp",
+    "crates/kite-show",
+    "crates/kite-tickets",
+]
 
 [package]
 name = "kite-code"
-version = "0.1.107"
+version = "0.1.110"
 description = "Kite Code Desktop Application"
 authors = ["Kite Code Authors"]
 edition = "2021"
@@ -37,6 +45,10 @@ regex = "1"
 vt100 = "0.15"
 kite-ctx = { path = "crates/kite-ctx" }
 kite-ctx-qa = { path = "crates/kite-ctx-qa" }
+kite-exec = { path = "crates/kite-exec" }
+kite-acp = { path = "crates/kite-acp" }
+kite-show = { path = "crates/kite-show" }
+kite-tickets = { path = "crates/kite-tickets" }
 cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
@@ -69,6 +81,7 @@ custom-protocol = ["tauri/custom-protocol"]
 [profile.dev]
 debug = 0
 incremental = true
+codegen-units = 32
 overflow-checks = false
 
 [profile.dev.package."*"]

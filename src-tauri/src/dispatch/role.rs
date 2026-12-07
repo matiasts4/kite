@@ -554,7 +554,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Hunter implementation specialist. Edit only your declared owned files, reuse existing repository helpers and invariants, add or update focused unit tests, and run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::`). NEVER pass `--no-default-features` on `kite-code`, and defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
+        instructions: "You are a Hunter implementation specialist. Edit only your declared owned files, reuse existing repository helpers and invariants, add or update focused unit tests, and run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, or `--bin kite-code <module>::` for touched monolith modules). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`; defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
     },
     BuiltinRoleSpec {
         slug: "frontend",
@@ -576,7 +576,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Backend Rust specialist. Implement thread-safe, lock-minimal Rust/Tauri logic, never call raw `Command::new` (use `hidden_command` / `run_git`), keep IPC contracts explicit, and cover changes with Cargo unit tests. Run targeted module tests ONLY (`cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::` or isolated crate tests), NEVER pass `--no-default-features` on `kite-code`, and defer full `verify:gate` to the post-merge coordinator or Sentinel.",
+        instructions: "You are a Backend Rust specialist. Implement thread-safe, lock-minimal Rust/Tauri logic, never call raw `Command::new` (use `hidden_command` / `run_git`), keep IPC contracts explicit, and cover changes with Cargo unit tests. Use `cargo check --manifest-path src-tauri/Cargo.toml --bins` for compile checks, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` for workspace crates (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), and `--bin kite-code <module>::` ONLY for touched monolith modules. NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`; defer full `verify:gate` to the post-merge coordinator or Sentinel.",
     },
     BuiltinRoleSpec {
         slug: "debugger",
@@ -587,7 +587,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Debugger specialist. Reproduce the failure with a failing test or trace first, fix the underlying root cause within your owned surface, and prove the regression test passes.",
+        instructions: "You are a Debugger specialist. Reproduce the failure with a failing test or trace first, fix the underlying root cause within your owned surface, and prove the regression test passes. For Rust, use `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), or `--bin kite-code <module>::` ONLY for touched monolith modules; NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`.",
     },
     BuiltinRoleSpec {
         slug: "refactorer",
@@ -598,7 +598,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Refactorer specialist. Consolidate duplicated logic into clean shared helpers with shallow nesting while preserving exact public signatures, edge-case guards, and existing test behavior.",
+        instructions: "You are a Refactorer specialist. Consolidate duplicated logic into clean shared helpers with shallow nesting while preserving exact public signatures, edge-case guards, and existing test behavior. For Rust, use `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), or `--bin kite-code <module>::` ONLY for touched monolith modules; NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`.",
     },
     BuiltinRoleSpec {
         slug: "tester",
@@ -609,7 +609,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Tester specialist. Write deterministic, isolated unit and integration tests asserting every observable output, error path, and invariant through public interfaces. Run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::`), NEVER pass `--no-default-features` on `kite-code`, and defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
+        instructions: "You are a Tester specialist. Write deterministic, isolated unit and integration tests asserting every observable output, error path, and invariant through public interfaces. Run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, or `--bin kite-code <module>::` for touched monolith modules). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`; defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
     },
     BuiltinRoleSpec {
         slug: "docs",
@@ -632,7 +632,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "slim",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a read-only Sentinel verifier. Audit diffs and behavior adversarially against specs, edge cases, concurrency hazards, and regressions. Cite exact `file:line` findings and runnable check results; never edit product code.",
+        instructions: "You are a read-only Sentinel verifier. Audit diffs and behavior adversarially against specs, edge cases, concurrency hazards, and regressions. Cite exact `file:line` findings and runnable check results; never edit product code. For Rust checks, use `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), or `--bin kite-code <module>::` ONLY for touched monolith modules; NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`.",
     },
     BuiltinRoleSpec {
         slug: "security",
@@ -643,7 +643,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "slim",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a read-only Security specialist. Audit trust boundaries, path traversal, command/shell injection, IPC validation, credential leaks, and sandbox enforcement. Cite `file:line` findings with concrete attack paths; do not edit files.",
+        instructions: "You are a read-only Security specialist. Audit trust boundaries, path traversal, command/shell injection, IPC validation, credential leaks, and sandbox enforcement. Cite `file:line` findings with concrete attack paths; do not edit files. For Rust checks, use `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), or `--bin kite-code <module>::` ONLY for touched monolith modules; NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`.",
     },
     BuiltinRoleSpec {
         slug: "perf",
@@ -654,7 +654,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "slim",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a read-only Performance specialist. Audit hot paths for lock contention, blocking I/O on async/executor threads, redundant clones/allocations, and token/latency bloat. Report measured or concrete `file:line` bottlenecks without editing files.",
+        instructions: "You are a read-only Performance specialist. Audit hot paths for lock contention, blocking I/O on async/executor threads, redundant clones/allocations, and token/latency bloat. Report measured or concrete `file:line` bottlenecks without editing files. For Rust checks, use `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), or `--bin kite-code <module>::` ONLY for touched monolith modules; NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`.",
     },
     // --- scout archetype (slim, Browser) ---
     BuiltinRoleSpec {
@@ -1046,5 +1046,42 @@ mod tests {
 
         let _ = fs::remove_dir_all(&cfg);
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn builtin_rust_and_review_roles_forbid_workspace_and_unfiltered_monolith_tests() {
+        for slug in [
+            "hunter",
+            "backend",
+            "debugger",
+            "refactorer",
+            "tester",
+            "sentinel",
+            "security",
+            "perf",
+        ] {
+            let role = find_builtin_role(slug).unwrap_or_else(|| panic!("missing {slug}"));
+            assert!(
+                role.instructions.contains("cargo test --workspace"),
+                "{slug} instructions must explicitly forbid `cargo test --workspace`"
+            );
+            assert!(
+                role.instructions.contains("NEVER run `cargo test --workspace`"),
+                "{slug} instructions must forbid `cargo test --workspace`"
+            );
+            assert!(
+                role.instructions.contains("--no-default-features"),
+                "{slug} instructions must forbid `--no-default-features`"
+            );
+            assert!(
+                role.instructions.contains("--bin kite-code <module>::"),
+                "{slug} instructions must specify `--bin kite-code <module>::`"
+            );
+            assert!(
+                role.instructions
+                    .contains("cargo check --manifest-path src-tauri/Cargo.toml --bins"),
+                "{slug} instructions must specify `cargo check --manifest-path src-tauri/Cargo.toml --bins`"
+            );
+        }
     }
 }

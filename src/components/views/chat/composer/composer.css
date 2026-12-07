@@ -1403,7 +1403,7 @@ html[data-motion='reduce'] .chat-voice-mode-control[data-voice-error='true'] {
   padding: 0 0.75rem 0 0.6875rem;
   min-width: 0;
   max-width: 100%;
-  border-radius: var(--pill-radius, 9999px);
+  border-radius: var(--control-radius, 8px);
   background: var(--vl-primary-bg, var(--vl-surface-raised, var(--chip-fill)));
   border: 1px solid var(--vl-primary-border, var(--vl-stroke));
   border-top-color: var(--vl-primary-border-top, var(--vl-stroke));
@@ -1457,72 +1457,6 @@ html[data-motion='reduce'] .chat-voice-mode-control[data-voice-error='true'] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.kite-voice-status__bars {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 11px;
-  padding-left: 0.25rem;
-  border-left: 1px solid var(--separator, var(--vl-stroke));
-  flex-shrink: 0;
-  color: var(--accent, rgb(92 143 255));
-}
-
-.kite-voice-status[data-tone='listening'] .kite-voice-status__bars {
-  color: var(--status-done, rgb(16 185 129));
-}
-
-.kite-voice-status[data-tone='paused'] .kite-voice-status__bars {
-  color: var(--warning-text, rgb(245 158 11));
-  opacity: 0.72;
-}
-
-.kite-voice-status[data-tone='muted'] .kite-voice-status__bars {
-  color: var(--status-failed, rgb(239 68 68));
-  opacity: 0.36;
-}
-
-.kite-voice-status__bar {
-  width: 2px;
-  height: 6px;
-  border-radius: var(--pill-radius, 9999px);
-  background: currentColor;
-  transform-origin: center;
-}
-
-.kite-voice-status__bar:nth-child(2) {
-  height: 10px;
-}
-
-.kite-voice-status__bar:nth-child(3) {
-  height: 7px;
-}
-
-.kite-voice-status[data-tone='listening'] .kite-voice-status__bar,
-.kite-voice-status[data-tone='speaking'] .kite-voice-status__bar {
-  animation: kite-voice-bar-pulse 1.15s ease-in-out infinite;
-}
-
-.kite-voice-status__bar:nth-child(2) {
-  animation-delay: 0.16s;
-}
-
-.kite-voice-status__bar:nth-child(3) {
-  animation-delay: 0.32s;
-}
-
-@keyframes kite-voice-bar-pulse {
-  0%,
-  100% {
-    transform: scaleY(0.45);
-    opacity: 0.65;
-  }
-  50% {
-    transform: scaleY(1);
-    opacity: 1;
-  }
 }
 
 .kite-voice-status__dot {
@@ -1579,7 +1513,6 @@ html[data-motion='reduce'] .chat-voice-mode-control[data-voice-error='true'] {
 
 @media (prefers-reduced-motion: reduce) {
   .kite-voice-status__dot,
-  .kite-voice-status__bar,
   .kite-voice-ctrl-btn,
   .kite-voice-end-pill {
     animation: none;
@@ -1588,7 +1521,6 @@ html[data-motion='reduce'] .chat-voice-mode-control[data-voice-error='true'] {
 }
 
 html[data-motion='reduce'] .kite-voice-status__dot,
-html[data-motion='reduce'] .kite-voice-status__bar,
 html[data-motion='reduce'] .kite-voice-ctrl-btn,
 html[data-motion='reduce'] .kite-voice-end-pill {
   animation: none;
@@ -1602,6 +1534,15 @@ html[data-motion='reduce'] .kite-voice-end-pill {
   flex-shrink: 0;
 }
 
+.kite-voice-footer-timer {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-secondary, rgb(161 161 170));
+  padding: 0 0.25rem;
+  flex-shrink: 0;
+  user-select: none;
+}
+
 .kite-voice-call-controls__divider {
   width: 1px;
   height: 16px;
@@ -1610,11 +1551,11 @@ html[data-motion='reduce'] .kite-voice-end-pill {
   flex-shrink: 0;
 }
 
-/* Tactile 32px circular mic & speaker toggles matching Kite's primary bevel language */
+/* Tactile 32px mic & speaker toggles matching Kite's control radius */
 .kite-voice-ctrl-btn {
   width: var(--vl-control-md, 32px);
   height: var(--vl-control-md, 32px);
-  border-radius: var(--pill-radius, 9999px);
+  border-radius: var(--control-radius, 8px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1731,107 +1672,19 @@ html[data-motion='reduce'] .kite-voice-end-pill {
     0 2px 6px -2px rgba(15, 23, 42, 0.08);
 }
 
-/* 15. Direction A Sculptural Border-Beam Voice Capsule */
-@property --kite-voice-beam-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
-
-@keyframes kite-voice-beam-spin {
-  to {
-    --kite-voice-beam-angle: 360deg;
-  }
-}
-
+/* 15. Clean Voice Composer Surface */
 .kite-composer-main--voice-active {
-  border-radius: var(--dialog-radius, 14px);
-  background: linear-gradient(
-    180deg,
-    rgba(var(--voice-deep-rgb, 24, 52, 88), 0.22) 0%,
-    rgba(15, 17, 26, 0.72) 100%
-  );
-  -webkit-backdrop-filter: blur(12px) saturate(1.25);
-  backdrop-filter: blur(12px) saturate(1.25);
-  border-color: rgba(var(--voice-core-rgb, 92, 143, 255), 0.24);
-  box-shadow:
-    inset 0 1px 0 rgba(var(--voice-glint-rgb, 180, 225, 255), 0.22),
-    0 22px 48px -20px rgba(0, 0, 0, 0.72),
-    0 0 calc(28px + var(--voice-energy, 0) * 24px) -14px rgba(var(--voice-core-rgb, 92, 143, 255), 0.42);
+  border-radius: var(--card-radius, 12px);
+  border-color: color-mix(in srgb, var(--accent, rgb(92 143 255)) 34%, var(--glass-border));
 }
 
-.kite-composer-main--voice-active::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  padding: 1px;
-  border-radius: inherit;
-  background: conic-gradient(
-    from var(--kite-voice-beam-angle, 0deg),
-    transparent 0deg,
-    rgba(var(--voice-glint-rgb, 180, 225, 255), 0.85) 38deg,
-    rgba(var(--voice-core-rgb, 92, 143, 255), 0.42) 96deg,
-    transparent 165deg,
-    transparent 230deg,
-    rgba(var(--voice-core-rgb, 92, 143, 255), 0.52) 300deg,
-    transparent 360deg
-  );
-  -webkit-mask:
-    linear-gradient(rgb(0 0 0) 0 0) content-box,
-    linear-gradient(rgb(0 0 0) 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(rgb(0 0 0) 0 0) content-box,
-    linear-gradient(rgb(0 0 0) 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-  z-index: 1;
-  animation: kite-voice-beam-spin 9s linear infinite;
-  opacity: 0.82;
-}
-
-.kite-composer-glow-stage[data-voice-state='speaking'] .kite-composer-main--voice-active::before,
-.kite-composer-glow-stage[data-voice-state='listening'] .kite-composer-main--voice-active::before {
-  animation-duration: 5.5s;
-  opacity: 1;
-}
-
-.kite-composer-glow-stage[data-voice-state='idle'] .kite-composer-main--voice-active::before {
-  animation-play-state: paused;
-  opacity: 0.52;
-}
-
-.kite-composer-glow-stage[data-voice-state='muted'] .kite-composer-main--voice-active::before {
-  animation-play-state: paused;
-  opacity: 0.34;
+.kite-composer-glow-stage[data-voice-state='muted'] .kite-composer-main--voice-active {
+  border-color: color-mix(in srgb, var(--status-failed, rgb(239 68 68)) 34%, var(--glass-border));
 }
 
 .kite-composer-main--voice-active .kite-composer-textarea {
   min-height: 44px;
   padding: 0.75rem 1rem 0.25rem;
-}
-
-[data-theme='light'] .kite-composer-main--voice-active {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.78) 0%,
-    rgba(246, 249, 255, 0.88) 100%
-  );
-  border-color: rgba(var(--voice-deep-rgb, 28, 86, 168), 0.2);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.94),
-    0 18px 40px -20px rgba(15, 23, 42, 0.18),
-    0 0 28px -14px rgba(var(--voice-core-rgb, 56, 128, 232), 0.28);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kite-composer-main--voice-active::before {
-    animation: none;
-  }
-}
-
-html[data-motion='reduce'] .kite-composer-main--voice-active::before {
-  animation: none;
 }
 
 .kite-orchestrator-pill-role {

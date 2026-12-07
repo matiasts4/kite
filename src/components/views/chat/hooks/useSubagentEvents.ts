@@ -42,6 +42,11 @@ export type ChatSubagentEventPayload =
       updatedAtUnixMs?: number;
     }
   | {
+      kind: 'subagentItemUpserted';
+      threadId: string;
+      item?: ChatItem;
+    }
+  | {
       kind: 'swarmStateUpdated';
       threadId: string;
       swarmState: SwarmState;
@@ -112,6 +117,41 @@ export function applySubagentEvent(
   payload: ChatSubagentEventPayload
 ): ExtendedChatThread {
   if (!payload || payload.threadId !== thread.id) return thread;
+
+  if (payload.kind === 'subagentItemUpserted' && payload.item) {
+    const incoming = payload.item;
+    const existingItems = Array.isArray(thread.items) ? thread.items : [];
+    const incomingCid = incoming.subagentMeta?.childThreadId?.trim() || '';
+    const incomingSid = incoming.subagentMeta?.subagentId?.trim() || '';
+    const matchIdx = existingItems.findIndex((it) => {
+      if (it.id === incoming.id) return true;
+      const itCid = it.subagentMeta?.childThreadId?.trim() || '';
+      const itSid = it.subagentMeta?.subagentId?.trim() || '';
+      return Boolean(
+        (incomingCid && (itCid === incomingCid || itSid === incomingCid)) ||
+          (incomingSid && (itSid === incomingSid || itCid === incomingSid))
+      );
+    });
+    const nextItems =
+      matchIdx >= 0
+        ? existingItems.map((it, i) =>
+            i === matchIdx
+              ? {
+                  ...it,
+                  ...incoming,
+                  subagentMeta:
+                    it.subagentMeta && incoming.subagentMeta
+                      ? { ...it.subagentMeta, ...incoming.subagentMeta }
+                      : (incoming.subagentMeta ?? it.subagentMeta),
+                }
+              : it
+          )
+        : [...existingItems, incoming];
+    return {
+      ...thread,
+      items: nextItems,
+    };
+  }
 
   if (payload.kind === 'swarmStateUpdated' && payload.swarmState) {
     return {

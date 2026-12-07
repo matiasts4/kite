@@ -1,5 +1,5 @@
 import { createElement, useState } from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SingleThreadPane } from './SingleThreadPane';
 import { toast } from '../../../lib/toast';
@@ -10,7 +10,7 @@ import {
   type DiffPreviewRequest,
 } from '../../../lib/diffPreviewNav';
 import type { ExtendedChatThread } from './types';
-import type { ChatItem } from '../../../types';
+import type { ChatItem, SubagentRun } from '../../../types';
 
 vi.mock('../../../lib/toast', () => ({ toast: { error: vi.fn() } }));
 
@@ -265,6 +265,89 @@ describe('SingleThreadPane component', () => {
       workspaceName: 'Test Workspace',
       focusPaths: ['C:\\Users\\PC\\Desktop\\Proyectos\\Test Workspace\\README.md'],
       selectedPath: 'C:\\Users\\PC\\Desktop\\Proyectos\\Test Workspace\\README.md',
+    });
+
+    consumePendingDiffPreview();
+    window.removeEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, onEvent);
+  });
+
+  it('renders ChangedFilesCard with combined parent and subagent files in SingleThreadPane', () => {
+    const listener = vi.fn();
+    const onEvent = (e: Event) => listener((e as CustomEvent<DiffPreviewRequest>).detail);
+    window.addEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, onEvent);
+
+    const thread = createThread({
+      items: [
+        {
+          id: 'u1',
+          kind: 'user',
+          text: 'Update via subagent',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 100,
+          attachments: [],
+        },
+        {
+          id: 'sub-call-1',
+          kind: 'tool',
+          toolKind: 'subagent',
+          title: 'Frontend Worker',
+          text: '',
+          detail: null,
+          status: 'completed',
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 110,
+          attachments: [],
+          subagentMeta: {
+            subagentId: 'sub-1',
+            childThreadId: 'child-1',
+            action: 'spawn',
+            role: 'Frontend Worker',
+            status: 'completed',
+            stepCount: 2,
+          },
+        },
+      ],
+      subagentRuns: [
+        {
+          subagentId: 'sub-1',
+          parentThreadId: 'thread-1',
+          parentToolCallId: 'sub-call-1',
+          childThreadId: 'child-1',
+          role: 'Frontend Worker',
+          status: 'completed',
+          stepCount: 2,
+          items: [],
+          changedFilesSummary: {
+            filesCount: 2,
+            addedLines: 9,
+            removedLines: 2,
+            paths: ['src/one.ts', 'src/two.ts'],
+            files: [
+              { path: 'src/one.ts', additions: 4, deletions: 1 },
+              { path: 'src/two.ts', additions: 5, deletions: 1 },
+            ],
+          },
+          startedAtUnixMs: 110,
+          updatedAtUnixMs: 150,
+        },
+      ],
+    });
+
+    render(createElement(SingleThreadPane, { thread, ...defaultProps }));
+
+    const card = screen.getByRole('region', { name: '2 changed files' });
+    expect(within(card).getByText('+9')).toBeInTheDocument();
+    expect(within(card).getByText('-2')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Open diff' }));
+    expect(listener).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      workspaceName: 'Test Workspace',
+      focusPaths: ['src/one.ts', 'src/two.ts'],
     });
 
     consumePendingDiffPreview();
@@ -674,7 +757,6 @@ describe('SingleThreadPane component', () => {
 
   it('renders the Kite Voice Stage with interactive living figure, Spanish eyebrow, and quick-action chips when Voice Mode is active on a blank thread', async () => {
     const { voiceSessionStore } = await import('../../../lib/operator/voice/voiceSessionStore');
-    const { saveOperatorConfig } = await import('../../../lib/operator/operatorConfig');
     voiceSessionStore.stopSession();
     const blankThread = createThread({
       id: 'thread-voice-blank',
@@ -696,19 +778,13 @@ describe('SingleThreadPane component', () => {
 
       const hero = screen.getByTestId('thread-voice-hero');
       expect(hero).toHaveAttribute('data-state', 'listening');
-      const liveOrb = within(hero).getByTestId('zed-orb');
-      expect(liveOrb).toHaveAttribute('data-figure', 'plasma-orb');
-      expect(liveOrb).toHaveAttribute('data-state', 'listening');
+      expect(within(hero).queryByTestId('zed-orb')).toBeNull();
+      expect(document.querySelector('.chat-voice-stage__frame')).toBeNull();
+      expect(screen.queryByTestId('voice-stage-atmosphere')).toBeNull();
       expect(screen.getByTestId('thread-voice-eyebrow')).toHaveTextContent('SESIÓN DE VOZ · EN VIVO');
       expect(screen.getByRole('heading', { name: /Listo para coordinar/i })).toBeInTheDocument();
       expect(screen.queryByText(/Zed/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
-
-      // Selecting another figure in operator settings updates Voice Mode centerpiece live
-      act(() => {
-        saveOperatorConfig({ persona: { figure: 'silk-wave' } });
-      });
-      expect(within(hero).getByTestId('zed-orb')).toHaveAttribute('data-figure', 'silk-wave');
 
       // Quick-action chips render semantic leading icon + trailing arrow cue and trigger voice turn cleanly (S3)
       const quickPrompts = screen.getByTestId('thread-voice-quick-prompts');
@@ -728,9 +804,9 @@ describe('SingleThreadPane component', () => {
         );
       });
 
-      // Wait for transient liveVoiceTurn to settle and draft Voice Stage to reappear, then click the live orb
-      const remountedHero = await screen.findByTestId('thread-voice-hero');
-      fireEvent.click(within(remountedHero).getByTestId('zed-orb'));
+      // Wait for transient liveVoiceTurn to settle and draft Voice Stage to reappear, then mute mic via footer control
+      await screen.findByTestId('thread-voice-hero');
+      fireEvent.click(screen.getByLabelText('Silenciar micrófono'));
       expect(screen.getByTestId('thread-voice-hero')).toHaveAttribute('data-state', 'muted');
       expect(screen.getByTestId('thread-voice-eyebrow')).toHaveTextContent('MICRÓFONO EN PAUSA');
       expect(screen.getByRole('heading', { name: 'Micrófono en pausa' })).toBeInTheDocument();
@@ -1469,6 +1545,236 @@ describe('threadTurnHelpers', () => {
       },
     ]);
     expect(extractUserPromptHistory(items)).toEqual(['Inspect and update readme']);
+  });
+
+  it('changedFilesForTurn aggregates current-turn subagent edits, deduplicates worktree paths, and skips prior-turn runs', () => {
+    const items: ChatItem[] = [
+      {
+        id: 'u1',
+        kind: 'user',
+        text: 'Turn 1',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 100,
+        attachments: [],
+      },
+      {
+        id: 'sub-call-old',
+        kind: 'tool',
+        toolKind: 'subagent',
+        title: 'Explorer',
+        text: '',
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 110,
+        attachments: [],
+        subagentMeta: {
+          subagentId: 'sub-old',
+          childThreadId: 'child-old',
+          action: 'spawn',
+          role: 'Explorer',
+          status: 'completed',
+          stepCount: 1,
+        },
+      },
+      {
+        id: 'u2',
+        kind: 'user',
+        text: 'Turn 2',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 200,
+        attachments: [],
+      },
+      {
+        id: 'parent-edit',
+        kind: 'tool',
+        toolKind: 'edit',
+        filePath: 'C:\\Users\\PC\\Desktop\\Proyectos\\Test Workspace\\src\\shared.ts',
+        addedLines: 4,
+        removedLines: 1,
+        text: '',
+        title: 'Edit shared.ts',
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 210,
+        attachments: [],
+      },
+      {
+        id: 'sub-call-cur',
+        kind: 'tool',
+        toolKind: 'subagent',
+        title: 'Builder',
+        text: '',
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 220,
+        attachments: [],
+        subagentMeta: {
+          subagentId: 'sub-cur',
+          childThreadId: 'child-cur',
+          action: 'spawn',
+          role: 'Builder',
+          status: 'completed',
+          stepCount: 2,
+        },
+      },
+    ];
+
+    const subagentRuns: SubagentRun[] = [
+      {
+        subagentId: 'sub-old',
+        parentThreadId: 'thread-1',
+        parentToolCallId: 'sub-call-old',
+        childThreadId: 'child-old',
+        role: 'Explorer',
+        status: 'completed',
+        stepCount: 1,
+        items: [],
+        changedFilesSummary: {
+          filesCount: 1,
+          addedLines: 99,
+          removedLines: 10,
+          paths: ['src/stale.ts'],
+          files: [{ path: 'src/stale.ts', additions: 99, deletions: 10 }],
+        },
+        startedAtUnixMs: 110,
+        updatedAtUnixMs: 150,
+      },
+      {
+        subagentId: 'sub-cur',
+        parentThreadId: 'thread-1',
+        parentToolCallId: 'sub-call-cur',
+        childThreadId: 'child-cur',
+        role: 'Builder',
+        status: 'completed',
+        stepCount: 2,
+        items: [],
+        changedFilesSummary: {
+          filesCount: 2,
+          addedLines: 8,
+          removedLines: 2,
+          paths: [
+            'C:\\Users\\PC\\Desktop\\Proyectos\\Test Workspace\\.kite\\worktrees\\subagent-abc\\src\\shared.ts',
+            'src/subagent-only.ts',
+          ],
+          files: [
+            {
+              path: 'C:\\Users\\PC\\Desktop\\Proyectos\\Test Workspace\\.kite\\worktrees\\subagent-abc\\src\\shared.ts',
+              additions: 3,
+              deletions: 2,
+            },
+            { path: 'src/subagent-only.ts', additions: 5, deletions: 0 },
+          ],
+        },
+        startedAtUnixMs: 220,
+        updatedAtUnixMs: 260,
+      },
+      {
+        subagentId: 'sub-inline-swarm',
+        parentThreadId: 'thread-1',
+        parentToolCallId: 'dispatch-subagent-swarm-1',
+        childThreadId: 'child-swarm-1',
+        role: 'Worker',
+        status: 'completed',
+        stepCount: 1,
+        items: [
+          {
+            id: 'sw-edit-1',
+            kind: 'tool',
+            toolKind: 'fileChange',
+            filePath: 'src/swarm-only.ts',
+            addedLines: 6,
+            removedLines: 1,
+            text: '',
+            title: 'Edit swarm-only.ts',
+            detail: null,
+            status: 'completed',
+            streaming: false,
+            exitCode: null,
+            createdAtUnixMs: 240,
+            attachments: [],
+          },
+        ],
+        startedAtUnixMs: 230,
+        updatedAtUnixMs: 250,
+      },
+    ];
+
+    expect(
+      changedFilesForTurn(items, { subagentRuns, workspaceName: 'Test Workspace' })
+    ).toEqual([
+      {
+        path: 'C:\\Users\\PC\\Desktop\\Proyectos\\Test Workspace\\src\\shared.ts',
+        additions: 7,
+        deletions: 3,
+      },
+      {
+        path: 'src/subagent-only.ts',
+        additions: 5,
+        deletions: 0,
+      },
+      {
+        path: 'src/swarm-only.ts',
+        additions: 6,
+        deletions: 1,
+      },
+    ]);
+
+    // Legacy summary fallback (paths without files[]) and start === 0 (no prior user messages)
+    const legacyRuns: SubagentRun[] = [
+      {
+        subagentId: 'sub-legacy-single',
+        parentThreadId: 'thread-1',
+        parentToolCallId: 'c1',
+        role: 'Worker',
+        status: 'completed',
+        stepCount: 1,
+        items: [],
+        changedFilesSummary: {
+          filesCount: 1,
+          addedLines: 11,
+          removedLines: 4,
+          paths: ['src/legacySingle.ts'],
+        },
+        startedAtUnixMs: 10,
+        updatedAtUnixMs: 20,
+      },
+      {
+        subagentId: 'sub-legacy-multi',
+        parentThreadId: 'thread-1',
+        parentToolCallId: 'c2',
+        role: 'Worker 2',
+        status: 'completed',
+        stepCount: 1,
+        items: [],
+        changedFilesSummary: {
+          filesCount: 2,
+          addedLines: 8,
+          removedLines: 2,
+          paths: ['src/legacyA.ts', 'src/legacyB.ts'],
+        },
+        startedAtUnixMs: 12,
+        updatedAtUnixMs: 22,
+      },
+    ];
+    expect(changedFilesForTurn([], { subagentRuns: legacyRuns })).toEqual([
+      { path: 'src/legacySingle.ts', additions: 11, deletions: 4 },
+      { path: 'src/legacyA.ts', additions: 0, deletions: 0 },
+      { path: 'src/legacyB.ts', additions: 0, deletions: 0 },
+    ]);
   });
 
   it('renders AgentReflectionCard with Save to memory and Dismiss actions', async () => {

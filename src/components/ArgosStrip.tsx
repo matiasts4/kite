@@ -46,6 +46,7 @@ import {
   type Pcm24kPlayer,
 } from '../lib/operator/voice/pcm24kPlayer';
 import { RealtimeVoiceBridge } from '../lib/operator/voice/realtimeBridge';
+import type { ActionReceipt } from '../lib/operator/contract';
 import {
   buildRealtimeSessionInstructions,
   describeRealtimeFallbackReasonEs,
@@ -67,6 +68,10 @@ import {
   startSubagentReturnWatcher,
   hasActiveTrackedSubagents,
 } from '../lib/operator/subagentReturnWatcher';
+import {
+  startDelegatedThreadWatcher,
+  hasActiveTrackedDelegatedThreads,
+} from '../lib/operator/delegatedThreadWatcher';
 import { startExternalWorkStatusWatcher } from '../lib/operator/workStatusWatcher';
 import { getTurnTrace, type TraceEvent } from '../lib/operator/trace/trace';
 import { isTerminalTarget } from '../lib/shortcuts/useGlobalShortcuts';
@@ -566,6 +571,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     userPrompt: string;
     createdAt: number;
     replyAcc: string;
+    receipts: ActionReceipt[];
   } | null>(null);
   const autoSleepGuardRef = useRef<VoiceInactivityAutoSleepGuard | null>(null);
   const reconnectPulseStopRef = useRef<(() => void) | null>(null);
@@ -803,7 +809,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             turnBusyRef.current ||
               speakingTtsRef.current ||
               voiceRef.current.isTranscribing ||
-              hasActiveTrackedSubagents()
+              hasActiveTrackedSubagents() ||
+              hasActiveTrackedDelegatedThreads()
           ),
         onTimeout: () => {
           if (!realtimeActiveRef.current) return;
@@ -975,14 +982,15 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           scheduleRealtimeSpeechDuckRelease(120);
           const activeRt = realtimeActiveTurnRef.current;
           const boundTid = voiceSessionStore.getSnapshot().boundThreadId;
-          if (activeRt && boundTid && activeRt.replyAcc.trim()) {
+          if (activeRt && boundTid && (activeRt.replyAcc.trim() || activeRt.receipts.length > 0)) {
             voiceSessionStore.addThreadVoiceTurn(boundTid, {
               turnId: activeRt.turnId,
               userPrompt: activeRt.userPrompt,
               source: 'voz',
               strategy: 'realtime',
               overallSuccess: true,
-              reply: activeRt.replyAcc.trim(),
+              ...(activeRt.receipts.length > 0 ? { receipts: activeRt.receipts } : {}),
+              ...(activeRt.replyAcc.trim() ? { reply: activeRt.replyAcc.trim() } : {}),
               createdAt: activeRt.createdAt,
               completedAt: Math.max(activeRt.createdAt + 1, Date.now()),
             });
@@ -1028,6 +1036,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                 userPrompt: fullText,
                 createdAt,
                 replyAcc: '',
+                receipts: [],
               };
               voiceSessionStore.addThreadVoiceTurn(snap.boundThreadId, {
                 turnId,
@@ -1039,6 +1048,34 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             }
           }
         }
+      },
+      onToolExecuted: (ev) => {
+        const incoming = ev.receipts ?? [];
+        if (incoming.length === 0) return;
+        const boundTid = voiceSessionStore.getSnapshot().boundThreadId;
+        if (!boundTid) return;
+        const now = Date.now();
+        if (!realtimeActiveTurnRef.current) {
+          realtimeActiveTurnRef.current = {
+            turnId: `rt-tool-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            userPrompt: '',
+            createdAt: now,
+            replyAcc: '',
+            receipts: [],
+          };
+        }
+        const activeRt = realtimeActiveTurnRef.current;
+        activeRt.receipts = [...activeRt.receipts, ...incoming];
+        voiceSessionStore.addThreadVoiceTurn(boundTid, {
+          turnId: activeRt.turnId,
+          userPrompt: activeRt.userPrompt,
+          source: 'voz',
+          strategy: 'realtime',
+          overallSuccess: ev.ok,
+          receipts: activeRt.receipts,
+          ...(activeRt.replyAcc.trim() ? { reply: activeRt.replyAcc.trim() } : {}),
+          createdAt: activeRt.createdAt,
+        });
       },
       onStatusError: (errMsg) => {
         clearRealtimeDuckTimer();
@@ -1175,6 +1212,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             userPrompt: text,
             createdAt: startedAt,
             replyAcc: '',
+            receipts: [],
           };
           return;
         }
@@ -1511,6 +1549,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       speak: speakProactiveInSession,
       isVoiceSessionOpen: isVoiceOpen,
     });
+    const stopDelegatedThreadWatcher = startDelegatedThreadWatcher({
+      speak: speakProactiveInSession,
+      isVoiceSessionOpen: isVoiceOpen,
+    });
     const stopTerminalWatcher = startProactiveAgentWatcher({
       isVoiceSessionOpen: isVoiceOpen,
       sessionSpeak: speakProactiveInSession,
@@ -1524,6 +1566,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     });
     return () => {
       stopSubagentWatcher();
+      stopDelegatedThreadWatcher();
       stopTerminalWatcher();
       stopWorkWatcher();
     };

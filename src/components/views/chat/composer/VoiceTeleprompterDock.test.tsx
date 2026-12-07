@@ -66,6 +66,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
       <VoiceTeleprompterDock
         open={true}
         lines={[]}
+        statusHint="Conectando con el servicio de voz…"
         playbackSpeed={1}
         onChangePlaybackSpeed={vi.fn()}
       />,
@@ -75,13 +76,14 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(dock).toBeInTheDocument();
     expect(dock).toHaveAttribute('data-collapsed', 'false');
     expect(screen.getByTestId('live-docked-scroll')).toHaveTextContent(
-      'Escuchando. Habla cuando quieras.',
+      'Conectando con el servicio de voz…',
     );
 
     rerender(
       <VoiceTeleprompterDock
         open={false}
         lines={[]}
+        statusHint="Conectando con el servicio de voz…"
         playbackSpeed={1}
         onChangePlaybackSpeed={vi.fn()}
       />,
@@ -109,6 +111,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     const { rerender } = render(
       <VoiceTeleprompterDock
         open={true}
+        isThinking={true}
         lines={[]}
         playbackSpeed={1}
         onChangePlaybackSpeed={vi.fn()}
@@ -121,6 +124,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     rerender(
       <VoiceTeleprompterDock
         open={false}
+        isThinking={true}
         lines={[]}
         playbackSpeed={1}
         onChangePlaybackSpeed={vi.fn()}
@@ -130,21 +134,21 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(screen.queryByTestId('voice-teleprompter-dock')).not.toBeInTheDocument();
   });
 
-  it('toggles collapse state via VoiceCallBar button and resizes scroll area via ResizeObserver', () => {
+  it('resizes scroll area via ResizeObserver without VoiceCallBar header', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
 
     render(
       <VoiceTeleprompterDock
         open={true}
+        isThinking={true}
         lines={[]}
         playbackSpeed={1}
         onChangePlaybackSpeed={vi.fn()}
       />,
     );
 
-    const dock = screen.getByTestId('voice-teleprompter-dock');
     const scrollEl = screen.getByTestId('live-docked-scroll');
-    const collapseBtn = screen.getByTestId('voice-teleprompter-collapse');
+    expect(screen.queryByTestId('voice-teleprompter-collapse')).toBeNull();
 
     // Initial min height 96px (compact T4 studio dock floor, accounting for 24px scroll padding)
     expect(scrollEl.style.height).toBe('96px');
@@ -180,14 +184,6 @@ describe('VoiceTeleprompterDock (S2)', () => {
       }
     });
     expect(scrollEl.style.height).toBe('240px');
-
-    fireEvent.click(collapseBtn);
-    expect(dock).toHaveAttribute('data-collapsed', 'true');
-    expect(collapseBtn).toHaveAttribute('aria-expanded', 'false');
-
-    fireEvent.click(collapseBtn);
-    expect(dock).toHaveAttribute('data-collapsed', 'false');
-    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('handles user turn 700ms post-speech fade into Pensando and cross-fades to agent reply', () => {
@@ -483,7 +479,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(screen.getByTestId('live-agent-turn').querySelectorAll('.kite-voice-teleprompter__word--spoken')).toHaveLength(3);
   });
 
-  it('renders agent-only mic hint, transcribing, and Thinking states without duplicating user speech', () => {
+  it('stays hidden when idle listening and renders transcribing and Thinking states without duplicating user speech', () => {
     const { rerender } = render(
       <VoiceTeleprompterDock
         open={true}
@@ -497,47 +493,8 @@ describe('VoiceTeleprompterDock (S2)', () => {
       />,
     );
 
-    const dock = screen.getByTestId('voice-teleprompter-dock');
-    // Stays calm during startup settle before committing to sustained user speech
-    expect(screen.getByText('Escuchando. Habla cuando quieras.')).toBeInTheDocument();
-    expect(screen.getByTestId('live-turn-speaker')).toHaveTextContent('Argos');
-
-    act(() => {
-      vi.advanceTimersByTime(400);
-    });
-
-    expect(dock).toHaveAttribute('data-speaker', 'you');
-    expect(screen.getByText('Escuchando tu voz…')).toBeInTheDocument();
-    // Agent-only box speaker badge stays stably Argos when showUserTurns is disabled
-    expect(screen.getByTestId('live-turn-speaker')).toHaveTextContent('Argos');
-
-    // Default showUserTurns=false keeps spoken user text strictly inside the bottom composer input
-    rerender(
-      <VoiceTeleprompterDock
-        open={true}
-        isListening={true}
-        isTranscribing={true}
-        micMuted={false}
-        micLevel={0.18}
-        lines={[
-          {
-            seq: 200,
-            kind: 'user',
-            text: 'Abre el panel',
-            interim: true,
-            timeMs: Date.now(),
-          },
-        ]}
-        playbackSpeed={1}
-        onChangePlaybackSpeed={vi.fn()}
-        getAudioTime={() => 0}
-      />,
-    );
-
-    expect(screen.queryByTestId('live-user-turn')).toBeNull();
-    expect(screen.queryByTestId('live-user-echo')).toBeNull();
-    expect(screen.getByText('Escuchando tu voz…')).toBeInTheDocument();
-    expect(screen.getByTestId('voice-teleprompter-dock')).toHaveAttribute('data-speaker', 'you');
+    // Idle listening renders null so it never competes with VoiceModeFooterBar
+    expect(screen.queryByTestId('voice-teleprompter-dock')).toBeNull();
 
     // Waiting on post-capture STT shows live-transcribing-turn without user text echo
     rerender(
@@ -612,8 +569,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(echo).toHaveTextContent('Abre el panel de agentes');
   });
 
-  it('eliminates startup idle-copy flicker across rapid micLevel spikes and holds active speech smoothly', () => {
-    const observedIdleTexts: string[] = [];
+  it('stays hidden across rapid micLevel spikes while idle listening (zero VoiceWaveRibbon flicker)', () => {
     const { rerender } = render(
       <VoiceTeleprompterDock
         open={true}
@@ -626,10 +582,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
       />,
     );
 
-    const readIdleText = () =>
-      document.querySelector('.kite-voice-teleprompter__idle')?.textContent ?? '';
-
-    observedIdleTexts.push(readIdleText());
+    expect(screen.queryByTestId('voice-teleprompter-dock')).toBeNull();
 
     // Simulate 12 rapid AGC/noise oscillations (0.14 <-> 0.02 every 150ms across 1.8s)
     for (let step = 0; step < 12; step += 1) {
@@ -648,52 +601,9 @@ describe('VoiceTeleprompterDock (S2)', () => {
       act(() => {
         vi.advanceTimersByTime(150);
       });
-      observedIdleTexts.push(readIdleText());
+      expect(screen.queryByTestId('voice-teleprompter-dock')).toBeNull();
+      expect(screen.queryByTestId('voice-wave-ribbon')).toBeNull();
     }
-
-    const distinctAtStartup = new Set(observedIdleTexts);
-    expect(Array.from(distinctAtStartup)).toEqual(['Escuchando. Habla cuando quieras.']);
-    expect(screen.getByTestId('live-turn-speaker')).toHaveTextContent('Argos');
-
-    // Sustained speech (0.16 >= enter threshold for 300ms after startup settle) switches cleanly once
-    rerender(
-      <VoiceTeleprompterDock
-        open={true}
-        isListening={true}
-        micMuted={false}
-        micLevel={0.16}
-        lines={[]}
-        playbackSpeed={1}
-        onChangePlaybackSpeed={vi.fn()}
-      />,
-    );
-    act(() => {
-      vi.advanceTimersByTime(280);
-    });
-    expect(readIdleText()).toBe('Escuchando tu voz…');
-
-    // Brief 800ms pause keeps Escuchando tu voz… without dropping back prematurely
-    rerender(
-      <VoiceTeleprompterDock
-        open={true}
-        isListening={true}
-        micMuted={false}
-        micLevel={0.02}
-        lines={[]}
-        playbackSpeed={1}
-        onChangePlaybackSpeed={vi.fn()}
-      />,
-    );
-    act(() => {
-      vi.advanceTimersByTime(800);
-    });
-    expect(readIdleText()).toBe('Escuchando tu voz…');
-
-    // Completing the 1600ms hold transitions calmly back to idle prompt
-    act(() => {
-      vi.advanceTimersByTime(800);
-    });
-    expect(readIdleText()).toBe('Escuchando. Habla cuando quieras.');
   });
 
   it('T18: stops scheduling requestAnimationFrame once spoken line finishes and scroll is settled', () => {

@@ -29,7 +29,7 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
     const statusPill = screen.getByTestId('voice-live-status-pill');
     expect(statusPill).toHaveTextContent('Escuchando en vivo');
     expect(statusPill).toHaveAttribute('data-tone', 'listening');
-    expect(statusPill.querySelectorAll('.kite-voice-status__bar')).toHaveLength(3);
+    expect(statusPill.querySelector('.kite-voice-status__bars')).toBeNull();
   });
 
   it('reuses the standard composer footer geometry (S7)', () => {
@@ -114,17 +114,15 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
 
     const statusPill = screen.getByTestId('voice-live-status-pill');
     const statusText = statusPill.querySelector('.kite-voice-status__text');
-    const statusBars = statusPill.querySelector('.kite-voice-status__bars');
     expect(statusText).not.toBeNull();
-    expect(statusBars).not.toBeNull();
-    expect(Boolean(statusText!.compareDocumentPosition(statusBars!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(statusPill.querySelector('.kite-voice-status__bars')).toBeNull();
 
     fireEvent.click(endBtn);
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(voiceSessionStore.getSnapshot().phase).toBe('inactive');
   });
 
-  it('dynamically swaps call controls to Send button when draft text is present (S3)', () => {
+  it('keeps call controls visible alongside Send button when draft text is present (S2)', () => {
     const onSend = vi.fn();
 
     const { rerender } = render(
@@ -148,13 +146,33 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
       />
     );
 
-    // Call controls swapped for primary Send button
-    expect(screen.queryByTestId('voice-call-controls')).not.toBeInTheDocument();
+    // Call controls remain visible alongside primary Send button
+    expect(screen.getByTestId('voice-call-controls')).toBeInTheDocument();
+    expect(screen.getByLabelText('Finalizar sesión de voz')).toBeInTheDocument();
     const sendBtn = screen.getByLabelText('Enviar a la sesión de voz');
     expect(sendBtn).toBeInTheDocument();
 
     fireEvent.click(sendBtn);
     expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders optional tabular call timer when startedAt is provided (S2)', () => {
+    voiceSessionStore.startSession('thread-test-1', 'thread');
+    const startedAt = Date.now() - 65_000;
+
+    render(
+      <VoiceModeFooterBar
+        threadId="thread-test-1"
+        hasDraftText={false}
+        startedAt={startedAt}
+        playbackSpeed={1.25}
+        onChangePlaybackSpeed={vi.fn()}
+      />
+    );
+
+    const timer = screen.getByTestId('voice-footer-timer');
+    expect(timer).toHaveTextContent('01:05');
+    expect(screen.getByRole('button', { name: /Velocidad de reproducción/i })).toHaveTextContent('1.25x');
   });
 
   it('shows truthful confirmation, hands-free reply, and mic-preparing states (S1.3, S3.4)', () => {

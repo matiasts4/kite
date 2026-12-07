@@ -15,6 +15,7 @@ import {
   flushPendingVoiceTranscriptTail,
   liveVoiceStageItem,
   mergeTimeline,
+  projectUnmatchedVoiceSubagentRuns,
   voiceTurnsToChatItems,
 } from './voiceTranscript';
 import { VoiceTeleprompterDock } from './composer/VoiceTeleprompterDock';
@@ -62,18 +63,10 @@ import { TurnActivityStatus } from './TurnActivityStatus';
 import { ChatComposer } from './ChatComposer';
 import { ConsultativeDraftCard } from './ConsultativeDraftCard';
 import { ThemeHeroFigure } from '../../theme/ThemeHeroFigure';
-import { ZedOrb, type ZedOrbState } from '../../ZedOrb';
 import {
   loadOperatorConfig,
   saveOperatorConfig,
-  sanitizeZedFigure,
-  type ZedFigureId,
 } from '../../../lib/operator/operatorConfig';
-import {
-  getVoicePalette,
-  normalizeVoiceRgb,
-} from '../../../lib/operator/config/voicePalettes';
-import type { VoiceGlowPalette } from './composer/composerVoiceGlowShader';
 import { SessionLifecycleBar } from './SessionLifecycleBar';
 import { declarationFromCatalog } from './driverDeclaration';
 import { getSavedSelectedModel, getSavedSelectedAgent } from './modelPersistence';
@@ -537,8 +530,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const branchState = useThreadBranches({ workspaceId: activeWsId });
 
   const paneRef = useRef<HTMLElement>(null);
-  const threadMainRef = useRef<HTMLDivElement>(null);
-  const voiceStageRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const contextReduceMotion = useReduceMotion();
   const reduceMotion = contextReduceMotion || prefersReducedMotion();
@@ -834,31 +825,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     (voice.phase === 'active' || voice.phase === 'starting') &&
     (voice.boundThreadId === thread.id || (voice.activeSurface === 'thread' && !voice.boundThreadId));
 
-  const [voiceFigure, setVoiceFigure] = useState<ZedFigureId>(() =>
-    sanitizeZedFigure(loadOperatorConfig().persona?.figure)
-  );
-  const [voiceRgbPalette, setVoiceRgbPalette] = useState(() =>
-    getVoicePalette(loadOperatorConfig().persona?.voice).palette
-  );
-  const voicePalette: VoiceGlowPalette = normalizeVoiceRgb(voiceRgbPalette);
-
-  useEffect(() => {
-    const syncPersona = (event?: Event) => {
-      const detail = (
-        event as CustomEvent<{ persona?: { figure?: string; voice?: string } }> | undefined
-      )?.detail;
-      const cfg = loadOperatorConfig().persona;
-      setVoiceFigure(sanitizeZedFigure(detail?.persona?.figure ?? cfg?.figure));
-      setVoiceRgbPalette(getVoicePalette(detail?.persona?.voice ?? cfg?.voice).palette);
-    };
-    window.addEventListener('kite:operator-config-updated', syncPersona);
-    window.addEventListener('kite:operator-config-changed', syncPersona);
-    return () => {
-      window.removeEventListener('kite:operator-config-updated', syncPersona);
-      window.removeEventListener('kite:operator-config-changed', syncPersona);
-    };
-  }, []);
-
   const voiceHeroState: 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'muted' = voice.micMuted
     ? 'muted'
     : voice.isSpeaking || voice.activeTurnStage === 'speaking'
@@ -870,53 +836,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     : voice.isTranscribing
     ? 'transcribing'
     : 'listening';
-
-  useEffect(() => {
-    if (!isVoiceActiveHere) return;
-    let lastUpdatedAt = 0;
-    let lastMainLevel = -1;
-    let lastMicLevel = -1;
-
-    const applyAudioLevels = (force = false) => {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (!force && now - lastUpdatedAt < 80) return;
-      const { mic, speaker } = voiceSessionStore.getAudioLevels();
-      const maxLevel = Math.max(mic, speaker);
-      if (force || Math.abs(maxLevel - lastMainLevel) >= 0.04) {
-        threadMainRef.current?.style.setProperty('--voice-level', String(maxLevel));
-        lastMainLevel = maxLevel;
-        lastUpdatedAt = now;
-      }
-      if (force || Math.abs(mic - lastMicLevel) >= 0.04) {
-        voiceStageRef.current?.style.setProperty('--voice-level', String(mic));
-        lastMicLevel = mic;
-        lastUpdatedAt = now;
-      }
-    };
-
-    applyAudioLevels(true);
-    return voiceSessionStore.subscribeAudioLevels(() => {
-      applyAudioLevels(false);
-    });
-  }, [isVoiceActiveHere]);
-
-  const voiceStageStyle = isVoiceActiveHere
-    ? ({
-        '--voice-deep-rgb': voiceRgbPalette.deep.join(', '),
-        '--voice-core-rgb': voiceRgbPalette.core.join(', '),
-        '--voice-glint-rgb': voiceRgbPalette.glint.join(', '),
-        '--voice-level': '0',
-      } as React.CSSProperties)
-    : undefined;
-
-  const voiceOrbState: ZedOrbState =
-    voiceHeroState === 'muted'
-      ? 'muted'
-      : voiceHeroState === 'speaking'
-      ? 'speaking'
-      : voiceHeroState === 'thinking' || voiceHeroState === 'transcribing'
-      ? 'thinking'
-      : 'listening';
 
   const voiceEyebrowLabel =
     voiceHeroState === 'muted'
@@ -959,8 +878,16 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       }
     }
     const merged = mergeTimeline(transcriptItems, projected);
-    return liveVoiceTurn ? [...merged, liveVoiceStageItem(liveVoiceTurn)] : merged;
-  }, [transcriptItems, voiceTurns, liveVoiceTurn, isVoiceActiveHere, voiceSessionEndedAt, thread.id, latestThreadReceipt]);
+    const withVoiceRuns =
+      isVoiceActiveHere || voiceTurns.length > 0
+        ? projectUnmatchedVoiceSubagentRuns(
+            merged,
+            dedupeSubagentRuns(thread.subagentRuns),
+            Array.isArray(thread.items) ? thread.items : undefined
+          )
+        : merged;
+    return liveVoiceTurn ? [...withVoiceRuns, liveVoiceStageItem(liveVoiceTurn)] : withVoiceRuns;
+  }, [transcriptItems, voiceTurns, liveVoiceTurn, isVoiceActiveHere, voiceSessionEndedAt, thread.id, thread.subagentRuns, thread.items, latestThreadReceipt]);
 
   const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<number>(() =>
     clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1)
@@ -1016,7 +943,16 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const startVoiceMode = useCallback(async () => {
     const isBlank = transcriptItems.length === 0 && voiceTurns.length === 0 && !running;
     if (isBlank) {
-      voiceSessionStore.startSession(thread.id, 'thread');
+      let targetId = thread.id;
+      if (isEphemeralDraftId(targetId) && onEnsurePersistedThread) {
+        try {
+          const persistedId = await onEnsurePersistedThread(targetId);
+          if (persistedId) targetId = persistedId;
+        } catch (err) {
+          console.warn('[SingleThreadPane] Could not persist draft voice thread:', err);
+        }
+      }
+      voiceSessionStore.startSession(targetId, 'thread');
       return;
     }
     let targetId: string | null = thread.id;
@@ -1026,13 +962,21 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     } catch (err) {
       console.warn('[SingleThreadPane] Could not open a new voice thread:', err);
     }
+    if (targetId && isEphemeralDraftId(targetId) && onEnsurePersistedThread) {
+      try {
+        const persistedId = await onEnsurePersistedThread(targetId);
+        if (persistedId) targetId = persistedId;
+      } catch (err) {
+        console.warn('[SingleThreadPane] Could not persist new voice thread:', err);
+      }
+    }
     voiceSessionStore.startSession(targetId, 'thread');
     if (targetId && targetId !== thread.id && !isEphemeralDraftId(targetId)) {
       void renameChatThread(targetId, 'Sesión de voz', 'provisional')
         .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
         .catch((err) => console.warn('[SingleThreadPane] Voice rename failed:', err));
     }
-  }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread]);
+  }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread, onEnsurePersistedThread]);
 
   const isDraft = timelineItems.length === 0 && !running;
   const [toolVisibility, setToolVisibility] = useState<ToolVisibilityMode>(() => readToolVisibility());
@@ -1293,8 +1237,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     setDismissedReflectionNote(note);
   }, []);
   const composerChangedFilesProps = React.useMemo(
-    () => buildComposerChangedFilesProps(transcriptItems, activeWsId, effectiveWorkspaceName),
-    [transcriptItems, activeWsId, effectiveWorkspaceName]
+    () =>
+      buildComposerChangedFilesProps(
+        timelineItems,
+        activeWsId,
+        effectiveWorkspaceName,
+        thread.subagentRuns,
+      ),
+    [timelineItems, activeWsId, effectiveWorkspaceName, thread.subagentRuns]
   );
   const workspaceOptions = React.useMemo(
     () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || 'Workspace' })),
@@ -1360,24 +1310,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       {/* Frame containing Main Transcript */}
       <div className="chat-thread-frame">
         <div
-          ref={threadMainRef}
           className={`chat-thread-main${isVoiceActiveHere ? ' chat-thread-main--voice-active' : ''}`}
           data-voice-stage={isVoiceActiveHere ? 'true' : undefined}
           data-voice-stage-state={isVoiceActiveHere ? voiceHeroState : undefined}
-          style={voiceStageStyle}
         >
-          {isVoiceActiveHere ? (
-            <div
-              className="chat-voice-atmosphere"
-              data-testid="voice-stage-atmosphere"
-              data-state={voiceHeroState}
-              aria-hidden="true"
-            >
-              <div className="chat-voice-atmosphere__aurora" />
-              <div className="chat-voice-atmosphere__grid" />
-              <div className="chat-voice-atmosphere__vignette" />
-            </div>
-          ) : null}
           <div
             className={`chat-thread-layout${isDraft ? ' chat-thread-layout--draft' : ''}${
               isDraft && isVoiceActiveHere ? ' chat-thread-layout--voice-draft' : ''
@@ -1473,41 +1409,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                 >
                 {isVoiceActiveHere ? (
                   <div
-                    ref={voiceStageRef}
                     className="chat-voice-stage"
                     data-testid="thread-voice-hero"
                     data-state={voiceHeroState}
-                    style={{ '--voice-level': '0' } as React.CSSProperties}
                   >
-                    <div className="chat-voice-stage__frame">
-                      <span className="chat-voice-stage__halo" aria-hidden="true" />
-                      <span className="chat-voice-stage__orbit" aria-hidden="true" />
-                      <span className="chat-voice-stage__sonar" aria-hidden="true" />
-                      <span
-                        className="chat-voice-stage__sonar chat-voice-stage__sonar--delayed"
-                        aria-hidden="true"
-                      />
-                      <span className="chat-voice-stage__reticle" aria-hidden="true" />
-                      <ZedOrb
-                        figure={voiceFigure}
-                        state={voiceOrbState}
-                        size={128}
-                        level={0}
-                        getLevel={() => voiceSessionStore.getAudioLevels().mic}
-                        interactive={true}
-                        onClick={() => voice.toggleMicMuted()}
-                        title={
-                          voice.micMuted
-                            ? 'Haz clic para reactivar el micrófono'
-                            : 'Haz clic para pausar el micrófono'
-                        }
-                        ariaLabel={
-                          voice.micMuted
-                            ? 'Reactivar micrófono de la sesión de voz'
-                            : 'Pausar micrófono de la sesión de voz'
-                        }
-                      />
-                    </div>
                     <span
                       className="chat-voice-stage__eyebrow"
                       data-testid="thread-voice-eyebrow"
@@ -1743,7 +1648,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               getMicLevel={() => voiceSessionStore.getAudioLevels().mic}
               getSpeakerLevel={() => voiceSessionStore.getAudioLevels().speaker}
               subscribeAudioLevels={(cb) => voiceSessionStore.subscribeAudioLevels(cb)}
-              voicePalette={voicePalette}
               startedAt={voice.startedAt}
               linkPhase={voice.phase === 'starting' ? 'connecting' : undefined}
               micPrompt={Boolean(voice.micFlatlined)}
@@ -1775,7 +1679,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
             ) : null}
 
             <ChatComposer
-              hideVoiceFooterSpeedControl={true}
               threadId={thread.id}
               threadItems={transcriptItems}
               conversationStarted={!isDraft || queuedRuns.length > 0}

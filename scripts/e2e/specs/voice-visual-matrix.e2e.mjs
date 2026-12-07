@@ -59,7 +59,6 @@ async function assertVoiceViewportBounds(page, label) {
     const dock = checkEl('[data-testid="voice-teleprompter-dock"]', 'TeleprompterDock');
     const footer = checkEl('[data-testid="voice-mode-footer-bar"]', 'VoiceModeFooterBar');
     checkEl('[data-testid="thread-voice-hero"]', 'ThreadVoiceHero');
-    checkEl('[data-testid="voice-wave-ribbon"]', 'VoiceWaveRibbon');
 
     if (dock && footer) {
       const overlapH = Math.min(dock.r.bottom, footer.r.bottom) - Math.max(dock.r.top, footer.r.top);
@@ -153,7 +152,16 @@ export async function run(ctx) {
     await page.locator('[data-testid="voice-mode-footer-bar"]').waitFor({ state: 'visible', timeout: 10_000 });
     await page.waitForTimeout(300);
 
-    // 01: Dark 1366x840 idle stage
+    // 01: Dark 1366x840 idle stage (no orb, no atmosphere, no glow, no idle teleprompter)
+    const idleClutter = await page.evaluate(() => ({
+      orb: document.querySelectorAll('[data-testid="zed-orb"]').length,
+      atmosphere: document.querySelectorAll('[data-testid="voice-stage-atmosphere"]').length,
+      glow: document.querySelectorAll('[data-testid="voice-speaking-glow"]').length,
+      dock: document.querySelectorAll('[data-testid="voice-teleprompter-dock"]').length,
+    }));
+    if (Object.values(idleClutter).some((n) => n > 0)) {
+      throw new Error(`Expected clean idle voice stage in VOICE-VISUAL-MATRIX-01, got ${JSON.stringify(idleClutter)}`);
+    }
     await assertNoHorizontalOverflow(page, 'Dark 1366x840 Voice Idle', ['.kite-composer-shell']);
     await assertNoSiblingOverlap(page.locator('[data-testid="voice-call-controls"] button'), 'Footer call controls 1366', { minCount: 2 });
     await assertVoiceViewportBounds(page, 'dark-1366x840-idle');

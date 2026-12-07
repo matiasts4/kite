@@ -8,9 +8,7 @@ import {
   tokenizeTeleprompterParagraph,
   type LiveTeleprompterLine,
 } from '../../../../lib/operator/voice/audioSpanSync';
-import { VoiceCallBar } from './VoiceCallBar';
-import { VoiceWaveRibbon } from './VoiceWaveRibbon';
-import { DEFAULT_VOICE_GLOW_PALETTE, type VoiceGlowPalette } from './composerVoiceGlowShader';
+import type { VoiceGlowPalette } from './composerVoiceGlowShader';
 
 export interface VoiceTeleprompterDockProps {
   open: boolean;
@@ -150,40 +148,20 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
   showUserTurns = false,
   isThinking = false,
   isTranscribing = false,
-  isListening = false,
-  speakerMuted = false,
-  micMuted = false,
-  speakerLevel = 0,
-  micLevel = 0,
-  getMicLevel,
-  getSpeakerLevel,
-  subscribeAudioLevels,
-  voicePalette,
-  startedAt,
   linkPhase,
   micPrompt = false,
-  playbackSpeed,
-  onChangePlaybackSpeed,
-  onToggleMicMuted,
-  onToggleSpeakerMuted,
-  onEndSession,
-  showCallActions = false,
   getAudioTime,
   statusHint,
   className = '',
 }) => {
   const [mounted, setMounted] = useState(open);
   const [leaving, setLeaving] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const collapsed = false;
   const [scrollHeightPx, setScrollHeightPx] = useState<number>(() =>
     computeTeleprompterScrollHeight(0),
   );
   const [leavingUserLine, setLeavingUserLine] = useState<LiveTeleprompterLine | null>(null);
   const [spokenBySeq, setSpokenBySeq] = useState<Record<number, number>>({});
-  const [sustainedMicSpeech, setSustainedMicSpeech] = useState(false);
-  const sustainedMicSpeechRef = useRef(false);
-  const getMicLevelRef = useRef(getMicLevel);
-  getMicLevelRef.current = getMicLevel;
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
@@ -194,10 +172,6 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
   const activeAnimationsRef = useRef<Array<Animation | undefined>>([]);
   const prevSpeakingUserRef = useRef<LiveTeleprompterLine | null>(null);
   const userFadeTimerRef = useRef<number | null>(null);
-  const micEnterTimerRef = useRef<number | null>(null);
-  const micExitTimerRef = useRef<number | null>(null);
-  const prevMicOpenRef = useRef(open);
-  const dockOpenedAtRef = useRef<number>(open ? Date.now() : 0);
   const monotonicSpokenRef = useRef<Map<number, number>>(new Map());
   const wallOriginRef = useRef<Map<number, { startPerfSec: number; baseStart: number }>>(new Map());
   const userScrolledRef = useRef(false);
@@ -217,106 +191,6 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     !showTranscribingTurn &&
     agentLines.length === 0 &&
     (isThinking || Boolean(lastUserLine));
-
-  // Hysteresized speech presence prevents 60 fps RAF mic-level jitter / AGC spikes
-  // from flickering idle copy and wave state at session startup.
-  useEffect(() => {
-    const justOpened = open && !prevMicOpenRef.current;
-    prevMicOpenRef.current = open;
-    if (justOpened || (open && dockOpenedAtRef.current === 0)) {
-      dockOpenedAtRef.current = Date.now();
-    } else if (!open) {
-      dockOpenedAtRef.current = 0;
-    }
-
-    const canTrackMic =
-      open &&
-      !micMuted &&
-      isListening &&
-      !micPrompt &&
-      !linkPhase &&
-      agentLines.length === 0 &&
-      !showTranscribingTurn &&
-      !showThinkingTurn;
-
-    if (!canTrackMic) {
-      clearWindowTimer(micEnterTimerRef);
-      clearWindowTimer(micExitTimerRef);
-      if (sustainedMicSpeechRef.current) {
-        sustainedMicSpeechRef.current = false;
-        setSustainedMicSpeech(false);
-      }
-      return;
-    }
-
-    if (hasActiveUserSpeech) {
-      clearWindowTimer(micEnterTimerRef);
-      clearWindowTimer(micExitTimerRef);
-      if (!sustainedMicSpeechRef.current) {
-        sustainedMicSpeechRef.current = true;
-        setSustainedMicSpeech(true);
-      }
-      return;
-    }
-
-    const evaluateMicLevel = (rawLevel: number) => {
-      const level = Number.isFinite(rawLevel) ? rawLevel : 0;
-      if (!sustainedMicSpeechRef.current) {
-        clearWindowTimer(micExitTimerRef);
-        if (level >= MIC_SPEECH_ENTER_THRESHOLD) {
-          if (micEnterTimerRef.current === null) {
-            const elapsedSinceOpen = Math.max(0, Date.now() - dockOpenedAtRef.current);
-            const settleRemaining = Math.max(0, MIC_STARTUP_SETTLE_MS - elapsedSinceOpen);
-            const delayMs = Math.max(MIC_SPEECH_ENTER_DELAY_MS, settleRemaining);
-            micEnterTimerRef.current = window.setTimeout(() => {
-              micEnterTimerRef.current = null;
-              sustainedMicSpeechRef.current = true;
-              setSustainedMicSpeech(true);
-            }, delayMs);
-          }
-        } else {
-          clearWindowTimer(micEnterTimerRef);
-        }
-        return;
-      }
-
-      clearWindowTimer(micEnterTimerRef);
-      if (level >= MIC_SPEECH_EXIT_THRESHOLD) {
-        clearWindowTimer(micExitTimerRef);
-      } else if (micExitTimerRef.current === null) {
-        micExitTimerRef.current = window.setTimeout(() => {
-          micExitTimerRef.current = null;
-          sustainedMicSpeechRef.current = false;
-          setSustainedMicSpeech(false);
-        }, MIC_SPEECH_HOLD_MS);
-      }
-    };
-
-    evaluateMicLevel(getMicLevelRef.current ? getMicLevelRef.current() : (micLevel ?? 0));
-    const unsubAudio = subscribeAudioLevels
-      ? subscribeAudioLevels(() => {
-          evaluateMicLevel(getMicLevelRef.current ? getMicLevelRef.current() : (micLevel ?? 0));
-        })
-      : undefined;
-
-    return () => {
-      unsubAudio?.();
-      clearWindowTimer(micEnterTimerRef);
-      clearWindowTimer(micExitTimerRef);
-    };
-  }, [
-    open,
-    micMuted,
-    isListening,
-    micPrompt,
-    linkPhase,
-    agentLines.length,
-    showTranscribingTurn,
-    showThinkingTurn,
-    hasActiveUserSpeech,
-    micLevel,
-    subscribeAudioLevels,
-  ]);
 
   // Mount & WAAPI enter / exit lifecycle
   useEffect(() => {
@@ -408,8 +282,6 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     return () => {
       clearWindowTimer(exitTimerRef);
       clearWindowTimer(userFadeTimerRef);
-      clearWindowTimer(micEnterTimerRef);
-      clearWindowTimer(micExitTimerRef);
       cancelAnimations(activeAnimationsRef.current);
     };
   }, []);
@@ -589,43 +461,22 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     userScrolledRef.current = distanceFromBottom > SCROLL_REATTACH_THRESHOLD_PX;
   }, []);
 
-  if (!mounted) {
-    return null;
-  }
-
   const activeUserLine = showUserTurns ? (speakingUserLine ?? leavingUserLine) : null;
   const isLeavingUser = showUserTurns && !speakingUserLine && Boolean(leavingUserLine);
-  const isUserSpeaking = hasActiveUserSpeech;
   const showTranscribing = showTranscribingTurn;
   const showThinking = showThinkingTurn;
-  const userSpeechActive = Boolean(isUserSpeaking || sustainedMicSpeech);
-  const activeSpeaker: 'you' | 'agent' =
-    showUserTurns && (activeUserLine || isUserSpeaking || showTranscribing) ? 'you' : 'agent';
   const hasLyrics = Boolean(
     activeUserLine || agentLines.length > 0 || showTranscribing || showThinking,
   );
-  const resolvedPalette = voicePalette ?? DEFAULT_VOICE_GLOW_PALETTE;
-  const toRgbTriplet = (tuple: [number, number, number]) =>
-    `${Math.round(tuple[0] * 255)}, ${Math.round(tuple[1] * 255)}, ${Math.round(tuple[2] * 255)}`;
-  const paletteVars = {
-    '--voice-deep-rgb': toRgbTriplet(resolvedPalette.deep),
-    '--voice-core-rgb': toRgbTriplet(resolvedPalette.core),
-    '--voice-glint-rgb': toRgbTriplet(resolvedPalette.glint),
-  } as React.CSSProperties;
-  const waveLevel =
-    activeUserLine || userSpeechActive || showTranscribing
-      ? Math.max(micLevel ?? 0, 0.38)
-      : agentLines.length > 0
-        ? Math.max(speakerLevel, 0.42)
-        : Math.max(micLevel ?? 0, speakerLevel);
-  const waveSpeaking = Boolean(
-    userSpeechActive ||
-      showTranscribing ||
-      agentLines.length > 0 ||
-      speakerLevel > 0.05,
-  );
+  const hasActiveNotice = Boolean(statusHint || micPrompt || linkPhase);
+  const hasVisibleContent = Boolean(hasLyrics || hasActiveNotice);
+
+  if (!mounted || !hasVisibleContent) {
+    return null;
+  }
+
   const waveSpeaker: 'you' | 'agent' | 'idle' =
-    activeUserLine || userSpeechActive || showTranscribing
+    activeUserLine || showTranscribing
       ? 'you'
       : agentLines.length > 0
         ? 'agent'
@@ -636,12 +487,7 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
       ? 'Conectando…'
       : linkPhase === 'reconnecting'
         ? 'Reconectando…'
-        : statusHint ||
-          (micPrompt
-            ? 'Permite el acceso al micrófono para hablar.'
-            : userSpeechActive
-              ? 'Escuchando tu voz…'
-              : 'Escuchando. Habla cuando quieras.');
+        : statusHint || (micPrompt ? 'Permite el acceso al micrófono para hablar.' : '');
 
   let cursorAssigned = false;
 
@@ -649,7 +495,6 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
     <div
       ref={wrapperRef}
       data-leaving={leaving ? 'true' : undefined}
-      style={paletteVars}
       className={`kite-voice-teleprompter-wrap ${className}`.trim()}
     >
       <section
@@ -662,27 +507,6 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
         aria-label="Teleprompter de voz"
         className="kite-voice-teleprompter"
       >
-        <VoiceCallBar
-          activeSpeaker={activeSpeaker}
-          speakerLevel={speakerLevel}
-          getSpeakerLevel={getSpeakerLevel}
-          subscribeAudioLevels={subscribeAudioLevels}
-          startedAt={startedAt}
-          linkPhase={linkPhase}
-          isThinking={showThinking || showTranscribing || isThinking}
-          isListening={isListening}
-          playbackSpeed={playbackSpeed}
-          onChangePlaybackSpeed={onChangePlaybackSpeed}
-          collapsed={collapsed}
-          onToggleCollapse={() => setCollapsed((prev) => !prev)}
-          micMuted={micMuted}
-          speakerMuted={speakerMuted}
-          onToggleMicMuted={onToggleMicMuted}
-          onToggleSpeakerMuted={onToggleSpeakerMuted}
-          onEndSession={onEndSession}
-          showCallActions={showCallActions}
-        />
-
         <div className="kite-voice-teleprompter__collapse">
           <div className="kite-voice-teleprompter__collapse-inner">
             <div
@@ -815,36 +639,11 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                   </div>
                 ) : (
                   <div className="kite-voice-teleprompter__idle-stage">
-                    <VoiceWaveRibbon
-                      active={!collapsed && !leaving}
-                      level={waveLevel}
-                      getLevel={waveSpeaker === 'agent' ? getSpeakerLevel : getMicLevel}
-                      subscribeAudioLevels={subscribeAudioLevels}
-                      speaking={waveSpeaking}
-                      speaker={waveSpeaker}
-                      muted={micMuted}
-                      palette={resolvedPalette}
-                    />
                     <div className="kite-voice-teleprompter__idle">{idleMessage}</div>
                   </div>
                 )}
               </div>
             </div>
-            {hasLyrics ? (
-              <div className="kite-voice-teleprompter__horizon" aria-hidden="true">
-                <VoiceWaveRibbon
-                  active={!collapsed && !leaving}
-                  compact
-                  level={waveLevel}
-                  getLevel={waveSpeaker === 'agent' ? getSpeakerLevel : getMicLevel}
-                  subscribeAudioLevels={subscribeAudioLevels}
-                  speaking={waveSpeaking}
-                  speaker={waveSpeaker}
-                  muted={micMuted}
-                  palette={resolvedPalette}
-                />
-              </div>
-            ) : null}
           </div>
         </div>
       </section>

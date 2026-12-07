@@ -507,15 +507,24 @@ pub fn spawn_child_subagent_thread(
                 touch(parent);
             }
         }
+        let mut pushed_to_live_turn = false;
         if let Ok(mut live) = live_turns().lock() {
             if let Some(run_id) = live.by_thread.get(pid).cloned() {
                 if let Some(run) = live.runs.get_mut(&run_id) {
                     push_event(run, json!({ "kind": "upsert", "item": tool_item.clone() }));
+                    pushed_to_live_turn = true;
                 }
             }
         }
         live_cv().notify_all();
         record_subagent_tool_call(pid, &tool_item);
+        if !pushed_to_live_turn {
+            emit_subagent_event(json!({
+                "kind": "subagentItemUpserted",
+                "threadId": pid,
+                "item": tool_item,
+            }));
+        }
     }
 
     persist();
@@ -740,6 +749,63 @@ mod tests {
                 "expected full daemon tier for {full_role}"
             );
         }
+    }
+
+    #[test]
+    fn spawn_child_on_idle_parent_persists_canonical_subagent_item_and_run() {
+        let parent_id = format!("voice-idle-parent-{}", uuid::Uuid::new_v4().simple());
+        let _parent_cleanup = CleanupThread(parent_id.clone());
+        {
+            let parent = blank_thread(&parent_id, None, "Voice Parent", "claude", None);
+            threads().lock().unwrap().push(parent);
+        }
+
+        let spawned = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+            parent_thread_id: Some(parent_id.clone()),
+            provider: Some("claude".to_string()),
+            model: Some("claude-sonnet-4-6".to_string()),
+            effort: None,
+            role: Some("Explorer".to_string()),
+            agent_id: None,
+            mode: None,
+            workspace_mode: "inherit".to_string(),
+            fallback_cwd: None,
+            task: "Audit auth module from voice mode".to_string(),
+        })
+        .expect("spawn child subagent on idle voice parent");
+        let _child_cleanup = CleanupThread(spawned.child_thread_id.clone());
+
+        let all = threads().lock().unwrap();
+        let parent = all
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(parent_id.as_str()))
+            .expect("parent thread persisted");
+        let items = parent
+            .get("items")
+            .and_then(Value::as_array)
+            .expect("parent items array");
+        let sub_item = items
+            .iter()
+            .find(|it| {
+                it.pointer("/subagentMeta/childThreadId").and_then(Value::as_str)
+                    == Some(spawned.child_thread_id.as_str())
+            })
+            .expect("canonical subagent tool item persisted on idle parent");
+        assert_eq!(sub_item.get("toolKind").and_then(Value::as_str), Some("subagent"));
+        assert_eq!(sub_item.get("toolName").and_then(Value::as_str), Some("dispatch_subagent"));
+        assert_eq!(sub_item.get("status").and_then(Value::as_str), Some("running"));
+
+        let runs = parent
+            .get("subagentRuns")
+            .and_then(Value::as_array)
+            .expect("parent subagentRuns array");
+        assert!(
+            runs.iter().any(|r| {
+                r.get("childThreadId").and_then(Value::as_str)
+                    == Some(spawned.child_thread_id.as_str())
+            }),
+            "expected matching subagentRun recorded on idle parent"
+        );
     }
 }
 

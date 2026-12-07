@@ -695,6 +695,7 @@ mod windows_impl {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn build_windows_environment_block(
         base: Vec<(String, String)>,
         extra_env: &[(&str, &str)],

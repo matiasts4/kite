@@ -4,6 +4,7 @@
 import { invokeCommand } from '../../../ipc';
 import type { AgentProfile } from '../../../../types';
 import type { ActionReceipt, TurnContext } from '../../contract';
+import { trackDelegatedThread } from '../../delegatedThreadWatcher';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
 import { formatDelegatedTask } from './oddBrief';
 
@@ -144,6 +145,30 @@ export async function executeLaunchAgentAction(
     ((vs.phase === 'active' && vs.activeSurface === 'thread') ||
       (context?.voiceSessionActive && context?.mode === 'thread'));
 
+  // S5 / T8: Couple Voice-launched Autonomous Agent sessions so Voice Mode receives an immediate
+  // summary upon completion and preserves the findings in Working Context / timeline.
+  const parentVoiceThreadId = (context?.boundThreadId || vs.boundThreadId || '').trim() || undefined;
+  const shouldCoupleToVoice = Boolean(
+    threadId &&
+      threadId !== parentVoiceThreadId &&
+      (stayInVoiceMode || vs.phase === 'active' || vs.phase === 'starting' || context?.voiceSessionActive)
+  );
+  if (shouldCoupleToVoice && threadId) {
+    trackDelegatedThread({
+      threadId,
+      parentThreadId: parentVoiceThreadId,
+      kind: 'agent',
+      title: matched.name,
+      agentId: matched.id,
+      agentName: matched.name,
+      provider,
+      oddMode: Boolean(action.oddMode),
+      task: rawBody,
+      workspaceId: context?.workspaceId,
+      baselineAssistantItemId: null,
+    });
+  }
+
   if (typeof window !== 'undefined') {
     try {
       window.dispatchEvent(new CustomEvent('kite:threads-changed'));
@@ -158,7 +183,7 @@ export async function executeLaunchAgentAction(
   const oddLabel = action.oddMode ? ' con enfoque ODD' : '';
   const summaryEs = `Delegué la tarea al agente ${matched.name} (${provider})${oddLabel}.`;
   const spokenSummaryEs = stayInVoiceMode
-    ? `Delegué esa tarea al agente ${matched.name}${oddLabel}.`
+    ? `Delegué esa tarea al agente ${matched.name}${oddLabel}; apenas termine te hago un resumen acá.`
     : summaryEs;
 
   return {

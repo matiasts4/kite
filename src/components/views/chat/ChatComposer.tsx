@@ -55,14 +55,11 @@ import {
   replaceCommandToken,
   type CommandMenuItem,
 } from './composerCommandModel';
-import { useVoiceSession, voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
+import { useVoiceSession } from '../../../lib/operator/voice/voiceSessionStore';
 import { composerTextWithLiveSpeech, typedDraftFromComposer } from './liveTranscriptDraft';
 import { VoiceModeFooterBar } from './composer/VoiceModeFooterBar';
-import { ComposerVoiceGlow } from './composer/ComposerVoiceGlow';
-import { getVoicePalette, normalizeVoiceRgb } from '../../../lib/operator/config/voicePalettes';
 import {
   clampVoicePlaybackSpeed,
-  nextVoicePlaybackSpeed,
 } from '../../../lib/operator/voice/callResilience';
 import { InCallTextSyncBatcher } from '../../../lib/operator/voice/pttController';
 import { loadOperatorConfig, saveOperatorConfig } from '../../../lib/operator/operatorConfig';
@@ -175,8 +172,6 @@ export interface ChatComposerProps {
   onSendVoiceTurn?: (text: string) => void;
   /** Opens Voice Mode in its own conversation. Falls back to binding the current thread. */
   onStartVoiceMode?: () => void;
-  /** Hides the footer speed cycle control when an outer VoiceTeleprompterDock already displays VoiceSpeedPopover. */
-  hideVoiceFooterSpeedControl?: boolean;
   /** True once the conversation has started so the pre-chat folder/branch strip collapses away. */
   conversationStarted?: boolean;
   /** Changed workspace files for the current turn, docked flush atop the composer. */
@@ -247,7 +242,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   stashEnvironment = '',
   onSendVoiceTurn,
   onStartVoiceMode,
-  hideVoiceFooterSpeedControl = false,
   conversationStarted,
   changedFiles = [],
   changedFilesWorkspaceName,
@@ -275,47 +269,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (next.typed !== prompt) onChangePrompt(next.typed);
   };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const glowStageRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef({ start: 0, end: 0 });
   const isVoiceMutedOrPaused = Boolean(voice.micMuted || voice.isPausedForDictation);
   const isVoiceSpeaking = Boolean(voice.isSpeaking);
-  const isVoiceListening = Boolean(voice.isListening);
-
-  useEffect(() => {
-    if (!isVoiceModeActive) return;
-    let lastEnergyUpdatedAt = 0;
-    let lastEnergy = -1;
-
-    const applyGlowStage = (force = false) => {
-      const stageEl = glowStageRef.current;
-      if (!stageEl) return;
-      const { mic, speaker } = voiceSessionStore.getAudioLevels();
-      const nextState = isVoiceMutedOrPaused
-        ? 'muted'
-        : speaker > 0.05 || isVoiceSpeaking
-          ? 'speaking'
-          : mic > 0.05
-            ? 'listening'
-            : 'idle';
-      if (stageEl.getAttribute('data-voice-state') !== nextState) {
-        stageEl.setAttribute('data-voice-state', nextState);
-      }
-
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (!force && now - lastEnergyUpdatedAt < 80) return;
-      const energy = Math.max(mic, speaker);
-      if (force || Math.abs(energy - lastEnergy) >= 0.04) {
-        stageEl.style.setProperty('--voice-energy', String(energy));
-        lastEnergy = energy;
-        lastEnergyUpdatedAt = now;
-      }
-    };
-
-    applyGlowStage(true);
-    return voiceSessionStore.subscribeAudioLevels(() => {
-      applyGlowStage(false);
-    });
-  }, [isVoiceModeActive, isVoiceMutedOrPaused, isVoiceSpeaking, isVoiceListening]);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
   const onChangePromptRef = useRef(onChangePrompt);
@@ -334,20 +290,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<number>(() =>
     clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1)
   );
-  const [voiceGlowPalette, setVoiceGlowPalette] = useState(() =>
-    normalizeVoiceRgb(getVoicePalette(loadOperatorConfig().persona?.voice).palette)
-  );
-
-  useEffect(() => {
-    const syncPalette = () => {
-      setVoiceGlowPalette(
-        normalizeVoiceRgb(getVoicePalette(loadOperatorConfig().persona?.voice).palette)
-      );
-    };
-    syncPalette();
-    window.addEventListener('kite:operator-config-updated', syncPalette);
-    return () => window.removeEventListener('kite:operator-config-updated', syncPalette);
-  }, [voice.phase]);
   const onSendVoiceTurnRef = useRef(onSendVoiceTurn);
   onSendVoiceTurnRef.current = onSendVoiceTurn;
   const onSendRef = useRef(onSend);
@@ -376,8 +318,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     };
   }, []);
 
-  const handleCycleVoiceSpeed = () => {
-    const next = nextVoicePlaybackSpeed(voicePlaybackSpeed);
+  const handleChangeVoiceSpeed = (speed: number) => {
+    const next = clampVoicePlaybackSpeed(speed);
     setVoicePlaybackSpeed(next);
     saveOperatorConfig({ ttsRate: next });
   };
@@ -1312,9 +1254,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Tier 1: Main Floating Glass Card + Ambient Voice Horizon Glow */}
+      {/* Tier 1: Main Floating Card */}
       <div
-        ref={glowStageRef}
         className="kite-composer-glow-stage"
         data-voice-active={isVoiceModeActive ? 'true' : undefined}
         data-voice-state={
@@ -1326,27 +1267,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 ? 'speaking'
                 : 'idle'
         }
-        style={
-          isVoiceModeActive
-            ? ({
-                '--voice-deep-rgb': `${Math.round(voiceGlowPalette.deep[0] * 255)}, ${Math.round(voiceGlowPalette.deep[1] * 255)}, ${Math.round(voiceGlowPalette.deep[2] * 255)}`,
-                '--voice-core-rgb': `${Math.round(voiceGlowPalette.core[0] * 255)}, ${Math.round(voiceGlowPalette.core[1] * 255)}, ${Math.round(voiceGlowPalette.core[2] * 255)}`,
-                '--voice-glint-rgb': `${Math.round(voiceGlowPalette.glint[0] * 255)}, ${Math.round(voiceGlowPalette.glint[1] * 255)}, ${Math.round(voiceGlowPalette.glint[2] * 255)}`,
-                '--voice-energy': '0',
-              } as React.CSSProperties)
-            : undefined
-        }
       >
-        <ComposerVoiceGlow
-          active={isVoiceModeActive}
-          muted={isVoiceMutedOrPaused}
-          micLevel={0}
-          speakerLevel={0}
-          getMicLevel={() => voiceSessionStore.getAudioLevels().mic}
-          getSpeakerLevel={() => voiceSessionStore.getAudioLevels().speaker}
-          subscribeAudioLevels={(cb) => voiceSessionStore.subscribeAudioLevels(cb)}
-          palette={voiceGlowPalette}
-        />
         <ComposerSurface.Main
         className={isVoiceModeActive ? 'kite-composer-main--voice-active' : undefined}
         onDragOver={(event) => {
@@ -1497,8 +1418,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             hasDraftText={Boolean(prompt.trim())}
             onSendDraft={() => deliverDraft('send')}
             onEndSession={() => voice.stopSession()}
-            playbackSpeed={hideVoiceFooterSpeedControl ? undefined : voicePlaybackSpeed}
-            onCyclePlaybackSpeed={hideVoiceFooterSpeedControl ? undefined : handleCycleVoiceSpeed}
+            startedAt={voice.startedAt}
+            playbackSpeed={voicePlaybackSpeed}
+            onChangePlaybackSpeed={handleChangeVoiceSpeed}
             micFlatlined={Boolean((voice as any).micFlatlined)}
             onReconnectMic={() => {
               voice.setMicMuted(true);

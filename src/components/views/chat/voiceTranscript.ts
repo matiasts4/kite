@@ -2,7 +2,8 @@
 // Voice turns are projected as regular `ChatItem`s so the thread renders them with the exact same
 // rows, widths and spacing as any other conversation (`ChatItemRow` / `ChatWorkGroup`).
 
-import type { ChatItem } from '../../../types';
+import type { ChatItem, SubagentRun } from '../../../types';
+import type { ActionReceipt } from '../../../lib/operator/contract';
 import type { VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
 
 export interface LiveVoiceStage {
@@ -310,6 +311,94 @@ export function computeKaraokeWordProgress(
   };
 }
 
+interface ResolvedSubagentReceiptInfo {
+  ok: boolean;
+  threadId: string;
+  role: string;
+  provider?: string;
+  model?: string;
+  workspaceMode?: string;
+  task?: string;
+  oddMode?: boolean;
+  summaryEs?: string;
+  durationMs?: number;
+}
+
+function extractDelegatedSubagentInfo(receipt: ActionReceipt): ResolvedSubagentReceiptInfo | null {
+  const rawData =
+    receipt.data && typeof receipt.data === 'object'
+      ? (receipt.data as Record<string, unknown>)
+      : null;
+
+  let effectiveType = receipt.type;
+  let effectiveOk = receipt.ok;
+  let effectiveData = rawData;
+  let effectiveSummary = receipt.summaryEs;
+  let effectiveDuration = receipt.durationMs;
+
+  if (
+    receipt.type === 'confirm_proposal' &&
+    rawData?.delegatedReceipt &&
+    typeof rawData.delegatedReceipt === 'object'
+  ) {
+    const delegated = rawData.delegatedReceipt as Record<string, unknown>;
+    if (delegated.type === 'spawn_subagent') {
+      effectiveType = 'spawn_subagent';
+      effectiveOk = Boolean(receipt.ok && delegated.ok !== false);
+      effectiveData =
+        delegated.data && typeof delegated.data === 'object'
+          ? (delegated.data as Record<string, unknown>)
+          : null;
+      if (typeof delegated.summaryEs === 'string' && delegated.summaryEs.trim()) {
+        effectiveSummary = delegated.summaryEs;
+      }
+      if (typeof delegated.durationMs === 'number') {
+        effectiveDuration = delegated.durationMs;
+      }
+    }
+  }
+
+  if (effectiveType !== 'spawn_subagent') return null;
+  if (effectiveData?.via === 'terminal') return null;
+  const threadId =
+    typeof effectiveData?.threadId === 'string' ? effectiveData.threadId.trim() : '';
+  if (!threadId) return null;
+
+  const role =
+    typeof effectiveData?.role === 'string' && effectiveData.role.trim()
+      ? effectiveData.role.trim()
+      : 'Subagent';
+  const provider =
+    typeof effectiveData?.provider === 'string' && effectiveData.provider.trim()
+      ? effectiveData.provider.trim()
+      : undefined;
+  const model =
+    typeof effectiveData?.model === 'string' && effectiveData.model.trim()
+      ? effectiveData.model.trim()
+      : undefined;
+  const workspaceMode =
+    typeof effectiveData?.workspace === 'string' && effectiveData.workspace.trim()
+      ? effectiveData.workspace.trim()
+      : undefined;
+  const task =
+    typeof effectiveData?.task === 'string' && effectiveData.task.trim()
+      ? effectiveData.task.trim()
+      : undefined;
+
+  return {
+    ok: effectiveOk,
+    threadId,
+    role,
+    provider,
+    model,
+    workspaceMode,
+    task,
+    oddMode: Boolean(effectiveData?.oddMode),
+    summaryEs: effectiveSummary,
+    durationMs: effectiveDuration,
+  };
+}
+
 /** Projects recorded voice turns into the same item shapes a provider transcript uses. */
 export function voiceTurnsToChatItems(
   turns: VoiceTurnRecord[],
@@ -346,6 +435,45 @@ export function voiceTurnsToChatItems(
     }
 
     (turn.receipts ?? []).forEach((receipt, index) => {
+      const subagentInfo = extractDelegatedSubagentInfo(receipt);
+      if (subagentInfo && subagentInfo.ok) {
+        const workedLabel = formatWorkedForLabel(subagentInfo.durationMs);
+        const fallbackDetailParts = ['Subagente', subagentInfo.role];
+        if (subagentInfo.provider) fallbackDetailParts.push(subagentInfo.provider);
+        if (subagentInfo.oddMode) fallbackDetailParts.push('ODD');
+        if (workedLabel) {
+          fallbackDetailParts.push(workedLabel);
+        } else if (subagentInfo.durationMs) {
+          fallbackDetailParts.push(`${subagentInfo.durationMs} ms`);
+        }
+        items.push({
+          ...baseItem(`${turn.turnId}:action:${index}`, 'tool', at),
+          title: subagentInfo.role,
+          detail: subagentInfo.task || fallbackDetailParts.join(' · '),
+          status: 'running',
+          toolName: 'dispatch_subagent',
+          toolKind: 'subagent',
+          subagentMeta: {
+            subagentId: subagentInfo.threadId,
+            childThreadId: subagentInfo.threadId,
+            action: 'spawn',
+            role: subagentInfo.role,
+            ...(subagentInfo.provider
+              ? { provider: subagentInfo.provider, typeName: subagentInfo.provider }
+              : {}),
+            ...(subagentInfo.model ? { model: subagentInfo.model } : {}),
+            ...(subagentInfo.workspaceMode ? { workspaceMode: subagentInfo.workspaceMode } : {}),
+            ...(subagentInfo.task ? { prompt: subagentInfo.task } : {}),
+            status: 'running',
+            stepCount: 0,
+          },
+          delegatedThreadId: subagentInfo.threadId,
+          delegatedMode: 'chat',
+          ...(workedLabel ? { durationSeconds: (subagentInfo.durationMs as number) / 1000 } : {}),
+        });
+        return;
+      }
+
       const data = (receipt.data && typeof receipt.data === 'object'
         ? (receipt.data as Record<string, unknown>)
         : null);
@@ -477,14 +605,21 @@ export function mergeTimeline(providerItems: ChatItem[], voiceItems: ChatItem[])
 
   const subagentAnchorMs = new Map<string, number>();
   const dedupedVoiceItems = voiceItems.filter((item) => {
-    if (
-      item.toolName === 'spawn_subagent' &&
-      item.status === 'completed' &&
-      item.delegatedThreadId &&
-      liveSubagentIds.has(item.delegatedThreadId)
-    ) {
+    const voiceChildId =
+      item.subagentMeta?.childThreadId?.trim() ||
+      item.subagentMeta?.subagentId?.trim() ||
+      item.delegatedThreadId?.trim() ||
+      '';
+    const isVoiceSubagentReceipt =
+      item.status !== 'failed' &&
+      Boolean(voiceChildId) &&
+      (item.toolKind === 'subagent' ||
+        Boolean(item.subagentMeta) ||
+        item.toolName === 'spawn_subagent' ||
+        item.toolName === 'dispatch_subagent');
+    if (isVoiceSubagentReceipt && liveSubagentIds.has(voiceChildId)) {
       if (isValidTimestamp(item.createdAtUnixMs)) {
-        subagentAnchorMs.set(item.delegatedThreadId, item.createdAtUnixMs);
+        subagentAnchorMs.set(voiceChildId, item.createdAtUnixMs);
       }
       return false;
     }
@@ -534,4 +669,91 @@ export function mergeTimeline(providerItems: ChatItem[], voiceItems: ChatItem[])
       return a.order - b.order;
     })
     .map((entry) => entry.item);
+}
+
+/**
+ * Ensures active or completed `SubagentRun` entries attached to a voice thread always render
+ * as canonical `<SubagentActivityCard>` items even if `subagentRunUpdated` arrived without
+ * a matching `thread.items` entry yet.
+ */
+export function projectUnmatchedVoiceSubagentRuns(
+  timelineItems: ChatItem[],
+  subagentRuns?: SubagentRun[] | null,
+  allProviderItems?: ChatItem[],
+): ChatItem[] {
+  if (!subagentRuns || subagentRuns.length === 0) return timelineItems;
+
+  const coveredIds = new Set<string>();
+  const recordItem = (item: ChatItem) => {
+    if (item.id) coveredIds.add(item.id);
+    const cid = item.subagentMeta?.childThreadId?.trim();
+    const sid = item.subagentMeta?.subagentId?.trim();
+    const did = item.delegatedThreadId?.trim();
+    if (cid) coveredIds.add(cid);
+    if (sid) coveredIds.add(sid);
+    if (did) coveredIds.add(did);
+  };
+  for (const item of timelineItems) recordItem(item);
+  if (allProviderItems) {
+    for (const item of allProviderItems) recordItem(item);
+  }
+
+  const synthesized: ChatItem[] = [];
+  for (const run of subagentRuns) {
+    const cid = run.childThreadId?.trim() || '';
+    const sid = run.subagentId?.trim() || '';
+    const callId = run.parentToolCallId?.trim() || '';
+    if (
+      (cid && coveredIds.has(cid)) ||
+      (sid && coveredIds.has(sid)) ||
+      (callId && coveredIds.has(callId))
+    ) {
+      continue;
+    }
+    const idKey = cid || sid || callId;
+    if (!idKey) continue;
+    coveredIds.add(idKey);
+    if (cid) coveredIds.add(cid);
+    if (sid) coveredIds.add(sid);
+
+    const role = (run.role || '').trim() || 'Subagent';
+    const rawStatus = (run.status || 'running').toLowerCase();
+    const status: ChatItem['status'] =
+      rawStatus === 'completed' || rawStatus === 'done' || rawStatus === 'ok'
+        ? 'completed'
+        : rawStatus === 'failed' || rawStatus === 'error' || rawStatus === 'killed' || rawStatus === 'cancelled'
+          ? 'failed'
+          : 'running';
+    const ts = isValidTimestamp(run.startedAtUnixMs)
+      ? run.startedAtUnixMs
+      : isValidTimestamp(run.updatedAtUnixMs)
+        ? run.updatedAtUnixMs
+        : Date.now();
+
+    synthesized.push({
+      ...baseItem(callId || `dispatch-subagent-${idKey}`, 'tool', ts),
+      title: role,
+      detail: run.prompt || run.latestActivity || null,
+      status,
+      toolName: 'dispatch_subagent',
+      toolKind: 'subagent',
+      subagentMeta: {
+        subagentId: sid || idKey,
+        ...(cid ? { childThreadId: cid } : {}),
+        action: 'spawn',
+        role,
+        ...(run.provider ? { provider: run.provider, typeName: run.provider } : {}),
+        ...(run.model ? { model: run.model } : {}),
+        ...(run.workspaceMode ? { workspaceMode: run.workspaceMode } : {}),
+        ...(run.branchName ? { branchName: run.branchName } : {}),
+        ...(run.prompt ? { prompt: run.prompt } : {}),
+        status: rawStatus as NonNullable<ChatItem['subagentMeta']>['status'],
+        stepCount: run.stepCount ?? 0,
+      },
+      ...(cid ? { delegatedThreadId: cid, delegatedMode: 'chat' as const } : {}),
+    });
+  }
+
+  if (synthesized.length === 0) return timelineItems;
+  return mergeTimeline(synthesized, timelineItems);
 }

@@ -6,6 +6,7 @@ import { invokeCommand, invokeFlatCommand, isTauriEnvironment } from '../../ipc'
 import {
   ActionSchema,
   OPERATOR_NATIVE_TOOLS,
+  type ActionReceipt,
   type OperatorPlan,
   type TurnContext,
 } from '../contract';
@@ -36,6 +37,7 @@ const REALTIME_TOOL_NAMES = new Set([
   'manage_routines',
   'manage_memory',
   'navigate_view',
+  'resolve_proactive_item',
   'stay_silent',
 ]);
 
@@ -159,6 +161,12 @@ export interface RealtimeBridgeHandlers {
   onTranscript?: (ev: { text?: string; delta?: string; type?: string }) => void;
   onClearAudio?: () => void;
   onUserSpeech?: (ev: { text: string; interim: boolean; delta?: boolean }) => void;
+  onToolExecuted?: (ev: {
+    toolName: string;
+    callId: string;
+    ok: boolean;
+    receipts?: ActionReceipt[];
+  }) => void;
   onStatusError?: (error: string) => void;
   onHangUp?: (reason?: string) => void;
 }
@@ -499,6 +507,7 @@ export class RealtimeVoiceBridge {
 
     let outputPayload: Record<string, unknown>;
     let ok = false;
+    let executedReceipts: ActionReceipt[] | undefined;
     let pendingHangUpReason: string | undefined;
     let shouldHangUp = false;
 
@@ -507,10 +516,16 @@ export class RealtimeVoiceBridge {
         const res = await this.executeThinkerCall(parsedArgs, context, turnId);
         ok = res.ok;
         outputPayload = res.outputPayload;
+        if (Array.isArray(res.outputPayload.receipts)) {
+          executedReceipts = res.outputPayload.receipts as ActionReceipt[];
+        }
       } else if (toolCall.name === 'cancel_thinker_agent') {
         const res = await this.executeCancelThinker(parsedArgs, context, turnId);
         ok = res.ok;
         outputPayload = res.outputPayload;
+        if (Array.isArray(res.outputPayload.receipts)) {
+          executedReceipts = res.outputPayload.receipts as ActionReceipt[];
+        }
       } else if (toolCall.name === 'set_progress_updates') {
         const enabled = Boolean(parsedArgs.enabled);
         voiceSessionStore.setProgressUpdatesEnabled(enabled);
@@ -539,6 +554,7 @@ export class RealtimeVoiceBridge {
         };
         const execRes = await executePlan(plan, context, turnId);
         ok = execRes.overallSuccess;
+        executedReceipts = execRes.receipts;
         outputPayload = {
           ok: execRes.overallSuccess,
           reply: execRes.reply,
@@ -550,6 +566,19 @@ export class RealtimeVoiceBridge {
         ok: false,
         error: err?.message || String(err),
       };
+    }
+
+    if (executedReceipts && executedReceipts.length > 0) {
+      try {
+        this.handlers.onToolExecuted?.({
+          toolName: toolCall.name,
+          callId: toolCall.callId,
+          ok,
+          receipts: executedReceipts,
+        });
+      } catch (err) {
+        console.warn('[RealtimeVoiceBridge] onToolExecuted handler failed:', err);
+      }
     }
 
     const outputJson = formatRealtimeToolOutput(toolCall.name, outputPayload);

@@ -10,8 +10,10 @@ import {
   formatWorkedForLabel,
   liveVoiceStageItem,
   mergeTimeline,
+  projectUnmatchedVoiceSubagentRuns,
   voiceTurnsToChatItems,
 } from './voiceTranscript';
+import { groupTranscriptRows } from './ChatItemRow';
 import { ConsultativeDraftCard } from './ConsultativeDraftCard';
 import { ZedStripHost } from '../../ZedStrip';
 import { voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
@@ -137,7 +139,7 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
     expect(onSendVoiceTurn).toHaveBeenCalledWith('Abrime dos terminales con Grok');
   });
 
-  it('mounts ComposerVoiceGlow when active and displays voice-error-tip with permission recovery (S1, S4)', async () => {
+  it('omits ComposerVoiceGlow when active and displays voice-error-tip with permission recovery (S1, S3)', async () => {
     const { invokeCommand } = await import('../../../lib/ipc');
     render(<ChatComposer {...baseComposerProps} />);
 
@@ -164,7 +166,8 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
     act(() => {
       voiceSessionStore.startSession('thread-test-vm', 'thread');
     });
-    expect(screen.getByTestId('voice-speaking-glow')).toHaveAttribute('data-active', 'true');
+    expect(screen.queryByTestId('voice-speaking-glow')).not.toBeInTheDocument();
+    expect(screen.getByTestId('voice-mode-footer-bar')).toBeInTheDocument();
   });
 
   it('pauses continuous voice microphone during one-shot dictation and resumes after (S1)', async () => {
@@ -344,7 +347,7 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
     ]);
   });
 
-  it('projects delegated thread, subagent, and autonomous agent receipts with rich metadata (S4, S10)', () => {
+  it('projects spawn_subagent as canonical SubagentActivityCard and keeps delegated thread/agent navigation links (S4, S5, S10)', () => {
     const items = voiceTurnsToChatItems([
       {
         turnId: 'vt-del-1',
@@ -357,7 +360,14 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
             ok: true,
             summaryEs: 'Subagente «ODD Planner» con Antigravity con enfoque ODD iniciado.',
             durationMs: 120,
-            data: { role: 'ODD Planner', provider: 'antigravity', oddMode: true, threadId: 'sub-thread-101' },
+            data: {
+              role: 'ODD Planner',
+              provider: 'antigravity',
+              model: 'gemini-4-hydrogen',
+              task: 'Auditar specs ODD del modo voz',
+              oddMode: true,
+              threadId: 'sub-thread-101',
+            },
           },
           {
             actionIdx: 1,
@@ -367,6 +377,14 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
             durationMs: 95,
             data: { agentName: 'Security auditor', provider: 'claude', oddMode: true, threadId: 'agent-thread-202' },
           },
+          {
+            actionIdx: 2,
+            type: 'launch_thread',
+            ok: true,
+            summaryEs: 'Abrí el hilo de arquitectura.',
+            durationMs: 80,
+            data: { provider: 'antigravity', oddMode: true, threadId: 'top-thread-303' },
+          },
         ],
         reply: 'Listo, ambos están trabajando en segundo plano.',
         createdAt: 3000,
@@ -374,27 +392,135 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
     ]);
 
     const toolItems = items.filter((i) => i.kind === 'tool');
-    expect(toolItems).toHaveLength(2);
-    expect(toolItems[0].detail).toBe('Subagente · ODD Planner · antigravity · ODD · 120 ms');
+    expect(toolItems).toHaveLength(3);
+    expect(toolItems[0].toolKind).toBe('subagent');
+    expect(toolItems[0].toolName).toBe('dispatch_subagent');
+    expect(toolItems[0].subagentMeta).toMatchObject({
+      subagentId: 'sub-thread-101',
+      childThreadId: 'sub-thread-101',
+      role: 'ODD Planner',
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      prompt: 'Auditar specs ODD del modo voz',
+      status: 'running',
+    });
     expect(toolItems[0].delegatedThreadId).toBe('sub-thread-101');
     expect(toolItems[1].detail).toBe('Agente · Security auditor · claude · ODD · 95 ms');
     expect(toolItems[1].delegatedThreadId).toBe('agent-thread-202');
+    expect(toolItems[2].delegatedThreadId).toBe('top-thread-303');
 
-    // Verify clicking a delegated receipt row opens the delegated thread via kite:select-thread
+    // spawn_subagent renders the real SubagentActivityCard; launch_agent & launch_thread keep Open links
     const selected: unknown[] = [];
     const onSelect = (e: Event) => selected.push((e as CustomEvent).detail);
     window.addEventListener('kite:select-thread', onSelect);
 
     const { rerender } = render(<ChatItemRow item={toolItems[0]} />);
-    fireEvent.click(screen.getByRole('button', { name: /Open thread/i }));
+    expect(screen.getByText('ODD Planner')).toBeInTheDocument();
+
     rerender(<ChatItemRow item={toolItems[1]} />);
     fireEvent.click(screen.getByRole('button', { name: /Open agent/i }));
+    rerender(<ChatItemRow item={toolItems[2]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Open thread/i }));
 
     window.removeEventListener('kite:select-thread', onSelect);
     expect(selected).toEqual([
-      { threadId: 'sub-thread-101', mode: 'chat' },
       { threadId: 'agent-thread-202', mode: 'agents' },
+      { threadId: 'top-thread-303', mode: 'chat' },
     ]);
+  });
+
+  it('unwraps confirm_proposal delegated spawn_subagent receipts, groups parallel voice subagents into subagentGroup, and projects unmatched live SubagentRuns (S5)', () => {
+    const voiceItems = voiceTurnsToChatItems([
+      {
+        turnId: 'vt-confirm-sub',
+        userPrompt: 'Confirmar ambos subagentes',
+        source: 'voz',
+        receipts: [
+          {
+            actionIdx: 0,
+            type: 'confirm_proposal',
+            ok: true,
+            summaryEs: 'Propuesta confirmada: Subagente Explorer iniciado.',
+            data: {
+              proposalId: 'prop-1',
+              targetKind: 'subagent',
+              delegatedReceipt: {
+                actionIdx: 0,
+                type: 'spawn_subagent',
+                ok: true,
+                summaryEs: 'Subagente «Explorer» iniciado.',
+                data: {
+                  via: 'thread',
+                  role: 'Explorer',
+                  provider: 'claude',
+                  task: 'Revisar modulo auth',
+                  threadId: 'child-confirm-1',
+                },
+              },
+            },
+          },
+          {
+            actionIdx: 1,
+            type: 'spawn_subagent',
+            ok: true,
+            summaryEs: 'Subagente «Sentinel» iniciado.',
+            data: {
+              via: 'thread',
+              role: 'Sentinel',
+              provider: 'antigravity',
+              task: 'Auditar tests',
+              threadId: 'child-confirm-2',
+            },
+          },
+        ],
+        reply: 'Ambos subagentes ya están trabajando.',
+        createdAt: 4000,
+        completedAt: 4500,
+      },
+    ]);
+
+    const rows = groupTranscriptRows(voiceItems);
+    expect(rows.map((r) => r.kind)).toEqual(['item', 'subagentGroup', 'item']);
+    const groupRow = rows[1];
+    expect(groupRow?.kind === 'subagentGroup' ? groupRow.items.map((i) => i.subagentMeta?.childThreadId) : []).toEqual([
+      'child-confirm-1',
+      'child-confirm-2',
+    ]);
+
+    // Unmatched live SubagentRun from Realtime S2S / external dispatch is projected without duplicating existing cards
+    const withUnmatched = projectUnmatchedVoiceSubagentRuns(voiceItems, [
+      {
+        subagentId: 'child-confirm-1',
+        parentThreadId: 'voice-parent-1',
+        parentToolCallId: 'dispatch-subagent-child-confirm-1',
+        childThreadId: 'child-confirm-1',
+        role: 'Explorer',
+        status: 'running',
+        stepCount: 2,
+        startedAtUnixMs: 4050,
+        updatedAtUnixMs: 4100,
+        items: [],
+      },
+      {
+        subagentId: 'child-rt-3',
+        parentThreadId: 'voice-parent-1',
+        parentToolCallId: 'dispatch-subagent-child-rt-3',
+        childThreadId: 'child-rt-3',
+        role: 'Scout',
+        provider: 'antigravity',
+        prompt: 'Inspeccionar capturas',
+        status: 'running',
+        stepCount: 1,
+        startedAtUnixMs: 4600,
+        updatedAtUnixMs: 4650,
+        items: [],
+      },
+    ]);
+
+    const subagentChildIds = withUnmatched
+      .filter((i) => i.toolKind === 'subagent')
+      .map((i) => i.subagentMeta?.childThreadId);
+    expect(subagentChildIds).toEqual(['child-confirm-1', 'child-confirm-2', 'child-rt-3']);
   });
 
   it('orders live SubagentActivityCard between user/actions and assistant reply and deduplicates spawn_subagent receipt (S4, S10)', () => {

@@ -128,9 +128,19 @@ export async function run(ctx) {
     throw new Error(`Expected VoiceModeFooterBar data-transport attribute, got ${JSON.stringify(footerTransport)}`);
   }
   await page.locator('[data-testid="thread-voice-hero"]').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.locator('[data-testid="voice-stage-atmosphere"]').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.locator('[data-testid="voice-wave-ribbon"]').waitFor({ state: 'visible', timeout: 10_000 });
   await page.locator('.kite-composer-main--voice-active').waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Verify retired visual clutter (ZedOrb, atmosphere, ComposerVoiceGlow, idle teleprompter) is absent.
+  const clutterCount = await page.evaluate(() => ({
+    orb: document.querySelectorAll('[data-testid="zed-orb"]').length,
+    atmosphere: document.querySelectorAll('[data-testid="voice-stage-atmosphere"]').length,
+    glow: document.querySelectorAll('[data-testid="voice-speaking-glow"]').length,
+    waveRibbon: document.querySelectorAll('[data-testid="voice-wave-ribbon"]').length,
+    idleDock: document.querySelectorAll('[data-testid="voice-teleprompter-dock"]').length,
+  }));
+  if (Object.values(clutterCount).some((n) => n > 0)) {
+    throw new Error(`Expected simplified Voice Mode without orb/atmosphere/glow/idle dock, got ${JSON.stringify(clutterCount)}`);
+  }
 
   const statusPill = page.locator('[data-testid="voice-live-status-pill"]');
   await statusPill.waitFor({ state: 'visible', timeout: 10_000 });
@@ -138,14 +148,8 @@ export async function run(ctx) {
   await page.waitForFunction(
     () => {
       const chips = Array.from(document.querySelectorAll('[data-testid="thread-voice-quick-prompts"] button'));
-      const ribbon = document.querySelector('[data-testid="voice-wave-ribbon"]');
-      if (chips.length < 3 || !ribbon) return false;
-      const r = ribbon.getBoundingClientRect();
-      return (
-        r.width > 120 &&
-        r.height >= 20 &&
-        chips.every((btn) => Number.parseFloat(getComputedStyle(btn).opacity || '1') >= 0.95)
-      );
+      if (chips.length < 3) return false;
+      return chips.every((btn) => Number.parseFloat(getComputedStyle(btn).opacity || '1') >= 0.95);
     },
     null,
     { timeout: 5_000 },
@@ -181,31 +185,6 @@ export async function run(ctx) {
   }
 
   await captureArtifactScreenshot(page, artifactsDir, '01-voice-mode-active');
-
-  // Verify T1-T2 WebGL ComposerVoiceGlow & frosted-glass VoiceTeleprompterDock appear while Voice Mode is active.
-  const voiceGlow = page.locator('[data-testid="voice-speaking-glow"][data-active="true"]');
-  await voiceGlow.waitFor({ state: 'attached', timeout: 10_000 });
-
-  const teleprompterDock = page.locator('[data-testid="voice-teleprompter-dock"]');
-  await teleprompterDock.waitFor({ state: 'visible', timeout: 10_000 });
-  const collapseToggle = page.locator('[data-testid="voice-teleprompter-collapse"]');
-  await assertVisibleAndClickableRect(collapseToggle, 'VoiceCallBar collapse toggle');
-  await collapseToggle.click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-testid="voice-teleprompter-dock"]')?.getAttribute('data-collapsed') ===
-      'true',
-    null,
-    { timeout: 5_000 },
-  );
-  await collapseToggle.click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-testid="voice-teleprompter-dock"]')?.getAttribute('data-collapsed') ===
-      'false',
-    null,
-    { timeout: 5_000 },
-  );
 
   // Verify geometry and zero sibling overlap on VoiceModeFooterBar controls.
   await assertNoHorizontalOverflow(page, 'Voice Mode active footer', [
@@ -249,12 +228,13 @@ export async function run(ctx) {
   await speakerUnmuteBtn.click();
   await speakerMuteBtn.waitFor({ state: 'visible', timeout: 5_000 });
 
-  // 3b. Verify teleprompter stays agent-only while the agent is thinking (never duplicating user speech).
+  // 3b. Verify call controls remain visible alongside Send when typing, and teleprompter stays agent-only while thinking.
   const voiceTextarea = page.locator('.chat-surface--thread textarea[placeholder="Escribir en la sesión de voz…"]').first();
   const sendVoiceTurnBtn = page.locator('.chat-surface--thread button[aria-label="Enviar a la sesión de voz"]').first();
   await assertVisibleAndClickableRect(voiceTextarea, 'Voice Mode composer textarea');
   await voiceTextarea.click();
   await voiceTextarea.fill('Verificando eco en voz');
+  await page.locator('[data-testid="voice-call-controls"]').waitFor({ state: 'visible', timeout: 5_000 });
   await assertVisibleAndClickableRect(sendVoiceTurnBtn, 'Voice Mode send turn button');
   await sendVoiceTurnBtn.click();
 
@@ -321,7 +301,11 @@ export async function run(ctx) {
     { timeout: 15_000 },
   );
 
-  // Verify chronological timeline DOM ordering: user turn -> tool/action work row -> assistant reply.
+  // Verify chronological timeline DOM ordering: user turn -> SubagentActivityCard -> assistant reply (S5).
+  const voiceSubagentCard = page.locator('.chat-subagent-card[data-subagent-id]').first();
+  await voiceSubagentCard.waitFor({ state: 'visible', timeout: 15_000 });
+  await assertVisibleAndClickableRect(voiceSubagentCard, 'Voice Mode SubagentActivityCard');
+
   const orderingCheck = await page.evaluate(() => {
     const userNodes = Array.from(document.querySelectorAll('.chat-turn--user'));
     const assistantNodes = Array.from(document.querySelectorAll('.chat-turn--assistant'));
@@ -336,20 +320,45 @@ export async function run(ctx) {
     const pos = confirmUser.compareDocumentPosition(confirmAssistant);
     const userPrecedesAssistant = Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING);
 
-    const workNodes = Array.from(document.querySelectorAll('.chat-work-group, .chat-work-entry'));
-    const confirmTool = workNodes.find((el) => (el.textContent || '').includes('Propuesta confirmada'));
-    let toolBetween = true;
-    if (confirmTool) {
+    const subagentCards = Array.from(document.querySelectorAll('.chat-subagent-card[data-subagent-id]'));
+    const subagentCard =
+      subagentCards.find((el) => {
+        const text = (el.textContent || '').toLowerCase();
+        return text.includes('explorer') || text.includes('auditar') || text.includes('auth');
+      }) || subagentCards[0] || null;
+    const subagentCardCount = subagentCards.length;
+    const subagentId = subagentCard ? (subagentCard.getAttribute('data-subagent-id') || '').trim() : '';
+    const isInspectableButton = Boolean(subagentCard && subagentCard.tagName === 'BUTTON');
+    let subagentBetween = false;
+    if (subagentCard) {
       const afterUser = Boolean(
-        confirmUser.compareDocumentPosition(confirmTool) & Node.DOCUMENT_POSITION_FOLLOWING,
+        confirmUser.compareDocumentPosition(subagentCard) & Node.DOCUMENT_POSITION_FOLLOWING,
       );
       const beforeAssistant = Boolean(
-        confirmTool.compareDocumentPosition(confirmAssistant) & Node.DOCUMENT_POSITION_FOLLOWING,
+        subagentCard.compareDocumentPosition(confirmAssistant) & Node.DOCUMENT_POSITION_FOLLOWING,
       );
-      toolBetween = afterUser && beforeAssistant;
+      subagentBetween = afterUser && beforeAssistant;
     }
 
-    return { ok: userPrecedesAssistant && toolBetween, userPrecedesAssistant, toolBetween };
+    const redundantConfirmWorkRow = Array.from(document.querySelectorAll('.chat-work-entry')).some((el) =>
+      (el.textContent || '').includes('Propuesta confirmada'),
+    );
+
+    return {
+      ok:
+        userPrecedesAssistant &&
+        subagentCardCount === 1 &&
+        Boolean(subagentId) &&
+        isInspectableButton &&
+        subagentBetween &&
+        !redundantConfirmWorkRow,
+      userPrecedesAssistant,
+      subagentCardCount,
+      subagentId,
+      isInspectableButton,
+      subagentBetween,
+      redundantConfirmWorkRow,
+    };
   });
 
   if (!orderingCheck.ok) {
@@ -383,7 +392,7 @@ export async function run(ctx) {
   await endBtn.click();
 
   await voiceFooter.waitFor({ state: 'hidden', timeout: 10_000 });
-  await teleprompterDock.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.locator('[data-testid="voice-teleprompter-dock"]').waitFor({ state: 'hidden', timeout: 5_000 });
   await startVoiceBtn.waitFor({ state: 'visible', timeout: 10_000 });
 
   // Verify T8 post-call receipt persistence after closing voice session.

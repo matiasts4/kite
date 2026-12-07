@@ -240,6 +240,7 @@ export async function executeSpawnSubagentAction(
         role,
         mode: effectiveMode,
         workspace: workspaceMode,
+        task: rawTask.length > 240 ? `${rawTask.slice(0, 239).trimEnd()}…` : rawTask,
         ...(args.alreadyAnnounced ? { alreadyAnnounced: true } : {}),
         ...(provider ? { provider } : {}),
         ...(model ? { model } : {}),

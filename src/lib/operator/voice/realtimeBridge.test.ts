@@ -857,4 +857,67 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
       unsubAudio();
     }
   });
+
+  it('exposes resolve_proactive_item with flat Gemini Live compatible schema and never exposes accept_campaign_slice', async () => {
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({
+      ok: true,
+      connected: true,
+      provider: 'gemini_live',
+      inputSampleRate: 16000,
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    await bridge.connect({ provider: 'gemini_live', apiKey: 'AIza-test' });
+
+    const connectCall = vi.mocked(ipc.invokeFlatCommand).mock.calls[0];
+    const tools = (connectCall?.[1] as any)?.tools as Array<{
+      name: string;
+      parameters?: { properties?: Record<string, { type?: unknown }> };
+    }>;
+
+    const resolveTool = tools.find((t) => t.name === 'resolve_proactive_item');
+    expect(resolveTool).toBeDefined();
+    expect(tools.find((t) => t.name === 'accept_campaign_slice')).toBeUndefined();
+
+    const propValues = Object.values(resolveTool?.parameters?.properties || {});
+    expect(propValues.length).toBeGreaterThan(0);
+    for (const prop of propValues) {
+      expect(Array.isArray(prop.type)).toBe(false);
+      expect(['string', 'boolean']).toContain(prop.type);
+    }
+  });
+
+  it('forwards executed subagent receipts through onToolExecuted for Realtime voice timeline projection (S5)', async () => {
+    const onToolExecuted = vi.fn();
+    const spawnReceipt = {
+      actionIdx: 0,
+      type: 'spawn_subagent',
+      ok: true,
+      summaryEs: 'Subagente «Explorer» iniciado.',
+      data: { via: 'thread', role: 'Explorer', provider: 'antigravity', threadId: 'rt-child-99', task: 'Revisar auth' },
+    };
+    vi.spyOn(executor, 'executePlan').mockResolvedValueOnce({
+      overallSuccess: true,
+      reply: 'Subagente Explorer lanzado.',
+      receipts: [spawnReceipt],
+    });
+
+    const bridge = new RealtimeVoiceBridge({ onToolExecuted });
+    await bridge.handleToolCallEvent(
+      {
+        callId: 'rt-call-99',
+        name: 'call_thinker_agent',
+        arguments: { task: 'Revisar auth', targetKind: 'subagent', role: 'Explorer' },
+      },
+      { workspaceId: 'ws-1', boundThreadId: 'voice-parent-rt' }
+    );
+
+    expect(onToolExecuted).toHaveBeenCalledTimes(1);
+    expect(onToolExecuted).toHaveBeenCalledWith({
+      toolName: 'call_thinker_agent',
+      callId: 'rt-call-99',
+      ok: true,
+      receipts: [spawnReceipt],
+    });
+  });
 });

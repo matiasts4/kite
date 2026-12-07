@@ -527,4 +527,50 @@ describe('shouldDispatchThreadsChanged and useSubagentEvents sync', () => {
     expect(updated.subagentRuns?.[1]?.items?.map((it) => it.id)).toEqual(['step-grok-11']);
     expect(countRunningSubagents(updated)).toBe(1);
   });
+
+  it('upserts live subagentItemUpserted cards into idle/voice thread.items without creating duplicates (S5)', () => {
+    const voiceThread = makeThread('voice-parent-1');
+    const item = {
+      id: 'dispatch-subagent-child-voice-1',
+      kind: 'tool' as const,
+      text: '',
+      title: 'Explorer',
+      detail: 'Revisar modulo auth',
+      status: 'running' as const,
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 5_000,
+      attachments: [],
+      toolName: 'dispatch_subagent',
+      toolKind: 'subagent',
+      subagentMeta: {
+        subagentId: 'child-voice-1',
+        childThreadId: 'child-voice-1',
+        action: 'spawn' as const,
+        role: 'Explorer',
+        provider: 'antigravity',
+        status: 'running' as const,
+        stepCount: 0,
+      },
+    };
+
+    const afterInsert = applySubagentEvent(voiceThread, {
+      kind: 'subagentItemUpserted',
+      threadId: 'voice-parent-1',
+      item,
+    });
+    expect(afterInsert.items).toHaveLength(1);
+    expect(afterInsert.items[0]?.toolKind).toBe('subagent');
+    expect(afterInsert.items[0]?.subagentMeta?.childThreadId).toBe('child-voice-1');
+
+    // Re-emitting the same child updates in-place instead of duplicating
+    const afterUpdate = applySubagentEvent(afterInsert, {
+      kind: 'subagentItemUpserted',
+      threadId: 'voice-parent-1',
+      item: { ...item, status: 'completed', subagentMeta: { ...item.subagentMeta, status: 'completed', stepCount: 3 } },
+    });
+    expect(afterUpdate.items).toHaveLength(1);
+    expect(afterUpdate.items[0]?.status).toBe('completed');
+    expect(afterUpdate.items[0]?.subagentMeta?.stepCount).toBe(3);
+  });
 });

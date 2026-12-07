@@ -16,7 +16,8 @@ Load before proposing, verifying, or closing changes — or packaging a release 
 - **Lowest honest tier** (`references/verifier-checklist.md` §0): **Tier 1** (micro), **Tier 2** (scoped visual), or **Tier 3** (full 4-lane).
 - **Build / Release separation**: `release`, `release:fast`, `build:installer`, and `update` run unit tests + build only (or `--skip-tests` if green) and **never** re-run `verify:gate`, CDP E2E, or Verifier. Reserve `--profile full` for manual milestone audits.
 - **No false-green closeouts**: never close Tier 2/3 ODD tasks `[x]` on `FAILED`, `INCOMPLETE`, or `FAST_ONLY`; Tier 1 closes on `--tier micro` `PASS`.
-- **Static gates**: every code tier runs `verify:ipc` and `verify:design` via `verify:gate`.
+- **Static gates**: every code tier runs `verify:ipc` and `verify:design` (including Windows hidden-subprocess hygiene rules `no-unhidden-rust-command` and `no-unhidden-node-spawn`) via `verify:gate`.
+- **Swarm / Multi-Agent Test Hygiene**: Swarm workers MUST run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::`), NEVER pass `--no-default-features` on `kite-code` (invalidates warm `custom-protocol` cache), and defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.
 - **Encode recurring failures**: when the same mistake repeats twice, promote it via `.agents/skills/correct/SKILL.md` into types or `scripts/quality/` (with a concrete replacement hint) instead of duplicating prose in `AGENTS.md`.
 
 ## Decision Gates

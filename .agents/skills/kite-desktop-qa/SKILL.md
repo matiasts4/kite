@@ -16,7 +16,7 @@ Load this skill before running, extending, or debugging desktop UI, IPC streamin
 - Test the real Tauri + WebView2 desktop binary over CDP (`npm run verify:desktop:e2e`); never treat the legacy `dev:browser` mock lane as desktop proof.
 - Isolate every run in a fresh sandbox (`HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `KITE_STATE_DIR`, `KITE_SETTINGS_PATH`, isolated SQLite DB, and workspace copy); never mutate developer state or credentials.
 - Interact through real focus and pointer hit-testing (`assertVisibleAndClickableRect`); never bypass hit-testing with forced pointer options or fake state shortcuts.
-- On Windows, inject scripted providers via native executable shims (`win-shim-v1.exe`), never `.cmd` wrappers that truncate multiline prompts at newlines.
+- On Windows, inject scripted providers via native executable shims (`win-shim-v2.exe`, which spawns `node.exe` with `CREATE_NO_WINDOW`), never `.cmd` wrappers that truncate multiline prompts at newlines, and pass `windowsHide: true` on every harness `child_process` call.
 - Visually inspect every captured milestone PNG and `FAILURE-state.png` via file read before reporting a pass or diagnosing a failure.
 - Confirm any newly added assertion catches real faults via `--sabotage=overlay` or `--sabotage=ipc-drop`.
 - **Live-pass health & residue invariants**: health-check app readiness before the first drive and again after any failed drive (relaunch/reset wedged UI state rather than retrying blind); preserve captured evidence across cleanup; remove failed-iteration residue before exiting.

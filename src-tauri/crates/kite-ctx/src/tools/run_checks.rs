@@ -21,12 +21,16 @@ use crate::tokens::estimate_tokens;
 
 const MAX_COMMANDS: usize = 12;
 const DEFAULT_CONCURRENCY: usize = 4;
+const SWARM_DEFAULT_CONCURRENCY: usize = 2;
 const MAX_CONCURRENCY: usize = 8;
 const DEFAULT_TIMEOUT_SEC: u64 = 60;
 const MAX_TIMEOUT_SEC: u64 = 150;
 const SHARED_CALL_BUDGET_SEC: u64 = 150;
 const MIN_MAX_BYTES: usize = 500;
 const MAX_SECTION_NAME_BYTES: usize = 120;
+const HEAVY_LOCK_POLL_MS: u64 = 150;
+const HEAVY_LOCK_MAX_WAIT_SEC: u64 = 120;
+const HEAVY_LOCK_STALE_SEC: u64 = 600;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -453,19 +457,205 @@ fn decode_console_bytes(bytes: &[u8]) -> String {
 fn kill_process_tree(child: &mut Child) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let pid = child.id();
-        let mut kill_cmd = Command::new("taskkill.exe");
+        let mut kill_cmd = crate::hidden_command("taskkill.exe");
         kill_cmd
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
+            .stderr(Stdio::null());
         let _ = kill_cmd.status();
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+fn is_swarm_or_thread_mode_env() -> bool {
+    let swarm_member = std::env::var("KITE_SWARM_MEMBER")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let thread_mode = std::env::var("KITE_THREAD_MODE")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    swarm_member || thread_mode
+}
+
+fn resolve_default_concurrency(is_swarm_or_thread_mode: bool) -> usize {
+    if is_swarm_or_thread_mode {
+        SWARM_DEFAULT_CONCURRENCY
+    } else {
+        DEFAULT_CONCURRENCY
+    }
+}
+
+fn has_command_word(haystack_lower: &str, word: &str) -> bool {
+    let bytes = haystack_lower.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(pos) = haystack_lower[start..].find(word) {
+        let abs = start + pos;
+        let before_ok = abs == 0
+            || !(bytes[abs - 1].is_ascii_alphanumeric()
+                || bytes[abs - 1] == b'_'
+                || bytes[abs - 1] == b'-');
+        let after = abs + wlen;
+        let after_ok = after >= bytes.len()
+            || !(bytes[after].is_ascii_alphanumeric()
+                || bytes[after] == b'_'
+                || bytes[after] == b'-');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Returns `true` when `cmd` invokes a heavy build/test/typecheck tool that should
+/// serialize across concurrent worktree processes via the workspace heavy-check lock.
+pub fn is_heavy_check_command(cmd: &str) -> bool {
+    let lower = cmd.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.contains("cargo ")
+        || lower == "cargo"
+        || lower.contains("vitest")
+        || has_command_word(&lower, "tsc")
+        || lower.contains("npm run build")
+        || lower.contains("npm test")
+        || lower.contains("verify:gate")
+        || lower.contains("verify-gate.mjs")
+        || lower.contains("vite build")
+        || has_command_word(&lower, "rustc")
+}
+
+fn heavy_check_lock_path(canonical_workspace_root: &str) -> PathBuf {
+    let hash = crate::tokens::sha256_hex(canonical_workspace_root);
+    let short = &hash[..16.min(hash.len())];
+    std::env::temp_dir().join(format!("kite-ctx-heavy-{short}.lock"))
+}
+
+struct HeavyCheckLockGuard {
+    path: Option<PathBuf>,
+}
+
+impl Drop for HeavyCheckLockGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let output = crate::hidden_command("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let pid_token = format!("\"{pid}\"");
+                text.contains(&pid_token)
+            }
+            _ => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        if Path::new("/proc").exists() {
+            return proc_dir.exists();
+        }
+        crate::hidden_command("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true)
+    }
+}
+
+fn is_lock_stale(lock_path: &Path, stale_age: Duration) -> bool {
+    let Ok(meta) = std::fs::metadata(lock_path) else {
+        return false;
+    };
+    let age = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .unwrap_or(Duration::ZERO);
+    if age > stale_age {
+        return true;
+    }
+    if age >= Duration::from_secs(2) {
+        if let Ok(contents) = std::fs::read_to_string(lock_path) {
+            if let Some(pid) = contents
+                .lines()
+                .find_map(|line| line.strip_prefix("pid="))
+                .and_then(|raw| raw.trim().parse::<u32>().ok())
+            {
+                if !is_pid_alive(pid) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn acquire_heavy_check_lock_with_params(
+    lock_path: &Path,
+    max_wait: Duration,
+    poll_interval: Duration,
+    stale_age: Duration,
+) -> HeavyCheckLockGuard {
+    use std::io::Write;
+    let start = Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+        {
+            Ok(mut file) => {
+                let now_secs = crate::store::now_unix_secs();
+                let _ = writeln!(file, "pid={}\ncreated_unix={now_secs}", std::process::id());
+                let _ = file.flush();
+                return HeavyCheckLockGuard {
+                    path: Some(lock_path.to_path_buf()),
+                };
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if is_lock_stale(lock_path, stale_age) {
+                    let _ = std::fs::remove_file(lock_path);
+                    continue;
+                }
+                let elapsed = start.elapsed();
+                if elapsed >= max_wait {
+                    return HeavyCheckLockGuard { path: None };
+                }
+                let remaining = max_wait.saturating_sub(elapsed);
+                std::thread::sleep(poll_interval.min(remaining));
+            }
+            Err(_) => {
+                return HeavyCheckLockGuard { path: None };
+            }
+        }
+    }
 }
 
 struct RawExecution {
@@ -491,7 +681,7 @@ fn combine_raw_streams(stdout: &str, stderr: &str) -> String {
 
 fn build_command_process(effective_cmd: &str, cwd: Option<&str>) -> (Command, Vec<String>) {
     let mut cmd = if let Some((prog, args)) = try_parse_direct_allowlisted_exec(effective_cmd) {
-        let mut c = Command::new(&prog);
+        let mut c = crate::hidden_command(&prog);
         c.args(&args);
         let mut tokens = Vec::with_capacity(1 + args.len());
         tokens.push(prog);
@@ -503,14 +693,14 @@ fn build_command_process(effective_cmd: &str, cwd: Option<&str>) -> (Command, Ve
         #[cfg(windows)]
         let c = {
             use std::os::windows::process::CommandExt;
-            let mut shell = Command::new("cmd");
+            let mut shell = crate::hidden_command("cmd");
             shell.arg("/d").arg("/s").arg("/c");
             shell.raw_arg(format!("\"{effective_cmd}\""));
             shell
         };
         #[cfg(not(windows))]
         let c = {
-            let mut shell = Command::new("sh");
+            let mut shell = crate::hidden_command("sh");
             shell.arg("-c").arg(effective_cmd);
             shell
         };
@@ -521,6 +711,7 @@ fn build_command_process(effective_cmd: &str, cwd: Option<&str>) -> (Command, Ve
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("NO_COLOR", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -577,9 +768,47 @@ fn run_single_command(
         };
     }
 
-    let cmd_deadline = (now + Duration::from_secs(item_timeout)).min(shared_deadline);
     let effective_cmd = unwrap_trivial_windows_powershell(&item.command)
         .unwrap_or_else(|| item.command.trim().to_string());
+
+    let _heavy_lock = if is_heavy_check_command(&effective_cmd) {
+        let lock_dir = effective_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let canon_ws = crate::shared_ctx::canonical_git_workspace_root(&lock_dir);
+        let canon_ws_str = crate::shared_ctx::canonical_workspace_root(&canon_ws);
+        let lock_path = heavy_check_lock_path(&canon_ws_str);
+        let wait_budget = Duration::from_secs(HEAVY_LOCK_MAX_WAIT_SEC)
+            .min(shared_deadline.saturating_duration_since(Instant::now()));
+        Some(acquire_heavy_check_lock_with_params(
+            &lock_path,
+            wait_budget,
+            Duration::from_millis(HEAVY_LOCK_POLL_MS),
+            Duration::from_secs(HEAVY_LOCK_STALE_SEC),
+        ))
+    } else {
+        None
+    };
+
+    let now = Instant::now();
+    if now >= shared_deadline {
+        let msg = "skipped: shared 150s call budget exhausted".to_string();
+        return RawExecution {
+            name,
+            command: item.command.clone(),
+            cmd_tokens: Vec::new(),
+            exit_code: -1,
+            timed_out: true,
+            elapsed_ms: 0,
+            stdout: String::new(),
+            stderr: msg.clone(),
+            raw_full: msg,
+        };
+    }
+
+    let cmd_deadline = (now + Duration::from_secs(item_timeout)).min(shared_deadline);
 
     let (mut proc_cmd, cmd_tokens) = build_command_process(&effective_cmd, effective_cwd);
 
@@ -760,9 +989,10 @@ pub fn execute_run_checks(
 
     let capped_len = req.commands.len().min(MAX_COMMANDS);
     let items = &req.commands[..capped_len];
+    let default_concurrency = resolve_default_concurrency(is_swarm_or_thread_mode_env());
     let concurrency = req
         .concurrency
-        .unwrap_or(DEFAULT_CONCURRENCY)
+        .unwrap_or(default_concurrency)
         .clamp(1, MAX_CONCURRENCY)
         .min(items.len());
     let default_timeout_sec = req
@@ -778,7 +1008,7 @@ pub fn execute_run_checks(
     let default_cwd = req.cwd.as_deref();
     let shared_deadline = overall_start + Duration::from_secs(SHARED_CALL_BUDGET_SEC);
 
-    let mut fp_memo: HashMap<PathBuf, Option<(String, String)>> = HashMap::new();
+    let mut fp_memo: HashMap<PathBuf, Option<(String, String, String)>> = HashMap::new();
     let mut per_cmd_cache_ctx: Vec<Option<(String, String, String)>> = Vec::with_capacity(items.len());
     let mut cached_slots: Vec<Option<CachedCheckCommand>> = vec![None; items.len()];
     let mut miss_indices: Vec<usize> = Vec::new();
@@ -796,10 +1026,17 @@ pub fn execute_run_checks(
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let fp_opt = fp_memo
                 .entry(fp_dir.clone())
-                .or_insert_with(|| crate::shared_ctx::resolve_workspace_tree_fingerprint(&fp_dir))
+                .or_insert_with(|| {
+                    crate::shared_ctx::resolve_workspace_tree_fingerprint(&fp_dir).map(
+                        |(ws_root, fingerprint)| {
+                            let norm_cwd =
+                                crate::shared_ctx::normalize_cwd_relative_to_worktree(&fp_dir);
+                            (ws_root, fingerprint, norm_cwd)
+                        },
+                    )
+                })
                 .clone();
-            fp_opt.map(|(ws_root, fingerprint)| {
-                let norm_cwd = crate::shared_ctx::canonical_workspace_root(&fp_dir);
+            fp_opt.map(|(ws_root, fingerprint, norm_cwd)| {
                 let canonical_args = crate::shared_ctx::canonical_json_string(&serde_json::json!({
                     "command": effective_cmd,
                     "cwd": norm_cwd,
@@ -1528,7 +1765,7 @@ mod tests {
             vec!["config", "user.name", "Kite Test"],
             vec!["config", "user.email", "kite-test@example.com"],
         ] {
-            let status = Command::new("git")
+            let status = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())
@@ -1540,7 +1777,7 @@ mod tests {
         }
         std::fs::write(root.join("lib.rs"), "pub fn check_v1() -> i32 { 1 }\n").unwrap();
         for args in [vec!["add", "."], vec!["commit", "-m", "init"]] {
-            let status = Command::new("git")
+            let status = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())
@@ -1784,5 +2021,180 @@ mod tests {
         // Also verify no kite_run_check cache hit happened for sess-to-2.
         let snap_to2 = engine.ledger().snapshot(Some("sess-to-2")).unwrap();
         assert_eq!(snap_to2.session.cache_hits, 0);
+    }
+
+    #[test]
+    fn execute_run_checks_reuses_cache_across_clean_worktree_subdirs() {
+        let repo = init_temp_git_repo();
+        let main_root = repo.path();
+        let main_sub = main_root.join("src-tauri");
+        std::fs::create_dir_all(&main_sub).unwrap();
+
+        let wt_parent = tempfile::tempdir().unwrap();
+        let wt_path = wt_parent.path().join("wt-cache");
+        let status = crate::hidden_command("git")
+            .args([
+                "worktree",
+                "add",
+                "-b",
+                "wt-cache-branch",
+                wt_path.to_str().unwrap(),
+            ])
+            .current_dir(main_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git worktree add failed");
+
+        let wt_sub = wt_path.join("src-tauri");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+
+        let counter_dir = tempfile::tempdir().unwrap();
+        let counter_file = counter_dir.path().join("wt_count.log");
+        let cmd = CheckCommandItem {
+            name: Some("wt-sub-check".to_string()),
+            command: shell_append_print_and_exit_cmd(&counter_file, "HIT", &["sub check ok"], 0),
+            ..Default::default()
+        };
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let res_main = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: Some(main_sub.to_string_lossy().into_owned()),
+                commands: vec![cmd.clone()],
+                session_id: Some("sess-main".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_main.passed, 1);
+        assert_eq!(
+            std::fs::read_to_string(&counter_file).unwrap().lines().count(),
+            1
+        );
+
+        // Running the same command from `<wt_path>/src-tauri` must hit the cache populated by main!
+        let res_wt = execute_run_checks(
+            Some(&engine),
+            &RunChecksRequest {
+                cwd: Some(wt_sub.to_string_lossy().into_owned()),
+                commands: vec![cmd],
+                session_id: Some("sess-wt".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_wt.passed, 1);
+        assert_eq!(
+            std::fs::read_to_string(&counter_file).unwrap().lines().count(),
+            1,
+            "clean worktree subdir must reuse main repo tool_cache entry"
+        );
+        let snap_wt = engine.ledger().snapshot(Some("sess-wt")).unwrap();
+        assert_eq!(snap_wt.session.cache_hits, 1);
+
+        let _ = crate::hidden_command("git")
+            .args(["worktree", "remove", "--force", wt_path.to_str().unwrap()])
+            .current_dir(main_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    #[test]
+    fn resolve_default_concurrency_caps_at_2_for_swarm_and_thread_mode() {
+        assert_eq!(resolve_default_concurrency(false), 4);
+        assert_eq!(resolve_default_concurrency(true), 2);
+    }
+
+    #[test]
+    fn heavy_check_command_detection_and_lock_guard_serialization() {
+        for heavy in [
+            "cargo test --lib",
+            "cargo check",
+            "npx vitest run",
+            "tsc --noEmit",
+            "npm run build",
+            "npm test",
+            "npm run verify:gate",
+            "node scripts/quality/verify-gate.mjs",
+            "npx vite build",
+            "rustc --version",
+        ] {
+            assert!(
+                is_heavy_check_command(heavy),
+                "expected heavy=true for {heavy:?}"
+            );
+        }
+        for light in [
+            "git status --short",
+            "rg pattern src",
+            "echo ok",
+            "node -v",
+            "eslint src/",
+        ] {
+            assert!(
+                !is_heavy_check_command(light),
+                "expected heavy=false for {light:?}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("heavy.lock");
+
+        // Acquire, verify file exists, then drop -> RAII cleanup removes lock file.
+        {
+            let guard = acquire_heavy_check_lock_with_params(
+                &lock_path,
+                Duration::from_millis(500),
+                Duration::from_millis(20),
+                Duration::from_secs(600),
+            );
+            assert!(guard.path.is_some());
+            assert!(lock_path.exists());
+        }
+        assert!(!lock_path.exists(), "RAII drop must remove lock file");
+
+        // Contention serialization: second thread waits until first thread drops the guard.
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_concurrent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                let lock_p = lock_path.clone();
+                let active_c = active.clone();
+                let max_c = max_concurrent.clone();
+                s.spawn(move || {
+                    let _guard = acquire_heavy_check_lock_with_params(
+                        &lock_p,
+                        Duration::from_secs(3),
+                        Duration::from_millis(20),
+                        Duration::from_secs(600),
+                    );
+                    let cur = active_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_c.fetch_max(cur, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(120));
+                    active_c.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+        assert!(!lock_path.exists());
+
+        // Dead-PID stale lock cleanup: write a lock with a non-existent PID and verify timeout=0?
+        // Actually `is_lock_stale` checks PID when age >= 2s, or age > stale_age.
+        // Test stale_age=0 cleanup with an existing lock file:
+        std::fs::write(&lock_path, "pid=99999999\ncreated_unix=0\n").unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        let recovered = acquire_heavy_check_lock_with_params(
+            &lock_path,
+            Duration::from_millis(200),
+            Duration::from_millis(20),
+            Duration::from_millis(10),
+        );
+        assert!(recovered.path.is_some(), "stale lock should be cleaned up");
+        drop(recovered);
+        assert!(!lock_path.exists());
     }
 }

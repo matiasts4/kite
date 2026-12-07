@@ -1,6 +1,6 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -642,11 +642,108 @@ pub fn canonical_args_sha256(args: &serde_json::Value) -> String {
     sha256_hex(&canonical_json_string(args))
 }
 
+/// Resolve the canonical main repository root for `cwd` using `git rev-parse --git-common-dir`.
+///
+/// For both the main repository and any linked worktree (e.g. `.kite/worktrees/*`),
+/// `--git-common-dir` points to the shared `.git` directory whose parent is the
+/// canonical workspace root. Falls back to `cwd` (or its parent if `cwd` is a file)
+/// outside git repositories.
+pub fn canonical_git_workspace_root(cwd: &Path) -> PathBuf {
+    let work_dir = if cwd.is_file() {
+        cwd.parent().unwrap_or(cwd)
+    } else {
+        cwd
+    };
+    if let Some(common_bytes) = run_git_bounded(
+        work_dir,
+        &["rev-parse", "--git-common-dir"],
+        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
+    ) {
+        let raw = String::from_utf8_lossy(&common_bytes).trim().to_string();
+        if !raw.is_empty() {
+            let raw_path = PathBuf::from(&raw);
+            let abs_common = if raw_path.is_absolute() {
+                raw_path
+            } else {
+                work_dir.join(raw_path)
+            };
+            let norm_common = PathBuf::from(canonical_workspace_root(&abs_common));
+            let is_dot_git = norm_common
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(".git"))
+                .unwrap_or(false);
+            if is_dot_git {
+                return norm_common.parent().unwrap_or(&norm_common).to_path_buf();
+            }
+            return norm_common;
+        }
+    }
+    PathBuf::from(canonical_workspace_root(work_dir))
+}
+
+fn strip_toplevel_prefix(norm_cwd: &str, norm_top: &str) -> Option<String> {
+    let top_trimmed = if norm_top.len() > 1 && !norm_top.ends_with(":/") {
+        norm_top.trim_end_matches('/')
+    } else {
+        norm_top
+    };
+    let cwd_trimmed = if norm_cwd.len() > 1 && !norm_cwd.ends_with(":/") {
+        norm_cwd.trim_end_matches('/')
+    } else {
+        norm_cwd
+    };
+
+    let (same, starts_with_prefix) = if cfg!(windows) {
+        let c_low = cwd_trimmed.to_ascii_lowercase();
+        let t_low = top_trimmed.to_ascii_lowercase();
+        let prefix = format!("{}/", t_low.trim_end_matches('/'));
+        (c_low == t_low, c_low.starts_with(&prefix))
+    } else {
+        let prefix = format!("{}/", top_trimmed.trim_end_matches('/'));
+        (cwd_trimmed == top_trimmed, cwd_trimmed.starts_with(&prefix))
+    };
+
+    if same {
+        Some(".".to_string())
+    } else if starts_with_prefix {
+        let prefix_len = top_trimmed.trim_end_matches('/').len() + 1;
+        Some(cwd_trimmed[prefix_len..].to_string())
+    } else {
+        None
+    }
+}
+
+/// Normalize `cwd` relative to its git worktree/repository toplevel so equivalent
+/// subdirectories across main and linked worktrees produce identical cache keys
+/// (e.g. `"."` for repo root, `"src-tauri"` for `<wt>/src-tauri`).
+pub fn normalize_cwd_relative_to_worktree(cwd: &Path) -> String {
+    let work_dir = if cwd.is_file() {
+        cwd.parent().unwrap_or(cwd)
+    } else {
+        cwd
+    };
+    let norm_cwd = canonical_workspace_root(work_dir);
+    let Some(toplevel_bytes) = run_git_bounded(
+        work_dir,
+        &["rev-parse", "--show-toplevel"],
+        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
+    ) else {
+        return norm_cwd;
+    };
+    let toplevel_raw = String::from_utf8_lossy(&toplevel_bytes).trim().to_string();
+    if toplevel_raw.is_empty() {
+        return norm_cwd;
+    }
+    let norm_top = canonical_workspace_root(Path::new(&toplevel_raw));
+    strip_toplevel_prefix(&norm_cwd, &norm_top).unwrap_or(norm_cwd)
+}
+
 /// Compute `(canonical_git_root, tree_fingerprint)` for a git working tree under `cwd`.
 ///
-/// Combines canonical repository root, `HEAD` revision, and sorted dirty/untracked
-/// `git status --porcelain --untracked-files=all` entries (including each existing dirty
-/// file's `(relative_path, file_len, modified_unix_nanos)` and missing/deleted markers).
+/// Resolves `canonical_git_root` via `git rev-parse --git-common-dir` (shared across main
+/// and linked worktrees) while computing `HEAD` and dirty/untracked file hashes against
+/// the actual worktree toplevel so dirty edits in one worktree never collide with another.
 /// Returns `None` for non-git directories or if `git` fails/times out.
 pub fn resolve_workspace_tree_fingerprint(cwd: &Path) -> Option<(String, String)> {
     if !cwd.exists() {
@@ -663,7 +760,7 @@ pub fn resolve_workspace_tree_fingerprint(cwd: &Path) -> Option<(String, String)
         return None;
     }
     let toplevel_path = PathBuf::from(&toplevel_raw);
-    let canonical_root = canonical_workspace_root(&toplevel_path);
+    let canonical_root = canonical_workspace_root(&canonical_git_workspace_root(work_dir));
 
     let head_rev = match run_git_bounded(
         &toplevel_path,
@@ -819,7 +916,7 @@ fn drain_git_stream<R: Read + Send + 'static>(
 }
 
 fn run_git_bounded(cwd: &Path, args: &[&str], timeout_ms: u64) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::hidden_command("git");
     cmd.arg("--no-optional-locks")
         .args(args)
         .current_dir(cwd)
@@ -829,13 +926,6 @@ fn run_git_bounded(cwd: &Path, args: &[&str], timeout_ms: u64) -> Option<Vec<u8>
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let mut child = cmd.spawn().ok()?;
     let truncated = Arc::new(AtomicBool::new(false));
@@ -959,7 +1049,7 @@ mod tests {
             vec!["config", "user.name", "Kite Test"],
             vec!["config", "user.email", "kite-test@example.com"],
         ] {
-            let status = std::process::Command::new("git")
+            let status = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())
@@ -974,7 +1064,7 @@ mod tests {
             vec!["add", "tracked.rs"],
             vec!["commit", "-m", "initial"],
         ] {
-            let status = std::process::Command::new("git")
+            let status = crate::hidden_command("git")
                 .args(&args)
                 .current_dir(root)
                 .stdin(Stdio::null())
@@ -1087,5 +1177,86 @@ mod tests {
         let snap = ledger.snapshot(Some("sess-b")).unwrap();
         assert_eq!(snap.session.cache_hits, 1);
         assert!(snap.session.tokens_saved > 0);
+    }
+
+    #[test]
+    fn worktree_shares_canonical_workspace_root_and_isolates_dirty_fingerprints() {
+        let repo = init_temp_git_repo();
+        let main_root = repo.path();
+        let main_sub = main_root.join("crates/sub");
+        std::fs::create_dir_all(&main_sub).unwrap();
+
+        let wt_parent = tempfile::tempdir().unwrap();
+        let wt_path = wt_parent.path().join("wt-1");
+        let status = crate::hidden_command("git")
+            .args([
+                "worktree",
+                "add",
+                "-b",
+                "wt-branch",
+                wt_path.to_str().unwrap(),
+            ])
+            .current_dir(main_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git worktree add failed");
+
+        let wt_sub = wt_path.join("crates/sub");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+
+        // Both main and linked worktree resolve to the exact same canonical repository root.
+        let main_canon = canonical_git_workspace_root(main_root);
+        let wt_canon = canonical_git_workspace_root(&wt_path);
+        assert_eq!(main_canon, wt_canon);
+        assert_eq!(canonical_git_workspace_root(&wt_sub), main_canon);
+
+        // Relative cwd normalization produces identical keys across main and worktree.
+        assert_eq!(normalize_cwd_relative_to_worktree(main_root), ".");
+        assert_eq!(normalize_cwd_relative_to_worktree(&wt_path), ".");
+        assert_eq!(normalize_cwd_relative_to_worktree(&main_sub), "crates/sub");
+        assert_eq!(normalize_cwd_relative_to_worktree(&wt_sub), "crates/sub");
+
+        // Clean worktree at the same HEAD shares the exact same (root, fingerprint) as main.
+        let (main_ws, main_fp) = resolve_workspace_tree_fingerprint(main_root).unwrap();
+        let (wt_ws, wt_fp) = resolve_workspace_tree_fingerprint(&wt_path).unwrap();
+        assert_eq!(main_ws, wt_ws);
+        assert_eq!(main_fp, wt_fp);
+
+        // Cache populated from main is hit by clean worktree.
+        let store = ContextStore::open_in_memory().unwrap();
+        let shared = SharedContextStore::new(store);
+        shared
+            .put_tool_cache(&main_ws, &main_fp, "kite_run_check", "cargo test", "ok")
+            .unwrap();
+        assert!(shared
+            .get_tool_cache(&wt_ws, &wt_fp, "kite_run_check", "cargo test")
+            .unwrap()
+            .is_some());
+
+        // Dirtying a file in the worktree immediately changes the worktree's fingerprint
+        // without affecting main's fingerprint, preventing stale cross-worktree cache hits.
+        std::fs::write(wt_path.join("tracked.rs"), "pub fn base() -> i32 { 99 }\n").unwrap();
+        let (wt_ws_dirty, wt_fp_dirty) = resolve_workspace_tree_fingerprint(&wt_path).unwrap();
+        assert_eq!(wt_ws_dirty, main_ws);
+        assert_ne!(wt_fp_dirty, main_fp);
+        assert_eq!(
+            resolve_workspace_tree_fingerprint(main_root).unwrap().1,
+            main_fp
+        );
+        assert!(shared
+            .get_tool_cache(&wt_ws_dirty, &wt_fp_dirty, "kite_run_check", "cargo test")
+            .unwrap()
+            .is_none());
+
+        let _ = crate::hidden_command("git")
+            .args(["worktree", "remove", "--force", wt_path.to_str().unwrap()])
+            .current_dir(main_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }

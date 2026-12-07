@@ -122,7 +122,7 @@ export async function run(ctx) {
       throw new Error(`Expected zero raw <select> elements in CampaignsView/Editor, found ${rawSelectCount}`);
     }
 
-    // Verify SelectMenu interaction (Campaign execution mode).
+    // Verify SelectMenu interaction (Campaign execution mode) and visible trigger labels.
     const execModeCombobox = editorDialog.locator('[role="combobox"][aria-label="Campaign execution mode"]');
     await assertVisibleAndClickableRect(execModeCombobox, 'Campaign execution mode SelectMenu');
     await execModeCombobox.click();
@@ -132,6 +132,18 @@ export async function run(ctx) {
     await proposeOption.waitFor({ state: 'visible', timeout: 5_000 });
     await proposeOption.click();
     await page.waitForTimeout(120);
+
+    // Every SelectMenu trigger inside the editor must render non-empty visible text.
+    const comboboxes = editorDialog.locator('[role="combobox"]');
+    const comboCount = await comboboxes.count();
+    for (let i = 0; i < comboCount; i += 1) {
+      const box = comboboxes.nth(i);
+      const label = (await box.getAttribute('aria-label')) || `combobox#${i}`;
+      const text = ((await box.innerText()) || '').trim();
+      if (!text) {
+        throw new Error(`SelectMenu trigger "${label}" rendered with empty label text`);
+      }
+    }
 
     // Test Canary preset button if present (optional T13 enhancement), and Focus Charter inputs.
     const canaryBtn = editorDialog.getByRole('button', { name: /Canary/i }).first();

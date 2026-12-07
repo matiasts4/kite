@@ -2907,7 +2907,7 @@ mod tests {
         assert_eq!(res["results"][0]["passed"], true);
         assert_eq!(res["results"][1]["passed"], false);
 
-        // 3. Bundle secret & path stripping + curated 19 templates
+        // 3. Bundle secret & path stripping + curated 20 templates
         let raw_secret = "Use key sk-testsecret12345 and Bearer abcdef99 in C:\\Users\\Dev\\secret\\repo or /home/dev/project.";
         let sanitized = strip_bundle_secrets_and_paths(raw_secret);
         assert!(!sanitized.contains("sk-testsecret12345"));
@@ -2919,10 +2919,11 @@ mod tests {
 
         let templates = list_curated_agent_templates();
         let tpl_arr = templates["templates"].as_array().unwrap();
-        assert_eq!(tpl_arr.len(), 19);
+        assert_eq!(tpl_arr.len(), 20);
         assert!(tpl_arr.iter().any(|t| t["id"] == "project-guardian" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "ship-guard" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "discovery-architect" && t["engine"] == "antigravity"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "evolution-architect" && t["engine"] == "antigravity"));
         assert!(!tpl_arr.iter().any(|t| {
             let name = t["name"].as_str().unwrap_or("");
             name.contains("Blind Judge") || name.contains("QA Hunter") || name.contains("Watchdog")

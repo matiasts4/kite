@@ -37,9 +37,10 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       />
     );
 
-    // All 19 templates visible initially (including Project Guardian)
-    expect(screen.getAllByRole('option')).toHaveLength(19);
+    // All 20 templates visible initially (including Project Guardian and Evolution Architect)
+    expect(screen.getAllByRole('option')).toHaveLength(20);
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Evolution Architect/i })).toBeInTheDocument();
 
     // Filter by Coding category -> includes Project Guardian alongside existing coding specialists
     await user.click(screen.getByRole('button', { name: 'Coding' }));

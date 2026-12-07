@@ -547,6 +547,35 @@ pub fn clear_dismissed_suggestions_at(root: &Path, req: &Value) -> Result<Value,
     }))
 }
 
+pub(crate) fn record_dismissed_suggestion_title_at(
+    root: &Path,
+    agent_id: &str,
+    title: &str,
+) -> Result<(), String> {
+    let safe_id = validate_agent_id(agent_id)?;
+    let norm = normalize_suggestion_title(title);
+    if norm.is_empty() {
+        return Ok(());
+    }
+    let clean_title = clamp_trimmed(title, MAX_TITLE_CHARS);
+    let pending_count = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &safe_id);
+        if store
+            .dismissed_titles
+            .iter()
+            .any(|existing| normalize_suggestion_title(existing) == norm)
+        {
+            return Ok(());
+        }
+        store.dismissed_titles.push(clean_title);
+        save_suggestions_store_at(root, &safe_id, &store)?;
+        count_pending(&store)
+    };
+    emit_agent_suggestions_changed(&safe_id, pending_count);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_agent_suggestions(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));

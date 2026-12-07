@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, MessagesSquare } from 'lucide-react';
+import { ChevronRight, Compass, MessagesSquare } from 'lucide-react';
 import type { AgentProfile } from '../../types';
 import {
   setSidebarAgentHidden,
@@ -174,9 +174,11 @@ export interface SidebarAgentsBandProps {
   onOpenMenu?: (menu: ContextMenuState) => void;
   contextMenuTargetId?: string | null;
   searchQuery?: string;
-  activeAgentNav?: 'needsYou' | 'routines' | 'templates' | 'rooms' | 'hub' | null;
+  activeAgentNav?: 'needsYou' | 'routines' | 'campaigns' | 'templates' | 'rooms' | 'hub' | null;
   onOpenNeedsYou?: () => void;
   onOpenRooms?: () => void;
+  onOpenCampaigns?: () => void;
+  campaignsReadyCount?: number;
   onOpenAgentsHub?: (tab?: 'agents' | 'templates' | 'environment') => void;
   groupRooms?: Array<{ id: string; name: string; memberAgentIds: string[] }>;
   selectedGroupId?: string | null;
@@ -207,6 +209,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
   activeAgentNav = null,
   onOpenNeedsYou,
   onOpenRooms,
+  onOpenCampaigns,
+  campaignsReadyCount = 0,
   onOpenAgentsHub,
   groupRooms,
   selectedGroupId = null,
@@ -368,6 +372,22 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               onClick={() => onOpenAgentsHub('agents')}
             >
               <SlidersHorizontalIcon size={15} />
+            </button>
+          )}
+          {onOpenCampaigns && (
+            <button
+              type="button"
+              className={`sidebar-agents-band__icon-btn${
+                activeAgentNav === 'campaigns' ? ' sidebar-agents-band__icon-btn--active' : ''
+              }`}
+              aria-label="Evolution Campaigns"
+              title="Evolution Campaigns"
+              onClick={onOpenCampaigns}
+            >
+              <Compass size={15} aria-hidden="true" />
+              {campaignsReadyCount > 0 && (
+                <span className="sidebar-agents-band__mini-count">{campaignsReadyCount}</span>
+              )}
             </button>
           )}
           {onOpenRooms && (

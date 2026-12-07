@@ -381,7 +381,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["title", "add", "post", "read", "wait", "status", "model", "kill", "channel", "view"],
+                        "enum": ["title", "add", "post", "read", "wait", "status", "model", "kill", "channel", "view", "merge", "analytics"],
                         "description": "Swarm subcommand to execute."
                     },
                     "title": {
@@ -429,6 +429,10 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional human-readable role title or role profile slug."
                     },
+                    "fork": {
+                        "type": "string",
+                        "description": "Optional roster name of an existing member (or 'coordinator') whose recent context digest is forwarded (for action='add')."
+                    },
                     "brief": {
                         "type": "string",
                         "description": "Initial assignment brief for worker (for action='add')."
@@ -456,6 +460,7 @@ pub fn tool_definitions() -> Vec<Value> {
                                 "model": { "type": "string" },
                                 "effort": { "type": "string" },
                                 "workspace": { "type": "string" },
+                                "fork": { "type": "string" },
                                 "brief": { "type": "string" }
                             },
                             "required": ["name", "brief"]
@@ -477,10 +482,33 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "boolean",
                         "description": "Filter wait wakeup to posts mentioning the caller (for action='wait')."
                     },
+                    "wait_for": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional member names to barrier-wait for before returning (for action='wait')."
+                    },
+                    "until": {
+                        "type": "string",
+                        "enum": ["any", "all_settled"],
+                        "description": "Wait completion mode: 'any' returns on first match; 'all_settled' waits until targeted or active members settle (for action='wait')."
+                    },
                     "timeout_ms": {
                         "type": "integer",
                         "default": DEFAULT_TIMEOUT_MS,
                         "description": "Maximum wait timeout in milliseconds (for action='wait'; default: 120000, max: 150000)."
+                    },
+                    "cleanup": {
+                        "type": "boolean",
+                        "description": "Remove clean worktree after merging (for action='merge'; default: false)."
+                    },
+                    "min_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Minimum occurrence threshold for role promotion candidates (for action='analytics'; default: 2)."
+                    },
+                    "json": {
+                        "type": "boolean",
+                        "description": "Return raw JSON analytics payload (for action='analytics')."
                     },
                     "override_stack": {
                         "type": "boolean",
@@ -728,12 +756,16 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "status", "start", "pause", "resume", "list_slices", "digest"],
+                        "enum": ["list", "status", "start", "pause", "resume", "approve_proposal", "list_slices", "digest"],
                         "description": "Campaign action to execute."
                     },
                     "campaign_id": {
                         "type": "string",
                         "description": "Target campaign ID (for status/start/pause/resume/list_slices)."
+                    },
+                    "slice_id": {
+                        "type": "string",
+                        "description": "Target slice ID (for approve_proposal)."
                     },
                     "agent_id": {
                         "type": "string",
@@ -1147,6 +1179,7 @@ pub struct McpCallContext {
     pub agent_id: Option<String>,
     pub workspace_id: Option<String>,
     pub workspace_path: Option<String>,
+    pub swarm_member: Option<String>,
     pub multiplexed: bool,
     pub tool_subset: Option<Vec<String>>,
 }
@@ -1191,6 +1224,15 @@ impl McpCallContext {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| env_opt_str("KITE_SESSION_ID"))
+    }
+
+    pub fn resolved_swarm_member(&self) -> Option<String> {
+        self.swarm_member
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| env_opt_str("KITE_SWARM_MEMBER"))
     }
 
     pub fn skip_read_cache_dedup(&self) -> bool {
@@ -2111,18 +2153,43 @@ pub const READ_ONLY_ROLE_TOOLS: &[&str] = &[
     "kite_run_checks",
 ];
 
-/// Returns a focused read-only MCP tool subset for roles like `"research"`,
-/// `"researcher"`, `"review"`, `"reviewer"`, and `"verifier"` (case-insensitive, trimmed),
+/// Returns a focused read-only MCP tool subset for read-only specialist roles
+/// (`tracker`, `researcher`, `architect`, `analyst`, `sentinel`, `security`, `perf`,
+/// `watcher`, `monitor`, `narrator`, `reviewer`, `verifier`, `readonly`),
 /// excluding mutating orchestration tools (`kite_subagent_run`, `kite_swarm`, `kite_tasks`, etc.).
 /// Returns `None` (full allowed set per [`ToolPermissions`]) for coordinator/writer/general roles.
 pub fn tool_subset_for_role(role: &str) -> Option<&'static [&'static str]> {
     let normalized = role.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "research"
+        "tracker"
+        | "explorer"
+        | "explore"
+        | "mapper"
+        | "research"
         | "researcher"
+        | "architect"
+        | "designer"
+        | "planner"
+        | "analyst"
+        | "forensics"
+        | "triage"
+        | "sentinel"
+        | "verifier"
+        | "audit"
+        | "auditor"
+        | "qa"
+        | "security"
+        | "sec"
+        | "appsec"
+        | "perf"
+        | "performance"
+        | "optimizer"
+        | "watcher"
+        | "monitor"
+        | "narrator"
+        | "observer"
         | "review"
         | "reviewer"
-        | "verifier"
         | "code reviewer"
         | "code-reviewer"
         | "spec verifier"
@@ -2130,7 +2197,8 @@ pub fn tool_subset_for_role(role: &str) -> Option<&'static [&'static str]> {
         | "pr reviewer"
         | "pr-reviewer"
         | "readonly"
-        | "read-only" => Some(READ_ONLY_ROLE_TOOLS),
+        | "read-only"
+        | "read_only" => Some(READ_ONLY_ROLE_TOOLS),
         _ => None,
     }
 }
@@ -2152,30 +2220,97 @@ fn env_role_tool_subset() -> Option<Vec<String>> {
     tool_subset_for_role(&role).map(|tools| tools.iter().map(|s| (*s).to_string()).collect())
 }
 
-fn effective_tool_subset(ctx: &McpCallContext) -> Option<Vec<String>> {
-    let base = ctx
-        .tool_subset
-        .as_ref()
-        .filter(|v| !v.is_empty())
-        .cloned()
-        .or_else(env_mcp_tool_subset);
-    let role_subset = env_role_tool_subset();
-    match (base, role_subset) {
-        (Some(explicit), Some(role_tools)) => {
+fn subset_is_exact_readonly_role_tools(tools: &[String]) -> bool {
+    tools.len() == READ_ONLY_ROLE_TOOLS.len()
+        && READ_ONLY_ROLE_TOOLS
+            .iter()
+            .all(|required| tools.iter().any(|t| t.eq_ignore_ascii_case(required)))
+}
+
+fn subset_is_readonly_role_tools(tools: &[String]) -> bool {
+    !tools.is_empty()
+        && tools.iter().all(|name| {
+            READ_ONLY_ROLE_TOOLS
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+                || name.eq_ignore_ascii_case("kite_swarm")
+        })
+}
+
+pub(crate) fn is_readonly_swarm_allowed_action(action: &str) -> bool {
+    matches!(action, "post" | "read" | "status" | "view" | "wait")
+}
+
+fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> (Option<Vec<String>>, bool) {
+    let is_swarm_member = ctx.resolved_swarm_member().is_some();
+    let role_subset = env_role_tool_subset().map(|mut tools| {
+        if is_swarm_member && !tools.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm")) {
+            tools.push("kite_swarm".to_string());
+        }
+        tools
+    });
+    let ctx_tools = ctx.tool_subset.as_ref().filter(|v| !v.is_empty()).cloned();
+    let env_tools = if ctx_tools.is_none() {
+        env_mcp_tool_subset()
+    } else {
+        None
+    };
+
+    let mut is_readonly_role = false;
+    let subset = match (ctx_tools, env_tools, role_subset) {
+        (Some(mut explicit), _, Some(role_tools)) => {
+            if is_swarm_member
+                && subset_is_exact_readonly_role_tools(&explicit)
+                && !explicit.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm"))
+            {
+                explicit.push("kite_swarm".to_string());
+            }
+            is_readonly_role = subset_is_readonly_role_tools(&explicit);
             let intersected: Vec<String> = explicit
                 .into_iter()
                 .filter(|name| role_tools.iter().any(|r| r.eq_ignore_ascii_case(name)))
                 .collect();
-            if intersected.is_empty() {
-                Some(vec!["__kite_no_tools_allowed__".to_string()])
+            Some(if intersected.is_empty() {
+                vec!["__kite_no_tools_allowed__".to_string()]
             } else {
-                Some(intersected)
-            }
+                intersected
+            })
         }
-        (Some(explicit), None) => Some(explicit),
-        (None, Some(role_tools)) => Some(role_tools),
-        (None, None) => None,
-    }
+        (Some(mut explicit), _, None) => {
+            if subset_is_exact_readonly_role_tools(&explicit) {
+                is_readonly_role = true;
+                if is_swarm_member
+                    && !explicit.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm"))
+                {
+                    explicit.push("kite_swarm".to_string());
+                }
+            }
+            Some(explicit)
+        }
+        (None, Some(explicit), Some(role_tools)) => {
+            is_readonly_role = true;
+            let intersected: Vec<String> = explicit
+                .into_iter()
+                .filter(|name| role_tools.iter().any(|r| r.eq_ignore_ascii_case(name)))
+                .collect();
+            Some(if intersected.is_empty() {
+                vec!["__kite_no_tools_allowed__".to_string()]
+            } else {
+                intersected
+            })
+        }
+        (None, Some(explicit), None) => Some(explicit),
+        (None, None, Some(role_tools)) => {
+            is_readonly_role = true;
+            Some(role_tools)
+        }
+        (None, None, None) => None,
+    };
+    (subset, is_readonly_role && is_swarm_member)
+}
+
+fn effective_tool_subset(ctx: &McpCallContext) -> Option<Vec<String>> {
+    effective_tool_subset_with_kind(ctx).0
 }
 
 pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
@@ -2398,7 +2533,11 @@ pub fn build_subagent_run_argv(args: &Value) -> Result<Vec<String>, String> {
     Ok(argv)
 }
 
-fn build_swarm_add_member_argv(member: &Value, default_override_stack: bool) -> Result<Vec<String>, String> {
+fn build_swarm_add_member_argv(
+    member: &Value,
+    default_override_stack: bool,
+    default_fork: Option<&str>,
+) -> Result<Vec<String>, String> {
     let name = member
         .get("name")
         .and_then(Value::as_str)
@@ -2506,6 +2645,7 @@ fn build_swarm_add_member_argv(member: &Value, default_override_stack: bool) -> 
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or(default_fork)
     {
         argv.push("--fork".to_string());
         argv.push(fork.to_string());
@@ -3788,6 +3928,75 @@ pub(crate) fn call_tool_with_permissions_at<'a>(
     )
 }
 
+#[derive(Clone, Copy)]
+enum McpRunner<'a> {
+    Sequential(&'a dyn Fn(&[String]) -> (i32, String)),
+    Parallel(&'a (dyn Fn(&[String]) -> (i32, String) + Sync)),
+}
+
+impl<'a> McpRunner<'a> {
+    fn as_dyn(&self) -> &'a dyn Fn(&[String]) -> (i32, String) {
+        match self {
+            Self::Sequential(f) => *f,
+            Self::Parallel(f) => *f,
+        }
+    }
+}
+
+pub(crate) fn check_http_mcp_tool_call_allowed(
+    tool_name: &str,
+    args: &Value,
+    ctx: &McpCallContext,
+) -> Result<(), String> {
+    let perms = ToolPermissions::from_env_and_context(ctx);
+    let (active_subset, readonly_swarm_worker) = effective_tool_subset_with_kind(ctx);
+    if let Some(subset) = active_subset.as_ref().filter(|v| !v.is_empty()) {
+        if !subset
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(tool_name))
+        {
+            let reason = format!(
+                "Permission denied: tool '{tool_name}' is not enabled in the active MCP tool subset."
+            );
+            if let Some(db_path) = default_audit_db_path() {
+                record_mcp_policy_denial_with_thread_at(
+                    &db_path,
+                    &perms,
+                    ctx.resolved_thread_id().as_deref(),
+                    tool_name,
+                    &reason,
+                );
+            }
+            return Err(reason);
+        }
+    }
+    if let Err(reason) = perms.check_call_permissions(tool_name, args) {
+        if let Some(db_path) = default_audit_db_path() {
+            record_mcp_policy_denial_with_thread_at(
+                &db_path,
+                &perms,
+                ctx.resolved_thread_id().as_deref(),
+                tool_name,
+                &reason,
+            );
+        }
+        return Err(reason);
+    }
+    if tool_name == "kite_swarm" && readonly_swarm_worker {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !is_readonly_swarm_allowed_action(action) {
+            return Err(format!(
+                "Permission denied: read-only Swarm worker cannot execute kite_swarm action '{action}'. Allowed board actions: post, read, status, view, wait."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn call_tool_with_permissions_and_context_at<'a>(
     name: &str,
     args: &Value,
@@ -3797,7 +4006,28 @@ fn call_tool_with_permissions_and_context_at<'a>(
     kite_db_path: Option<&std::path::Path>,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Value {
-    let active_subset = effective_tool_subset(ctx);
+    call_tool_with_permissions_and_context_impl(
+        name,
+        args,
+        perms,
+        ctx,
+        audit_db_path,
+        kite_db_path,
+        McpRunner::Sequential(runner),
+    )
+}
+
+fn call_tool_with_permissions_and_context_impl<'a>(
+    name: &str,
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    audit_db_path: Option<&std::path::Path>,
+    kite_db_path: Option<&std::path::Path>,
+    runner_mode: McpRunner<'a>,
+) -> Value {
+    let runner = runner_mode.as_dyn();
+    let (active_subset, readonly_swarm_worker) = effective_tool_subset_with_kind(ctx);
     if let Some(subset) = active_subset.as_ref().filter(|v| !v.is_empty()) {
         if !subset
             .iter()
@@ -4044,11 +4274,24 @@ fn call_tool_with_permissions_and_context_at<'a>(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
+            if readonly_swarm_worker && !is_readonly_swarm_allowed_action(action) {
+                return tool_result(
+                    format!(
+                        "Permission denied: read-only Swarm worker cannot execute kite_swarm action '{action}'. Allowed board actions: post, read, status, view, wait."
+                    ),
+                    true,
+                );
+            }
             let default_override_stack = args
                 .get("override_stack")
                 .or_else(|| args.get("overrideStack"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let default_fork = args
+                .get("fork")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
 
             match action {
                 "title" => {
@@ -4077,26 +4320,74 @@ fn call_tool_with_permissions_and_context_at<'a>(
                         .and_then(Value::as_array)
                         .filter(|arr| !arr.is_empty())
                     {
-                        let mut outputs = Vec::with_capacity(members.len());
-                        let mut any_error = false;
-                        for member in members {
-                            match build_swarm_add_member_argv(member, default_override_stack) {
-                                Ok(argv) => {
-                                    let (code, out) = runner(&argv);
-                                    if code != 0 {
-                                        any_error = true;
+                        let prepared: Vec<Result<Vec<String>, String>> = members
+                            .iter()
+                            .map(|member| {
+                                build_swarm_add_member_argv(
+                                    member,
+                                    default_override_stack,
+                                    default_fork,
+                                )
+                            })
+                            .collect();
+                        let results: Vec<(bool, String)> = match runner_mode {
+                            McpRunner::Parallel(sync_runner)
+                                if prepared.iter().filter(|r| r.is_ok()).count() > 1 =>
+                            {
+                                let slots: Vec<std::sync::Mutex<Option<(bool, String)>>> =
+                                    (0..prepared.len())
+                                        .map(|_| std::sync::Mutex::new(None))
+                                        .collect();
+                                std::thread::scope(|scope| {
+                                    for (idx, item) in prepared.iter().enumerate() {
+                                        let slot = &slots[idx];
+                                        match item {
+                                            Ok(argv) => {
+                                                scope.spawn(move || {
+                                                    let (code, out) = sync_runner(argv);
+                                                    let entry = (
+                                                        code != 0,
+                                                        extract_text_from_cli_output(&out),
+                                                    );
+                                                    if let Ok(mut guard) = slot.lock() {
+                                                        *guard = Some(entry);
+                                                    }
+                                                });
+                                            }
+                                            Err(err) => {
+                                                if let Ok(mut guard) = slot.lock() {
+                                                    *guard = Some((true, err.clone()));
+                                                }
+                                            }
+                                        }
                                     }
-                                    outputs.push(extract_text_from_cli_output(&out));
-                                }
-                                Err(err) => {
-                                    any_error = true;
-                                    outputs.push(err);
-                                }
+                                });
+                                slots
+                                    .into_iter()
+                                    .map(|m| {
+                                        m.into_inner()
+                                            .unwrap_or_else(|p| p.into_inner())
+                                            .unwrap_or((true, "member spawn panicked".to_string()))
+                                    })
+                                    .collect()
                             }
-                        }
+                            _ => prepared
+                                .into_iter()
+                                .map(|item| match item {
+                                    Ok(argv) => {
+                                        let (code, out) = runner(&argv);
+                                        (code != 0, extract_text_from_cli_output(&out))
+                                    }
+                                    Err(err) => (true, err),
+                                })
+                                .collect(),
+                        };
+                        let any_error = results.iter().any(|(is_err, _)| *is_err);
+                        let outputs: Vec<String> =
+                            results.into_iter().map(|(_, text)| text).collect();
                         return tool_result(outputs.join("\n"), any_error);
                     }
-                    match build_swarm_add_member_argv(args, default_override_stack) {
+                    match build_swarm_add_member_argv(args, default_override_stack, default_fork) {
                         Ok(argv) => {
                             let (code, out) = runner(&argv);
                             tool_result(extract_text_from_cli_output(&out), code != 0)
@@ -4174,6 +4465,63 @@ fn call_tool_with_permissions_and_context_at<'a>(
                     {
                         argv.push("--mentions-only".to_string());
                         argv.push(if mentions_only { "true" } else { "false" }.to_string());
+                    }
+                    if let Some(raw_wait_for) =
+                        args.get("wait_for").or_else(|| args.get("waitFor"))
+                    {
+                        let mut targets: Vec<String> = Vec::new();
+                        match raw_wait_for {
+                            Value::Array(arr) => {
+                                for item in arr.iter().filter_map(Value::as_str) {
+                                    for part in item.split(',') {
+                                        let m = part.trim().trim_start_matches('@').to_string();
+                                        if !m.is_empty() && !targets.contains(&m) {
+                                            targets.push(m);
+                                        }
+                                    }
+                                }
+                            }
+                            Value::String(s) => {
+                                for part in s.split(',') {
+                                    let m = part.trim().trim_start_matches('@').to_string();
+                                    if !m.is_empty() && !targets.contains(&m) {
+                                        targets.push(m);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if !targets.is_empty() {
+                            argv.push("--wait-for".to_string());
+                            argv.push(targets.join(","));
+                        }
+                    }
+                    if let Some(until) = args
+                        .get("until")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let norm = until.to_ascii_lowercase();
+                        if !matches!(norm.as_str(), "any" | "all_settled") {
+                            return tool_result(
+                                format!(
+                                    "Invalid kite_swarm wait 'until' value '{until}'. Expected: any, all_settled."
+                                ),
+                                true,
+                            );
+                        }
+                        argv.push("--until".to_string());
+                        argv.push(norm);
+                    }
+                    if let Some(ch) = args
+                        .get("channel")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--channel".to_string());
+                        argv.push(ch.to_string());
                     }
                     let timeout_ms = bounded_mcp_timeout_ms(args);
                     argv.push("--timeout-ms".to_string());
@@ -4357,9 +4705,63 @@ fn call_tool_with_permissions_and_context_at<'a>(
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
+                "merge" => {
+                    let name = args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if name.is_empty() {
+                        return tool_result("kite_swarm action='merge' requires 'name'.", true);
+                    }
+                    let mut argv = vec![
+                        "kite".to_string(),
+                        "dispatch".to_string(),
+                        "swarm".to_string(),
+                        "merge".to_string(),
+                        "--name".to_string(),
+                        name.to_string(),
+                    ];
+                    if args
+                        .get("cleanup")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        argv.push("--cleanup".to_string());
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
+                "analytics" => {
+                    let mut argv = vec![
+                        "kite".to_string(),
+                        "dispatch".to_string(),
+                        "swarm".to_string(),
+                        "analytics".to_string(),
+                    ];
+                    if let Some(min_count) = args
+                        .get("min_count")
+                        .or_else(|| args.get("minCount"))
+                        .and_then(Value::as_u64)
+                    {
+                        if min_count == 0 {
+                            return tool_result(
+                                "kite_swarm action='analytics' requires 'min_count' >= 1.",
+                                true,
+                            );
+                        }
+                        argv.push("--min-count".to_string());
+                        argv.push(min_count.to_string());
+                    }
+                    if args.get("json").and_then(Value::as_bool).unwrap_or(false) {
+                        argv.push("--json".to_string());
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
                 other => tool_result(
                     format!(
-                        "Unknown kite_swarm action '{other}'. Expected: title, add, post, read, wait, status, model, kill, channel, view."
+                        "Unknown kite_swarm action '{other}'. Expected: title, add, post, read, wait, status, model, kill, channel, view, merge, analytics."
                     ),
                     true,
                 ),
@@ -5437,6 +5839,20 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
                 "request": { "campaignId": id, "addQuotaBudgetPercent": add_pct }
             })))
         }
+        "approve_proposal" => {
+            let sid = args
+                .get("slice_id")
+                .or_else(|| args.get("sliceId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(id) = sid else {
+                return tool_result("kite_campaign action='approve_proposal' requires 'slice_id'.", true);
+            };
+            crate::agent_campaigns::approve_campaign_proposal(Some(json!({
+                "request": { "sliceId": id, "autoStart": true }
+            })))
+        }
         "list_slices" => crate::agent_campaigns::list_campaign_slices(Some(json!({
             "request": { "campaignId": cid }
         }))),
@@ -5444,7 +5860,7 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
             "request": { "campaignId": cid }
         }))),
         other => Err(format!(
-            "Unknown kite_campaign action '{other}'. Expected: list, status, start, pause, resume, list_slices, digest."
+            "Unknown kite_campaign action '{other}'. Expected: list, status, start, pause, resume, approve_proposal, list_slices, digest."
         )),
     };
 
@@ -6331,7 +6747,30 @@ pub fn handle_jsonrpc_message_with_context<'a>(
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Option<Value> {
     let perms = ToolPermissions::from_env_and_context(ctx);
-    handle_jsonrpc_message_with_permissions_and_context(msg, &perms, ctx, None, None, runner)
+    handle_jsonrpc_message_with_permissions_and_context_impl(
+        msg,
+        &perms,
+        ctx,
+        None,
+        None,
+        McpRunner::Sequential(runner),
+    )
+}
+
+pub fn handle_jsonrpc_message_with_context_sync<'a>(
+    msg: &Value,
+    ctx: &McpCallContext,
+    runner: &'a (dyn Fn(&[String]) -> (i32, String) + Sync),
+) -> Option<Value> {
+    let perms = ToolPermissions::from_env_and_context(ctx);
+    handle_jsonrpc_message_with_permissions_and_context_impl(
+        msg,
+        &perms,
+        ctx,
+        None,
+        None,
+        McpRunner::Parallel(runner),
+    )
 }
 
 #[cfg(test)]
@@ -6348,13 +6787,13 @@ pub(crate) fn handle_jsonrpc_message_with_context_at<'a>(
     } else {
         kite_db_path.map(std::path::Path::to_path_buf).or_else(default_audit_db_path)
     };
-    handle_jsonrpc_message_with_permissions_and_context(
+    handle_jsonrpc_message_with_permissions_and_context_impl(
         msg,
         &perms,
         ctx,
         audit_db.as_deref(),
         kite_db_path,
-        runner,
+        McpRunner::Sequential(runner),
     )
 }
 
@@ -6365,16 +6804,17 @@ pub fn handle_jsonrpc_message_with_permissions<'a>(
     perms: &ToolPermissions,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
 ) -> Option<Value> {
-    handle_jsonrpc_message_with_permissions_and_context(
+    handle_jsonrpc_message_with_permissions_and_context_impl(
         msg,
         perms,
         &McpCallContext::default(),
         default_audit_db_path().as_deref(),
         None,
-        runner,
+        McpRunner::Sequential(runner),
     )
 }
 
+#[cfg(test)]
 fn handle_jsonrpc_message_with_permissions_and_context<'a>(
     msg: &Value,
     perms: &ToolPermissions,
@@ -6382,6 +6822,24 @@ fn handle_jsonrpc_message_with_permissions_and_context<'a>(
     audit_db_path: Option<&std::path::Path>,
     kite_db_path: Option<&std::path::Path>,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
+) -> Option<Value> {
+    handle_jsonrpc_message_with_permissions_and_context_impl(
+        msg,
+        perms,
+        ctx,
+        audit_db_path,
+        kite_db_path,
+        McpRunner::Sequential(runner),
+    )
+}
+
+fn handle_jsonrpc_message_with_permissions_and_context_impl<'a>(
+    msg: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    audit_db_path: Option<&std::path::Path>,
+    kite_db_path: Option<&std::path::Path>,
+    runner: McpRunner<'a>,
 ) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let id = msg.get("id").cloned();
@@ -6432,7 +6890,7 @@ fn handle_jsonrpc_message_with_permissions_and_context<'a>(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = call_tool_with_permissions_and_context_at(
+            let result = call_tool_with_permissions_and_context_impl(
                 tool_name,
                 &arguments,
                 perms,
@@ -6543,6 +7001,20 @@ pub fn serve_mcp_stdio<R: BufRead, W: Write>(
     Ok(())
 }
 
+fn serve_mcp_stdio_sync<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    runner: &(dyn Fn(&[String]) -> (i32, String) + Sync),
+) -> std::io::Result<()> {
+    let ctx = McpCallContext::default();
+    while let Some((msg, framing)) = read_jsonrpc_message(reader)? {
+        if let Some(resp) = handle_jsonrpc_message_with_context_sync(&msg, &ctx, runner) {
+            write_jsonrpc_message(writer, &resp, framing)?;
+        }
+    }
+    Ok(())
+}
+
 /// Default CLI runner bridging MCP tool calls through `cli_wire::execute_cli_captured`.
 pub fn default_cli_runner(argv: &[String]) -> (i32, String) {
     super::execute_cli_captured(argv, None)
@@ -6580,7 +7052,7 @@ pub fn run_mcp_cli(args: &[String]) -> i32 {
     let stdout = std::io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
-    match serve_mcp_stdio(&mut reader, &mut writer, &default_cli_runner) {
+    match serve_mcp_stdio_sync(&mut reader, &mut writer, &default_cli_runner) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -6602,7 +7074,7 @@ mod tests {
         });
         let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -6620,6 +7092,7 @@ mod tests {
                 "kite_agent_items",
                 "kite_agent_suggest",
                 "kite_routine",
+                "kite_campaign",
                 "kite_teammate",
                 "kite_tasks",
                 "kite_ctx",
@@ -8787,6 +9260,9 @@ mod tests {
             "Reviewer",
             "verifier",
             "  VERIFIER  ",
+            "readonly",
+            "read-only",
+            "read_only",
         ] {
             let subset = tool_subset_for_role(role).expect("expected read-only subset");
             assert!(subset.contains(&"kite_ctx"));
@@ -8998,5 +9474,288 @@ mod tests {
             std::env::set_var("KITE_AGENT_ID", v);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swarm_readonly_specialist_roles_exclude_standalone_kite_swarm_but_allow_board_actions_for_swarm_members() {
+        for role in [
+            "tracker",
+            "researcher",
+            "architect",
+            "analyst",
+            "sentinel",
+            "security",
+            "perf",
+            "watcher",
+            "monitor",
+            "narrator",
+        ] {
+            let subset = tool_subset_for_role(role).expect("read-only specialist subset");
+            assert!(
+                !subset.contains(&"kite_swarm"),
+                "standalone {role} must exclude kite_swarm"
+            );
+            assert!(subset.contains(&"kite_batch_search"));
+        }
+
+        for writable_role in ["hunter", "frontend", "backend", "debugger", "refactorer", "tester", "docs", "scout"] {
+            assert_eq!(tool_subset_for_role(writable_role), None, "role={writable_role}");
+        }
+
+        let perms = ToolPermissions::default();
+        let runner_calls = std::sync::atomic::AtomicUsize::new(0);
+        let counting_runner = |_argv: &[String]| {
+            runner_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (0, "ok".to_string())
+        };
+
+        // Standalone tracker cannot see or call kite_swarm.
+        let standalone_tracker = McpCallContext::for_role("tracker");
+        let standalone_list = handle_jsonrpc_message_with_permissions_and_context(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+            &perms,
+            &standalone_tracker,
+            None,
+            None,
+            &counting_runner,
+        )
+        .unwrap();
+        let standalone_names: Vec<&str> = standalone_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(!standalone_names.contains(&"kite_swarm"));
+
+        // Swarm-member tracker gets kite_swarm in tools/list, allows board actions, blocks mutations.
+        let mut swarm_tracker = McpCallContext::for_role("tracker");
+        swarm_tracker.swarm_member = Some("tracker-1".to_string());
+        let swarm_list = handle_jsonrpc_message_with_permissions_and_context(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+            &perms,
+            &swarm_tracker,
+            None,
+            None,
+            &counting_runner,
+        )
+        .unwrap();
+        let swarm_names: Vec<&str> = swarm_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(swarm_names.contains(&"kite_swarm"));
+        assert!(!swarm_names.contains(&"kite_subagent_run"));
+
+        let post_ok = handle_jsonrpc_message_with_permissions_and_context(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_swarm",
+                    "arguments": { "action": "post", "message": "@coordinator [done] mapped" }
+                }
+            }),
+            &perms,
+            &swarm_tracker,
+            None,
+            None,
+            &counting_runner,
+        )
+        .unwrap();
+        assert_eq!(post_ok["result"]["isError"], false);
+        assert_eq!(runner_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        for forbidden_action in ["add", "kill", "title", "merge"] {
+            let denied = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "kite_swarm",
+                        "arguments": { "action": forbidden_action, "name": "x", "brief": "y", "title": "z" }
+                    }
+                }),
+                &perms,
+                &swarm_tracker,
+                None,
+                None,
+                &counting_runner,
+            )
+            .unwrap();
+            assert_eq!(denied["result"]["isError"], true, "action={forbidden_action}");
+            let msg = denied["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                msg.contains("read-only Swarm worker"),
+                "expected read-only Swarm worker denial for {forbidden_action}, got: {msg}"
+            );
+        }
+        assert_eq!(
+            runner_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "disallowed swarm actions must fail closed before invoking runner"
+        );
+    }
+
+    #[test]
+    fn kite_swarm_parallel_members_fork_wait_barrier_merge_and_analytics_argv() {
+        let recorded: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
+        let active_threads = std::sync::atomic::AtomicUsize::new(0);
+        let max_concurrent = std::sync::atomic::AtomicUsize::new(0);
+
+        let sync_runner = |argv: &[String]| -> (i32, String) {
+            let cur = active_threads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let mut prev = max_concurrent.load(std::sync::atomic::Ordering::SeqCst);
+            while cur > prev {
+                match max_concurrent.compare_exchange_weak(
+                    prev,
+                    cur,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => prev = actual,
+                }
+            }
+            if argv.get(2).map(String::as_str) == Some("swarm")
+                && argv.get(3).map(String::as_str) == Some("add")
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            recorded.lock().unwrap().push(argv.to_vec());
+            let name = argv
+                .windows(2)
+                .find(|w| w[0] == "--name")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "ok".to_string());
+            active_threads.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            (0, format!("spawned:{name}"))
+        };
+
+        let ctx = McpCallContext::default();
+        let batch_resp = handle_jsonrpc_message_with_context_sync(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_swarm",
+                    "arguments": {
+                        "action": "add",
+                        "fork": "coordinator",
+                        "members": [
+                            { "name": "alpha", "role": "tracker", "brief": "Map alpha" },
+                            { "name": "beta", "role": "hunter", "fork": "alpha", "brief": "Edit beta" },
+                            { "name": "gamma", "role": "sentinel", "brief": "Verify gamma" }
+                        ]
+                    }
+                }
+            }),
+            &ctx,
+            &sync_runner,
+        )
+        .unwrap();
+        assert_eq!(batch_resp["result"]["isError"], false);
+        assert_eq!(
+            batch_resp["result"]["content"][0]["text"],
+            "spawned:alpha\nspawned:beta\nspawned:gamma"
+        );
+        assert!(
+            max_concurrent.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "expected concurrent execution of members[] batch"
+        );
+
+        let wait_resp = handle_jsonrpc_message_with_context_sync(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_swarm",
+                    "arguments": {
+                        "action": "wait",
+                        "since": 5,
+                        "wait_for": ["alpha", "@beta"],
+                        "until": "all_settled",
+                        "channel": "backend",
+                        "timeout_ms": 20000
+                    }
+                }
+            }),
+            &ctx,
+            &sync_runner,
+        )
+        .unwrap();
+        assert_eq!(wait_resp["result"]["isError"], false);
+
+        let merge_resp = handle_jsonrpc_message_with_context_sync(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_swarm",
+                    "arguments": { "action": "merge", "name": "beta", "cleanup": true }
+                }
+            }),
+            &ctx,
+            &sync_runner,
+        )
+        .unwrap();
+        assert_eq!(merge_resp["result"]["isError"], false);
+
+        let analytics_resp = handle_jsonrpc_message_with_context_sync(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_swarm",
+                    "arguments": { "action": "analytics", "min_count": 3, "json": true }
+                }
+            }),
+            &ctx,
+            &sync_runner,
+        )
+        .unwrap();
+        assert_eq!(analytics_resp["result"]["isError"], false);
+
+        let calls = recorded.lock().unwrap();
+        let beta_add = calls
+            .iter()
+            .find(|a| a.windows(2).any(|w| w == ["--name", "beta"]))
+            .expect("beta add argv");
+        assert!(beta_add.windows(2).any(|w| w == ["--fork", "alpha"]));
+        let alpha_add = calls
+            .iter()
+            .find(|a| a.windows(2).any(|w| w == ["--name", "alpha"]))
+            .expect("alpha add argv");
+        assert!(alpha_add.windows(2).any(|w| w == ["--fork", "coordinator"]));
+
+        let wait_call = calls
+            .iter()
+            .find(|a| a.get(3).map(String::as_str) == Some("wait"))
+            .expect("wait call");
+        assert!(wait_call.windows(2).any(|w| w == ["--wait-for", "alpha,beta"]));
+        assert!(wait_call.windows(2).any(|w| w == ["--until", "all_settled"]));
+        assert!(wait_call.windows(2).any(|w| w == ["--channel", "backend"]));
+
+        let merge_call = calls
+            .iter()
+            .find(|a| a.get(3).map(String::as_str) == Some("merge"))
+            .expect("merge call");
+        assert!(merge_call.windows(2).any(|w| w == ["--name", "beta"]));
+        assert!(merge_call.contains(&"--cleanup".to_string()));
+
+        let analytics_call = calls
+            .iter()
+            .find(|a| a.get(3).map(String::as_str) == Some("analytics"))
+            .expect("analytics call");
+        assert!(analytics_call.windows(2).any(|w| w == ["--min-count", "3"]));
+        assert!(analytics_call.contains(&"--json".to_string()));
     }
 }

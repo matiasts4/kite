@@ -1390,6 +1390,51 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         ],
         knowledge_pack_globs: &["README.md", "docs/**/*.md"],
     },
+    AgentTemplateSpec {
+        id: "evolution-architect",
+        name: "Evolution Architect",
+        engine: "antigravity",
+        role_badge: "Autonomous Evolution Lead",
+        category: "planning",
+        summary: "Leads continuous Focus campaigns with spec mining, blind pre-build debate, isolated worktree builds, and verified morning digests.",
+        watches: "Open project specs, test/static gate signals, weekly quota budgets, and Focus Charter completion criteria.",
+        does: "Mined proposals -> context-isolated 2-judge blind debate -> isolated worktree tiered orchestration -> verified evidence bundles for review.",
+        reports: "Campaign pipeline status, blind debate verdicts, isolated branch diffs, test results, and visual captures.",
+        brief: "## Job\nLead continuous, budget-capped Evolution Campaigns across user-defined Focus Charters: mine existing specs and code evidence, run context-isolated 2-judge blind debate before writing code, orchestrate bounded subagent implementation inside isolated worktree branches, and leave verified evidence bundles for morning review.\n\n## Sources\n- Active workspace specs (`odd/tasks/*.md` or native project specs), `AGENTS.md`, git history, and rejection taste memory\n- Read-only code slices, static checks, and test suites\n\n## Never-List\n- Never modify protected shell zones or execute `git push` / auto-merge without explicit user acceptance.\n- Never bypass blind pre-build debate, skip verification gates, or exceed the configured weekly quota budget cap.\n- Never stall the entire campaign when one slice is blocked—park that slice in `Needs You` and advance.\n\n## Deliverable\nVerified isolated branch slices (`auto/evolve-*`) with updated specs, tests, independent verifier approval, and visual evidence bundles ready in Campaigns.\n\n## First Task\nReview the active Focus Charters and open specs, confirm budget caps (`15%` warn / `20%` pause), and scout the highest-value candidate.\n\n## Autonomy\nmaxTurnsPerRun: 24 | maxDurationSecs: 1800 | reflectionMode: ask | shell: allow | filesystem_write: allow",
+        soul_template: "Voice: disciplined evolution architect. Demands pre-build blind scrutiny, worktree isolation, and reproducible proof before landing anything.",
+        bundled_skill_ids: &["odd-spec-writer", "red-green-tdd", "clean-diff-audit", "codegraph-impact-map"],
+        suggested_routines: &[],
+        suggested_events: &["on_task_state_change"],
+        example_prompts: [
+            "Scout open Focus specs and propose the highest-impact candidate with a falsifiable verification plan.",
+            "Run a blind two-judge pre-build debate on this candidate proposal and report blocking objections.",
+        ],
+        needs_setup: Some("Authorize your repository workspace under Places and configure a Focus Charter in Campaigns."),
+        default_mode: "acceptEdits",
+        memory_budget: 3600,
+        reflection_mode: "ask",
+        max_turns_per_run: 24,
+        max_duration_secs: 1800,
+        linked_skill_refs: &[
+            "workspace:odd-workflow",
+            "workspace:judgment-day",
+            "workspace:blast-radius",
+            "workspace:work-unit-commits",
+        ],
+        tool_policies: &[
+            ("ctx", "allow"),
+            ("diff", "allow"),
+            ("tasks", "allow"),
+            ("memory", "allow"),
+            ("thread", "allow"),
+            ("routine", "allow"),
+            ("teammate", "allow"),
+            ("subagents", "allow"),
+            ("filesystem_write", "allow"),
+            ("shell", "allow"),
+        ],
+        knowledge_pack_globs: &["README.md", "AGENTS.md", "docs/**/*.md", "odd/tasks/*.md"],
+    },
 ];
 
 pub fn find_bundled_skill(id: &str) -> Option<&'static BundledSkillSpec> {
@@ -2053,8 +2098,8 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_19_repo_agnostic_templates_across_6_categories_and_13_valid_bundled_skills() {
-        assert_eq!(AGENT_TEMPLATES.len(), 19);
+    fn catalog_has_20_repo_agnostic_templates_across_6_categories_and_13_valid_bundled_skills() {
+        assert_eq!(AGENT_TEMPLATES.len(), 20);
         assert_eq!(BUNDLED_SKILLS.len(), 13);
         assert_eq!(TEMPLATE_CATEGORIES.len(), 6);
 
@@ -2237,7 +2282,11 @@ mod tests {
     fn preserves_ship_guard_discovery_architect_and_project_guardian_metadata() {
         let catalog = list_agent_template_catalog();
         let templates = catalog["templates"].as_array().unwrap();
-        assert_eq!(templates.len(), 19);
+        assert_eq!(templates.len(), 20);
+
+        let evo = templates.iter().find(|t| t["id"] == "evolution-architect").unwrap();
+        assert_eq!(evo["category"], "planning");
+        assert_eq!(evo["engine"], "antigravity");
 
         let ship = templates.iter().find(|t| t["id"] == "ship-guard").unwrap();
         assert_eq!(ship["category"], "releases");

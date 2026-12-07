@@ -997,6 +997,98 @@ pub fn upsert_model_quota_exhausted_notification(
     Some(snapshot)
 }
 
+/// Inserts or deduplicates a campaign weekly quota budget alert (`warning` at 15%, `paused` at 20%).
+pub fn upsert_campaign_quota_notification(
+    dedup_key: &str,
+    campaign_id: &str,
+    campaign_name: &str,
+    level: &str,
+    delta_percent: f64,
+    threshold_percent: f64,
+    window_name: Option<&str>,
+) -> Option<Value> {
+    let record_id = format!("campaign_quota_{dedup_key}");
+    let is_pause = level.eq_ignore_ascii_case("paused");
+    let kind_name = if is_pause {
+        "campaignQuotaPaused"
+    } else {
+        "campaignQuotaWarning"
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let win_suffix = window_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|w| format!(" ({w})"))
+        .unwrap_or_default();
+    let title = if is_pause {
+        format!("Campaign paused at {:.0}% quota cap: {campaign_name}", threshold_percent.round())
+    } else {
+        format!("Campaign reached {:.0}% quota alert: {campaign_name}", threshold_percent.round())
+    };
+    let body_text = if is_pause {
+        format!(
+            "Evolution campaign «{campaign_name}» consumed {delta_percent:.1}%{win_suffix} and paused automatically at the {threshold_percent:.0}% budget cap. Open Campaigns to inspect the digest or resume +10%."
+        )
+    } else {
+        format!(
+            "Evolution campaign «{campaign_name}» has consumed {delta_percent:.1}%{win_suffix} (warning threshold {threshold_percent:.0}%)."
+        )
+    };
+
+    {
+        let mut items = notifications().lock().unwrap();
+        let already_recorded = items.iter().any(|item| {
+            item.get("id").and_then(|v| v.as_str()) == Some(record_id.as_str())
+        });
+        if already_recorded {
+            return None;
+        }
+        items.insert(
+            0,
+            json!({
+                "id": record_id,
+                "runId": Value::Null,
+                "target": { "source": "campaigns", "id": campaign_id },
+                "profileId": Value::Null,
+                "routineId": Value::Null,
+                "kind": {
+                    "kind": kind_name,
+                    "requestKind": level,
+                },
+                "title": title,
+                "body": body_text,
+                "createdAtUnixMs": now,
+                "isRead": false,
+                "isWaitingForInput": is_pause,
+                "resolution": Value::Null,
+            }),
+        );
+        if items.len() > 100 {
+            items.truncate(100);
+        }
+    }
+
+    let snapshot = make_notifications_snapshot();
+    persist();
+    emit_notifications_updated();
+
+    let os_enabled = {
+        let current = center().lock().unwrap();
+        current
+            .preferences
+            .get("osNotificationsEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    if os_enabled {
+        let _ = send_os_notification(&title, &body_text, Some(&record_id), false);
+    }
+    Some(snapshot)
+}
+
 pub fn notifications_mark_read_direct(request: Option<Value>) -> Value {
     let req = body(&request);
     let record_id = req.and_then(|r| r.get("recordId")).and_then(|v| v.as_str()).unwrap_or("");
@@ -1380,6 +1472,52 @@ mod tests {
             after_read.is_none(),
             "already-recorded reset cycle must stay deduplicated even after being marked read"
         );
+    }
+
+    #[test]
+    fn campaign_quota_notifications_create_and_deduplicate() {
+        let key = format!("test-camp-quota-{}", Uuid::new_v4());
+        let expected_id = format!("campaign_quota_{}", key);
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let mut items = notifications().lock().unwrap();
+                items.retain(|n| n.get("id").and_then(|v| v.as_str()) != Some(self.0.as_str()));
+            }
+        }
+        let _cleanup = Cleanup(expected_id.clone());
+
+        let warn = upsert_campaign_quota_notification(
+            &key,
+            "camp-1",
+            "Overnight Thread Polish",
+            "paused",
+            20.5,
+            20.0,
+            Some("Weekly Cap"),
+        );
+        assert!(warn.is_some());
+        let dup = upsert_campaign_quota_notification(
+            &key,
+            "camp-1",
+            "Overnight Thread Polish",
+            "paused",
+            20.5,
+            20.0,
+            Some("Weekly Cap"),
+        );
+        assert!(dup.is_none());
+
+        let snap = make_notifications_snapshot();
+        let rec = snap["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == expected_id)
+            .expect("campaign quota notification stored");
+        assert_eq!(rec["kind"]["kind"], "campaignQuotaPaused");
+        assert_eq!(rec["target"]["source"], "campaigns");
+        assert_eq!(rec["target"]["id"], "camp-1");
     }
 
     fn center_test_lock() -> &'static Mutex<()> {

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertCircle,
   Clock,
+  Compass,
   LayoutTemplate,
   MessagesSquare,
   Search,
@@ -15,14 +16,17 @@ export interface SidebarQuickNavProps {
   mode: WorkMode;
   needsYouCount?: number;
   routinesOpen?: boolean;
+  campaignsOpen?: boolean;
+  campaignsReadyCount?: number;
   groupRoomsCount?: number;
   activeWorkspaceChangedCount?: number;
-  activeAgentNav?: 'needsYou' | 'routines' | 'templates' | 'rooms' | 'hub' | null;
+  activeAgentNav?: 'needsYou' | 'routines' | 'campaigns' | 'templates' | 'rooms' | 'hub' | null;
   activeCodeNav?: 'diffs' | 'files' | 'tasks' | null;
   threadFilter?: ThreadStatusFilter;
   onOpenCommandPalette?: () => void;
   onOpenNeedsYou?: () => void;
   onOpenRoutines?: () => void;
+  onOpenCampaigns?: () => void;
   onOpenTemplates?: () => void;
   onOpenRooms?: () => void;
   onOpenDiffs?: () => void;
@@ -42,11 +46,14 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
   mode,
   needsYouCount = 0,
   routinesOpen = false,
+  campaignsOpen = false,
+  campaignsReadyCount = 0,
   groupRoomsCount = 0,
   activeAgentNav = null,
   onOpenCommandPalette,
   onOpenNeedsYou,
   onOpenRoutines,
+  onOpenCampaigns,
   onOpenTemplates,
   onOpenRooms,
 }) => {
@@ -55,6 +62,7 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
 
   const shortcutLabel = getCommandShortcutLabel();
   const routinesActive = routinesOpen || activeAgentNav === 'routines';
+  const campaignsActive = campaignsOpen || activeAgentNav === 'campaigns';
 
   return (
     <div className="sidebar-quick-nav" data-testid="sidebar-quick-nav">
@@ -103,6 +111,27 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
         >
           <Clock size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
           <span className="sidebar-quick-nav__item-label">Routines</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Campaigns"
+          aria-pressed={campaignsActive}
+          className={`sidebar-quick-nav__item${
+            campaignsActive ? ' sidebar-quick-nav__item--active' : ''
+          }`}
+          onClick={() => onOpenCampaigns?.()}
+        >
+          <Compass size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
+          <span className="sidebar-quick-nav__item-label">Campaigns</span>
+          {campaignsReadyCount > 0 && (
+            <span
+              className="sidebar-quick-nav__badge"
+              data-testid="quick-nav-campaigns-badge"
+            >
+              {campaignsReadyCount}
+            </span>
+          )}
         </button>
 
         <button

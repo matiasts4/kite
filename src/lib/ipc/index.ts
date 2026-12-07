@@ -16,3 +16,5 @@ export * from './agentTemplates';
 export * from './agentItems';
 export * from './agentSuggestions';
 export * from './agentGroups';
+export * from './agentCampaigns';
+export * from './workspaceMods';

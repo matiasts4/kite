@@ -824,6 +824,27 @@ test('verify-gate skips tsc without src/ or contracts/, runs quality.test.mjs on
   );
   assert.ok(showCrate.cargoFilters.includes('-p kite-show'));
 
+  const mixedDiff = planGateExecution(
+    GATE_CONFIG,
+    [
+      'src-tauri/src/chat/threads.rs',
+      'src-tauri/crates/kite-acp/src/stream.rs',
+      'src-tauri/crates/kite-exec/src/lib.rs',
+    ],
+    { tier: 'micro' },
+  );
+  assert.ok(mixedDiff.cargoFilters.includes('chat::'));
+  assert.ok(mixedDiff.cargoFilters.includes('-p kite-acp'));
+  assert.ok(mixedDiff.cargoFilters.includes('-p kite-exec'));
+
+  const binOnly = planGateExecution(
+    GATE_CONFIG,
+    ['src-tauri/src/bin/kite.rs'],
+    { tier: 'micro' },
+  );
+  assert.equal(binOnly.hasRustChanges, true);
+  assert.deepEqual(binOnly.cargoFilters, []);
+
   const contractsOnly = planGateExecution(
     GATE_CONFIG,
     ['contracts/events.ts'],

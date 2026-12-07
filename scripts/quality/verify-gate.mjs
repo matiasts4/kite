@@ -113,17 +113,21 @@ export function planGateExecution(config, changedFiles, options = {}) {
     (f) => f.startsWith('src/') && (f.endsWith('.tsx') || f.endsWith('.css')),
   );
 
-  // Derive targeted cargo crate/module filters for unmapped src-tauri/ files
+  // Always include every changed workspace crate unconditionally, even in mixed diffs
+  // where a mapped area already added monolith or other crate filters.
+  for (const f of normalizedFiles) {
+    const crateMatch = f.match(/^src-tauri\/crates\/([^/]+)\//);
+    if (crateMatch && crateMatch[1]) {
+      cargoFilters.add(`-p ${crateMatch[1]}`);
+    }
+  }
+
+  // Derive targeted cargo module filters for unmapped src-tauri/src/ files
   // instead of falling back to unfiltered monolith tests (never pass --no-default-features).
   if (hasRustChanges && cargoFilters.size === 0) {
     for (const f of normalizedFiles) {
-      const crateMatch = f.match(/^src-tauri\/crates\/([^/]+)\//);
-      if (crateMatch && crateMatch[1]) {
-        cargoFilters.add(`-p ${crateMatch[1]}`);
-        continue;
-      }
       const modMatch = f.match(/^src-tauri\/src\/([^/]+)\//);
-      if (modMatch && modMatch[1]) {
+      if (modMatch && modMatch[1] && modMatch[1] !== 'bin') {
         cargoFilters.add(`--bin kite-code ${modMatch[1]}::`);
         continue;
       }
@@ -480,7 +484,7 @@ function runCli() {
     all: opts.all,
     staged: opts.staged,
     baseRef: opts.baseRef,
-    scanDirs: ['src', 'src-tauri/src', 'scripts'],
+    scanDirs: ['src', 'src-tauri/src', 'src-tauri/crates', 'scripts'],
   });
 
   const plan = planGateExecution(config, target.files, {

@@ -5,6 +5,7 @@ use super::document::*;
 use super::storage::*;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+use std::path::Path;
 use uuid::Uuid;
 
 fn optional_trimmed_arg(args: &Value, key: &str) -> Option<String> {
@@ -207,7 +208,7 @@ pub fn get_mcp_tools() -> Vec<Value> {
     ]
 }
 
-pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value {
+pub fn handle_mcp_tool_call_in(base_dir: &Path, name: &str, args: &Value, read_only: bool) -> Value {
     if read_only && matches!(name, "create_task" | "update_task" | "add_task_comment") {
         return json!({
             "isError": true,
@@ -221,7 +222,7 @@ pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value 
     }
 
     let _lock = doc_lock().lock().unwrap();
-    let mut doc = load_ticket_document_locked();
+    let mut doc = load_ticket_document_locked_in(base_dir);
     let now = now_iso();
 
     match name {
@@ -449,7 +450,7 @@ pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value 
                 changes: json!({ "state": state }),
             });
 
-            let _ = save_ticket_document_locked(&doc);
+            let _ = save_ticket_document_locked_in(base_dir, &doc);
 
             json!({
                 "content": [
@@ -534,7 +535,7 @@ pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value 
                     changes: Value::Object(changes),
                 });
 
-                let _ = save_ticket_document_locked(&doc);
+                let _ = save_ticket_document_locked_in(base_dir, &doc);
 
                 json!({
                     "content": [
@@ -596,7 +597,7 @@ pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value 
                     changes: json!({ "body": body }),
                 });
 
-                let _ = save_ticket_document_locked(&doc);
+                let _ = save_ticket_document_locked_in(base_dir, &doc);
 
                 json!({
                     "content": [
@@ -630,7 +631,11 @@ pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value 
     }
 }
 
-pub fn run_mcp_server(args: &[String]) {
+pub fn handle_mcp_tool_call(name: &str, args: &Value, read_only: bool) -> Value {
+    handle_mcp_tool_call_in(&default_roaming_app_dir(), name, args, read_only)
+}
+
+pub fn run_mcp_server_in(base_dir: &Path, args: &[String]) {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
@@ -657,7 +662,7 @@ pub fn run_mcp_server(args: &[String]) {
     }
 
     if let Some(ref cid) = connection_id {
-        let doc = load_ticket_document();
+        let doc = load_ticket_document_in(base_dir);
         if let Some(conn) = doc.connections.iter().find(|c| &c.id == cid) {
             if conn.revoked_at.is_some() {
                 eprintln!("Connection {} has been revoked", cid);
@@ -745,7 +750,7 @@ pub fn run_mcp_server(args: &[String]) {
                 let tool_name = params.and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("");
                 let tool_args = params.and_then(|p| p.get("arguments")).cloned().unwrap_or(json!({}));
 
-                let result = handle_mcp_tool_call(tool_name, &tool_args, read_only);
+                let result = handle_mcp_tool_call_in(base_dir, tool_name, &tool_args, read_only);
                 let resp = json!({
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -768,4 +773,8 @@ pub fn run_mcp_server(args: &[String]) {
             }
         }
     }
+}
+
+pub fn run_mcp_server(args: &[String]) {
+    run_mcp_server_in(&default_roaming_app_dir(), args);
 }

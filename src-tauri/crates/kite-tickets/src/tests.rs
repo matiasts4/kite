@@ -291,3 +291,64 @@ fn test_mcp_create_get_update_list_traceability_and_kite_address_fallback() {
     let _clear_guard = EnvGuard::clear("KITE_ADDRESS");
     assert_eq!(resolve_source_thread_id(None), None);
 }
+
+#[test]
+fn test_handle_mcp_tool_call_in_isolates_base_dir() {
+    let custom_dir = std::env::temp_dir().join(format!(
+        "kite-tickets-mcp-in-{}-{}",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let unique_title = format!("Isolated base_dir task {}", Uuid::new_v4().simple());
+
+    let create_res = handle_mcp_tool_call_in(
+        &custom_dir,
+        "create_task",
+        &json!({
+            "title": unique_title,
+            "state": "In Progress",
+            "priority": "High"
+        }),
+        false,
+    );
+    assert!(create_res.get("isError").is_none());
+    let created_id = extract_created_id(&create_res);
+
+    let update_res = handle_mcp_tool_call_in(
+        &custom_dir,
+        "update_task",
+        &json!({ "id": created_id, "state": "Review" }),
+        false,
+    );
+    assert!(update_res.get("isError").is_none());
+
+    let comment_res = handle_mcp_tool_call_in(
+        &custom_dir,
+        "add_task_comment",
+        &json!({ "id": created_id, "body": "Isolated comment", "author": "Hunter" }),
+        false,
+    );
+    assert!(comment_res.get("isError").is_none());
+
+    let isolated_file = tickets_file_path_in(&custom_dir);
+    assert!(isolated_file.exists());
+    let isolated_doc = load_ticket_document_in(&custom_dir);
+    let issue = isolated_doc
+        .issues
+        .iter()
+        .find(|i| i.id == created_id && i.title == unique_title)
+        .expect("task should exist in custom_dir");
+    assert_eq!(issue.state, "Review");
+    assert!(isolated_doc
+        .comments
+        .iter()
+        .any(|c| c.issue_id == created_id && c.body == "Isolated comment"));
+
+    let default_doc = load_ticket_document();
+    assert!(
+        !default_doc.issues.iter().any(|i| i.title == unique_title),
+        "handle_mcp_tool_call_in must not leak tasks into default_roaming_app_dir"
+    );
+
+    let _ = std::fs::remove_dir_all(&custom_dir);
+}

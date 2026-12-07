@@ -228,8 +228,7 @@ pub fn start_mcp_http_hub_background() -> Option<(u16, String)> {
     Some((port, token))
 }
 
-pub(crate) fn read_live_disk_hub_endpoint_at(path: &Path) -> Option<(u16, String)> {
-    let raw = std::fs::read_to_string(path).ok()?;
+fn parse_loopback_hub_endpoint(raw: &str) -> Option<(u16, String, Option<u64>)> {
     let val: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
     let url = val.get("url").and_then(Value::as_str)?.trim();
     let token = val
@@ -245,29 +244,58 @@ pub(crate) fn read_live_disk_hub_endpoint_at(path: &Path) -> Option<(u16, String
         .next()?
         .trim();
     let port = port_str.parse::<u16>().ok().filter(|p| *p > 0)?;
+    let pid = val.get("pid").and_then(Value::as_u64);
+    Some((port, token, pid))
+}
+
+fn probe_loopback_port(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok() {
-        Some((port, token))
-    } else {
-        None
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok()
+}
+
+pub(crate) fn read_live_disk_hub_endpoint_at(path: &Path) -> Option<(u16, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let (port, token, _) = parse_loopback_hub_endpoint(&raw)?;
+    probe_loopback_port(port).then_some((port, token))
+}
+
+pub(crate) fn read_live_detached_disk_hub_endpoint_at(
+    path: &Path,
+    current_pid: u32,
+) -> Option<(u16, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let (port, token, pid) = parse_loopback_hub_endpoint(&raw)?;
+    let owner_pid = pid?;
+    if owner_pid == u64::from(current_pid) {
+        return None;
     }
+    probe_loopback_port(port).then_some((port, token))
 }
 
 /// Returns the currently bound HTTP Hub `(port, token)` when running (checking
 /// in-process state first and falling back to the live detached `mcp-hub.json`
 /// loopback endpoint outside unit tests).
 pub fn active_mcp_http_hub_endpoint() -> Option<(u16, String)> {
-    if let Some((port, token)) = {
-        let guard = hub_state_lock().lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .as_ref()
-            .filter(|s| s.running && s.port > 0 && !s.token.is_empty())
-            .map(|s| (s.port, s.token.clone()))
-    } {
-        return Some((port, token));
+    if let Some((port, token)) = current_mcp_hub_info() {
+        if port > 0 && !token.is_empty() {
+            return Some((port, token));
+        }
     }
     if !cfg!(test) && mcp_hub_enabled_from_env() {
         return read_live_disk_hub_endpoint_at(&mcp_hub_endpoint_path());
+    }
+    None
+}
+
+/// Returns `Some((port, token))` ONLY when the in-process HTTP Hub is NOT running
+/// and `mcp-hub.json` contains a live reachable loopback endpoint owned by a
+/// different process (`pid != std::process::id()`).
+pub fn active_detached_mcp_http_hub_endpoint() -> Option<(u16, String)> {
+    if current_mcp_hub_info().is_some_and(|(port, token)| port > 0 && !token.is_empty()) {
+        return None;
+    }
+    if !cfg!(test) && mcp_hub_enabled_from_env() {
+        return read_live_detached_disk_hub_endpoint_at(&mcp_hub_endpoint_path(), std::process::id());
     }
     None
 }
@@ -708,6 +736,7 @@ struct ResolvedMcpHttpCallHeaders {
     workspace_path_override: Option<String>,
     session_id: Option<String>,
     agent_id: Option<String>,
+    swarm_member: Option<String>,
     multiplexed: bool,
     tool_subset: Option<Vec<String>>,
 }
@@ -763,18 +792,63 @@ fn resolve_mcp_http_call_headers(
         .get("x-kite-agent-id")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let header_swarm_member = headers
+        .get("x-kite-swarm-member")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let multiplexed = from_override.is_none()
         || headers
             .get("x-kite-multiplexed")
             .is_some_and(|v| v.trim() == "1");
-    let role_hint = headers
+    let header_role_hint = headers
         .get("x-kite-role")
         .map(String::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| query_param_value(target, "profile"))
-        .or_else(|| query_param_value(target, "role"));
-    let tool_subset = role_hint
+        .or_else(|| query_param_value(target, "role"))
+        .map(str::to_string);
+    let resolved_thread_id = from_override
+        .as_deref()
+        .and_then(strip_thread_prefix)
+        .or_else(|| {
+            headers
+                .get("x-kite-thread-id")
+                .and_then(|s| strip_thread_prefix(s))
+        })
+        .or_else(|| query_param_value(target, "thread").and_then(strip_thread_prefix));
+    let (thread_role_fallback, thread_swarm_member_fallback) =
+        if header_role_hint.is_none() || header_swarm_member.is_none() {
+            resolved_thread_id
+                .as_deref()
+                .and_then(|tid| {
+                    crate::persist::threads().lock().ok().and_then(|all| {
+                        let t = all
+                            .iter()
+                            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))?;
+                        let role = t
+                            .get("subagentRole")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let member = t
+                            .get("swarmMemberName")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        Some((role, member))
+                    })
+                })
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+    let swarm_member = header_swarm_member.or(thread_swarm_member_fallback);
+    let effective_role = header_role_hint.or(thread_role_fallback);
+    let tool_subset = effective_role
+        .as_deref()
         .and_then(crate::dispatch::mcp::tool_subset_for_role)
         .map(|tools| tools.iter().map(|s| (*s).to_string()).collect());
     ResolvedMcpHttpCallHeaders {
@@ -783,9 +857,46 @@ fn resolve_mcp_http_call_headers(
         workspace_path_override,
         session_id,
         agent_id,
+        swarm_member,
         multiplexed,
         tool_subset,
     }
+}
+
+fn parse_wait_for_arg(args: &Value) -> Vec<String> {
+    let mut targets = Vec::new();
+    let Some(raw) = args.get("wait_for").or_else(|| args.get("waitFor")) else {
+        return targets;
+    };
+    let push_csv = |csv: &str, out: &mut Vec<String>| {
+        for part in csv.split(',') {
+            let member = part.trim().trim_start_matches('@').to_string();
+            if !member.is_empty() && !out.contains(&member) {
+                out.push(member);
+            }
+        }
+    };
+    match raw {
+        Value::Array(arr) => {
+            for item in arr.iter().filter_map(Value::as_str) {
+                push_csv(item, &mut targets);
+            }
+        }
+        Value::String(s) => push_csv(s, &mut targets),
+        _ => {}
+    }
+    targets
+}
+
+fn jsonrpc_tool_result(id_val: Value, text: impl Into<String>, is_error: bool) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id_val,
+        "result": {
+            "content": [{ "type": "text", "text": text.into() }],
+            "isError": is_error,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -889,6 +1000,109 @@ async fn dispatch_http_request(
         };
 
         let resolved_headers = resolve_mcp_http_call_headers(&req.target, &req.headers);
+
+        if body.get("method").and_then(Value::as_str) == Some("tools/call") {
+            if let Some(id_val) = body.get("id").cloned() {
+                let params = body.get("params");
+                let tool_name = params
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let arguments = params
+                    .and_then(|p| p.get("arguments"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let action = arguments
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if tool_name == "kite_swarm" && action == "wait" {
+                    let caller_from = resolved_headers.from_override.clone().or_else(|| {
+                        std::env::var("KITE_ADDRESS")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    });
+                    if let Some(from_address) = caller_from {
+                        let ctx = crate::dispatch::mcp::McpCallContext {
+                            session_id: resolved_headers.session_id.clone(),
+                            agent_id: resolved_headers.agent_id.clone(),
+                            workspace_id: resolved_headers.workspace_id_override.clone(),
+                            workspace_path: resolved_headers.workspace_path_override.clone(),
+                            swarm_member: resolved_headers.swarm_member.clone(),
+                            multiplexed: resolved_headers.multiplexed,
+                            tool_subset: resolved_headers.tool_subset.clone(),
+                        };
+                        if let Err(reason) = crate::dispatch::mcp::check_http_mcp_tool_call_allowed(
+                            "kite_swarm",
+                            &arguments,
+                            &ctx,
+                        ) {
+                            let resp = jsonrpc_tool_result(id_val, reason, true);
+                            return write_json_response(stream, 200, "OK", &[], &resp, keep_alive)
+                                .await;
+                        }
+                        let since = arguments.get("since").and_then(Value::as_u64).unwrap_or(0);
+                        let mentions_only = arguments
+                            .get("mentions_only")
+                            .or_else(|| arguments.get("mentionsOnly"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let timeout_ms = crate::dispatch::mcp::bounded_mcp_timeout_ms(&arguments);
+                        let wait_for = parse_wait_for_arg(&arguments);
+                        let until = arguments
+                            .get("until")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty());
+                        if let Some(ref mode) = until {
+                            if !matches!(mode.as_str(), "any" | "all_settled") {
+                                let resp = jsonrpc_tool_result(
+                                    id_val,
+                                    format!(
+                                        "Invalid kite_swarm wait 'until' value '{mode}'. Expected: any, all_settled."
+                                    ),
+                                    true,
+                                );
+                                return write_json_response(
+                                    stream,
+                                    200,
+                                    "OK",
+                                    &[],
+                                    &resp,
+                                    keep_alive,
+                                )
+                                .await;
+                            }
+                        }
+                        let channel = arguments
+                            .get("channel")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().trim_start_matches('#').to_ascii_lowercase())
+                            .filter(|s| !s.is_empty());
+                        let resp = match crate::chat::swarm::wait_swarm_async_with_options(
+                            &from_address,
+                            since,
+                            mentions_only,
+                            timeout_ms,
+                            &wait_for,
+                            until.as_deref(),
+                            channel.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(text) => jsonrpc_tool_result(id_val, text, false),
+                            Err(err) => jsonrpc_tool_result(id_val, err.code(), true),
+                        };
+                        return write_json_response(stream, 200, "OK", &[], &resp, keep_alive)
+                            .await;
+                    }
+                }
+            }
+        }
+
         let result = tokio::task::spawn_blocking(move || {
             let options = crate::dispatch::cli_wire::LoopbackCallOptions {
                 from_override: resolved_headers.from_override.as_deref(),
@@ -902,6 +1116,7 @@ async fn dispatch_http_request(
                 agent_id: resolved_headers.agent_id,
                 workspace_id: resolved_headers.workspace_id_override.clone(),
                 workspace_path: resolved_headers.workspace_path_override.clone(),
+                swarm_member: resolved_headers.swarm_member,
                 multiplexed: resolved_headers.multiplexed,
                 tool_subset: resolved_headers.tool_subset,
             };
@@ -912,7 +1127,7 @@ async fn dispatch_http_request(
                     None,
                 )
             };
-            crate::dispatch::mcp::handle_jsonrpc_message_with_context(&body, &ctx, &runner)
+            crate::dispatch::mcp::handle_jsonrpc_message_with_context_sync(&body, &ctx, &runner)
         })
         .await;
 
@@ -1085,15 +1300,14 @@ async fn dispatch_http_request(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
-    use crate::dispatch::mcp_hub::test_support::{make_mock_spawner, MockUpstreamMetrics};
 
-    struct TestHttpServer {
-        port: u16,
-        token: String,
-        request_count: Arc<AtomicUsize>,
-        shutdown_tx: watch::Sender<bool>,
+    pub(crate) struct TestHttpServer {
+        pub(crate) port: u16,
+        pub(crate) token: String,
+        pub(crate) request_count: Arc<AtomicUsize>,
+        pub(crate) shutdown_tx: watch::Sender<bool>,
     }
 
     impl Drop for TestHttpServer {
@@ -1102,7 +1316,7 @@ mod tests {
         }
     }
 
-    async fn spawn_test_http_server(hub: Arc<SharedStdioMcpHub>) -> TestHttpServer {
+    pub(crate) async fn spawn_test_http_server(hub: Arc<SharedStdioMcpHub>) -> TestHttpServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let token = generate_bearer_token();
@@ -1125,6 +1339,13 @@ mod tests {
             shutdown_tx,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::dispatch::mcp_hub::test_support::{make_mock_spawner, MockUpstreamMetrics};
 
     async fn send_http_request(
         port: u16,
@@ -1767,5 +1988,365 @@ mod tests {
         mcp_only.insert("mcp-session-id".to_string(), "mcp-only-sess".to_string());
         let resolved_mcp_only = resolve_mcp_http_call_headers("/mcp", &mcp_only);
         assert_eq!(resolved_mcp_only.session_id.as_deref(), Some("mcp-only-sess"));
+    }
+
+    #[test]
+    fn read_live_detached_disk_hub_endpoint_at_requires_different_pid_and_live_port() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-mcp-hub-detached-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub_path = dir.join("mcp-hub.json");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = listener.local_addr().unwrap().port();
+        write_hub_endpoint_file(&hub_path, live_port, "detached-tok").unwrap();
+
+        let self_pid = std::process::id();
+        // Same PID must be rejected (in-process owner is not a detached daemon).
+        assert_eq!(
+            read_live_detached_disk_hub_endpoint_at(&hub_path, self_pid),
+            None
+        );
+
+        // Different PID on a live port returns the endpoint.
+        let other_pid = self_pid.wrapping_add(1).max(1);
+        assert_eq!(
+            read_live_detached_disk_hub_endpoint_at(&hub_path, other_pid),
+            Some((live_port, "detached-tok".to_string()))
+        );
+
+        // Missing PID field must be rejected.
+        std::fs::write(
+            &hub_path,
+            serde_json::to_vec(&json!({
+                "url": format!("http://127.0.0.1:{live_port}"),
+                "token": "detached-tok",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_live_detached_disk_hub_endpoint_at(&hub_path, other_pid),
+            None
+        );
+
+        // Restore valid file with other PID, then close listener -> rejected.
+        std::fs::write(
+            &hub_path,
+            serde_json::to_vec(&json!({
+                "url": format!("http://127.0.0.1:{live_port}"),
+                "token": "detached-tok",
+                "pid": other_pid,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        drop(listener);
+        assert_eq!(
+            read_live_detached_disk_hub_endpoint_at(&hub_path, self_pid),
+            None
+        );
+        assert_eq!(active_detached_mcp_http_hub_endpoint(), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn swarm_member_header_enables_swarm_tools_and_12_concurrent_async_waiters_wake_without_starving() {
+        let tid = format!("mcp-http-async-wait-{}", uuid::Uuid::new_v4().simple());
+        let dir = std::env::temp_dir().join(format!(
+            "kite-mcp-http-swarm-wait-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let mut thread = crate::chat::threads::blank_thread(
+                &tid,
+                None,
+                "Async Wait Swarm",
+                "antigravity",
+                None,
+            );
+            thread["workingDirectory"] = json!(dir.to_string_lossy().to_string());
+            crate::persist::threads().lock().unwrap().push(thread);
+        }
+
+        let hub = Arc::new(SharedStdioMcpHub::default());
+        let srv = spawn_test_http_server(hub).await;
+        let auth_hdr = format!("Bearer {}", srv.token);
+        let addr = format!("thread:{tid}");
+
+        // 1. X-Kite-Role: tracker + X-Kite-Swarm-Member includes kite_swarm in tools/list.
+        let list_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+        let (st_list, raw_list) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("X-Kite-Role", "tracker"),
+                ("X-Kite-Swarm-Member", "tracker-1"),
+            ],
+            &list_body,
+        )
+        .await;
+        assert_eq!(st_list, 200);
+        let parsed_list: Value = serde_json::from_slice(&raw_list).unwrap();
+        let tool_names: Vec<&str> = parsed_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"kite_swarm"));
+        assert!(!tool_names.contains(&"kite_subagent_run"));
+
+        // 2. Standalone reviewer (without X-Kite-Swarm-Member) is denied before entering async wait.
+        let wait_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "kite_swarm",
+                "arguments": { "action": "wait", "since": 0, "timeout_ms": 5000 }
+            }
+        }))
+        .unwrap();
+        let (st_denied, raw_denied) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp?profile=reviewer",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("X-Kite-Address", &addr),
+            ],
+            &wait_body,
+        )
+        .await;
+        assert_eq!(st_denied, 200);
+        let denied_json: Value = serde_json::from_slice(&raw_denied).unwrap();
+        assert_eq!(denied_json["result"]["isError"], true);
+        assert!(denied_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Permission denied"));
+
+        // 3. 12 concurrent async HTTP waiters (> HTTP_HUB_TOKIO_MAX_BLOCKING = 8) all park and wake on 1 post.
+        let mut handles = Vec::with_capacity(12);
+        for idx in 0..12 {
+            let port = srv.port;
+            let auth = auth_hdr.clone();
+            let thread_addr = addr.clone();
+            let payload = serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": 100 + idx,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_swarm",
+                    "arguments": {
+                        "action": "wait",
+                        "since": 0,
+                        "until": "any",
+                        "timeout_ms": 5000
+                    }
+                }
+            }))
+            .unwrap();
+            handles.push(tokio::spawn(async move {
+                send_http_request(
+                    port,
+                    "POST",
+                    "/mcp",
+                    &[
+                        ("Content-Type", "application/json"),
+                        ("Authorization", &auth),
+                        ("X-Kite-Address", &thread_addr),
+                    ],
+                    &payload,
+                )
+                .await
+            }));
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let post_res = crate::chat::swarm::execute_swarm_action(
+            &crate::dispatch::cli::SwarmCommand::Post {
+                channel: None,
+                text: "@coordinator async wake signal #1".to_string(),
+            },
+            &addr,
+            None,
+            None,
+        );
+        assert!(post_res.is_ok(), "post failed: {post_res:?}");
+
+        let started = std::time::Instant::now();
+        for h in handles {
+            let (status, raw) = tokio::time::timeout(std::time::Duration::from_secs(3), h)
+                .await
+                .expect("waiter should wake without hitting 5s timeout")
+                .expect("waiter task should not panic");
+            assert_eq!(status, 200);
+            let resp: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(resp["result"]["isError"], false, "resp={resp}");
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert!(text.contains("async wake signal #1"), "text={text}");
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "12 waiters should resolve promptly on single post"
+        );
+
+        {
+            let mut all = crate::persist::threads().lock().unwrap();
+            all.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn http_mcp_falls_back_to_thread_subagent_role_and_swarm_member_when_headers_absent() {
+        let swarm_tid = format!("mcp-http-fb-swarm-{}", uuid::Uuid::new_v4().simple());
+        let standalone_tid = format!("mcp-http-fb-solo-{}", uuid::Uuid::new_v4().simple());
+        {
+            let mut swarm_worker = crate::chat::threads::blank_thread(
+                &swarm_tid,
+                None,
+                "Tracker Worker",
+                "claude",
+                None,
+            );
+            swarm_worker["subagentRole"] = json!("tracker");
+            swarm_worker["swarmMemberName"] = json!("tracker-1");
+
+            let mut solo_reviewer = crate::chat::threads::blank_thread(
+                &standalone_tid,
+                None,
+                "Solo Reviewer",
+                "codex",
+                None,
+            );
+            solo_reviewer["subagentRole"] = json!("reviewer");
+
+            let mut all = crate::persist::threads().lock().unwrap();
+            all.push(swarm_worker);
+            all.push(solo_reviewer);
+        }
+
+        // 1. Direct header resolution picks up both subagentRole and swarmMemberName from thread state.
+        let mut hdrs = HashMap::new();
+        hdrs.insert("x-kite-address".to_string(), format!("thread:{swarm_tid}"));
+        let resolved = resolve_mcp_http_call_headers("/mcp", &hdrs);
+        assert_eq!(resolved.swarm_member.as_deref(), Some("tracker-1"));
+        assert!(resolved.tool_subset.is_some());
+
+        // 2. End-to-end HTTP tools/list + mutating tools/call enforcement without X-Kite-Role / X-Kite-Swarm-Member.
+        let hub = Arc::new(SharedStdioMcpHub::default());
+        let srv = spawn_test_http_server(hub).await;
+        let auth_hdr = format!("Bearer {}", srv.token);
+        let swarm_addr = format!("thread:{swarm_tid}");
+        let solo_addr = format!("thread:{standalone_tid}");
+
+        let list_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+        let (st_list, raw_list) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("X-Kite-Address", &swarm_addr),
+            ],
+            &list_body,
+        )
+        .await;
+        assert_eq!(st_list, 200);
+        let parsed_list: Value = serde_json::from_slice(&raw_list).unwrap();
+        let tool_names: Vec<&str> = parsed_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"kite_swarm"), "tools={tool_names:?}");
+        assert!(!tool_names.contains(&"kite_subagent_run"), "tools={tool_names:?}");
+
+        let add_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "kite_swarm",
+                "arguments": { "action": "add", "name": "rogue", "brief": "nope" }
+            }
+        }))
+        .unwrap();
+        let (st_add, raw_add) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("X-Kite-Address", &swarm_addr),
+            ],
+            &add_body,
+        )
+        .await;
+        assert_eq!(st_add, 200);
+        let add_resp: Value = serde_json::from_slice(&raw_add).unwrap();
+        assert_eq!(add_resp["result"]["isError"], true, "resp={add_resp}");
+        assert!(add_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Permission denied"));
+
+        // 3. Standalone reviewer thread (no swarmMemberName) gets read-only subset WITHOUT kite_swarm.
+        let (st_solo, raw_solo) = send_http_request(
+            srv.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &auth_hdr),
+                ("X-Kite-Address", &solo_addr),
+            ],
+            &list_body,
+        )
+        .await;
+        assert_eq!(st_solo, 200);
+        let parsed_solo: Value = serde_json::from_slice(&raw_solo).unwrap();
+        let solo_tools: Vec<&str> = parsed_solo["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(!solo_tools.contains(&"kite_swarm"), "solo_tools={solo_tools:?}");
+        assert!(!solo_tools.contains(&"kite_subagent_run"), "solo_tools={solo_tools:?}");
+
+        {
+            let mut all = crate::persist::threads().lock().unwrap();
+            all.retain(|t| {
+                let id = t.get("id").and_then(Value::as_str);
+                id != Some(swarm_tid.as_str()) && id != Some(standalone_tid.as_str())
+            });
+        }
     }
 }

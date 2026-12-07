@@ -167,6 +167,112 @@ fn test_terminal_root_ancestor_walk() {
     ));
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn test_acp_and_daemon_descendant_mcp_classification() {
+    // Tree:
+    //   1 (kite-code.exe)
+    //     ├── 200 (agy.exe) -> 201 (cmd.exe) -> 202 (node.exe, codegraph)
+    //     │                 -> 203 (powershell.exe, shell tool)
+    //     │                 -> 204 (kite.exe, mcp-proxy)
+    //     └── 50 (kite-code.exe --daemon) -> 51 (engram.exe)
+    //                                     -> 52 (node.exe)
+    //                                     -> 53 (pwsh.exe)
+    let root_pid = 1;
+    let daemon_pid = 50;
+    let mut parent_map = HashMap::new();
+    parent_map.insert(200, 1);
+    parent_map.insert(201, 200);
+    parent_map.insert(202, 201);
+    parent_map.insert(203, 200);
+    parent_map.insert(204, 200);
+    parent_map.insert(50, 0);
+    parent_map.insert(51, 50);
+    parent_map.insert(52, 50);
+    parent_map.insert(53, 50);
+
+    let mut proc_names = HashMap::new();
+    proc_names.insert(1, "kite-code.exe");
+    proc_names.insert(200, "agy.exe");
+    proc_names.insert(201, "cmd.exe");
+    proc_names.insert(202, "node.exe");
+    proc_names.insert(203, "powershell.exe");
+    proc_names.insert(204, "kite.exe");
+    proc_names.insert(50, "kite-code.exe");
+    proc_names.insert(51, "engram.exe");
+    proc_names.insert(52, "node.exe");
+    proc_names.insert(53, "pwsh.exe");
+
+    let has_agent = |pid: u32| {
+        win_metrics::has_ancestor_matching(pid, root_pid, &parent_map, &proc_names, |_, name| {
+            win_process::is_agent_core_name(name)
+        })
+    };
+    let has_daemon = |pid: u32| {
+        win_metrics::has_ancestor_matching(pid, root_pid, &parent_map, &proc_names, |p, _| {
+            p == daemon_pid
+        })
+    };
+
+    // agy.exe itself is "agent" (not its own descendant)
+    assert!(!has_agent(200));
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("agy.exe", has_agent(200), has_daemon(200)),
+        "agent"
+    );
+
+    // agy.exe -> cmd.exe -> node.exe (codegraph) => "mcp"
+    assert!(has_agent(201));
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("cmd.exe", has_agent(201), has_daemon(201)),
+        "mcp"
+    );
+    assert!(has_agent(202));
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("node.exe", has_agent(202), has_daemon(202)),
+        "mcp"
+    );
+
+    // agy.exe -> kite.exe (mcp-proxy) => "mcp"
+    assert!(has_agent(204));
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("kite.exe", has_agent(204), has_daemon(204)),
+        "mcp"
+    );
+
+    // agy.exe -> powershell.exe stays "terminal"
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role(
+            "powershell.exe",
+            has_agent(203),
+            has_daemon(203)
+        ),
+        "terminal"
+    );
+
+    // kite-code --daemon -> engram.exe / node.exe => "mcp"; pwsh.exe => "terminal"
+    assert!(has_daemon(51));
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("engram.exe", has_agent(51), has_daemon(51)),
+        "mcp"
+    );
+    assert!(has_daemon(52));
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("node.exe", has_agent(52), has_daemon(52)),
+        "mcp"
+    );
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("pwsh.exe", has_agent(53), has_daemon(53)),
+        "terminal"
+    );
+
+    // Unrelated node.exe directly under root_pid stays "terminal"
+    assert_eq!(
+        win_metrics::classify_unmatched_process_role("node.exe", false, false),
+        "terminal"
+    );
+}
+
 #[test]
 fn test_bench_gate_controls_counters_and_snapshot_poll_flag() {
     let _guard = bench_guard();

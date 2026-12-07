@@ -556,7 +556,7 @@ app.run();
             }
         }
 
-        let spawned = Command::new(&node_bin)
+        let spawned = crate::hidden_exec::hidden_command(&node_bin)
             .arg("--import")
             .arg(&loader_url)
             .arg(&script)

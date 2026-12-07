@@ -11,6 +11,7 @@ pub mod files;
 pub mod keys;
 pub mod mcp_hub;
 pub mod mcp_http;
+pub mod mcp_proxy_stdio;
 pub mod osc;
 pub mod policy;
 pub mod port;

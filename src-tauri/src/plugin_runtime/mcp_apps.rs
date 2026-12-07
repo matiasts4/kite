@@ -1,7 +1,7 @@
 //! Sandboxed MCP App (`ui://` SEP-1865) discovery, resource loading, CSP sanitization,
 //! and app-tool dispatch.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -601,12 +601,13 @@ fn ensure_stdio_registered_on_global_hub(server: &PluginMcpServer, hub_key: &str
         return;
     }
     if let PluginMcpTransport::Stdio { command, args, env } = &server.config {
-        let clean_cmd = command.trim();
-        if clean_cmd.is_empty() {
+        let Some((resolved_cmd, resolved_args)) =
+            crate::plugin_runtime::mcp_bridge::unwrap_kite_mcp_proxy_command(command, args)
+        else {
             return;
-        }
+        };
         let env_vec: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        hub.register_server(hub_key, clean_cmd, args, &env_vec);
+        hub.register_server(hub_key, &resolved_cmd, &resolved_args, &env_vec);
     }
 }
 
@@ -640,13 +641,41 @@ where
     }
 }
 
-fn list_server_tools_sync(
+fn detached_pool_http_client(port: u16, token: &str, hub_key: &str) -> NativeMcpClient {
+    let url = format!("http://127.0.0.1:{port}/mcp/pool/{hub_key}");
+    let mut auth_headers = BTreeMap::new();
+    auth_headers.insert("Authorization".to_string(), format!("Bearer {token}"));
+    if let Some(ws) = crate::plugin_runtime::current_workspace_dir() {
+        let clean_ws = ws.to_string_lossy().trim().to_string();
+        if !clean_ws.is_empty() {
+            auth_headers.insert("X-Kite-Workspace-Path".to_string(), clean_ws);
+        }
+    }
+    NativeMcpClient::connect_http_with_headers(url, &auth_headers)
+}
+
+fn list_server_tools_sync_with_detached(
     server: &PluginMcpServer,
     hub_key: &str,
     stdio_hub: Option<&SharedStdioMcpHub>,
+    detached_endpoint: Option<(u16, String)>,
 ) -> Result<Vec<Value>, String> {
     match &server.config {
         PluginMcpTransport::Stdio { .. } => {
+            if stdio_hub.is_none() {
+                if let Some((port, token)) = detached_endpoint {
+                    let client = detached_pool_http_client(port, &token, hub_key);
+                    return run_http_future_blocking(async move {
+                        let _ = tokio::time::timeout(HTTP_APP_DISCOVERY_TIMEOUT, client.initialize())
+                            .await;
+                        tokio::time::timeout(HTTP_APP_DISCOVERY_TIMEOUT, client.list_tools_raw())
+                            .await
+                            .map_err(|_| {
+                                "Timed out listing tools from detached MCP HTTP Hub".to_string()
+                            })?
+                    })?;
+                }
+            }
             let hub = match stdio_hub {
                 Some(h) => h,
                 None => {
@@ -670,13 +699,34 @@ fn list_server_tools_sync(
     }
 }
 
-async fn list_server_tools_async(
+fn list_server_tools_sync(
+    server: &PluginMcpServer,
+    hub_key: &str,
+    stdio_hub: Option<&SharedStdioMcpHub>,
+) -> Result<Vec<Value>, String> {
+    let detached = if stdio_hub.is_none() {
+        crate::dispatch::mcp_http::active_detached_mcp_http_hub_endpoint()
+    } else {
+        None
+    };
+    list_server_tools_sync_with_detached(server, hub_key, stdio_hub, detached)
+}
+
+async fn list_server_tools_async_with_detached(
     server: &PluginMcpServer,
     hub_key: &str,
     stdio_hub: Option<Arc<SharedStdioMcpHub>>,
+    detached_endpoint: Option<(u16, String)>,
 ) -> Result<Vec<Value>, String> {
     match &server.config {
         PluginMcpTransport::Stdio { .. } => {
+            if stdio_hub.is_none() {
+                if let Some((port, token)) = detached_endpoint {
+                    let client = detached_pool_http_client(port, &token, hub_key);
+                    let _ = client.initialize().await;
+                    return client.list_tools_raw().await;
+                }
+            }
             let key = hub_key.to_string();
             if stdio_hub.is_none() {
                 ensure_stdio_registered_on_global_hub(server, hub_key);
@@ -696,14 +746,35 @@ async fn list_server_tools_async(
     }
 }
 
-async fn read_server_resource_async(
+async fn list_server_tools_async(
+    server: &PluginMcpServer,
+    hub_key: &str,
+    stdio_hub: Option<Arc<SharedStdioMcpHub>>,
+) -> Result<Vec<Value>, String> {
+    let detached = if stdio_hub.is_none() {
+        crate::dispatch::mcp_http::active_detached_mcp_http_hub_endpoint()
+    } else {
+        None
+    };
+    list_server_tools_async_with_detached(server, hub_key, stdio_hub, detached).await
+}
+
+async fn read_server_resource_async_with_detached(
     server: &PluginMcpServer,
     hub_key: &str,
     uri: &str,
     stdio_hub: Option<Arc<SharedStdioMcpHub>>,
+    detached_endpoint: Option<(u16, String)>,
 ) -> Result<Value, String> {
     match &server.config {
         PluginMcpTransport::Stdio { .. } => {
+            if stdio_hub.is_none() {
+                if let Some((port, token)) = detached_endpoint {
+                    let client = detached_pool_http_client(port, &token, hub_key);
+                    let _ = client.initialize().await;
+                    return client.read_resource(uri).await;
+                }
+            }
             let key = hub_key.to_string();
             let uri_owned = uri.to_string();
             if stdio_hub.is_none() {
@@ -724,15 +795,37 @@ async fn read_server_resource_async(
     }
 }
 
-async fn call_server_tool_async(
+async fn read_server_resource_async(
+    server: &PluginMcpServer,
+    hub_key: &str,
+    uri: &str,
+    stdio_hub: Option<Arc<SharedStdioMcpHub>>,
+) -> Result<Value, String> {
+    let detached = if stdio_hub.is_none() {
+        crate::dispatch::mcp_http::active_detached_mcp_http_hub_endpoint()
+    } else {
+        None
+    };
+    read_server_resource_async_with_detached(server, hub_key, uri, stdio_hub, detached).await
+}
+
+async fn call_server_tool_async_with_detached(
     server: &PluginMcpServer,
     hub_key: &str,
     tool_name: &str,
     arguments: Value,
     stdio_hub: Option<Arc<SharedStdioMcpHub>>,
+    detached_endpoint: Option<(u16, String)>,
 ) -> Result<Value, String> {
     match &server.config {
         PluginMcpTransport::Stdio { .. } => {
+            if stdio_hub.is_none() {
+                if let Some((port, token)) = detached_endpoint {
+                    let client = detached_pool_http_client(port, &token, hub_key);
+                    let _ = client.initialize().await;
+                    return client.call_tool_raw(tool_name, arguments).await;
+                }
+            }
             let key = hub_key.to_string();
             let tool = tool_name.to_string();
             if stdio_hub.is_none() {
@@ -753,6 +846,29 @@ async fn call_server_tool_async(
             client.call_tool_raw(tool_name, arguments).await
         }
     }
+}
+
+async fn call_server_tool_async(
+    server: &PluginMcpServer,
+    hub_key: &str,
+    tool_name: &str,
+    arguments: Value,
+    stdio_hub: Option<Arc<SharedStdioMcpHub>>,
+) -> Result<Value, String> {
+    let detached = if stdio_hub.is_none() {
+        crate::dispatch::mcp_http::active_detached_mcp_http_hub_endpoint()
+    } else {
+        None
+    };
+    call_server_tool_async_with_detached(
+        server,
+        hub_key,
+        tool_name,
+        arguments,
+        stdio_hub,
+        detached,
+    )
+    .await
 }
 
 fn humanize_tool_title(tool: &Value, parsed_meta: &ParsedToolAppMeta, tool_name: &str) -> String {
@@ -1632,5 +1748,65 @@ mod tests {
         drop((p2, p3, p4, p5, other));
         assert_eq!(limiter.active_count("inst-a"), 0);
         assert_eq!(limiter.active_count("inst-b"), 0);
+    }
+
+    #[tokio::test]
+    async fn stdio_server_routes_via_detached_http_hub_without_registering_global_hub() {
+        let daemon_hub = Arc::new(SharedStdioMcpHub::with_spawner(make_mcp_app_mock_spawner(
+            "<html><body><h1>Detached Daemon UI</h1></body></html>".to_string(),
+            None,
+        )));
+        let unique_plugin = format!("detached-plugin-{}", uuid::Uuid::new_v4().simple());
+        let hub_key = format!("{unique_plugin}_tools");
+        daemon_hub.register_server(&hub_key, "mock-detached-bin", &[], &[]);
+        let server = crate::dispatch::mcp_http::test_support::spawn_test_http_server(
+            Arc::clone(&daemon_hub),
+        )
+        .await;
+        let endpoint = Some((server.port, server.token.clone()));
+
+        let srv = stdio_srv(&unique_plugin, "tools");
+
+        let tools = list_server_tools_async_with_detached(&srv, &hub_key, None, endpoint.clone())
+            .await
+            .expect("list tools via detached http hub");
+        assert!(tools.iter().any(|t| t["name"] == "app_refresh"));
+
+        let res_val = read_server_resource_async_with_detached(
+            &srv,
+            &hub_key,
+            "ui://app/main.html",
+            None,
+            endpoint.clone(),
+        )
+        .await
+        .expect("read resource via detached http hub");
+        assert!(res_val["contents"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Detached Daemon UI"));
+
+        let call_val = call_server_tool_async_with_detached(
+            &srv,
+            &hub_key,
+            "app_refresh",
+            json!({ "query": "ping" }),
+            None,
+            endpoint,
+        )
+        .await
+        .expect("call tool via detached http hub");
+        assert_eq!(call_val["content"][0]["text"], "called:app_refresh");
+        assert_eq!(call_val["structuredContent"]["tool"], "app_refresh");
+        assert_eq!(call_val["structuredContent"]["args"]["query"], "ping");
+
+        // Local global_stdio_mcp_hub must remain completely untouched (no duplicate spawn).
+        assert!(!global_stdio_mcp_hub().has_registered_server(&hub_key));
+        assert!(
+            server
+                .request_count
+                .load(std::sync::atomic::Ordering::SeqCst)
+                >= 3
+        );
     }
 }

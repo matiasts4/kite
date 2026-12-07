@@ -305,3 +305,67 @@ pub fn has_terminal_root_ancestor(
     }
     false
 }
+
+/// Walks strict ancestors of `pid` up to (excluding) `root_pid` and returns
+/// `true` if `predicate(ancestor_pid, ancestor_name)` matches any ancestor.
+/// Depth is capped at 64 so a corrupt or cyclic parent map cannot spin forever.
+pub fn has_ancestor_matching<F>(
+    pid: u32,
+    root_pid: u32,
+    parent_map: &HashMap<u32, u32>,
+    proc_names: &HashMap<u32, &str>,
+    mut predicate: F,
+) -> bool
+where
+    F: FnMut(u32, &str) -> bool,
+{
+    let mut curr = parent_map.get(&pid).copied().unwrap_or(0);
+    let mut depth = 0;
+    while curr != 0 && curr != root_pid && depth < 64 {
+        let name = proc_names.get(&curr).copied().unwrap_or("");
+        if predicate(curr, name) {
+            return true;
+        }
+        curr = parent_map.get(&curr).copied().unwrap_or(0);
+        depth += 1;
+    }
+    false
+}
+
+/// Classifies a process that is not anchored to a registered PTY terminal root.
+///
+/// Descendants of ACP agent cores or `core_daemon` running `node`, `python`,
+/// `kite`, or `cmd` (excluding interactive shells like `powershell`, `pwsh`,
+/// `conhost`, `bash`) are attributed as `"mcp"`.
+pub fn classify_unmatched_process_role(
+    proc_name: &str,
+    has_agent_ancestor: bool,
+    has_daemon_ancestor: bool,
+) -> &'static str {
+    if is_build_tool(proc_name) {
+        return "build";
+    }
+    if is_mcp_name(proc_name) {
+        return "mcp";
+    }
+    if is_agent_core_name(proc_name) {
+        return "agent";
+    }
+    let lower = proc_name.to_lowercase();
+    if lower.contains("powershell")
+        || lower.contains("pwsh")
+        || lower.contains("conhost")
+        || lower.contains("bash")
+    {
+        return "terminal";
+    }
+    if (has_agent_ancestor || has_daemon_ancestor)
+        && (lower.contains("node")
+            || lower.contains("python")
+            || lower.contains("kite")
+            || lower.contains("cmd"))
+    {
+        return "mcp";
+    }
+    "terminal"
+}

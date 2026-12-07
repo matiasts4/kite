@@ -2,7 +2,9 @@
 
 use super::sampler::{cpu_state, measure_app_cache_bytes, now_ms};
 use super::win_process::*;
-pub use super::win_process::has_terminal_root_ancestor;
+pub use super::win_process::{
+    classify_unmatched_process_role, has_ancestor_matching, has_terminal_root_ancestor,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::os::windows::ffi::OsStrExt;
@@ -120,10 +122,12 @@ pub fn collect_snapshot() -> Value {
         }
     }
 
-    // Build parent map for quick ancestor traversal
+    // Build parent map and name lookup for quick ancestor traversal
     let mut parent_map: HashMap<u32, u32> = HashMap::with_capacity(tree.len());
+    let mut proc_names: HashMap<u32, &str> = HashMap::with_capacity(tree.len());
     for node in &tree {
         parent_map.insert(node.pid, node.parent_pid);
+        proc_names.insert(node.pid, node.name.as_str());
     }
 
     struct WsAccum {
@@ -222,9 +226,23 @@ pub fn collect_snapshot() -> Value {
         };
 
         let is_bld = is_build_tool(&node.name);
+        let has_agent_ancestor = matched_terminal.is_none()
+            && has_ancestor_matching(node.pid, root_pid, &parent_map, &proc_names, |_, name| {
+                is_agent_core_name(name)
+            });
+        let has_daemon_ancestor = matched_terminal.is_none()
+            && daemon_pid.is_some_and(|dpid| {
+                has_ancestor_matching(node.pid, root_pid, &parent_map, &proc_names, |pid, _| {
+                    pid == dpid
+                })
+            });
+        let is_kite_cli = node.name == "kite.exe" || node.name == "kite";
 
         let (category, role, label) = if matched_terminal.is_none()
-            && (node.pid == root_pid || Some(node.pid) == daemon_pid || node.name.contains("kite"))
+            && (node.pid == root_pid
+                || Some(node.pid) == daemon_pid
+                || (node.name.contains("kite")
+                    && !(is_kite_cli && (has_agent_ancestor || has_daemon_ancestor))))
         {
             core_bytes = core_bytes.saturating_add(effective_mem);
             core_private_bytes = core_private_bytes.saturating_add(effective_mem);
@@ -246,36 +264,45 @@ pub fn collect_snapshot() -> Value {
             terminals_count += 1;
 
             let is_agent_term = matched_terminal.as_ref().map(|t| t.is_agent).unwrap_or(false);
-            let (r, c) = if is_bld {
-                ("build", "terminals")
-            } else if is_mcp_name(&node.name) {
+            let r = if is_agent_term {
+                if is_bld {
+                    "build"
+                } else if is_mcp_name(&node.name) {
+                    "mcp"
+                } else if is_agent_core_name(&node.name) {
+                    "agent"
+                } else {
+                    let n = node.name.to_lowercase();
+                    if n.contains("powershell")
+                        || n.contains("pwsh")
+                        || n.contains("cmd")
+                        || n.contains("conhost")
+                        || n.contains("bash")
+                    {
+                        "terminal"
+                    } else if n.contains("python") || n.contains("node") {
+                        "mcp"
+                    } else {
+                        "agent"
+                    }
+                }
+            } else {
+                classify_unmatched_process_role(
+                    &node.name,
+                    has_agent_ancestor,
+                    has_daemon_ancestor,
+                )
+            };
+            if r == "mcp" {
                 mcps_bytes = mcps_bytes.saturating_add(effective_mem);
                 mcps_private_bytes = mcps_private_bytes.saturating_add(effective_mem);
                 mcps_count += 1;
-                ("mcp", "terminals")
-            } else if is_agent_core_name(&node.name) {
+            } else if r == "agent" {
                 agents_bytes = agents_bytes.saturating_add(effective_mem);
                 agents_private_bytes = agents_private_bytes.saturating_add(effective_mem);
                 agents_count += 1;
-                ("agent", "terminals")
-            } else if is_agent_term {
-                let n = node.name.to_lowercase();
-                if n.contains("powershell") || n.contains("cmd") || n.contains("conhost") || n.contains("bash") {
-                    ("terminal", "terminals")
-                } else if n.contains("python") || n.contains("node") {
-                    mcps_bytes = mcps_bytes.saturating_add(effective_mem);
-                    mcps_private_bytes = mcps_private_bytes.saturating_add(effective_mem);
-                    mcps_count += 1;
-                    ("mcp", "terminals")
-                } else {
-                    agents_bytes = agents_bytes.saturating_add(effective_mem);
-                    agents_private_bytes = agents_private_bytes.saturating_add(effective_mem);
-                    agents_count += 1;
-                    ("agent", "terminals")
-                }
-            } else {
-                ("terminal", "terminals")
-            };
+            }
+            let c = "terminals";
 
             let lbl = if node.name.contains("kite") {
                 "Servidor MCP (kite-tasks)"

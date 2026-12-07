@@ -589,6 +589,31 @@ pub async fn save_plugin_config(
     .map_err(|e| format!("save_plugin_config task failed: {e}"))?
 }
 
+/// Canonicalizes an MCP server identifier or plugin key by trimming,
+/// lowercasing, stripping any leading `mcp:<provider>:` prefix, and collapsing
+/// doubled self-prefixed names (`<x>_<x>` -> `<x>`).
+pub fn canonical_mcp_server_key(raw: &str) -> String {
+    let mut key = raw.trim().to_ascii_lowercase();
+    if let Some(after_mcp) = key.strip_prefix("mcp:") {
+        if let Some((provider, rest)) = after_mcp.split_once(':') {
+            if !provider.trim().is_empty() && !rest.trim().is_empty() {
+                key = rest.trim().to_string();
+            }
+        }
+    }
+    if key.len() >= 3 && key.len() % 2 == 1 {
+        let mid = key.len() / 2;
+        if key.as_bytes()[mid] == b'_' {
+            let left = &key[..mid];
+            let right = &key[mid + 1..];
+            if !left.is_empty() && left == right {
+                key = left.to_string();
+            }
+        }
+    }
+    key
+}
+
 /// Normalize a list of disabled plugin IDs (trimmed, lowercased, deduplicated).
 pub fn normalize_disabled_plugins(disabled_plugin_ids: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -601,24 +626,33 @@ pub fn normalize_disabled_plugins(disabled_plugin_ids: &[String]) -> Vec<String>
     out
 }
 
-/// Return `true` if `plugin_id` (or its canonical alias) is present in `disabled_plugin_ids`.
+/// Return `true` if `plugin_id` (or its canonical alias / `mcp:<provider>:` form)
+/// is present in `disabled_plugin_ids`.
 pub fn is_plugin_disabled(disabled_plugin_ids: &[String], plugin_id: &str) -> bool {
     let target = plugin_id.trim().to_ascii_lowercase();
     if target.is_empty() {
         return false;
     }
+    let target_canon = canonical_mcp_server_key(&target);
     disabled_plugin_ids.iter().any(|raw| {
         let norm = raw.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return false;
+        }
         if norm == target {
             return true;
         }
-        match target.as_str() {
-            "kite-dispatch" | "dispatch" => norm == "kite-dispatch" || norm == "dispatch",
-            "kite-ctx" | "ctx" => norm == "kite-ctx" || norm == "ctx",
-            "kite-tasks" | "tasks" => norm == "kite-tasks" || norm == "tasks",
-            "kite-diff" | "diff" => norm == "kite-diff" || norm == "diff",
-            _ => false,
+        let norm_canon = canonical_mcp_server_key(&norm);
+        if norm_canon == target_canon || norm_canon == target || norm == target_canon {
+            return true;
         }
+        matches!(
+            (target_canon.as_str(), norm_canon.as_str()),
+            ("kite-dispatch" | "dispatch", "kite-dispatch" | "dispatch")
+                | ("kite-ctx" | "ctx", "kite-ctx" | "ctx")
+                | ("kite-tasks" | "tasks", "kite-tasks" | "tasks")
+                | ("kite-diff" | "diff", "kite-diff" | "diff")
+        )
     })
 }
 
@@ -870,5 +904,55 @@ mod tests {
         let (pid, cfg) = extract_save_payload(&Some(save_val), None, None, None).unwrap();
         assert_eq!(pid, "fal");
         assert_eq!(cfg.api_key, Some("key123".to_string()));
+    }
+
+    #[test]
+    fn canonical_mcp_server_key_strips_provider_prefixes_and_collapses_doubled_names() {
+        assert_eq!(
+            canonical_mcp_server_key("  mcp:antigravity:supabase_mcp  "),
+            "supabase_mcp"
+        );
+        assert_eq!(canonical_mcp_server_key("mcp:kite:kite-tasks"), "kite-tasks");
+        assert_eq!(canonical_mcp_server_key("mcp:claude-code:github"), "github");
+        assert_eq!(
+            canonical_mcp_server_key("kite-dispatch_kite-dispatch"),
+            "kite-dispatch"
+        );
+        assert_eq!(
+            canonical_mcp_server_key("mcp:antigravity:kite-dispatch_kite-dispatch"),
+            "kite-dispatch"
+        );
+        assert_eq!(
+            canonical_mcp_server_key("gentle-ai-engram_engram"),
+            "gentle-ai-engram_engram"
+        );
+        // Empty provider segment or missing server part is not stripped.
+        assert_eq!(canonical_mcp_server_key("mcp::foo"), "mcp::foo");
+        assert_eq!(
+            canonical_mcp_server_key("mcp:antigravity:"),
+            "mcp:antigravity:"
+        );
+    }
+
+    #[test]
+    fn is_plugin_disabled_matches_canonical_prefixes_doubled_names_and_builtin_aliases() {
+        let disabled = normalize_disabled_plugins(&[
+            "mcp:antigravity:supabase_mcp".to_string(),
+            "mcp:kite:kite-tasks".to_string(),
+            "mcp:antigravity:kite-dispatch_kite-dispatch".to_string(),
+            "ctx".to_string(),
+            "kite-diff".to_string(),
+        ]);
+
+        assert!(is_plugin_disabled(&disabled, "supabase_mcp"));
+        assert!(is_plugin_disabled(&disabled, "mcp:antigravity:supabase_mcp"));
+        assert!(is_plugin_disabled(&disabled, "kite-tasks"));
+        assert!(is_plugin_disabled(&disabled, "tasks"));
+        assert!(is_plugin_disabled(&disabled, "kite-dispatch"));
+        assert!(is_plugin_disabled(&disabled, "dispatch"));
+        assert!(is_plugin_disabled(&disabled, "kite-dispatch_kite-dispatch"));
+        assert!(is_plugin_disabled(&disabled, "kite-ctx"));
+        assert!(is_plugin_disabled(&disabled, "mcp:kite:diff"));
+        assert!(!is_plugin_disabled(&disabled, "context7"));
     }
 }

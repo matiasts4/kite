@@ -380,9 +380,87 @@ pub fn build_agy_acp_session_mcp_servers(
     )
 }
 
+fn has_enabled_kite_dispatch_plugin_mcp(home: &Path) -> bool {
+    let cfg_path = home
+        .join(".gemini")
+        .join("config")
+        .join("plugins")
+        .join("kite-dispatch")
+        .join("mcp_config.json");
+    let Ok(raw) = std::fs::read_to_string(&cfg_path) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return false;
+    };
+    let Some(map) = parsed
+        .get("mcpServers")
+        .or_else(|| parsed.get("mcp_servers"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    map.iter().any(|(name, cfg)| {
+        if !name.trim().eq_ignore_ascii_case("kite-dispatch") {
+            return false;
+        }
+        let disabled = cfg
+            .as_object()
+            .is_some_and(|obj| {
+                obj.get("disabled").and_then(Value::as_bool) == Some(true)
+                    || obj.get("enabled").and_then(Value::as_bool) == Some(false)
+            });
+        !disabled
+    })
+}
+
+/// Removes orphaned hashed ACP per-session MCP schema cache directories
+/// (`_<8-hex-digits>`) and stale `kite-dispatch_kite-dispatch` cache directories
+/// under `<home>/.gemini/antigravity-cli/mcp/` without touching symlinks or
+/// valid base server schema directories.
+pub fn prune_stale_antigravity_mcp_cache_dirs_at(home: &Path) -> usize {
+    let mcp_cache_dir = home.join(".gemini").join("antigravity-cli").join("mcp");
+    if !mcp_cache_dir.is_dir() {
+        return 0;
+    }
+    let keep_doubled_dispatch = has_enabled_kite_dispatch_plugin_mcp(home);
+    let Ok(entries) = std::fs::read_dir(&mcp_cache_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_hashed = crate::acp::accounts::is_hashed_acp_session_cache_name(&name);
+        let is_stale_doubled_dispatch =
+            !keep_doubled_dispatch && name.eq_ignore_ascii_case("kite-dispatch_kite-dispatch");
+        if (is_hashed || is_stale_doubled_dispatch) && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Prunes stale Antigravity MCP schema cache directories in the active user's home directory.
+pub fn prune_stale_antigravity_mcp_cache_dirs() -> usize {
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+    else {
+        return 0;
+    };
+    prune_stale_antigravity_mcp_cache_dirs_at(&home)
+}
+
 /// Variant of [`build_agy_acp_session_mcp_servers`] that omits `/mcp/pool/<name>`
-/// entries whose names are already present in `already_configured_names` (while
-/// always preserving the `kite-dispatch` HTTP entry with per-session headers).
+/// entries whose names are already present in `already_configured_names`, and honors
+/// `KITE_DISABLED_PLUGINS` from `spec.extra_env` for both `kite-dispatch` and pooled servers.
 pub fn build_agy_acp_session_mcp_servers_excluding(
     spec: &TransportSpec,
     session_cwd: &str,
@@ -394,6 +472,10 @@ pub fn build_agy_acp_session_mcp_servers_excluding(
     let Some((port, token)) = hub_endpoint.filter(|(p, t)| *p > 0 && !t.trim().is_empty()) else {
         return Vec::new();
     };
+    let raw_disabled: Vec<String> = extract_spec_env(&spec.extra_env, &["KITE_DISABLED_PLUGINS"])
+        .map(|raw| raw.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    let disabled_plugins = crate::plugins::normalize_disabled_plugins(&raw_disabled);
     let thread_id = extract_spec_env(&spec.extra_env, &["KITE_THREAD_ID", "KITE_ADDRESS"])
         .map(|v| {
             let trimmed = v.trim();
@@ -436,19 +518,24 @@ pub fn build_agy_acp_session_mcp_servers_excluding(
         headers.push(json!({ "name": "X-Kite-Swarm-Member", "value": swarm_member }));
     }
 
-    let mut servers = vec![json!({
-        "type": "http",
-        "name": "kite-dispatch",
-        "url": format!("http://127.0.0.1:{port}/mcp"),
-        "headers": headers,
-    })];
+    let mut servers = Vec::new();
+    if !crate::plugins::is_plugin_disabled(&disabled_plugins, "kite-dispatch") {
+        servers.push(json!({
+            "type": "http",
+            "name": "kite-dispatch",
+            "url": format!("http://127.0.0.1:{port}/mcp"),
+            "headers": headers,
+        }));
+    }
 
     if tier == DaemonTier::Full {
         for raw_name in pooled_servers {
             let name = raw_name.trim();
             if name.is_empty()
                 || name.eq_ignore_ascii_case("kite-dispatch")
+                || name.eq_ignore_ascii_case("kite-dispatch_kite-dispatch")
                 || name.contains('/')
+                || crate::plugins::is_plugin_disabled(&disabled_plugins, name)
                 || already_configured_names
                     .iter()
                     .any(|cfg| cfg.eq_ignore_ascii_case(name))
@@ -2301,6 +2388,9 @@ fn acquire_or_create_daemon(
     cwd: Option<&Path>,
     extra_env: &[(String, String)],
 ) -> Result<Arc<AgyAcpDaemon>, String> {
+    if !cfg!(test) {
+        let _ = prune_stale_antigravity_mcp_cache_dirs();
+    }
     let (daemon, spawner) = {
         let mut guard = pool
             .lock()
@@ -2669,6 +2759,9 @@ impl AgyAcpSessionHandle {
             daemon.unregister_session(&sid);
         }
         daemon.release_lease();
+        if !cfg!(test) {
+            let _ = prune_stale_antigravity_mcp_cache_dirs();
+        }
     }
 }
 
@@ -5561,6 +5654,92 @@ mod tests {
         assert!(dispatch_hdrs
             .iter()
             .any(|h| h["name"] == "X-Kite-Role" && h["value"] == "coder"));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn build_agy_acp_session_mcp_servers_respects_kite_disabled_plugins() {
+        let mut s = spec_for("thr-disabled-1", None);
+        s.extra_env = vec![(
+            "KITE_DISABLED_PLUGINS".to_string(),
+            "kite-dispatch, mcp:antigravity:engram".to_string(),
+        )];
+
+        let servers = build_agy_acp_session_mcp_servers_excluding(
+            &s,
+            "C:\\repo\\kite",
+            DaemonTier::Full,
+            Some((45210, "hub-tok-xyz".to_string())),
+            &[
+                "kite-dispatch_kite-dispatch".to_string(),
+                "engram".to_string(),
+                "context7".to_string(),
+            ],
+            &HashSet::new(),
+        );
+
+        let names: Vec<&str> = servers.iter().filter_map(|v| v["name"].as_str()).collect();
+        assert_eq!(names, vec!["context7"]);
+    }
+
+    #[test]
+    fn prune_stale_antigravity_mcp_cache_dirs_removes_hashed_and_stale_doubled_dispatch() {
+        let home = std::env::temp_dir().join(format!(
+            "kite-acp-prune-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mcp_dir = home.join(".gemini").join("antigravity-cli").join("mcp");
+        let dispatch_plugin_cfg = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(dispatch_plugin_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&dispatch_plugin_cfg, r#"{"mcpServers":{}}"#).unwrap();
+
+        let stale_dirs = [
+            "kite-dispatch_3619f333",
+            "gentle-ai-engram_engram_5e5cd478",
+            "kite-dispatch_kite-dispatch",
+        ];
+        let base_dirs = [
+            "context7",
+            "gentle-ai-engram_engram",
+            "kite-dispatch",
+            "supabase_mcp",
+            "vercel-plugin_vercel",
+        ];
+        for d in stale_dirs.iter().chain(base_dirs.iter()) {
+            let p = mcp_dir.join(d);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("tool.json"), "{}").unwrap();
+        }
+
+        let removed = prune_stale_antigravity_mcp_cache_dirs_at(&home);
+        assert_eq!(removed, 3);
+        for d in stale_dirs {
+            assert!(!mcp_dir.join(d).exists(), "expected {d} to be pruned");
+        }
+        for d in base_dirs {
+            assert!(mcp_dir.join(d).is_dir(), "expected base dir {d} preserved");
+        }
+
+        // When kite-dispatch plugin config DOES define an enabled kite-dispatch server,
+        // kite-dispatch_kite-dispatch is preserved while hashed dirs are still pruned.
+        std::fs::write(
+            &dispatch_plugin_cfg,
+            r#"{"mcpServers":{"kite-dispatch":{"type":"http","url":"http://127.0.0.1:45210/mcp"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(mcp_dir.join("kite-dispatch_kite-dispatch")).unwrap();
+        std::fs::create_dir_all(mcp_dir.join("context7_abcdef12")).unwrap();
+
+        let removed_second = prune_stale_antigravity_mcp_cache_dirs_at(&home);
+        assert_eq!(removed_second, 1);
+        assert!(!mcp_dir.join("context7_abcdef12").exists());
+        assert!(mcp_dir.join("kite-dispatch_kite-dispatch").is_dir());
 
         let _ = std::fs::remove_dir_all(&home);
     }

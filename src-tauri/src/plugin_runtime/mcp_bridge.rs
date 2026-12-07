@@ -157,6 +157,13 @@ impl PluginMcpBridge {
                         desired_catalog.push(SyncedCatalogEntry::Stdio(entry));
                     }
                     PluginMcpTransport::Http { url, headers } => {
+                        if plugin_id.eq_ignore_ascii_case("kite-dispatch")
+                            || server_name.eq_ignore_ascii_case("kite-dispatch")
+                            || id.eq_ignore_ascii_case("kite-dispatch_kite-dispatch")
+                        {
+                            seen_catalog_ids.remove(&id);
+                            continue;
+                        }
                         let clean_url = url.trim();
                         if clean_url.is_empty() {
                             seen_catalog_ids.remove(&id);
@@ -216,6 +223,7 @@ impl PluginMcpBridge {
                         &srv.id,
                         &srv.plugin_id,
                         &srv.plugin_name,
+                        &srv.server_name,
                     ) {
                         continue;
                     }
@@ -241,6 +249,7 @@ impl PluginMcpBridge {
                         &srv.entry.id,
                         &srv.entry.plugin_id,
                         &srv.plugin_name,
+                        &srv.entry.server_name,
                     ) {
                         continue;
                     }
@@ -277,6 +286,7 @@ impl PluginMcpBridge {
                         &srv.entry.id,
                         &srv.entry.plugin_id,
                         &srv.plugin_name,
+                        &srv.entry.server_name,
                     ) =>
                 {
                     Some(srv.entry.clone())
@@ -292,11 +302,14 @@ fn is_server_disabled(
     server_id: &str,
     plugin_id: &str,
     plugin_name: &str,
+    server_name: &str,
 ) -> bool {
     crate::plugins::is_plugin_disabled(disabled_plugin_ids, plugin_id)
         || (!plugin_name.trim().is_empty()
             && crate::plugins::is_plugin_disabled(disabled_plugin_ids, plugin_name))
         || crate::plugins::is_plugin_disabled(disabled_plugin_ids, server_id)
+        || (!server_name.trim().is_empty()
+            && crate::plugins::is_plugin_disabled(disabled_plugin_ids, server_name))
 }
 
 static GLOBAL_PLUGIN_MCP_BRIDGE: OnceLock<PluginMcpBridge> = OnceLock::new();
@@ -1205,5 +1218,42 @@ mod tests {
                 vec!["mcp".to_string(), "--tools=agent".to_string()],
             )
         );
+    }
+
+    #[test]
+    fn skips_self_referential_kite_dispatch_http_plugin_and_disables_by_canonical_prefix() {
+        let bridge = PluginMcpBridge::new();
+        let plugins = vec![
+            make_plugin(
+                "kite-dispatch",
+                "kite-dispatch",
+                true,
+                vec![http_server(
+                    "kite-dispatch",
+                    "kite-dispatch",
+                    "http://127.0.0.1:45210/mcp",
+                )],
+            ),
+            make_plugin(
+                "gentle-ai-engram",
+                "gentle-ai-engram",
+                true,
+                vec![stdio_server("gentle-ai-engram", "engram", "engram.exe")],
+            ),
+        ];
+
+        bridge.sync_with_ops(&plugins, |_, _, _, _| {}, |_| {});
+
+        assert!(bridge.http_servers_for(&[]).is_empty());
+        let active = bridge.list_active_servers(&[]);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["id"], "gentle-ai-engram_engram");
+
+        assert!(bridge
+            .list_active_servers(&["mcp:antigravity:gentle-ai-engram_engram".to_string()])
+            .is_empty());
+        assert!(bridge
+            .list_active_servers(&["mcp:antigravity:engram".to_string()])
+            .is_empty());
     }
 }

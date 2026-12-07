@@ -590,9 +590,24 @@ fn apply_antigravity_tools_to_entry(entry: &Value, preserved_tools: Option<Value
     agy_entry
 }
 
+/// Returns `true` only when `KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP` is explicitly
+/// set to `1|true|yes|on`. Default `false` avoids double-registering `kite-dispatch`
+/// (as `kite-dispatch` + `kite-dispatch_kite-dispatch`) when ACP injects it per-session.
+fn should_install_global_agy_dispatch_plugin_mcp() -> bool {
+    std::env::var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
 /// Directly updates `home/.gemini/config/plugins/kite-dispatch/mcp_config.json` with the active
-/// loopback MCP HTTP Hub `(port, token)`, preserving any existing `"tools"` eager map on
-/// `"kite-dispatch"` and any sibling `"mcpServers"` entries without being gated by `OnceLock`.
+/// loopback MCP HTTP Hub `(port, token)` when `kite-dispatch` is already present in `mcpServers`
+/// or `KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP` opt-in is enabled, preserving any existing `"tools"`
+/// eager map and sibling `"mcpServers"` entries without being gated by `OnceLock`.
 pub fn sync_antigravity_mcp_http_hub_config_at(
     home: &std::path::Path,
     port: u16,
@@ -624,6 +639,13 @@ pub fn sync_antigravity_mcp_http_hub_config_at(
     };
     if !root.is_object() {
         root = json!({});
+    }
+    let has_existing_dispatch = root
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .is_some_and(|servers| servers.contains_key("kite-dispatch"));
+    if !has_existing_dispatch && !should_install_global_agy_dispatch_plugin_mcp() {
+        return false;
     }
     let servers_val = root
         .as_object_mut()
@@ -1040,7 +1062,7 @@ pub fn install_dispatch_integrations_with_profile_at(
     let hooks_json = serde_json::to_string_pretty(&build_antigravity_hooks_config())
         .unwrap_or_default();
     let mcp_config_json = match mcp_entry.as_ref() {
-        Some(entry) => {
+        Some(entry) if should_install_global_agy_dispatch_plugin_mcp() => {
             let agy_entry = apply_antigravity_tools_to_entry(entry, None);
             serde_json::to_string_pretty(&json!({
                 "mcpServers": {
@@ -1049,7 +1071,7 @@ pub fn install_dispatch_integrations_with_profile_at(
             }))
             .unwrap_or_default()
         }
-        None => serde_json::to_string_pretty(&json!({
+        _ => serde_json::to_string_pretty(&json!({
             "mcpServers": {}
         }))
         .unwrap_or_default(),
@@ -1389,6 +1411,10 @@ mod install_tests {
 
     #[test]
     fn install_dispatch_integrations_cleans_legacy_skills_and_provisions_plugin_hooks_mcp_and_concise_rules() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_global_agy = std::env::var_os("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP");
+        std::env::remove_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP");
+
         let home = std::env::temp_dir().join(format!(
             "kite-dispatch-integrations-test-{}-{}",
             std::process::id(),
@@ -1478,14 +1504,12 @@ mod install_tests {
             &std::fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            agy_mcp_cfg["mcpServers"]["kite-dispatch"]["tools"]["kite_batch_search"]["eager"],
-            true
-        );
-        assert_eq!(
-            agy_mcp_cfg["mcpServers"]["kite-dispatch"]["tools"]["kite_run_checks"]["eager"],
-            true
-        );
+        assert_eq!(agy_mcp_cfg["mcpServers"], serde_json::json!({}));
+        match prev_global_agy {
+            Some(old) => std::env::set_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP", old),
+            None => std::env::remove_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP"),
+        }
+        drop(_guard);
         let rules_path = plugin_dir.join("rules").join("AGENTS.md");
         assert!(rules_path.is_file());
 
@@ -2031,6 +2055,10 @@ mod install_tests {
 
     #[test]
     fn install_dispatch_integrations_with_profile_writes_http_hub_and_handles_none() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_global_agy = std::env::var_os("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP");
+        std::env::remove_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP");
+
         let home = std::env::temp_dir().join(format!(
             "kite-dispatch-http-profile-test-{}-{}",
             std::process::id(),
@@ -2066,15 +2094,7 @@ mod install_tests {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(agy_mcp["mcpServers"]["kite-dispatch"]["type"], "http");
-        assert_eq!(
-            agy_mcp["mcpServers"]["kite-dispatch"]["url"],
-            "http://127.0.0.1:49152/mcp"
-        );
-        assert_eq!(
-            agy_mcp["mcpServers"]["kite-dispatch"]["headers"]["Authorization"],
-            "Bearer hub-secret-abc"
-        );
+        assert_eq!(agy_mcp["mcpServers"], serde_json::json!({}));
 
         let cursor_mcp: Value = serde_json::from_str(
             &std::fs::read_to_string(home.join(".cursor").join("mcp.json")).unwrap(),
@@ -2112,6 +2132,87 @@ mod install_tests {
         assert!(cursor_after_none["mcpServers"].get("kite-dispatch").is_none());
         assert_eq!(cursor_after_none["mcpServers"]["existing"]["command"], "node");
 
+        match prev_global_agy {
+            Some(old) => std::env::set_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP", old),
+            None => std::env::remove_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn install_dispatch_integrations_with_global_agy_opt_in_writes_kite_dispatch_with_eager_tools() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_global_agy = std::env::var_os("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP");
+        let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
+        let prev_appdata = std::env::var_os("APPDATA");
+
+        let isolated_appdata = std::env::temp_dir().join(format!(
+            "kite-agy-optin-appdata-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&isolated_appdata).unwrap();
+        std::env::set_var("APPDATA", &isolated_appdata);
+        std::env::remove_var("KITE_MCP_HTTP_HUB");
+
+        let home = std::env::temp_dir().join(format!(
+            "kite-agy-optin-home-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+
+        // Default: empty mcpServers and sync_antigravity_mcp_http_hub_config_at returns false
+        std::env::remove_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP");
+        install_dispatch_integrations_at(
+            &home,
+            "<!-- kite-dispatch:start -->\nrules\n<!-- kite-dispatch:end -->",
+        );
+        let mcp_cfg_path = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("mcp_config.json");
+        let default_cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg_path).unwrap()).unwrap();
+        assert_eq!(default_cfg["mcpServers"], serde_json::json!({}));
+        assert!(!sync_antigravity_mcp_http_hub_config_at(
+            &home,
+            49155,
+            "hub-tok"
+        ));
+
+        // Opt-in: KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP=1 writes kite-dispatch with eager tools
+        std::env::set_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP", "1");
+        install_dispatch_integrations_at(
+            &home,
+            "<!-- kite-dispatch:start -->\nrules\n<!-- kite-dispatch:end -->",
+        );
+        let opt_in_cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            opt_in_cfg["mcpServers"]["kite-dispatch"]["tools"]["kite_batch_search"]["eager"],
+            true
+        );
+        assert_eq!(
+            opt_in_cfg["mcpServers"]["kite-dispatch"]["tools"]["kite_run_checks"]["eager"],
+            true
+        );
+
+        match prev_global_agy {
+            Some(old) => std::env::set_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP", old),
+            None => std::env::remove_var("KITE_GLOBAL_AGY_DISPATCH_PLUGIN_MCP"),
+        }
+        match prev_hub {
+            Some(old) => std::env::set_var("KITE_MCP_HTTP_HUB", old),
+            None => std::env::remove_var("KITE_MCP_HTTP_HUB"),
+        }
+        match prev_appdata {
+            Some(old) => std::env::set_var("APPDATA", old),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&isolated_appdata);
         let _ = std::fs::remove_dir_all(&home);
     }
 

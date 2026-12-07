@@ -386,11 +386,24 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
     if (!mounted) return;
     let disposed = false, rafId = 0, isRunning = false, idlePollIndex = 0;
     let idleTimerId: ReturnType<typeof setTimeout> | null = null;
+    let pausedAt: number | null = isWindowPaused() ? performance.now() : null;
 
     const clearIdlePoll = () => {
       if (idleTimerId !== null) {
         clearTimeout(idleTimerId);
         idleTimerId = null;
+      }
+    };
+
+    const pauseLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      isRunning = false;
+      clearIdlePoll();
+      if (pausedAt === null) {
+        pausedAt = performance.now();
       }
     };
 
@@ -449,7 +462,7 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
       const delay = IDLE_POLL_SEQUENCE_MS[Math.min(idlePollIndex, IDLE_POLL_SEQUENCE_MS.length - 1)];
       idleTimerId = setTimeout(() => {
         idleTimerId = null;
-        if (disposed || isRunning) return;
+        if (disposed || isRunning || isWindowPaused()) return;
         const p = propsRef.current;
         const mic = p.getMicLevel ? p.getMicLevel() : p.micLevel;
         const speaker = p.getSpeakerLevel ? p.getSpeakerLevel() : p.speakerLevel;
@@ -466,7 +479,7 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
     const tick = (now: number) => {
       if (disposed) return;
       if (isWindowPaused()) {
-        isRunning = false;
+        pauseLoop();
         return;
       }
       if (isVoiceGlowMotionReduced()) {
@@ -510,6 +523,18 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
     const startLoop = () => {
       if (disposed || isWindowPaused()) return;
       clearIdlePoll();
+      if (pausedAt !== null) {
+        const now = performance.now();
+        const pauseDelta = Math.max(0, now - pausedAt);
+        const st = animRef.current;
+        st.startTimeMs += pauseDelta;
+        st.lastTickMs += pauseDelta;
+        if (st.lastRenderMs > 0) st.lastRenderMs += pauseDelta;
+        if (Number.isFinite(st.lastUserSpeechAt)) st.lastUserSpeechAt += pauseDelta;
+        if (Number.isFinite(st.lastAssistantSpeechAt)) st.lastAssistantSpeechAt += pauseDelta;
+        if (st.calmSinceMs !== null) st.calmSinceMs += pauseDelta;
+        pausedAt = null;
+      }
       if (isVoiceGlowMotionReduced()) {
         stepAndRender(performance.now(), true);
         if (!propsRef.current.active) setMounted(false);
@@ -526,8 +551,12 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
       animRef.current.calmSinceMs = null;
       startLoop();
     };
-    const onVisibilityChange = () => {
-      if (!isWindowPaused()) wakeRef.current?.();
+    const onPauseStateChange = () => {
+      if (isWindowPaused()) {
+        pauseLoop();
+      } else {
+        wakeRef.current?.();
+      }
     };
 
     if (isVoiceGlowMotionReduced()) {
@@ -535,15 +564,24 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
     } else {
       startLoop();
     }
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('visibilitychange', onPauseStateChange);
+    const windowStateObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(onPauseStateChange)
+        : null;
+    windowStateObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-window-state'],
+    });
 
     return () => {
       disposed = true;
       isRunning = false;
       wakeRef.current = null;
       clearIdlePoll();
-      window.cancelAnimationFrame(rafId);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onPauseStateChange);
+      windowStateObserver?.disconnect();
     };
   }, [mounted]);
 

@@ -168,6 +168,12 @@ export function getNotificationActor(
   if (rec.kind?.kind === 'modelQuotaExhausted') {
     return trimNonEmpty(rec.title) || 'Cuota de modelo agotada';
   }
+  if (
+    rec.kind?.kind === 'campaignQuotaWarning' ||
+    rec.kind?.kind === 'campaignQuotaPaused'
+  ) {
+    return trimNonEmpty(rec.title) || 'Campaign quota alert';
+  }
   return resolveCharacteristicIdentity(rec, lookups).name;
 }
 
@@ -191,6 +197,10 @@ export function getNotificationDetail(
 
   if (kind.kind === 'modelQuotaExhausted') {
     return rec.body || 'Este modelo alcanzó el 0% de cuota.';
+  }
+
+  if (kind.kind === 'campaignQuotaWarning' || kind.kind === 'campaignQuotaPaused') {
+    return rec.body || 'Evolution campaign budget threshold reached.';
   }
 
   const { name: actor, isCharacteristic } = resolveCharacteristicIdentity(rec, lookups);
@@ -245,11 +255,17 @@ export function getNotificationToastContent(
   lookups?: NotificationDisplayLookups
 ): NotificationToastContent {
   const kind = rec.kind;
-  if (kind?.kind === 'autoSwitchConfirm' || kind?.kind === 'modelQuotaExhausted') {
+  if (
+    kind?.kind === 'autoSwitchConfirm' ||
+    kind?.kind === 'modelQuotaExhausted' ||
+    kind?.kind === 'campaignQuotaWarning' ||
+    kind?.kind === 'campaignQuotaPaused'
+  ) {
     return {
       title: getNotificationActor(rec, lookups),
       description: getNotificationDetail(rec, lookups),
-      isError: kind.kind === 'modelQuotaExhausted',
+      isError:
+        kind.kind === 'modelQuotaExhausted' || kind.kind === 'campaignQuotaPaused',
     };
   }
 

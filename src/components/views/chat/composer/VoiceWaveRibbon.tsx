@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { DEFAULT_VOICE_GLOW_PALETTE, type VoiceGlowPalette } from './composerVoiceGlowShader';
 
+export type VoiceWaveState = 'listening' | 'thinking' | 'speaking' | 'error' | 'idle' | 'muted';
+
 export interface VoiceWaveRibbonProps {
   active?: boolean;
   level: number;
@@ -10,6 +12,7 @@ export interface VoiceWaveRibbonProps {
   speaker?: 'you' | 'agent' | 'idle';
   muted?: boolean;
   compact?: boolean;
+  state?: VoiceWaveState;
   palette?: VoiceGlowPalette;
   className?: string;
 }
@@ -99,6 +102,21 @@ function isReducedMotionPreferred(): boolean {
   return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
 
+const ERROR_PALETTE: VoiceGlowPalette = {
+  deep: [0.92, 0.28, 0.28],
+  core: [0.98, 0.45, 0.38],
+  glint: [1.0, 0.72, 0.64],
+};
+
+function isWindowPaused(): boolean {
+  if (typeof document === 'undefined') return false;
+  return (
+    document.hidden ||
+    document.visibilityState === 'hidden' ||
+    document.documentElement.getAttribute('data-window-state') === 'minimized'
+  );
+}
+
 /**
  * Animated multi-harmonic Canvas 2D acoustic wave ribbon rendered inside the
  * Voice Teleprompter dock in both idle centerpiece (`hero`) and active lyrics (`horizon`) modes.
@@ -112,9 +130,13 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
   speaker = 'idle',
   muted = false,
   compact = false,
+  state,
   palette = DEFAULT_VOICE_GLOW_PALETTE,
   className = '',
 }) => {
+  const effectiveState: VoiceWaveState =
+    state ?? (muted ? 'muted' : !active ? 'idle' : speaking ? 'speaking' : 'listening');
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef({
     level: clamp01(level),
@@ -124,6 +146,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
     muted,
     compact,
     active,
+    effectiveState,
     palette,
     smoothAmp: muted ? 0.08 : speaking ? 0.56 : 0.24,
     smoothGlow: speaking ? 0.85 : 0.35,
@@ -137,6 +160,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
   stateRef.current.muted = muted;
   stateRef.current.compact = compact;
   stateRef.current.active = active;
+  stateRef.current.effectiveState = effectiveState;
   stateRef.current.palette = palette;
 
   useEffect(() => {
@@ -172,18 +196,45 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
         canvas.height = targetH;
       }
 
-      const targetAmp = !s.active
+      const isThinking = s.effectiveState === 'thinking';
+      const isError = s.effectiveState === 'error';
+      const isSpeakingState = s.effectiveState === 'speaking' || s.speaking;
+
+      const targetAmp = !s.active || s.effectiveState === 'idle'
         ? 0.04
-        : s.muted
+        : s.muted || s.effectiveState === 'muted'
           ? 0.07
-          : s.speaking
-            ? Math.min(0.96, 0.44 + liveLevel * 0.52)
-            : 0.22 + liveLevel * 0.28;
-      const targetGlow = !s.active || s.muted ? 0.14 : s.speaking ? 0.92 : 0.44;
+          : isError
+            ? 0.18
+            : isThinking
+              ? 0.32 + 0.08 * Math.sin(s.phase * 1.6)
+              : isSpeakingState
+                ? Math.min(0.96, 0.44 + liveLevel * 0.52)
+                : 0.24 + liveLevel * 0.3;
+      const targetGlow =
+        !s.active || s.muted || s.effectiveState === 'muted' || s.effectiveState === 'idle'
+          ? 0.14
+          : isError
+            ? 0.65
+            : isThinking
+              ? 0.68
+              : isSpeakingState
+                ? 0.92
+                : 0.44;
       const lerpFactor = Math.min(1, dtSec * 8.5);
       s.smoothAmp += (targetAmp - s.smoothAmp) * lerpFactor;
       s.smoothGlow += (targetGlow - s.smoothGlow) * lerpFactor;
-      s.phase += dtSec * (s.muted ? 0.55 : s.speaking ? 2.55 + liveLevel * 1.45 : 1.15);
+      s.phase +=
+        dtSec *
+        (s.muted || s.effectiveState === 'muted'
+          ? 0.55
+          : isError
+            ? 0.9
+            : isThinking
+              ? 1.95
+              : isSpeakingState
+                ? 2.55 + liveLevel * 1.45
+                : 1.15);
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -192,11 +243,19 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
       const midY = heightCss * 0.52;
       const maxAmpPx = (s.compact ? 7.5 : 22) * s.smoothAmp;
       const userWarmTint: RgbTuple = [0.98, 0.88, 0.72];
+      const thinkingTint: RgbTuple = [0.68, 0.56, 0.98];
       const speakerMix = s.speaker === 'you' ? 0.34 : 0;
+      const basePalette = isError ? ERROR_PALETTE : s.palette;
       const tones: Record<'deep' | 'core' | 'glint', RgbTuple> = {
-        deep: mixTuples(s.palette.deep, userWarmTint, speakerMix * 0.5),
-        core: mixTuples(s.palette.core, userWarmTint, speakerMix),
-        glint: mixTuples(s.palette.glint, userWarmTint, speakerMix * 0.8),
+        deep: isThinking
+          ? mixTuples(basePalette.deep, thinkingTint, 0.28)
+          : mixTuples(basePalette.deep, userWarmTint, speakerMix * 0.5),
+        core: isThinking
+          ? mixTuples(basePalette.core, thinkingTint, 0.35)
+          : mixTuples(basePalette.core, userWarmTint, speakerMix),
+        glint: isThinking
+          ? mixTuples(basePalette.glint, thinkingTint, 0.25)
+          : mixTuples(basePalette.glint, userWarmTint, speakerMix * 0.8),
       };
 
       const steps = s.compact ? 48 : 64;
@@ -265,8 +324,15 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
         s.active &&
         !s.muted &&
         !isReducedMotionPreferred() &&
-        (typeof document === 'undefined' || document.visibilityState !== 'hidden')
+        !isWindowPaused()
       );
+    };
+
+    const pauseLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
 
     const tick = (now: number) => {
@@ -276,7 +342,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
       }
       const s = stateRef.current;
       const curLevel = clamp01(s.getLevel ? s.getLevel() : s.level);
-      const minIntervalMs = s.speaking || curLevel > 0.05 ? 33 : 66;
+      const minIntervalMs = s.speaking || s.effectiveState === 'speaking' || s.effectiveState === 'thinking' || curLevel > 0.05 ? 33 : 66;
       if (lastRenderAt > 0 && now - lastRenderAt < minIntervalMs) {
         rafId = window.requestAnimationFrame(tick);
         return;
@@ -295,6 +361,7 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
     const ensureLoop = () => {
       if (disposed || rafId || !shouldRunLoop()) return;
       lastTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      lastRenderAt = 0;
       rafId = window.requestAnimationFrame(tick);
     };
 
@@ -303,18 +370,29 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
 
     const unsubAudio = subscribeAudioLevels ? subscribeAudioLevels(() => ensureLoop()) : undefined;
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+    const onPauseStateChange = () => {
+      if (isWindowPaused()) {
+        pauseLoop();
+      } else {
         ensureLoop();
       }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('visibilitychange', onPauseStateChange);
+    const windowStateObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(onPauseStateChange)
+        : null;
+    windowStateObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-window-state'],
+    });
 
     return () => {
       disposed = true;
       unsubAudio?.();
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onPauseStateChange);
+      windowStateObserver?.disconnect();
+      pauseLoop();
     };
   }, [active, compact, muted, subscribeAudioLevels]);
 
@@ -325,10 +403,11 @@ export const VoiceWaveRibbon: React.FC<VoiceWaveRibbonProps> = ({
       data-testid="voice-wave-ribbon"
       data-mode={compact ? 'horizon' : 'hero'}
       data-speaker={speaker}
+      data-voice-state={effectiveState}
       data-muted={muted ? 'true' : 'false'}
       aria-hidden="true"
       className={className ? `kite-voice-wave-ribbon ${className}` : 'kite-voice-wave-ribbon'}
-      style={{ width: '100%', height: `${heightPx}px`, display: 'block' }}
+      style={{ width: '100%', height: `${heightPx}px`, display: 'block', contain: 'layout style paint' }}
     />
   );
 };

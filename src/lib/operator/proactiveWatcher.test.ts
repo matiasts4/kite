@@ -191,6 +191,12 @@ describe('proactiveWatcher — agent completion voice & notifications', () => {
       latestLine: 'git status',
     });
 
+    emitTerminalUpdate({ sessionId: 'sess-pwsh', state: 'working', engine: 'pwsh', who: 'PowerShell 7' });
+    emitTerminalUpdate({ sessionId: 'sess-pwsh', state: 'done', engine: 'pwsh', who: 'PowerShell 7', latestLine: 'done' });
+
+    emitTerminalUpdate({ sessionId: 'sess-empty', state: 'working', engine: '', who: 'Shell' });
+    emitTerminalUpdate({ sessionId: 'sess-empty', state: 'waitingForYou', engine: '', who: 'Shell', latestLine: 'option?' });
+
     expect(speak).not.toHaveBeenCalled();
     expect(invokeCommandMock).not.toHaveBeenCalled();
   });

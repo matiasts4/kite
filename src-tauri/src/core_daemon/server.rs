@@ -79,6 +79,8 @@ pub fn handle_control_rpc_request(
                 "channelId": channel_id,
                 "rootPid": root_pid,
                 "spawnedAtUnixMs": spawned_at,
+                "effectiveEngine": res.get("effectiveEngine").cloned().unwrap_or(serde_json::Value::Null),
+                "fallbackShell": res.get("fallbackShell").cloned().unwrap_or(serde_json::Value::Bool(false)),
             }))
         }
 
@@ -287,6 +289,11 @@ pub fn handle_control_rpc_request(
         "session.report_agent_detected" => {
             let p = params.unwrap_or_else(|| json!({}));
             Ok(crate::terminal::report_terminal_agent_detected_local(p))
+        }
+
+        "session.probe_child_agent" => {
+            let p = params.unwrap_or_else(|| json!({}));
+            Ok(crate::terminal::diagnostics::probe_terminal_child_agent_local(p))
         }
 
         "session.dump_diagnostics" => {

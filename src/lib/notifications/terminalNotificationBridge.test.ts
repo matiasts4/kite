@@ -145,6 +145,12 @@ describe('terminalNotificationBridge', () => {
       latestLine: 'Done',
     });
 
+    emitTerminalUpdate({ sessionId: 'sess-pwsh', state: 'working', engine: 'pwsh', who: 'PowerShell 7' });
+    emitTerminalUpdate({ sessionId: 'sess-pwsh', state: 'waitingForYou', engine: 'pwsh', who: 'PowerShell 7', latestLine: 'Select an option?' });
+
+    emitTerminalUpdate({ sessionId: 'sess-empty', state: 'working', engine: '', who: 'Terminal' });
+    emitTerminalUpdate({ sessionId: 'sess-empty', state: 'done', engine: '', who: 'Terminal', latestLine: 'Finished' });
+
     await Promise.resolve();
 
     expect(invokeCommandMock).toHaveBeenCalledTimes(2);

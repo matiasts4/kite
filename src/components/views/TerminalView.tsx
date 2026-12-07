@@ -120,6 +120,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const {
     sessionId,
     engine,
+    effectiveEngine,
+    isFallbackShell,
     setEngine,
     status,
     setStatus,
@@ -534,7 +536,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             ref={surfaceHandleRef}
             sessionId={sessionId || propSessionId!}
             workspaceId={workspaceId}
-            engine={engine}
+            engine={effectiveEngine}
+            isFallbackShell={isFallbackShell}
             isFocused={isFocused}
             className="terminal-surface-host"
             onTitleChange={handleTitleChange}

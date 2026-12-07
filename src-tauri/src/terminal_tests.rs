@@ -1132,3 +1132,79 @@ fn resolve_terminal_agent_prompts_handles_charter_by_engine() {
     assert_eq!(default_sys, expected_manual);
     assert_eq!(default_init, user_prompt);
 }
+
+#[test]
+fn probe_terminal_child_agent_clears_stale_detection_for_plain_shell_without_agent_process() {
+    let session_id = format!("test-probe-{}", Uuid::new_v4());
+    let cwd = std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from(r"E:\kite"))
+        .to_string_lossy()
+        .into_owned();
+
+    let inst = spawn_session_with_options(
+        &session_id,
+        &cwd,
+        "powershell",
+        SpawnOptions {
+            cols: 80,
+            rows: 24,
+            mode: SpawnMode::Fresh,
+            ..Default::default()
+        },
+    );
+    if let Ok(mut det) = inst.detected_agent_engine.lock() {
+        *det = Some("claude-code".to_string());
+    }
+
+    let res = crate::terminal::diagnostics::probe_terminal_child_agent(serde_json::json!({
+        "sessionId": session_id
+    }));
+    assert_eq!(res.get("found").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(res.get("isPlainShell").and_then(|v| v.as_bool()), Some(true));
+    assert!(
+        res.get("activeEngine").is_some_and(|v| v.is_null()),
+        "Plain shell with no child agent process must report activeEngine=null, got {res}"
+    );
+    assert_eq!(
+        *inst.detected_agent_engine.lock().unwrap(),
+        None,
+        "Stale detected_agent_engine must be cleared when no child agent exists"
+    );
+
+    let _ = terminate_terminal_sync(serde_json::json!({ "sessionId": session_id }));
+    let _ = delete_scrollback_file(&session_id);
+}
+
+#[test]
+fn missing_agent_cli_fallback_shell_reports_powershell_effective_engine() {
+    let session_id = format!("test-fallback-{}", Uuid::new_v4());
+    let cwd = std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from(r"E:\kite"))
+        .to_string_lossy()
+        .into_owned();
+
+    let res = start_terminal_local_sync(serde_json::json!({
+        "sessionId": session_id,
+        "cwd": cwd,
+        "engine": "kite-nonexistent-agent-cli",
+        "columns": 80,
+        "rows": 24,
+    }));
+    assert_eq!(
+        res.get("effectiveEngine").and_then(|v| v.as_str()),
+        Some("powershell")
+    );
+    assert_eq!(
+        res.get("fallbackShell").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+
+    let probe = crate::terminal::diagnostics::probe_terminal_child_agent(serde_json::json!({
+        "sessionId": session_id
+    }));
+    assert_eq!(probe.get("isPlainShell").and_then(|v| v.as_bool()), Some(true));
+    assert!(probe.get("activeEngine").is_some_and(|v| v.is_null()));
+
+    let _ = terminate_terminal_sync(serde_json::json!({ "sessionId": session_id }));
+    let _ = delete_scrollback_file(&session_id);
+}

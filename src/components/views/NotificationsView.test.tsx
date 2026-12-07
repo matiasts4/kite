@@ -291,6 +291,39 @@ describe('NotificationsView Component', () => {
     openSpy.mockRestore();
   });
 
+  it('opens Campaigns when clicking a campaignQuotaPaused notification', async () => {
+    const user = userEvent.setup();
+    const onOpenCampaigns = vi.fn();
+    const onClose = vi.fn();
+    const campSnap = {
+      records: [
+        {
+          id: 'campaign_quota_camp-1',
+          createdAtUnixMs: Date.now(),
+          isRead: false,
+          isWaitingForInput: true,
+          target: { source: 'campaigns', id: 'camp-1' },
+          kind: { kind: 'campaignQuotaPaused', requestKind: 'paused' },
+          title: 'Campaign paused at 20% quota cap: Nightly',
+          body: 'Evolution campaign paused automatically.',
+        },
+      ],
+      unreadCount: 1,
+      openInputRequestCount: 1,
+    };
+
+    vi.mocked(invokeCommand)
+      .mockResolvedValueOnce(campSnap)
+      .mockResolvedValueOnce({ ...campSnap, unreadCount: 0 });
+
+    render(<NotificationsView onOpenCampaigns={onOpenCampaigns} onClose={onClose} />);
+    const row = await screen.findByRole('button', { name: /Campaign paused at 20% quota cap/i });
+    await user.click(row);
+
+    expect(onOpenCampaigns).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it('portals AppNotificationsPopover to document.body without nested scrim/arrow overlap or Tier 3 section boxes', async () => {
     const fsSpecifier = ['node', 'fs'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {

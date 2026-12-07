@@ -878,6 +878,7 @@ mod tests {
             cwd: cwd.to_string(),
             live_cwd: Arc::new(Mutex::new(cwd.to_string())),
             engine: engine.to_string(),
+            fallback_shell: false,
             detected_agent_engine: Arc::new(Mutex::new(detected_agent.map(String::from))),
             provider_session_id: Arc::new(Mutex::new(provider_session_id.map(String::from))),
             workspace_id: Mutex::new(Some("ws-1".to_string())),

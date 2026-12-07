@@ -161,6 +161,25 @@ describe('notifications/deliveryPolicy', () => {
       showOsNotification: false,
       osToastSilent: true,
     });
+
+    // Visible dock terminal inside Thread or Agent mode also suppresses lateral toast
+    expect(
+      evaluateNotificationDelivery(
+        otherTermRec,
+        makeContext({
+          workMode: 'chat',
+          threadSurface: 'thread',
+          selectedThreadId: 'thread-1',
+          visibleTerminalSessionIds: ['term-2'],
+        }),
+        defaultPrefs,
+      ),
+    ).toEqual({
+      playSound: 'completion_success',
+      showInAppToast: false,
+      showOsNotification: false,
+      osToastSilent: true,
+    });
   });
 
   it('shows in-app toast and plays audio when focused in a different module or covered by Settings/Routines', () => {

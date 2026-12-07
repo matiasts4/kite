@@ -2053,6 +2053,8 @@ async fn rpc_bootstrap_includes_provider_models_and_provider_models_rpc_validate
         auth,
         events,
         subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: "test-device".to_string(),
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
     };
 
     let boot_raw = super::rpc::dispatch_frame(
@@ -2945,4 +2947,747 @@ async fn rpc_thread_list_all_agents_and_thread_load_known_revision() {
     assert_eq!(changed_load["result"]["plan"], json!(true));
     assert!(changed_load["result"]["items"].as_array().is_some_and(|arr| arr.len() == 1));
     assert_ne!(changed_load["result"]["revision"].as_str(), Some(loaded_rev.as_str()));
+}
+
+#[test]
+fn preview_proxy_security_helpers_rewrite_redirects_and_block_reserved_paths() {
+    use super::preview_proxy::{
+        is_reserved_control_path, rewrite_loopback_location, sanitize_upstream_set_cookie,
+        strip_preview_cookie_from_header,
+    };
+
+    // Reserved Kite Remote control paths (raw, uppercase, double slash, traversal, percent-encoded).
+    for path in [
+        "/__kite_preview__/open",
+        "/__kite_preview__/other",
+        "/ws",
+        "/ws/sub",
+        "/api/v1/health",
+        "/api/v1/session",
+        "/api/v1/pair",
+        "/api/v1/mobile/update",
+        "/api/v1/workspace/file/raw",
+        "/api/v1/threads/t1/attachments",
+        "//api/v1/health",
+        "/API/V1/SESSION",
+        "/api/v1/../v1/health",
+        "/%61pi/v1/pair",
+        "/%2561pi/v1/health",
+    ] {
+        assert!(is_reserved_control_path(path), "expected reserved control path: {path}");
+    }
+
+    // Normal app paths (including app's own /api/* routes) must remain proxyable.
+    for path in ["/", "/assets/main.js", "/@vite/client", "/_next/static/chunk.js", "/api/todos", "/api/v1/todos"] {
+        assert!(!is_reserved_control_path(path), "expected non-reserved app path: {path}");
+    }
+
+    // Redirect rewrite preserves query/path, respects port boundaries, leaves external URLs untouched.
+    assert_eq!(rewrite_loopback_location("http://localhost:5173/dashboard?tab=1", 5173), "/dashboard?tab=1");
+    assert_eq!(rewrite_loopback_location("http://127.0.0.1:5173", 5173), "/");
+    assert_eq!(rewrite_loopback_location("http://[::1]:5173?ok=1", 5173), "/?ok=1");
+    assert_eq!(rewrite_loopback_location("HTTP://LOCALHOST:5173/login", 5173), "/login");
+    assert_eq!(rewrite_loopback_location("http://localhost:51730/other", 5173), "http://localhost:51730/other");
+    assert_eq!(rewrite_loopback_location("https://example.com/oauth", 5173), "https://example.com/oauth");
+    assert_eq!(rewrite_loopback_location("/relative/path", 5173), "/relative/path");
+
+    // Cookie stripping protects preview session token while preserving app cookies.
+    assert_eq!(
+        strip_preview_cookie_from_header("kite_preview_session=secret123; app_sid=abc; theme=dark"),
+        Some("app_sid=abc; theme=dark".to_string())
+    );
+    assert_eq!(strip_preview_cookie_from_header("kite_preview_session=secret123"), None);
+
+    // Upstream Set-Cookie cannot poison kite_preview_session and drops Domain=localhost.
+    assert_eq!(sanitize_upstream_set_cookie("kite_preview_session=evil; Path=/"), None);
+    assert_eq!(
+        sanitize_upstream_set_cookie("app_pref=dark; Domain=localhost; Path=/; HttpOnly"),
+        Some("app_pref=dark; Path=/; HttpOnly".to_string())
+    );
+}
+
+async fn spawn_mock_preview_app() -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock preview app");
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16384];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (head, body_part) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+                let mut lines = head.lines();
+                let req_line = lines.next().unwrap_or("");
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let target = parts.next().unwrap_or("/");
+                let mut host_hdr = String::new();
+                let mut cookie_hdr = String::new();
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("host") {
+                            host_hdr = v.trim().to_string();
+                        } else if k.eq_ignore_ascii_case("cookie") {
+                            cookie_hdr = v.trim().to_string();
+                        }
+                    }
+                }
+
+                let resp = match (method, target) {
+                    ("GET", "/") => {
+                        let html = format!(
+                            "<!doctype html><html><head><title>Demo Vite App</title>\
+                             <script type=\"module\" src=\"/@vite/client\"></script></head>\
+                             <body>host={host_hdr};cookie={cookie_hdr}</body></html>"
+                        );
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        )
+                    }
+                    ("GET", "/assets/app.js?v=1") => {
+                        let js = "console.log('kite preview asset ok');";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            js.len(),
+                            js
+                        )
+                    }
+                    ("POST", "/api/items") => {
+                        let reply = json!({ "method": method, "echo": body_part, "host": host_hdr }).to_string();
+                        format!(
+                            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            reply.len(),
+                            reply
+                        )
+                    }
+                    ("OPTIONS", "/api/items") => {
+                        "HTTP/1.1 204 No Content\r\nX-Upstream-Preflight: yes\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    ("GET", "/redirect-local") => {
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/dashboard?tab=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    }
+                    ("GET", "/redirect-ip") => {
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/settings\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    }
+                    ("GET", "/redirect-external") => {
+                        "HTTP/1.1 302 Found\r\nLocation: https://example.com/auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    ("GET", "/chunked") => {
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".to_string()
+                    }
+                    ("GET", "/poison-cookie") => {
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: kite_preview_session=evil; Path=/\r\nSet-Cookie: app_pref=dark; Domain=localhost; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+                    }
+                    _ => {
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_string()
+                    }
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (port, handle)
+}
+
+#[tokio::test]
+async fn preview_rpc_and_authenticated_reverse_proxy_end_to_end() {
+    use tokio::io::AsyncWriteExt;
+
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
+        .unwrap();
+
+    // 1. Start mock Vite dev server, an unverified HTTP server, and a non-HTTP TCP listener.
+    let (vite_port, vite_handle) = spawn_mock_preview_app().await;
+    let (unverified_port, unverified_handle) = spawn_mock_preview_app().await;
+
+    let raw_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let non_http_port = raw_tcp.local_addr().unwrap().port();
+    let non_http_handle = tokio::spawn(async move {
+        while let Ok((mut s, _)) = raw_tcp.accept().await {
+            let _ = s.write_all(b"NOT_HTTP_BANNER\r\n").await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    // 2. preview.start rejects port 0, privileged ports (<1024), gateway's own port, and unverified ports.
+    for (id, bad_port) in [
+        ("bad-0", 0u16),
+        ("bad-80", 80u16),
+        ("bad-self", addr.port()),
+        ("bad-unverified", unverified_port),
+    ] {
+        let res = ws_rpc_call(
+            &mut ws_tx,
+            &mut ws_rx,
+            id,
+            "preview.start",
+            json!({ "port": bad_port }),
+        )
+        .await;
+        assert_eq!(res["ok"], false, "expected preview.start rejection for port {bad_port}: {res}");
+        assert_eq!(res["error"]["code"], "invalid_params");
+    }
+
+    // 3. preview.servers discovers live HTTP dev server, excludes non-HTTP TCP and Kite's own port.
+    let srv_res = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "disc-1",
+        "preview.servers",
+        json!({ "extraPorts": [vite_port, non_http_port, addr.port()] }),
+    )
+    .await;
+    assert_eq!(srv_res["ok"], true, "srv_res={srv_res}");
+    let servers = srv_res["result"]["servers"].as_array().unwrap();
+    let found_vite = servers
+        .iter()
+        .find(|s| s["port"] == json!(vite_port))
+        .expect("discovered mock Vite server");
+    assert_eq!(found_vite["reachable"], json!(true));
+    assert_eq!(found_vite["frameworkHint"], json!("Vite"));
+    assert_eq!(found_vite["titleHint"], json!("Demo Vite App"));
+    assert!(servers.iter().all(|s| s["port"] != json!(non_http_port)), "non-HTTP port must be excluded");
+    assert!(servers.iter().all(|s| s["port"] != json!(addr.port())), "gateway self port must be excluded");
+
+    // 4. preview.start succeeds for discovered port and returns 64-hex token + bootstrap metadata.
+    let start_res = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "start-1",
+        "preview.start",
+        json!({ "port": vite_port }),
+    )
+    .await;
+    assert_eq!(start_res["ok"], true, "start_res={start_res}");
+    let session_id = start_res["result"]["sessionId"].as_str().unwrap().to_string();
+    let preview_token = start_res["result"]["token"].as_str().unwrap().to_string();
+    assert_eq!(preview_token.len(), 64);
+    assert!(preview_token.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(start_res["result"]["port"], json!(vite_port));
+    assert_eq!(start_res["result"]["frameworkHint"], json!("Vite"));
+    assert_eq!(start_res["result"]["titleHint"], json!("Demo Vite App"));
+    assert_eq!(start_res["result"]["cookieName"], json!("kite_preview_session"));
+    assert_eq!(
+        start_res["result"]["bootstrapPath"],
+        json!(format!("/__kite_preview__/open?session={preview_token}"))
+    );
+    assert!(start_res["result"]["expiresAtUnixMs"].as_i64().unwrap() > super::auth::now_unix_ms());
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let base = format!("http://{addr}");
+
+    // 5. Unauthenticated requests MUST NEVER be proxied.
+    let no_cookie = client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(no_cookie.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let bad_cookie = client
+        .get(format!("{base}/"))
+        .header("Cookie", format!("kite_preview_session={}", "0".repeat(64)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_cookie.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let bad_open = client
+        .get(format!("{base}/__kite_preview__/open?session=invalid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_open.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(bad_open.headers().get("cache-control").unwrap(), "no-store");
+
+    // 6. Bootstrap route issues 302 -> / with HttpOnly SameSite=Lax cookie and no-store.
+    let open_resp = client
+        .get(format!("{base}/__kite_preview__/open?session={preview_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open_resp.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(open_resp.headers().get("location").unwrap(), "/");
+    assert_eq!(open_resp.headers().get("cache-control").unwrap(), "no-store");
+    let set_cookie = open_resp.headers().get("set-cookie").unwrap().to_str().unwrap();
+    assert!(set_cookie.contains(&format!("kite_preview_session={preview_token}")));
+    assert!(set_cookie.contains("Path=/"));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Lax"));
+
+    let cookie_val = format!("kite_preview_session={preview_token}; app_sid=42");
+
+    // 7. Authenticated root, asset, POST API, OPTIONS preflight, and chunked responses proxy cleanly.
+    let root_resp = client
+        .get(format!("{base}/"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(root_resp.status(), reqwest::StatusCode::OK);
+    let root_body = root_resp.text().await.unwrap();
+    assert!(root_body.contains("Demo Vite App"));
+    assert!(root_body.contains(&format!("host=127.0.0.1:{vite_port}")), "Host header must be rewritten: {root_body}");
+    assert!(root_body.contains("cookie=app_sid=42"), "app cookies preserved: {root_body}");
+    assert!(!root_body.contains("kite_preview_session"), "preview session token must NOT leak upstream");
+
+    let asset_resp = client
+        .get(format!("{base}/assets/app.js?v=1"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(asset_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(asset_resp.headers().get("content-type").unwrap(), "application/javascript");
+    assert_eq!(asset_resp.text().await.unwrap(), "console.log('kite preview asset ok');");
+
+    let post_resp = client
+        .post(format!("{base}/api/items"))
+        .header("Cookie", &cookie_val)
+        .header("Content-Type", "application/json")
+        .body(r#"{"name":"kite"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), reqwest::StatusCode::CREATED);
+    let post_json: Value = post_resp.json().await.unwrap();
+    assert_eq!(post_json["method"], "POST");
+    assert_eq!(post_json["echo"], r#"{"name":"kite"}"#);
+
+    let opt_resp = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/items"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opt_resp.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(opt_resp.headers().get("x-upstream-preflight").unwrap(), "yes");
+
+    let chunked_resp = client
+        .get(format!("{base}/chunked"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chunked_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(chunked_resp.text().await.unwrap(), "hello world");
+
+    // 8. Redirects from localhost / 127.0.0.1 are rewritten to relative paths; external redirects stay intact.
+    let redir_local = client
+        .get(format!("{base}/redirect-local"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redir_local.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(redir_local.headers().get("location").unwrap(), "/dashboard?tab=1");
+
+    let redir_ip = client
+        .get(format!("{base}/redirect-ip"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redir_ip.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(redir_ip.headers().get("location").unwrap(), "/settings");
+
+    let redir_ext = client
+        .get(format!("{base}/redirect-external"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redir_ext.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(redir_ext.headers().get("location").unwrap(), "https://example.com/auth");
+
+    // 9. Upstream Set-Cookie cannot overwrite kite_preview_session and drops Domain=localhost.
+    let cookie_resp = client
+        .get(format!("{base}/poison-cookie"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    let set_cookies: Vec<String> = cookie_resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_string))
+        .collect();
+    assert!(set_cookies.iter().all(|c| !c.contains("kite_preview_session")));
+    assert_eq!(set_cookies, vec!["app_pref=dark; Path=/".to_string()]);
+
+    // 10. Reserved Kite Remote control endpoints are NEVER proxied even with a valid preview cookie.
+    let health_resp = client
+        .get(format!("{base}/api/v1/health"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), reqwest::StatusCode::OK);
+    let health_json: Value = health_resp.json().await.unwrap();
+    assert_eq!(health_json["protocol"], "kite-remote/v1");
+
+    let sess_no_bearer = client
+        .get(format!("{base}/api/v1/session"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sess_no_bearer.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    for reserved in [
+        "/api/v1/pair",
+        "/api/v1/threads/t1/attachments",
+        "/__kite_preview__/other",
+        "//api/v1/health",
+    ] {
+        let r = client
+            .get(format!("{base}{reserved}"))
+            .header("Cookie", &cookie_val)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            reqwest::StatusCode::NOT_FOUND,
+            "reserved path {reserved} must never be proxied"
+        );
+    }
+
+    // 11. preview.stop revokes the active session cookie immediately.
+    let stop_res = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "stop-1",
+        "preview.stop",
+        json!({ "sessionId": session_id }),
+    )
+    .await;
+    assert_eq!(stop_res["ok"], true);
+    assert_eq!(stop_res["result"]["stopped"], json!(true));
+
+    let after_stop = client
+        .get(format!("{base}/"))
+        .header("Cookie", &cookie_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_stop.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 12. Device revocation immediately invalidates active preview sessions bound to that device.
+    let start2 = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "start-2",
+        "preview.start",
+        json!({ "port": vite_port }),
+    )
+    .await;
+    assert_eq!(start2["ok"], true);
+    let tok2 = start2["result"]["token"].as_str().unwrap().to_string();
+    let ok2 = client
+        .get(format!("{base}/"))
+        .header("Cookie", format!("kite_preview_session={tok2}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok2.status(), reqwest::StatusCode::OK);
+
+    assert!(auth.revoke_device(&device.id).unwrap());
+    let after_revoke = client
+        .get(format!("{base}/"))
+        .header("Cookie", format!("kite_preview_session={tok2}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_revoke.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    drop(srv);
+    vite_handle.abort();
+    unverified_handle.abort();
+    non_http_handle.abort();
+}
+
+#[tokio::test]
+async fn http_thread_attachments_staging_and_visual_proof_raw_containment() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_dev, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
+        .unwrap();
+
+    let thread_id = format!("att-remote-{}", Uuid::new_v4().simple());
+    // Valid 1x1 transparent PNG
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let expected_png_bytes = crate::chat_attachments::decode_base64(png_b64).unwrap();
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let url = format!("{base}/api/v1/threads/{thread_id}/attachments");
+
+    // 1. Unauthenticated upload rejected with 401.
+    let unauth = client
+        .post(&url)
+        .json(&json!({
+            "displayName": "shot.png",
+            "mimeType": "image/png",
+            "dataBase64": png_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 2. Invalid threadId segment rejected with 400.
+    let bad_tid = client
+        .post(format!("{base}/api/v1/threads/bad%20thread!/attachments"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "displayName": "shot.png",
+            "mimeType": "image/png",
+            "dataBase64": png_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_tid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 3. Unsupported MIME rejected with 415.
+    let bad_mime = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({
+            "displayName": "vector.svg",
+            "mimeType": "image/svg+xml",
+            "dataBase64": png_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_mime.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // 4. Invalid base64 rejected with 400.
+    let bad_b64 = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({
+            "displayName": "shot.png",
+            "mimeType": "image/png",
+            "dataBase64": "not!valid!base64"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_b64.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 5. Oversized payload (> 10 MiB decoded) rejected with 413.
+    let oversized_b64 = "A".repeat((10 * 1024 * 1024 / 3) * 4 + 64);
+    let too_big = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({
+            "displayName": "huge.png",
+            "mimeType": "image/png",
+            "dataBase64": oversized_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_big.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 6. Valid PNG staging returns 200 OK with StagedPayload and writes file under chat-attachments.
+    let ok_resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({
+            "displayName": "mobile-capture",
+            "mimeType": "image/png",
+            "dataBase64": format!("data:image/png;base64,{png_b64}")
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    let ok_json: Value = ok_resp.json().await.unwrap();
+    assert_eq!(ok_json["ok"], json!(true));
+    let attachment = &ok_json["attachment"];
+    let resource_id = attachment["resourceId"].as_str().unwrap().to_string();
+    let staged_path = attachment["path"].as_str().unwrap().to_string();
+    assert_eq!(attachment["displayName"], json!("mobile-capture.png"));
+    assert_eq!(attachment["mimeType"], json!("image/png"));
+    assert_eq!(attachment["isDirectory"], json!(false));
+    assert_eq!(attachment["byteSize"], json!(expected_png_bytes.len()));
+    assert!(std::path::Path::new(&staged_path).is_file());
+
+    // 7. GET /api/v1/workspace/file/raw resolves staged PNG by absolute path AND relative chat-attachments path.
+    let raw_abs = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/raw?path={}",
+            super::auth::percent_encode(&staged_path)
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw_abs.status(), reqwest::StatusCode::OK);
+    assert_eq!(raw_abs.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(raw_abs.headers().get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(raw_abs.bytes().await.unwrap().as_ref(), expected_png_bytes.as_slice());
+
+    let rel_att_path = format!("chat-attachments/{thread_id}/{resource_id}/mobile-capture.png");
+    let raw_rel = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/raw?path={}",
+            super::auth::percent_encode(&rel_att_path)
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw_rel.status(), reqwest::StatusCode::OK);
+    assert_eq!(raw_rel.bytes().await.unwrap().as_ref(), expected_png_bytes.as_slice());
+
+    // 8. Non-image files inside chat-attachments (e.g. .md or .txt) MUST be rejected with 415.
+    let staged_dir = std::path::Path::new(&staged_path).parent().unwrap().to_path_buf();
+    let att_md = staged_dir.join("secret-notes.md");
+    std::fs::write(&att_md, "# do not serve markdown from chat-attachments").unwrap();
+    let raw_att_md = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/raw?path={}",
+            super::auth::percent_encode(&att_md.to_string_lossy())
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw_att_md.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // 9. Path traversal out of chat-attachments rejected with 400.
+    let trav_att = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/raw?path={}",
+            super::auth::percent_encode("chat-attachments/../../outside.png")
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trav_att.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 10. QA screenshot artifact directory (`%TEMP%/kite-android-qa`) serves raster PNG and rejects .md.
+    let qa_dir = std::env::temp_dir().join("kite-android-qa");
+    std::fs::create_dir_all(&qa_dir).unwrap();
+    let qa_png = qa_dir.join(format!("qa-proof-{}.png", Uuid::new_v4().simple()));
+    let qa_md = qa_dir.join(format!("qa-notes-{}.md", Uuid::new_v4().simple()));
+    std::fs::write(&qa_png, &expected_png_bytes).unwrap();
+    std::fs::write(&qa_md, "# qa markdown must not be served").unwrap();
+    let _qa_png_guard = RemovePathGuard(qa_png.clone());
+    let _qa_md_guard = RemovePathGuard(qa_md.clone());
+
+    let qa_png_resp = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/raw?path={}",
+            super::auth::percent_encode(&qa_png.to_string_lossy())
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(qa_png_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(qa_png_resp.bytes().await.unwrap().as_ref(), expected_png_bytes.as_slice());
+
+    let qa_md_resp = client
+        .get(format!(
+            "{base}/api/v1/workspace/file/raw?path={}",
+            super::auth::percent_encode(&qa_md.to_string_lossy())
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(qa_md_resp.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // 11. thread.send validation rejects empty prompt without attachments AND rejects arbitrary unverified host paths,
+    // while chat_attachments::parse_attachments resolves the staged payload cleanly.
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    let empty_send = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "send-empty",
+        "thread.send",
+        json!({ "threadId": thread_id, "prompt": "   " }),
+    )
+    .await;
+    assert_eq!(empty_send["ok"], false);
+    assert_eq!(empty_send["error"]["code"], "invalid_params");
+
+    let repo_readme = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("README.md");
+    let evil_path_send = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "send-evil",
+        "thread.send",
+        json!({
+            "threadId": thread_id,
+            "prompt": "read this",
+            "attachments": [{ "resourceId": "not-staged", "path": repo_readme.to_string_lossy().to_string() }]
+        }),
+    )
+    .await;
+    assert_eq!(evil_path_send["ok"], false);
+    assert_eq!(evil_path_send["error"]["code"], "invalid_params");
+
+    // Verify parse_attachments resolves both full staged attachment object and attachmentIds array.
+    let parsed_obj = crate::chat_attachments::parse_attachments(Some(&json!({
+        "threadId": thread_id,
+        "attachments": [attachment]
+    })));
+    assert_eq!(parsed_obj.len(), 1);
+    assert_eq!(parsed_obj[0]["resourceId"], json!(resource_id));
+    assert_eq!(parsed_obj[0]["path"], json!(staged_path));
+
+    let parsed_ids = crate::chat_attachments::parse_attachments(Some(&json!({
+        "threadId": thread_id,
+        "attachmentIds": [resource_id]
+    })));
+    assert_eq!(parsed_ids.len(), 1);
+    assert_eq!(parsed_ids[0]["path"], json!(staged_path));
+
+    // Clean up staged attachment directory.
+    crate::chat_attachments::release_staged_attachment(&thread_id, &resource_id);
+    assert!(!std::path::Path::new(&staged_path).exists());
 }

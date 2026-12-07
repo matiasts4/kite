@@ -25,6 +25,9 @@ const MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
 const MAX_AUDIO_B64_LEN: usize = ((MAX_AUDIO_BYTES / 3) + 2) * 4;
 const MAX_ACTIVE_STT_SESSIONS: usize = 4;
 const STT_SESSION_TTL: Duration = Duration::from_secs(120);
+const STT_SESSION_MAX_LIFETIME: Duration = Duration::from_secs(300);
+const STT_REAPER_INTERVAL: Duration = Duration::from_secs(15);
+const STT_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const STT_WS_CHANNEL_CAPACITY: usize = 128;
 const STT_MIN_FALLBACK_PCM_BYTES: usize = 1600;
 const STT_STOP_AWAIT_TIMEOUT_MS: u64 = 1800;
@@ -282,6 +285,29 @@ pub fn has_openai_stt_key() -> bool {
     resolve_openai_stt_key().is_some()
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageLatencyBreakdown {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stt_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argos_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tts_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_ms: Option<u64>,
+}
+
+fn apply_stage_latency(out: &mut Value, latency: &StageLatencyBreakdown) {
+    if let (Some(obj), Ok(Value::Object(extra))) =
+        (out.as_object_mut(), serde_json::to_value(latency))
+    {
+        for (k, v) in extra {
+            obj.insert(k, v);
+        }
+    }
+}
+
 pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "voice.transcribe" => {
@@ -293,7 +319,16 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
                 opt_str(&params, "sttProvider").as_deref(),
             )
             .await?;
-            Ok(json!({ "text": text, "backend": backend, "durationMs": duration_ms }))
+            let mut out = json!({ "text": text, "backend": backend, "durationMs": duration_ms });
+            apply_stage_latency(
+                &mut out,
+                &StageLatencyBreakdown {
+                    stt_ms: Some(duration_ms),
+                    total_ms: Some(duration_ms),
+                    ..Default::default()
+                },
+            );
+            Ok(out)
         }
         "voice.stt.start" => handle_stt_start(ctx, params).await,
         "voice.stt.chunk" => handle_stt_chunk(params).await,
@@ -374,6 +409,7 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
 pub(crate) struct SttLiveSession {
     created_at: Instant,
     last_activity: Instant,
+    client_id: Option<String>,
     language: String,
     provider: String,
     sample_rate: u32,
@@ -390,6 +426,7 @@ impl SttLiveSession {
         Self {
             created_at: last_activity,
             last_activity,
+            client_id: None,
             language: String::new(),
             provider: "offline".to_string(),
             sample_rate: 16000,
@@ -403,9 +440,35 @@ impl SttLiveSession {
 }
 
 static STT_LIVE_SESSIONS: OnceLock<Mutex<HashMap<String, SttLiveSession>>> = OnceLock::new();
+static STT_REAPER_STARTED: OnceLock<()> = OnceLock::new();
 
 fn stt_live_sessions() -> &'static Mutex<HashMap<String, SttLiveSession>> {
     STT_LIVE_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ensure_stt_reaper_started() {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    STT_REAPER_STARTED.get_or_init(|| {
+        tokio::spawn(async {
+            loop {
+                tokio::time::sleep(STT_REAPER_INTERVAL).await;
+                let evicted = {
+                    let mut map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
+                    prune_stt_sessions(&mut map, Instant::now())
+                };
+                for sess in evicted {
+                    abort_live_session(sess);
+                }
+            }
+        });
+    });
+}
+
+fn is_stt_session_expired(sess: &SttLiveSession, now: Instant) -> bool {
+    now.saturating_duration_since(sess.last_activity) > STT_SESSION_TTL
+        || now.saturating_duration_since(sess.created_at) > STT_SESSION_MAX_LIFETIME
 }
 
 fn abort_live_session(mut sess: SttLiveSession) {
@@ -424,7 +487,7 @@ pub(crate) fn prune_stt_sessions(
     let mut evicted = Vec::new();
     let stale_ids: Vec<String> = map
         .iter()
-        .filter(|(_, sess)| now.saturating_duration_since(sess.last_activity) > STT_SESSION_TTL)
+        .filter(|(_, sess)| is_stt_session_expired(sess, now))
         .map(|(id, _)| id.clone())
         .collect();
     for id in stale_ids {
@@ -470,6 +533,8 @@ async fn handle_stt_start(ctx: &RpcContext, params: Value) -> Result<Value, RpcE
     let provider = normalize_stt_provider(opt_str(&params, "sttProvider").as_deref())?;
     let sample_rate = parse_stt_sample_rate(&params)?;
     let lang = opt_str(&params, "language").unwrap_or_default();
+    let client_id = opt_str(&params, "clientId").or_else(|| opt_str(&params, "deviceId"));
+    let replace_session_id = opt_str(&params, "replaceSessionId");
 
     let (settings, grok_key) =
         blocking(|| (DesktopVoiceSettings::load(), resolve_grok_stt_key())).await?;
@@ -498,6 +563,7 @@ async fn handle_stt_start(ctx: &RpcContext, params: Value) -> Result<Value, RpcE
     let session = SttLiveSession {
         created_at: now,
         last_activity: now,
+        client_id: client_id.clone(),
         language: lang,
         provider: provider.to_string(),
         sample_rate,
@@ -508,9 +574,29 @@ async fn handle_stt_start(ctx: &RpcContext, params: Value) -> Result<Value, RpcE
         ws_task,
     };
 
+    ensure_stt_reaper_started();
+
     let evicted = {
         let mut map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
-        let evicted = prune_stt_sessions(&mut map, now);
+        let mut evicted = Vec::new();
+        if let Some(ref replace_id) = replace_session_id {
+            if let Some(old) = map.remove(replace_id) {
+                evicted.push(old);
+            }
+        }
+        if let Some(ref cid) = client_id {
+            let prior_ids: Vec<String> = map
+                .iter()
+                .filter(|(_, s)| s.client_id.as_deref() == Some(cid.as_str()))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in prior_ids {
+                if let Some(old) = map.remove(&id) {
+                    evicted.push(old);
+                }
+            }
+        }
+        evicted.extend(prune_stt_sessions(&mut map, now));
         map.insert(session_id.clone(), session);
         evicted
     };
@@ -536,24 +622,41 @@ async fn handle_stt_chunk(params: Value) -> Result<Value, RpcError> {
         ));
     }
 
-    let tx_opt = {
+    let now = Instant::now();
+    let mut expired_session: Option<SttLiveSession> = None;
+    let tx_res: Result<Option<mpsc::Sender<Vec<u8>>>, RpcError> = {
         let mut map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(sess) = map.get_mut(&session_id) else {
-            return Err(RpcError::new(
+        if let Some(sess) = map.get(&session_id) {
+            if is_stt_session_expired(sess, now) {
+                expired_session = map.remove(&session_id);
+                Err(RpcError::new(
+                    "session_expired",
+                    format!("STT session '{session_id}' expired due to inactivity or max lifetime."),
+                ))
+            } else {
+                let sess = map.get_mut(&session_id).expect("session checked");
+                if sess.pcm_buffer.len().saturating_add(bytes.len()) > MAX_AUDIO_BYTES {
+                    Err(RpcError::new(
+                        "payload_too_large",
+                        "Streaming audio buffer exceeds maximum 15 MiB limit.",
+                    ))
+                } else {
+                    sess.last_activity = now;
+                    sess.pcm_buffer.extend_from_slice(&bytes);
+                    Ok(sess.frame_tx.clone())
+                }
+            }
+        } else {
+            Err(RpcError::new(
                 "session_not_found",
                 format!("Unknown or expired STT session '{session_id}'."),
-            ));
-        };
-        if sess.pcm_buffer.len().saturating_add(bytes.len()) > MAX_AUDIO_BYTES {
-            return Err(RpcError::new(
-                "payload_too_large",
-                "Streaming audio buffer exceeds maximum 15 MiB limit.",
-            ));
+            ))
         }
-        sess.last_activity = Instant::now();
-        sess.pcm_buffer.extend_from_slice(&bytes);
-        sess.frame_tx.clone()
     };
+    if let Some(old) = expired_session {
+        abort_live_session(old);
+    }
+    let tx_opt = tx_res?;
 
     if let Some(tx) = tx_opt {
         let _ = tx.try_send(bytes);
@@ -579,13 +682,22 @@ async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
     if cancel {
         let elapsed_ms = sess.created_at.elapsed().as_millis() as u64;
         abort_live_session(sess);
-        return Ok(json!({
+        let mut out = json!({
             "ok": true,
             "cancelled": true,
             "text": "",
             "backend": "cancelled",
             "durationMs": elapsed_ms,
-        }));
+        });
+        apply_stage_latency(
+            &mut out,
+            &StageLatencyBreakdown {
+                stt_ms: Some(elapsed_ms),
+                total_ms: Some(elapsed_ms),
+                ..Default::default()
+            },
+        );
+        return Ok(out);
     }
 
     // Drop the frame sender once stopped so the stream loop observes end-of-input after draining.
@@ -605,11 +717,21 @@ async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
             Ok(Ok(Ok(ws_text))) => {
                 let trimmed = ws_text.trim().to_string();
                 if !trimmed.is_empty() {
-                    return Ok(json!({
+                    let elapsed_ms = sess.created_at.elapsed().as_millis() as u64;
+                    let mut out = json!({
                         "text": trimmed,
                         "backend": "grok_stt",
-                        "durationMs": sess.created_at.elapsed().as_millis() as u64,
-                    }));
+                        "durationMs": elapsed_ms,
+                    });
+                    apply_stage_latency(
+                        &mut out,
+                        &StageLatencyBreakdown {
+                            stt_ms: Some(elapsed_ms),
+                            total_ms: Some(elapsed_ms),
+                            ..Default::default()
+                        },
+                    );
+                    return Ok(out);
                 }
             }
             Ok(Ok(Err(err))) => {
@@ -641,25 +763,48 @@ async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
         })
         .await?;
         let lang_opt = (!sess.language.is_empty()).then_some(sess.language.as_str());
-        let (text, backend, _) = transcribe_audio_base64(
+        let (text, backend, fallback_stt_ms) = transcribe_audio_base64(
             &wav_b64,
             Some("audio/wav"),
             lang_opt,
             Some(sess.provider.as_str()),
         )
         .await?;
-        return Ok(json!({
+        let total_ms = sess.created_at.elapsed().as_millis() as u64;
+        let mut out = json!({
             "text": text.trim(),
             "backend": backend,
-            "durationMs": sess.created_at.elapsed().as_millis() as u64,
-        }));
+            "durationMs": total_ms,
+        });
+        if sess.use_grok_ws {
+            out["sttFallback"] = json!(true);
+        }
+        apply_stage_latency(
+            &mut out,
+            &StageLatencyBreakdown {
+                stt_ms: Some(fallback_stt_ms),
+                total_ms: Some(total_ms),
+                ..Default::default()
+            },
+        );
+        return Ok(out);
     }
 
-    Ok(json!({
+    let elapsed_ms = sess.created_at.elapsed().as_millis() as u64;
+    let mut out = json!({
         "text": "",
         "backend": if sess.use_grok_ws { "grok_stt" } else { "offline_stt" },
-        "durationMs": sess.created_at.elapsed().as_millis() as u64,
-    }))
+        "durationMs": elapsed_ms,
+    });
+    apply_stage_latency(
+        &mut out,
+        &StageLatencyBreakdown {
+            stt_ms: Some(elapsed_ms),
+            total_ms: Some(elapsed_ms),
+            ..Default::default()
+        },
+    );
+    Ok(out)
 }
 
 fn publish_stt_partial(events: &RemoteEventBus, session_id: &str, text: &str, is_final: bool) {
@@ -727,6 +872,8 @@ pub(crate) async fn run_grok_stt_ws_stream(
     let mut rx_closed = false;
     let flush_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(flush_sleep);
+    let idle_sleep = tokio::time::sleep(STT_WS_IDLE_TIMEOUT);
+    tokio::pin!(idle_sleep);
 
     if *stop_rx.borrow_and_update() {
         drain_and_send_audio_done(&mut frame_rx, &mut write).await?;
@@ -753,9 +900,16 @@ pub(crate) async fn run_grok_stt_ws_stream(
                 let _ = write.close().await;
                 break;
             }
+            _ = &mut idle_sleep, if !flushing => {
+                let _ = write.close().await;
+                return Err("STT WebSocket idle timeout".to_string());
+            }
             maybe_pcm = frame_rx.recv(), if !flushing && !rx_closed => {
                 match maybe_pcm {
                     Some(pcm) => {
+                        idle_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + STT_WS_IDLE_TIMEOUT);
                         if !pcm.is_empty() && write.send(Message::Binary(pcm)).await.is_err() {
                             return Err("STT WebSocket send interrupted".to_string());
                         }
@@ -768,6 +922,9 @@ pub(crate) async fn run_grok_stt_ws_stream(
             incoming = read.next() => {
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
+                        idle_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + STT_WS_IDLE_TIMEOUT);
                         match parse_stt_ws_frame(&txt) {
                             SttWsFrame::Error(err_msg) => {
                                 let _ = write.close().await;
@@ -832,11 +989,20 @@ fn resample_pcm16_le(bytes: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
 struct PendingArgosGuard {
     events: Arc<RemoteEventBus>,
     turn_id: String,
+    completed: bool,
 }
 
 impl Drop for PendingArgosGuard {
     fn drop(&mut self) {
         self.events.cancel_argos_turn(&self.turn_id);
+        if !self.completed {
+            emit_argos_status(
+                &self.events,
+                &self.turn_id,
+                "cancelled",
+                Some("Client disconnected or request aborted"),
+            );
+        }
     }
 }
 
@@ -852,11 +1018,20 @@ async fn handle_voice_tts(params: Value) -> Result<Value, RpcError> {
     let text = req_str(&params, "text")?;
     let tts_provider = normalize_tts_provider(opt_str(&params, "ttsProvider").as_deref())?;
     if tts_provider == "device" {
-        return Ok(json!({
+        let mut out = json!({
             "provider": "device",
             "mimeType": "text/plain",
             "audioBase64": "",
-        }));
+        });
+        apply_stage_latency(
+            &mut out,
+            &StageLatencyBreakdown {
+                tts_ms: Some(0),
+                total_ms: Some(0),
+                ..Default::default()
+            },
+        );
+        return Ok(out);
     }
 
     let started = Instant::now();
@@ -887,14 +1062,24 @@ async fn handle_voice_tts(params: Value) -> Result<Value, RpcError> {
     .await
     .map_err(|err| RpcError::new("tts_failed", err))?;
 
-    Ok(json!({
+    let tts_ms = started.elapsed().as_millis() as u64;
+    let mut out = json!({
         "audioBase64": BASE64.encode(mp3),
         "mimeType": "audio/mpeg",
         "provider": "elevenlabs",
         "voiceId": used_voice_id,
         "model": used_model,
-        "durationMs": started.elapsed().as_millis() as u64,
-    }))
+        "durationMs": tts_ms,
+    });
+    apply_stage_latency(
+        &mut out,
+        &StageLatencyBreakdown {
+            tts_ms: Some(tts_ms),
+            total_ms: Some(tts_ms),
+            ..Default::default()
+        },
+    );
+    Ok(out)
 }
 
 async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, RpcError> {
@@ -909,18 +1094,20 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
     let language = opt_str(&params, "language");
     let request_tts = params.get("requestTts").and_then(Value::as_bool).unwrap_or(false);
 
+    let mut stt_ms: Option<u64> = None;
     let mut transcript = opt_str(&params, "transcript").unwrap_or_default();
     if transcript.is_empty() {
         let audio_b64 = opt_str(&params, "audioBase64")
             .ok_or_else(|| RpcError::invalid_params("transcript or audioBase64 is required."))?;
         emit_argos_status(&ctx.events, &turn_id, "transcribing", None);
-        let (text, _, _) = transcribe_audio_base64(
+        let (text, _, measured_stt_ms) = transcribe_audio_base64(
             &audio_b64,
             opt_str(&params, "mimeType").as_deref(),
             language.as_deref(),
             stt_provider.as_deref(),
         )
         .await?;
+        stt_ms = Some(measured_stt_ms);
         transcript = text.trim().to_string();
         if transcript.is_empty() {
             emit_argos_status(&ctx.events, &turn_id, "error", Some("Empty speech transcript"));
@@ -930,11 +1117,12 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
 
     emit_argos_status(&ctx.events, &turn_id, "thinking", None);
     let rx = ctx.events.register_argos_turn(turn_id.clone());
-    let _guard = PendingArgosGuard {
+    let mut guard = PendingArgosGuard {
         events: Arc::clone(&ctx.events),
         turn_id: turn_id.clone(),
+        completed: false,
     };
-    let req_payload = json!({
+    let mut req_payload = json!({
         "requestId": turn_id,
         "turnId": turn_id,
         "transcript": transcript,
@@ -943,7 +1131,13 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
         "language": language,
         "requestTts": request_tts,
     });
+    if let Some(ms) = stt_ms {
+        req_payload["sttMs"] = json!(ms);
+    }
+
+    let argos_started = Instant::now();
     if let Err(err) = app.emit("remote:argos-turn-request", &req_payload) {
+        guard.completed = true;
         emit_argos_status(&ctx.events, &turn_id, "error", Some(&err.to_string()));
         return Err(RpcError::internal(format!("Failed dispatching Argos turn: {err}")));
     }
@@ -951,29 +1145,41 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
     let reply_val = match tokio::time::timeout(Duration::from_secs(ARGOS_TIMEOUT_SECS), rx).await {
         Ok(Ok(val)) => val,
         Ok(Err(_)) => {
+            guard.completed = true;
             emit_argos_status(&ctx.events, &turn_id, "error", Some("Argos reply channel closed"));
             return Err(RpcError::internal("Desktop Argos reply channel closed."));
         }
         Err(_) => {
+            guard.completed = true;
             emit_argos_status(&ctx.events, &turn_id, "error", Some("Argos turn timed out"));
             return Err(RpcError::new("argos_timeout", "Desktop Argos turn timed out after 45s."));
         }
     };
+    let argos_ms = Some(argos_started.elapsed().as_millis() as u64);
+
     if let Some(err_msg) = reply_val
         .get("error")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
     {
+        guard.completed = true;
+        let err_code = reply_val
+            .get("errorCode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("argos_failed");
         emit_argos_status(&ctx.events, &turn_id, "error", Some(err_msg));
-        return Err(RpcError::new("argos_failed", err_msg));
+        return Err(RpcError::new(err_code, err_msg));
     }
 
     let reply = reply_val.get("reply").and_then(Value::as_str).unwrap_or("").to_string();
     let mut tts_b64: Option<String> = None;
+    let mut tts_ms: Option<u64> = None;
+    let mut tts_fallback: Option<String> = None;
     if request_tts && tts_provider != "device" && !reply.trim().is_empty() {
-        let voice_override = opt_str(&params, "voiceId");
-        let model_override = opt_str(&params, "model");
-        if let Ok((Some(xi_key), settings)) = blocking(|| {
+        let tts_started = Instant::now();
+        match blocking(|| {
             (
                 crate::credentials::resolve_provider_key("elevenlabs"),
                 DesktopVoiceSettings::load(),
@@ -981,26 +1187,40 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
         })
         .await
         {
-            emit_argos_status(&ctx.events, &turn_id, "speaking", None);
-            match synthesize_elevenlabs_mp3(
-                &xi_key,
-                &reply,
-                &settings,
-                voice_override.as_deref(),
-                model_override.as_deref(),
-            )
-            .await
-            {
-                Ok((mp3, _, _)) => {
-                    tts_b64 = Some(BASE64.encode(mp3));
+            Ok((Some(xi_key), settings)) => {
+                let voice_override = opt_str(&params, "voiceId");
+                let model_override = opt_str(&params, "model");
+                emit_argos_status(&ctx.events, &turn_id, "speaking", None);
+                match synthesize_elevenlabs_mp3(
+                    &xi_key,
+                    &reply,
+                    &settings,
+                    voice_override.as_deref(),
+                    model_override.as_deref(),
+                )
+                .await
+                {
+                    Ok((mp3, _, _)) => {
+                        tts_b64 = Some(BASE64.encode(mp3));
+                    }
+                    Err(err) => {
+                        eprintln!("[remote::voice] ElevenLabs TTS failed: {err}");
+                        tts_fallback = Some(err);
+                    }
                 }
-                Err(err) => {
-                    eprintln!("[remote::voice] ElevenLabs TTS failed: {err}");
-                }
+                tts_ms = Some(tts_started.elapsed().as_millis() as u64);
+            }
+            Ok((None, _)) => {
+                tts_fallback = Some("ElevenLabs API key is not configured.".to_string());
+            }
+            Err(err) => {
+                tts_fallback = Some(err.message);
             }
         }
     }
+    guard.completed = true;
     emit_argos_status(&ctx.events, &turn_id, "done", None);
+    let total_ms = started.elapsed().as_millis() as u64;
     let mut out = json!({
         "turnId": turn_id,
         "transcript": transcript,
@@ -1008,11 +1228,24 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
         "receipts": reply_val.get("receipts").cloned().unwrap_or_else(|| json!([])),
         "proposal": reply_val.get("proposal").cloned().unwrap_or(Value::Null),
         "strategy": reply_val.get("strategy").and_then(Value::as_str).unwrap_or("desktop_argos"),
-        "durationMs": started.elapsed().as_millis() as u64,
+        "durationMs": total_ms,
     });
+    apply_stage_latency(
+        &mut out,
+        &StageLatencyBreakdown {
+            stt_ms,
+            argos_ms,
+            tts_ms,
+            total_ms: Some(total_ms),
+        },
+    );
     if let Some(audio) = tts_b64 {
         out["ttsAudioBase64"] = json!(audio);
         out["ttsMimeType"] = json!("audio/mpeg");
+    }
+    if let Some(tts_err) = tts_fallback {
+        out["ttsFallback"] = json!(true);
+        out["ttsError"] = json!(tts_err);
     }
     Ok(out)
 }
@@ -1446,4 +1679,178 @@ async fn synthesize_elevenlabs_mp3(
 
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
     Ok((bytes, voice_id, active_model))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::auth::AuthStore;
+    use std::collections::HashSet;
+
+    fn make_test_rpc_ctx() -> RpcContext {
+        let temp_dir = std::env::temp_dir().join(format!("kite-voice-test-{}", Uuid::new_v4()));
+        let auth = Arc::new(AuthStore::new(temp_dir));
+        RpcContext {
+            auth,
+            events: RemoteEventBus::new(),
+            subscribed_threads: Arc::new(Mutex::new(HashSet::new())),
+            device_id: "test-device".to_string(),
+            preview_sessions: Arc::new(crate::remote::preview_proxy::PreviewSessionStore::new()),
+        }
+    }
+
+    #[test]
+    fn stage_latency_breakdown_omits_none_and_merges_camel_case_fields() {
+        let mut payload = json!({ "turnId": "t-1", "reply": "ok" });
+        apply_stage_latency(
+            &mut payload,
+            &StageLatencyBreakdown {
+                stt_ms: Some(110),
+                argos_ms: Some(340),
+                tts_ms: None,
+                total_ms: Some(460),
+            },
+        );
+        assert_eq!(payload["sttMs"], json!(110));
+        assert_eq!(payload["argosMs"], json!(340));
+        assert!(payload.get("ttsMs").is_none());
+        assert_eq!(payload["totalMs"], json!(460));
+    }
+
+    #[test]
+    fn prune_stt_sessions_evicts_max_lifetime_even_with_recent_activity() {
+        let now = Instant::now();
+        let mut map = HashMap::new();
+        let mut trickled = SttLiveSession::dummy_for_test(now - Duration::from_secs(5));
+        trickled.created_at = now - Duration::from_secs(305);
+        map.insert("long-lived".to_string(), trickled);
+        map.insert(
+            "fresh".to_string(),
+            SttLiveSession::dummy_for_test(now - Duration::from_secs(5)),
+        );
+
+        let evicted = prune_stt_sessions(&mut map, now);
+        assert_eq!(evicted.len(), 1);
+        assert!(!map.contains_key("long-lived"));
+        assert!(map.contains_key("fresh"));
+    }
+
+    #[tokio::test]
+    async fn stt_chunk_rejects_expired_session_and_evicts_it() {
+        let sid = format!("expired-{}", Uuid::new_v4());
+        let old = Instant::now() - Duration::from_secs(130);
+        {
+            let mut map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(sid.clone(), SttLiveSession::dummy_for_test(old));
+        }
+
+        let err = handle_stt_chunk(json!({
+            "sessionId": sid,
+            "pcm16Base64": BASE64.encode([0_u8, 0_u8, 1_u8, 0_u8]),
+        }))
+        .await
+        .expect_err("expired session chunk must fail");
+
+        assert_eq!(err.code, "session_expired");
+        let map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!map.contains_key(&sid));
+    }
+
+    #[tokio::test]
+    async fn stt_start_replaces_existing_session_for_same_client_or_replace_id() {
+        let ctx = make_test_rpc_ctx();
+        let cid = format!("mobile-client-{}", Uuid::new_v4());
+
+        let first = handle_stt_start(
+            &ctx,
+            json!({ "sttProvider": "offline", "clientId": cid }),
+        )
+        .await
+        .expect("first start");
+        let sid1 = first["sessionId"].as_str().unwrap().to_string();
+
+        let second = handle_stt_start(
+            &ctx,
+            json!({ "sttProvider": "offline", "clientId": cid }),
+        )
+        .await
+        .expect("second start");
+        let sid2 = second["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(sid1, sid2);
+
+        {
+            let map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!map.contains_key(&sid1));
+            assert!(map.contains_key(&sid2));
+        }
+
+        let third = handle_stt_start(
+            &ctx,
+            json!({ "sttProvider": "offline", "replaceSessionId": sid2 }),
+        )
+        .await
+        .expect("third start");
+        let sid3 = third["sessionId"].as_str().unwrap().to_string();
+
+        {
+            let map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!map.contains_key(&sid2));
+            assert!(map.contains_key(&sid3));
+        }
+
+        let stopped = handle_stt_stop(json!({ "sessionId": sid3, "cancel": true }))
+            .await
+            .expect("cancel stop");
+        assert_eq!(stopped["cancelled"], json!(true));
+        assert!(stopped["sttMs"].as_u64().is_some());
+        assert!(stopped["totalMs"].as_u64().is_some());
+    }
+
+    #[tokio::test]
+    async fn pending_argos_guard_cancels_turn_and_emits_cancelled_on_unexpected_drop() {
+        let events = RemoteEventBus::new();
+        let mut rx_events = events.subscribe_events();
+        let turn_id = "turn-disconnect-1".to_string();
+        let mut turn_rx = events.register_argos_turn(turn_id.clone());
+
+        {
+            let _guard = PendingArgosGuard {
+                events: Arc::clone(&events),
+                turn_id: turn_id.clone(),
+                completed: false,
+            };
+        }
+
+        assert!(turn_rx.try_recv().is_err());
+        assert!(!events.resolve_argos_turn(&turn_id, json!({ "reply": "late" })));
+        let ev = rx_events.try_recv().expect("cancelled status event");
+        assert_eq!(ev.event, "voice.argos_status");
+        assert_eq!(ev.payload["turnId"], json!(turn_id));
+        assert_eq!(ev.payload["phase"], json!("cancelled"));
+
+        let turn_id_ok = "turn-ok-1".to_string();
+        let _turn_rx_ok = events.register_argos_turn(turn_id_ok.clone());
+        {
+            let mut guard = PendingArgosGuard {
+                events: Arc::clone(&events),
+                turn_id: turn_id_ok,
+                completed: false,
+            };
+            guard.completed = true;
+        }
+        assert!(rx_events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn voice_tts_device_includes_stage_latency_fields() {
+        let res = handle_voice_tts(json!({
+            "text": "Hola",
+            "ttsProvider": "device",
+        }))
+        .await
+        .expect("device tts");
+        assert_eq!(res["provider"], json!("device"));
+        assert_eq!(res["ttsMs"], json!(0));
+        assert_eq!(res["totalMs"], json!(0));
+    }
 }

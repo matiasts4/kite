@@ -159,6 +159,7 @@ pub fn spawn_session_with_options(
     let mut initial_detected_agent: Option<String> = None;
 
     let mut agent_terminal = false;
+    let mut fallback_shell = false;
     let mut launcher = "powershell";
     let mut resolved_program_path: Option<String> = None;
     let mut cmd = if let Some(argv) = options.raw_argv.as_ref().filter(|argv| !argv.is_empty()) {
@@ -181,15 +182,16 @@ pub fn spawn_session_with_options(
             system_prompt.as_deref(),
         );
         initial_provider_id = bound_id;
-        initial_detected_agent = Some(canonical_agent_engine(hybrid_agent));
 
         if let Some(program) = resolve_engine_program(hybrid_agent) {
+            initial_detected_agent = Some(canonical_agent_engine(hybrid_agent));
             resolved_program_path = Some(program.clone());
             agent_terminal = true;
             let (built, kind) = build_agent_command(&program, &agent_args, &target_dir);
             launcher = kind;
             built
         } else {
+            fallback_shell = true;
             let mut c = CommandBuilder::new("powershell.exe");
             c.cwd(&target_dir);
             c.args(["-NoLogo"]);
@@ -218,6 +220,7 @@ pub fn spawn_session_with_options(
         c.args(["-NoLogo"]);
         c
     } else {
+        fallback_shell = true;
         let mut c = CommandBuilder::new("powershell.exe");
         c.cwd(&target_dir);
         let looked_for = program_names(engine).join(", ");
@@ -381,6 +384,7 @@ pub fn spawn_session_with_options(
         cwd: target_dir_str.clone(),
         live_cwd,
         engine: engine.to_string(),
+        fallback_shell,
         detected_agent_engine: Arc::new(Mutex::new(initial_detected_agent.clone())),
         provider_session_id: Arc::new(Mutex::new(initial_provider_id.clone())),
         workspace_id: Mutex::new(options.workspace_id.clone()),

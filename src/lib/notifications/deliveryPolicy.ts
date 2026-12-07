@@ -10,6 +10,7 @@ export interface ActiveNotificationContext {
   openThreadIds?: readonly string[];
   selectedWorkspaceId?: string | null;
   activeTerminalSessionId?: string | null;
+  visibleTerminalSessionIds?: readonly string[];
   settingsOpen?: boolean;
   routinesOpen?: boolean;
   isWindowFocused: boolean;
@@ -112,6 +113,13 @@ function isViewingNotificationTarget(
   }
 
   if (targetModule === 'code') {
+    if (
+      targetId &&
+      Array.isArray(context.visibleTerminalSessionIds) &&
+      context.visibleTerminalSessionIds.includes(targetId)
+    ) {
+      return true;
+    }
     if (context.workMode !== 'code') return false;
     if (!targetId) return true;
     return context.activeTerminalSessionId === targetId;

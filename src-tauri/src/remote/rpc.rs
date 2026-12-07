@@ -1,5 +1,6 @@
 use crate::remote::auth::{host_name, now_unix_ms, AuthStore};
 use crate::remote::events::{active_run_cursor, RemoteEventBus};
+use crate::remote::preview_proxy::PreviewSessionStore;
 use crate::remote::voice::handle_voice;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -23,6 +24,8 @@ pub struct RpcContext {
     pub auth: Arc<AuthStore>,
     pub events: Arc<RemoteEventBus>,
     pub subscribed_threads: Arc<Mutex<HashSet<String>>>,
+    pub device_id: String,
+    pub preview_sessions: Arc<PreviewSessionStore>,
 }
 
 impl RpcContext {
@@ -115,6 +118,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_agents_swarms(method, params).await
     } else if method.starts_with("voice.") {
         handle_voice(ctx, method, params).await
+    } else if method.starts_with("preview.") {
+        crate::remote::preview_proxy::handle_preview_rpc(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
         crate::remote::mobile_update::handle_mobile_rpc(method, params).await
     } else {
@@ -259,6 +264,133 @@ fn revisions_match(known: &Value, current: &Value) -> bool {
     false
 }
 
+fn resolve_thread_workspace_id(thread_id: &str) -> Option<String> {
+    let items = crate::persist::threads().lock().unwrap_or_else(|e| e.into_inner());
+    items
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        .and_then(|t| t.get("workspaceId").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn normalize_thread_send_params(mut params: Value) -> Result<Value, RpcError> {
+    let tid = opt_str(&params, "threadId").unwrap_or_default();
+    let workspace_id = opt_str(&params, "workspaceId").or_else(|| resolve_thread_workspace_id(&tid));
+
+    let mut has_attachments = false;
+
+    if let Some(raw_att) = params.get("attachments").cloned() {
+        if let Some(arr) = raw_att.as_array() {
+            let all_strings = !arr.is_empty() && arr.iter().all(Value::is_string);
+            if all_strings {
+                let ids: Vec<Value> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| json!(s))
+                    .collect();
+                has_attachments = !ids.is_empty();
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("attachments");
+                    if has_attachments {
+                        obj.insert("attachmentIds".to_string(), Value::Array(ids));
+                    }
+                }
+            } else {
+                let mut normalized = Vec::with_capacity(arr.len());
+                for item in arr.iter().take(64) {
+                    let Some(mut item_obj) = item.as_object().cloned() else {
+                        continue;
+                    };
+                    let rid = item_obj
+                        .get("resourceId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            item_obj
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(str::to_string);
+
+                    let effective_rid = match rid {
+                        Some(r) => {
+                            item_obj.insert("resourceId".to_string(), json!(r));
+                            r
+                        }
+                        None => {
+                            let generated = format!("ref-{}", uuid::Uuid::new_v4());
+                            item_obj.insert("resourceId".to_string(), json!(generated));
+                            generated
+                        }
+                    };
+
+                    if crate::chat_attachments::lookup_staged_attachment(&effective_rid).is_none() {
+                        if let Some(raw_path) = item_obj
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                        {
+                            let resolved = crate::remote::file_preview::resolve_preview_file(
+                                workspace_id.as_deref(),
+                                &raw_path,
+                                None,
+                            )
+                            .map_err(|_| {
+                                RpcError::invalid_params(
+                                    "Attachment path must be staged or inside an allowed workspace or Kite artifact directory.",
+                                )
+                            })?;
+                            item_obj.insert(
+                                "path".to_string(),
+                                json!(crate::remote::file_preview::plain_path(&resolved.canon_path)),
+                            );
+                            if !item_obj.contains_key("mimeType") {
+                                item_obj.insert("mimeType".to_string(), json!(resolved.mime_type));
+                            }
+                            if !item_obj.contains_key("displayName") {
+                                item_obj
+                                    .insert("displayName".to_string(), json!(resolved.display_name));
+                            }
+                        }
+                    }
+                    normalized.push(Value::Object(item_obj));
+                }
+                has_attachments = !normalized.is_empty();
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("attachments".to_string(), Value::Array(normalized));
+                }
+            }
+        }
+    }
+
+    if !has_attachments {
+        has_attachments = params
+            .get("attachmentIds")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())));
+    }
+
+    if opt_str(&params, "prompt").is_none() {
+        if !has_attachments {
+            return Err(RpcError::invalid_params("prompt or attachments is required."));
+        }
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert("prompt".to_string(), json!(""));
+        }
+    }
+
+    Ok(params)
+}
+
 async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "thread.list" => {
@@ -359,8 +491,8 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
         }
         "thread.send" => {
             let tid = req_str(&params, "threadId")?;
-            let _ = req_str(&params, "prompt")?;
             let client_msg_id = opt_str(&params, "clientMessageId");
+            let params = blocking(move || normalize_thread_send_params(params)).await??;
             let mut res = if opt_str(&params, "agentId").is_some() {
                 crate::chat_commands::start_agent_chat_turn(Some(params)).await
             } else {

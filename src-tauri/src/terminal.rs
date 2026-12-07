@@ -94,6 +94,7 @@ pub struct TerminalInstance {
     pub(crate) cwd: String,
     pub(crate) live_cwd: Arc<Mutex<String>>,
     pub(crate) engine: String,
+    pub(crate) fallback_shell: bool,
     pub(crate) detected_agent_engine: Arc<Mutex<Option<String>>>,
     pub(crate) provider_session_id: Arc<Mutex<Option<String>>>,
     pub(crate) workspace_id: Mutex<Option<String>>,
@@ -243,6 +244,19 @@ pub async fn clear_terminal_vt(request: serde_json::Value) -> serde_json::Value 
 #[tauri::command]
 pub fn report_terminal_agent_detected(request: serde_json::Value) -> serde_json::Value {
     diagnostics::report_terminal_agent_detected(request)
+}
+
+#[tauri::command]
+pub async fn probe_terminal_child_agent(request: serde_json::Value) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || diagnostics::probe_terminal_child_agent(request))
+        .await
+        .unwrap_or_else(|_| {
+            serde_json::json!({
+                "found": false,
+                "isPlainShell": true,
+                "activeEngine": serde_json::Value::Null
+            })
+        })
 }
 
 #[tauri::command]

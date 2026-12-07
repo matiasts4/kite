@@ -84,12 +84,17 @@ interface InternalSessionTracker {
   hasSeenPrompt?: boolean;
   alias?: string;
   latestLine: string | null;
+  baseEngine: string;
   engine: string;
   who: string | null;
   title: string;
+  lastChildProbeAt?: number;
+  lastChildProbeReason?: string;
+  childProbeInFlight?: boolean;
 }
 
 const PLAIN_SHELL_ENGINES = new Set(['', 'terminal', 'powershell', 'cmd', 'bash', 'zsh', 'sh', 'pwsh']);
+const CHILD_PROBE_THROTTLE_MS = 1500;
 
 export function isPlainShellEngine(engine?: string | null): boolean {
   const norm = (engine ?? '').trim().toLowerCase();
@@ -103,7 +108,7 @@ export function resetTerminalExitStatus(sessionId: string) {
 }
 
 // Strip ANSI escape codes (both OSC and CSI sequences)
-function cleanAnsi(str: string): string {
+export function cleanAnsi(str: string): string {
   // eslint-disable-next-line no-control-regex
   return str
     .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, '')
@@ -122,6 +127,10 @@ function isChromeFooterLine(line: string): boolean {
   if (lower.includes('shift+tab to cycle') || lower.includes('shift+tab') || lower.includes('tab to cycle')) return true;
   if (lower.includes('for shortcuts: shift+tab') || lower.includes('shortcuts: shift+tab') || lower.includes('for shortcuts')) return true;
   if (lower.includes('ctrl+c to cancel') || lower.includes('ctrl+c to exit') || lower.includes('esc to interrupt')) return true;
+  if (/^\?\s*(for\s+help|help|shortcuts?)\b/i.test(lower)) return true;
+  if (/(?:↑\/↓|up\/down|arrow keys|enter\s+(?:to\s+)?(?:confirm|select)|space\s+(?:to\s+)?toggle|esc\s+(?:to\s+)?(?:cancel|quit)|q\s+(?:to\s+)?quit)/i.test(lower) && /[•·|/]/.test(trimmed)) {
+    return true;
+  }
 
   // Status bars with model / cost / effort info (e.g. "Gemini 3.8 Flash · high", "accept-edits · Gemini 3.8 Flash · high")
   if (/(gemini|claude|gpt|codex|grok).*·\s*(high|low|medium|default)/i.test(lower)) return true;
@@ -150,7 +159,7 @@ export function normalizeTerminalEngine(engine?: string | null): string {
 // Detect AI engine and model from terminal output text
 function detectEngineFromText(text: string, fallbackEngine?: string): { engine: string; who: string | null; title: string } {
   // If a known non-generic fallback engine was explicitly provided, respect it as authoritative
-  if (fallbackEngine && fallbackEngine !== 'terminal' && fallbackEngine !== 'powershell') {
+  if (fallbackEngine && !isPlainShellEngine(fallbackEngine)) {
     const norm = normalizeTerminalEngine(fallbackEngine);
     const lower = text.toLowerCase();
     let modelHint = '';
@@ -182,7 +191,8 @@ function detectEngineFromText(text: string, fallbackEngine?: string): { engine: 
   }
 
   const lower = text.toLowerCase();
-  if (lower.includes('antigravity cli') || lower.includes('agy active') || lower.includes('antigravity active')) {
+  // Match only genuine CLI startup banners/headers — never loose words inside menus, changelogs, or logs (e.g. gentle-ai).
+  if (/\bantigravity\s+cli\b|\bagy\s+active\b|\bantigravity\s+active\b/i.test(lower)) {
     let who = 'Google Antigravity';
     if (lower.includes('gemini 3.8 flash')) who = 'Google Antigravity · Gemini 3.8 Flash';
     else if (lower.includes('gemini 3.0')) who = 'Google Antigravity · Gemini 3.0 Flash';
@@ -191,36 +201,42 @@ function detectEngineFromText(text: string, fallbackEngine?: string): { engine: 
     else if (lower.includes('gemini')) who = 'Google Antigravity · Gemini';
     return { engine: 'antigravity', who, title: 'Antigravity CLI' };
   }
-  if (lower.includes('claude code') || lower.includes('claude-code')) {
+  if (
+    /\bwelcome\s+to\s+claude\s+code\b/i.test(lower) ||
+    /\bclaude[\s-]code\s+v?\d+\.\d+/i.test(lower) ||
+    /[✻✶*]\s*claude\s+code\b/i.test(lower)
+  ) {
     return { engine: 'claude-code', who: 'Anthropic Claude', title: 'Claude Code' };
   }
-  // Only match codex on explicit CLI brand markers, never on loose text, file paths, or package names
   if (
-    lower.includes('openai codex') ||
-    lower.includes('codex-cli') ||
-    lower.includes('ask codex to') ||
     lower.includes('>_ openai codex') ||
+    lower.includes('ask codex to') ||
+    /\bopenai\s+codex\s*\(?v?\d+\.\d+/i.test(lower) ||
+    /\bcodex-cli\s+v?\d+\.\d+/i.test(lower) ||
     lower.includes('codex (v0.') ||
-    lower.includes('codex (v1.') ||
-    /\b(?:openai\s+codex|codex-cli)\b/i.test(lower)
+    lower.includes('codex (v1.')
   ) {
     return { engine: 'codex', who: 'OpenAI Codex', title: 'Codex' };
   }
-  if (lower.includes('gemini-cli') || lower.includes('google gemini')) {
+  if (/\bgemini[\s-]cli\s+v?\d+\.\d+/i.test(lower) || /\bgoogle\s+gemini\s+cli\b/i.test(lower)) {
     return { engine: 'gemini', who: 'Google Gemini', title: 'Gemini CLI' };
   }
-  // Only match grok if explicit CLI brand marker, never on loose text or file paths
-  if (lower.includes('grok build') || lower.includes('xai grok') || lower.includes('grok-cli')) {
+  if (/\bgrok\s+build\s+v?\d+\.\d+/i.test(lower) || /\bxai\s+grok\s+cli\b/i.test(lower) || /\bgrok-cli\s+v?\d+\.\d+/i.test(lower)) {
     return { engine: 'grok', who: 'xAI Grok', title: 'Grok' };
   }
-  if (lower.includes('opencode') || lower.includes('open-code')) {
+  if (/\b(?:opencode|open-code)\s+v?\d+\.\d+/i.test(lower) || /\bstarting\s+opencode\b/i.test(lower)) {
     return { engine: 'open-code', who: 'OpenCode', title: 'OpenCode' };
   }
-  if (lower.includes('cursor-agent')) {
+  if (/\bcursor[\s-]agent\s+v?\d+\.\d+/i.test(lower) || /\bwelcome\s+to\s+cursor\s+agent\b/i.test(lower)) {
     return { engine: 'cursor', who: 'Cursor', title: 'Cursor Agent' };
   }
 
-  const eng = normalizeTerminalEngine(fallbackEngine || 'antigravity');
+  const trimmedFallback = fallbackEngine?.trim();
+  const eng = trimmedFallback ? normalizeTerminalEngine(trimmedFallback) : 'terminal';
+  if (isPlainShellEngine(eng)) {
+    const label = eng === 'powershell' || eng === 'pwsh' ? 'PowerShell' : 'Terminal';
+    return { engine: eng, who: label, title: label };
+  }
   return {
     engine: eng,
     who: eng === 'antigravity' ? 'Google Antigravity' : eng.charAt(0).toUpperCase() + eng.slice(1),
@@ -601,6 +617,100 @@ function notifyTerminalUpdate(terminal: ActiveAgentTerminal) {
   );
 }
 
+function applyEnginePromotionToTracker(
+  tracker: InternalSessionTracker,
+  engine: string,
+  meta?: { agentName?: string; title?: string; workspaceId?: string | null; workspaceName?: string },
+  clean = ''
+): void {
+  const detected = detectEngineFromText(clean, engine);
+  tracker.engine = detected.engine;
+  tracker.who = meta?.agentName ? `${meta.agentName} · ${detected.who}` : detected.who;
+  tracker.title = meta?.title || meta?.agentName || detected.title;
+}
+
+function scheduleChildAgentProbe(
+  sessionId: string,
+  tracker: InternalSessionTracker,
+  folder: string,
+  reason: string,
+  meta?: { workspaceId?: string | null; title?: string; agentName?: string }
+): void {
+  if (!inNativeApp() || tracker.childProbeInFlight) return;
+  const now = Date.now();
+  if (
+    tracker.lastChildProbeReason === reason &&
+    tracker.lastChildProbeAt &&
+    now - tracker.lastChildProbeAt < CHILD_PROBE_THROTTLE_MS
+  ) {
+    return;
+  }
+  tracker.lastChildProbeAt = now;
+  tracker.lastChildProbeReason = reason;
+  tracker.childProbeInFlight = true;
+
+  void Promise.resolve(invokeCommand<{ found?: boolean; isPlainShell?: boolean; activeEngine?: string | null }>('probe_terminal_child_agent', { sessionId }))
+    .then((res) => {
+      const current = sessionStates.get(sessionId);
+      if (!current || exitedSessionIds.has(sessionId)) return;
+      current.childProbeInFlight = false;
+      if (!res || res.found !== true) return;
+
+      const active = typeof res.activeEngine === 'string' ? res.activeEngine.trim() : '';
+      if (active && !isPlainShellEngine(active)) {
+        const norm = normalizeTerminalEngine(active);
+        if (current.engine !== norm) {
+          applyEnginePromotionToTracker(current, norm, meta);
+          const updatedTerm: ActiveAgentTerminal = {
+            sessionId,
+            workspaceId: meta?.workspaceId ?? terminalsMap.get(sessionId)?.workspaceId ?? null,
+            workspaceName: folder,
+            engine: current.engine,
+            title: current.title,
+            who: current.who,
+            state: current.state,
+            latestLine: current.latestLine,
+            updatedAt: Date.now(),
+          };
+          terminalsMap.set(sessionId, updatedTerm);
+          notifyTerminalUpdate(updatedTerm);
+        }
+        return;
+      }
+
+      if (isPlainShellEngine(current.baseEngine) && !isPlainShellEngine(current.engine)) {
+        if (current.settleTimer) {
+          clearTimeout(current.settleTimer);
+          current.settleTimer = null;
+        }
+        const shellInfo = detectEngineFromText('', current.baseEngine);
+        current.engine = shellInfo.engine;
+        current.who = shellInfo.who;
+        current.title = meta?.title || shellInfo.title;
+        current.state = 'idle';
+        current.sawWorking = false;
+        current.latestLine = null;
+        const demotedTerm: ActiveAgentTerminal = {
+          sessionId,
+          workspaceId: meta?.workspaceId ?? terminalsMap.get(sessionId)?.workspaceId ?? null,
+          workspaceName: folder,
+          engine: current.engine,
+          title: current.title,
+          who: current.who,
+          state: 'idle',
+          latestLine: null,
+          updatedAt: Date.now(),
+        };
+        terminalsMap.set(sessionId, demotedTerm);
+        notifyTerminalUpdate(demotedTerm);
+      }
+    })
+    .catch(() => {
+      const current = sessionStates.get(sessionId);
+      if (current) current.childProbeInFlight = false;
+    });
+}
+
 export function recordTerminalOutput(
   sessionId: string,
   rawText: string,
@@ -611,6 +721,7 @@ export function recordTerminalOutput(
     cwd?: string;
     title?: string;
     agentName?: string;
+    isFallbackShell?: boolean;
   }
 ) {
   if (!sessionId || exitedSessionIds.has(sessionId)) return;
@@ -621,20 +732,25 @@ export function recordTerminalOutput(
   const now = Date.now();
   let tracker = sessionStates.get(sessionId);
   const registeredWho = terminalsMap.get(sessionId)?.who;
+  const folder = extractPathFolder(clean) || meta?.workspaceName || meta?.workspaceId || 'Workspace';
 
-  // If engine was provided in meta and is known, keep it authoritative
-  const authoritativeEngine = meta?.engine && meta.engine !== 'terminal' && meta.engine !== 'powershell'
-    ? normalizeTerminalEngine(meta.engine)
+  const metaEngine = meta?.engine?.trim() || '';
+  const metaIsPlainShell = meta?.isFallbackShell === true || (Boolean(metaEngine) && isPlainShellEngine(metaEngine));
+  const authoritativeEngine = metaEngine && !metaIsPlainShell
+    ? normalizeTerminalEngine(metaEngine)
     : undefined;
 
   if (!tracker) {
-    const { engine, who, title: detectedTitle } = detectEngineFromText(clean, authoritativeEngine || meta?.engine);
-    const resolvedTitle = meta?.title || meta?.agentName || detectedTitle;
+    const initialFallback = metaIsPlainShell ? (metaEngine || 'powershell') : meta?.engine;
+    const initialDetected = inNativeApp() && metaIsPlainShell
+      ? detectEngineFromText('', initialFallback)
+      : detectEngineFromText(clean, authoritativeEngine || initialFallback);
+    const resolvedTitle = meta?.title || meta?.agentName || initialDetected.title;
     const resolvedWho =
       preferAgentWho(registeredWho, meta?.agentName) ||
-      (meta?.agentName && !who?.toLowerCase().includes(meta.agentName.toLowerCase())
-        ? `${meta.agentName} · ${who}`
-        : who);
+      (meta?.agentName && !initialDetected.who?.toLowerCase().includes(meta.agentName.toLowerCase())
+        ? `${meta.agentName} · ${initialDetected.who}`
+        : initialDetected.who);
 
     tracker = {
       sessionId,
@@ -645,28 +761,37 @@ export function recordTerminalOutput(
       sawWorking: false,
       alias: meta?.agentName || undefined,
       latestLine: null,
-      engine: authoritativeEngine || engine,
+      baseEngine: authoritativeEngine || (metaIsPlainShell ? normalizeTerminalEngine(metaEngine || 'powershell') : initialDetected.engine),
+      engine: authoritativeEngine || initialDetected.engine,
       who: resolvedWho,
       title: resolvedTitle,
     };
     sessionStates.set(sessionId, tracker);
+  } else if (meta?.isFallbackShell && !isPlainShellEngine(tracker.engine)) {
+    tracker.baseEngine = 'powershell';
+    const shellInfo = detectEngineFromText('', 'powershell');
+    tracker.engine = shellInfo.engine;
+    tracker.who = shellInfo.who;
+    tracker.title = meta?.title || shellInfo.title;
+    tracker.state = 'idle';
+    tracker.sawWorking = false;
+    tracker.latestLine = null;
   }
 
   if (meta?.agentName && !tracker.alias) {
     tracker.alias = meta.agentName;
   }
 
-  // Refine engine / model metadata ONLY if engine is generic or was initialized without model info
-  if (!tracker.engine || tracker.engine === 'terminal' || tracker.engine === 'powershell') {
-    const detected = detectEngineFromText(clean, meta?.engine);
-    if (detected.engine !== 'terminal' && detected.engine !== 'powershell') {
-      tracker.engine = detected.engine;
-      tracker.who = meta?.agentName ? `${meta.agentName} · ${detected.who}` : detected.who;
-      tracker.title = meta?.title || meta?.agentName || detected.title;
-      void invokeCommand('report_terminal_agent_detected', {
-        sessionId,
-        engine: detected.engine,
-      }).catch(() => {});
+  // Refine engine / model metadata ONLY if engine is a plain shell or unverified
+  if (isPlainShellEngine(tracker.engine)) {
+    const bannerCandidate = detectEngineFromText(clean, tracker.baseEngine);
+    if (!isPlainShellEngine(bannerCandidate.engine)) {
+      if (inNativeApp()) {
+        // Never trust stdout scraping alone inside desktop Tauri shells; verify child agent in OS process tree.
+        scheduleChildAgentProbe(sessionId, tracker, folder, `promote:${bannerCandidate.engine}`, meta);
+      } else {
+        applyEnginePromotionToTracker(tracker, bannerCandidate.engine, meta, clean);
+      }
     }
   } else if (tracker.engine === 'antigravity') {
     const codename = preferAgentWho(registeredWho, meta?.agentName, tracker.who);
@@ -707,7 +832,6 @@ export function recordTerminalOutput(
     tracker.latestLine = meaningful;
   }
 
-  const folder = extractPathFolder(clean) || meta?.workspaceName || meta?.workspaceId || 'Workspace';
   const previousState = tracker.state;
 
   // Clear any existing settle timer
@@ -716,93 +840,113 @@ export function recordTerminalOutput(
     tracker.settleTimer = null;
   }
 
-  // State Transition Rule 1: Active Work
-  // If the agent was already done/waiting/idle and this chunk is a screen repaint from resize:
-  // MUST NOT transition to 'working'!
-  if (isResting && isRepaint) {
-    // Keep resting state intact, do not start bounce settle timer
-  } else {
-    const hasWork = hasWorkingMarkers(clean);
-    const substantiveReplyBurst =
-      Boolean(tracker.hasSeenPrompt) &&
-      !isPlainShellEngine(tracker.engine) &&
-      !isChromeFooterLine(clean) &&
-      Boolean(meaningful && meaningful.length >= 24);
+  const cleanTrimmed = clean.trim();
+  const isPromptMarker =
+    cleanTrimmed.endsWith('>') ||
+    cleanTrimmed.endsWith('❯') ||
+    cleanTrimmed.endsWith('$') ||
+    cleanTrimmed.endsWith('?') ||
+    isWaitingForUserInput(tracker.rollingBuffer);
 
-    if (tracker.state === 'working') {
-      // While already working, continue in working state
-      tracker.sawWorking = true;
-      tracker.state = 'working';
-    } else if ((hasWork && !isChromeFooterLine(clean) && !clean.trim().endsWith('>')) || substantiveReplyBurst) {
-      // Transition to working on bona-fide active work indicators or post-prompt agent output
-      tracker.sawWorking = true;
-      tracker.state = 'working';
-    }
-
-    // Fast-path prompt readiness: emit kite:terminal-ready without misclassifying a normal
-    // closing/boot prompt as a blocked approval (`waitingForYou`).
-    const cleanTrimmed = clean.trim();
-    const isPromptMarker =
-      cleanTrimmed.endsWith('>') ||
-      cleanTrimmed.endsWith('❯') ||
-      cleanTrimmed.endsWith('$') ||
-      cleanTrimmed.endsWith('?') ||
-      isWaitingForUserInput(tracker.rollingBuffer);
-
-    if (isPromptMarker && tracker.state !== 'working') {
+  // Plain shells never enter agent working/done/waitingForYou states or emit agent notifications.
+  if (isPlainShellEngine(tracker.engine)) {
+    tracker.state = 'idle';
+    tracker.sawWorking = false;
+    if (isPromptMarker) {
       tracker.hasSeenPrompt = true;
-      const blocked = isBlockedOnQuestionOrApproval(tracker.rollingBuffer);
-      tracker.state = blocked ? 'waitingForYou' : tracker.sawWorking ? 'done' : 'idle';
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('kite:terminal-ready', { detail: { sessionId } })
         );
       }
     }
+  } else {
+    // If a plain shell previously promoted a child agent and now shows a shell/ready prompt,
+    // verify whether that child agent process is still alive so subsequent shell commands stay clean.
+    if (inNativeApp() && isPlainShellEngine(tracker.baseEngine) && isPromptMarker) {
+      scheduleChildAgentProbe(sessionId, tracker, folder, 'demote', meta);
+    }
 
-    // State Transition Rule 2: Debounced Settle
-    // Once output stops for SETTLE_DELAY_MS (2000ms), classify strictly:
-    // blocked approval/question -> 'waitingForYou'; completed turn -> 'done'; otherwise -> 'idle'.
-    tracker.settleTimer = setTimeout(() => {
-      const currentTracker = sessionStates.get(sessionId);
-      if (!currentTracker || exitedSessionIds.has(sessionId)) return;
+    // State Transition Rule 1: Active Work
+    // If the agent was already done/waiting/idle and this chunk is a screen repaint from resize:
+    // MUST NOT transition to 'working'!
+    if (isResting && isRepaint) {
+      // Keep resting state intact, do not start bounce settle timer
+    } else {
+      const hasWork = hasWorkingMarkers(clean);
+      const substantiveReplyBurst =
+        Boolean(tracker.hasSeenPrompt) &&
+        !isChromeFooterLine(clean) &&
+        Boolean(meaningful && meaningful.length >= 24);
 
-      const timeSinceOutput = Date.now() - currentTracker.lastOutputAt;
-      if (timeSinceOutput < SETTLE_DELAY_MS - 100) return;
-
-      const blocked = isBlockedOnQuestionOrApproval(currentTracker.rollingBuffer);
-      const hasPrompt = isWaitingForUserInput(currentTracker.rollingBuffer);
-      if (hasPrompt) {
-        currentTracker.hasSeenPrompt = true;
+      if (tracker.state === 'working') {
+        // While already working, continue in working state
+        tracker.sawWorking = true;
+        tracker.state = 'working';
+      } else if ((hasWork && !isChromeFooterLine(clean) && !clean.trim().endsWith('>')) || substantiveReplyBurst) {
+        // Transition to working on bona-fide active work indicators or post-prompt agent output
+        tracker.sawWorking = true;
+        tracker.state = 'working';
       }
-      const nextState: ActiveAgentTerminal['state'] = blocked
-        ? 'waitingForYou'
-        : currentTracker.sawWorking
-          ? 'done'
-          : 'idle';
 
-      if (currentTracker.state !== nextState) {
-        currentTracker.state = nextState;
-        const updatedTerm: ActiveAgentTerminal = {
-          sessionId,
-          workspaceId: meta?.workspaceId ?? null,
-          workspaceName: folder,
-          engine: currentTracker.engine,
-          title: currentTracker.title,
-          who: currentTracker.who,
-          state: nextState,
-          latestLine: currentTracker.latestLine,
-          updatedAt: Date.now(),
-        };
-        terminalsMap.set(sessionId, updatedTerm);
-        notifyTerminalUpdate(updatedTerm);
-        if ((hasPrompt || nextState === 'waitingForYou' || nextState === 'done') && typeof window !== 'undefined') {
+      // Fast-path prompt readiness: emit kite:terminal-ready without misclassifying a normal
+      // closing/boot prompt as a blocked approval (`waitingForYou`).
+      if (isPromptMarker && tracker.state !== 'working') {
+        tracker.hasSeenPrompt = true;
+        const blocked = isBlockedOnQuestionOrApproval(tracker.rollingBuffer);
+        tracker.state = blocked ? 'waitingForYou' : tracker.sawWorking ? 'done' : 'idle';
+        if (typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('kite:terminal-ready', { detail: { sessionId } })
           );
         }
       }
-    }, SETTLE_DELAY_MS);
+
+      // State Transition Rule 2: Debounced Settle
+      // Once output stops for SETTLE_DELAY_MS (2000ms), classify strictly:
+      // blocked approval/question -> 'waitingForYou'; completed turn -> 'done'; otherwise -> 'idle'.
+      tracker.settleTimer = setTimeout(() => {
+        const currentTracker = sessionStates.get(sessionId);
+        if (!currentTracker || exitedSessionIds.has(sessionId)) return;
+        if (isPlainShellEngine(currentTracker.engine)) return;
+
+        const timeSinceOutput = Date.now() - currentTracker.lastOutputAt;
+        if (timeSinceOutput < SETTLE_DELAY_MS - 100) return;
+
+        const blocked = isBlockedOnQuestionOrApproval(currentTracker.rollingBuffer);
+        const hasPrompt = isWaitingForUserInput(currentTracker.rollingBuffer);
+        if (hasPrompt) {
+          currentTracker.hasSeenPrompt = true;
+        }
+        const nextState: ActiveAgentTerminal['state'] = blocked
+          ? 'waitingForYou'
+          : currentTracker.sawWorking
+            ? 'done'
+            : 'idle';
+
+        if (currentTracker.state !== nextState) {
+          currentTracker.state = nextState;
+          const updatedTerm: ActiveAgentTerminal = {
+            sessionId,
+            workspaceId: meta?.workspaceId ?? null,
+            workspaceName: folder,
+            engine: currentTracker.engine,
+            title: currentTracker.title,
+            who: currentTracker.who,
+            state: nextState,
+            latestLine: currentTracker.latestLine,
+            updatedAt: Date.now(),
+          };
+          terminalsMap.set(sessionId, updatedTerm);
+          notifyTerminalUpdate(updatedTerm);
+          if ((hasPrompt || nextState === 'waitingForYou' || nextState === 'done') && typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('kite:terminal-ready', { detail: { sessionId } })
+            );
+          }
+        }
+      }, SETTLE_DELAY_MS);
+    }
   }
 
   const whoForRegistry =
@@ -1096,6 +1240,7 @@ export function markTerminalInputSubmitted(
       hasSeenPrompt: true,
       alias: meta?.agentName || undefined,
       latestLine: null,
+      baseEngine: normEngine,
       engine: normEngine,
       who: meta?.agentName || existingTerm?.who || detected.who,
       title: meta?.title || existingTerm?.title || detected.title,

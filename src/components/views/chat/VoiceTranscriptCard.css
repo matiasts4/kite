@@ -154,22 +154,8 @@
   font-weight: var(--weight-medium, 500);
   line-height: var(--leading-row, 18px);
   color: var(--text-secondary);
-  background: linear-gradient(
-    90deg,
-    var(--text-secondary) 0%,
-    var(--text-primary) 50%,
-    var(--text-secondary) 100%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
+  will-change: opacity;
   animation: kite-voice-shimmer 1.8s ease-in-out infinite;
-}
-
-@supports (-webkit-background-clip: text) {
-  .kite-voice-transcript-card__shimmer {
-    -webkit-text-fill-color: transparent;
-  }
 }
 
 .kite-voice-transcript-card__lead {
@@ -205,12 +191,17 @@
 }
 
 @keyframes kite-voice-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
+  0%,
   100% {
-    background-position: -100% 0;
+    opacity: 1;
   }
+  50% {
+    opacity: 0.52;
+  }
+}
+
+html[data-window-state='minimized'] .kite-voice-transcript-card__shimmer {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

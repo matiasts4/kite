@@ -1,7 +1,8 @@
-import { invokeCommand } from '../../../ipc';
+import { invokeCommand, loadChatThread } from '../../../ipc';
 import type { SubagentSettings } from '../../../ipc/chat';
 import { ctxClient } from '../../context/ctxClient';
 import type { ActionReceipt, ConfiguredTierModel, TurnContext } from '../../contract';
+import { trackDelegatedThread } from '../../delegatedThreadWatcher';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
 import { createDispatchRequestId } from './dispatchId';
 import { formatDelegatedTask } from './oddBrief';
@@ -130,6 +131,25 @@ export async function executeLaunchThreadAction(
     }
   }
 
+  // If sending to an already-existing thread, snapshot its latest assistant item ID before dispatch
+  // so the voice return watcher only summarizes the newly produced reply.
+  let baselineAssistantItemId: string | null = null;
+  if (!createdNewThread && action.body && targetThreadId) {
+    try {
+      const existingDoc = await loadChatThread(targetThreadId);
+      const items = Array.isArray(existingDoc?.items) ? existingDoc.items : [];
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const it = items[i] as { id?: string; kind?: string; text?: string };
+        if (it?.kind === 'assistant' && typeof it.text === 'string' && it.text.trim()) {
+          baselineAssistantItemId = typeof it.id === 'string' ? it.id : null;
+          break;
+        }
+      }
+    } catch {
+      // Non-fatal: fallback timestamp comparison still guards against stale replies.
+    }
+  }
+
   // If there is a body to send, send it via dispatch_send (with optional ODD-first framing + project handoff)
   const resolvedHandoffKey =
     action.body && context?.workspaceId
@@ -191,6 +211,29 @@ export async function executeLaunchThreadAction(
     Boolean(context?.voiceSessionActive && context?.mode === 'thread');
   const shouldFocusThread = action.focusThread === true || !inActiveThreadVoiceCall;
 
+  // S5 / T8: Couple Voice-launched threads back to the originating voice session so Voice Mode
+  // automatically reads and summarizes their findings when they settle (never detaching).
+  const parentVoiceThreadId = (context?.boundThreadId || vs.boundThreadId || '').trim() || undefined;
+  const shouldCoupleToVoice = Boolean(
+    action.body &&
+      targetThreadId &&
+      targetThreadId !== parentVoiceThreadId &&
+      (inActiveThreadVoiceCall || vs.phase === 'active' || vs.phase === 'starting' || context?.voiceSessionActive)
+  );
+  if (shouldCoupleToVoice && targetThreadId) {
+    trackDelegatedThread({
+      threadId: targetThreadId,
+      parentThreadId: parentVoiceThreadId,
+      kind: 'thread',
+      title: cleanTitle,
+      provider,
+      oddMode: Boolean(action.oddMode),
+      task: action.body,
+      workspaceId: context?.workspaceId,
+      baselineAssistantItemId,
+    });
+  }
+
   if (typeof window !== 'undefined') {
     try {
       window.dispatchEvent(new CustomEvent('kite:threads-changed'));
@@ -217,8 +260,8 @@ export async function executeLaunchThreadAction(
   const spokenSummaryEs =
     inActiveThreadVoiceCall && !shouldFocusThread
       ? createdNewThread
-        ? `Abrí el hilo${titleLabel}${providerLabel ? ` con ${providerLabel}` : ''}${oddLabel} en segundo plano.`
-        : `Envié las instrucciones al hilo${oddLabel}.`
+        ? `Abrí el hilo${titleLabel}${providerLabel ? ` con ${providerLabel}` : ''}${oddLabel} en segundo plano; apenas termine te hago un resumen acá.`
+        : `Envié las instrucciones al hilo${oddLabel}; apenas responda te cuento el resumen.`
       : summaryEs;
 
   return {

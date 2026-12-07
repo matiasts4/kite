@@ -14,6 +14,7 @@ static SQLITE_FLUSH_COUNT: AtomicU64 = AtomicU64::new(0);
 static STORES_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 pub const MAX_HYDRATED_THREADS: usize = 8;
+pub const MAX_IDLE_HYDRATED_THREADS: usize = 4;
 
 #[cfg(test)]
 thread_local! {
@@ -2099,24 +2100,14 @@ fn flush_threads_to_conn(
     Ok(count)
 }
 
-pub(crate) fn dehydrate_idle_threads_in_state(
+fn flush_and_stub_indices_in_state(
     conn: &mut Connection,
     threads: &mut [Value],
     lru: &mut VecDeque<String>,
     rev_cache: &mut ThreadRevCache,
-    keep_ids: &[&str],
+    victim_indices: Vec<(String, usize)>,
+    context_label: &str,
 ) -> usize {
-    let keep_set: HashSet<&str> = keep_ids.iter().copied().collect();
-    let mut victim_indices: Vec<(String, usize)> = Vec::new();
-    for (idx, thread) in threads.iter().enumerate() {
-        let Some(id) = json_row_id(thread) else {
-            continue;
-        };
-        if is_thread_stub(thread) || is_thread_active_status(thread) || keep_set.contains(id) {
-            continue;
-        }
-        victim_indices.push((id.to_string(), idx));
-    }
     if victim_indices.is_empty() {
         return 0;
     }
@@ -2136,7 +2127,7 @@ pub(crate) fn dehydrate_idle_threads_in_state(
         .collect();
     if !to_flush.is_empty() {
         if let Err(error) = flush_threads_to_conn(conn, &to_flush, rev_cache) {
-            log_trace(&format!("Failed to flush idle threads before dehydration: {error}"));
+            log_trace(&format!("Failed to flush {context_label}: {error}"));
             return 0;
         }
     }
@@ -2148,6 +2139,85 @@ pub(crate) fn dehydrate_idle_threads_in_state(
     let count = dehydrated_ids.len();
     lru.retain(|id| !dehydrated_ids.contains(id));
     count
+}
+
+pub(crate) fn dehydrate_idle_threads_in_state(
+    conn: &mut Connection,
+    threads: &mut [Value],
+    lru: &mut VecDeque<String>,
+    rev_cache: &mut ThreadRevCache,
+    keep_ids: &[&str],
+) -> usize {
+    let keep_set: HashSet<&str> = keep_ids.iter().copied().collect();
+    let mut victim_indices: Vec<(String, usize)> = Vec::new();
+    for (idx, thread) in threads.iter().enumerate() {
+        let Some(id) = json_row_id(thread) else {
+            continue;
+        };
+        if is_thread_stub(thread) || is_thread_active_status(thread) || keep_set.contains(id) {
+            continue;
+        }
+        victim_indices.push((id.to_string(), idx));
+    }
+    flush_and_stub_indices_in_state(
+        conn,
+        threads,
+        lru,
+        rev_cache,
+        victim_indices,
+        "idle threads before dehydration",
+    )
+}
+
+pub(crate) fn dehydrate_excess_idle_threads_in_state(
+    conn: &mut Connection,
+    threads: &mut [Value],
+    lru: &mut VecDeque<String>,
+    rev_cache: &mut ThreadRevCache,
+    max_idle: usize,
+) -> usize {
+    let lru_pos: HashMap<&str, usize> = lru
+        .iter()
+        .enumerate()
+        .map(|(pos, id)| (id.as_str(), pos))
+        .collect();
+    let mut idle_hydrated: Vec<(String, usize, usize, i64)> = Vec::new();
+    for (idx, thread) in threads.iter().enumerate() {
+        let Some(id) = json_row_id(thread) else {
+            continue;
+        };
+        if is_thread_stub(thread) || is_thread_active_status(thread) {
+            continue;
+        }
+        let rank = lru_pos.get(id).copied().unwrap_or(usize::MAX);
+        let updated = thread
+            .get("updatedAtUnixMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        idle_hydrated.push((id.to_string(), idx, rank, updated));
+    }
+    if idle_hydrated.len() <= max_idle {
+        return 0;
+    }
+    idle_hydrated.sort_by(|a, b| {
+        a.2.cmp(&b.2)
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let excess = idle_hydrated.len() - max_idle;
+    let victim_indices: Vec<(String, usize)> = idle_hydrated
+        .into_iter()
+        .take(excess)
+        .map(|(id, idx, _, _)| (id, idx))
+        .collect();
+    flush_and_stub_indices_in_state(
+        conn,
+        threads,
+        lru,
+        rev_cache,
+        victim_indices,
+        "excess idle threads before dehydration",
+    )
 }
 
 fn evict_excess_hydrated_in_state(
@@ -2183,37 +2253,14 @@ fn evict_excess_hydrated_in_state(
             }
         }
     }
-    if victim_indices.is_empty() {
-        return 0;
-    }
-    let to_flush: Vec<Value> = victim_indices
-        .iter()
-        .filter_map(|(id, idx)| {
-            let thread = &threads[*idx];
-            let is_clean = thread_sync_stamp(thread)
-                .as_ref()
-                .is_some_and(|stamp| rev_cache.get(id) == Some(stamp));
-            if is_clean {
-                None
-            } else {
-                Some(thread.clone())
-            }
-        })
-        .collect();
-    if !to_flush.is_empty() {
-        if let Err(error) = flush_threads_to_conn(conn, &to_flush, rev_cache) {
-            log_trace(&format!("Failed to flush hydrated threads before eviction: {error}"));
-            return 0;
-        }
-    }
-    let mut evicted_ids = HashSet::new();
-    for (id, idx) in victim_indices {
-        threads[idx] = to_thread_stub(&threads[idx]);
-        evicted_ids.insert(id);
-    }
-    let count = evicted_ids.len();
-    lru.retain(|id| !evicted_ids.contains(id));
-    count
+    flush_and_stub_indices_in_state(
+        conn,
+        threads,
+        lru,
+        rev_cache,
+        victim_indices,
+        "hydrated threads before eviction",
+    )
 }
 
 pub(crate) fn hydrate_thread_in_state(
@@ -2498,6 +2545,76 @@ pub fn dehydrate_idle_threads(keep_ids: &[&str]) -> usize {
             .collect()
     };
     flush_and_dehydrate_candidates(candidates, keep_ids)
+}
+
+/// Flushes dirty hydrated threads to SQLite and dehydrates the oldest idle
+/// hydrated threads until at most `max_idle` idle hydrated threads remain.
+/// Threads with `status == "running"` or `"waiting"` are never dehydrated.
+pub fn dehydrate_excess_idle_threads(max_idle: usize) -> usize {
+    if !stores_initialized() {
+        return 0;
+    }
+    let lru_order: Vec<String> = {
+        let Ok(lru) = hydrated_lru().lock() else {
+            return 0;
+        };
+        lru.iter().cloned().collect()
+    };
+    let lru_pos: HashMap<&str, usize> = lru_order
+        .iter()
+        .enumerate()
+        .map(|(pos, id)| (id.as_str(), pos))
+        .collect();
+
+    let candidates: Vec<DehydrateCandidate> = {
+        let Ok(threads_guard) = threads().lock() else {
+            return 0;
+        };
+        let mut idle_hydrated: Vec<(usize, usize, i64, usize, DehydrateCandidate)> = Vec::new();
+        for (idx, t) in threads_guard.iter().enumerate() {
+            let Some(id) = json_row_id(t) else {
+                continue;
+            };
+            if is_thread_stub(t) || is_thread_active_status(t) {
+                continue;
+            }
+            let (tracked_tier, rank) = match lru_pos.get(id).copied() {
+                Some(pos) => (1usize, pos),
+                None => (0usize, 0usize),
+            };
+            let updated = t
+                .get("updatedAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            idle_hydrated.push((
+                tracked_tier,
+                rank,
+                updated,
+                idx,
+                DehydrateCandidate {
+                    id: id.to_string(),
+                    snapshot: t.clone(),
+                    stamp: thread_sync_stamp(t),
+                },
+            ));
+        }
+        if idle_hydrated.len() <= max_idle {
+            return 0;
+        }
+        idle_hydrated.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        let excess = idle_hydrated.len() - max_idle;
+        idle_hydrated
+            .into_iter()
+            .take(excess)
+            .map(|(_, _, _, _, cand)| cand)
+            .collect()
+    };
+    flush_and_dehydrate_candidates(candidates, &[])
 }
 
 fn prune_absent_threads(

@@ -1161,6 +1161,9 @@ fn test_hydrate_thread_restores_full_items_and_clears_stub() {
         "revision": "rev-pub-1",
         "items": [{ "id": "p1", "kind": "user", "text": "hi" }]
     });
+    // Ensure PersistStores (and fresh-DB seed migration) are initialized BEFORE inserting `pub_tid`
+    // so `load_or_migrate_sqlite` on a fresh temp DB does not prune the test row.
+    let _ = threads();
     {
         let conn = db_connection().lock().unwrap();
         conn.execute(
@@ -1281,6 +1284,132 @@ fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
             mem_threads.iter().find(|t| t["id"] == format!("th-{idx}")).unwrap()
         ));
     }
+}
+
+#[test]
+fn test_dehydrate_excess_idle_threads_keeps_active_and_newest_idle_and_rehydrates_cleanly() {
+    assert_eq!(MAX_HYDRATED_THREADS, 8);
+    assert_eq!(MAX_IDLE_HYDRATED_THREADS, 4);
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let mut full_threads = Vec::new();
+    for idx in 1..=8 {
+        let status = match idx {
+            1 => "running",
+            2 => "waiting",
+            _ => "idle",
+        };
+        full_threads.push(json!({
+            "id": format!("th-excess-{idx}"),
+            "title": format!("Excess Thread {idx}"),
+            "status": status,
+            "createdAtUnixMs": idx as i64 * 10,
+            "updatedAtUnixMs": idx as i64 * 100,
+            "revision": format!("rev-ex-{idx}-v1"),
+            "items": [{ "id": format!("item-ex-{idx}-1"), "kind": "user", "text": format!("msg {idx}") }]
+        }));
+    }
+
+    let mut rev_cache = ThreadRevCache::new();
+    let state = DiskState {
+        workspaces: vec![],
+        paths: HashMap::new(),
+        agents: vec![],
+        threads: full_threads.clone(),
+        last_provider: "claude".into(),
+        last_model: None,
+        last_effort: None,
+        grid: Value::Null,
+        revision: 1,
+        routines: vec![],
+        notifications: vec![],
+    };
+    write_disk_state_with_cache(&mut conn, &state, Some(&mut rev_cache)).unwrap();
+
+    let mut mem_threads: Vec<Value> = full_threads.iter().map(to_thread_stub).collect();
+    let mut lru = std::collections::VecDeque::new();
+    for idx in 1..=8 {
+        let tid = format!("th-excess-{idx}");
+        assert!(hydrate_thread_in_state(&mut conn, &mut mem_threads, &mut lru, &mut rev_cache, &tid));
+    }
+
+    // Mutate th-excess-3 (oldest idle) in memory without calling persist()
+    {
+        let t3 = mem_threads.iter_mut().find(|t| t["id"] == "th-excess-3").unwrap();
+        t3["items"].as_array_mut().unwrap().push(json!({
+            "id": "item-ex-3-2",
+            "kind": "assistant",
+            "text": "dirty before periodic dehydration"
+        }));
+        t3["revision"] = json!("rev-ex-3-dirty");
+    }
+
+    // 6 idle hydrated threads exist (3..=8); capping to MAX_IDLE_HYDRATED_THREADS (4)
+    // must dehydrate oldest 2 idle threads (3, 4) while keeping running (1), waiting (2),
+    // and newest 4 idle threads (5..=8) hydrated.
+    let dehydrated = dehydrate_excess_idle_threads_in_state(
+        &mut conn,
+        &mut mem_threads,
+        &mut lru,
+        &mut rev_cache,
+        MAX_IDLE_HYDRATED_THREADS,
+    );
+    assert_eq!(dehydrated, 2);
+
+    for keep_idx in [1, 2, 5, 6, 7, 8] {
+        let t = mem_threads
+            .iter()
+            .find(|t| t["id"] == format!("th-excess-{keep_idx}"))
+            .unwrap();
+        assert!(
+            !is_thread_stub(t),
+            "thread th-excess-{keep_idx} should remain hydrated"
+        );
+    }
+    for stub_idx in [3, 4] {
+        let t = mem_threads
+            .iter()
+            .find(|t| t["id"] == format!("th-excess-{stub_idx}"))
+            .unwrap();
+        assert!(
+            is_thread_stub(t),
+            "thread th-excess-{stub_idx} should be dehydrated"
+        );
+    }
+
+    // Subsequent pass when already <= MAX_IDLE_HYDRATED_THREADS is a no-op
+    assert_eq!(
+        dehydrate_excess_idle_threads_in_state(
+            &mut conn,
+            &mut mem_threads,
+            &mut lru,
+            &mut rev_cache,
+            MAX_IDLE_HYDRATED_THREADS,
+        ),
+        0
+    );
+
+    // Dirty edits on th-excess-3 survived in SQLite and rehydrate cleanly
+    assert!(hydrate_thread_in_state(
+        &mut conn,
+        &mut mem_threads,
+        &mut lru,
+        &mut rev_cache,
+        "th-excess-3"
+    ));
+    let rehydrated_t3 = mem_threads
+        .iter()
+        .find(|t| t["id"] == "th-excess-3")
+        .unwrap();
+    assert!(!is_thread_stub(rehydrated_t3));
+    assert_eq!(rehydrated_t3["revision"], json!("rev-ex-3-dirty"));
+    assert_eq!(rehydrated_t3["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        rehydrated_t3["items"][1]["text"],
+        json!("dirty before periodic dehydration")
+    );
 }
 
 #[test]

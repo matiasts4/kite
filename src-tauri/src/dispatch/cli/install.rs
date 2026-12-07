@@ -56,6 +56,275 @@ pub fn use_mcp_http_hub_by_default() -> bool {
     crate::native_agent::load_runtime_resource_settings().mcp_http_hub_enabled
 }
 
+fn external_mcp_proxy_pool_env_enabled_with(raw_opt: Option<&str>) -> bool {
+    let Some(raw) = raw_opt else {
+        return true;
+    };
+    !matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+fn external_mcp_proxy_pool_env_enabled() -> bool {
+    let raw = std::env::var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP").ok();
+    external_mcp_proxy_pool_env_enabled_with(raw.as_deref())
+}
+
+/// Returns `true` when external stdio MCP proxy wrapping is enabled by default
+/// (HTTP hub is active and `KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP` is not opted out).
+pub fn external_mcp_proxy_wrapping_enabled() -> bool {
+    use_mcp_http_hub_by_default() && external_mcp_proxy_pool_env_enabled()
+}
+
+/// Returns `true` when global `~/.gemini/` config sync is permitted for this build.
+/// Release builds (`!is_debug_build`) always return `true`; Debug builds return `true`
+/// only when `dev_override` (`KITE_DEV_SYNC_GLOBAL_MCP`) is `"1"|"true"|"yes"|"on"`.
+pub fn should_sync_global_antigravity_configs_with(
+    is_debug_build: bool,
+    dev_override: Option<&str>,
+) -> bool {
+    if !is_debug_build {
+        return true;
+    }
+    dev_override.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// Returns `true` when global `~/.gemini/` config writes are allowed in the current build.
+pub fn should_sync_global_antigravity_configs() -> bool {
+    let dev_override = std::env::var("KITE_DEV_SYNC_GLOBAL_MCP").ok();
+    should_sync_global_antigravity_configs_with(cfg!(debug_assertions), dev_override.as_deref())
+}
+
+fn is_kite_self_command(command: &str) -> bool {
+    let base = std::path::Path::new(command.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "kite" | "kite.exe" | "kite.cmd" | "kite-code" | "kite-code.exe"
+    )
+}
+
+/// Wraps an external stdio `mcpServers` entry to route through `kite_bin mcp-proxy --name <hub_name> -- <orig_cmd> ...`.
+/// Returns `None` if the entry is non-stdio, already wrapped, or invokes `kite` itself.
+pub fn wrap_stdio_mcp_entry_for_proxy(
+    server_name: &str,
+    hub_name: &str,
+    entry: &Value,
+    kite_bin: &std::path::Path,
+) -> Option<Value> {
+    if server_name.eq_ignore_ascii_case("kite-dispatch") || hub_name.trim().is_empty() {
+        return None;
+    }
+    let obj = entry.as_object()?;
+    if obj.get("url").is_some_and(|v| !v.is_null())
+        || obj.get("serverUrl").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    match obj.get("type") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) if t.trim().eq_ignore_ascii_case("stdio") => {}
+        Some(_) => return None,
+    }
+    let orig_cmd = obj
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())?;
+    if is_kite_self_command(orig_cmd) {
+        return None;
+    }
+    let orig_args: Vec<Value> = match obj.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(_) => return None,
+    };
+    if orig_args
+        .first()
+        .and_then(Value::as_str)
+        .is_some_and(|a| a.trim() == "mcp-proxy")
+    {
+        return None;
+    }
+
+    let mut wrapped_args = Vec::with_capacity(5 + orig_args.len());
+    wrapped_args.push(Value::String("mcp-proxy".to_string()));
+    wrapped_args.push(Value::String("--name".to_string()));
+    wrapped_args.push(Value::String(hub_name.to_string()));
+    wrapped_args.push(Value::String("--".to_string()));
+    wrapped_args.push(Value::String(orig_cmd.to_string()));
+    wrapped_args.extend(orig_args);
+
+    let mut next = obj.clone();
+    next.insert(
+        "command".to_string(),
+        Value::String(kite_bin.to_string_lossy().into_owned()),
+    );
+    next.insert("args".to_string(), Value::Array(wrapped_args));
+    Some(Value::Object(next))
+}
+
+/// Unwraps a previously proxy-wrapped stdio `mcpServers` entry back to its original `command` and `args`.
+/// Returns `None` if the entry does not match `["mcp-proxy", "--name", _, "--", orig_cmd, ...orig_args]`.
+pub fn unwrap_stdio_mcp_entry_from_proxy(entry: &Value) -> Option<Value> {
+    let obj = entry.as_object()?;
+    let args = obj.get("args").and_then(Value::as_array)?;
+    if args.len() < 5
+        || args[0].as_str() != Some("mcp-proxy")
+        || args[1].as_str() != Some("--name")
+        || args[2].as_str().is_none_or(|s| s.trim().is_empty())
+        || args[3].as_str() != Some("--")
+    {
+        return None;
+    }
+    let orig_cmd = args[4]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())?;
+    let orig_args: Vec<Value> = args[5..].to_vec();
+
+    let mut next = obj.clone();
+    next.insert("command".to_string(), Value::String(orig_cmd.to_string()));
+    next.insert("args".to_string(), Value::Array(orig_args));
+    Some(Value::Object(next))
+}
+
+fn sync_external_mcp_proxy_file(
+    path: &std::path::Path,
+    plugin_prefix: Option<&str>,
+    kite_bin: &std::path::Path,
+    enabled: bool,
+) -> usize {
+    if !path.is_file() {
+        return 0;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let Ok(mut root) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return 0;
+    };
+    let Some(root_obj) = root.as_object_mut() else {
+        return 0;
+    };
+
+    let mut changed_count = 0usize;
+    for key in ["mcpServers", "mcp_servers"] {
+        let Some(servers) = root_obj.get_mut(key).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let names: Vec<String> = servers.keys().cloned().collect();
+        for server_name in names {
+            let Some(entry) = servers.get(&server_name) else {
+                continue;
+            };
+            let updated = if enabled {
+                let hub_name = match plugin_prefix {
+                    Some(prefix) => format!("{prefix}_{server_name}"),
+                    None => server_name.clone(),
+                };
+                wrap_stdio_mcp_entry_for_proxy(&server_name, &hub_name, entry, kite_bin)
+            } else {
+                unwrap_stdio_mcp_entry_from_proxy(entry)
+            };
+            if let Some(next_entry) = updated {
+                servers.insert(server_name, next_entry);
+                changed_count += 1;
+            }
+        }
+    }
+
+    if changed_count > 0 {
+        if let Ok(serialized) = serde_json::to_string_pretty(&root) {
+            if write_if_changed_status(path, &serialized) {
+                return changed_count;
+            }
+        }
+        return 0;
+    }
+    0
+}
+
+/// Scans Antigravity/Gemini MCP configs under `home` and wraps (when `enabled == true`)
+/// or unwraps (when `enabled == false`) external stdio MCP entries to route through `kite_bin mcp-proxy`.
+pub fn sync_external_mcp_proxy_configs_at(
+    home: &std::path::Path,
+    kite_bin: &std::path::Path,
+    enabled: bool,
+) -> usize {
+    let gemini_dir = home.join(".gemini");
+    let mut total = 0usize;
+
+    total += sync_external_mcp_proxy_file(
+        &gemini_dir.join("config").join("mcp_config.json"),
+        None,
+        kite_bin,
+        enabled,
+    );
+    total += sync_external_mcp_proxy_file(
+        &gemini_dir.join("settings.json"),
+        None,
+        kite_bin,
+        enabled,
+    );
+
+    let plugins_dir = gemini_dir.join("config").join("plugins");
+    if let Ok(entries) = std::fs::read_dir(&plugins_dir) {
+        let mut plugin_dirs: Vec<(String, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !path.is_dir() {
+                    return None;
+                }
+                let dir_name = entry.file_name().to_string_lossy().into_owned();
+                if dir_name.eq_ignore_ascii_case("kite-dispatch") {
+                    return None;
+                }
+                Some((dir_name, path))
+            })
+            .collect();
+        plugin_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (dir_name, plugin_path) in plugin_dirs {
+            total += sync_external_mcp_proxy_file(
+                &plugin_path.join("mcp_config.json"),
+                Some(&dir_name),
+                kite_bin,
+                enabled,
+            );
+        }
+    }
+
+    total
+}
+
+fn resolve_existing_kite_cli_bin() -> Option<std::path::PathBuf> {
+    let console_name = if cfg!(windows) { "kite.exe" } else { "kite" };
+    let roaming_bin = crate::persist::roaming_app_dir()
+        .join("bin")
+        .join(console_name);
+    if roaming_bin.is_file() {
+        return Some(roaming_bin);
+    }
+    if !running_under_test() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(sibling) = exe.parent().map(|dir| dir.join(console_name)) {
+                if sibling.is_file() {
+                    return Some(sibling);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Builds the `mcpServers["kite-dispatch"]` JSON config entry for the requested [`McpProfile`].
 ///
 /// Emits `{ "type": "http", "url": "http://127.0.0.1:<port>/mcp", "headers": { "Authorization": "Bearer <token>" } }`
@@ -381,7 +650,7 @@ pub fn sync_antigravity_mcp_http_hub_config_at(
 /// Directly updates `~/.gemini/config/plugins/kite-dispatch/mcp_config.json` whenever the
 /// loopback MCP HTTP Hub binds or rotates `(port, token)`.
 pub fn sync_antigravity_mcp_http_hub_config(port: u16, token: &str) -> bool {
-    if running_under_test() {
+    if running_under_test() || !should_sync_global_antigravity_configs() {
         return false;
     }
     let Some(home) = user_home_dir() else {
@@ -1014,6 +1283,13 @@ pub fn install_dispatch_integrations_with_profile_at(
             &copilot_hook,
         );
     }
+
+    if let Some(kite_bin) = resolve_existing_kite_cli_bin() {
+        let proxy_enabled = profile != McpProfile::None
+            && use_http_hub
+            && external_mcp_proxy_pool_env_enabled();
+        let _ = sync_external_mcp_proxy_configs_at(home, &kite_bin, proxy_enabled);
+    }
 }
 
 /// Writes the manual that `kite dispatch skill` prints into app data, cleans up
@@ -1028,6 +1304,9 @@ pub fn install_dispatch_skill() -> std::path::PathBuf {
     let _ = std::fs::create_dir_all(&dir);
     let text = skill_text();
     let _ = std::fs::write(&path, &text);
+    if !should_sync_global_antigravity_configs() {
+        return path;
+    }
     if let Some(home) = user_home_dir() {
         let rules = compose_thread_rules_markdown();
         install_dispatch_integrations_at(&home, &rules);
@@ -1457,12 +1736,13 @@ mod install_tests {
             std::env::var("PATH").unwrap_or_default()
         );
         // 1. Active KITE_AGENT_ID with fake kite on PATH must propagate exit 2
-        let active_out = std::process::Command::new("cmd")
+        let active_out = crate::hidden_exec::hidden_command("cmd")
             .args(["/D", "/C"])
             .raw_arg(&cmdline)
             .env("PATH", &path_with_fake)
             .env("APPDATA", tmp.join("empty-appdata"))
             .env_remove("KITE_DISPATCH")
+            .env_remove("KITE_THREAD_MODE")
             .env("KITE_AGENT_ID", "agent-123")
             .output()
             .unwrap();
@@ -1474,13 +1754,14 @@ mod install_tests {
             String::from_utf8_lossy(&active_out.stderr),
         );
 
-        // 2. Inactive (neither KITE_DISPATCH nor KITE_AGENT_ID) must fail open with exit 0 + allow JSON
-        let inactive_out = std::process::Command::new("cmd")
+        // 2. Inactive (none of KITE_DISPATCH, KITE_THREAD_MODE, KITE_AGENT_ID) must fail open with exit 0 + allow JSON
+        let inactive_out = crate::hidden_exec::hidden_command("cmd")
             .args(["/D", "/C"])
             .raw_arg(&cmdline)
             .env("PATH", &path_with_fake)
             .env("APPDATA", tmp.join("empty-appdata"))
             .env_remove("KITE_DISPATCH")
+            .env_remove("KITE_THREAD_MODE")
             .env_remove("KITE_AGENT_ID")
             .output()
             .unwrap();
@@ -1494,12 +1775,13 @@ mod install_tests {
         assert!(String::from_utf8_lossy(&inactive_out.stdout).contains(r#"{"decision":"allow"}"#));
 
         // 3. Active KITE_AGENT_ID with missing kite binary (no APPDATA bin, no PATH kite) fails open gracefully
-        let missing_bin_out = std::process::Command::new("cmd")
+        let missing_bin_out = crate::hidden_exec::hidden_command("cmd")
             .args(["/D", "/C"])
             .raw_arg(&cmdline)
             .env("PATH", std::env::temp_dir())
             .env("APPDATA", tmp.join("empty-appdata"))
             .env_remove("KITE_DISPATCH")
+            .env_remove("KITE_THREAD_MODE")
             .env("KITE_AGENT_ID", "agent-123")
             .output()
             .unwrap();
@@ -1890,6 +2172,341 @@ mod install_tests {
             std::fs::read_to_string(home.join(".codex").join("hooks.json")).unwrap();
         assert!(!codex_hooks.contains("--with-ctx-rewrite"));
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn should_sync_global_antigravity_configs_guards_debug_builds_unless_opted_in() {
+        assert!(should_sync_global_antigravity_configs_with(false, None));
+        assert!(should_sync_global_antigravity_configs_with(false, Some("0")));
+
+        assert!(!should_sync_global_antigravity_configs_with(true, None));
+        assert!(!should_sync_global_antigravity_configs_with(true, Some("")));
+        assert!(!should_sync_global_antigravity_configs_with(true, Some("0")));
+        assert!(!should_sync_global_antigravity_configs_with(true, Some("false")));
+
+        for enabled in ["1", "true", "YES", " on "] {
+            assert!(
+                should_sync_global_antigravity_configs_with(true, Some(enabled)),
+                "expected debug override `{enabled}` to enable global sync"
+            );
+        }
+    }
+
+    #[test]
+    fn external_mcp_proxy_wrapping_enabled_respects_http_hub_and_pool_opt_out() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
+        let prev_pool = std::env::var_os("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP");
+        let prev_appdata = std::env::var_os("APPDATA");
+
+        let isolated_appdata = std::env::temp_dir().join(format!(
+            "kite-proxy-wrap-env-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&isolated_appdata).unwrap();
+        std::env::set_var("APPDATA", &isolated_appdata);
+        std::env::remove_var("KITE_MCP_HTTP_HUB");
+        std::env::remove_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP");
+
+        assert!(external_mcp_proxy_wrapping_enabled());
+
+        for opt_out in ["0", "false", "NO", " off "] {
+            std::env::set_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP", opt_out);
+            assert!(
+                !external_mcp_proxy_wrapping_enabled(),
+                "expected `{opt_out}` to disable proxy wrapping"
+            );
+        }
+
+        std::env::set_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP", "1");
+        assert!(external_mcp_proxy_wrapping_enabled());
+
+        std::env::set_var("KITE_MCP_HTTP_HUB", "0");
+        assert!(!external_mcp_proxy_wrapping_enabled());
+
+        match prev_hub {
+            Some(old) => std::env::set_var("KITE_MCP_HTTP_HUB", old),
+            None => std::env::remove_var("KITE_MCP_HTTP_HUB"),
+        }
+        match prev_pool {
+            Some(old) => std::env::set_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP", old),
+            None => std::env::remove_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP"),
+        }
+        match prev_appdata {
+            Some(old) => std::env::set_var("APPDATA", old),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&isolated_appdata);
+    }
+
+    #[test]
+    fn wrap_and_unwrap_stdio_mcp_entry_round_trips_losslessly_and_skips_http_and_kite() {
+        let kite_bin = std::path::Path::new(r"C:\Users\Test\AppData\Roaming\Kite Code\bin\kite.exe");
+
+        let orig = json!({
+            "command": "npx",
+            "args": ["-y", "@example/codegraph", "--stdio"],
+            "env": { "RUST_LOG": "info" },
+            "tools": { "codegraph_explore": { "eager": true } }
+        });
+        let wrapped = wrap_stdio_mcp_entry_for_proxy("codegraph", "codegraph", &orig, kite_bin)
+            .expect("stdio entry must wrap");
+        assert_eq!(wrapped["command"], kite_bin.to_string_lossy().as_ref());
+        assert_eq!(
+            wrapped["args"],
+            json!(["mcp-proxy", "--name", "codegraph", "--", "npx", "-y", "@example/codegraph", "--stdio"])
+        );
+        assert_eq!(wrapped["env"], orig["env"]);
+        assert_eq!(wrapped["tools"], orig["tools"]);
+
+        // Idempotent: already wrapped entry must be skipped
+        assert!(wrap_stdio_mcp_entry_for_proxy("codegraph", "codegraph", &wrapped, kite_bin).is_none());
+
+        // Lossless unwrap
+        let unwrapped = unwrap_stdio_mcp_entry_from_proxy(&wrapped).expect("wrapped entry must unwrap");
+        assert_eq!(unwrapped, orig);
+        assert!(unwrap_stdio_mcp_entry_from_proxy(&orig).is_none());
+
+        // Skips HTTP / SSE / self-kite / kite-dispatch
+        let http_entry = json!({ "type": "http", "url": "http://127.0.0.1:8080/mcp" });
+        assert!(wrap_stdio_mcp_entry_for_proxy("remote", "remote", &http_entry, kite_bin).is_none());
+        let server_url_entry = json!({ "serverUrl": "https://example.com/sse", "command": "npx" });
+        assert!(wrap_stdio_mcp_entry_for_proxy("remote2", "remote2", &server_url_entry, kite_bin).is_none());
+        let kite_entry = json!({ "command": r"C:\bin\kite.exe", "args": ["dispatch", "mcp"] });
+        assert!(wrap_stdio_mcp_entry_for_proxy("custom-kite", "custom-kite", &kite_entry, kite_bin).is_none());
+        let dispatch_entry = json!({ "command": "node", "args": ["dispatch.js"] });
+        assert!(wrap_stdio_mcp_entry_for_proxy("kite-dispatch", "kite-dispatch", &dispatch_entry, kite_bin).is_none());
+    }
+
+    #[test]
+    fn sync_external_mcp_proxy_configs_at_wraps_three_scopes_and_unwraps_cleanly() {
+        let home = std::env::temp_dir().join(format!(
+            "kite-external-proxy-sync-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+
+        let kite_bin = home.join("bin").join("kite.exe");
+        std::fs::create_dir_all(kite_bin.parent().unwrap()).unwrap();
+        std::fs::write(&kite_bin, b"").unwrap();
+
+        let global_cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        let settings_cfg = home.join(".gemini").join("settings.json");
+        let plugin_cfg = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("my-plugin")
+            .join("mcp_config.json");
+        let dispatch_plugin_cfg = home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("mcp_config.json");
+
+        std::fs::create_dir_all(global_cfg.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(plugin_cfg.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(dispatch_plugin_cfg.parent().unwrap()).unwrap();
+
+        std::fs::write(
+            &global_cfg,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "codegraph": {
+                        "command": "codegraph.exe",
+                        "args": ["mcp"]
+                    },
+                    "remote-http": {
+                        "type": "http",
+                        "url": "http://127.0.0.1:9000/mcp"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            &settings_cfg,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "engram": {
+                        "command": "engram.exe",
+                        "args": ["mcp", "--verbose"],
+                        "env": { "ENGRAM_HOME": "C:\\data" }
+                    },
+                    "kite-dispatch": {
+                        "command": "kite",
+                        "args": ["dispatch", "mcp"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            &plugin_cfg,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "search": {
+                        "type": "stdio",
+                        "command": "node",
+                        "args": ["server.js"],
+                        "tools": { "search_docs": { "eager": true } }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            &dispatch_plugin_cfg,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "helper": {
+                        "command": "node",
+                        "args": ["helper.js"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 1. Wrap enabled
+        let wrapped_count = sync_external_mcp_proxy_configs_at(&home, &kite_bin, true);
+        assert_eq!(wrapped_count, 3);
+
+        // Idempotent second pass
+        assert_eq!(sync_external_mcp_proxy_configs_at(&home, &kite_bin, true), 0);
+
+        let g_val: Value = serde_json::from_str(&std::fs::read_to_string(&global_cfg).unwrap()).unwrap();
+        assert_eq!(g_val["mcpServers"]["codegraph"]["command"], kite_bin.to_string_lossy().as_ref());
+        assert_eq!(
+            g_val["mcpServers"]["codegraph"]["args"],
+            json!(["mcp-proxy", "--name", "codegraph", "--", "codegraph.exe", "mcp"])
+        );
+        assert_eq!(g_val["mcpServers"]["remote-http"]["type"], "http");
+
+        let s_val: Value = serde_json::from_str(&std::fs::read_to_string(&settings_cfg).unwrap()).unwrap();
+        assert_eq!(
+            s_val["mcpServers"]["engram"]["args"],
+            json!(["mcp-proxy", "--name", "engram", "--", "engram.exe", "mcp", "--verbose"])
+        );
+        assert_eq!(s_val["mcpServers"]["engram"]["env"]["ENGRAM_HOME"], "C:\\data");
+        assert_eq!(s_val["mcpServers"]["kite-dispatch"]["command"], "kite");
+
+        let p_val: Value = serde_json::from_str(&std::fs::read_to_string(&plugin_cfg).unwrap()).unwrap();
+        assert_eq!(
+            p_val["mcpServers"]["search"]["args"],
+            json!(["mcp-proxy", "--name", "my-plugin_search", "--", "node", "server.js"])
+        );
+        assert_eq!(p_val["mcpServers"]["search"]["tools"]["search_docs"]["eager"], true);
+
+        let d_val: Value = serde_json::from_str(&std::fs::read_to_string(&dispatch_plugin_cfg).unwrap()).unwrap();
+        assert_eq!(d_val["mcpServers"]["helper"]["command"], "node");
+
+        // 2. Unwrap disabled -> lossless restoration
+        let unwrapped_count = sync_external_mcp_proxy_configs_at(&home, &kite_bin, false);
+        assert_eq!(unwrapped_count, 3);
+        assert_eq!(sync_external_mcp_proxy_configs_at(&home, &kite_bin, false), 0);
+
+        let g_restored: Value = serde_json::from_str(&std::fs::read_to_string(&global_cfg).unwrap()).unwrap();
+        assert_eq!(g_restored["mcpServers"]["codegraph"]["command"], "codegraph.exe");
+        assert_eq!(g_restored["mcpServers"]["codegraph"]["args"], json!(["mcp"]));
+
+        let s_restored: Value = serde_json::from_str(&std::fs::read_to_string(&settings_cfg).unwrap()).unwrap();
+        assert_eq!(s_restored["mcpServers"]["engram"]["command"], "engram.exe");
+        assert_eq!(s_restored["mcpServers"]["engram"]["args"], json!(["mcp", "--verbose"]));
+        assert_eq!(s_restored["mcpServers"]["engram"]["env"]["ENGRAM_HOME"], "C:\\data");
+
+        let p_restored: Value = serde_json::from_str(&std::fs::read_to_string(&plugin_cfg).unwrap()).unwrap();
+        assert_eq!(p_restored["mcpServers"]["search"]["command"], "node");
+        assert_eq!(p_restored["mcpServers"]["search"]["args"], json!(["server.js"]));
+        assert_eq!(p_restored["mcpServers"]["search"]["tools"]["search_docs"]["eager"], true);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn install_dispatch_integrations_with_profile_at_wraps_and_unwraps_when_kite_bin_exists() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_appdata = std::env::var_os("APPDATA");
+        let prev_pool = std::env::var_os("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP");
+
+        let isolated_appdata = std::env::temp_dir().join(format!(
+            "kite-install-wrap-appdata-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&isolated_appdata).unwrap();
+        std::env::set_var("APPDATA", &isolated_appdata);
+        std::env::remove_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP");
+
+        let console_name = if cfg!(windows) { "kite.exe" } else { "kite" };
+        let fake_kite_bin = crate::persist::roaming_app_dir()
+            .join("bin")
+            .join(console_name);
+        std::fs::create_dir_all(fake_kite_bin.parent().unwrap()).unwrap();
+        std::fs::write(&fake_kite_bin, b"stub").unwrap();
+
+        let home = std::env::temp_dir().join(format!(
+            "kite-install-wrap-home-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let global_cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        std::fs::create_dir_all(global_cfg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &global_cfg,
+            r#"{"mcpServers":{"codegraph":{"command":"codegraph.exe","args":["mcp"]}}}"#,
+        )
+        .unwrap();
+
+        install_dispatch_integrations_with_profile_at(
+            &home,
+            "<!-- kite-dispatch:start -->\nrules\n<!-- kite-dispatch:end -->",
+            McpProfile::Full,
+            Some((49152, "tok-123")),
+            true,
+        );
+        let after_wrap: Value = serde_json::from_str(&std::fs::read_to_string(&global_cfg).unwrap()).unwrap();
+        assert_eq!(
+            after_wrap["mcpServers"]["codegraph"]["command"],
+            fake_kite_bin.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            after_wrap["mcpServers"]["codegraph"]["args"],
+            json!(["mcp-proxy", "--name", "codegraph", "--", "codegraph.exe", "mcp"])
+        );
+
+        // Disabling HTTP hub unwraps cleanly
+        install_dispatch_integrations_with_profile_at(
+            &home,
+            "<!-- kite-dispatch:start -->\nrules\n<!-- kite-dispatch:end -->",
+            McpProfile::Full,
+            None,
+            false,
+        );
+        let after_unwrap: Value = serde_json::from_str(&std::fs::read_to_string(&global_cfg).unwrap()).unwrap();
+        assert_eq!(after_unwrap["mcpServers"]["codegraph"]["command"], "codegraph.exe");
+        assert_eq!(after_unwrap["mcpServers"]["codegraph"]["args"], json!(["mcp"]));
+
+        match prev_pool {
+            Some(old) => std::env::set_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP", old),
+            None => std::env::remove_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP"),
+        }
+        match prev_appdata {
+            Some(old) => std::env::set_var("APPDATA", old),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&isolated_appdata);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

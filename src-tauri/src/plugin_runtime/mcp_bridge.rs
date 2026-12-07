@@ -2,8 +2,7 @@
 //! Shared Stdio MCP Hub and exposing active stdio/HTTP endpoints to agents and UI.
 
 use crate::dispatch::mcp_hub::{
-    discover_and_register_external_stdio_mcp_servers, register_pooled_server,
-    unregister_pooled_server, SharedStdioMcpHub,
+    register_pooled_server, unregister_pooled_server, SharedStdioMcpHub,
 };
 use crate::plugin_runtime::types::{DiscoveredPlugin, PluginMcpTransport};
 use serde::{Deserialize, Serialize};
@@ -134,11 +133,12 @@ impl PluginMcpBridge {
 
                 match &srv.config {
                     PluginMcpTransport::Stdio { command, args, env } => {
-                        let clean_cmd = command.trim();
-                        if clean_cmd.is_empty() {
+                        let Some((resolved_cmd, resolved_args)) =
+                            unwrap_kite_mcp_proxy_command(command, args)
+                        else {
                             seen_catalog_ids.remove(&id);
                             continue;
-                        }
+                        };
                         let env_vec: Vec<(String, String)> =
                             env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                         let entry = SyncedStdioServer {
@@ -147,8 +147,8 @@ impl PluginMcpBridge {
                             plugin_name: plugin.name.clone(),
                             plugin_label: plugin_label.clone(),
                             server_name,
-                            command: clean_cmd.to_string(),
-                            args: args.clone(),
+                            command: resolved_cmd,
+                            args: resolved_args,
                             env: env_vec,
                             source_path: source_path.clone(),
                         };
@@ -305,22 +305,274 @@ pub fn global_plugin_mcp_bridge() -> &'static PluginMcpBridge {
     GLOBAL_PLUGIN_MCP_BRIDGE.get_or_init(PluginMcpBridge::new)
 }
 
-/// Returns `true` when pooling user-configured external Antigravity stdio MCP
-/// servers is explicitly opted in via `KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP`.
-pub fn external_antigravity_mcp_pooling_opted_in() -> bool {
-    std::env::var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP")
-        .ok()
-        .is_some_and(|raw| {
-            matches!(
-                raw.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
+pub(crate) fn external_antigravity_mcp_pooling_opted_in_with(
+    env_override: Option<&str>,
+    mcp_http_hub_enabled: bool,
+) -> bool {
+    if !mcp_http_hub_enabled {
+        return false;
+    }
+    !env_override.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    })
 }
 
-/// Non-destructively discovers external stdio MCP servers from
-/// `home/.gemini/antigravity/mcp_config.json` (strictly read-only; never mutates
-/// `mcp_config.json` on disk) and registers them into `hub` when `opt_in` is `true`.
+/// Returns `true` by default whenever `RuntimeResourceSettings.mcp_http_hub_enabled`
+/// is `true`, opting out only when `KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP` is
+/// `"0" | "false" | "no" | "off"` (or `mcp_http_hub_enabled == false`).
+pub fn external_antigravity_mcp_pooling_opted_in() -> bool {
+    let env_val = std::env::var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP").ok();
+    external_antigravity_mcp_pooling_opted_in_with(
+        env_val.as_deref(),
+        crate::native_agent::load_runtime_resource_settings().mcp_http_hub_enabled,
+    )
+}
+
+fn command_stem_lower(command: &str) -> String {
+    let cmd_trim = command.trim();
+    Path::new(cmd_trim)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd_trim)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_kite_binary_stem(stem: &str) -> bool {
+    matches!(stem, "kite" | "kite-code")
+}
+
+fn is_self_referential_command(server_name: &str, command: &str, args: &[String]) -> bool {
+    let lower_name = server_name.trim().to_ascii_lowercase();
+    if matches!(lower_name.as_str(), "kite-dispatch" | "kite_dispatch") {
+        return true;
+    }
+
+    let cmd_stem = command_stem_lower(command);
+    if matches!(cmd_stem.as_str(), "kite-dispatch" | "kite_dispatch") {
+        return true;
+    }
+
+    let lower_args: Vec<String> = args
+        .iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+
+    if lower_args
+        .first()
+        .is_some_and(|first| first == "mcp-proxy")
+    {
+        return true;
+    }
+
+    if is_kite_binary_stem(&cmd_stem) {
+        return true;
+    }
+
+    if matches!(
+        cmd_stem.as_str(),
+        "cmd" | "powershell" | "pwsh" | "sh" | "bash" | "zsh"
+    ) {
+        let joined = lower_args.join(" ");
+        if joined.contains("kite-dispatch")
+            || joined.contains("kite mcp-serve")
+            || joined.contains("kite.exe mcp-serve")
+            || joined.contains("kite dispatch mcp")
+            || joined.contains("kite.exe dispatch mcp")
+            || joined.contains("kite ctx mcp-proxy")
+            || joined.contains("kite.exe ctx mcp-proxy")
+            || joined.contains("kite mcp-proxy")
+            || joined.contains("kite.exe mcp-proxy")
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Unwraps any `kite mcp-proxy --name <hub_name> -- <orig_cmd> <orig_args...>` wrapper
+/// around a plugin stdio command so `SharedStdioMcpHub` registers `<orig_cmd>` +
+/// `<orig_args...>` directly and never self-recurses into `kite mcp-proxy`.
+/// Returns `None` if `command` is empty or is a malformed `mcp-proxy` wrapper.
+pub(crate) fn unwrap_kite_mcp_proxy_command(
+    command: &str,
+    args: &[String],
+) -> Option<(String, Vec<String>)> {
+    let mut current_cmd = command.trim().to_string();
+    if current_cmd.is_empty() {
+        return None;
+    }
+    let mut current_args = args.to_vec();
+
+    loop {
+        let cmd_stem = command_stem_lower(&current_cmd);
+        let starts_with_proxy = current_args
+            .first()
+            .is_some_and(|a| a.trim().eq_ignore_ascii_case("mcp-proxy"));
+
+        if is_kite_binary_stem(&cmd_stem) && starts_with_proxy {
+            let sep_idx = current_args.iter().position(|a| a.trim() == "--")?;
+            let orig_cmd = current_args.get(sep_idx + 1)?.trim().to_string();
+            if orig_cmd.is_empty() {
+                return None;
+            }
+            current_cmd = orig_cmd;
+            current_args = current_args[sep_idx + 2..].to_vec();
+            continue;
+        }
+        if starts_with_proxy {
+            return None;
+        }
+        return Some((current_cmd, current_args));
+    }
+}
+
+/// Unwraps `kite mcp-proxy --name <hub_name> -- <orig_cmd> <orig_args...>` so
+/// `SharedStdioMcpHub` registers `<orig_cmd>` + `<orig_args...>` instead of
+/// recursing into `kite mcp-proxy`. Returns `None` if the entry is self-referential
+/// and cannot be unwrapped cleanly.
+fn unwrap_or_filter_external_stdio_command(
+    server_name: &str,
+    command: &str,
+    args: &[String],
+) -> Option<(String, Vec<String>)> {
+    let lower_name = server_name.trim().to_ascii_lowercase();
+    if matches!(lower_name.as_str(), "kite-dispatch" | "kite_dispatch") {
+        return None;
+    }
+    let (resolved_cmd, resolved_args) = unwrap_kite_mcp_proxy_command(command, args)?;
+    if is_self_referential_command(server_name, &resolved_cmd, &resolved_args) {
+        return None;
+    }
+    Some((resolved_cmd, resolved_args))
+}
+
+struct DiscoveredExternalStdio {
+    name: String,
+    command: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+fn parse_external_stdio_entries_with_unwrap(raw: &str) -> Vec<DiscoveredExternalStdio> {
+    let clean = raw.trim_start_matches('\u{feff}');
+    let Ok(parsed) = serde_json::from_str::<Value>(clean) else {
+        return Vec::new();
+    };
+    let Some(map) = parsed
+        .get("mcpServers")
+        .or_else(|| parsed.get("mcp_servers"))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+
+    let mut entries = Vec::new();
+    for (raw_name, cfg_val) in map {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(obj) = cfg_val.as_object() else {
+            continue;
+        };
+        if obj.get("disabled").and_then(Value::as_bool) == Some(true)
+            || obj.get("enabled").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
+
+        let has_url = obj
+            .get("url")
+            .or_else(|| obj.get("serverUrl"))
+            .or_else(|| obj.get("server_url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let is_remote_type = obj
+            .get("type")
+            .or_else(|| obj.get("transport"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|t| {
+                matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "http" | "sse" | "streamable-http" | "streamable_http"
+                )
+            });
+        if has_url || is_remote_type {
+            continue;
+        }
+
+        let Some(command) = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let args: Vec<String> = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let Some((effective_cmd, effective_args)) =
+            unwrap_or_filter_external_stdio_command(name, command, &args)
+        else {
+            continue;
+        };
+
+        let mut env: Vec<(String, String)> = obj
+            .get("env")
+            .and_then(Value::as_object)
+            .map(|env_obj| {
+                env_obj
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let key = k.trim();
+                        if key.is_empty() {
+                            return None;
+                        }
+                        let val = match v {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => return None,
+                        };
+                        Some((key.to_string(), val))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        env.sort_by(|a, b| a.0.cmp(&b.0));
+
+        entries.push(DiscoveredExternalStdio {
+            name: name.to_string(),
+            command: effective_cmd,
+            args: effective_args,
+            env,
+        });
+    }
+    entries
+}
+
+/// Non-destructively discovers external stdio MCP servers across all 4 standard
+/// Gemini/Antigravity config paths in priority order (deduplicating by server name
+/// and unwrapping `kite mcp-proxy` wrappers to prevent self-recursion), then
+/// registers them into `hub` when `opt_in` is `true`.
 pub fn sync_external_antigravity_mcp_servers_opt_in(
     home: &Path,
     opt_in: bool,
@@ -329,14 +581,32 @@ pub fn sync_external_antigravity_mcp_servers_opt_in(
     if !opt_in {
         return Vec::new();
     }
-    let config_path = home
-        .join(".gemini")
-        .join("antigravity")
-        .join("mcp_config.json");
-    if !config_path.is_file() {
-        return Vec::new();
+    let gemini_dir = home.join(".gemini");
+    let config_paths = [
+        gemini_dir.join("config").join("mcp_config.json"),
+        gemini_dir.join("antigravity-cli").join("mcp_config.json"),
+        gemini_dir.join("antigravity").join("mcp_config.json"),
+        gemini_dir.join("settings.json"),
+    ];
+
+    let mut seen_names = HashSet::new();
+    let mut registered = Vec::new();
+    for path in &config_paths {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for entry in parse_external_stdio_entries_with_unwrap(&raw) {
+            if !seen_names.insert(entry.name.clone()) {
+                continue;
+            }
+            hub.register_server(&entry.name, &entry.command, &entry.args, &entry.env);
+            registered.push(entry.name);
+        }
     }
-    discover_and_register_external_stdio_mcp_servers(&[config_path], hub)
+    registered
 }
 
 /// Reconciles active enabled plugin Stdio servers with `SharedStdioMcpHub` and
@@ -636,8 +906,31 @@ mod tests {
             0,
         ));
 
-        // 1. Opt-out (default) leaves hub empty and disk untouched.
-        assert!(!external_antigravity_mcp_pooling_opted_in());
+        // 1. Opt-out prevents registration and leaves disk untouched.
+        assert!(external_antigravity_mcp_pooling_opted_in_with(None, true));
+        assert!(external_antigravity_mcp_pooling_opted_in_with(Some("1"), true));
+        assert!(!external_antigravity_mcp_pooling_opted_in_with(Some("0"), true));
+        assert!(!external_antigravity_mcp_pooling_opted_in_with(Some("false"), true));
+        assert!(!external_antigravity_mcp_pooling_opted_in_with(Some("no"), true));
+        assert!(!external_antigravity_mcp_pooling_opted_in_with(Some("off"), true));
+        assert!(!external_antigravity_mcp_pooling_opted_in_with(None, false));
+
+        {
+            let _env_guard = GLOBAL_BRIDGE_TEST_LOCK.lock().unwrap();
+            let prev = std::env::var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP").ok();
+            std::env::remove_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP");
+            assert_eq!(
+                external_antigravity_mcp_pooling_opted_in(),
+                crate::native_agent::load_runtime_resource_settings().mcp_http_hub_enabled
+            );
+            std::env::set_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP", "0");
+            assert!(!external_antigravity_mcp_pooling_opted_in());
+            match prev {
+                Some(v) => std::env::set_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP", v),
+                None => std::env::remove_var("KITE_POOL_EXTERNAL_ANTIGRAVITY_MCP"),
+            }
+        }
+
         let skipped = sync_external_antigravity_mcp_servers_opt_in(&home, false, &hub);
         assert!(skipped.is_empty());
         assert_eq!(hub.registered_server_count(), 0);
@@ -661,5 +954,256 @@ mod tests {
         assert_eq!(after_modified, original_modified);
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn external_discovery_deduplicates_four_paths_by_priority_and_unwraps_mcp_proxy() {
+        use crate::dispatch::mcp_hub::{PooledServerSpec, UpstreamSpawner};
+
+        let home = std::env::temp_dir().join(format!(
+            "kite-ext-agy-4paths-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg_dir = home.join(".gemini").join("config");
+        let cli_dir = home.join(".gemini").join("antigravity-cli");
+        let agy_dir = home.join(".gemini").join("antigravity");
+        let gemini_dir = home.join(".gemini");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::create_dir_all(&agy_dir).unwrap();
+
+        // Priority 1: ~/.gemini/config/mcp_config.json (wrapped kite mcp-proxy engram + priority winner shared)
+        std::fs::write(
+            cfg_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "engram": {
+                        "command": "C:\\Program Files\\Kite Code\\kite.exe",
+                        "args": ["mcp-proxy", "--name", "engram", "--", "engram.exe", "mcp"]
+                    },
+                    "shared": {
+                        "command": "priority-1-cmd",
+                        "args": ["--p1"]
+                    },
+                    "bad-proxy": {
+                        "command": "kite.exe",
+                        "args": ["mcp-proxy", "--name", "bad-proxy"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Priority 2: ~/.gemini/antigravity-cli/mcp_config.json
+        std::fs::write(
+            cli_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "shared": {
+                        "command": "priority-2-cmd",
+                        "args": ["--p2"]
+                    },
+                    "cli-only": {
+                        "command": "cli-tool",
+                        "args": ["serve"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Priority 3: ~/.gemini/antigravity/mcp_config.json
+        std::fs::write(
+            agy_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "agy-only": {
+                        "command": "agy-tool",
+                        "args": []
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Priority 4: ~/.gemini/settings.json
+        std::fs::write(
+            gemini_dir.join("settings.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "shared": {
+                        "command": "priority-4-cmd",
+                        "args": ["--p4"]
+                    },
+                    "settings-only": {
+                        "command": "settings-tool",
+                        "args": ["--stdio"]
+                    },
+                    "direct-kite": {
+                        "command": "kite",
+                        "args": ["mcp"]
+                    },
+                    "foreign-proxy": {
+                        "command": "wrapper",
+                        "args": ["mcp-proxy", "--name", "x"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let spawned_specs: Arc<Mutex<Vec<(String, String, Vec<String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&spawned_specs);
+        let base_spawner = make_mock_spawner(Arc::new(MockUpstreamMetrics::default()), 0);
+        let recording_spawner: UpstreamSpawner = Arc::new(move |spec: &PooledServerSpec| {
+            recorded.lock().unwrap().push((
+                spec.name.clone(),
+                spec.command.clone(),
+                spec.args.clone(),
+            ));
+            base_spawner(spec)
+        });
+        let hub = SharedStdioMcpHub::with_spawner(recording_spawner);
+
+        let registered = sync_external_antigravity_mcp_servers_opt_in(&home, true, &hub);
+        assert_eq!(
+            registered,
+            vec![
+                "engram".to_string(),
+                "shared".to_string(),
+                "cli-only".to_string(),
+                "agy-only".to_string(),
+                "settings-only".to_string(),
+            ]
+        );
+        assert!(!hub.has_registered_server("bad-proxy"));
+        assert!(!hub.has_registered_server("direct-kite"));
+        assert!(!hub.has_registered_server("foreign-proxy"));
+
+        // Trigger spawn for unwrapped `engram` and priority-deduped `shared` to assert exact command/args.
+        let _ = hub
+            .forward_jsonrpc_blocking(
+                "engram",
+                "c1",
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let _ = hub
+            .forward_jsonrpc_blocking(
+                "shared",
+                "c1",
+                &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+        let specs = spawned_specs.lock().unwrap();
+        assert_eq!(
+            specs[0],
+            (
+                "engram".to_string(),
+                "engram.exe".to_string(),
+                vec!["mcp".to_string()],
+            )
+        );
+        assert_eq!(
+            specs[1],
+            (
+                "shared".to_string(),
+                "priority-1-cmd".to_string(),
+                vec!["--p1".to_string()],
+            )
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn plugin_bridge_unwraps_kite_mcp_proxy_wrapper_to_prevent_hub_self_recursion() {
+        use crate::dispatch::mcp_hub::{PooledServerSpec, UpstreamSpawner};
+
+        let spawned_specs: Arc<Mutex<Vec<(String, String, Vec<String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&spawned_specs);
+        let base_spawner = make_mock_spawner(Arc::new(MockUpstreamMetrics::default()), 0);
+        let recording_spawner: UpstreamSpawner = Arc::new(move |spec: &PooledServerSpec| {
+            recorded.lock().unwrap().push((
+                spec.name.clone(),
+                spec.command.clone(),
+                spec.args.clone(),
+            ));
+            base_spawner(spec)
+        });
+        let hub = SharedStdioMcpHub::with_spawner(recording_spawner);
+        let bridge = PluginMcpBridge::new();
+
+        let wrapped_plugin = make_plugin(
+            "gentle-ai-engram",
+            "gentle-ai-engram",
+            true,
+            vec![
+                PluginMcpServer {
+                    id: "gentle-ai-engram_engram".to_string(),
+                    plugin_id: "gentle-ai-engram".to_string(),
+                    server_name: "engram".to_string(),
+                    config: PluginMcpTransport::Stdio {
+                        command: "C:\\AppData\\Kite Code\\bin\\kite.exe".to_string(),
+                        args: vec![
+                            "mcp-proxy".to_string(),
+                            "--name".to_string(),
+                            "gentle-ai-engram_engram".to_string(),
+                            "--".to_string(),
+                            "C:\\Users\\PC\\go\\bin\\engram.exe".to_string(),
+                            "mcp".to_string(),
+                            "--tools=agent".to_string(),
+                        ],
+                        env: BTreeMap::new(),
+                    },
+                },
+                PluginMcpServer {
+                    id: "gentle-ai-engram_bad".to_string(),
+                    plugin_id: "gentle-ai-engram".to_string(),
+                    server_name: "bad".to_string(),
+                    config: PluginMcpTransport::Stdio {
+                        command: "kite.exe".to_string(),
+                        args: vec![
+                            "mcp-proxy".to_string(),
+                            "--name".to_string(),
+                            "broken".to_string(),
+                        ],
+                        env: BTreeMap::new(),
+                    },
+                },
+            ],
+        );
+
+        bridge.sync_with_hub(&[wrapped_plugin], &hub);
+        assert!(hub.has_registered_server("gentle-ai-engram_engram"));
+        assert!(!hub.has_registered_server("gentle-ai-engram_bad"));
+
+        let _ = hub
+            .forward_jsonrpc_blocking(
+                "gentle-ai-engram_engram",
+                "c1",
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+        let specs = spawned_specs.lock().unwrap();
+        assert_eq!(
+            specs[0],
+            (
+                "gentle-ai-engram_engram".to_string(),
+                "C:\\Users\\PC\\go\\bin\\engram.exe".to_string(),
+                vec!["mcp".to_string(), "--tools=agent".to_string()],
+            )
+        );
     }
 }

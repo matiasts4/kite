@@ -51,6 +51,10 @@ fn collect_wait_matches(
     caller_name: &str,
     since: u64,
     mentions_only: bool,
+    wait_for: &[String],
+    until: Option<&str>,
+    channel: Option<&str>,
+    is_timeout: bool,
 ) -> Option<(String, u64)> {
     let caller_member = if caller_name != "coordinator" {
         state
@@ -62,12 +66,21 @@ fn collect_wait_matches(
         None
     };
 
+    let ch_filter = channel
+        .map(|c| c.trim().trim_start_matches('#').to_ascii_lowercase())
+        .filter(|c| !c.is_empty() && c != "*");
+
     let matched: Vec<&SwarmBoardPost> = state
         .posts
         .iter()
         .filter(|p| {
             if p.seq <= since {
                 return false;
+            }
+            if let Some(ref ch) = ch_filter {
+                if !p.channel.eq_ignore_ascii_case(ch) {
+                    return false;
+                }
             }
             if !mentions_only {
                 return true;
@@ -82,15 +95,135 @@ fn collect_wait_matches(
         })
         .collect();
 
-    if matched.is_empty() {
-        None
-    } else {
+    let norm_wait_for: Vec<String> = wait_for
+        .iter()
+        .map(|w| w.trim().trim_start_matches('@').to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let until_norm = until.map(|u| u.trim().to_ascii_lowercase());
+    let until_all_settled = matches!(
+        until_norm.as_deref(),
+        Some("all_settled" | "all-settled")
+    );
+    let barrier_active = until_all_settled || !norm_wait_for.is_empty();
+
+    if !barrier_active {
+        if matched.is_empty() {
+            return None;
+        }
         let head = matched.iter().map(|p| p.seq).max().unwrap_or(since);
-        Some((
+        return Some((
             format!("{}\n---\n{}", format_posts(&matched), format_status(state)),
             head,
-        ))
+        ));
     }
+
+    let targets: Vec<Option<&SwarmMember>> = if !norm_wait_for.is_empty() {
+        norm_wait_for
+            .iter()
+            .map(|name| {
+                state
+                    .members
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(name))
+            })
+            .collect()
+    } else {
+        state
+            .members
+            .iter()
+            .filter(|m| !m.state.eq_ignore_ascii_case("killed"))
+            .map(Some)
+            .collect()
+    };
+
+    let since_ts_ms: Option<i64> = if since > 0 {
+        state
+            .posts
+            .iter()
+            .find(|p| p.seq == since)
+            .map(|p| p.created_at_unix_ms)
+            .or_else(|| {
+                state
+                    .posts
+                    .iter()
+                    .filter(|p| p.seq <= since)
+                    .map(|p| p.created_at_unix_ms)
+                    .max()
+            })
+    } else {
+        None
+    };
+
+    let any_blocker_member = targets.iter().flatten().any(|m| {
+        m.state.eq_ignore_ascii_case("stopped")
+            && m.failure_message
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && since_ts_ms.is_none_or(|cut| m.last_active_unix_ms.is_none_or(|ts| ts >= cut))
+    });
+    let any_blocker_post = matched.iter().any(|p| {
+        let lower = p.text.to_ascii_lowercase();
+        let is_blocker = lower.contains("[blocked]") || lower.contains("[stall]");
+        if !is_blocker {
+            return false;
+        }
+        if norm_wait_for.is_empty() {
+            true
+        } else {
+            norm_wait_for
+                .iter()
+                .any(|w| p.author.eq_ignore_ascii_case(w))
+        }
+    });
+
+    let all_targets_settled_or_posted = !targets.is_empty()
+        && targets.iter().all(|opt_m| {
+            let Some(m) = opt_m else {
+                return false;
+            };
+            !m.state.eq_ignore_ascii_case("working")
+                || matched
+                    .iter()
+                    .any(|p| p.author.eq_ignore_ascii_case(&m.name))
+        });
+    let all_targets_already_non_working = !targets.is_empty()
+        && targets
+            .iter()
+            .all(|opt_m| opt_m.is_some_and(|m| !m.state.eq_ignore_ascii_case("working")));
+
+    let barrier_ready = any_blocker_member
+        || any_blocker_post
+        || (all_targets_settled_or_posted
+            && (!matched.is_empty() || all_targets_already_non_working))
+        || (targets.is_empty() && !matched.is_empty());
+
+    if barrier_ready {
+        let head = matched.iter().map(|p| p.seq).max().unwrap_or(since);
+        let body = if matched.is_empty() {
+            format!(
+                "(all targeted workers settled; no new posts > #{since})\n---\n{}",
+                format_status(state)
+            )
+        } else {
+            format!("{}\n---\n{}", format_posts(&matched), format_status(state))
+        };
+        return Some((body, head));
+    }
+
+    if is_timeout && !matched.is_empty() {
+        let head = matched.iter().map(|p| p.seq).max().unwrap_or(since);
+        return Some((
+            format!(
+                "(barrier wait timeout; partial wave posts > #{since})\n{}\n---\n{}",
+                format_posts(&matched),
+                format_status(state)
+            ),
+            head,
+        ));
+    }
+
+    None
 }
 
 fn ack_coordinator_wait_hit(
@@ -113,22 +246,57 @@ pub fn execute_swarm_wait(
     mentions_only: bool,
     timeout_ms: u64,
 ) -> Result<String, DispatchError> {
-    let channel = wait_channel_for(coord_tid);
-    let mut wait_guard = Some(CoordinatorWaitGuard::enter(&channel, caller_name));
+    execute_swarm_wait_with_options(
+        coord_tid,
+        caller_name,
+        since,
+        mentions_only,
+        timeout_ms,
+        &[],
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_swarm_wait_with_options(
+    coord_tid: &str,
+    caller_name: &str,
+    since: u64,
+    mentions_only: bool,
+    timeout_ms: u64,
+    wait_for: &[String],
+    until: Option<&str>,
+    channel: Option<&str>,
+) -> Result<String, DispatchError> {
+    let channel_hub = wait_channel_for(coord_tid);
+    let mut wait_guard = Some(CoordinatorWaitGuard::enter(&channel_hub, caller_name));
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 
     loop {
         let observed_gen = {
-            let gen_guard = channel.condvar.0.lock().unwrap_or_else(|e| e.into_inner());
+            let gen_guard = channel_hub
+                .condvar
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             *gen_guard
         };
         {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
             let (mut state, path) = load_swarm_state(coord_tid, None);
-            if let Some((output, head)) =
-                collect_wait_matches(&state, caller_name, since, mentions_only)
-            {
+            if let Some((output, head)) = collect_wait_matches(
+                &state,
+                caller_name,
+                since,
+                mentions_only,
+                wait_for,
+                until,
+                channel,
+                false,
+            ) {
                 ack_coordinator_wait_hit(coord_tid, caller_name, &path, &mut state, head);
+                drop(wait_guard.take());
                 return Ok(output);
             }
         }
@@ -136,10 +304,18 @@ pub fn execute_swarm_wait(
         if now >= deadline {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
             let (mut state, path) = load_swarm_state(coord_tid, None);
-            if let Some((output, head)) =
-                collect_wait_matches(&state, caller_name, since, mentions_only)
-            {
+            if let Some((output, head)) = collect_wait_matches(
+                &state,
+                caller_name,
+                since,
+                mentions_only,
+                wait_for,
+                until,
+                channel,
+                true,
+            ) {
                 ack_coordinator_wait_hit(coord_tid, caller_name, &path, &mut state, head);
+                drop(wait_guard.take());
                 return Ok(output);
             }
             // Drop waiter guard under swarm_state_lock so no post can observe waiters > 0 after timeout.
@@ -151,9 +327,13 @@ pub fn execute_swarm_wait(
             ));
         }
         let remaining = deadline.saturating_duration_since(now);
-        let gen_guard = channel.condvar.0.lock().unwrap_or_else(|e| e.into_inner());
+        let gen_guard = channel_hub
+            .condvar
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if *gen_guard == observed_gen {
-            let _ = channel
+            let _ = channel_hub
                 .condvar
                 .1
                 .wait_timeout(gen_guard, remaining)
@@ -168,22 +348,52 @@ pub async fn wait_swarm_async(
     mentions_only: bool,
     timeout_ms: u64,
 ) -> Result<String, DispatchError> {
+    wait_swarm_async_with_options(
+        from_address,
+        since,
+        mentions_only,
+        timeout_ms,
+        &[],
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn wait_swarm_async_with_options(
+    from_address: &str,
+    since: u64,
+    mentions_only: bool,
+    timeout_ms: u64,
+    wait_for: &[String],
+    until: Option<&str>,
+    channel: Option<&str>,
+) -> Result<String, DispatchError> {
     let (coord_tid, caller_name) = resolve_caller_scope(from_address)?;
-    let channel = wait_channel_for(&coord_tid);
-    let mut wait_guard = Some(CoordinatorWaitGuard::enter(&channel, &caller_name));
+    let channel_hub = wait_channel_for(&coord_tid);
+    let mut wait_guard = Some(CoordinatorWaitGuard::enter(&channel_hub, &caller_name));
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
 
     loop {
-        let notified = channel.notify.notified();
+        let notified = channel_hub.notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
         {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
             let (mut state, path) = load_swarm_state(&coord_tid, None);
-            if let Some((output, head)) =
-                collect_wait_matches(&state, &caller_name, since, mentions_only)
-            {
+            if let Some((output, head)) = collect_wait_matches(
+                &state,
+                &caller_name,
+                since,
+                mentions_only,
+                wait_for,
+                until,
+                channel,
+                false,
+            ) {
                 ack_coordinator_wait_hit(&coord_tid, &caller_name, &path, &mut state, head);
+                drop(wait_guard.take());
                 return Ok(output);
             }
         }
@@ -191,10 +401,18 @@ pub async fn wait_swarm_async(
         if now >= deadline {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
             let (mut state, path) = load_swarm_state(&coord_tid, None);
-            if let Some((output, head)) =
-                collect_wait_matches(&state, &caller_name, since, mentions_only)
-            {
+            if let Some((output, head)) = collect_wait_matches(
+                &state,
+                &caller_name,
+                since,
+                mentions_only,
+                wait_for,
+                until,
+                channel,
+                true,
+            ) {
                 ack_coordinator_wait_hit(&coord_tid, &caller_name, &path, &mut state, head);
+                drop(wait_guard.take());
                 return Ok(output);
             }
             drop(wait_guard.take());

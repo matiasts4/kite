@@ -19,10 +19,10 @@ use crate::chat::subagents::{
 };
 use crate::chat::threads::blank_thread;
 use crate::chat::threads::touch;
-use crate::chat::utils::now_ms;
+use crate::chat::utils::{chat_log, now_ms};
 use crate::dispatch::cli::{SwarmChannelAction, SwarmCommand};
 use crate::dispatch::types::DispatchError;
-use crate::persist::{persist, roaming_app_dir, threads, workspace_path};
+use crate::persist::{persist_async, roaming_app_dir, threads, workspace_path};
 
 pub type SwarmTurnLauncher<'a> = &'a dyn Fn(&str, &str) -> Result<(), String>;
 
@@ -315,6 +315,14 @@ pub(super) fn resolve_caller_scope(from_address: &str) -> Result<(String, String
     if raw.is_empty() {
         return Err(DispatchError::BadArgs);
     }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("sessiondock-")
+        || lower.starts_with("pty:")
+        || lower.starts_with("term-")
+        || lower.starts_with("terminal:")
+    {
+        return Err(DispatchError::UnknownAddress);
+    }
     if let Ok(all) = threads().lock() {
         if let Some(caller_thread) = all
             .iter()
@@ -388,13 +396,224 @@ pub(super) fn load_swarm_state(coord_thread_id: &str, cwd: Option<&str>) -> (Swa
     (SwarmState::empty_for(coord_thread_id, coord_model), path)
 }
 
-pub(super) fn save_and_broadcast_swarm(coord_thread_id: &str, path: &Path, state: &mut SwarmState) {
-    state.system_attention = compute_system_attention(state, now_ms());
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+fn truncate_utf8_preview(text: &str, max_chars: usize) -> String {
+    let mut count = 0usize;
+    let mut end_byte = text.len();
+    for (idx, _) in text.char_indices() {
+        if count == max_chars {
+            end_byte = idx;
+            break;
+        }
+        count += 1;
     }
-    if let Ok(pretty) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(path, pretty);
+    if end_byte < text.len() {
+        format!("{}… [truncated]", &text[..end_byte])
+    } else {
+        text.to_string()
+    }
+}
+
+pub(super) fn synthesize_auto_overview(state: &SwarmState, now_unix_ms: i64) -> Value {
+    let as_of_seq = state.posts.iter().map(|p| p.seq).max().unwrap_or(0);
+    let active_members: Vec<&SwarmMember> = state
+        .members
+        .iter()
+        .filter(|m| !m.state.eq_ignore_ascii_case("killed"))
+        .collect();
+    let total = active_members.len();
+    let working_count = active_members
+        .iter()
+        .filter(|m| m.state.eq_ignore_ascii_case("working"))
+        .count();
+    let stopped_count = active_members
+        .iter()
+        .filter(|m| m.state.eq_ignore_ascii_case("stopped"))
+        .count();
+    let settled_count = total.saturating_sub(working_count);
+    let progress = if total == 0 {
+        0
+    } else {
+        (settled_count * 100) / total
+    };
+
+    let phase_name = if total == 0 {
+        "Initializing"
+    } else if stopped_count > 0 || !state.system_attention.is_empty() {
+        "Attention Needed"
+    } else if working_count > 0 {
+        "Executing"
+    } else {
+        "Completed"
+    };
+
+    let headline = if total == 0 {
+        format!("{} — waiting for workers", state.title)
+    } else if working_count == 0 && stopped_count == 0 {
+        format!("{} — all {} worker(s) settled", state.title, total)
+    } else {
+        format!(
+            "{} — {}/{} settled ({} active{})",
+            state.title,
+            settled_count,
+            total,
+            working_count,
+            if stopped_count > 0 {
+                format!(", {stopped_count} stopped")
+            } else {
+                String::new()
+            }
+        )
+    };
+
+    let attention: Vec<Value> = state
+        .system_attention
+        .iter()
+        .map(|item| {
+            let sev = if item.kind == "stuck" { "med" } else { "high" };
+            json!({
+                "id": item.id,
+                "kind": item.kind,
+                "severity": sev,
+                "title": item.text,
+                "why": item.detail,
+            })
+        })
+        .collect();
+
+    let workstreams: Vec<Value> = state
+        .members
+        .iter()
+        .map(|m| {
+            let ws_state = match m.state.to_ascii_lowercase().as_str() {
+                "working" => "active",
+                "stopped" => {
+                    if m.failure_message.is_some() {
+                        "failed"
+                    } else {
+                        "blocked"
+                    }
+                }
+                "waiting" | "killed" => "done",
+                _ => "queued",
+            };
+            let note = m
+                .failure_message
+                .as_deref()
+                .or(m.current_activity.as_deref())
+                .or(m.brief.as_deref())
+                .map(|s| truncate_utf8_preview(s.trim(), 160));
+            json!({
+                "id": format!("ws-{}", m.name),
+                "title": format!("@{} ({})", m.name, m.role),
+                "owners": [m.name],
+                "state": ws_state,
+                "note": note,
+            })
+        })
+        .collect();
+
+    let milestones: Vec<Value> = state
+        .posts
+        .iter()
+        .filter(|p| p.text.to_ascii_lowercase().contains("[done]"))
+        .rev()
+        .take(10)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|p| {
+            json!({
+                "id": format!("ms-{}", p.seq),
+                "text": format!("#{} @{}: {}", p.seq, p.author, truncate_utf8_preview(p.text.trim(), 200)),
+            })
+        })
+        .collect();
+
+    let mut risks: Vec<Value> = state
+        .posts
+        .iter()
+        .filter(|p| {
+            let lower = p.text.to_ascii_lowercase();
+            lower.contains("[stall]") || lower.contains("[blocked]")
+        })
+        .rev()
+        .take(10)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|p| {
+            json!({
+                "id": format!("risk-post-{}", p.seq),
+                "text": format!("#{} @{}: {}", p.seq, p.author, truncate_utf8_preview(p.text.trim(), 200)),
+            })
+        })
+        .collect();
+    for item in &state.system_attention {
+        if risks.len() >= 12 {
+            break;
+        }
+        risks.push(json!({
+            "id": format!("risk-{}", item.id),
+            "text": item.text,
+        }));
+    }
+
+    json!({
+        "version": 1,
+        "autoGenerated": true,
+        "as_of_seq": as_of_seq,
+        "updated_at": now_unix_ms.to_string(),
+        "headline": headline,
+        "phase": {
+            "name": phase_name,
+            "label": phase_name,
+            "progress": progress,
+            "index": settled_count,
+            "total": total,
+        },
+        "attention": attention,
+        "workstreams": workstreams,
+        "milestones": milestones,
+        "risks": risks,
+    })
+}
+
+pub(super) fn save_and_broadcast_swarm(coord_thread_id: &str, path: &Path, state: &mut SwarmState) {
+    let now = now_ms();
+    state.system_attention = compute_system_attention(state, now);
+    let should_auto_overview = !state.members.is_empty()
+        && (state.view_json.is_none()
+            || state
+                .view_json
+                .as_ref()
+                .and_then(|v| v.get("autoGenerated"))
+                .and_then(Value::as_bool)
+                == Some(true));
+    if should_auto_overview {
+        state.view_json = Some(synthesize_auto_overview(state, now));
+        state.view_updated_at_unix_ms = Some(now);
+    }
+
+    if let Some(parent) = path.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            chat_log(&format!(
+                "[swarm] failed to create dir {}: {err}",
+                parent.display()
+            ));
+        }
+    }
+    match serde_json::to_string_pretty(state) {
+        Ok(pretty) => {
+            if let Err(err) = fs::write(path, pretty) {
+                chat_log(&format!(
+                    "[swarm] failed to write {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+        Err(err) => {
+            chat_log(&format!("[swarm] failed to serialize swarm state: {err}"));
+        }
     }
     if let Ok(mut all) = threads().lock() {
         if let Some(coord) = all
@@ -406,7 +625,7 @@ pub(super) fn save_and_broadcast_swarm(coord_thread_id: &str, path: &Path, state
             touch(coord);
         }
     }
-    persist();
+    persist_async();
     emit_swarm_event(coord_thread_id, state);
     notify_swarm_waiters(coord_thread_id);
 }
@@ -457,7 +676,14 @@ pub(super) fn member_matches_post(member: &SwarmMember, post: &SwarmBoardPost) -
             }
             continue;
         }
-        if target == member_lower || member_lower.starts_with(&format!("{target}-")) {
+        if target == member_lower
+            || member_lower
+                .strip_prefix(target)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
+                })
+        {
             return true;
         }
     }
@@ -557,6 +783,7 @@ pub(super) fn build_worker_initial_prompt(
     member: &SwarmMember,
     brief_post: &SwarmBoardPost,
     role_instructions: Option<(&str, &str)>,
+    fork_digest: Option<&str>,
 ) -> String {
     let role_block = role_instructions
         .map(|(slug, body)| (slug.trim(), body.trim()))
@@ -565,19 +792,34 @@ pub(super) fn build_worker_initial_prompt(
         .unwrap_or_default();
     let system_role_block = match member.system_role.as_deref() {
         Some("narrator") => {
-            "System Role (`narrator`): Synthesize swarm activity into the Overview using `kite_swarm` with `action='view'` (`view_json`, optional `view_html` <= 64 KB) or `kite dispatch swarm view --json ...`. `view_json` must be a JSON object with `{version, as_of_seq, updated_at, headline, phase, attention, workstreams, milestones, risks, feedback_ack}`. Read board updates via `kite_swarm action='read'` and never spam `@all`.\n\n"
+            "System Role (`narrator`): Synthesize swarm activity into the Overview using MCP `kite_swarm` (`action: \"view\"`, `view_json`, optional `view_html` <= 64 KB). `view_json` must be a JSON object with `{version, as_of_seq, updated_at, headline, phase, attention, workstreams, milestones, risks, feedback_ack}`. Read board updates via `kite_swarm` (`action: \"read\"`) and never spam `@all`.\n\n"
         }
         Some("monitor") => {
-            "System Role (`monitor`): Watch worker health and `kite_swarm action='status'` / `read`. Only post `@coordinator [stall] ...` when a worker is genuinely stalled or blocked to break stalls; avoid spamming `@all`.\n\n"
+            "System Role (`monitor`): Watch worker health via `kite_swarm` (`action: \"status\"` / `\"read\"`). Only post `@coordinator [stall] ...` when a worker is genuinely stalled or blocked to break stalls; avoid spamming `@all`.\n\n"
         }
         _ => "",
     };
+    let read_only = crate::dispatch::role::is_read_only_role(&member.role)
+        || role_instructions.is_some_and(|(slug, _)| crate::dispatch::role::is_read_only_role(slug));
+    let read_only_block = if read_only {
+        "Read-Only Boundary: Do NOT edit, create, or delete workspace files.\n\n"
+    } else {
+        ""
+    };
+    let fork_block = fork_digest
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|digest| format!("Forked Context Digest:\n{digest}\n\n"))
+        .unwrap_or_default();
     format!(
         "[Swarm Assignment — \"{}\"]\n\
         Roster Handle: @{}\n\
         Subscribed Channels: {}\n\
-        Coordination Protocol: You belong to Swarm `{}`. Post progress, questions, blockers (`[stall]`), or completion (`[done]`) back to the board using `kite dispatch swarm post \"@coordinator ...\"` and read updates via `kite dispatch swarm read --since {}`.\n\n\
-        {}{}\
+        Coordination Protocol: You belong to Swarm `{}`.\n\
+        - Use MCP `kite_swarm` first: `action: \"post\"` with `message: \"@coordinator [done] ...\"` (or `[stall]` / `[blocked]`), and `action: \"read\"` with `since: {}`.\n\
+        - Keep board posts concise; put large outputs/dumps into `kite_ctx` (`action: \"share_put\"`) and post the `<<ccr:HASH>>` or key reference instead of wall-of-text logs.\n\
+        - Stop immediately after posting `@coordinator [done] ...` (do NOT poll `read`/`wait`).\n\n\
+        {}{}{}{}\
         Assignment Post #{} [#{}]:\n{}",
         state.title,
         member.name,
@@ -586,6 +828,8 @@ pub(super) fn build_worker_initial_prompt(
         brief_post.seq,
         role_block,
         system_role_block,
+        read_only_block,
+        fork_block,
         brief_post.seq,
         brief_post.channel,
         member.brief.as_deref().unwrap_or(&brief_post.text),
@@ -598,19 +842,31 @@ pub(super) fn build_worker_wakeup_prompt(title: &str, member: &SwarmMember, post
     let max_seq = posts.iter().map(|p| p.seq).max().unwrap_or(member.last_read_seq);
     format!(
         "[Swarm @mention Wakeup — \"{}\" | head #{}]\n\
-        You are @{}. New board messages woke you up. Reply on the board via `kite dispatch swarm post \"@coordinator ...\"` when finished or blocked.\n\n\
+        You are @{}. New board messages woke you up.\n\
+        - Reply concisely on the board via MCP `kite_swarm` (`action: \"post\"`, `message: \"@coordinator [done|stall] ...\"`), put large outputs into `kite_ctx` (`action: \"share_put\"`), and stop immediately when done.\n\n\
         Unread Board Posts:\n{}",
         title, max_seq, member.name, formatted
     )
 }
 
 pub(super) fn build_coordinator_wakeup_prompt(state: &SwarmState, posts: &[SwarmBoardPost]) -> String {
-    let refs: Vec<&SwarmBoardPost> = posts.iter().collect();
+    let preview_posts: Vec<SwarmBoardPost> = posts
+        .iter()
+        .map(|p| SwarmBoardPost {
+            seq: p.seq,
+            author: p.author.clone(),
+            channel: p.channel.clone(),
+            text: truncate_utf8_preview(&p.text, 4000),
+            mentions: p.mentions.clone(),
+            created_at_unix_ms: p.created_at_unix_ms,
+        })
+        .collect();
+    let refs: Vec<&SwarmBoardPost> = preview_posts.iter().collect();
     let formatted = format_posts(&refs);
     let max_seq = posts.iter().map(|p| p.seq).max().unwrap_or(state.last_coordinator_wake_seq);
     format!(
         "[Swarm Coordinator Wakeup — \"{}\" ({}) | head #{}]\n\
-        Workers posted new updates requiring coordinator attention. Review them, inspect worker output or diffs if needed, respond on the board (`kite dispatch swarm post ...`) or wait for further updates (`kite dispatch swarm wait --since {} --mentions-only`).\n\n\
+        Workers posted new updates requiring coordinator attention. Review them and use MCP `kite_swarm`: `action: \"post\"` to respond, `action: \"wait\"` (`since: {}`, `until: \"all_settled\"`) to await a wave, `action: \"merge\"` to harvest worktree edits, or `action: \"kill\"` when finished.\n\n\
         Unread Board Posts:\n{}\n\n\
         Swarm Status:\n{}",
         state.title,

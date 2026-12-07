@@ -421,6 +421,13 @@ pub async fn swarm_save_overview_from_ui(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
+pub async fn swarm_get_role_analytics(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || subagents_ui::swarm_get_role_analytics(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
+}
+
+#[tauri::command]
 pub async fn get_subagent_settings(request: Option<Value>) -> Value {
     tauri::async_runtime::spawn_blocking(move || subagents_ui::get_subagent_settings(request))
         .await

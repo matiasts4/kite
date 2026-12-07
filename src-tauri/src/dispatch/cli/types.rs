@@ -43,6 +43,9 @@ pub enum SwarmCommand {
         since: u64,
         mentions_only: bool,
         timeout_ms: u64,
+        wait_for: Vec<String>,
+        until: Option<String>,
+        channel: Option<String>,
     },
     Status,
     Model {
@@ -54,6 +57,14 @@ pub enum SwarmCommand {
     },
     Kill {
         name: String,
+    },
+    Merge {
+        name: String,
+        cleanup: bool,
+    },
+    Analytics {
+        min_count: Option<usize>,
+        json: bool,
     },
     Channel {
         action: SwarmChannelAction,

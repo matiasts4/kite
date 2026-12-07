@@ -457,6 +457,24 @@ pub fn swarm_save_overview_from_ui(request: Option<Value>) -> Value {
     }
 }
 
+pub fn swarm_get_role_analytics(request: Option<Value>) -> Value {
+    let req = body(&request);
+    let workspace_path = resolve_workspace_path_from_req(req);
+    let min_count = req
+        .and_then(|r| r.get("minCount").or_else(|| r.get("min_count")))
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).max(1))
+        .unwrap_or(2);
+    let analytics = crate::chat::swarm::telemetry::analyze_swarm_role_telemetry(
+        workspace_path.as_deref(),
+        min_count,
+    );
+    json!({
+        "ok": true,
+        "analytics": analytics,
+    })
+}
+
 fn resolve_workspace_path_from_req(req: Option<&Value>) -> Option<std::path::PathBuf> {
     let explicit = req
         .and_then(|r| r.get("workspacePath").or_else(|| r.get("workspace_path")))

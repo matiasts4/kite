@@ -7,7 +7,7 @@
 //! routes notifications (`session/update`, `session/request_permission`, etc.)
 //! by `sessionId` into per-session bounded event queues.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -134,6 +134,7 @@ fn is_per_thread_env_key(key: &str) -> bool {
         || key.eq_ignore_ascii_case("KITE_CONNECTION_ID")
         || key.eq_ignore_ascii_case("KITE_THREAD_MODE")
         || key.eq_ignore_ascii_case("KITE_MULTIPLEXED_DAEMON")
+        || key.eq_ignore_ascii_case("KITE_DAEMON_TIER")
         || key.eq_ignore_ascii_case("AGY_CLI_DISABLE_AUTO_UPDATE")
 }
 
@@ -281,6 +282,77 @@ fn extract_spec_env(extra_env: &[(String, String)], keys: &[&str]) -> Option<Str
     })
 }
 
+fn insert_enabled_mcp_server_names_from_file(
+    path: &Path,
+    plugin_dir_prefix: Option<&str>,
+    out: &mut HashSet<String>,
+) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return;
+    };
+    let Some(map) = parsed
+        .get("mcpServers")
+        .or_else(|| parsed.get("mcp_servers"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    for (raw_name, cfg_val) in map {
+        let clean = raw_name.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some(obj) = cfg_val.as_object() {
+            if obj.get("disabled").and_then(Value::as_bool) == Some(true)
+                || obj.get("enabled").and_then(Value::as_bool) == Some(false)
+            {
+                continue;
+            }
+        }
+        let lower = clean.to_ascii_lowercase();
+        if let Some(prefix) = plugin_dir_prefix.map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert(format!("{}_{}", prefix.to_ascii_lowercase(), lower));
+        }
+        out.insert(lower);
+    }
+}
+
+/// Collects lowercased MCP server names already configured on disk across
+/// Antigravity's global configs and installed plugins
+/// (`~/.gemini/config/mcp_config.json`, `~/.gemini/settings.json`,
+/// `~/.gemini/config/plugins/*/mcp_config.json`) so `session/new` / `session/load`
+/// does not double-register them via `/mcp/pool/<name>`.
+pub fn collect_configured_antigravity_mcp_names(home: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let gemini_dir = home.join(".gemini");
+    insert_enabled_mcp_server_names_from_file(
+        &gemini_dir.join("config").join("mcp_config.json"),
+        None,
+        &mut names,
+    );
+    insert_enabled_mcp_server_names_from_file(&gemini_dir.join("settings.json"), None, &mut names);
+
+    let plugins_dir = gemini_dir.join("config").join("plugins");
+    if let Ok(entries) = std::fs::read_dir(&plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            insert_enabled_mcp_server_names_from_file(
+                &path.join("mcp_config.json"),
+                Some(&dir_name),
+                &mut names,
+            );
+        }
+    }
+    names
+}
+
 /// Builds per-session `mcpServers` entries for `agy acp --stdio` `session/new` and
 /// `session/load` handshakes so shared daemons propagate per-thread headers
 /// (`X-Kite-Thread-Id`, `X-Kite-Agent-Id`, `X-Kite-Workspace-Id`, `X-Kite-Workspace-Path`,
@@ -291,6 +363,27 @@ pub fn build_agy_acp_session_mcp_servers(
     tier: DaemonTier,
     hub_endpoint: Option<(u16, String)>,
     pooled_servers: &[String],
+) -> Vec<Value> {
+    build_agy_acp_session_mcp_servers_excluding(
+        spec,
+        session_cwd,
+        tier,
+        hub_endpoint,
+        pooled_servers,
+        &HashSet::new(),
+    )
+}
+
+/// Variant of [`build_agy_acp_session_mcp_servers`] that omits `/mcp/pool/<name>`
+/// entries whose names are already present in `already_configured_names` (while
+/// always preserving the `kite-dispatch` HTTP entry with per-session headers).
+pub fn build_agy_acp_session_mcp_servers_excluding(
+    spec: &TransportSpec,
+    session_cwd: &str,
+    tier: DaemonTier,
+    hub_endpoint: Option<(u16, String)>,
+    pooled_servers: &[String],
+    already_configured_names: &HashSet<String>,
 ) -> Vec<Value> {
     let Some((port, token)) = hub_endpoint.filter(|(p, t)| *p > 0 && !t.trim().is_empty()) else {
         return Vec::new();
@@ -333,6 +426,9 @@ pub fn build_agy_acp_session_mcp_servers(
     {
         headers.push(json!({ "name": "X-Kite-Role", "value": role }));
     }
+    if let Some(swarm_member) = extract_spec_env(&spec.extra_env, &["KITE_SWARM_MEMBER"]) {
+        headers.push(json!({ "name": "X-Kite-Swarm-Member", "value": swarm_member }));
+    }
 
     let mut servers = vec![json!({
         "type": "http",
@@ -347,6 +443,9 @@ pub fn build_agy_acp_session_mcp_servers(
             if name.is_empty()
                 || name.eq_ignore_ascii_case("kite-dispatch")
                 || name.contains('/')
+                || already_configured_names
+                    .iter()
+                    .any(|cfg| cfg.eq_ignore_ascii_case(name))
             {
                 continue;
             }
@@ -967,6 +1066,23 @@ pub(crate) trait AgyAcpSpawner: Send + Sync + fmt::Debug {
     }
 }
 
+fn env_with_daemon_tier(
+    extra_env: &[(String, String)],
+    tier: DaemonTier,
+) -> Vec<(String, String)> {
+    let mut spawn_env: Vec<(String, String)> = extra_env
+        .iter()
+        .filter(|(k, _)| !k.trim().eq_ignore_ascii_case("KITE_DAEMON_TIER"))
+        .cloned()
+        .collect();
+    let tier_val = match tier {
+        DaemonTier::Full => "full",
+        DaemonTier::Slim => "slim",
+    };
+    spawn_env.push(("KITE_DAEMON_TIER".to_string(), tier_val.to_string()));
+    spawn_env
+}
+
 #[derive(Debug, Default)]
 struct RealAgyAcpSpawner;
 
@@ -997,11 +1113,12 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
             }
         }
         let args = agy_acp_args_for_tier(tier);
+        let spawn_env = env_with_daemon_tier(extra_env, tier);
         let mut child = spawn_streaming_with_owned_env_and_strips(
             program,
             args,
             cwd,
-            extra_env,
+            &spawn_env,
             &strip_keys,
         )
         .map_err(|error| {
@@ -2610,12 +2727,22 @@ impl SessionTransport for AgyAcpSessionHandle {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let session_mcp_servers = build_agy_acp_session_mcp_servers(
+        let already_configured = if cfg!(test) {
+            HashSet::new()
+        } else {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(PathBuf::from)
+                .map(|home| collect_configured_antigravity_mcp_names(&home))
+                .unwrap_or_default()
+        };
+        let session_mcp_servers = build_agy_acp_session_mcp_servers_excluding(
             spec,
             session_cwd,
             self.tier,
             crate::dispatch::mcp_http::active_mcp_http_hub_endpoint(),
             &crate::dispatch::mcp_hub::global_stdio_mcp_hub().registered_server_names(),
+            &already_configured,
         );
 
         let (session_id, mailbox, event_cv, open_response) = {
@@ -5207,6 +5334,7 @@ mod tests {
             ("KITE_AGENT_ID".to_string(), "ag-research-1".to_string()),
             ("KITE_WORKSPACE_ID".to_string(), "ws-alpha".to_string()),
             ("KITE_SUBAGENT_ROLE".to_string(), "research".to_string()),
+            ("KITE_SWARM_MEMBER".to_string(), "researcher-1".to_string()),
         ];
 
         assert!(build_agy_acp_session_mcp_servers(
@@ -5239,6 +5367,7 @@ mod tests {
         assert!(has_hdr("X-Kite-Workspace-Id", "ws-alpha"));
         assert!(has_hdr("X-Kite-Workspace-Path", "C:\\repo\\alpha"));
         assert!(has_hdr("X-Kite-Role", "research"));
+        assert!(has_hdr("X-Kite-Swarm-Member", "researcher-1"));
         assert_eq!(full_servers[1]["name"], "engram");
         assert_eq!(full_servers[1]["url"], "http://127.0.0.1:45210/mcp/pool/engram");
         assert_eq!(full_servers[2]["name"], "context7");
@@ -5253,5 +5382,111 @@ mod tests {
         );
         assert_eq!(slim_servers.len(), 1);
         assert_eq!(slim_servers[0]["name"], "kite-dispatch");
+    }
+
+    #[test]
+    fn daemon_tier_env_is_injected_without_breaking_pool_fingerprint_and_mcp_servers_deduplicate() {
+        assert_eq!(
+            compute_env_fingerprint(&[("KITE_DAEMON_TIER".into(), "slim".into())]),
+            "default"
+        );
+        assert_eq!(
+            compute_env_fingerprint(&[("KITE_DAEMON_TIER".into(), "full".into())]),
+            "default"
+        );
+        let full_env = env_with_daemon_tier(&[("FOO".into(), "bar".into())], DaemonTier::Full);
+        assert!(full_env.iter().any(|(k, v)| k == "KITE_DAEMON_TIER" && v == "full"));
+        let slim_env = env_with_daemon_tier(&full_env, DaemonTier::Slim);
+        assert_eq!(
+            slim_env
+                .iter()
+                .filter(|(k, _)| k == "KITE_DAEMON_TIER")
+                .collect::<Vec<_>>(),
+            vec![&("KITE_DAEMON_TIER".to_string(), "slim".to_string())]
+        );
+
+        let home = std::env::temp_dir().join(format!(
+            "kite-acp-dedup-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg_dir = home.join(".gemini").join("config");
+        let plugin_dir = cfg_dir.join("plugins").join("gentle-ai-engram");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "codegraph": { "command": "codegraph", "args": ["mcp"] },
+                    "disabled-srv": { "command": "x", "disabled": true }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".gemini").join("settings.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "context7": { "command": "npx", "args": ["-y", "@upstash/context7-mcp"] }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "engram": { "command": "engram", "args": ["mcp"] },
+                    "kite-dispatch": { "type": "http", "url": "http://127.0.0.1:45210/mcp" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let configured = collect_configured_antigravity_mcp_names(&home);
+        assert!(configured.contains("codegraph"));
+        assert!(configured.contains("context7"));
+        assert!(configured.contains("engram"));
+        assert!(configured.contains("gentle-ai-engram_engram"));
+        assert!(!configured.contains("disabled-srv"));
+
+        let mut s = spec_for("thr-dedup-1", None);
+        s.extra_env = vec![
+            ("KITE_AGENT_ID".to_string(), "ag-1".to_string()),
+            ("KITE_SUBAGENT_ROLE".to_string(), "coder".to_string()),
+        ];
+        let deduped = build_agy_acp_session_mcp_servers_excluding(
+            &s,
+            "C:\\repo\\kite",
+            DaemonTier::Full,
+            Some((45210, "hub-tok-xyz".to_string())),
+            &[
+                "kite-dispatch".to_string(),
+                "codegraph".to_string(),
+                "context7".to_string(),
+                "engram".to_string(),
+                "gentle-ai-engram_engram".to_string(),
+                "extra-only-in-hub".to_string(),
+                "disabled-srv".to_string(),
+            ],
+            &configured,
+        );
+
+        let names: Vec<&str> = deduped
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["kite-dispatch", "extra-only-in-hub", "disabled-srv"]);
+        let dispatch_hdrs = deduped[0]["headers"].as_array().unwrap();
+        assert!(dispatch_hdrs
+            .iter()
+            .any(|h| h["name"] == "X-Kite-Thread-Id" && h["value"] == "thr-dedup-1"));
+        assert!(dispatch_hdrs
+            .iter()
+            .any(|h| h["name"] == "X-Kite-Role" && h["value"] == "coder"));
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

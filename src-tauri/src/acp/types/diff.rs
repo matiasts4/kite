@@ -335,11 +335,114 @@ pub fn response_indicates_failure(
     false
 }
 
+fn match_fenced_opener(chars: &[char], line_start: usize) -> Option<(char, usize, usize)> {
+    let mut p = line_start;
+    while p < chars.len() && matches!(chars[p], ' ' | '\t') {
+        p += 1;
+    }
+    if p >= chars.len() || !matches!(chars[p], '`' | '~') {
+        return None;
+    }
+    let fence_char = chars[p];
+    let mut fence_len = 0;
+    while p + fence_len < chars.len() && chars[p + fence_len] == fence_char {
+        fence_len += 1;
+    }
+    if fence_len < 3 {
+        return None;
+    }
+    let mut line_end = p + fence_len;
+    while line_end < chars.len() && chars[line_end] != '\n' {
+        if fence_char == '`' && chars[line_end] == '`' {
+            // Backtick info strings cannot contain backticks; treat e.g. ```@foo``` as inline code.
+            return None;
+        }
+        line_end += 1;
+    }
+    let next_line = (line_end + 1).min(chars.len());
+    Some((fence_char, fence_len, next_line))
+}
+
+fn skip_fenced_block(chars: &[char], mut pos: usize, fence_char: char, fence_len: usize) -> usize {
+    while pos < chars.len() {
+        let mut p = pos;
+        while p < chars.len() && matches!(chars[p], ' ' | '\t') {
+            p += 1;
+        }
+        let mut count = 0;
+        while p + count < chars.len() && chars[p + count] == fence_char {
+            count += 1;
+        }
+        let mut line_end = p + count;
+        let mut trailing_ok = count >= fence_len;
+        while line_end < chars.len() && chars[line_end] != '\n' {
+            if !matches!(chars[line_end], ' ' | '\t' | '\r') {
+                trailing_ok = false;
+            }
+            line_end += 1;
+        }
+        let next_line = (line_end + 1).min(chars.len());
+        if trailing_ok {
+            return next_line;
+        }
+        pos = next_line;
+    }
+    chars.len()
+}
+
+fn find_inline_code_close(chars: &[char], after_open: usize, tick_len: usize) -> Option<usize> {
+    let mut j = after_open;
+    while j < chars.len() {
+        if chars[j] == '\n' {
+            let mut k = j + 1;
+            while k < chars.len() && matches!(chars[k], ' ' | '\t' | '\r') {
+                k += 1;
+            }
+            if k < chars.len() && chars[k] == '\n' {
+                return None;
+            }
+            j += 1;
+            continue;
+        }
+        if chars[j] == '`' {
+            let mut run = 0;
+            while j + run < chars.len() && chars[j + run] == '`' {
+                run += 1;
+            }
+            if run == tick_len {
+                return Some(j + run);
+            }
+            j += run;
+            continue;
+        }
+        j += 1;
+    }
+    None
+}
+
 pub fn extract_mentions(text: &str) -> Vec<String> {
     let mut mentions = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
+        if i == 0 || chars[i - 1] == '\n' {
+            if let Some((fence_char, fence_len, body_start)) = match_fenced_opener(&chars, i) {
+                i = skip_fenced_block(&chars, body_start, fence_char, fence_len);
+                continue;
+            }
+        }
+        if chars[i] == '`' {
+            let mut tick_len = 0;
+            while i + tick_len < chars.len() && chars[i + tick_len] == '`' {
+                tick_len += 1;
+            }
+            if let Some(close_end) = find_inline_code_close(&chars, i + tick_len, tick_len) {
+                i = close_end;
+            } else {
+                i += tick_len;
+            }
+            continue;
+        }
         if chars[i] == '@' {
             let prev_ok = i == 0 || !chars[i - 1].is_alphanumeric();
             if prev_ok && i + 1 < chars.len() {
@@ -366,5 +469,42 @@ pub fn extract_mentions(text: &str) -> Vec<String> {
         i += 1;
     }
     mentions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_mentions;
+
+    #[test]
+    fn extract_mentions_skips_inline_and_fenced_code() {
+        assert_eq!(extract_mentions("`@tracker`"), Vec::<String>::new());
+        assert_eq!(extract_mentions("``@tracker`` and ```@inline-block```"), Vec::<String>::new());
+
+        let fenced = "```rust\n// @hunter and @all\nlet s = \"@tracker\";\n```\n";
+        assert_eq!(extract_mentions(fenced), Vec::<String>::new());
+
+        let tilde_fenced = "~~~md\n@hunter-1\n~~~\nPing @sentinel\n";
+        assert_eq!(extract_mentions(tilde_fenced), vec!["@sentinel".to_string()]);
+
+        let mixed = "Hey @coordinator, avoid `@tracker-prompts` and review @#backend and @hunter-1 plus @all.\n```\n@ghost\n```\n";
+        assert_eq!(
+            extract_mentions(mixed),
+            vec![
+                "@coordinator".to_string(),
+                "@#backend".to_string(),
+                "@hunter-1".to_string(),
+                "@all".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_mentions_ignores_unmatched_backtick() {
+        let text = "stray ` backtick before @coordinator\n\nNext para @tracker";
+        assert_eq!(
+            extract_mentions(text),
+            vec!["@coordinator".to_string(), "@tracker".to_string()]
+        );
+    }
 }
 

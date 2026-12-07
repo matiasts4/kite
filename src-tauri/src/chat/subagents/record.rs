@@ -1095,54 +1095,87 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
                     } else {
                         Vec::new()
                     };
-                    for name in names {
-                        if let Some(existing) = state.members.iter_mut().find(|m| m.name == name) {
-                            if meta.model.is_some() {
-                                existing.model = meta.model.clone();
+                    let is_multi_batch = names.len() > 1;
+                    let item_failed = tool_item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| {
+                            matches!(s.trim().to_ascii_lowercase().as_str(), "failed" | "error")
+                        });
+                    if item_failed {
+                        state.members.retain(|m| {
+                            m.child_thread_id.is_some()
+                                || !names.iter().any(|n| m.name.eq_ignore_ascii_case(n))
+                        });
+                    } else {
+                        for name in names {
+                            if let Some(existing) = state.members.iter_mut().find(|m| m.name == name) {
+                                if existing.child_thread_id.is_none() {
+                                    if !is_multi_batch {
+                                        if meta.model.is_some() {
+                                            existing.model = meta.model.clone();
+                                        }
+                                        if meta.workspace_mode.is_some() {
+                                            existing.workspace_mode = meta.workspace_mode.clone();
+                                        }
+                                        if meta.brief.is_some() {
+                                            existing.brief = meta.brief.clone();
+                                        }
+                                    }
+                                }
+                                if existing.state == "stopped" {
+                                    existing.state = "waiting".to_string();
+                                }
+                                if !existing.channels.contains(&target_channel) {
+                                    existing.channels.push(target_channel.clone());
+                                }
+                            } else {
+                                let (role, brief) = if is_multi_batch {
+                                    (format!("@{name}"), None)
+                                } else {
+                                    let derived_role = meta
+                                        .brief
+                                        .as_deref()
+                                        .and_then(|b| b.lines().next())
+                                        .map(|l| l.trim().chars().take(72).collect::<String>())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| format!("@{name}"));
+                                    (derived_role, meta.brief.clone())
+                                };
+                                state.members.push(SwarmMember {
+                                    name,
+                                    role,
+                                    system_role: None,
+                                    provider: thread
+                                        .get("provider")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string),
+                                    model: if is_multi_batch { None } else { meta.model.clone() },
+                                    effort: None,
+                                    workspace_mode: if is_multi_batch {
+                                        None
+                                    } else {
+                                        meta.workspace_mode.clone()
+                                    },
+                                    state: "waiting".to_string(),
+                                    current_activity: None,
+                                    channels: vec![target_channel.clone()],
+                                    subagent_id: None,
+                                    child_thread_id: None,
+                                    brief,
+                                    last_read_seq: 0,
+                                    pending_wake: false,
+                                    last_active_unix_ms: Some(now),
+                                    failure_message: None,
+                                    failure_kind: None,
+                                    last_posted_seq: 0,
+                                    auto_failover_count: 0,
+                                    role_source: None,
+                                    pack_archetype: None,
+                                    daemon_tier: None,
+                                    spawned_at_unix_ms: Some(now),
+                                });
                             }
-                            if meta.workspace_mode.is_some() {
-                                existing.workspace_mode = meta.workspace_mode.clone();
-                            }
-                            if meta.brief.is_some() {
-                                existing.brief = meta.brief.clone();
-                            }
-                            if existing.state == "stopped" {
-                                existing.state = "waiting".to_string();
-                            }
-                            if !existing.channels.contains(&target_channel) {
-                                existing.channels.push(target_channel.clone());
-                            }
-                        } else {
-                            let role = meta
-                                .brief
-                                .as_deref()
-                                .and_then(|b| b.lines().next())
-                                .map(|l| l.trim().chars().take(72).collect::<String>())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| format!("@{name}"));
-                            state.members.push(SwarmMember {
-                                name,
-                                role,
-                                system_role: None,
-                                provider: thread
-                                    .get("provider")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string),
-                                model: meta.model.clone(),
-                                effort: None,
-                                workspace_mode: meta.workspace_mode.clone(),
-                                state: "waiting".to_string(),
-                                current_activity: None,
-                                channels: vec![target_channel.clone()],
-                                subagent_id: None,
-                                child_thread_id: None,
-                                brief: meta.brief.clone(),
-                                last_read_seq: 0,
-                                pending_wake: false,
-                                last_active_unix_ms: Some(now),
-                                failure_message: None,
-                                failure_kind: None,
-                            });
                         }
                     }
                 }
@@ -1299,6 +1332,155 @@ mod tests {
         }
         let state_k2 = record_swarm_tool_call(&tid_kite, &no_engine_item).expect("preserved kite state");
         assert_eq!(state_k2["engine"], "kite");
+    }
+
+    #[test]
+    fn record_swarm_tool_call_prevents_batch_brief_clobber_and_ghosts() {
+        let tid = format!("rec-batch-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = CleanupThread(tid.clone());
+
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(blank_thread(&tid, None, "Batch", "claude", None));
+        }
+
+        // 1. Failed/error add must not create ghost placeholder members.
+        for bad_status in ["failed", "error"] {
+            let failed_item = json!({
+                "id": format!("sw-fail-{bad_status}"),
+                "status": bad_status,
+                "swarmMeta": {
+                    "engine": "kite",
+                    "action": "add",
+                    "memberName": "ghost-worker",
+                    "brief": "Should not appear"
+                }
+            });
+            let st = record_swarm_tool_call(&tid, &failed_item).expect("state");
+            assert!(st["members"].as_array().unwrap().is_empty());
+        }
+
+        // 2. Multi-member batch must not copy member 0's brief or role onto members.
+        let batch_item = json!({
+            "id": "sw-batch-1",
+            "status": "completed",
+            "swarmMeta": {
+                "engine": "kite",
+                "action": "add",
+                "memberNames": ["tracker-1", "hunter-1"],
+                "brief": "Tracker brief that must not clobber hunter-1",
+                "model": "fast-model",
+                "workspaceMode": "share"
+            }
+        });
+        let st_batch = record_swarm_tool_call(&tid, &batch_item).expect("batch state");
+        let members = st_batch["members"].as_array().unwrap();
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0]["name"], "tracker-1");
+        assert_eq!(members[0]["role"], "@tracker-1");
+        assert!(members[0]["brief"].is_null());
+        assert_eq!(members[1]["name"], "hunter-1");
+        assert_eq!(members[1]["role"], "@hunter-1");
+        assert!(members[1]["brief"].is_null());
+
+        // 3. Authoritative real member (child_thread_id.is_some()) must never be overwritten.
+        {
+            let mut all = threads().lock().unwrap();
+            let t = all
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+                .unwrap();
+            let mut parsed: SwarmState = serde_json::from_value(t["swarmState"].clone()).unwrap();
+            parsed.members[1].child_thread_id = Some("child-hunter-1".to_string());
+            parsed.members[1].brief = Some("Authoritative hunter brief".to_string());
+            parsed.members[1].model = Some("authoritative-model".to_string());
+            parsed.members[1].workspace_mode = Some("branch".to_string());
+            t["swarmState"] = serde_json::to_value(parsed).unwrap();
+        }
+
+        let single_overwrite = json!({
+            "id": "sw-overwrite",
+            "status": "completed",
+            "swarmMeta": {
+                "engine": "kite",
+                "action": "add",
+                "memberName": "hunter-1",
+                "brief": "Stale stream brief",
+                "model": "stale-model",
+                "workspaceMode": "inherit"
+            }
+        });
+        let st_after = record_swarm_tool_call(&tid, &single_overwrite).expect("after state");
+        let hunter = st_after["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "hunter-1")
+            .unwrap();
+        assert_eq!(hunter["brief"], "Authoritative hunter brief");
+        assert_eq!(hunter["model"], "authoritative-model");
+        assert_eq!(hunter["workspaceMode"], "branch");
+    }
+
+    #[test]
+    fn record_swarm_tool_call_prunes_streaming_placeholder_when_add_fails() {
+        let tid = format!("rec-stream-fail-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = CleanupThread(tid.clone());
+
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(blank_thread(&tid, None, "Stream Fail", "claude", None));
+        }
+
+        // 1. Streaming "running" add creates a placeholder with child_thread_id = None.
+        let running_item = json!({
+            "id": "sw-stream-1",
+            "status": "running",
+            "swarmMeta": {
+                "engine": "kite",
+                "action": "add",
+                "memberName": "ghost-stream",
+                "brief": "Pending worker"
+            }
+        });
+        let st_running = record_swarm_tool_call(&tid, &running_item).expect("running state");
+        assert_eq!(st_running["members"].as_array().unwrap().len(), 1);
+        assert_eq!(st_running["members"][0]["name"], "ghost-stream");
+        assert!(st_running["members"][0]["childThreadId"].is_null());
+
+        // Seed a real member (child_thread_id = Some) to verify failed add leaves it untouched.
+        {
+            let mut all = threads().lock().unwrap();
+            let t = all
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+                .unwrap();
+            let mut parsed: SwarmState = serde_json::from_value(t["swarmState"].clone()).unwrap();
+            let mut real_member = parsed.members[0].clone();
+            real_member.name = "real-worker".to_string();
+            real_member.child_thread_id = Some("child-real-1".to_string());
+            real_member.state = "stopped".to_string();
+            parsed.members.push(real_member);
+            t["swarmState"] = serde_json::to_value(parsed).unwrap();
+        }
+
+        // 2. Follow-up "failed" update for the same add prunes the placeholder but keeps real-worker.
+        let failed_item = json!({
+            "id": "sw-stream-1",
+            "status": "failed",
+            "swarmMeta": {
+                "engine": "kite",
+                "action": "add",
+                "memberNames": ["ghost-stream", "real-worker"],
+                "brief": "Pending worker"
+            }
+        });
+        let st_failed = record_swarm_tool_call(&tid, &failed_item).expect("failed state");
+        let members = st_failed["members"].as_array().unwrap();
+        assert_eq!(members.len(), 1, "ghost placeholder must be pruned: {members:?}");
+        assert_eq!(members[0]["name"], "real-worker");
+        assert_eq!(members[0]["childThreadId"], "child-real-1");
+        assert_eq!(members[0]["state"], "stopped");
     }
 }
 

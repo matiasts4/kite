@@ -114,6 +114,123 @@ pub fn append_context_engine_env(
     }
 }
 
+pub(crate) fn append_subagent_role_env(
+    env: &mut Vec<(String, String)>,
+    subagent_role: Option<&str>,
+    swarm_member_name: Option<&str>,
+) {
+    if let Some(role) = subagent_role.map(str::trim).filter(|s| !s.is_empty()) {
+        upsert_env_var(env, "KITE_SUBAGENT_ROLE", role);
+    }
+    if let Some(member) = swarm_member_name.map(str::trim).filter(|s| !s.is_empty()) {
+        upsert_env_var(env, "KITE_SWARM_MEMBER", member);
+    }
+}
+
+fn set_env_if_unset_with<F>(
+    env: &mut Vec<(String, String)>,
+    key: &str,
+    value: &str,
+    proc_env: &F,
+) where
+    F: Fn(&str) -> Option<String>,
+{
+    let already_in_env = env
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty());
+    if already_in_env {
+        return;
+    }
+    if proc_env(key).is_some_and(|v| !v.trim().is_empty()) {
+        return;
+    }
+    upsert_env_var(env, key, value);
+}
+
+fn is_child_worker_thread(thread: &Value, env: &[(String, String)]) -> bool {
+    let has_str = |field: &str| {
+        thread
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    };
+    has_str("parentThreadId")
+        || has_str("subagentRole")
+        || has_str("swarmMemberName")
+        || thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
+        || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+        || env.iter().any(|(k, v)| {
+            (k.eq_ignore_ascii_case("KITE_SUBAGENT_ROLE")
+                || k.eq_ignore_ascii_case("KITE_SWARM_MEMBER"))
+                && !v.trim().is_empty()
+        })
+        || env
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("KITE_THREAD_MODE") && v.trim() == "1")
+        || std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1")
+}
+
+fn append_worktree_and_resource_caps_env_with<F>(
+    env: &mut Vec<(String, String)>,
+    cwd: Option<&Path>,
+    is_child_worker: bool,
+    proc_env: F,
+) where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(dir) = cwd.filter(|p| p.is_dir()) {
+        if let Some(repo_root) = crate::chat::subagents::resolve_canonical_git_repo_root(dir) {
+            if let Some(target_dir) =
+                crate::chat::subagents::resolve_shared_cargo_target_dir(&repo_root)
+            {
+                let target_str = target_dir.to_string_lossy().to_string();
+                set_env_if_unset_with(env, "CARGO_TARGET_DIR", &target_str, &proc_env);
+            }
+        }
+    }
+    if is_child_worker {
+        set_env_if_unset_with(env, "CARGO_BUILD_JOBS", "2", &proc_env);
+        set_env_if_unset_with(env, "RAYON_NUM_THREADS", "2", &proc_env);
+        set_env_if_unset_with(env, "VITEST_MAX_WORKERS", "1", &proc_env);
+        set_env_if_unset_with(env, "NODE_OPTIONS", "--max-old-space-size=2048", &proc_env);
+    }
+}
+
+/// Injects shared `CARGO_TARGET_DIR` (resolved from canonical main repo root) and child worker
+/// concurrency/memory caps when not already explicitly configured.
+pub(crate) fn append_worktree_and_resource_caps_env(
+    env: &mut Vec<(String, String)>,
+    cwd: Option<&Path>,
+    is_child_worker: bool,
+) {
+    append_worktree_and_resource_caps_env_with(env, cwd, is_child_worker, |k| {
+        std::env::var(k).ok()
+    });
+}
+
+pub(crate) fn should_use_slim_plugin_context(thread: &Value, provider: &str) -> bool {
+    let is_slim_tier = thread
+        .get("daemonTier")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|t| t.eq_ignore_ascii_case("slim"));
+    if is_slim_tier {
+        return true;
+    }
+    let is_ephemeral_subagent = thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
+        || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+        || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+        || thread
+            .get("swarmMemberName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+    let is_antigravity =
+        provider.eq_ignore_ascii_case("antigravity") || provider.eq_ignore_ascii_case("agy");
+    is_ephemeral_subagent && is_antigravity
+}
+
 pub fn build_thread_dispatch_env(
     thread_id: &str,
     workspace_id: Option<&str>,
@@ -260,6 +377,8 @@ pub fn build_thread_dispatch_env_for_agent(
     {
         upsert_env_var(&mut env, "KITE_ACTIVE_SIDECARS_JSON", &sidecars_json);
     }
+    let is_thread_mode = std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1");
+    append_worktree_and_resource_caps_env(&mut env, ws_dir.as_deref(), is_thread_mode);
     env
 }
 
@@ -629,7 +748,14 @@ pub fn launch_provider(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let swarm_member_name = thread
+        .get("swarmMemberName")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let resolved_agent_name = subagent_role
+        .clone()
         .or_else(|| agent.clone().filter(|s| !s.trim().is_empty()))
         .or_else(|| profile_id.clone().filter(|s| !s.trim().is_empty()))
         .or_else(|| Some(provider.clone()));
@@ -699,10 +825,17 @@ pub fn launch_provider(
                     .as_deref()
                     .map(crate::agent_mind::memory::compile_agent_instructions)
             });
-        let plugin_ctx = crate::plugin_runtime::context::build_active_plugin_context(
-            Some(&cwd),
-            &disabled_plugin_ids,
-        );
+        let plugin_ctx = if should_use_slim_plugin_context(&thread_clone, &provider) {
+            crate::plugin_runtime::context::build_slim_worker_plugin_context_for_workspace(
+                Some(&cwd),
+                &disabled_plugin_ids,
+            )
+        } else {
+            crate::plugin_runtime::context::build_active_plugin_context(
+                Some(&cwd),
+                &disabled_plugin_ids,
+            )
+        };
         let turn0_snapshot = build_turn0_workspace_snapshot(
             &cwd,
             is_attached_workspace,
@@ -880,6 +1013,17 @@ pub fn launch_provider(
                         if switched_provider { None } else { model.as_deref() },
                     );
                 }
+                append_subagent_role_env(
+                    &mut dispatch_env,
+                    subagent_role.as_deref(),
+                    swarm_member_name.as_deref(),
+                );
+                let is_child_worker = is_child_worker_thread(&thread_clone, &dispatch_env);
+                append_worktree_and_resource_caps_env(
+                    &mut dispatch_env,
+                    Some(&cwd),
+                    is_child_worker,
+                );
                 if !switched_provider {
                     if let Some((home_var, home_path)) =
                         crate::chat::provider_env::account_home_override_for_connection(
@@ -2575,5 +2719,137 @@ mod tests {
             prepared_huge_user, huge_user_prompt,
             "when user prompt fills argv budget, drop injected context instead of clipping user text"
         );
+    }
+
+    #[test]
+    fn subagent_role_env_and_slim_plugin_context_routing_behave_cleanly() {
+        let mut env = Vec::new();
+        append_subagent_role_env(&mut env, Some("  tracker "), Some(" worker-1 "));
+        assert_eq!(
+            env.iter().find(|(k, _)| k == "KITE_SUBAGENT_ROLE").map(|(_, v)| v.as_str()),
+            Some("tracker")
+        );
+        assert_eq!(
+            env.iter().find(|(k, _)| k == "KITE_SWARM_MEMBER").map(|(_, v)| v.as_str()),
+            Some("worker-1")
+        );
+
+        let mut blank_env = Vec::new();
+        append_subagent_role_env(&mut blank_env, Some("   "), None);
+        assert!(blank_env.is_empty());
+
+        let slim_thread = serde_json::json!({ "daemonTier": "slim" });
+        assert!(should_use_slim_plugin_context(&slim_thread, "claude"));
+
+        let ephemeral_agy = serde_json::json!({ "ephemeral": true });
+        assert!(should_use_slim_plugin_context(&ephemeral_agy, "antigravity"));
+        assert!(!should_use_slim_plugin_context(&ephemeral_agy, "claude"));
+
+        let swarm_agy = serde_json::json!({ "swarmMemberName": "hunter-1" });
+        assert!(should_use_slim_plugin_context(&swarm_agy, "agy"));
+
+        let main_thread = serde_json::json!({ "daemonTier": "full" });
+        assert!(!should_use_slim_plugin_context(&main_thread, "antigravity"));
+    }
+
+    #[test]
+    fn append_worktree_and_resource_caps_env_injects_shared_target_and_respects_overrides() {
+        let tmp = std::env::temp_dir().join(format!("kite-spawn-caps-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("src-tauri")).unwrap();
+        std::fs::write(
+            tmp.join("src-tauri").join("Cargo.toml"),
+            "[package]\nname = \"kite-code\"\n",
+        )
+        .unwrap();
+        assert!(crate::git::run_git(&tmp, &["init"]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["config", "user.email", "test@kite.local"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&tmp, &["config", "user.name", "Kite Test"])
+            .unwrap()
+            .status
+            .success());
+        std::fs::write(tmp.join("README.md"), "hello\n").unwrap();
+        assert!(crate::git::run_git(&tmp, &["add", "."]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["commit", "-m", "init"])
+            .unwrap()
+            .status
+            .success());
+
+        let wt = crate::chat::subagents::provision_subagent_worktree(&tmp, "share", "caps1")
+            .unwrap();
+
+        let mut child_env = Vec::new();
+        append_worktree_and_resource_caps_env_with(&mut child_env, Some(&wt), true, |_| None);
+
+        let expected_target = tmp.join("src-tauri").join("target");
+        let actual_target = child_env
+            .iter()
+            .find(|(k, _)| k == "CARGO_TARGET_DIR")
+            .map(|(_, v)| PathBuf::from(v))
+            .expect("CARGO_TARGET_DIR should be injected");
+        assert_eq!(
+            std::fs::canonicalize(&actual_target).unwrap_or(actual_target),
+            std::fs::canonicalize(&expected_target).unwrap_or(expected_target)
+        );
+        assert_eq!(
+            child_env.iter().find(|(k, _)| k == "CARGO_BUILD_JOBS").map(|(_, v)| v.as_str()),
+            Some("2")
+        );
+        assert_eq!(
+            child_env.iter().find(|(k, _)| k == "RAYON_NUM_THREADS").map(|(_, v)| v.as_str()),
+            Some("2")
+        );
+        assert_eq!(
+            child_env.iter().find(|(k, _)| k == "VITEST_MAX_WORKERS").map(|(_, v)| v.as_str()),
+            Some("1")
+        );
+        assert_eq!(
+            child_env.iter().find(|(k, _)| k == "NODE_OPTIONS").map(|(_, v)| v.as_str()),
+            Some("--max-old-space-size=2048")
+        );
+
+        // Explicit env + process overrides must be preserved.
+        let mut overridden_env = vec![
+            ("CARGO_BUILD_JOBS".to_string(), "4".to_string()),
+            ("CARGO_TARGET_DIR".to_string(), "/custom/target".to_string()),
+        ];
+        append_worktree_and_resource_caps_env_with(&mut overridden_env, Some(&wt), true, |k| {
+            if k == "VITEST_MAX_WORKERS" {
+                Some("3".to_string())
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            overridden_env.iter().find(|(k, _)| k == "CARGO_BUILD_JOBS").map(|(_, v)| v.as_str()),
+            Some("4")
+        );
+        assert_eq!(
+            overridden_env.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").map(|(_, v)| v.as_str()),
+            Some("/custom/target")
+        );
+        assert!(
+            !overridden_env.iter().any(|(k, _)| k == "VITEST_MAX_WORKERS"),
+            "process-level VITEST_MAX_WORKERS override must not be overwritten"
+        );
+        assert_eq!(
+            overridden_env.iter().find(|(k, _)| k == "NODE_OPTIONS").map(|(_, v)| v.as_str()),
+            Some("--max-old-space-size=2048")
+        );
+
+        // Non-child thread should not receive child worker caps.
+        let mut parent_env = Vec::new();
+        append_worktree_and_resource_caps_env_with(&mut parent_env, Some(&wt), false, |_| None);
+        assert!(parent_env.iter().any(|(k, _)| k == "CARGO_TARGET_DIR"));
+        assert!(!parent_env.iter().any(|(k, _)| k == "CARGO_BUILD_JOBS"));
+        assert!(!parent_env.iter().any(|(k, _)| k == "VITEST_MAX_WORKERS"));
+
+        crate::chat::subagents::try_remove_clean_worktree_path(
+            &wt.to_string_lossy(),
+            "share",
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

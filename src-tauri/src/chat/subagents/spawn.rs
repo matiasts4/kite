@@ -169,14 +169,14 @@ pub(crate) fn resolve_subagent_daemon_tier(
     {
         return "slim";
     }
-    let Some(normalized_role) = role
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase)
-    else {
+    let Some(trimmed_role) = role.map(str::trim).filter(|s| !s.is_empty()) else {
         return "full";
     };
-    const SLIM_ROLE_KEYWORDS: [&str; 10] = [
+    if let Some(spec) = crate::dispatch::role::find_builtin_role(trimmed_role) {
+        return spec.daemon_tier;
+    }
+    let normalized_role = trimmed_role.to_ascii_lowercase();
+    const SLIM_ROLE_KEYWORDS: [&str; 23] = [
         "research",
         "review",
         "verifier",
@@ -187,6 +187,19 @@ pub(crate) fn resolve_subagent_daemon_tier(
         "lint",
         "check",
         "triage",
+        "tracker",
+        "sentinel",
+        "scout",
+        "watcher",
+        "monitor",
+        "narrator",
+        "architect",
+        "analyst",
+        "security",
+        "perf",
+        "docs",
+        "browser",
+        "android",
     ];
     if SLIM_ROLE_KEYWORDS
         .iter()
@@ -682,6 +695,50 @@ mod tests {
             );
             assert_eq!(child.get("sideChat").and_then(Value::as_bool), Some(true));
             assert_eq!(child.get("ephemeral").and_then(Value::as_bool), Some(true));
+        }
+    }
+
+    #[test]
+    fn resolve_subagent_daemon_tier_uses_builtin_catalog_and_extended_pack_keywords() {
+        for slim_role in [
+            "tracker",
+            "sentinel",
+            "scout",
+            "watcher",
+            "researcher",
+            "architect",
+            "analyst",
+            "security",
+            "perf",
+            "docs",
+            "browser",
+            "android",
+            "monitor",
+            "narrator",
+        ] {
+            assert_eq!(
+                resolve_subagent_daemon_tier(Some(slim_role), None, false),
+                "slim",
+                "expected slim daemon tier for {slim_role}"
+            );
+            assert_eq!(
+                resolve_subagent_daemon_tier(Some(slim_role), Some("full"), false),
+                "full",
+                "explicit full tier must override {slim_role}"
+            );
+            assert_eq!(
+                resolve_subagent_daemon_tier(Some(slim_role), None, true),
+                "full",
+                "requires_user_plugins must force full tier for {slim_role}"
+            );
+        }
+
+        for full_role in ["hunter", "frontend", "backend", "debugger", "refactorer", "tester"] {
+            assert_eq!(
+                resolve_subagent_daemon_tier(Some(full_role), None, false),
+                "full",
+                "expected full daemon tier for {full_role}"
+            );
         }
     }
 }

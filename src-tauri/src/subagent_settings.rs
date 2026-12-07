@@ -11,6 +11,7 @@ use crate::dispatch::address::is_alias_name;
 use crate::dispatch::cli::{normalize_effort, normalize_workspace_mode};
 use crate::dispatch::role::{
     format_role_markdown, load_role_from_path, roles_dir, workspace_agents_dir, RoleFile,
+    RoleModelTier,
 };
 use crate::persist::{app_state_get, app_state_set_checked, roaming_app_dir};
 
@@ -475,6 +476,137 @@ impl SubagentSettings {
             requested_model,
             requested_effort,
         )
+    }
+
+    /// Selects role-tiered provider, model, and reasoning effort defaults using the
+    /// built-in specialist role catalog (`Browser`, `Lightweight`, or `Standard`) while
+    /// preserving explicit user overrides.
+    pub fn resolve_role_selection_defaults(
+        &self,
+        role: Option<&str>,
+        requested_provider: Option<&str>,
+        requested_model: Option<&str>,
+        requested_effort: Option<&str>,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let trimmed_role = role.map(str::trim).filter(|s| !s.is_empty());
+        let builtin = trimmed_role.and_then(crate::dispatch::role::find_builtin_role);
+        let is_browser_like = builtin.map(|b| b.model_tier) == Some(RoleModelTier::Browser)
+            || trimmed_role.is_some_and(|r| {
+                r.eq_ignore_ascii_case(crate::dispatch::role::BROWSER_ROLE_NAME)
+                    || r.eq_ignore_ascii_case(crate::dispatch::role::ANDROID_ROLE_NAME)
+            });
+        let explicit_effort = requested_effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+            .map(str::to_string);
+
+        if is_browser_like {
+            let (p, m, e) = self.resolve_browser_selection_defaults(
+                requested_provider,
+                requested_model,
+                requested_effort,
+            );
+            let fallback_effort = builtin.map(|b| b.default_effort).unwrap_or("low");
+            let browser_configured_effort = self
+                .browser_delegation
+                .as_ref()
+                .and_then(|bd| bd.effort.clone())
+                .filter(|eff| !matches!(eff.as_str(), "xhigh" | "max" | "ultra"));
+            let final_effort = explicit_effort
+                .or(browser_configured_effort)
+                .or_else(|| Some(fallback_effort.to_string()))
+                .or(e);
+            return (p, m, final_effort);
+        }
+
+        let Some(spec) = builtin else {
+            return self.resolve_thread_selection_defaults(
+                requested_provider,
+                requested_model,
+                requested_effort,
+            );
+        };
+
+        if spec.model_tier == RoleModelTier::Lightweight {
+            let explicit_model = requested_model
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"));
+            if explicit_model.is_none() {
+                let canon_prov = requested_provider
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+                    .map(|raw| {
+                        canonical_thread_provider_id(raw)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| raw.to_string())
+                    });
+
+                if let Some(def) = self.default_delegation.as_ref() {
+                    let def_prov = canonical_thread_provider_id(&def.provider)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| def.provider.trim().to_string());
+                    let def_model = def.model.trim().to_string();
+                    let provider_matches = canon_prov
+                        .as_deref()
+                        .map(|p| def_prov.eq_ignore_ascii_case(p))
+                        .unwrap_or(true);
+                    let allowed = self.stack.is_empty()
+                        || self.stack.iter().any(|entry| {
+                            entry.enabled
+                                && entry.provider.eq_ignore_ascii_case(&def_prov)
+                                && entry.model.eq_ignore_ascii_case(&def_model)
+                        });
+                    if provider_matches && allowed && is_lightweight_model_id(&def_model) {
+                        let resolved_effort = explicit_effort
+                            .or_else(|| Some(spec.default_effort.to_string()))
+                            .or_else(|| def.effort.clone());
+                        return (Some(def_prov), Some(def_model), resolved_effort);
+                    }
+                }
+
+                if let Some(light) = self.stack.iter().find(|entry| {
+                    entry.enabled
+                        && is_lightweight_model_id(&entry.model)
+                        && canon_prov
+                            .as_deref()
+                            .map(|p| entry.provider.eq_ignore_ascii_case(p))
+                            .unwrap_or(true)
+                }) {
+                    let resolved_effort = explicit_effort
+                        .or_else(|| Some(spec.default_effort.to_string()))
+                        .or_else(|| light.effort.clone());
+                    return (
+                        Some(light.provider.clone()),
+                        Some(light.model.clone()),
+                        resolved_effort,
+                    );
+                }
+            }
+
+            let (p, m, settings_effort) = self.resolve_thread_selection_defaults(
+                requested_provider,
+                requested_model,
+                requested_effort,
+            );
+            let resolved_effort = explicit_effort
+                .or_else(|| Some(spec.default_effort.to_string()))
+                .or(settings_effort);
+            return (p, m, resolved_effort);
+        }
+
+        let (p, m, settings_effort) = self.resolve_thread_selection_defaults(
+            requested_provider,
+            requested_model,
+            requested_effort,
+        );
+        let resolved_effort = match explicit_effort {
+            Some(eff) => Some(eff),
+            None => match settings_effort {
+                Some(eff) if !matches!(eff.as_str(), "xhigh" | "max" | "ultra") => Some(eff),
+                _ => Some(spec.default_effort.to_string()),
+            },
+        };
+        (p, m, resolved_effort)
     }
 
     /// Applies configured default delegation or enabled stack defaults when the
@@ -953,12 +1085,35 @@ pub fn list_roles_in_roots(config_dir: &Path, workspace_path: Option<&Path>) -> 
     out
 }
 
+fn append_builtin_roles(out: &mut Vec<SubagentRoleRecord>) {
+    for spec in crate::dispatch::role::list_builtin_roles() {
+        if out
+            .iter()
+            .any(|existing| existing.slug.eq_ignore_ascii_case(spec.slug))
+        {
+            continue;
+        }
+        out.push(SubagentRoleRecord {
+            slug: spec.slug.to_string(),
+            scope: "builtin".to_string(),
+            path: format!("builtin://{}", spec.slug),
+            command: "auto".to_string(),
+            description: Some(spec.description.to_string()),
+            provider: None,
+            model: None,
+            effort: Some(spec.default_effort.to_string()),
+            workspace: None,
+            body: spec.instructions.to_string(),
+        });
+    }
+}
+
 pub fn list_roles(workspace_path: Option<&Path>) -> Vec<SubagentRoleRecord> {
     if cfg!(test) {
-        return workspace_path
+        let mut out = workspace_path
             .map(|ws| {
-                let mut out = Vec::new();
-                scan_roles_in_dir(&workspace_agents_dir(ws), "workspace", &mut out);
+                let mut rows = Vec::new();
+                scan_roles_in_dir(&workspace_agents_dir(ws), "workspace", &mut rows);
                 let settings = crate::plugin_runtime::types::PluginRuntimeSettings {
                     enable_shared_system_roots: false,
                     ..Default::default()
@@ -969,12 +1124,16 @@ pub fn list_roles(workspace_path: Option<&Path>) -> Vec<SubagentRoleRecord> {
                     Some(ws),
                     &settings,
                 );
-                append_plugin_roles(&plugins, &mut out);
-                out
+                append_plugin_roles(&plugins, &mut rows);
+                rows
             })
             .unwrap_or_default();
+        append_builtin_roles(&mut out);
+        return out;
     }
-    list_roles_in_roots(&roaming_app_dir(), workspace_path)
+    let mut out = list_roles_in_roots(&roaming_app_dir(), workspace_path);
+    append_builtin_roles(&mut out);
+    out
 }
 
 pub fn save_role_in_roots(
@@ -1694,5 +1853,98 @@ mod tests {
         assert_eq!(hp.as_deref(), Some("antigravity"));
         assert_eq!(hm.as_deref(), Some("gemini-4-hydrogen"));
         assert_eq!(he.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn resolve_role_selection_defaults_and_list_roles_honor_tiers_overrides_and_builtins() {
+        let settings = normalize_settings(SubagentSettings {
+            stack: vec![
+                SubagentStackEntry {
+                    provider: "claude".to_string(),
+                    model: "claude-sonnet-4-6".to_string(),
+                    effort: Some("high".to_string()),
+                    enabled: true,
+                },
+                SubagentStackEntry {
+                    provider: "antigravity".to_string(),
+                    model: "gemini-4-hydrogen".to_string(),
+                    effort: Some("high".to_string()),
+                    enabled: true,
+                },
+            ],
+            default_delegation: Some(DefaultDelegation {
+                provider: "claude".to_string(),
+                model: "claude-sonnet-4-6".to_string(),
+                effort: None,
+            }),
+            default_orchestrator: None,
+            browser_delegation: None,
+            override_policy: OverridePolicy::Ask,
+        })
+        .unwrap();
+
+        // Lightweight roles (`tracker`, `watcher`) prefer enabled lightweight stack model + "low" effort.
+        for role in ["tracker", "watcher"] {
+            let (p, m, e) = settings.resolve_role_selection_defaults(Some(role), None, None, None);
+            assert_eq!(p.as_deref(), Some("antigravity"), "role={role}");
+            assert_eq!(m.as_deref(), Some("gemini-4-hydrogen"), "role={role}");
+            assert_eq!(e.as_deref(), Some("low"), "role={role}");
+        }
+
+        // `scout` uses browser tier + "low" effort.
+        let (sp, sm, se) = settings.resolve_role_selection_defaults(Some("scout"), None, None, None);
+        assert_eq!(sp.as_deref(), Some("antigravity"));
+        assert_eq!(sm.as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(se.as_deref(), Some("low"));
+
+        // Standard roles (`hunter`, `sentinel`) inherit thread default and fill "medium" when effort is None.
+        for role in ["hunter", "sentinel"] {
+            let (p, m, e) = settings.resolve_role_selection_defaults(Some(role), None, None, None);
+            assert_eq!(p.as_deref(), Some("claude"), "role={role}");
+            assert_eq!(m.as_deref(), Some("claude-sonnet-4-6"), "role={role}");
+            assert_eq!(e.as_deref(), Some("medium"), "role={role}");
+        }
+
+        // Explicit --model and --effort overrides are always respected.
+        let (op, om, oe) = settings.resolve_role_selection_defaults(
+            Some("tracker"),
+            Some("claude"),
+            Some("claude-sonnet-4-6"),
+            Some("high"),
+        );
+        assert_eq!(op.as_deref(), Some("claude"));
+        assert_eq!(om.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(oe.as_deref(), Some("high"));
+
+        // `list_roles` includes built-ins with scope "builtin" and avoids duplicating file overrides.
+        let ws = temp_root("list-roles-builtin");
+        save_role_in_roots(
+            &ws,
+            Some(&ws),
+            SaveSubagentRoleInput {
+                scope: "workspace".to_string(),
+                slug: "tracker".to_string(),
+                command: "auto".to_string(),
+                description: Some("Workspace tracker override".to_string()),
+                provider: None,
+                model: None,
+                effort: Some("medium".to_string()),
+                workspace: None,
+                body: "Custom workspace tracker.".to_string(),
+            },
+        )
+        .unwrap();
+        let listed = list_roles(Some(&ws));
+        let tracker_entries: Vec<_> = listed.iter().filter(|r| r.slug == "tracker").collect();
+        assert_eq!(tracker_entries.len(), 1);
+        assert_eq!(tracker_entries[0].scope, "workspace");
+        assert!(listed.iter().any(|r| r.slug == "sentinel" && r.scope == "builtin"));
+        assert!(listed.iter().any(|r| r.slug == "watcher" && r.scope == "builtin"));
+        assert_eq!(
+            listed.iter().filter(|r| r.scope == "builtin").count(),
+            15,
+            "15 remaining builtins when 1 builtin slug is overridden in workspace"
+        );
+        let _ = fs::remove_dir_all(&ws);
     }
 }

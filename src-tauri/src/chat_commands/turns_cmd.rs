@@ -2,7 +2,7 @@ use crate::chat::{
     apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
     load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
     release_staged_attachment, remove_thread, rename_thread, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_display_prompt, touch,
+    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_display_prompt_and_user_id, touch,
     SendBinding, ThreadEventLog,
 };
 use crate::persist::{body, load_grid, persist, save_grid, threads};
@@ -235,12 +235,22 @@ pub fn start_chat_turn(request: Option<Value>) -> Value {
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let prompt = req.and_then(|r| r.get("prompt")).and_then(|v| v.as_str()).unwrap_or("");
     let display_prompt = req.and_then(|r| r.get("displayPrompt")).and_then(|v| v.as_str());
+    let user_item_id = read_send_text(req, "userItemId");
     apply_launch_choices(thread_id, req);
     handle_plan_action(thread_id, req.and_then(|r| r.get("planAction")));
     let attachments = parse_attachments(req);
     crate::chat::consume_staged_attachments(&attachments);
     let binding = send_binding(req);
-    start_turn_with_display_prompt(thread_id, None, prompt, display_prompt, attachments, None, Some(&binding))
+    start_turn_with_display_prompt_and_user_id(
+        thread_id,
+        None,
+        prompt,
+        display_prompt,
+        attachments,
+        None,
+        Some(&binding),
+        user_item_id.as_deref(),
+    )
 }
 
 pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
@@ -249,12 +259,22 @@ pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let prompt = req.and_then(|r| r.get("prompt")).and_then(|v| v.as_str()).unwrap_or("");
     let display_prompt = req.and_then(|r| r.get("displayPrompt")).and_then(|v| v.as_str());
+    let user_item_id = read_send_text(req, "userItemId");
     apply_launch_choices(thread_id, req);
     handle_plan_action(thread_id, req.and_then(|r| r.get("planAction")));
     let attachments = parse_attachments(req);
     crate::chat::consume_staged_attachments(&attachments);
     let binding = send_binding(req);
-    start_turn_with_display_prompt(thread_id, Some(agent_id), prompt, display_prompt, attachments, None, Some(&binding))
+    start_turn_with_display_prompt_and_user_id(
+        thread_id,
+        Some(agent_id),
+        prompt,
+        display_prompt,
+        attachments,
+        None,
+        Some(&binding),
+        user_item_id.as_deref(),
+    )
 }
 
 pub fn read_chat_turn_updates(request: Option<Value>) -> Value {

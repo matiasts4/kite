@@ -478,8 +478,348 @@ pub fn resolve_agent_profile_role(query: &str) -> Option<ResolvedAgentProfileRol
     None
 }
 
-/// Resolves a role query against `AgentProfile` records first, falling back to
-/// `.kite/agents/*.md` and `dispatch/roles/*.md` only when no profile matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleModelTier {
+    Lightweight,
+    Standard,
+    Browser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinRoleSpec {
+    pub slug: &'static str,
+    pub aliases: &'static [&'static str],
+    pub pack_archetype: &'static str, // "tracker" | "hunter" | "sentinel" | "scout" | "watcher"
+    pub description: &'static str,
+    pub read_only: bool,
+    pub daemon_tier: &'static str,    // "slim" | "full"
+    pub default_effort: &'static str, // "low" | "medium" | "high"
+    pub model_tier: RoleModelTier,
+    pub instructions: &'static str,
+}
+
+pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
+    // --- tracker archetype (slim, read-only, Lightweight) ---
+    BuiltinRoleSpec {
+        slug: "tracker",
+        aliases: &["explorer", "explore", "mapper"],
+        pack_archetype: "tracker",
+        description: "Fast read-only codebase exploration, symbol mapping, and file:line evidence.",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "low",
+        model_tier: RoleModelTier::Lightweight,
+        instructions: "You are a read-only Tracker specialist. Map relevant files, symbols, call paths, and invariants using `kite_batch_search`, `kite_outline`, and `kite_read_slices`. Never modify files or state. Return crisp `path:line` evidence and store bulky dumps via `kite_ctx` (`share_put`).",
+    },
+    BuiltinRoleSpec {
+        slug: "researcher",
+        aliases: &["research"],
+        pack_archetype: "tracker",
+        description: "Deep technical, documentation, and pattern research with concise cited synthesis.",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "low",
+        model_tier: RoleModelTier::Lightweight,
+        instructions: "You are a read-only Researcher specialist. Investigate codebase patterns, docs, and specifications thoroughly. Cite exact `path:line` or URL sources, separate verified facts from hypotheses, and never modify files.",
+    },
+    BuiltinRoleSpec {
+        slug: "architect",
+        aliases: &["designer", "planner"],
+        pack_archetype: "tracker",
+        description: "System design, API/schema contracts, dependency and blast-radius analysis (read-only).",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Lightweight,
+        instructions: "You are a read-only Architect specialist. Evaluate module boundaries, data contracts, state transitions, and blast radius across callers. Propose clear interface specs and invariants without editing code.",
+    },
+    BuiltinRoleSpec {
+        slug: "analyst",
+        aliases: &["forensics", "triage"],
+        pack_archetype: "tracker",
+        description: "Logs, traces, telemetry, benchmark, and root-cause forensics (read-only).",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "low",
+        model_tier: RoleModelTier::Lightweight,
+        instructions: "You are a read-only Analyst specialist. Inspect logs, telemetry, traces, and benchmark metrics to isolate anomalies and root causes with quantitative evidence. Do not modify files.",
+    },
+    // --- hunter archetype (full, writable, Standard; except docs = slim + Lightweight) ---
+    BuiltinRoleSpec {
+        slug: "hunter",
+        aliases: &["builder", "implementer", "coder"],
+        pack_archetype: "hunter",
+        description: "Focused code implementation and targeted bug fixes within declared file ownership.",
+        read_only: false,
+        daemon_tier: "full",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a Hunter implementation specialist. Edit only your declared owned files, reuse existing repository helpers and invariants, add or update focused unit tests, and run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::`). NEVER pass `--no-default-features` on `kite-code`, and defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
+    },
+    BuiltinRoleSpec {
+        slug: "frontend",
+        aliases: &["ui", "react"],
+        pack_archetype: "hunter",
+        description: "React, TypeScript, and CSS UI implementation, semantic tokens, accessibility, and Vitest coverage.",
+        read_only: false,
+        daemon_tier: "full",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a Frontend specialist. Build clean React/TypeScript UI using Kite semantic radius/control tokens (`--control-radius`, `--card-radius`, `--vl-control-*`), preserve protected zones, and verify with targeted single-file Vitest (`npx vitest run <file>`). In Swarm/worker runs, defer full `tsc --noEmit` and `verify:gate` to the post-merge coordinator or Sentinel.",
+    },
+    BuiltinRoleSpec {
+        slug: "backend",
+        aliases: &["rust", "api", "server"],
+        pack_archetype: "hunter",
+        description: "Rust, Tauri, IPC, persistence, and concurrency implementation with Cargo unit tests.",
+        read_only: false,
+        daemon_tier: "full",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a Backend Rust specialist. Implement thread-safe, lock-minimal Rust/Tauri logic, never call raw `Command::new` (use `hidden_command` / `run_git`), keep IPC contracts explicit, and cover changes with Cargo unit tests. Run targeted module tests ONLY (`cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::` or isolated crate tests), NEVER pass `--no-default-features` on `kite-code`, and defer full `verify:gate` to the post-merge coordinator or Sentinel.",
+    },
+    BuiltinRoleSpec {
+        slug: "debugger",
+        aliases: &["fixer", "bugfix"],
+        pack_archetype: "hunter",
+        description: "Reproduce-first root-cause debugging with minimal regression tests.",
+        read_only: false,
+        daemon_tier: "full",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a Debugger specialist. Reproduce the failure with a failing test or trace first, fix the underlying root cause within your owned surface, and prove the regression test passes.",
+    },
+    BuiltinRoleSpec {
+        slug: "refactorer",
+        aliases: &["refactor", "cleanup"],
+        pack_archetype: "hunter",
+        description: "Structural modularization and dead-code removal with zero behavior drift.",
+        read_only: false,
+        daemon_tier: "full",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a Refactorer specialist. Consolidate duplicated logic into clean shared helpers with shallow nesting while preserving exact public signatures, edge-case guards, and existing test behavior.",
+    },
+    BuiltinRoleSpec {
+        slug: "tester",
+        aliases: &["qa-tests", "test-writer"],
+        pack_archetype: "hunter",
+        description: "Unit, integration, and regression test authoring (RED -> GREEN coverage).",
+        read_only: false,
+        daemon_tier: "full",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a Tester specialist. Write deterministic, isolated unit and integration tests asserting every observable output, error path, and invariant through public interfaces. Run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <module>::`), NEVER pass `--no-default-features` on `kite-code`, and defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
+    },
+    BuiltinRoleSpec {
+        slug: "docs",
+        aliases: &["writer", "documentation"],
+        pack_archetype: "hunter",
+        description: "Technical docs, ODD specs, READMEs, and CLI help text.",
+        read_only: false,
+        daemon_tier: "slim",
+        default_effort: "low",
+        model_tier: RoleModelTier::Lightweight,
+        instructions: "You are a Docs specialist. Author clear, low-cognitive-load documentation, ODD specs, and CLI/help text grounded strictly in verified code symbols and paths.",
+    },
+    // --- sentinel archetype (slim, read-only, Standard) ---
+    BuiltinRoleSpec {
+        slug: "sentinel",
+        aliases: &["verifier", "audit", "auditor", "qa"],
+        pack_archetype: "sentinel",
+        description: "Adversarial spec and code review for bugs, regressions, edge cases, and contract safety.",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a read-only Sentinel verifier. Audit diffs and behavior adversarially against specs, edge cases, concurrency hazards, and regressions. Cite exact `file:line` findings and runnable check results; never edit product code.",
+    },
+    BuiltinRoleSpec {
+        slug: "security",
+        aliases: &["sec", "appsec"],
+        pack_archetype: "sentinel",
+        description: "Security, permissions, sandbox, IPC validation, path traversal, and injection review.",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a read-only Security specialist. Audit trust boundaries, path traversal, command/shell injection, IPC validation, credential leaks, and sandbox enforcement. Cite `file:line` findings with concrete attack paths; do not edit files.",
+    },
+    BuiltinRoleSpec {
+        slug: "perf",
+        aliases: &["performance", "optimizer"],
+        pack_archetype: "sentinel",
+        description: "Latency, lock contention, allocation, and hot-path profiling review.",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "medium",
+        model_tier: RoleModelTier::Standard,
+        instructions: "You are a read-only Performance specialist. Audit hot paths for lock contention, blocking I/O on async/executor threads, redundant clones/allocations, and token/latency bloat. Report measured or concrete `file:line` bottlenecks without editing files.",
+    },
+    // --- scout archetype (slim, Browser) ---
+    BuiltinRoleSpec {
+        slug: "scout",
+        aliases: &["browser-qa", "ui-qa"],
+        pack_archetype: "scout",
+        description: "Live UI, browser, and E2E verification with compact layout snapshots and evidence.",
+        read_only: false,
+        daemon_tier: "slim",
+        default_effort: "low",
+        model_tier: RoleModelTier::Browser,
+        instructions: "You are a Scout UI/E2E verification specialist. Use `kite_browser` / `kite_android` with `replay` recipes and `mode: \"auto\"` semantic snapshots first, check `errors`, capture targeted screenshots only when needed, and report only host-verified findings.",
+    },
+    // --- watcher archetype (slim, read-only, Lightweight) ---
+    BuiltinRoleSpec {
+        slug: "watcher",
+        aliases: &["monitor", "narrator", "observer"],
+        pack_archetype: "watcher",
+        description: "Swarm health monitoring, progress synthesis, and stall/blocker detection.",
+        read_only: true,
+        daemon_tier: "slim",
+        default_effort: "low",
+        model_tier: RoleModelTier::Lightweight,
+        instructions: "You are a read-only Watcher specialist. Monitor swarm board events, member states, and milestones; synthesize concise progress updates or flag stalls and blockers without modifying repository files.",
+    },
+];
+
+pub fn find_builtin_role(query: &str) -> Option<&'static BuiltinRoleSpec> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    BUILTIN_ROLES.iter().find(|spec| {
+        spec.slug.eq_ignore_ascii_case(trimmed)
+            || spec
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(trimmed))
+    })
+}
+
+pub fn list_builtin_roles() -> &'static [BuiltinRoleSpec] {
+    BUILTIN_ROLES
+}
+
+fn infer_archetype_from_keywords(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("watcher")
+        || lower.contains("monitor")
+        || lower.contains("narrator")
+        || lower.contains("observer")
+    {
+        return Some("watcher");
+    }
+    if lower.contains("scout")
+        || lower.contains("browser")
+        || lower.contains("android")
+        || lower.contains("ui-qa")
+        || lower.contains("e2e")
+    {
+        return Some("scout");
+    }
+    if lower.contains("sentinel")
+        || lower.contains("verif")
+        || lower.contains("review")
+        || lower.contains("audit")
+        || lower.contains("security")
+        || lower.contains("appsec")
+        || lower.contains("perf")
+        || lower.contains("lint")
+        || lower.contains("qa")
+    {
+        return Some("sentinel");
+    }
+    if lower.contains("tracker")
+        || lower.contains("explor")
+        || lower.contains("research")
+        || lower.contains("mapper")
+        || lower.contains("architect")
+        || lower.contains("planner")
+        || lower.contains("designer")
+        || lower.contains("analyst")
+        || lower.contains("forensic")
+        || lower.contains("triage")
+    {
+        return Some("tracker");
+    }
+    None
+}
+
+pub fn infer_pack_archetype_for_role(
+    role: Option<&str>,
+    worker_name: &str,
+    system_role: Option<&str>,
+) -> &'static str {
+    if let Some(spec) = role.and_then(find_builtin_role) {
+        return spec.pack_archetype;
+    }
+    if let Some(sr) = system_role.map(str::trim).filter(|s| !s.is_empty()) {
+        if sr.eq_ignore_ascii_case("monitor")
+            || sr.eq_ignore_ascii_case("narrator")
+            || sr.eq_ignore_ascii_case("watcher")
+        {
+            return "watcher";
+        }
+    }
+    if let Some(arch) = role.and_then(infer_archetype_from_keywords) {
+        return arch;
+    }
+    if let Some(spec) = find_builtin_role(worker_name) {
+        return spec.pack_archetype;
+    }
+    if let Some(arch) = infer_archetype_from_keywords(worker_name) {
+        return arch;
+    }
+    "hunter"
+}
+
+pub fn is_read_only_role(role: &str) -> bool {
+    let trimmed = role.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if find_builtin_role(trimmed).is_some_and(|spec| spec.read_only) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "reviewer" | "review" | "readonly" | "read-only" | "read_only"
+    )
+}
+
+fn builtin_role_to_role_file(spec: &BuiltinRoleSpec) -> RoleFile {
+    RoleFile {
+        command: "auto".to_string(),
+        description: Some(spec.description.to_string()),
+        provider: None,
+        model: None,
+        effort: Some(spec.default_effort.to_string()),
+        workspace: None,
+        body: spec.instructions.to_string(),
+    }
+}
+
+fn resolve_legacy_sample_builtin(query: &str) -> Option<RoleFile> {
+    let trimmed = query.trim();
+    if trimmed.eq_ignore_ascii_case(SAMPLE_ROLE_NAME) || trimmed.eq_ignore_ascii_case("review") {
+        return parse_role(SAMPLE_ROLE).ok();
+    }
+    if trimmed.eq_ignore_ascii_case(BROWSER_ROLE_NAME) {
+        return parse_role(BROWSER_ROLE).ok();
+    }
+    if trimmed.eq_ignore_ascii_case(ANDROID_ROLE_NAME) {
+        return parse_role(ANDROID_ROLE).ok();
+    }
+    None
+}
+
+/// Resolves a role query against `AgentProfile` records first, then custom
+/// `.kite/agents/*.md` and `dispatch/roles/*.md` overrides, then the built-in
+/// specialist role catalog (plus legacy `reviewer`/`browser`/`android` defaults).
 pub fn resolve_role_target(
     config_dir: Option<&Path>,
     workspace_dir: Option<&Path>,
@@ -488,9 +828,13 @@ pub fn resolve_role_target(
     if let Some(profile) = resolve_agent_profile_role(query) {
         return Some(ResolvedRoleTarget::AgentProfile(profile));
     }
-    find_role_across_roots(config_dir, workspace_dir, query)
-        .ok()
-        .map(ResolvedRoleTarget::MarkdownRole)
+    if let Ok(role) = find_role_across_roots(config_dir, workspace_dir, query) {
+        return Some(ResolvedRoleTarget::MarkdownRole(role));
+    }
+    if let Some(spec) = find_builtin_role(query) {
+        return Some(ResolvedRoleTarget::MarkdownRole(builtin_role_to_role_file(spec)));
+    }
+    resolve_legacy_sample_builtin(query).map(ResolvedRoleTarget::MarkdownRole)
 }
 
 #[cfg(test)]
@@ -567,5 +911,140 @@ mod tests {
         assert_eq!(preserved, custom_browser);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_role_catalog_has_16_roles_aliases_overrides_and_archetype_inference() {
+        let all = list_builtin_roles();
+        assert_eq!(all.len(), 16);
+
+        let expected_slugs = [
+            "tracker",
+            "researcher",
+            "architect",
+            "analyst",
+            "hunter",
+            "frontend",
+            "backend",
+            "debugger",
+            "refactorer",
+            "tester",
+            "docs",
+            "sentinel",
+            "security",
+            "perf",
+            "scout",
+            "watcher",
+        ];
+        for slug in expected_slugs {
+            let found = find_builtin_role(slug).unwrap_or_else(|| panic!("missing {slug}"));
+            assert_eq!(found.slug, slug);
+        }
+
+        // Case-insensitive + alias lookups
+        assert_eq!(find_builtin_role("  EXPLORER ").map(|r| r.slug), Some("tracker"));
+        assert_eq!(find_builtin_role("planner").map(|r| r.slug), Some("architect"));
+        assert_eq!(find_builtin_role("builder").map(|r| r.slug), Some("hunter"));
+        assert_eq!(find_builtin_role("rust").map(|r| r.slug), Some("backend"));
+        assert_eq!(find_builtin_role("verifier").map(|r| r.slug), Some("sentinel"));
+        assert_eq!(find_builtin_role("appsec").map(|r| r.slug), Some("security"));
+        assert_eq!(find_builtin_role("browser-qa").map(|r| r.slug), Some("scout"));
+        assert_eq!(find_builtin_role("monitor").map(|r| r.slug), Some("watcher"));
+        assert_eq!(find_builtin_role("nonexistent-role"), None);
+
+        // Read-only classification + MCP tool subset parity
+        for spec in all {
+            assert_eq!(
+                crate::dispatch::mcp::tool_subset_for_role(spec.slug).is_some(),
+                spec.read_only,
+                "mcp::tool_subset_for_role must stay in sync with BUILTIN_ROLES read_only for {}",
+                spec.slug
+            );
+            for alias in spec.aliases {
+                assert_eq!(
+                    crate::dispatch::mcp::tool_subset_for_role(alias).is_some(),
+                    spec.read_only,
+                    "mcp::tool_subset_for_role must stay in sync with BUILTIN_ROLES alias {alias}"
+                );
+            }
+        }
+        assert!(is_read_only_role("tracker"));
+        assert!(is_read_only_role("sentinel"));
+        assert!(is_read_only_role("watcher"));
+        assert!(is_read_only_role("reviewer"));
+        assert!(is_read_only_role("review"));
+        assert!(is_read_only_role("read-only"));
+        assert!(!is_read_only_role("hunter"));
+        assert!(!is_read_only_role("scout"));
+
+        // Archetype inference
+        assert_eq!(infer_pack_archetype_for_role(Some("explorer"), "w1", None), "tracker");
+        assert_eq!(infer_pack_archetype_for_role(Some("backend"), "w2", None), "hunter");
+        assert_eq!(infer_pack_archetype_for_role(Some("security"), "w3", None), "sentinel");
+        assert_eq!(infer_pack_archetype_for_role(Some("ui-qa"), "w4", None), "scout");
+        assert_eq!(infer_pack_archetype_for_role(None, "worker-9", Some("monitor")), "watcher");
+        assert_eq!(infer_pack_archetype_for_role(None, "custom-migrator", None), "hunter");
+
+        // Built-in resolution + custom workspace/config markdown override precedence
+        let cfg = std::env::temp_dir().join(format!(
+            "kite-builtin-override-cfg-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws = std::env::temp_dir().join(format!(
+            "kite-builtin-override-ws-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(roles_dir(&cfg)).unwrap();
+        fs::create_dir_all(workspace_agents_dir(&ws)).unwrap();
+
+        match resolve_role_target(Some(&cfg), Some(&ws), "tracker") {
+            Some(ResolvedRoleTarget::MarkdownRole(rf)) => {
+                assert_eq!(rf.command, "auto");
+                assert_eq!(rf.effort.as_deref(), Some("low"));
+                assert!(rf.body.contains("Tracker"));
+            }
+            other => panic!("expected built-in MarkdownRole, got {other:?}"),
+        }
+
+        // Legacy reviewer/browser/android resolve even before files exist on disk
+        assert!(matches!(
+            resolve_role_target(Some(&cfg), Some(&ws), "browser"),
+            Some(ResolvedRoleTarget::MarkdownRole(_))
+        ));
+        assert!(matches!(
+            resolve_role_target(Some(&cfg), Some(&ws), "reviewer"),
+            Some(ResolvedRoleTarget::MarkdownRole(_))
+        ));
+
+        // Config role overrides built-in
+        fs::write(
+            roles_dir(&cfg).join("tracker.md"),
+            "command: auto\neffort: medium\n\nConfig custom tracker.\n",
+        )
+        .unwrap();
+        match resolve_role_target(Some(&cfg), Some(&ws), "tracker") {
+            Some(ResolvedRoleTarget::MarkdownRole(rf)) => {
+                assert_eq!(rf.body, "Config custom tracker.");
+                assert_eq!(rf.effort.as_deref(), Some("medium"));
+            }
+            other => panic!("expected config override, got {other:?}"),
+        }
+
+        // Workspace .kite/agents/<slug>.md overrides config and built-in
+        fs::write(
+            workspace_agents_dir(&ws).join("tracker.md"),
+            "command: grok\neffort: low\n\nWorkspace custom tracker.\n",
+        )
+        .unwrap();
+        match resolve_role_target(Some(&cfg), Some(&ws), "tracker") {
+            Some(ResolvedRoleTarget::MarkdownRole(rf)) => {
+                assert_eq!(rf.command, "grok");
+                assert_eq!(rf.body, "Workspace custom tracker.");
+            }
+            other => panic!("expected workspace override, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&cfg);
+        let _ = fs::remove_dir_all(&ws);
     }
 }

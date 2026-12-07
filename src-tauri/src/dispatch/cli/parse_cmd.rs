@@ -199,7 +199,7 @@ pub(super) fn parse_swarm_detailed<'a>(
 ) -> Result<Command, (DispatchError, String)> {
     let sub = items
         .next()
-        .ok_or_else(|| bad_args("Missing `swarm` subcommand (expected title, add, post, read, wait, status, model, kill, channel, or view)."))?;
+        .ok_or_else(|| bad_args("Missing `swarm` subcommand (expected title, add, post, read, wait, status, model, kill, channel, view, merge, or analytics)."))?;
     let cmd = match sub {
         "title" => {
             let mut title = None;
@@ -509,6 +509,9 @@ pub(super) fn parse_swarm_rest<'a>(
             let mut since = 0u64;
             let mut mentions_only = false;
             let mut timeout_ms = 60_000u64;
+            let mut wait_for: Vec<String> = Vec::new();
+            let mut until: Option<String> = None;
+            let mut channel: Option<String> = None;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
@@ -530,6 +533,31 @@ pub(super) fn parse_swarm_rest<'a>(
                             mentions_only = true;
                         }
                     }
+                    "--wait-for" => {
+                        let csv = need_flag(items, inline_val)?;
+                        for part in csv.split(',') {
+                            let member = part.trim().trim_start_matches('@').to_string();
+                            if !member.is_empty() && !wait_for.contains(&member) {
+                                wait_for.push(member);
+                            }
+                        }
+                    }
+                    "--until" => {
+                        let raw = need_flag(items, inline_val)?.trim().to_ascii_lowercase();
+                        if !matches!(raw.as_str(), "any" | "all_settled") {
+                            return Err(DispatchError::BadArgs);
+                        }
+                        until = Some(raw);
+                    }
+                    "--channel" => {
+                        let ch = need_flag(items, inline_val)?
+                            .trim()
+                            .trim_start_matches('#')
+                            .to_ascii_lowercase();
+                        if !ch.is_empty() {
+                            channel = Some(ch);
+                        }
+                    }
                     "--timeout-ms" | "--timeout" => {
                         timeout_ms = need_flag(items, inline_val)?
                             .parse()
@@ -542,6 +570,9 @@ pub(super) fn parse_swarm_rest<'a>(
                 since,
                 mentions_only,
                 timeout_ms,
+                wait_for,
+                until,
+                channel,
             }
         }
         "status" => {
@@ -641,6 +672,63 @@ pub(super) fn parse_swarm_rest<'a>(
                 view_json,
                 view_html,
             }
+        }
+        "merge" => {
+            let mut name = None;
+            let mut cleanup = false;
+            let mut positionals: Vec<String> = Vec::new();
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--name" => name = Some(need_flag(items, inline_val)?),
+                    "--cleanup" => {
+                        if let Some(val) = inline_val {
+                            cleanup = parse_bool_flag(val)?;
+                        } else {
+                            cleanup = true;
+                        }
+                    }
+                    "--no-cleanup" if inline_val.is_none() => cleanup = false,
+                    _ if next.starts_with('-') => return Err(DispatchError::BadArgs),
+                    other => positionals.push(other.to_string()),
+                }
+            }
+            let target = name
+                .or_else(|| positionals.into_iter().next())
+                .map(|s| s.trim().trim_start_matches('@').to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or(DispatchError::BadArgs)?;
+            SwarmCommand::Merge {
+                name: target,
+                cleanup,
+            }
+        }
+        "analytics" => {
+            let mut min_count: Option<usize> = None;
+            let mut json = false;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--min-count" => {
+                        let parsed: usize = need_flag(items, inline_val)?
+                            .parse()
+                            .map_err(|_| DispatchError::BadArgs)?;
+                        if parsed == 0 {
+                            return Err(DispatchError::BadArgs);
+                        }
+                        min_count = Some(parsed);
+                    }
+                    "--json" => {
+                        if let Some(val) = inline_val {
+                            json = parse_bool_flag(val)?;
+                        } else {
+                            json = true;
+                        }
+                    }
+                    _ => return Err(DispatchError::BadArgs),
+                }
+            }
+            SwarmCommand::Analytics { min_count, json }
         }
         _ => return Err(DispatchError::BadArgs),
     };
@@ -2431,6 +2519,105 @@ mod swarm_parse_tests {
             "invalid role",
         ]))
         .is_err());
+
+        let cmd_wait = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "wait",
+            "--since",
+            "4",
+            "--wait-for",
+            "@parser,tester",
+            "--wait-for",
+            "sentinel",
+            "--until",
+            "all_settled",
+            "--channel",
+            "#backend",
+            "--timeout-ms",
+            "15000",
+        ]))
+        .expect("swarm wait barrier flags");
+        assert_eq!(
+            cmd_wait,
+            Command::Swarm(SwarmCommand::Wait {
+                since: 4,
+                mentions_only: false,
+                timeout_ms: 15000,
+                wait_for: vec![
+                    "parser".to_string(),
+                    "tester".to_string(),
+                    "sentinel".to_string(),
+                ],
+                until: Some("all_settled".to_string()),
+                channel: Some("backend".to_string()),
+            })
+        );
+        assert!(parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "wait",
+            "--until",
+            "bogus",
+        ]))
+        .is_err());
+
+        let cmd_merge_default = parse_args(&owned(&["kite", "dispatch", "swarm", "merge", "hunter-1"]))
+            .expect("swarm merge positional");
+        assert_eq!(
+            cmd_merge_default,
+            Command::Swarm(SwarmCommand::Merge {
+                name: "hunter-1".to_string(),
+                cleanup: false,
+            })
+        );
+        let cmd_merge_cleanup = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "merge",
+            "--name",
+            "@hunter-2",
+            "--cleanup",
+        ]))
+        .expect("swarm merge --cleanup");
+        assert_eq!(
+            cmd_merge_cleanup,
+            Command::Swarm(SwarmCommand::Merge {
+                name: "hunter-2".to_string(),
+                cleanup: true,
+            })
+        );
+
+        let cmd_analytics_default =
+            parse_args(&owned(&["kite", "dispatch", "swarm", "analytics"]))
+                .expect("swarm analytics default");
+        assert_eq!(
+            cmd_analytics_default,
+            Command::Swarm(SwarmCommand::Analytics {
+                min_count: None,
+                json: false,
+            })
+        );
+        let cmd_analytics_opts = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "analytics",
+            "--min-count",
+            "3",
+            "--json",
+        ]))
+        .expect("swarm analytics options");
+        assert_eq!(
+            cmd_analytics_opts,
+            Command::Swarm(SwarmCommand::Analytics {
+                min_count: Some(3),
+                json: true,
+            })
+        );
     }
 }
 

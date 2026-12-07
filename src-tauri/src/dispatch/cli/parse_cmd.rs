@@ -855,6 +855,126 @@ pub fn is_agent_argv(args: &[String]) -> bool {
 }
 
 /// Parse `kite agent <domain> <action> ...` or `kite dispatch agent <domain> <action> ...`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CampaignCliRequest {
+    pub action: String,
+    pub campaign_id: Option<String>,
+    pub slice_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub add_quota_budget_percent: Option<f64>,
+    pub auto_start: bool,
+    pub reason: Option<String>,
+}
+
+pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, String> {
+    let raw_action = args
+        .first()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Usage: kite agent campaign <list|status|digest|start|pause|resume|approve-proposal|accept-slice|reject-slice> [flags]".to_string()
+        })?;
+    let action = raw_action.to_ascii_lowercase();
+    if !matches!(
+        action.as_str(),
+        "list"
+            | "status"
+            | "digest"
+            | "start"
+            | "pause"
+            | "resume"
+            | "approve-proposal"
+            | "accept-slice"
+            | "reject-slice"
+    ) {
+        return Err(format!(
+            "Unknown campaign action '{raw_action}'. Expected: list, status, digest, start, pause, resume, approve-proposal, accept-slice, reject-slice."
+        ));
+    }
+
+    let mut req = CampaignCliRequest {
+        action: action.clone(),
+        campaign_id: None,
+        slice_id: None,
+        agent_id: None,
+        add_quota_budget_percent: None,
+        auto_start: false,
+        reason: None,
+    };
+
+    let mut i = 1usize;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        match tok {
+            "--campaign-id" | "--campaign" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.campaign_id = Some(val.trim().to_string());
+            }
+            "--slice-id" | "--slice" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.slice_id = Some(val.trim().to_string());
+            }
+            "--agent-id" | "--agent" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.agent_id = Some(val.trim().to_string());
+            }
+            "--add-quota" | "--add-quota-budget-percent" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a number"))?;
+                let pct = val
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid quota percent '{val}'"))?;
+                req.add_quota_budget_percent = Some(pct);
+            }
+            "--auto-start" => {
+                req.auto_start = true;
+            }
+            "--reason" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--reason requires a value".to_string())?;
+                req.reason = Some(val.trim().to_string());
+            }
+            other if !other.starts_with('-') => {
+                if matches!(
+                    action.as_str(),
+                    "approve-proposal" | "accept-slice" | "reject-slice"
+                ) {
+                    if req.slice_id.is_none() {
+                        req.slice_id = Some(other.trim().to_string());
+                    } else {
+                        return Err(format!("Unexpected positional argument '{other}'"));
+                    }
+                } else if req.campaign_id.is_none() {
+                    req.campaign_id = Some(other.trim().to_string());
+                } else {
+                    return Err(format!("Unexpected positional argument '{other}'"));
+                }
+            }
+            other => return Err(format!("Unknown flag '{other}' for kite agent campaign {action}")),
+        }
+        i += 1;
+    }
+
+    match action.as_str() {
+        "status" | "start" | "pause" | "resume" if req.campaign_id.as_deref().is_none_or(str::is_empty) => {
+            return Err(format!("`kite agent campaign {action}` requires --campaign-id <id>"));
+        }
+        "approve-proposal" | "accept-slice" | "reject-slice"
+            if req.slice_id.as_deref().is_none_or(str::is_empty) =>
+        {
+            return Err(format!("`kite agent campaign {action}` requires --slice-id <id>"));
+        }
+        _ => {}
+    }
+
+    Ok(req)
+}
+
 pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError, String)> {
     let mut items = args.iter().map(String::as_str).peekable();
     if items.peek() == Some(&"kite") {

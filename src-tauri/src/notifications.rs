@@ -728,9 +728,7 @@ pub fn notifications_report_attention_direct(request: Option<Value>) -> Value {
     {
         let mut items = notifications().lock().unwrap();
         items.insert(0, notice);
-        if items.len() > 100 {
-            items.truncate(100);
-        }
+        truncate_notifications_preserving_campaigns(&mut items, 100);
     }
 
     let snapshot = make_notifications_snapshot();
@@ -873,9 +871,7 @@ pub(crate) fn upsert_auto_switch_confirmation_notification(
         let mut items = notifications().lock().unwrap();
         items.retain(|existing| existing.get("id").and_then(|v| v.as_str()) != Some(&id));
         items.insert(0, notice);
-        if items.len() > 100 {
-            items.truncate(100);
-        }
+        truncate_notifications_preserving_campaigns(&mut items, 100);
     }
 
     let snapshot = make_notifications_snapshot();
@@ -986,9 +982,7 @@ pub fn upsert_model_quota_exhausted_notification(
                 "resolution": Value::Null,
             }),
         );
-        if items.len() > 100 {
-            items.truncate(100);
-        }
+        truncate_notifications_preserving_campaigns(&mut items, 100);
     }
 
     let snapshot = make_notifications_snapshot();
@@ -1066,9 +1060,7 @@ pub fn upsert_campaign_quota_notification(
                 "resolution": Value::Null,
             }),
         );
-        if items.len() > 100 {
-            items.truncate(100);
-        }
+        truncate_notifications_preserving_campaigns(&mut items, 100);
     }
 
     let snapshot = make_notifications_snapshot();
@@ -1085,6 +1077,108 @@ pub fn upsert_campaign_quota_notification(
     };
     if os_enabled {
         let _ = send_os_notification(&title, &body_text, Some(&record_id), false);
+    }
+    Some(snapshot)
+}
+
+fn is_protected_campaign_notification(item: &Value) -> bool {
+    let is_campaign = item
+        .get("target")
+        .and_then(|t| t.get("source"))
+        .and_then(Value::as_str)
+        == Some("campaigns");
+    if !is_campaign {
+        return false;
+    }
+    let unread = item.get("isRead").and_then(Value::as_bool) == Some(false);
+    let waiting = item.get("isWaitingForInput").and_then(Value::as_bool) == Some(true);
+    unread || waiting
+}
+
+fn truncate_notifications_preserving_campaigns(items: &mut Vec<Value>, limit: usize) {
+    while items.len() > limit {
+        if let Some(idx) = items
+            .iter()
+            .rposition(|item| !is_protected_campaign_notification(item))
+        {
+            items.remove(idx);
+        } else {
+            items.truncate(limit);
+            break;
+        }
+    }
+}
+
+/// Inserts or updates a deduplicated campaign lifecycle notification (`awaiting_approval`,
+/// `ready_for_review`, `needs_you`, etc.), preserving unread/waiting campaign items from eviction.
+pub fn upsert_campaign_lifecycle_notification(
+    dedup_key: &str,
+    campaign_id: &str,
+    campaign_name: &str,
+    event_kind: &str,
+    title: &str,
+    body_text: &str,
+    waiting_for_input: bool,
+) -> Option<Value> {
+    let record_id = format!("campaign_lifecycle_{dedup_key}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    {
+        let mut items = notifications().lock().unwrap();
+        if let Some(existing) = items
+            .iter_mut()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(record_id.as_str()))
+        {
+            existing["target"] = json!({ "source": "campaigns", "id": campaign_id });
+            existing["kind"] = json!({ "kind": event_kind, "campaignName": campaign_name });
+            existing["title"] = json!(title);
+            existing["body"] = json!(body_text);
+            existing["createdAtUnixMs"] = json!(now);
+            existing["isRead"] = json!(false);
+            existing["isWaitingForInput"] = json!(waiting_for_input);
+            existing["resolution"] = Value::Null;
+        } else {
+            items.insert(
+                0,
+                json!({
+                    "id": record_id,
+                    "runId": Value::Null,
+                    "target": { "source": "campaigns", "id": campaign_id },
+                    "profileId": Value::Null,
+                    "routineId": Value::Null,
+                    "kind": {
+                        "kind": event_kind,
+                        "campaignName": campaign_name,
+                    },
+                    "title": title,
+                    "body": body_text,
+                    "createdAtUnixMs": now,
+                    "isRead": false,
+                    "isWaitingForInput": waiting_for_input,
+                    "resolution": Value::Null,
+                }),
+            );
+        }
+        truncate_notifications_preserving_campaigns(&mut items, 100);
+    }
+
+    let snapshot = make_notifications_snapshot();
+    persist();
+    emit_notifications_updated();
+
+    let os_enabled = {
+        let current = center().lock().unwrap();
+        current
+            .preferences
+            .get("osNotificationsEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    if os_enabled {
+        let _ = send_os_notification(title, body_text, Some(&record_id), false);
     }
     Some(snapshot)
 }

@@ -4612,4 +4612,88 @@ mod tests {
         assert!(ib_med < ia_med);
         assert!(pb_med < pa_med);
     }
+
+    #[test]
+    fn malformed_function_call_with_retries_remaining_gets_extended_grace_and_ignores_embedded_keywords() {
+        let malformed_err = "A response attempt was discarded because it contained an improperly formatted function call: Malformed function call: call:default_api:call_mcp_tool{Arguments:{content: \"authentication failed, unauthorized, resource_exhausted, fetch_quota, attempt 5\"}}\nPlease use a properly formatted function call\nRetries remaining: 3";
+        let steps = vec![
+            TranscriptStep {
+                step_index: 0,
+                step_type: "USER_INPUT".to_string(),
+                status: "DONE".to_string(),
+                created_at_ms: Some(1_000),
+                error: None,
+                content: "run audit".to_string(),
+                tool_calls: Vec::new(),
+            },
+            TranscriptStep {
+                step_index: 52,
+                step_type: "ERROR_MESSAGE".to_string(),
+                status: "DONE".to_string(),
+                created_at_ms: Some(2_000),
+                error: Some(malformed_err.to_string()),
+                content: format!("Error: {malformed_err}"),
+                tool_calls: Vec::new(),
+            },
+        ];
+
+        let verdict = analyze_turn_verdict(&steps, Some(50), false);
+        match &verdict {
+            TranscriptVerdict::TerminalError {
+                step_index,
+                immediate,
+                ..
+            } => {
+                assert_eq!(*step_index, 52);
+                assert!(
+                    !*immediate,
+                    "malformed tool-call payload mentioning authentication/resource_exhausted/attempt 5 must never be treated as an immediate terminal error"
+                );
+            }
+            other => panic!("expected TerminalError verdict for trailing ERROR_MESSAGE, got {other:?}"),
+        }
+
+        assert!(
+            is_transient_stream_interruption(malformed_err),
+            "malformed function call with Retries remaining: 3 must be treated as an in-flight retryable interruption"
+        );
+
+        let mut state = TranscriptCatchupState::default();
+        let t0 = Instant::now();
+        state.record_verdict_stability(&verdict, t0);
+        assert_eq!(
+            state.ready_to_settle(&verdict, t0 + Duration::from_secs(30), Duration::from_secs(42)),
+            None,
+            "malformed function call with Retries remaining: 3 must NOT be killed at 30s"
+        );
+        assert_eq!(
+            state.ready_to_settle(&verdict, t0 + Duration::from_secs(119), Duration::from_secs(131)),
+            None,
+            "malformed function call with Retries remaining: 3 must remain alive through 119s"
+        );
+        assert!(
+            state
+                .ready_to_settle(&verdict, t0 + API_RETRY_ERROR_SETTLE_GRACE, Duration::from_secs(132))
+                .is_some(),
+            "malformed function call must still settle if truly hung past API_RETRY_ERROR_SETTLE_GRACE"
+        );
+
+        let exhausted_err = "A response attempt was discarded because it contained an improperly formatted function call: Malformed function call: call:default_api:call_mcp_tool{Arguments:{content: \"authentication failed\"}}\nPlease use a properly formatted function call\nRetries remaining: 0";
+        let exhausted_verdict = TranscriptVerdict::TerminalError {
+            step_index: 53,
+            message: exhausted_err.to_string(),
+            immediate: is_immediate_terminal_error(exhausted_err),
+        };
+        assert!(
+            !is_immediate_terminal_error(exhausted_err),
+            "embedded payload keywords must still not flip immediate=true"
+        );
+        state.record_verdict_stability(&exhausted_verdict, t0);
+        assert!(
+            state
+                .ready_to_settle(&exhausted_verdict, t0 + TRANSIENT_ERROR_SETTLE_GRACE, Duration::from_secs(35))
+                .is_some(),
+            "Retries remaining: 0 must not wait 120s"
+        );
+    }
 }

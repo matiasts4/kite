@@ -521,12 +521,7 @@ describe('CodePaneHeader - Behavioral Tests', () => {
     expect(screen.queryByTestId('pane-drag-grip')).toBeNull();
   });
 
-  it('renders Antigravity account attribution pill on antigravity/agy terminal panes and hides it on others', async () => {
-    const user = userEvent.setup();
-    const onOpenSwitcher = vi.fn();
-    const eventSpy = vi.fn();
-    window.addEventListener('kite:open-account-switcher', eventSpy);
-
+  it('never renders an account/email attribution pill on antigravity/agy or other terminal panes', () => {
     const antigravityOccupant: PaneOccupantTerminal = {
       kind: 'terminal',
       sessionId: 'sess-agy',
@@ -573,19 +568,11 @@ describe('CodePaneHeader - Behavioral Tests', () => {
         onNewSession={vi.fn()}
         onPointerDownHeader={vi.fn()}
         onTerminalCommand={vi.fn()}
-        onOpenAccountSwitcher={onOpenSwitcher}
       />
     );
 
-    const pill = screen.getByTestId('pane-account-pill');
-    expect(pill).toBeInTheDocument();
-    expect(pill).toHaveAttribute('aria-label', expect.stringMatching(/^Active Antigravity account: /));
-    expect(pill.textContent).not.toContain('Cuenta');
-    expect(pill.textContent).not.toContain('✦');
-    await user.click(pill);
-    expect(onOpenSwitcher).toHaveBeenCalledWith('antigravity');
+    expect(screen.queryByTestId('pane-account-pill')).toBeNull();
 
-    // Without callback, falls back to window event
     rerender(
       <CodePaneHeader
         nodeId="leaf-agy"
@@ -619,10 +606,8 @@ describe('CodePaneHeader - Behavioral Tests', () => {
         onTerminalCommand={vi.fn()}
       />
     );
-    await user.click(screen.getByTestId('pane-account-pill'));
-    expect(eventSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('pane-account-pill')).toBeNull();
 
-    // Non-antigravity terminal hides the pill
     rerender(
       <CodePaneHeader
         nodeId="leaf-codex"
@@ -657,6 +642,5 @@ describe('CodePaneHeader - Behavioral Tests', () => {
       />
     );
     expect(screen.queryByTestId('pane-account-pill')).toBeNull();
-    window.removeEventListener('kite:open-account-switcher', eventSpy);
   });
 });

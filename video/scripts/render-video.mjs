@@ -8,7 +8,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const VIDEO_ROOT = path.resolve(__dirname, '..');
 const CLI_ENTRY = path.join(VIDEO_ROOT, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
-const BUNDLE_DIR = path.join(VIDEO_ROOT, 'out', 'bundle');
 
 const CANDIDATE_BROWSERS = [
   process.env.REMOTION_BROWSER_EXECUTABLE,
@@ -29,6 +28,7 @@ function runNode(args) {
     const child = spawn(process.execPath, args, {
       cwd: VIDEO_ROOT,
       stdio: 'inherit',
+      windowsHide: true,
     });
     child.on('exit', (code) => {
       if (code === 0) resolve();
@@ -60,11 +60,13 @@ async function main() {
     target,
     compId,
     outPath,
+    '--image-format=png',
     '--codec=h264',
     '--crf=15',
     '--pixel-format=yuv420p',
+    '--color-space=bt709',
     '--audio-codec=aac',
-    '--audio-bitrate=192k',
+    '--audio-bitrate=256k',
     `--concurrency=${concurrency}`,
     '--offthreadvideo-cache-size-in-bytes=268435456',
     '--media-cache-size-in-bytes=134217728',
@@ -74,7 +76,7 @@ async function main() {
     args.push(`--browser-executable=${browserExe}`);
   }
 
-  console.log(`Rendering ${compId} -> ${outPath}`);
+  console.log(`Rendering ${compId} -> ${outPath} (PNG lossless frames, bt709, concurrency=${concurrency})`);
   await runNode(args);
 }
 

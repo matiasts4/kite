@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -15,6 +16,7 @@ import {
 } from '../../scripts/e2e/assertions.mjs';
 import {
   closeRightDockIfOpen,
+  openSubagentsRightDockTab,
   selectThreadProvider,
   waitForThreadSurfaceSettled,
 } from '../../scripts/e2e/helpers/thread-helpers.mjs';
@@ -34,11 +36,92 @@ const COMPOSITOR_DIR = path.join(
 const FFMPEG_EXE = path.join(COMPOSITOR_DIR, 'ffmpeg.exe');
 const FFPROBE_EXE = path.join(COMPOSITOR_DIR, 'ffprobe.exe');
 
+// Native 1.75x HiDPI capture (2520x1574) — 31% sharper than 1080p even at 1.28x focal zoom
+// while keeping CDP screencast activeFps well above 30fps.
 const VIEWPORT = { width: 1440, height: 900 };
+const DEVICE_SCALE = 1.75;
+const VIDEO_MAX_WIDTH = 2520;
+const VIDEO_MAX_HEIGHT = 1575;
+
+const REAL_AGY_BIN =
+  process.env.KITE_DEMO_REAL_AGY_BIN || 'C:\\Users\\PC\\AppData\\Local\\agy\\bin\\agy.exe';
+
+// ConPTY-aware Windows shim for `agy.exe`: applies `CREATE_NO_WINDOW` on all non-interactive
+// probes/ACP calls (zero console flashes) while preserving ConPTY console inheritance when Kite
+// Code opens an interactive `agy` terminal pane (preventing win-shim-v2's unconditional
+// CREATE_NO_WINDOW from detaching the real TUI from ConPTY).
+const CONPTY_AGY_SHIM_RS = `use std::env;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{exit, Command};
+
+fn main() {
+    let exe_path = env::current_exe().unwrap_or_default();
+    let stem = Path::new(&exe_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("agy");
+    let driver_entry = env::var("KITE_E2E_DRIVER_ENTRY")
+        .expect("KITE_E2E_DRIVER_ENTRY must be set");
+    let node_bin = env::var("KITE_E2E_NODE_BIN").unwrap_or_else(|_| "node".to_string());
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    let is_non_interactive = args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "acp"
+                | "--acp"
+                | "-p"
+                | "--print"
+                | "--version"
+                | "-V"
+                | "version"
+                | "models"
+                | "usage"
+                | "/usage"
+                | "--input-format"
+                | "--output-format"
+        )
+    });
+
+    let mut cmd = Command::new(node_bin);
+    #[cfg(windows)]
+    if is_non_interactive {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = cmd
+        .arg(driver_entry)
+        .arg("--driver")
+        .arg(stem)
+        .args(&args)
+        .status()
+        .expect("failed to execute node demo driver");
+    exit(status.code().unwrap_or(1));
+}
+`;
+
+async function ensureConPtyAgyShimExe() {
+  if (process.platform !== 'win32') return null;
+  const cacheDir = path.join(os.homedir(), '.cache', 'kite-code-e2e');
+  const exePath = path.join(cacheDir, 'win-shim-conpty-v1.exe');
+  try {
+    const stat = await fsp.stat(exePath);
+    if (stat.size > 0) return exePath;
+  } catch {
+    // Compile cached ConPTY-aware shim once via rustc.
+  }
+  await fsp.mkdir(cacheDir, { recursive: true });
+  const srcPath = path.join(cacheDir, 'win-shim-conpty-v1.rs');
+  await fsp.writeFile(srcPath, CONPTY_AGY_SHIM_RS, 'utf8');
+  await execFileAsync('rustc', ['-O', srcPath, '-o', exePath], { windowsHide: true });
+  return exePath;
+}
 
 /**
- * Claro de Luna (`lunar-eclipse`) desktop theme preset with 31% background dimming,
- * 5px background blur, and glass surface translucency matching Kite Code Settings.
+ * Claro de Luna (`lunar-eclipse`) desktop theme preset matching Kite Code Settings:
+ * 31% background dimming, 5px background blur, and translucent frosted glass surfaces.
  */
 const DEMO_THEME_CUSTOMIZATIONS = {
   schemaVersion: 1,
@@ -77,231 +160,685 @@ const DEMO_THEME_CUSTOMIZATIONS = {
 };
 
 /**
- * Deterministic Antigravity (`agy`) & Swarm demo scenario with natural human-readable
- * streaming cadence and zero leaked raw fallback prompts.
+ * Deterministic real-ACP scenario for v9 (`Webhook Idempotency & Backpressure Engine` in `kite-core`):
+ *   - Clip 1: Extended Multi-Turn Thread (Turn 1 audit + Turn 2 bounded queue & p99 Show Canvas)
+ *   - Clip 3: 3-Subagent Parallel Rollout (`Replay Auditor`, `Dedupe Verifier`, `Retry Benchmarker`)
+ *   - Clip 4: `/kite-swarm` La Manada Webhook Idempotency v2 Mission
+ *   - Clip 5: `Project Guardian` Release Gate Audit
+ * Code Mode (`02-real-agy-code.mp4`) and live TitleBar Quotas bypass this scenario completely and run genuine `agy.exe`.
  */
 const DEMO_SCENARIO = {
   defaultRule: {
     steps: [
-      { delayMs: 120, textDelta: 'Analyzing `kite-core` workspace state...\n\n' },
-      { delayMs: 160, textDelta: 'All checks verified cleanly across active surfaces.' },
+      {
+        delayMs: 220,
+        streamWords: 'Audited `src/runtime.ts` webhook idempotency queue and verified backpressure checks cleanly.',
+      },
     ],
   },
   rules: [
+    // Background seed thread so sidebar feels lived-in before Clip 1
     {
-      promptIncludes: 'Audit framed IPC latency',
+      promptIncludes: 'Optimize ConPTY ring buffer',
+      steps: [
+        { delayMs: 60, textDelta: 'Pinned ConPTY ring buffer capacity to `256 KB` per active pane.\n' },
+        { delayMs: 60, textDelta: 'Ring buffer stabilized.' },
+      ],
+    },
+
+    // CLIP 1 TURN 1 (pre-seeded in same active thread BEFORE recorder.start so Thread opens as an extended session)
+    {
+      promptIncludes: 'Audit duplicate webhook bursts and backpressure drops in src/runtime.ts',
       steps: [
         {
-          delayMs: 220,
-          stepIndex: 0,
-          thoughtDelta: 'Mapping framed IPC queues and evaluating `kite ctx` stream compression across `kite-core`...',
-          state: 'RUNNING',
+          toolCall: {
+            id: 'acp-c1-t1-read',
+            name: 'Read',
+            title: 'Read src/runtime.ts',
+            kind: 'read',
+            state: 'RUNNING',
+            parameters: { path: 'src/runtime.ts' },
+          },
         },
         {
-          delayMs: 360,
-          stepIndex: 0,
-          thoughtDelta: 'Mapped framed IPC queues (1.2ms p99) and verified `kite ctx` signature index.',
-          state: 'COMPLETED',
+          delayMs: 90,
+          toolCall: {
+            id: 'acp-c1-t1-read',
+            name: 'Read',
+            title: 'Read src/runtime.ts',
+            kind: 'read',
+            state: 'COMPLETED',
+            parameters: { path: 'src/runtime.ts' },
+            output: '26 lines · unbounded WebhookQueue.seen Set',
+          },
+        },
+        {
+          delayMs: 50,
+          textDelta:
+            '### Ingress Audit (`src/runtime.ts`)\n\n- **Unbounded `Set` Leak**: `WebhookQueue.seen` never expires `idempotencyKey` entries, growing memory linearly under retry storms.\n- **Missing Backpressure Gate**: `FramedIpcRouter` lacks an in-flight depth cap (`256`), spiking tail latency to **14.6ms p99** with burst drops.\n- **Next Step**: Introduce TTL-indexed `WebhookIdempotencyQueue` (`300s` window) and enforce `BACKPRESSURE_POLICY` on `dispatch()`.',
+        },
+      ],
+    },
+
+    // CLIP 1 TURN 2 (`01-complex-thread.mp4`, liveSec = 13.80s): Rich multi-step implementation + Show Canvas
+    {
+      promptIncludes: 'Implement idempotent webhook queue with bounded backpressure',
+      steps: [
+        {
+          delayMs: 60,
+          thoughtDelta: 'Designing TTL dedupe queue, 256-slot FramedIpcRouter cap, and p99 telemetry...',
+        },
+        {
+          toolCall: {
+            id: 'acp-c1-read-runtime',
+            name: 'Read',
+            title: 'Read src/runtime.ts',
+            kind: 'read',
+            state: 'RUNNING',
+            parameters: { path: 'src/runtime.ts' },
+          },
+        },
+        {
+          delayMs: 110,
+          toolCall: {
+            id: 'acp-c1-read-runtime',
+            name: 'Read',
+            title: 'Read src/runtime.ts',
+            kind: 'read',
+            state: 'COMPLETED',
+            parameters: { path: 'src/runtime.ts' },
+            output: '48 lines · WebhookQueue & FramedIpcRouter',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-c1-read-swarm',
+            name: 'Read',
+            title: 'Read src/orchestrator/swarm.ts',
+            kind: 'read',
+            state: 'RUNNING',
+            parameters: { path: 'src/orchestrator/swarm.ts' },
+          },
+        },
+        {
+          delayMs: 100,
+          toolCall: {
+            id: 'acp-c1-read-swarm',
+            name: 'Read',
+            title: 'Read src/orchestrator/swarm.ts',
+            kind: 'read',
+            state: 'COMPLETED',
+            parameters: { path: 'src/orchestrator/swarm.ts' },
+            output: '28 lines · worker fan-out bounds',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-c1-read-ring',
+            name: 'Read',
+            title: 'Read src/ctx/ring.ts',
+            kind: 'read',
+            state: 'RUNNING',
+            parameters: { path: 'src/ctx/ring.ts' },
+          },
+        },
+        {
+          delayMs: 90,
+          toolCall: {
+            id: 'acp-c1-read-ring',
+            name: 'Read',
+            title: 'Read src/ctx/ring.ts',
+            kind: 'read',
+            state: 'COMPLETED',
+            parameters: { path: 'src/ctx/ring.ts' },
+            output: '31 lines · zero-copy frame ring',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-c1-edit-runtime',
+            name: 'Edit',
+            title: 'Edited src/runtime.ts',
+            kind: 'edit',
+            state: 'RUNNING',
+            parameters: { path: 'src/runtime.ts' },
+          },
+        },
+        {
+          delayMs: 120,
+          toolCall: {
+            id: 'acp-c1-edit-runtime',
+            name: 'Edit',
+            title: 'Edited src/runtime.ts',
+            kind: 'edit',
+            state: 'COMPLETED',
+            parameters: { path: 'src/runtime.ts' },
+            output: 'Added WebhookIdempotencyQueue + 256-slot cap',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-c1-test',
+            name: 'Bash',
+            title: 'Ran 24 tests · vitest run src/runtime.test.ts',
+            kind: 'execute',
+            state: 'RUNNING',
+            parameters: { command: 'npx vitest run src/runtime.test.ts' },
+          },
+        },
+        {
+          delayMs: 140,
+          toolCall: {
+            id: 'acp-c1-test',
+            name: 'Bash',
+            title: 'Ran 24 tests · vitest run src/runtime.test.ts',
+            kind: 'execute',
+            state: 'COMPLETED',
+            parameters: { command: 'npx vitest run src/runtime.test.ts' },
+            output: '24 passed · 0 failed · 1.18ms p99 · 0 drops',
+          },
+        },
+        {
+          delayMs: 50,
+          wordDelayMs: 30,
+          streamWords:
+            '### Webhook Idempotency & Backpressure Engine\n\n- **TTL Dedupe Map**: `WebhookIdempotencyQueue` indexes keys with a `300s` window (`99.98%` dedupe under burst replays) and evicts expired slots on ingress.\n- **Bounded Backpressure**: `FramedIpcRouter.dispatch()` caps `inflight` at `256` frames, releasing deterministically in `finally` on handler throw.\n- **Telemetry Snapshot**: Tail latency holds at **1.18ms p99** with **0 drops**.\n\n```ts\nexport class WebhookIdempotencyQueue {\n  enqueue(ev: WebhookEvent, now = Date.now()) {\n    if ((this.seen.get(ev.idempotencyKey) ?? 0) > now) return { accepted: false };\n    if (this.queue.length >= 256) throw new Error(\'Backpressure cap exceeded\');\n    this.seen.set(ev.idempotencyKey, now + 300_000);\n    return { accepted: true, depth: this.queue.push(ev) };\n  }\n}\n```\n\n24/24 tests passing.',
+        },
+      ],
+    },
+
+    // CLIP 3 (`03-subagents-expanded.mp4`, liveSec = 11.40s): Substantive 3-subagent rollout
+    {
+      promptIncludes: 'Split webhook idempotency rollout across subagents',
+      steps: [
+        {
+          delayMs: 90,
+          wordDelayMs: 36,
+          streamWords: 'Splitting webhook idempotency rollout across 3 specialized subagents…\n\n',
+        },
+        {
+          staggerMs: 220,
+          execParallel: [
+            {
+              args: [
+                'dispatch',
+                'run',
+                '--via',
+                'thread',
+                '--provider',
+                'antigravity',
+                '--role',
+                'Replay Auditor',
+                '--workspace',
+                'inherit',
+                'Audit duplicate webhook replay races and TTL eviction in src/runtime.ts',
+              ],
+            },
+            {
+              args: [
+                'dispatch',
+                'run',
+                '--via',
+                'thread',
+                '--provider',
+                'antigravity',
+                '--role',
+                'Dedupe Verifier',
+                '--workspace',
+                'inherit',
+                'Verify lock-free dedupe unit tests and bounded queue invariants',
+              ],
+            },
+            {
+              args: [
+                'dispatch',
+                'run',
+                '--via',
+                'thread',
+                '--provider',
+                'antigravity',
+                '--role',
+                'Retry Benchmarker',
+                '--workspace',
+                'inherit',
+                'Benchmark retry worker throughput and p99 latency under 256-slot cap',
+              ],
+            },
+          ],
+        },
+        { delayMs: 2800 },
+        {
+          delayMs: 60,
+          wordDelayMs: 34,
+          streamWords:
+            '### Rollout Tracks Verified\n- **Replay Auditor**: `0` replay races across 48k burst retries; TTL eviction safe.\n- **Dedupe Verifier**: `24/24` lock-free dedupe & backpressure tests passing.\n- **Retry Benchmarker**: `1.18ms` p99 latency under 256-slot queue cap.\n\nAll 3 rollout tracks verified: 0 replay races, 24/24 tests green, 1.18ms p99.',
+        },
+      ],
+    },
+    {
+      promptIncludes: 'Audit duplicate webhook replay races and TTL eviction',
+      steps: [
+        {
+          delayMs: 140,
+          thoughtDelta: 'Tracing concurrent webhook replay windows and TTL boundary races in src/runtime.ts...',
+        },
+        {
+          delayMs: 320,
+          wordDelayMs: 34,
+          streamWords:
+            'Audited **48,000 replay bursts** across `src/runtime.ts`: **0 replay races** found; TTL boundary handles clock skew cleanly.',
+        },
+        { delayMs: 1100 },
+        { wordDelayMs: 34, streamWords: '\n\nReplay audit passed.' },
+      ],
+    },
+    {
+      promptIncludes: 'Verify lock-free dedupe unit tests and bounded queue invariants',
+      steps: [
+        {
+          delayMs: 180,
+          thoughtDelta: 'Running lock-free dedupe test suite and checking 256-slot backpressure rejection...',
         },
         {
           delayMs: 420,
-          stepIndex: 1,
-          toolCall: {
-            id: 'agy-tool-ctx-1',
-            name: 'Bash',
-            state: 'RUNNING',
-            parameters: { command: 'kite ctx read src/orchestrator/runtime.ts --mode signatures' },
-          },
+          wordDelayMs: 34,
+          streamWords:
+            'Verified **24/24 dedupe & backpressure tests** green; bounded queue rejects overflow deterministically.',
         },
-        {
-          delayMs: 360,
-          stepIndex: 1,
-          toolCall: {
-            id: 'agy-tool-ctx-1',
-            name: 'Bash',
-            state: 'COMPLETED',
-            parameters: { command: 'kite ctx read src/orchestrator/runtime.ts --mode signatures' },
-            output: '4 signatures extracted · 85.7% tokens saved',
-          },
-        },
-        {
-          delayMs: 240,
-          stepIndex: 2,
-          textDelta: 'Inspecting `kite-core` framed IPC channels and `kite ctx` stream filters...\n\n',
-        },
-        { delayMs: 240, stepIndex: 2, textDelta: '### Verification Snapshot\n' },
-        {
-          delayMs: 230,
-          stepIndex: 2,
-          textDelta: '- **Core Daemon**: Framed pipe round-trip `1.2ms` p99 across active panes.\n',
-        },
-        {
-          delayMs: 240,
-          stepIndex: 2,
-          textDelta: '- **Context Engine**: `kite ctx` compacted test logs by **85.7%** while preserving 100% of error lines.\n',
-        },
-        {
-          delayMs: 240,
-          stepIndex: 2,
-          textDelta: '- **Workspace Diffs**: Unstaged changes in `src/ctx/crusher.rs` and `src/orchestrator/swarm.ts` ready for review.',
-        },
+        { delayMs: 1300 },
+        { wordDelayMs: 34, streamWords: '\n\nDedupe suite green.' },
       ],
     },
+    {
+      promptIncludes: 'Benchmark retry worker throughput and p99 latency',
+      steps: [
+        {
+          delayMs: 220,
+          thoughtDelta: 'Benchmarking exponential retry jitter and p99 tail latency at 256-slot depth...',
+        },
+        {
+          delayMs: 520,
+          wordDelayMs: 34,
+          streamWords:
+            'Benchmarked **1.18ms p99** at 12k req/s under the 256-slot cap with zero dropped acknowledgements.',
+        },
+        { delayMs: 1500 },
+        { wordDelayMs: 34, streamWords: '\n\nBenchmark passed.' },
+      ],
+    },
+
+    // CLIP 4 (`04-kiteswarm-manada.mp4`, liveSec = 14.00s): Genuine `/kite-swarm` + La Manada Pack
     {
       promptIncludes: '[Swarm Coordinator Wakeup',
       steps: [
-        { delayMs: 120, textDelta: 'All three Antigravity workers reported passing checks. ' },
+        { delayMs: 120, streamWords: 'Alpha coordinated Webhook Idempotency v2 handoffs across the pack.' },
+      ],
+    },
+    {
+      promptIncludes: 'Ship webhook idempotency v2: trace replay races, patch retry worker, verify load tests and release gate',
+      steps: [
         {
           delayMs: 140,
-          textDelta: 'Context overhead dropped 85.7% via `kite ctx`, and side-by-side diffs are staged for review.',
-        },
-      ],
-    },
-    {
-      promptIncludes: 'Audit the parallel dispatch pipeline',
-      steps: [
-        {
-          delayMs: 180,
-          textDelta: 'Launching a coordinated 3-agent Swarm on Antigravity across isolated surfaces...\n\n',
+          wordDelayMs: 28,
+          streamWords: 'Assembling **La Manada** cross-provider pack for **Webhook Idempotency v2**…\n',
         },
         {
           exec: {
-            args: ['dispatch', 'swarm', 'title', 'Release Engine v2 Swarm'],
-            emitTool: false,
+            args: ['dispatch', 'swarm', 'title', 'Webhook Idempotency v2 · La Manada'],
+            allowNonZero: true,
           },
         },
         {
-          exec: {
-            args: [
-              'dispatch',
-              'swarm',
-              'add',
-              '--name',
-              'scout',
-              '--provider',
-              'antigravity',
-              '--role',
-              'Architecture Scout',
-              '--workspace',
-              'inherit',
-              '--brief',
-              'Map ConPTY frame dispatch latency and IPC backpressure boundaries',
-            ],
-            emitTool: false,
-          },
+          staggerMs: 260,
+          execParallel: [
+            {
+              args: [
+                'dispatch',
+                'swarm',
+                'add',
+                '--name',
+                'tracker',
+                '--provider',
+                'antigravity',
+                '--role',
+                'Explore',
+                '--workspace',
+                'inherit',
+                '--brief',
+                'Trace replay races and TTL eviction paths in src/runtime.ts',
+              ],
+              allowNonZero: true,
+            },
+            {
+              args: [
+                'dispatch',
+                'swarm',
+                'add',
+                '--name',
+                'hunter',
+                '--provider',
+                'claude',
+                '--role',
+                'Code',
+                '--workspace',
+                'inherit',
+                '--brief',
+                'Patch retry worker backoff and 256-slot backpressure guard',
+              ],
+              allowNonZero: true,
+            },
+            {
+              args: [
+                'dispatch',
+                'swarm',
+                'add',
+                '--name',
+                'sentinel',
+                '--provider',
+                'codex',
+                '--role',
+                'Review',
+                '--workspace',
+                'inherit',
+                '--brief',
+                'Verify load tests, mutex lock ordering, and release gate contracts',
+              ],
+              allowNonZero: true,
+            },
+            {
+              args: [
+                'dispatch',
+                'swarm',
+                'add',
+                '--name',
+                'scout',
+                '--provider',
+                'antigravity',
+                '--role',
+                'Browser',
+                '--workspace',
+                'inherit',
+                '--brief',
+                'Verify webhook telemetry Show Canvas and diff layout over CDP',
+              ],
+              allowNonZero: true,
+            },
+          ],
         },
-        { delayMs: 420 },
-        {
-          exec: {
-            args: [
-              'dispatch',
-              'swarm',
-              'add',
-              '--name',
-              'optimizer',
-              '--provider',
-              'antigravity',
-              '--role',
-              'Context Optimizer',
-              '--workspace',
-              'inherit',
-              '--brief',
-              'Tune kite ctx crusher rules for cargo test and vitest streams',
-            ],
-            emitTool: false,
-          },
-        },
-        { delayMs: 420 },
-        {
-          exec: {
-            args: [
-              'dispatch',
-              'swarm',
-              'add',
-              '--name',
-              'verifier',
-              '--provider',
-              'antigravity',
-              '--role',
-              'Desktop Verifier',
-              '--workspace',
-              'inherit',
-              '--brief',
-              'Run isolated WebView2 CDP checks across Code and Thread modes',
-            ],
-            emitTool: false,
-          },
-        },
-        { delayMs: 2400 },
-        {
-          exec: {
-            args: ['dispatch', 'swarm', 'status'],
-            emitTool: true,
-          },
-        },
-        { delayMs: 160, textDelta: '### Swarm Summary\n' },
-        {
-          delayMs: 180,
-          textDelta: '- **scout**: Framed IPC latency reduced to `< 1.4ms` p99 on native Rust core daemon.\n',
-        },
-        {
-          delayMs: 180,
-          textDelta: '- **optimizer**: `kite ctx` compacted test runner output (**85.7% saved**) with zero errors dropped.\n',
-        },
-        {
-          delayMs: 180,
-          textDelta: '- **verifier**: All desktop hit-test and layout assertions passed cleanly.\n\nSwarm board synchronized.',
-        },
-      ],
-    },
-    {
-      promptIncludes: 'Map ConPTY frame dispatch latency',
-      steps: [
-        { delayMs: 650, textDelta: 'Profiling framed IPC queue depth and ConPTY ring buffers...' },
+        { delayMs: 1200 },
         {
           exec: {
             args: [
               'dispatch',
               'swarm',
               'post',
-              '@coordinator Scout complete: p99 IPC dispatch latency 1.4ms across 8 active panes.',
+              '@tracker @hunter @sentinel @scout Pack deployed for Webhook Idempotency v2: trace replay races, patch retry worker, verify load tests, and validate CDP release gate.',
             ],
             allowNonZero: true,
           },
         },
+        { delayMs: 350 },
+        {
+          exec: {
+            args: [
+              'dispatch',
+              'swarm',
+              'view',
+              '--json',
+              JSON.stringify({
+                version: 1,
+                as_of_seq: 6,
+                headline: 'Webhook Idempotency v2 — La Manada Active',
+                workstreams: [
+                  {
+                    id: 'ws-replay',
+                    title: 'Replay Race Trace',
+                    owners: ['tracker'],
+                    state: 'running',
+                  },
+                  {
+                    id: 'ws-retry',
+                    title: 'Retry Worker & Cap',
+                    owners: ['hunter', 'sentinel'],
+                    state: 'running',
+                  },
+                  {
+                    id: 'ws-gate',
+                    title: 'Load & CDP Gate',
+                    owners: ['scout'],
+                    state: 'done',
+                  },
+                ],
+              }),
+            ],
+            allowNonZero: true,
+          },
+        },
+        {
+          delayMs: 120,
+          wordDelayMs: 28,
+          streamWords:
+            '\nPack active on the shared board: `@tracker`, `@hunter`, `@sentinel`, and `@scout` coordinating live.',
+        },
       ],
     },
+    // Pack workers (`tracker`, `hunter`, `sentinel`, `scout`): post rich @mention handoffs & stay live during Clip 4!
     {
-      promptIncludes: 'Tune kite ctx crusher rules',
+      promptIncludes: 'Trace replay races and TTL eviction paths',
       steps: [
-        { delayMs: 1250, textDelta: 'Evaluating lossless signatures and test log filters...' },
+        { delayMs: 650, streamWords: 'Tracing `src/runtime.ts` replay windows and 300s TTL eviction edges…' },
         {
           exec: {
             args: [
               'dispatch',
               'swarm',
               'post',
-              '@coordinator Optimizer complete: 85.7% token reduction with 100% failure lines preserved.',
+              '@hunter Traced replay race windows & TTL eviction in src/runtime.ts — ready for retry worker patch.',
             ],
             allowNonZero: true,
           },
         },
+        { delayMs: 17000 },
+        { streamWords: '\n\nReplay trace complete.' },
       ],
     },
     {
-      promptIncludes: 'Run isolated WebView2 CDP checks',
+      promptIncludes: 'Patch retry worker backoff and 256-slot backpressure guard',
       steps: [
-        { delayMs: 1850, textDelta: 'Verifying native desktop shell hit-testing and diff surfaces...' },
+        { delayMs: 1100, textDelta: 'Patching exponential retry worker and 256-slot cap in src/runtime.ts...' },
         {
           exec: {
             args: [
               'dispatch',
               'swarm',
               'post',
-              '@coordinator Verifier complete: zero layout overlaps, all CDP assertions green.',
+              '@sentinel Patched retry worker backoff & 256-slot cap in src/runtime.ts (1.18ms p99) — please verify load tests.',
             ],
             allowNonZero: true,
           },
+        },
+        { delayMs: 17000 },
+        { textDelta: ' Patch verified.' },
+      ],
+    },
+    {
+      promptIncludes: 'Verify load tests, mutex lock ordering, and release gate contracts',
+      steps: [
+        { delayMs: 1700, textDelta: 'Verifying 24/24 load tests, lock ordering, and IPC envelope contracts...' },
+        {
+          exec: {
+            args: [
+              'dispatch',
+              'swarm',
+              'post',
+              '@coordinator @hunter Verified 24/24 load tests & zero lock inversions; Webhook Idempotency v2 release gate green.',
+            ],
+            allowNonZero: true,
+          },
+        },
+        { delayMs: 17000 },
+        { textDelta: ' Release gate green.' },
+      ],
+    },
+    {
+      promptIncludes: 'Verify webhook telemetry Show Canvas and diff layout over CDP',
+      steps: [
+        { delayMs: 1350, streamWords: 'Verified `Webhook Queue Telemetry` Show Canvas and `1440x900` Diffs layout over CDP.' },
+        {
+          exec: {
+            args: [
+              'dispatch',
+              'swarm',
+              'post',
+              '@coordinator [done] Verified Show Canvas telemetry & Diffs layout matrix green over CDP.',
+            ],
+            allowNonZero: true,
+          },
+        },
+        { delayMs: 350, streamWords: '\n\nCDP verification complete.' },
+      ],
+    },
+
+    // CLIP 5 (`05-agents-execute.mp4`, liveSec = 11.40s): Substantive `Project Guardian` Release Gate Audit
+    {
+      promptIncludes: 'Audit webhook idempotency contract and release gate',
+      steps: [
+        {
+          delayMs: 70,
+          thoughtDelta: 'Auditing WebhookIdempotencyQueue contract, rollback safety, and IPC parity...',
+        },
+        {
+          toolCall: {
+            id: 'acp-agent-read-1',
+            name: 'Read',
+            title: 'Read src/runtime.ts',
+            kind: 'read',
+            state: 'RUNNING',
+            parameters: { path: 'src/runtime.ts' },
+          },
+        },
+        {
+          delayMs: 150,
+          toolCall: {
+            id: 'acp-agent-read-1',
+            name: 'Read',
+            title: 'Read src/runtime.ts',
+            kind: 'read',
+            state: 'COMPLETED',
+            parameters: { path: 'src/runtime.ts' },
+            output: 'Clean contract · 300s TTL & 256-slot cap',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-agent-check-2',
+            name: 'Bash',
+            title: 'Verify IPC & rollback safety gate',
+            kind: 'execute',
+            state: 'RUNNING',
+            parameters: { command: 'npm run verify:ipc && npx vitest run src/runtime.test.ts' },
+          },
+        },
+        {
+          delayMs: 170,
+          toolCall: {
+            id: 'acp-agent-check-2',
+            name: 'Bash',
+            title: 'Verify IPC & rollback safety gate',
+            kind: 'execute',
+            state: 'COMPLETED',
+            parameters: { command: 'npm run verify:ipc && npx vitest run src/runtime.test.ts' },
+            output: '24/24 tests green · 0 IPC parity violations',
+          },
+        },
+        {
+          delayMs: 50,
+          wordDelayMs: 36,
+          streamWords:
+            '### Project Guardian — Release Gate Audit\n\n- **Idempotency & Cap**: `WebhookIdempotencyQueue` enforces `300s` TTL dedupe and `256`-slot cap (`1.18ms` p99, `0` drops) with `finally` release.\n- **Rollback Safety**: Additive `idempotencyKey` preserves v1 payload compatibility for zero-downtime rollback.\n- **Gate Verdict**: **24/24** rollout checks green; awaiting sign-off on **Approve webhook dedupe schema v2**.',
+        },
+      ],
+    },
+
+    // CLIP 6 (`06-agentic-browser.mp4`, liveSec = 13.80s): Embedded RightDock Browser QA Console
+    {
+      promptIncludes: 'Test the Webhook QA Console in the embedded browser',
+      steps: [
+        {
+          delayMs: 60,
+          thoughtDelta: 'Opening Webhook & Checkout QA Console in embedded browser and testing duplicate webhook replay...',
+        },
+        {
+          toolCall: {
+            id: 'acp-c6-open',
+            name: 'kite_browser',
+            title: 'Browser · open Webhook & Checkout QA Console',
+            kind: 'other',
+            state: 'RUNNING',
+            parameters: { action: 'open', url: 'http://127.0.0.1/' },
+          },
+        },
+        {
+          delayMs: 900,
+          toolCall: {
+            id: 'acp-c6-open',
+            name: 'kite_browser',
+            title: 'Browser · open Webhook & Checkout QA Console',
+            kind: 'other',
+            state: 'COMPLETED',
+            parameters: { action: 'open', url: 'http://127.0.0.1/' },
+            output: 'Loaded Webhook & Checkout QA Console · 0 console errors',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-c6-fill',
+            name: 'kite_browser',
+            title: 'Browser · fill #event-id-input "wh_evt_0942_retry"',
+            kind: 'other',
+            state: 'RUNNING',
+            parameters: { action: 'fill', selector: '#event-id-input', value: 'wh_evt_0942_retry' },
+          },
+        },
+        {
+          delayMs: 1200,
+          toolCall: {
+            id: 'acp-c6-fill',
+            name: 'kite_browser',
+            title: 'Browser · fill #event-id-input "wh_evt_0942_retry"',
+            kind: 'other',
+            state: 'COMPLETED',
+            parameters: { action: 'fill', selector: '#event-id-input', value: 'wh_evt_0942_retry' },
+            output: 'Filled wh_evt_0942_retry',
+          },
+        },
+        {
+          toolCall: {
+            id: 'acp-c6-click',
+            name: 'kite_browser',
+            title: 'Browser · click "Trigger Duplicate Webhook"',
+            kind: 'other',
+            state: 'RUNNING',
+            parameters: { action: 'click', selector: '#trigger-btn' },
+          },
+        },
+        {
+          delayMs: 1300,
+          toolCall: {
+            id: 'acp-c6-click',
+            name: 'kite_browser',
+            title: 'Browser · click "Trigger Duplicate Webhook"',
+            kind: 'other',
+            state: 'COMPLETED',
+            parameters: { action: 'click', selector: '#trigger-btn' },
+            output: '200 OK · Deduplicated · 0 duplicate charges',
+          },
+        },
+        {
+          delayMs: 180,
+          wordDelayMs: 38,
+          streamWords:
+            '### Embedded Browser QA Verified\n\n- **Replay Test**: Dispatched duplicate `wh_evt_0942_retry` (`idem_chk_88a1f`) via RightDock Browser -> **`200 OK · Deduplicated · 0 duplicate charges`**.\n- **Telemetry & Console**: `0` console errors, `1.18ms` p99, and `kite-ctx` snapshot delta reused.',
         },
       ],
     },
@@ -312,30 +849,68 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function clamp(v, min, max) {
-  return Math.max(min, Math.min(max, v));
-}
-
 function toFfmpegPath(p) {
   return p.replace(/\\/g, '/').replace(/'/g, "'\\''");
 }
 
 /**
- * Records silky 60fps MP4 video clips directly from WebView2 over CDP Page.startScreencast
- * and encodes via Remotion's bundled ffmpeg.exe with exact frame timestamps.
+ * High-FPS Native HiDPI CDP Screencast Recorder (`everyNthFrame: 1`, 2520x1574 @ 1.75x)
+ * with page-side rAF compositor keepalive, cueEvent timestamping, short-GOP (`-g 30 -bf 0`),
+ * explicit BT.709 tags, AND frame-exact Freeze-Frame Bridge PNG extraction (`*-first.png` & `*-last.png`).
  */
 class CdpVideoRecorder {
-  constructor(page, cdp) {
+  constructor(page, cdp, outDir = CAPTURES_DIR) {
     this.page = page;
     this.cdp = cdp;
+    this.outDir = outDir;
     this.active = null;
   }
 
-  async start(clipName, { format = 'jpeg', quality = 96 } = {}) {
+  elapsedMs() {
+    return this.active ? Date.now() - this.active.startedAtMs : 0;
+  }
+
+  async padToMinDuration(minDurationMs) {
+    if (!this.active) return;
+    const rem = minDurationMs - this.elapsedMs();
+    if (rem > 0) {
+      await sleep(rem);
+    }
+  }
+
+  markClick() {
+    if (!this.active) return;
+    const t = Number(((Date.now() - this.active.startedAtMs) / 1000).toFixed(3));
+    this.active.cueEvents.clicks.push(Math.max(0, t));
+  }
+
+  markEnter() {
+    if (!this.active) return;
+    const t = Number(((Date.now() - this.active.startedAtMs) / 1000).toFixed(3));
+    const sec = Math.max(0, t);
+    this.active.cueEvents.enters.push(sec);
+    if (this.active.cueEvents.enterSec === undefined) {
+      this.active.cueEvents.enterSec = sec;
+    }
+  }
+
+  markTypingStart() {
+    if (!this.active || this.active.cueEvents.typingStart !== undefined) return;
+    const t = Number(((Date.now() - this.active.startedAtMs) / 1000).toFixed(3));
+    this.active.cueEvents.typingStart = Math.max(0, t);
+  }
+
+  markTypingEnd() {
+    if (!this.active) return;
+    const t = Number(((Date.now() - this.active.startedAtMs) / 1000).toFixed(3));
+    this.active.cueEvents.typingEnd = Math.max(0, t);
+  }
+
+  async start(clipName, { format = 'jpeg', quality = 82 } = {}) {
     if (this.active) {
       throw new Error(`Recorder already active for ${this.active.clipName}`);
     }
-    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `kite-rec-${clipName}-`));
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `kite-v7-rec-${clipName}-`));
     const frames = [];
     const writeQueue = [];
     let frameIndex = 0;
@@ -351,26 +926,62 @@ class CdpVideoRecorder {
       return p;
     };
 
-    const initialSnap = await this.cdp.send('Page.captureScreenshot', {
-      format,
-      quality: format === 'jpeg' ? quality : undefined,
+    // Subtle 2px invisible rAF compositor tick so Viz emits steady 35-65fps frames
+    await this.page.evaluate(() => {
+      window.__kiteRecActive = true;
+      let el = document.getElementById('kite-rec-pulse');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'kite-rec-pulse';
+        el.style.cssText =
+          'position:fixed;right:0;bottom:0;width:2px;height:2px;pointer-events:none;z-index:2147483645;background:#0a0b0e;opacity:0.01;will-change:transform,opacity;';
+        document.body.appendChild(el);
+      }
+      if (!window.__kiteRecTickRunning) {
+        window.__kiteRecTickRunning = true;
+        let tick = 0;
+        const step = () => {
+          if (!window.__kiteRecActive) {
+            window.__kiteRecTickRunning = false;
+            return;
+          }
+          tick = (tick + 1) % 60;
+          el.style.opacity = String((tick % 2) === 0 ? 0.055 : 0.075);
+          el.style.background = (tick % 2) === 0 ? '#090a0c' : '#0d0f14';
+          el.style.transform = `translate3d(${-(tick % 4)}px, 0, 0)`;
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }
     });
-    await writeFrame(initialSnap.data, Date.now(), null);
 
+    let firstFrameArrivalMs = null;
     const onFrame = (payload) => {
       this.cdp.send('Page.screencastFrameAck', { sessionId: payload.sessionId }).catch(() => {});
+      const now = Date.now();
+      if (firstFrameArrivalMs === null) {
+        firstFrameArrivalMs = now;
+      }
       const metaTs = typeof payload.metadata?.timestamp === 'number' ? payload.metadata.timestamp : null;
-      writeFrame(payload.data, Date.now(), metaTs);
+      writeFrame(payload.data, now, metaTs);
     };
 
     this.cdp.on('Page.screencastFrame', onFrame);
+    const fallbackStartMs = Date.now();
     await this.cdp.send('Page.startScreencast', {
       format,
       quality: format === 'jpeg' ? quality : undefined,
-      maxWidth: VIEWPORT.width,
-      maxHeight: VIEWPORT.height,
-      everyNthFrame: 2,
+      maxWidth: VIDEO_MAX_WIDTH,
+      maxHeight: VIDEO_MAX_HEIGHT,
+      everyNthFrame: 1,
     });
+
+    const waitStart = Date.now();
+    while (frames.length === 0 && Date.now() - waitStart < 600) {
+      await sleep(16);
+    }
+
+    const startedAtMs = firstFrameArrivalMs ?? fallbackStartMs;
 
     this.active = {
       clipName,
@@ -380,58 +991,78 @@ class CdpVideoRecorder {
       frames,
       writeQueue,
       onFrame,
+      startedAtMs,
+      cueEvents: { clicks: [], enters: [] },
     };
     console.log(`[rec] Started ${clipName}...`);
   }
 
-  async stop(outFileName) {
+  async stop(outFileName, { liveSec }) {
     const rec = this.active;
     if (!rec) {
       throw new Error('No active recording to stop');
     }
     this.active = null;
 
-    await sleep(180);
+    await sleep(120);
     await this.cdp.send('Page.stopScreencast').catch(() => {});
     this.cdp.off('Page.screencastFrame', rec.onFrame);
-
-    const endSnap = await this.cdp.send('Page.captureScreenshot', {
-      format: rec.format,
-      quality: rec.format === 'jpeg' ? rec.quality : undefined,
-    });
-    const ext = rec.format === 'jpeg' ? 'jpg' : 'png';
-    const endPath = path.join(rec.tmpDir, `frame_${String(rec.frames.length).padStart(5, '0')}.${ext}`);
-    rec.frames.push({ filePath: endPath, arrivalMs: Date.now(), metaTs: null });
-    rec.writeQueue.push(fsp.writeFile(endPath, Buffer.from(endSnap.data, 'base64')));
+    await this.page
+      .evaluate(() => {
+        window.__kiteRecActive = false;
+      })
+      .catch(() => {});
 
     await Promise.all(rec.writeQueue);
 
+    if (rec.frames.length < 15) {
+      await fsp.rm(rec.tmpDir, { recursive: true, force: true }).catch(() => {});
+      throw new Error(`Clip ${outFileName} captured too few frames (${rec.frames.length})`);
+    }
+
     try {
-      const concatLines = [];
+      // Preserve true wall-clock pacing with zero cumulative drift across bursty CDP frames.
+      const baseMeta = rec.frames[0]?.metaTs;
+      const baseArrival = rec.frames[0]?.arrivalMs ?? rec.startedAtMs;
+      const useMeta =
+        typeof baseMeta === 'number' &&
+        rec.frames.every((f) => typeof f.metaTs === 'number' && f.metaTs >= baseMeta);
+
+      const keptFrames = [];
+      let emittedSec = 0;
       for (let i = 0; i < rec.frames.length; i += 1) {
         const cur = rec.frames[i];
-        concatLines.push(`file '${toFfmpegPath(cur.filePath)}'`);
-        if (i < rec.frames.length - 1) {
-          const next = rec.frames[i + 1];
-          let dt;
-          if (cur.metaTs !== null && next.metaTs !== null) {
-            const metaDt = next.metaTs - cur.metaTs;
-            dt = metaDt > 0 && metaDt < 5 ? metaDt : (next.arrivalMs - cur.arrivalMs) / 1000;
-          } else {
-            dt = (next.arrivalMs - cur.arrivalMs) / 1000;
-          }
-          dt = Math.max(0.016, Math.min(4.0, dt));
-          concatLines.push(`duration ${dt.toFixed(4)}`);
+        const targetSec = useMeta
+          ? cur.metaTs - baseMeta
+          : (cur.arrivalMs - baseArrival) / 1000;
+        if (i === 0) {
+          keptFrames.push({ filePath: cur.filePath, targetSec: 0 });
+          continue;
+        }
+        const rawDt = targetSec - emittedSec;
+        if (rawDt < 0.002 && i < rec.frames.length - 1) {
+          continue;
+        }
+        const dt = Math.max(0.002, Math.min(0.5, rawDt));
+        emittedSec += dt;
+        keptFrames.push({ filePath: cur.filePath, dt });
+      }
+
+      const concatLines = [];
+      for (let i = 0; i < keptFrames.length; i += 1) {
+        concatLines.push(`file '${toFfmpegPath(keptFrames[i].filePath)}'`);
+        if (i < keptFrames.length - 1) {
+          concatLines.push(`duration ${keptFrames[i + 1].dt.toFixed(5)}`);
         } else {
-          concatLines.push('duration 0.4500');
-          concatLines.push(`file '${toFfmpegPath(cur.filePath)}'`);
+          concatLines.push('duration 0.1200');
+          concatLines.push(`file '${toFfmpegPath(keptFrames[i].filePath)}'`);
         }
       }
 
       const framesTxtPath = path.join(rec.tmpDir, 'frames.txt');
       await fsp.writeFile(framesTxtPath, `${concatLines.join('\n')}\n`, 'utf8');
 
-      const outPath = path.join(CAPTURES_DIR, outFileName);
+      const outPath = path.join(this.outDir, outFileName);
       await execFileAsync(
         FFMPEG_EXE,
         [
@@ -451,51 +1082,109 @@ class CdpVideoRecorder {
           '-c:v',
           'libx264',
           '-preset',
-          'medium',
+          'fast',
           '-crf',
-          '14',
+          '13',
+          '-g',
+          '30',
+          '-keyint_min',
+          '30',
+          '-bf',
+          '0',
           '-pix_fmt',
           'yuv420p',
+          '-colorspace',
+          'bt709',
+          '-color_primaries',
+          'bt709',
+          '-color_trc',
+          'bt709',
+          '-color_range',
+          'tv',
           '-movflags',
           '+faststart',
           outPath,
         ],
-        { maxBuffer: 25 * 1024 * 1024 },
+        { maxBuffer: 40 * 1024 * 1024, windowsHide: true },
       );
 
-      const { stdout: probeOut } = await execFileAsync(FFPROBE_EXE, [
-        '-v',
-        'error',
-        '-show_entries',
-        'format=duration',
-        '-show_entries',
-        'stream=width,height,r_frame_rate,nb_frames',
-        '-of',
-        'json',
-        outPath,
-      ]);
+      const { stdout: probeOut } = await execFileAsync(
+        FFPROBE_EXE,
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration',
+          '-show_entries',
+          'stream=width,height,r_frame_rate,nb_frames,pix_fmt,color_space',
+          '-of',
+          'json',
+          outPath,
+        ],
+        { windowsHide: true },
+      );
       const probe = JSON.parse(probeOut);
       const durationSec = Number(probe?.format?.duration || 0);
       const stream = probe?.streams?.[0] || {};
       const nbFrames = Number(stream.nb_frames || 0);
+      const streamWidth = Number(stream.width || 0);
+      const streamHeight = Number(stream.height || 0);
+      const activeFps = Number((rec.frames.length / Math.max(0.1, durationSec)).toFixed(2));
 
-      if (!Number.isFinite(durationSec) || durationSec < 6.0 || nbFrames < 360) {
+      console.log(
+        `[rec] Encoded ${outFileName}: ${streamWidth}x${streamHeight} ${durationSec.toFixed(2)}s (${nbFrames}f @ 60fps, raw=${rec.frames.length}, activeFps=${activeFps}, pix=${stream.pix_fmt}, cs=${stream.color_space})`,
+      );
+
+      if (
+        !Number.isFinite(durationSec) ||
+        durationSec < liveSec + 0.3 ||
+        nbFrames < Math.round(liveSec * 60) + 18 ||
+        streamWidth < 2160 ||
+        activeFps < 20
+      ) {
         throw new Error(
-          `Clip ${outFileName} failed duration/frame gate: duration=${durationSec}s, nbFrames=${nbFrames}`,
+          `Clip ${outFileName} failed v7 gate: ${streamWidth}x${streamHeight}, duration=${durationSec}s (need >= ${(liveSec + 0.3).toFixed(2)}s), nbFrames=${nbFrames}, activeFps=${activeFps}`,
         );
       }
 
+      // Extract frame-exact lossless Freeze-Frame Bridge PNGs (`*-first.png` at t=0, `*-last.png` at exact liveSec handoff)
+      const stem = outFileName.replace(/\.mp4$/i, '');
+      const firstFile = `${stem}-first.png`;
+      const lastFile = `${stem}-last.png`;
+      const firstPath = path.join(this.outDir, firstFile);
+      const lastPath = path.join(this.outDir, lastFile);
+      const exactLastFrameIdx = Math.min(Math.max(0, Math.round(liveSec * 60) - 1), nbFrames - 1);
+
+      const exactLastSec = (exactLastFrameIdx / 60).toFixed(6);
+
+      await execFileAsync(
+        FFMPEG_EXE,
+        ['-y', '-i', outPath, '-frames:v', '1', firstPath],
+        { maxBuffer: 20 * 1024 * 1024, windowsHide: true },
+      );
+      await execFileAsync(
+        FFMPEG_EXE,
+        ['-y', '-i', outPath, '-ss', exactLastSec, '-frames:v', '1', lastPath],
+        { maxBuffer: 20 * 1024 * 1024, windowsHide: true },
+      );
       console.log(
-        `[rec] Saved ${outFileName}: ${durationSec.toFixed(2)}s (${nbFrames} frames @ ${stream.r_frame_rate}, raw=${rec.frames.length} snaps)`,
+        `[bridge] Extracted ${firstFile} (f=0) & ${lastFile} (f=${exactLastFrameIdx}, liveSec=${liveSec.toFixed(2)}s)`,
       );
 
       return {
         file: outFileName,
         durationSec: Number(durationSec.toFixed(3)),
         nbFrames,
-        width: stream.width || VIEWPORT.width,
-        height: stream.height || VIEWPORT.height,
+        width: streamWidth,
+        height: streamHeight,
         rawSnapshots: rec.frames.length,
+        activeFps,
+        cueEvents: rec.cueEvents,
+        bridges: {
+          first: firstFile,
+          last: lastFile,
+          liveSec: Number(liveSec.toFixed(3)),
+        },
       };
     } finally {
       await fsp.rm(rec.tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -503,19 +1192,15 @@ class CdpVideoRecorder {
   }
 }
 
-/**
- * Seeds an isolated git repository with .gitignore excluding .kite/ and crisp,
- * well-formatted Rust & TypeScript diffs so code never wraps inside DiffsView.
- */
 async function seedDemoGitWorkspace(workspaceDir) {
   const srcDir = path.join(workspaceDir, 'src');
   await fsp.mkdir(path.join(srcDir, 'orchestrator'), { recursive: true });
   await fsp.mkdir(path.join(srcDir, 'ctx'), { recursive: true });
 
-  await execFileAsync('git', ['init'], { cwd: workspaceDir });
-  await execFileAsync('git', ['config', 'user.name', 'Kite Demo'], { cwd: workspaceDir });
-  await execFileAsync('git', ['config', 'user.email', 'demo@kitecode.dev'], { cwd: workspaceDir });
-  await execFileAsync('git', ['config', 'core.autocrlf', 'false'], { cwd: workspaceDir });
+  await execFileAsync('git', ['init'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['config', 'user.name', 'Kite Demo'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['config', 'user.email', 'demo@kitecode.dev'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['config', 'core.autocrlf', 'false'], { cwd: workspaceDir, windowsHide: true });
 
   await fsp.writeFile(
     path.join(workspaceDir, '.gitignore'),
@@ -523,179 +1208,147 @@ async function seedDemoGitWorkspace(workspaceDir) {
     'utf8',
   );
 
-  const initialSwarmTs = [
-    'export interface SwarmWorker {',
+  const swarmTs = [
+    'export interface WorkerTask {',
     '  id: string;',
     '  role: string;',
-    "  provider: 'claude' | 'gemini' | 'codex';",
-    "  state: 'queued' | 'working' | 'done';",
+    "  provider: 'antigravity' | 'claude' | 'codex';",
     '}',
     '',
-    'export async function dispatchParallel(workers: SwarmWorker[]) {',
-    '  const results = [];',
-    '  for (const w of workers) {',
-    '    results.push(await runWorker(w));',
-    '  }',
-    '  return results;',
+    'export async function dispatchParallel(tasks: WorkerTask[], maxConcurrent = 4) {',
+    '  const batch = tasks.slice(0, maxConcurrent);',
+    '  return Promise.all(batch.map((task) => runTask(task)));',
     '}',
     '',
-    'async function runWorker(worker: SwarmWorker) {',
-    '  return { id: worker.id, ok: true, ms: 420 };',
+    'async function runTask(task: WorkerTask) {',
+    '  return { id: task.id, role: task.role, settled: true };',
     '}',
     '',
   ].join('\n');
 
-  const initialCrusherRs = [
-    'pub struct ContextMetrics {',
-    '    pub raw_tokens: usize,',
-    '    pub kept_tokens: usize,',
-    '}',
-    '',
-    'impl ContextMetrics {',
-    '    pub fn savings_pct(&self) -> f32 {',
-    '        if self.raw_tokens == 0 {',
-    '            return 0.0;',
-    '        }',
-    '        let used = self.kept_tokens as f32;',
-    '        100.0 - (used / self.raw_tokens as f32) * 100.0',
-    '    }',
+  const ringTs = [
+    'export const RING_BUFFER_BYTES = 256 * 1024;',
+    'export function frameCapacity(slots = 256): number {',
+    '  return Math.max(16, Math.min(slots, 1024));',
     '}',
     '',
   ].join('\n');
 
   const runtimeTs = [
+    'export interface WebhookEvent<T = unknown> {',
+    '  id: string;',
+    '  idempotencyKey: string;',
+    '  topic: string;',
+    '  payload: T;',
+    '}',
+    '',
     'export interface DispatchEnvelope<T = unknown> {',
     '  id: string;',
     '  channel: string;',
     '  payload: T;',
-    '  timestampMs: number;',
-    '}',
-    '',
-    'export interface ChannelMetrics {',
-    '  dispatched: number;',
-    '  dropped: number;',
-    '  p99LatencyMs: number;',
     '}',
     '',
     'export class FramedIpcRouter {',
-    '  private readonly handlers = new Map<string, (env: DispatchEnvelope) => Promise<void>>();',
-    '  private metrics: ChannelMetrics = { dispatched: 0, dropped: 0, p99LatencyMs: 1.2 };',
-    '',
-    '  public register<T>(channel: string, handler: (env: DispatchEnvelope<T>) => Promise<void>): void {',
-    '    // Wrap handler so heterogeneous payloads route over one framed pipe',
-    '    this.handlers.set(channel, handler as (env: DispatchEnvelope) => Promise<void>);',
+    '  private handlers = new Map<string, (e: DispatchEnvelope) => Promise<void>>();',
+    '  public register(channel: string, fn: (e: DispatchEnvelope) => Promise<void>): void {',
+    '    this.handlers.set(channel, fn);',
     '  }',
+    '}',
     '',
-    '  public async dispatch(envelope: DispatchEnvelope): Promise<boolean> {',
-    '    const handler = this.handlers.get(envelope.channel);',
-    '    if (!handler) {',
-    '      this.metrics.dropped += 1;',
-    '      return false;',
-    '    }',
-    '    const startedAt = performance.now();',
-    '    await handler(envelope);',
-    '    const elapsed = performance.now() - startedAt;',
-    '    this.metrics.dispatched += 1;',
-    '    this.metrics.p99LatencyMs = Math.max(this.metrics.p99LatencyMs * 0.9, elapsed);',
+    'export class WebhookQueue {',
+    '  private seen = new Set<string>();',
+    '  public async enqueue(event: WebhookEvent): Promise<boolean> {',
+    '    if (this.seen.has(event.idempotencyKey)) return false;',
+    '    this.seen.add(event.idempotencyKey);',
     '    return true;',
     '  }',
-    '',
-    '  public snapshotMetrics(): ChannelMetrics {',
-    '    return { ...this.metrics };',
-    '  }',
-    '}',
-    '',
-    'export function buildBackpressureGuard(maxQueueDepth: number) {',
-    '  let active = 0;',
-    '  return async function withGuard<T>(task: () => Promise<T>): Promise<T> {',
-    '    if (active >= maxQueueDepth) {',
-    '      throw new Error(`IPC queue limit reached (${maxQueueDepth})`);',
-    '    }',
-    '    active += 1;',
-    '    try {',
-    '      return await task();',
-    '    } finally {',
-    '      active -= 1;',
-    '    }',
-    '  };',
-    '}',
-    '',
-    'export function summarizeDispatchHealth(metrics: ChannelMetrics): string {',
-    '  const ratio = metrics.dispatched === 0 ? 100 : (1 - metrics.dropped / metrics.dispatched) * 100;',
-    '  return `dispatched=${metrics.dispatched} ok=${ratio.toFixed(1)}% p99=${metrics.p99LatencyMs.toFixed(2)}ms`;',
     '}',
     '',
   ].join('\n');
 
-  await fsp.writeFile(path.join(srcDir, 'orchestrator', 'swarm.ts'), initialSwarmTs, 'utf8');
-  await fsp.writeFile(path.join(srcDir, 'orchestrator', 'runtime.ts'), runtimeTs, 'utf8');
-  await fsp.writeFile(path.join(srcDir, 'ctx', 'crusher.rs'), initialCrusherRs, 'utf8');
+  await fsp.writeFile(path.join(srcDir, 'orchestrator', 'swarm.ts'), swarmTs, 'utf8');
+  await fsp.writeFile(path.join(srcDir, 'ctx', 'ring.ts'), ringTs, 'utf8');
+  await fsp.writeFile(path.join(srcDir, 'runtime.ts'), runtimeTs, 'utf8');
   await fsp.writeFile(
     path.join(workspaceDir, 'README.md'),
     '# Kite Core\n\nNative multi-model desktop orchestration runtime.\n',
     'utf8',
   );
 
-  await execFileAsync('git', ['add', '.'], { cwd: workspaceDir });
-  await execFileAsync('git', ['commit', '-m', 'feat: seed orchestrator and context engine'], {
+  await execFileAsync('git', ['add', '.'], { cwd: workspaceDir, windowsHide: true });
+  await execFileAsync('git', ['commit', '-m', 'feat: seed kite-core webhook runtime'], {
     cwd: workspaceDir,
+    windowsHide: true,
   });
 
-  const updatedSwarmTs = [
-    'export interface SwarmWorker {',
+  // Seed authentic uncommitted Webhook Idempotency & Backpressure Engine diff in src/runtime.ts
+  const updatedRuntimeTs = [
+    'export interface WebhookEvent<T = unknown> {',
     '  id: string;',
-    '  role: string;',
-    "  provider: 'antigravity' | 'claude' | 'gemini' | 'codex';",
-    "  workspace: 'inherit' | 'share' | 'branch';",
-    "  state: 'queued' | 'working' | 'done';",
+    '  idempotencyKey: string;',
+    '  topic: string;',
+    '  payload: T;',
+    '  attempt?: number;',
     '}',
     '',
-    'export async function dispatchParallel(workers: SwarmWorker[]) {',
-    '  // Fan out isolated workers concurrently via framed IPC',
-    '  return Promise.all(',
-    '    workers.map(async (w) => {',
-    '      const started = performance.now();',
-    '      const res = await runWorker(w);',
-    '      const ms = Math.round(performance.now() - started);',
-    '      return { ...res, role: w.role, ms };',
-    '    }),',
-    '  );',
+    'export interface DispatchEnvelope<T = unknown> {',
+    '  id: string;',
+    '  channel: string;',
+    '  payload: T;',
     '}',
     '',
-    'async function runWorker(w: SwarmWorker) {',
-    '  return { id: w.id, model: w.provider, ok: true, ms: 118 };',
+    'export const BACKPRESSURE_POLICY = {',
+    '  maxQueueDepth: 256,',
+    '  dedupeWindowMs: 300_000,',
+    '  targetP99Ms: 1.18,',
+    '} as const;',
+    '',
+    'export class FramedIpcRouter {',
+    '  private handlers = new Map<string, (e: DispatchEnvelope) => Promise<void>>();',
+    '  private inflight = 0;',
+    '',
+    '  public register(channel: string, fn: (e: DispatchEnvelope) => Promise<void>): void {',
+    '    this.handlers.set(channel, fn);',
+    '  }',
+    '',
+    '  public async dispatch(envelope: DispatchEnvelope): Promise<void> {',
+    '    if (this.inflight >= BACKPRESSURE_POLICY.maxQueueDepth) {',
+    '      throw new Error(`Backpressure limit reached on ${envelope.channel}`);',
+    '    }',
+    '    this.inflight += 1;',
+    '    try {',
+    '      const handler = this.handlers.get(envelope.channel);',
+    '      if (handler) await handler(envelope);',
+    '    } finally {',
+    '      this.inflight -= 1;',
+    '    }',
+    '  }',
+    '}',
+    '',
+    'export class WebhookIdempotencyQueue {',
+    '  private seen = new Map<string, number>();',
+    '  private queue: WebhookEvent[] = [];',
+    '',
+    '  public enqueue(event: WebhookEvent, nowMs = Date.now()): { accepted: boolean; depth: number } {',
+    '    const expiresAt = this.seen.get(event.idempotencyKey) ?? 0;',
+    '    if (expiresAt > nowMs) {',
+    '      return { accepted: false, depth: this.queue.length };',
+    '    }',
+    '    if (this.queue.length >= BACKPRESSURE_POLICY.maxQueueDepth) {',
+    '      throw new Error(`Webhook backpressure cap (${BACKPRESSURE_POLICY.maxQueueDepth}) exceeded`);',
+    '    }',
+    '    this.seen.set(event.idempotencyKey, nowMs + BACKPRESSURE_POLICY.dedupeWindowMs);',
+    '    this.queue.push(event);',
+    '    return { accepted: true, depth: this.queue.length };',
+    '  }',
     '}',
     '',
   ].join('\n');
 
-  const updatedCrusherRs = [
-    'pub struct ContextMetrics {',
-    '    pub raw_tokens: usize,',
-    '    pub kept_tokens: usize,',
-    '    pub errors_kept: usize,',
-    '}',
-    '',
-    'impl ContextMetrics {',
-    '    pub fn savings_pct(&self) -> f32 {',
-    '        if self.raw_tokens == 0 {',
-    '            return 0.0;',
-    '        }',
-    '        let saved = self.raw_tokens.saturating_sub(self.kept_tokens);',
-    '        (saved as f32 / self.raw_tokens as f32) * 100.0',
-    '    }',
-    '',
-    '    pub fn preserves_failures(&self) -> bool {',
-    '        self.errors_kept > 0 || self.kept_tokens <= self.raw_tokens',
-    '    }',
-    '}',
-    '',
-  ].join('\n');
-
-  await fsp.writeFile(path.join(srcDir, 'orchestrator', 'swarm.ts'), updatedSwarmTs, 'utf8');
-  await fsp.writeFile(path.join(srcDir, 'ctx', 'crusher.rs'), updatedCrusherRs, 'utf8');
+  await fsp.writeFile(path.join(srcDir, 'runtime.ts'), updatedRuntimeTs, 'utf8');
 }
 
-async function seedIsolatedAppState(sandbox) {
+async function seedIsolatedAppState(sandbox, workspaceDir = sandbox.workspaceDir) {
   const now = Date.now();
   const wsId = 'ws-kite-core-demo';
   const seedState = {
@@ -710,7 +1363,7 @@ async function seedIsolatedAppState(sandbox) {
       },
     ],
     paths: {
-      [wsId]: sandbox.workspaceDir,
+      [wsId]: workspaceDir,
     },
     lastProvider: 'antigravity',
     revision: 2,
@@ -723,19 +1376,32 @@ async function seedIsolatedAppState(sandbox) {
   }
 }
 
-/**
- * Applies Kite's Claro de Luna (`lunar-eclipse`) theme customization in localStorage
- * with 31% background dimming, 5px background blur, and translucent frosted glass surfaces,
- * reloads cleanly, and waits until the wallpaper and CSS glass tokens are active.
- */
-async function applyClaroDeLunaTheme(page) {
+async function applyClaroDeLunaAndLiveQuotas(page) {
   await page.evaluate((themePayload) => {
     localStorage.setItem('kite.themeCustomizations', JSON.stringify(themePayload));
     localStorage.setItem('kite.pref.theme', 'dark');
     localStorage.setItem('kite.pref.palette', 'kite-dark');
+    localStorage.setItem('kite:agent-inspector-open', 'true');
+    localStorage.setItem('kite.diffs.filetree.v1', 'false');
+    localStorage.setItem('kite.diffs.viewmode.v1', 'focused');
+    // Enable real live Antigravity subscription quota badge in TitleBar
+    localStorage.setItem(
+      'kite_quota_preferences',
+      JSON.stringify({
+        enabled: true,
+        pinnedProvider: 'antigravity',
+        autoDetectActive: false,
+        providerOrder: ['antigravity', 'claude', 'codex', 'gemini', 'cursor', 'copilot', 'grok', 'kimi'],
+        enabledProviders: ['antigravity'],
+        displayMode: 'percent_remaining',
+        setupVersion: 2,
+      }),
+    );
+    setTimeout(() => window.location.reload(), 30);
   }, DEMO_THEME_CUSTOMIZATIONS);
 
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await sleep(1800);
+  await page.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => {});
   await assertNativeTauriShell(page);
   await waitForBootCoverCleared(page);
 
@@ -759,7 +1425,6 @@ async function applyClaroDeLunaTheme(page) {
     { timeout: 15_000 },
   );
 
-  // Ensure /wallpapers/lunar-eclipse.jpg is decoded into WebView2 texture memory before recording
   await page.evaluate(
     () =>
       new Promise((resolve) => {
@@ -769,29 +1434,58 @@ async function applyClaroDeLunaTheme(page) {
         img.src = '/wallpapers/lunar-eclipse.jpg';
       }),
   );
-  await sleep(450);
-  console.log('[theme] Applied Claro de Luna (lunar-eclipse · dim=31% · blur=5px · translucent glass)');
+
+  // Wait for real live Antigravity quotas (`agy.exe -p /usage`) to populate the TitleBar badge
+  const quotaReady = await page
+    .waitForFunction(
+      () => {
+        const badge = document.querySelector('.subscription-quota-badge');
+        return Boolean(badge && /\d+%/.test(badge.textContent || ''));
+      },
+      null,
+      { timeout: 15_000 },
+    )
+    .then(() => true)
+    .catch(() => false);
+  const badgeText = await page
+    .locator('.subscription-quota-badge')
+    .first()
+    .innerText()
+    .catch(() => '');
+  console.log(
+    `[theme] Applied Claro de Luna (dim=31% · blur=5px · glass) | liveQuotaReady=${quotaReady} ("${badgeText.replace(/\s+/g, ' ').trim()}")`,
+  );
+  await sleep(320);
 }
 
 /**
- * Applies clean demo-only presentation hygiene inside the isolated WebView2 capture page:
- * - Hides update notification badges, unread bell badges, toasts, and empty quota placeholder pill
- * - Replaces personal account display name/avatar with clean "Kite" / "K"
- * - Installs a precision vector cursor overlay synced to real Playwright mouse events
+ * Minimal, non-intrusive privacy hygiene — ZERO DOM rewrites of product chrome,
+ * ZERO fake syntax highlighters, ZERO glowing click ripples, ZERO hidden quotas.
+ * Only suppresses boot splash / update toasts / personal name & email, and mounts
+ * a subtle continuous cursor synced to real Playwright mousemove events.
  */
-async function applyDemoHygiene(page) {
-  const closeUpdateBtn = page.locator('button[aria-label="Cerrar panel de actualización"]');
+async function applyMinimalPrivacyHygiene(page) {
+  const closeUpdateBtn = page.locator(
+    'button[aria-label="Close update panel"], button[aria-label="Cerrar panel de actualización"]',
+  ).first();
   if (await closeUpdateBtn.isVisible().catch(() => false)) {
     await closeUpdateBtn.click().catch(() => {});
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(150);
   }
 
   await page.evaluate(() => {
-    if (!document.getElementById('kite-demo-hygiene')) {
+    if (!document.getElementById('kite-v7-hygiene')) {
       const style = document.createElement('style');
-      style.id = 'kite-demo-hygiene';
+      style.id = 'kite-v7-hygiene';
       style.textContent = `
+        #boot,
+        .app-intro,
         [data-agent-updates-badge],
+        [data-testid="update-detail-card"],
+        .update-detail-card,
+        [data-testid="update-circular-button"],
+        .system-resource-container,
+        [data-testid="system-resource-badge"],
         .notification-bell__badge,
         [data-sileo-toast],
         [data-sileo-viewport] {
@@ -800,203 +1494,180 @@ async function applyDemoHygiene(page) {
         .notification-bell--active svg {
           fill: none !important;
         }
-        #kite-demo-cursor {
+        #kite-v7-pointer {
           position: fixed;
-          left: -100px;
-          top: -100px;
-          width: 24px;
-          height: 28px;
+          left: 0;
+          top: 0;
+          width: 20px;
+          height: 24px;
           pointer-events: none;
           z-index: 2147483647;
-          transform-origin: 3px 3px;
-          transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
-          filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.72));
+          transform: translate3d(720px, 450px, 0);
+          transform-origin: 2px 2px;
+          will-change: transform, opacity;
+          transition: opacity 200ms ease;
           opacity: 0;
         }
-        #kite-demo-cursor[data-visible="true"] {
+        #kite-v7-pointer[data-visible="true"] {
           opacity: 1;
         }
-        #kite-demo-cursor[data-down="true"] {
-          transform: scale(0.86);
+        #kite-v7-pointer-inner {
+          width: 100%;
+          height: 100%;
+          transform-origin: 2px 2px;
+          transition: transform 85ms cubic-bezier(0.23, 1, 0.32, 1);
         }
-        #kite-demo-ripple {
-          position: fixed;
-          width: 30px;
-          height: 30px;
-          margin-left: -15px;
-          margin-top: -15px;
-          border-radius: 9999px;
-          border: 1.5px solid rgba(148, 226, 255, 0.85);
-          box-shadow: 0 0 12px rgba(56, 232, 255, 0.38);
-          pointer-events: none;
-          z-index: 2147483646;
-          opacity: 0;
-          transform: scale(0.32);
-        }
-        #kite-demo-ripple.is-pulsing {
-          animation: kite-demo-pulse 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-        }
-        @keyframes kite-demo-pulse {
-          0% { opacity: 0.88; transform: scale(0.32); }
-          100% { opacity: 0; transform: scale(2.05); }
+        #kite-v7-pointer[data-down="true"] #kite-v7-pointer-inner {
+          transform: scale(0.9);
         }
       `;
       document.head.appendChild(style);
     }
 
-    const scrubProfile = () => {
+    if (!document.getElementById('kite-v7-pointer')) {
+      const ptr = document.createElement('div');
+      ptr.id = 'kite-v7-pointer';
+      ptr.innerHTML = `<div id="kite-v7-pointer-inner"><svg width="20" height="24" viewBox="0 0 24 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M3 2.5L20.5 14.5L12.4 16.0L16.0 24.2L12.6 25.7L9.0 17.5L3.3 22.1L3 2.5Z" fill="#FAFAFA" stroke="#090A0C" stroke-width="2" stroke-linejoin="round"/>
+      </svg></div>`;
+      document.body.appendChild(ptr);
+
+      window.addEventListener(
+        'mousemove',
+        (ev) => {
+          ptr.style.transform = `translate3d(${ev.clientX.toFixed(1)}px, ${ev.clientY.toFixed(1)}px, 0)`;
+          ptr.dataset.visible = ev.clientX >= 0 && ev.clientY >= 0 ? 'true' : 'false';
+        },
+        { passive: true },
+      );
+      window.addEventListener(
+        'mousedown',
+        () => {
+          ptr.dataset.down = 'true';
+        },
+        { passive: true },
+      );
+      window.addEventListener(
+        'mouseup',
+        () => {
+          ptr.dataset.down = 'false';
+        },
+        { passive: true },
+      );
+    }
+
+    const scrubPrivacy = () => {
       document.querySelectorAll('.account-row__name').forEach((el) => {
         if (el.textContent !== 'Kite') el.textContent = 'Kite';
       });
       document.querySelectorAll('.account-row__avatar').forEach((el) => {
         if (el.textContent !== 'K') el.textContent = 'K';
       });
-      document.querySelectorAll('.subscription-quota-container').forEach((el) => {
-        const text = (el.textContent || '').trim();
-        if (text === 'Quotas' || text === 'Cuotas') {
-          el.style.display = 'none';
+      document.querySelectorAll('textarea, input').forEach((el) => {
+        if (el.getAttribute('spellcheck') !== 'false') {
+          el.setAttribute('spellcheck', 'false');
         }
       });
     };
-    scrubProfile();
-
-    if (!window.__kiteDemoObserver) {
-      window.__kiteDemoObserver = new MutationObserver(scrubProfile);
-      window.__kiteDemoObserver.observe(document.body, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-      });
-    }
-
-    if (!document.getElementById('kite-demo-cursor')) {
-      const cursor = document.createElement('div');
-      cursor.id = 'kite-demo-cursor';
-      cursor.innerHTML = `<svg width="24" height="28" viewBox="0 0 24 28" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M3 2.5L20.5 14.5L12.4 16.0L16.0 24.2L12.6 25.7L9.0 17.5L3.3 22.1L3 2.5Z" fill="#FFFFFF" stroke="#06080D" stroke-width="2" stroke-linejoin="round"/>
-      </svg>`;
-      document.body.appendChild(cursor);
-
-      const ripple = document.createElement('div');
-      ripple.id = 'kite-demo-ripple';
-      document.body.appendChild(ripple);
-
-      window.addEventListener(
-        'mousemove',
-        (ev) => {
-          cursor.style.left = `${ev.clientX}px`;
-          cursor.style.top = `${ev.clientY}px`;
-          cursor.dataset.visible = ev.clientX < 0 || ev.clientY < 0 ? 'false' : 'true';
-        },
-        { passive: true },
-      );
-
-      window.addEventListener(
-        'mousedown',
-        (ev) => {
-          cursor.dataset.down = 'true';
-          ripple.style.left = `${ev.clientX}px`;
-          ripple.style.top = `${ev.clientY}px`;
-          ripple.classList.remove('is-pulsing');
-          void ripple.offsetWidth;
-          ripple.classList.add('is-pulsing');
-        },
-        { passive: true },
-      );
-
-      window.addEventListener(
-        'mouseup',
-        () => {
-          cursor.dataset.down = 'false';
-        },
-        { passive: true },
-      );
+    scrubPrivacy();
+    if (!window.__kiteV7PrivacyTimer) {
+      window.__kiteV7PrivacyTimer = window.setInterval(scrubPrivacy, 250);
     }
   });
 }
 
-const mousePos = { x: 720, y: 450 };
-let bezierFlip = 1;
+// Continuous pointer tracker — always poised near the active region (no empty cross-screen walks)
+const cursorPos = { x: 760, y: 460 };
+let arcSign = 1;
 
-/**
- * Unhurried human Bézier cursor movement with gentle orthogonal arc, quintic ease-in-out,
- * and automatic distance-calibrated pacing.
- */
-async function moveMouseBezier(page, targetX, targetY, { durationMs, arcBias } = {}) {
-  const startX = mousePos.x;
-  const startY = mousePos.y;
-  const dx = targetX - startX;
-  const dy = targetY - startY;
+async function placeCursorSilently(page, x, y) {
+  cursorPos.x = x;
+  cursorPos.y = y;
+  await page.mouse.move(x, y);
+}
+
+async function hideCursorForStaticKeyframe(page) {
+  await page.evaluate(() => {
+    const ptr = document.getElementById('kite-v7-pointer');
+    if (ptr) ptr.dataset.visible = 'false';
+  });
+}
+
+async function glideCursor(page, targetX, targetY, { durationMs = 460, arcScale = 0.07 } = {}) {
+  const sx = cursorPos.x;
+  const sy = cursorPos.y;
+  const dx = targetX - sx;
+  const dy = targetY - sy;
   const dist = Math.hypot(dx, dy);
 
   if (dist < 4) {
     await page.mouse.move(targetX, targetY);
-    mousePos.x = targetX;
-    mousePos.y = targetY;
+    cursorPos.x = targetX;
+    cursorPos.y = targetY;
     return;
   }
 
-  const effectiveDuration = durationMs ?? clamp(Math.round(460 + dist * 0.45), 480, 860);
-  const steps = clamp(Math.round(effectiveDuration / 28), 18, 32);
-  const stepDelay = Math.max(18, Math.round(effectiveDuration / steps));
+  arcSign = -arcSign;
+  const perpX = -dy / dist;
+  const perpY = dx / dist;
+  const arc = Math.min(34, Math.max(8, dist * arcScale)) * arcSign;
+  const ctrlX = (sx + targetX) * 0.5 + perpX * arc;
+  const ctrlY = (sy + targetY) * 0.5 + perpY * arc;
 
-  const dirX = dx / dist;
-  const dirY = dy / dist;
-  const perpX = -dirY;
-  const perpY = dirX;
-  bezierFlip = -bezierFlip;
-  const arc = (arcBias ?? clamp(dist * 0.14, 16, 78)) * bezierFlip;
-
-  const ctrlX = (startX + targetX) * 0.5 + perpX * arc;
-  const ctrlY = (startY + targetY) * 0.5 + perpY * arc;
-
-  for (let i = 1; i <= steps; i += 1) {
-    const rawT = i / steps;
-    const t =
-      rawT < 0.5
-        ? 16 * Math.pow(rawT, 5)
-        : 1 - Math.pow(-2 * rawT + 2, 5) / 2;
+  const t0 = Date.now();
+  while (true) {
+    const elapsed = Date.now() - t0;
+    const raw = Math.min(1, elapsed / durationMs);
+    const t = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
     const inv = 1 - t;
-    const nx = inv * inv * startX + 2 * inv * t * ctrlX + t * t * targetX;
-    const ny = inv * inv * startY + 2 * inv * t * ctrlY + t * t * targetY;
+    const nx = inv * inv * sx + 2 * inv * t * ctrlX + t * t * targetX;
+    const ny = inv * inv * sy + 2 * inv * t * ctrlY + t * t * targetY;
     await page.mouse.move(nx, ny);
-    await sleep(stepDelay);
+    cursorPos.x = nx;
+    cursorPos.y = ny;
+    if (raw >= 1) break;
+    await sleep(16);
   }
-  mousePos.x = targetX;
-  mousePos.y = targetY;
 }
 
-async function hoverLocatorBezier(page, locator, { durationMs, hoverDwellMs = 340 } = {}) {
-  await locator.scrollIntoViewIfNeeded().catch(() => {});
-  const box = await locator.boundingBox();
+async function hoverLocatorOrganic(page, locator, { durationMs = 460, dwellMs = 180 } = {}) {
+  const box = await locator
+    .evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      }
+      const after = el.getBoundingClientRect();
+      return after.width > 0 && after.height > 0
+        ? { x: after.x, y: after.y, width: after.width, height: after.height }
+        : null;
+    })
+    .catch(() => null);
   if (!box) {
-    throw new Error('Target locator has no bounding box for smooth hover');
+    throw new Error('Target locator has no bounding box for hover');
   }
-  const cx = box.x + box.width / 2;
-  const cy = box.y + box.height / 2;
-  await moveMouseBezier(page, cx, cy, { durationMs });
-  if (hoverDwellMs > 0) {
-    await sleep(hoverDwellMs);
+  const cx = box.x + box.width * 0.5;
+  const cy = box.y + box.height * 0.5;
+  await glideCursor(page, cx, cy, { durationMs });
+  if (dwellMs > 0) {
+    await sleep(dwellMs);
   }
   return { x: cx, y: cy, box };
 }
 
-async function parkCursorOffscreen(page) {
-  await page.mouse.move(-100, -100);
-  await page.evaluate(() => {
-    const el = document.getElementById('kite-demo-cursor');
-    if (el) el.dataset.visible = 'false';
-  });
-}
-
-async function clickLocatorSmooth(
+async function clickLocatorOrganic(
   page,
   locator,
-  { durationMs, hoverDwellMs = 220, settleAfterMs = 420 } = {},
+  recorder,
+  { durationMs = 440, hoverDwellMs = 150, settleAfterMs = 200 } = {},
 ) {
-  const { x, y, box } = await hoverLocatorBezier(page, locator, { durationMs, hoverDwellMs });
+  const { x, y, box } = await hoverLocatorOrganic(page, locator, {
+    durationMs,
+    dwellMs: hoverDwellMs,
+  });
+  recorder?.markClick();
   await page.mouse.down();
-  await sleep(75);
+  await sleep(65);
   await page.mouse.up();
   if (settleAfterMs > 0) {
     await sleep(settleAfterMs);
@@ -1004,15 +1675,46 @@ async function clickLocatorSmooth(
   return { x, y, box };
 }
 
-async function smoothWheelScroll(page, totalDeltaY, { steps = 16, stepMs = 36 } = {}) {
-  const perStep = totalDeltaY / steps;
-  for (let i = 0; i < steps; i += 1) {
-    await page.mouse.wheel(0, perStep);
-    await sleep(stepMs);
+/**
+ * Genuine 1-character-at-a-time organic human typing cadence (~44-52 ms/char with subtle
+ * space & punctuation micro-breaths). Uses single-char `insertText` by default so CDP HiDPI
+ * screencast stays 60fps-smooth with zero block teleportation or multi-character jumps.
+ */
+async function typeHuman(page, text, recorder, { minCharMs = 36, spanMs = 20, chunkSize = 1, useInsertText = true } = {}) {
+  recorder?.markTypingStart();
+  const size = Math.max(1, chunkSize);
+  let nextAt = Date.now();
+  for (let i = 0; i < text.length; i += size) {
+    const chunk = text.slice(i, i + size);
+    const ch = chunk[0] || 'a';
+    const jitter = (i * 23 + ch.charCodeAt(0) * 7) % Math.max(1, spanMs);
+    const base = minCharMs * chunk.length + jitter;
+    const wordBreath = ch === ' ' ? 22 : /[,.:;]/.test(ch) ? 36 : 0;
+    nextAt += base + wordBreath;
+    if (useInsertText) {
+      await page.keyboard.insertText(chunk);
+    } else {
+      await page.keyboard.type(chunk, { delay: 0 });
+    }
+    const rem = nextAt - Date.now();
+    if (rem > 2) {
+      await sleep(rem);
+    }
   }
+  recorder?.markTypingEnd();
 }
 
-async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Hydrogen') {
+async function setCaptureScale(cdp, scale) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: VIEWPORT.width,
+    height: VIEWPORT.height,
+    deviceScaleFactor: scale,
+    mobile: false,
+  });
+  await sleep(140);
+}
+
+async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Neon') {
   const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
   await assertVisibleAndClickableRect(threadBtn, 'TitleBar Thread mode toggle');
   if ((await threadBtn.getAttribute('aria-pressed')) !== 'true') {
@@ -1033,7 +1735,7 @@ async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Hydrogen') {
       await newInCoreBtn.click();
     }
     await waitForThreadSurfaceSettled(page, { expectDraft: true });
-    await sleep(340);
+    await sleep(220);
   } else {
     await waitForThreadSurfaceSettled(page, { expectDraft: true });
   }
@@ -1060,64 +1762,102 @@ async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Hydrogen') {
       } else {
         await page.keyboard.press('Escape');
       }
-      await sleep(220);
+      await sleep(160);
     }
   }
 }
 
-async function openDiffsRightDockTab(page) {
-  const tabSelect = page.locator('.side-panel-tab[data-kind="diffs"] button.side-panel-tab__select');
-  if (await tabSelect.isVisible().catch(() => false)) {
-    await tabSelect.click();
-    return true;
-  }
+/**
+ * Installs curated specialist templates (`project-guardian` Antigravity + `rust-systems-engineer` Codex)
+ * via Kite's real native Rust IPC so Sidebar Agents Band and Clip 5 have genuine runnable specialists.
+ */
+async function seedSpecialistsViaIpc(page, workspacePath) {
+  const result = await page.evaluate(async (wsPath) => {
+    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    if (typeof invoke !== 'function') {
+      return { ok: false, reason: 'no __TAURI_INTERNALS__.invoke' };
+    }
+    const call = (cmd, args) =>
+      args && Object.keys(args).length > 0 ? invoke(cmd, { request: args }) : invoke(cmd, {});
 
-  const newTabBtn = page.locator('button[aria-label="New tab"]').first();
-  if (!(await newTabBtn.isVisible().catch(() => false))) {
-    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
-    if (!(await toggleBtn.isVisible().catch(() => false))) return false;
-    await toggleBtn.click();
-    await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
-  }
+    const errors = [];
+    for (const templateId of ['project-guardian', 'rust-systems-engineer']) {
+      try {
+        await call('install_agent_template_with_parts', {
+          templateId,
+          workspacePath: wsPath,
+          confirmedByBuilder: true,
+        });
+      } catch (e) {
+        errors.push(`install(${templateId}): ${String(e)}`);
+      }
+    }
 
-  if (await tabSelect.isVisible().catch(() => false)) {
-    await tabSelect.click();
-    return true;
-  }
+    let agentList = [];
+    try {
+      const raw = await call('list_agent_profiles');
+      agentList = Array.isArray(raw) ? raw : [];
+    } catch (e) {
+      errors.push(`list_agent_profiles: ${String(e)}`);
+    }
 
-  await newTabBtn.click();
-  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
-  await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
-  const diffsItem = newTabMenu
-    .locator('[role="menuitem"]')
-    .filter({ has: page.locator('.ui-menu__row-title', { hasText: /^Diffs$/ }) })
-    .first();
-  await diffsItem.click();
-  await tabSelect.waitFor({ state: 'visible', timeout: 10_000 });
-  if ((await tabSelect.getAttribute('aria-selected')) !== 'true') {
-    await tabSelect.click();
-  }
-  return true;
-}
+    const guardian = agentList.find(
+      (a) => /project guardian/i.test(String(a?.name || '')) || a?.id === 'project-guardian',
+    );
+    let seededItemsCount = 0;
+    if (guardian?.id) {
+      try {
+        const existing = await call('list_agent_work_items', { agentId: guardian.id });
+        const existingItems = Array.isArray(existing?.items) ? existing.items : [];
+        if (existingItems.length === 0) {
+          const itemsToSeed = [
+            {
+              agentId: guardian.id,
+              title: 'Audit migration rollback safety',
+              description: 'Confirmed backward-compatible webhook schema and zero-downtime rollback.',
+              status: 'done',
+            },
+            {
+              agentId: guardian.id,
+              title: 'Verify retry backoff & IPC contract parity',
+              description: 'Checking FramedIpcRouter backpressure errors and 256-slot cap invariants.',
+              status: 'working',
+            },
+            {
+              agentId: guardian.id,
+              title: 'Approve webhook dedupe schema v2',
+              description: 'Confirm 300s TTL dedupe window and 256-slot cap before tagging release.',
+              status: 'needs_you',
+              question: 'Approve webhook dedupe schema v2 for release?',
+              options: [
+                { id: 'approve', label: 'Approve schema v2', recommended: true },
+                { id: 'fallback', label: 'Keep v1 fallback' },
+              ],
+            },
+          ];
+          for (const item of itemsToSeed) {
+            await call('create_agent_work_item', item);
+            seededItemsCount += 1;
+          }
+        } else {
+          seededItemsCount = existingItems.length;
+        }
+      } catch (e) {
+        errors.push(`seed_guardian_items: ${String(e)}`);
+      }
+    }
 
-async function widenRightDockForDiffs(page, targetWidth = 780) {
-  const grip = page.locator('.app-browser-sidebar__grip[aria-label="Resize side panel"]').first();
-  const box = await grip.boundingBox();
-  if (!box) return;
-  const curDock = await page.evaluate(() => {
-    const el = document.querySelector('[data-testid="app-browser-sidebar"]');
-    return el ? el.getBoundingClientRect().width : 440;
-  });
-  const deltaLeft = Math.max(0, targetWidth - curDock);
-  if (deltaLeft < 40) return;
+    return {
+      ok: true,
+      agentCount: agentList.length,
+      names: agentList.map((a) => a.name),
+      seededItemsCount,
+      errors,
+    };
+  }, workspacePath);
 
-  const startX = box.x + box.width / 2;
-  const startY = box.y + box.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX - deltaLeft, startY, { steps: 14 });
-  await page.mouse.up();
-  await sleep(260);
+  console.log('[ipc-seed] Seeded specialist agents:', JSON.stringify(result));
+  return result;
 }
 
 async function measureRects(page) {
@@ -1146,394 +1886,1527 @@ async function measureRects(page) {
         dimming: root.style.getPropertyValue('--theme-backdrop-dim'),
         blur: root.style.getPropertyValue('--theme-backdrop-blur'),
       },
+      quotaBadge: document.querySelector('.subscription-quota-badge')?.textContent?.trim() || null,
       workModeToggle: pick('fieldset[aria-label="Work mode"]'),
       sidebar: pick('[data-testid="sidebar"]'),
       rightDock: pick('[data-testid="app-browser-sidebar"]'),
-      swarmCard: pick('button.chat-swarm-card'),
-      composer: pick('.chat-surface--thread textarea.kite-composer-textarea'),
-      modelPicker: pick('div[role="dialog"][aria-label="Select model and provider"]'),
+      composer: pick('.chat-surface--thread textarea.kite-composer-textarea, .chat-composer textarea'),
       terminal: pick('canvas.terminal-canvas-surface'),
       agentsHub: pick('section.agents-hub'),
     };
   });
 }
 
-async function snapKey(page, filename, manifest) {
-  await applyDemoHygiene(page);
-  await sleep(180);
-  const fullPath = path.join(CAPTURES_DIR, filename);
+async function snapKey(page, filename, manifest, outDir) {
+  await hideCursorForStaticKeyframe(page);
+  await applyMinimalPrivacyHygiene(page);
+  await sleep(160);
+  const fullPath = path.join(outDir, filename);
   await page.screenshot({ path: fullPath, fullPage: false, animations: 'allow' });
   const rects = await measureRects(page);
   manifest.keyframes[filename] = rects;
   console.log(
-    `[snap] ${filename} (${rects.viewport.width}x${rects.viewport.height}, backdrop=${rects.theme.backdrop}, dim=${rects.theme.dimming}, blur=${rects.theme.blur})`,
+    `[snap] ${filename} (backdrop=${rects.theme.backdrop}, quota="${rects.quotaBadge || 'none'}")`,
   );
 }
 
 async function main() {
   await fsp.mkdir(CAPTURES_DIR, { recursive: true });
 
+  const onlyIdx = process.argv.indexOf('--only');
+  const onlyClip = onlyIdx >= 0 && process.argv[onlyIdx + 1] ? process.argv[onlyIdx + 1].trim() : null;
+  const shouldRun = (clipStem) => !onlyClip || onlyClip === clipStem || onlyClip === `${clipStem}.mp4`;
+
+  // Use a clean short demo workspace path (`~/.kite-demo/kite-core`) so real `agy.exe` displays
+  // a crisp, readable path in its banner instead of a long AppData/Local/Temp sandbox directory.
+  const demoWorkspaceRoot = path.join(os.homedir(), '.kite-demo');
+  const demoWorkspaceDir = path.join(demoWorkspaceRoot, 'kite-core');
+  await fsp.rm(demoWorkspaceDir, { recursive: true, force: true }).catch(() => {});
+  await fsp.mkdir(demoWorkspaceDir, { recursive: true });
+
+  let existingManifest = null;
+  if (onlyClip) {
+    try {
+      existingManifest = JSON.parse(await fsp.readFile(path.join(CAPTURES_DIR, 'manifest.json'), 'utf8'));
+    } catch {
+      existingManifest = null;
+    }
+  }
+
   const manifest = {
     capturedAt: new Date().toISOString(),
+    fps: 60,
     viewport: VIEWPORT,
+    deviceScale: DEVICE_SCALE,
     theme: DEMO_THEME_CUSTOMIZATIONS.backdrop,
-    clips: {},
-    keyframes: {},
+    clips: existingManifest?.clips ? { ...existingManifest.clips } : {},
+    bridges: existingManifest?.bridges ? { ...existingManifest.bridges } : {},
+    macros: {},
+    keyframes: existingManifest?.keyframes ? { ...existingManifest.keyframes } : {},
   };
 
   const desktopBin = resolveDesktopBinary();
   const binDir = path.dirname(desktopBin);
   const kiteCli = path.join(binDir, process.platform === 'win32' ? 'kite.exe' : 'kite');
+  const hostPath = process.env.PATH || process.env.Path || '';
 
-  console.log('Launching isolated Kite Code native Tauri desktop instance over CDP...');
+  console.log(
+    `Launching isolated Kite Code native Tauri desktop instance over CDP (v7 HiDPI${onlyClip ? ` · --only ${onlyClip}` : ''})...`,
+  );
   const session = await launchIsolatedDesktop({
-    runId: `trailer-v3-${Date.now()}`,
+    runId: `trailer-v7-${Date.now()}`,
+    bootTimeoutMs: 75_000,
     extraPathDirs: [binDir],
     setupSandbox: async (sandbox) => {
       await prepareFakeDriverSandbox(sandbox, DEMO_SCENARIO);
+      const conPtyShim = await ensureConPtyAgyShimExe();
+      if (conPtyShim) {
+        await fsp.copyFile(conPtyShim, path.join(sandbox.binDir, 'agy.exe'));
+      }
       sandbox.env.KITE_E2E_DRIVER_ENTRY = path.join(__dirname, 'demo-driver.mjs');
-      await seedDemoGitWorkspace(sandbox.workspaceDir);
-      await seedIsolatedAppState(sandbox);
+      // Force true native 1.75x HiDPI swapchain inside WebView2 (1440x900 * 1.75 = 2520x1574)
+      sandbox.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `${sandbox.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS || ''} --force-device-scale-factor=${DEVICE_SCALE}`.trim();
+      // Pass real host agy.exe + auth env ONLY for Code Mode interactive `agy` & live `/usage` quotas,
+      // while keeping Kite's own APPDATA / SQLite / WebView2 100% isolated in the temp sandbox.
+      sandbox.env.KITE_DEMO_REAL_AGY_BIN = REAL_AGY_BIN;
+      if (process.env.LOCALAPPDATA) sandbox.env.KITE_DEMO_HOST_LOCALAPPDATA = process.env.LOCALAPPDATA;
+      if (process.env.USERPROFILE) sandbox.env.KITE_DEMO_HOST_USERPROFILE = process.env.USERPROFILE;
+      sandbox.env.KITE_DEMO_HOST_HOME = os.homedir();
+      sandbox.env.KITE_DEMO_HOST_PATH = hostPath;
+      sandbox.env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+
+      await seedDemoGitWorkspace(demoWorkspaceDir);
+      await seedIsolatedAppState(sandbox, demoWorkspaceDir);
       if (fs.existsSync(kiteCli)) {
         sandbox.env.KITE_DISPATCH_BIN = kiteCli;
       }
     },
   });
 
-  const { page } = session;
+  const { page, sandbox } = session;
   const cdp = await page.context().newCDPSession(page);
-  const recorder = new CdpVideoRecorder(page, cdp);
+  const stageDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kite-v7-stage-'));
+  const recorder = new CdpVideoRecorder(page, cdp, stageDir);
+  let captureCompleted = false;
+
+  const recordFinishedClip = (clipName, meta) => {
+    manifest.clips[clipName] = meta;
+    manifest.bridges[clipName] = meta.bridges;
+  };
 
   try {
     await assertNativeTauriShell(page);
+    await page.addInitScript(() => {
+      if (window.__kiteDemoWsPatched) return;
+      window.__kiteDemoWsPatched = true;
+      const OrigWS = window.WebSocket;
+      const WrappedWS = function (url, protocols) {
+        const hasHmrProto =
+          protocols === 'vite-hmr' ||
+          (Array.isArray(protocols) && protocols.includes('vite-hmr'));
+        if (!hasHmrProto) {
+          return protocols === undefined ? new OrigWS(url) : new OrigWS(url, protocols);
+        }
+        const listeners = new Map();
+        const stub = {
+          readyState: 1,
+          url: String(url),
+          protocol: 'vite-hmr',
+          extensions: '',
+          bufferedAmount: 0,
+          binaryType: 'blob',
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send() {},
+          close() {},
+          addEventListener(type, fn) {
+            const set = listeners.get(type) || new Set();
+            set.add(fn);
+            listeners.set(type, set);
+          },
+          removeEventListener(type, fn) {
+            listeners.get(type)?.delete(fn);
+          },
+          dispatchEvent(ev) {
+            for (const fn of listeners.get(ev.type) || []) {
+              if (typeof fn === 'function') fn.call(stub, ev);
+            }
+            return true;
+          },
+        };
+        queueMicrotask(() => {
+          const ev = new Event('open');
+          if (typeof stub.onopen === 'function') stub.onopen(ev);
+          stub.dispatchEvent(ev);
+        });
+        return stub;
+      };
+      WrappedWS.prototype = OrigWS.prototype;
+      WrappedWS.CONNECTING = OrigWS.CONNECTING;
+      WrappedWS.OPEN = OrigWS.OPEN;
+      WrappedWS.CLOSING = OrigWS.CLOSING;
+      WrappedWS.CLOSED = OrigWS.CLOSED;
+      window.WebSocket = WrappedWS;
+
+      // Privacy scrub on 2D Canvas `fillText` runs (`canvasGridRenderer.ts`) so real `agy.exe`
+      // renders `demo@kitecode.dev` in its exact native terminal font/color over moonlit glass
+      // with ZERO Tauri IPC interference, ZERO blur boxes, and ZERO personal email anywhere.
+      const DEMO_EMAIL = 'demo@kitecode.dev';
+      const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+      window.__kiteCanvasStats = {
+        calls: 0,
+        scrubs: 0,
+        hasLogo: false,
+        hasPromptReady: false,
+        hasTrust: false,
+        hasUsage: false,
+        hasTaskOutput: false,
+        taskOutputCount: 0,
+        trackPromptSent: false,
+        recent: [],
+      };
+      const origFillText = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+        if (typeof text === 'string' && text.length > 0) {
+          const stats = window.__kiteCanvasStats;
+          stats.calls += 1;
+          if (text.includes('@')) {
+            text = text.replace(EMAIL_RE, (m) => {
+              if (m.toLowerCase() === DEMO_EMAIL) return m;
+              stats.scrubs += 1;
+              return DEMO_EMAIL;
+            });
+          }
+          if (text.includes('Antigravity CLI')) stats.hasLogo = true;
+          if (text.includes('Antigravity CLI 1.') || text.includes('? for shortcuts')) {
+            stats.hasPromptReady = true;
+          }
+          if (text.includes('trust this folder') || text.includes('trust the contents')) {
+            stats.hasTrust = true;
+          }
+          if (text.includes('Models & Quota') || text.includes('Weekly Limit Remaining')) {
+            stats.hasUsage = true;
+          }
+          if (
+            stats.trackPromptSent &&
+            /(FramedIpcRouter\.dispatch|WebhookIdempotencyQueue|seen\s+map|breaking\s+API|permanent|unbounded|1\.\s|2\.\s|3\.\s|\u2022\s[A-Z])/i.test(
+              text,
+            ) &&
+            !text.includes('in 3 concise bullets') &&
+            !text.includes('Thought for') &&
+            !text.includes('Explored ') &&
+            !text.includes('Ran (')
+          ) {
+            stats.taskOutputCount += 1;
+            if (stats.taskOutputCount >= 2) {
+              stats.hasTaskOutput = true;
+            }
+          }
+          if (text.trim().length > 2) {
+            if (stats.recent.length >= 40) stats.recent.shift();
+            stats.recent.push(text.trim().slice(0, 80));
+          }
+        }
+        return maxWidth === undefined
+          ? origFillText.call(this, text, x, y)
+          : origFillText.call(this, text, x, y, maxWidth);
+      };
+    });
     await waitForBootCoverCleared(page);
     await page.setViewportSize(VIEWPORT);
-    await applyClaroDeLunaTheme(page);
-    await applyDemoHygiene(page);
+    if (!onlyClip || shouldRun('05-agents-execute')) {
+      await seedSpecialistsViaIpc(page, demoWorkspaceDir);
+    }
+    await applyClaroDeLunaAndLiveQuotas(page);
+    await setCaptureScale(cdp, DEVICE_SCALE);
+    await applyMinimalPrivacyHygiene(page);
 
-    // =========================================================================
-    // CLIP 1: Antigravity-Direct Thread -> Gemini 4 Neon -> Live Execution
-    // =========================================================================
-    await enterKiteCoreThread(page, 'Gemini 4 Hydrogen');
-    await parkCursorOffscreen(page);
-    await sleep(300);
+    // Pre-warm lazy-loaded RightDock, ShowPanel, and DiffsView modules before recording
+    const warmDockToggle = page.locator('[data-testid="side-panel-toggle"]').first();
+    if (await warmDockToggle.isVisible().catch(() => false)) {
+      await warmDockToggle.click();
+      await page.locator('.app-browser-sidebar__page').waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
+      await closeRightDockIfOpen(page);
+    }
+    await page
+      .evaluate(async () => {
+        await Promise.allSettled([
+          import('/src/components/views/diffs/DiffsView.tsx'),
+          import('/src/components/mods/show/ShowPanel.tsx'),
+        ]);
+      })
+      .catch(() => {});
 
-    await recorder.start('01-antigravity-thread');
-    await sleep(850);
-
-    const modelCombo = page
-      .locator('.chat-surface--thread button[role="combobox"][aria-label="Model"]')
-      .first();
-    await clickLocatorSmooth(page, modelCombo, { hoverDwellMs: 240, settleAfterMs: 650 });
-
-    const pickerDialog = page.locator('div[role="dialog"][aria-label="Select model and provider"]');
-    await pickerDialog.waitFor({ state: 'visible', timeout: 8_000 });
-
-    // Stay directly on connected Antigravity — browse Gemini 4 Carbon then select Gemini 4 Neon
-    const carbonOpt = pickerDialog.locator('[role="option"]', { hasText: 'Gemini 4 Carbon' }).first();
-    if (await carbonOpt.isVisible().catch(() => false)) {
-      await hoverLocatorBezier(page, carbonOpt, { durationMs: 680, hoverDwellMs: 420 });
+    if (!onlyClip) {
+      // Seed one lived-in prior thread in `kite-core`
+      await enterKiteCoreThread(page, 'Gemini 4 Neon');
+      const seedComposer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+      await seedComposer.fill('Optimize ConPTY ring buffer latency across active workspace panes');
+      await page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first().click();
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+            (el.textContent || '').includes('Ring buffer stabilized.'),
+          ),
+        null,
+        { timeout: 20_000 },
+      );
+      await sleep(280);
     }
 
-    const neonOpt = pickerDialog.locator('[role="option"]', { hasText: 'Gemini 4 Neon' }).first();
-    await neonOpt.waitFor({ state: 'visible', timeout: 8_000 });
-    await hoverLocatorBezier(page, neonOpt, { durationMs: 560, hoverDwellMs: 320 });
-    await snapKey(page, '01b-model-picker-key.png', manifest);
+    // =========================================================================
+    // CLIP 1: `01-complex-thread.mp4` (`liveSec = 11.20s`, capture ~12.6s)
+    // Pre-seeded Turn 1 audit in the SAME active thread -> Live Turn 2 webhook
+    // idempotency & backpressure implementation + rich Interactive Show Canvas
+    // opening live in RightDock alongside real live quotas (zero RAM pill).
+    // =========================================================================
+    if (shouldRun('01-complex-thread')) {
+    await enterKiteCoreThread(page, 'Gemini 4 Neon');
 
-    await page.mouse.down();
-    await sleep(75);
-    await page.mouse.up();
-    await pickerDialog.waitFor({ state: 'hidden', timeout: 5_000 }).catch(async () => {
-      await page.keyboard.press('Escape');
-    });
-    await sleep(520);
-
-    const composer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
-    await clickLocatorSmooth(page, composer, { hoverDwellMs: 220, settleAfterMs: 260 });
-    await page.keyboard.type('Audit framed IPC latency and compact test streams across kite-core', {
-      delay: 34,
-    });
-    await sleep(340);
-
-    const sendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
-    await clickLocatorSmooth(page, sendBtn, { hoverDwellMs: 220, settleAfterMs: 220 });
-
+    // Pre-seed Turn 1 in the SAME active thread BEFORE recording so Clip 1 opens as an extended working session
+    const turn1Composer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+    await turn1Composer.fill('Audit duplicate webhook bursts and backpressure drops in src/runtime.ts');
+    await page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first().click();
     await page.waitForFunction(
       () =>
         Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
-          (el.textContent || '').includes('ready for review.'),
+          (el.textContent || '').includes('BACKPRESSURE_POLICY'),
         ),
+      null,
+      { timeout: 22_000 },
+    );
+    await sleep(220);
+
+    const composer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+    const composerBox = await composer.boundingBox();
+    await placeCursorSilently(page, (composerBox?.x ?? 520) + 120, (composerBox?.y ?? 790) + 22);
+    await sleep(200);
+
+    await recorder.start('01-complex-thread');
+    await sleep(140);
+
+    await clickLocatorOrganic(page, composer, recorder, {
+      durationMs: 200,
+      hoverDwellMs: 60,
+      settleAfterMs: 60,
+    });
+    console.log(`[clip1:beforeType] elapsed=${recorder.elapsedMs()}ms`);
+    await typeHuman(
+      page,
+      'Implement idempotent webhook queue with bounded backpressure',
+      recorder,
+      { minCharMs: 28, spanMs: 14, chunkSize: 1, useInsertText: true },
+    );
+    console.log(`[clip1:afterType] elapsed=${recorder.elapsedMs()}ms`);
+    await sleep(100);
+
+    const sendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
+    await clickLocatorOrganic(page, sendBtn, recorder, {
+      durationMs: 240,
+      hoverDwellMs: 70,
+      settleAfterMs: 70,
+    });
+    console.log(`[clip1:afterSend] elapsed=${recorder.elapsedMs()}ms`);
+    await glideCursor(page, 940, 480, { durationMs: 320 });
+
+    // Wait until ACP begins streaming Turn 2 markdown, then open the live Interactive Show Canvas
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+          (el.textContent || '').includes('Webhook Idempotency & Backpressure Engine'),
+        ),
+      null,
+      { timeout: 22_000 },
+    );
+    console.log(`[clip1:afterStreamStart] elapsed=${recorder.elapsedMs()}ms`);
+
+    const showResult = await page.evaluate(async () => {
+      const invoke = window.__TAURI_INTERNALS__?.invoke;
+      if (typeof invoke !== 'function') return { ok: false, reason: 'no invoke' };
+      const selectedRow = document.querySelector('.chat-thread-row--selected[data-thread-id]');
+      let threadId = selectedRow?.getAttribute('data-thread-id') || null;
+      if (!threadId) {
+        const res = await invoke('list_chat_summaries', {}).catch(() => null);
+        const summaries = Array.isArray(res?.summaries) ? res.summaries : [];
+        const match =
+          summaries.find((s) =>
+            /webhook|idempotency/i.test(`${s?.title || ''} ${s?.lastMessagePreview || ''}`),
+          ) || summaries[0];
+        threadId = match?.id || null;
+      }
+      if (!threadId) return { ok: false, reason: 'no active threadId' };
+      try {
+        const res = await invoke('show_upsert_view', {
+          input: {
+            thread_id: threadId,
+            pane: 'webhook-telemetry',
+            title: 'Webhook Queue Telemetry',
+            placement: 'right',
+            blocks: [
+              {
+                type: 'stats',
+                title: 'Queue & Dedupe KPIs',
+                items: [
+                  {
+                    label: 'Pipe p99',
+                    value: '1.18 ms',
+                    delta: '-42%',
+                    good: true,
+                    spark: [2.42, 2.11, 1.76, 1.44, 1.25, 1.18],
+                  },
+                  { label: 'Drops', value: '0', delta: '24/24 green', good: true },
+                  { label: 'Dedupe Rate', value: '99.98%', delta: '300s TTL', good: true },
+                ],
+              },
+              {
+                type: 'chart',
+                title: 'Ingress Latency (ms)',
+                kind: 'area',
+                unit: 'ms',
+                x: ['T1', 'T2', 'T3', 'T4', 'T5', 'T6'],
+                y: [
+                  { name: 'p99', values: [2.42, 2.11, 1.76, 1.44, 1.25, 1.18] },
+                  { name: 'p50', values: [0.94, 0.86, 0.72, 0.61, 0.53, 0.48] },
+                ],
+              },
+              {
+                type: 'flow',
+                title: 'Webhook Pipeline',
+                direction: 'right',
+                nodes: [
+                  { id: 'ingress', label: 'Ingress', kind: 'round' },
+                  { id: 'dedupe', label: 'Dedupe', kind: 'decision' },
+                  { id: 'queue', label: 'Queue', kind: 'box' },
+                  { id: 'worker', label: 'Worker', kind: 'round' },
+                ],
+                edges: [
+                  { from: 'ingress', to: 'dedupe', label: 'TTL' },
+                  { from: 'dedupe', to: 'queue', label: '256 cap' },
+                  { from: 'queue', to: 'worker', label: '1.18ms' },
+                ],
+              },
+            ],
+          },
+        });
+        return { ok: true, threadId, pane: res?.view?.pane || 'webhook-telemetry' };
+      } catch (err) {
+        return { ok: false, threadId, reason: String(err) };
+      }
+    });
+    console.log('[clip1:showCanvas]', JSON.stringify(showResult));
+
+    await page.waitForSelector('[data-testid="show-panel"]', { state: 'visible', timeout: 8_000 }).catch(() => {});
+    await page.waitForFunction(
+      () => {
+        const hasText = Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+          (el.textContent || '').includes('24/24 tests passing.'),
+        );
+        const sendReady = Boolean(
+          document.querySelector('.chat-surface--thread button.kite-composer-action-btn--send'),
+        );
+        return hasText && sendReady;
+      },
       null,
       { timeout: 25_000 },
     );
-    await parkCursorOffscreen(page);
-    await sleep(2200);
-    await snapKey(page, '01-antigravity-thread-key.png', manifest);
-    manifest.clips['01-antigravity-thread.mp4'] = await recorder.stop('01-antigravity-thread.mp4');
-
-    // =========================================================================
-    // CLIP 2: Parallel Swarm Coordination (Antigravity) -> Board -> Graph -> Roster
-    // =========================================================================
-    await closeRightDockIfOpen(page);
-    await enterKiteCoreThread(page, 'Gemini 4 Neon');
-    await parkCursorOffscreen(page);
-
-    const swarmComposer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
-    await swarmComposer.fill(
-      'Audit the parallel dispatch pipeline, optimize context compaction, and verify desktop parity',
+    console.log(`[clip1:afterDone] elapsed=${recorder.elapsedMs()}ms`);
+    await glideCursor(page, 1140, 410, { durationMs: 520 });
+    await glideCursor(page, 1180, 560, { durationMs: 580 });
+    await glideCursor(page, 1120, 320, { durationMs: 580 });
+    await recorder.padToMinDuration(15_200);
+    recordFinishedClip(
+      '01-complex-thread.mp4',
+      await recorder.stop('01-complex-thread.mp4', { liveSec: 13.8 }),
     );
-    await sleep(250);
-
-    await recorder.start('02-swarm-live');
-    await sleep(850);
-
-    const swarmSendBtn = page
-      .locator('.chat-surface--thread button.kite-composer-action-btn--send')
-      .first();
-    await clickLocatorSmooth(page, swarmSendBtn, { hoverDwellMs: 220, settleAfterMs: 240 });
-
-    const swarmCard = page.locator('button.chat-swarm-card').last();
-    await swarmCard.waitFor({ state: 'visible', timeout: 35_000 });
-    await sleep(480);
-    await clickLocatorSmooth(page, swarmCard, { hoverDwellMs: 240, settleAfterMs: 420 });
-    if (!(await page.locator('.app-browser-sidebar__page').isVisible().catch(() => false))) {
-      await swarmCard.click();
+    await snapKey(page, '01-complex-thread-key.png', manifest, stageDir);
     }
-
-    await page.waitForFunction(
-      () => {
-        const dock = document.querySelector('.app-browser-sidebar__page');
-        if (!dock) return false;
-        const dockText = dock.textContent || '';
-        const summaryReady = Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
-          (el.textContent || '').includes('Swarm board synchronized.'),
-        );
-        return (
-          summaryReady &&
-          dockText.includes('Release Engine v2 Swarm') &&
-          dockText.includes('scout') &&
-          dockText.includes('verifier')
-        );
-      },
-      null,
-      { timeout: 50_000 },
-    );
-    await sleep(2200);
-
-    const activityGraphTab = page.getByRole('tab', { name: /Activity Graph/i });
-    if (await activityGraphTab.isVisible().catch(() => false)) {
-      await clickLocatorSmooth(page, activityGraphTab, { hoverDwellMs: 220, settleAfterMs: 420 });
-      await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 10_000 }).catch(() => {});
-      await parkCursorOffscreen(page);
-      await sleep(2700);
-      await snapKey(page, '02-swarm-live-key.png', manifest);
-    }
-
-    const rosterTab = page.getByRole('tab', { name: /Roster/i });
-    if (await rosterTab.isVisible().catch(() => false)) {
-      await clickLocatorSmooth(page, rosterTab, { hoverDwellMs: 220, settleAfterMs: 420 });
-      await parkCursorOffscreen(page);
-      await sleep(2200);
-    }
-
-    manifest.clips['02-swarm-live.mp4'] = await recorder.stop('02-swarm-live.mp4');
 
     // =========================================================================
-    // CLIP 3: TitleBar Code | Thread Switch -> Live ConPTY Terminal + kite ctx
+    // CLIP 6: `06-agentic-browser.mp4` (`liveSec = 11.20s`, capture ~12.6s)
+    // In-process dark-mode Webhook & Checkout QA Console served on 127.0.0.1 ->
+    // Thread prompt triggers Kite's real embedded RightDock Browser via
+    // `browser_agent_action` (live agent cursor filling #event-id-input &
+    // clicking "Trigger Duplicate Webhook" + BrowserCostStrip + real child
+    // WebView2 frames composited pixel-accurately onto `.browser-runtime__anchor`).
     // =========================================================================
+    if (shouldRun('06-agentic-browser')) {
+    const qaHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Webhook & Checkout QA Console</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 14px;
+        background: #0a0c10;
+        color: #f3f5fa;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+        font-size: 13px;
+        line-height: 1.4;
+      }
+      .shell { display: flex; flex-direction: column; gap: 11px; }
+      .hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 12px;
+        background: #11151d;
+        border: 1px solid rgba(255,255,255,0.09);
+        border-radius: 10px;
+      }
+      .hdr-title { font-weight: 600; font-size: 13.5px; letter-spacing: -0.01em; }
+      .hdr-sub { font-size: 11px; color: #8c96aa; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-family: ui-monospace, Consolas, monospace;
+        background: rgba(74, 222, 128, 0.12);
+        border: 1px solid rgba(74, 222, 128, 0.3);
+        color: #4ade80;
+        white-space: nowrap;
+      }
+      .dot { width: 6px; height: 6px; border-radius: 999px; background: #4ade80; }
+      .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .metric {
+        padding: 9px 10px;
+        background: #10131a;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 9px;
+      }
+      .metric-lbl { font-size: 10.5px; color: #8c96aa; text-transform: uppercase; letter-spacing: 0.06em; }
+      .metric-val { font-size: 15px; font-weight: 600; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; color: #f8fafc; }
+      .card {
+        padding: 12px;
+        background: #10131a;
+        border: 1px solid rgba(255,255,255,0.09);
+        border-radius: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      label { display: block; font-size: 11px; color: #9aa5ba; margin-bottom: 4px; font-weight: 500; }
+      input {
+        width: 100%;
+        height: 32px;
+        padding: 0 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255,255,255,0.12);
+        background: #090b0f;
+        color: #f8fafc;
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+      }
+      input:focus { outline: none; border-color: #5c8fff; }
+      button#trigger-btn {
+        width: 100%;
+        height: 34px;
+        border-radius: 8px;
+        border: 1px solid rgba(92, 143, 255, 0.55);
+        background: linear-gradient(180deg, #2d5be3 0%, #2449ba 100%);
+        color: #ffffff;
+        font-weight: 600;
+        font-size: 12.5px;
+        cursor: pointer;
+      }
+      .status-box {
+        padding: 11px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(226, 192, 134, 0.32);
+        background: rgba(226, 192, 134, 0.08);
+      }
+      .status-box.verified {
+        border-color: rgba(74, 222, 128, 0.45);
+        background: rgba(74, 222, 128, 0.11);
+      }
+      .status-head { font-weight: 600; font-size: 13px; color: #e2c086; font-family: ui-monospace, Consolas, monospace; }
+      .status-box.verified .status-head { color: #4ade80; }
+      .status-sub { font-size: 11.5px; color: #b5bfd4; margin-top: 3px; }
+      .log { display: flex; flex-direction: column; gap: 6px; }
+      .log-title { font-size: 11px; color: #8c96aa; text-transform: uppercase; letter-spacing: 0.06em; }
+      .log-row {
+        padding: 7px 9px;
+        border-radius: 8px;
+        background: #0d1016;
+        border: 1px solid rgba(255,255,255,0.07);
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 11px;
+        color: #cbd5e1;
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .log-row.new { border-color: rgba(74, 222, 128, 0.35); color: #dcfce7; }
+      .ok-tag { color: #4ade80; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="hdr">
+        <div>
+          <div class="hdr-title">Webhook & Checkout QA Console</div>
+          <div class="hdr-sub">kite-core · /webhooks/checkout</div>
+        </div>
+        <span class="pill"><span class="dot"></span>0 console errors</span>
+      </div>
+      <div class="metrics">
+        <div class="metric"><div class="metric-lbl">Dedupe TTL</div><div class="metric-val">300s</div></div>
+        <div class="metric"><div class="metric-lbl">Queue Cap</div><div class="metric-val">256</div></div>
+        <div class="metric"><div class="metric-lbl">Pipe p99</div><div class="metric-val">1.18ms</div></div>
+      </div>
+      <div class="card">
+        <div>
+          <label for="event-id-input">Webhook Event ID</label>
+          <input id="event-id-input" aria-label="Webhook Event ID" placeholder="wh_evt_0942_retry" value="" />
+        </div>
+        <div>
+          <label for="idem-key-input">Idempotency Key</label>
+          <input id="idem-key-input" aria-label="Idempotency Key" value="idem_chk_88a1f" />
+        </div>
+        <button id="trigger-btn" type="button">Trigger Duplicate Webhook</button>
+      </div>
+      <div id="qa-status-card" class="status-box">
+        <div id="qa-status-head" class="status-head">READY · 1st delivery committed ($49.00)</div>
+        <div id="qa-status-sub" class="status-sub">Awaiting duplicate replay verification for idem_chk_88a1f</div>
+      </div>
+      <div class="log">
+        <div class="log-title">Live Delivery Log</div>
+        <div id="delivery-log">
+          <div class="log-row"><span>POST /webhooks/checkout · #1</span><span class="ok-tag">201 · $49.00</span></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      document.getElementById('trigger-btn').addEventListener('click', () => {
+        const evt = document.getElementById('event-id-input').value.trim() || 'wh_evt_0942_retry';
+        const key = document.getElementById('idem-key-input').value.trim() || 'idem_chk_88a1f';
+        const box = document.getElementById('qa-status-card');
+        box.classList.add('verified');
+        document.getElementById('qa-status-head').textContent = '200 OK · Deduplicated · 0 duplicate charges';
+        document.getElementById('qa-status-sub').textContent =
+          'Event ' + evt + ' matched ' + key + ' inside 300s TTL · 0 console errors';
+        const log = document.getElementById('delivery-log');
+        const row = document.createElement('div');
+        row.className = 'log-row new';
+        row.innerHTML = '<span>REPLAY ' + evt + '</span><span class="ok-tag">200 OK · 0 charges</span>';
+        log.prepend(row);
+      });
+    </script>
+  </body>
+</html>`;
+
+    const qaServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(qaHtml);
+    });
+    await new Promise((resolve, reject) => {
+      qaServer.once('error', reject);
+      qaServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const qaPort = qaServer.address().port;
+    const qaUrl = `http://127.0.0.1:${qaPort}/`;
+    console.log(`[clip6:server] Webhook QA Console listening on ${qaUrl}`);
+
+    let openedSurfaceId = null;
+    let pollingFrames = false;
+    let mirroredCount = 0;
+
+    try {
+      await closeRightDockIfOpen(page);
+      await page
+        .evaluate(async () => {
+          const invoke = window.__TAURI_INTERNALS__?.invoke;
+          if (typeof invoke === 'function') {
+            await invoke('update_browser_policy', {
+              request: {
+                autoAllowDiscoveredLoopback: true,
+                jsEvalPolicy: 'allow',
+                addAllowRule: '127.0.0.1',
+                allowJsEvalDomain: '127.0.0.1',
+              },
+            }).catch(() => {});
+            await invoke('update_browser_policy', {
+              request: {
+                addAllowRule: 'localhost',
+                allowJsEvalDomain: 'localhost',
+              },
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+
+      await enterKiteCoreThread(page, 'Gemini 4 Neon');
+      const bComposer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+      const bBox = await bComposer.boundingBox();
+      await placeCursorSilently(page, (bBox?.x ?? 520) + 120, (bBox?.y ?? 790) + 22);
+      await sleep(180);
+
+      await recorder.start('06-agentic-browser');
+      await sleep(120);
+
+      await clickLocatorOrganic(page, bComposer, recorder, {
+        durationMs: 180,
+        hoverDwellMs: 50,
+        settleAfterMs: 50,
+      });
+      await typeHuman(
+        page,
+        'Test the Webhook QA Console in the embedded browser for retries',
+        recorder,
+        { minCharMs: 34, spanMs: 18, chunkSize: 1, useInsertText: true },
+      );
+      await sleep(60);
+
+      const bSendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
+      await clickLocatorOrganic(page, bSendBtn, recorder, {
+        durationMs: 200,
+        hoverDwellMs: 50,
+        settleAfterMs: 60,
+      });
+      await glideCursor(page, 940, 460, { durationMs: 280 });
+
+      // Wait briefly for threadId to resolve, then open the real RightDock Browser via `browser_agent_action`
+      const activeThreadId = await page
+        .evaluate(async () => {
+          const selectedRow = document.querySelector('.chat-thread-row--selected[data-thread-id]');
+          if (selectedRow?.getAttribute('data-thread-id')) return selectedRow.getAttribute('data-thread-id');
+          const invoke = window.__TAURI_INTERNALS__?.invoke;
+          if (typeof invoke !== 'function') return 'trailer-v9-browser-thread';
+          const res = await invoke('list_chat_summaries', {}).catch(() => null);
+          const summaries = Array.isArray(res?.summaries) ? res.summaries : [];
+          return summaries[0]?.id || 'trailer-v9-browser-thread';
+        })
+        .catch(() => 'trailer-v9-browser-thread');
+
+      const openRes = await page.evaluate(
+        async ({ url, tid }) => {
+          const invoke = window.__TAURI_INTERNALS__?.invoke;
+          if (typeof invoke !== 'function') return { ok: false };
+          return invoke('browser_agent_action', {
+            request: {
+              supportedSchemaVersion: 1,
+              action: 'open',
+              url,
+              width: 440,
+              height: 676,
+              mobile: false,
+              waitUntil: 'load',
+              includeSnapshot: true,
+              mode: 'auto',
+              threadId: tid,
+              sessionId: 'trailer-v9-browser-sess',
+            },
+          });
+        },
+        { url: qaUrl, tid: activeThreadId },
+      );
+      openedSurfaceId = openRes?.surfaceId || null;
+      console.log(`[clip6:open] surfaceId=${openedSurfaceId} ok=${openRes?.ok} elapsed=${recorder.elapsedMs()}ms err=${openRes?.error || 'none'}`);
+      if (!openRes?.ok || !openedSurfaceId) {
+        throw new Error(`Clip 6 browser open failed: ${JSON.stringify(openRes)}`);
+      }
+
+      // Reveal BrowserCostStrip cleanly so cost telemetry is visible above the viewport
+      const costToggleBtn = page.locator('[data-testid="browser-cost-toggle-btn"]').first();
+      if (await costToggleBtn.isVisible().catch(() => false)) {
+        const costStrip = page.locator('[data-testid="browser-cost-strip"]').first();
+        if (!(await costStrip.isVisible().catch(() => false))) {
+          await costToggleBtn.click().catch(() => {});
+          await costStrip.waitFor({ state: 'visible', timeout: 4_000 }).catch(() => {});
+        }
+      }
+      await page
+        .waitForFunction(
+          () => {
+            const el = document.querySelector('.browser-runtime__anchor');
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 200 && r.height > 200;
+          },
+          null,
+          { timeout: 6_000 },
+        )
+        .catch(() => {});
+      await sleep(280);
+
+      // Mirror live child WebView2 COM CDP screenshots (with real agent cursor overlay) directly into
+      // `.browser-runtime__anchor` using strictly serialized, offscreen-decoded swaps (never racing
+      // concurrently with `browser_agent_action` or DirectComposition resizes!).
+      let loggedMirrorDims = false;
+      const mirrorChildFrame = async () => {
+        if (!openedSurfaceId) return false;
+        const info = await page
+          .evaluate(async (sid) => {
+            const invoke = window.__TAURI_INTERNALS__?.invoke;
+            if (typeof invoke !== 'function') return { ok: false };
+            const shot = await invoke('capture_browser_surface_screenshot', {
+              request: {
+                supportedSchemaVersion: 1,
+                surfaceId: sid,
+                format: 'jpeg',
+                quality: 90,
+                recordCost: false,
+                maxEdge: 1200,
+                preserveOverlay: true,
+              },
+            }).catch(() => null);
+            if (!shot?.ok || !shot?.dataBase64) return { ok: false };
+            const anchor = document.querySelector('.browser-runtime__anchor');
+            if (!anchor) return { ok: false };
+            const ar = anchor.getBoundingClientRect();
+            const dataUrl = `data:image/jpeg;base64,${shot.dataBase64}`;
+            const pre = new Image();
+            pre.src = dataUrl;
+            try {
+              await pre.decode();
+            } catch {
+              return { ok: false };
+            }
+            // Reject transient/corrupted DirectComposition resize frames (expect clean portrait aspect)
+            const nw = pre.naturalWidth || 0;
+            const nh = pre.naturalHeight || 0;
+            const expectedAspect = ar.width > 0 && ar.height > 0 ? ar.width / ar.height : 0.65;
+            const actualAspect = nh > 0 ? nw / nh : 0;
+            if (nw < 360 || nh < 440 || Math.abs(actualAspect - expectedAspect) > 0.25) {
+              return { ok: false, rejected: true, nw, nh, aw: Math.round(ar.width), ah: Math.round(ar.height) };
+            }
+            let img = document.getElementById('kite-v9-browser-mirror');
+            if (!img) {
+              img = document.createElement('img');
+              img.id = 'kite-v9-browser-mirror';
+              img.style.cssText =
+                'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top left;display:block;pointer-events:none;z-index:5;background:#090b10;';
+              anchor.appendChild(img);
+            }
+            img.src = dataUrl;
+            return {
+              ok: true,
+              nw,
+              nh,
+              aw: Math.round(ar.width),
+              ah: Math.round(ar.height),
+            };
+          }, openedSurfaceId)
+          .catch(() => ({ ok: false }));
+        if (info?.ok) {
+          mirroredCount += 1;
+          if (!loggedMirrorDims && info.nw > 0) {
+            loggedMirrorDims = true;
+            console.log(`[clip6:mirror] natural=${info.nw}x${info.nh} anchor=${info.aw}x${info.ah}`);
+          }
+          return true;
+        }
+        if (info?.rejected) {
+          console.log(`[clip6:mirror] skipped transient frame ${info.nw}x${info.nh} (anchor=${info.aw}x${info.ah})`);
+        }
+        return false;
+      };
+
+      // Perform an initial real agent `hover` on `#event-id-input` BEFORE mirroring the first frame so
+      // WebView2 commits a clean 1.75x compositor paint after `setDeviceMetricsOverride(440, 676)`
+      // (eliminating the transient first-frame 2x2 DirectComposition tile artifact!).
+      await page.evaluate(async (sid) => {
+        return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
+          request: {
+            supportedSchemaVersion: 1,
+            action: 'act',
+            surfaceId: sid,
+            sessionId: 'trailer-v9-browser-sess',
+            step: { op: 'hover', selector: '#event-id-input' },
+          },
+        });
+      }, openedSurfaceId).catch(() => {});
+      await sleep(220);
+      await mirrorChildFrame();
+
+      if (openedSurfaceId) {
+        await sleep(320);
+        const fillRes = await page.evaluate(async (sid) => {
+          return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
+            request: {
+              supportedSchemaVersion: 1,
+              action: 'act',
+              surfaceId: sid,
+              sessionId: 'trailer-v9-browser-sess',
+              step: { op: 'fill', selector: '#event-id-input', value: 'wh_evt_0942_retry' },
+            },
+          });
+        }, openedSurfaceId);
+        console.log(`[clip6:fill] ok=${fillRes?.ok} err=${fillRes?.error || 'none'}`);
+        if (!fillRes?.ok) throw new Error(`Clip 6 fill failed: ${JSON.stringify(fillRes)}`);
+        await sleep(160);
+        await mirrorChildFrame();
+        await sleep(450);
+
+        const clickRes = await page.evaluate(async (sid) => {
+          return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
+            request: {
+              supportedSchemaVersion: 1,
+              action: 'act',
+              surfaceId: sid,
+              sessionId: 'trailer-v9-browser-sess',
+              step: { op: 'click', selector: '#trigger-btn' },
+            },
+          });
+        }, openedSurfaceId);
+        console.log(`[clip6:click] ok=${clickRes?.ok} err=${clickRes?.error || 'none'}`);
+        if (!clickRes?.ok) throw new Error(`Clip 6 click failed: ${JSON.stringify(clickRes)}`);
+        await sleep(160);
+        await mirrorChildFrame();
+        await sleep(480);
+
+        const assertRes = await page.evaluate(async (sid) => {
+          return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
+            request: {
+              supportedSchemaVersion: 1,
+              action: 'act',
+              surfaceId: sid,
+              sessionId: 'trailer-v9-browser-sess',
+              step: { op: 'assert_text', selector: '#qa-status-head', text: '200 OK · Deduplicated' },
+            },
+          });
+        }, openedSurfaceId);
+        console.log(`[clip6:assert] ok=${assertRes?.ok} err=${assertRes?.error || 'none'}`);
+        if (!assertRes?.ok) throw new Error(`Clip 6 assert_text failed: ${JSON.stringify(assertRes)}`);
+
+        await page.evaluate(async (sid) => {
+          await window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
+            request: {
+              supportedSchemaVersion: 1,
+              action: 'snapshot',
+              surfaceId: sid,
+              sessionId: 'trailer-v9-browser-sess',
+              mode: 'auto',
+            },
+          });
+        }, openedSurfaceId);
+
+        await page.evaluate(
+          async ({ sid, tid }) => {
+            await window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
+              request: {
+                supportedSchemaVersion: 1,
+                action: 'resume',
+                surfaceId: sid,
+                threadId: tid,
+                sessionId: 'trailer-v9-browser-sess',
+              },
+            });
+          },
+          { sid: openedSurfaceId, tid: activeThreadId },
+        );
+        await sleep(160);
+        await mirrorChildFrame();
+      }
+
+      await page
+        .waitForFunction(
+          () =>
+            Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+              (el.textContent || '').includes('0 duplicate charges'),
+            ),
+          null,
+          { timeout: 15_000 },
+        )
+        .catch(() => {});
+      await mirrorChildFrame();
+      console.log(`[clip6:afterDone] elapsed=${recorder.elapsedMs()}ms mirroredFrames=${mirroredCount}`);
+
+      await glideCursor(page, 1180, 560, { durationMs: 420 });
+      await glideCursor(page, 1120, 440, { durationMs: 420 });
+      await recorder.padToMinDuration(15_200);
+      await mirrorChildFrame();
+
+      recordFinishedClip(
+        '06-agentic-browser.mp4',
+        await recorder.stop('06-agentic-browser.mp4', { liveSec: 13.8 }),
+      );
+      await snapKey(page, '06-agentic-browser-key.png', manifest, stageDir);
+    } finally {
+      pollingFrames = false;
+      if (openedSurfaceId) {
+        await page
+          .evaluate(async (sid) => {
+            await window.__TAURI_INTERNALS__?.invoke('close_browser_surface', {
+              request: { supportedSchemaVersion: 1, surfaceId: sid, descriptorId: 'browser-main' },
+            }).catch(() => {});
+          }, openedSurfaceId)
+          .catch(() => {});
+      }
+      await closeRightDockIfOpen(page).catch(() => {});
+      qaServer.close();
+    }
+    }
+
+    // =========================================================================
+    // CLIP 2: `02-real-agy-code.mp4` (`liveSec = 12.70s`, capture ~14.2s)
+    // Real WorkspaceEmptyLauncher -> click Antigravity -> REAL `agy.exe` inside
+    // Kite's real ConPTY pane (zero email pill in CodePaneHeader!), executes a
+    // real live engineering diff-review task on `src/runtime.ts` while Code
+    // Mode's focused `Diffs` panel opens side-by-side!
+    // =========================================================================
+    if (shouldRun('02-real-agy-code')) {
     await closeRightDockIfOpen(page);
-
     const codeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
     await assertVisibleAndClickableRect(codeBtn, 'TitleBar Code mode toggle');
     await codeBtn.click();
 
-    await page.waitForFunction(
-      () =>
-        Boolean(
-          document.querySelector('section.workspace-empty') ||
-            document.querySelector('section.workspace-pane-canvas'),
-        ),
-      null,
-      { timeout: 15_000 },
-    );
-
+    await page.waitForSelector('section.workspace-empty', { state: 'visible', timeout: 15_000 });
     const wsItem = page.locator('[data-testid="sidebar"] button', { hasText: 'kite-core' }).first();
     if (await wsItem.isVisible().catch(() => false)) {
       await wsItem.click().catch(() => {});
-      await sleep(300);
+      await sleep(220);
     }
 
-    const terminalBtn = page
-      .locator('button.workspace-empty__utility-card')
-      .filter({ hasText: 'Terminal' })
+    const agyCard = page
+      .locator('button.workspace-empty__agent')
+      .filter({ hasText: /Antigravity/i })
       .first();
-    await terminalBtn.waitFor({ state: 'visible', timeout: 10_000 });
-    await terminalBtn.click();
+    await agyCard.waitFor({ state: 'visible', timeout: 10_000 });
 
+    const resetCanvasStats = async () => {
+      await page.evaluate(() => {
+        if (window.__kiteCanvasStats) {
+          window.__kiteCanvasStats.calls = 0;
+          window.__kiteCanvasStats.scrubs = 0;
+          window.__kiteCanvasStats.hasLogo = false;
+          window.__kiteCanvasStats.hasPromptReady = false;
+          window.__kiteCanvasStats.hasTrust = false;
+          window.__kiteCanvasStats.hasUsage = false;
+          window.__kiteCanvasStats.hasTaskOutput = false;
+          window.__kiteCanvasStats.taskOutputCount = 0;
+          window.__kiteCanvasStats.trackPromptSent = false;
+          window.__kiteCanvasStats.recent = [];
+        }
+      });
+    };
+
+    // Pre-trust `~/.kite-demo/kite-core` & pre-warm `Diffs` once BEFORE recording so Clip 2
+    // opens straight into the genuine official colorful Antigravity CLI logo (`>` ready) and
+    // `Diffs` opens instantaneously side-by-side when clicked!
+    await resetCanvasStats();
+    await agyCard.click();
     const termCanvas = page.locator('canvas.terminal-canvas-surface').first();
     await termCanvas.waitFor({ state: 'visible', timeout: 15_000 });
+    await page
+      .waitForFunction(
+        () => Boolean(window.__kiteCanvasStats?.hasTrust || window.__kiteCanvasStats?.hasPromptReady),
+        null,
+        { timeout: 10_000 },
+      )
+      .catch(() => {});
+    const preStats = await page.evaluate(() => window.__kiteCanvasStats || null);
+    console.log('[clip2:prewarm] canvas stats:', JSON.stringify(preStats));
+    if (preStats?.hasTrust) {
+      await termCanvas.click().catch(() => {});
+      await page.keyboard.press('Enter'); // confirm "Yes, I trust this folder"
+      await page
+        .waitForFunction(() => Boolean(window.__kiteCanvasStats?.hasPromptReady), null, { timeout: 10_000 })
+        .catch(() => {});
+    }
+    await sleep(300);
+
+    const preWarmDiffsBtn = page
+      .locator('button.code-workbench-action-btn[aria-label="Diffs"]')
+      .first();
+    if (await preWarmDiffsBtn.isVisible().catch(() => false)) {
+      await preWarmDiffsBtn.click().catch(() => {});
+      await page
+        .waitForFunction(
+          () =>
+            Boolean(
+              document.querySelector('[data-testid="app-browser-sidebar"] .diffs-focused-content') &&
+                !document.body.innerText.includes('Loading diff for'),
+            ),
+          null,
+          { timeout: 12_000 },
+        )
+        .catch(() => {});
+      await closeRightDockIfOpen(page);
+    }
+
+    // Focus terminal, dismiss any mode hint, and clear any stray ConPTY resize sequence (`Ctrl+U`)
+    // so the official rainbow logo + `>` prompt start 100% spotless.
+    await termCanvas.click().catch(() => {});
+    await page.keyboard.press('Escape');
+    await sleep(320);
+    await page.keyboard.press('Control+u');
+    await sleep(180);
+
+    const termBox = await termCanvas.boundingBox();
+    await placeCursorSilently(page, (termBox?.x ?? 340) + 460, (termBox?.y ?? 340) + 210);
+    await sleep(120);
+
+    await recorder.start('02-real-agy-code');
+    await sleep(60);
+
+    // Give real `agy.exe` an actual substantive engineering task on `src/runtime.ts`
+    await typeHuman(
+      page,
+      'Review src/runtime.ts backpressure safety in 3 concise bullets',
+      recorder,
+      { minCharMs: 34, spanMs: 18, chunkSize: 1, useInsertText: true },
+    );
+    await page.evaluate(() => {
+      if (window.__kiteCanvasStats) {
+        window.__kiteCanvasStats.trackPromptSent = true;
+      }
+    });
+    await sleep(60);
+    recorder.markEnter();
+    await page.keyboard.press('Enter');
+    console.log(`[clip2:afterEnter] elapsed=${recorder.elapsedMs()}ms`);
+    await sleep(120);
+
+    // Immediately open Code Mode's `Diffs` (`focused` mode) side-by-side while `agy.exe` works & streams live!
+    const diffsToggleBtn = page
+      .locator('button.code-workbench-action-btn[aria-label="Diffs"]')
+      .first();
+    if (await diffsToggleBtn.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, diffsToggleBtn, recorder, {
+        durationMs: 280,
+        hoverDwellMs: 70,
+        settleAfterMs: 140,
+      });
+      const retryBtn = page
+        .locator('[data-testid="app-browser-sidebar"] button', { hasText: /^Retry$/ })
+        .first();
+      if (await retryBtn.isVisible().catch(() => false)) {
+        await retryBtn.click().catch(() => {});
+      }
+      await page
+        .waitForFunction(
+          () =>
+            Boolean(
+              document.querySelector('[data-testid="app-browser-sidebar"] .diffs-focused-content') &&
+                !document.body.innerText.includes('Loading diff for'),
+            ),
+          null,
+          { timeout: 8_000 },
+        )
+        .catch(() => {});
+      console.log(`[clip2:afterDiffs] elapsed=${recorder.elapsedMs()}ms`);
+      await glideCursor(page, 1140, 440, { durationMs: 320 });
+    }
+
+    // Smoothly inspect the `src/runtime.ts` diff hunks while real `agy.exe` streams its review on the left
+    await glideCursor(page, 1160, 560, { durationMs: 520 });
+    const remainingBudgetMs = Math.max(1500, 13_200 - recorder.elapsedMs());
+    const taskOutputReady = await page
+      .waitForFunction(() => Boolean(window.__kiteCanvasStats?.hasTaskOutput), null, {
+        timeout: remainingBudgetMs,
+      })
+      .then(() => true)
+      .catch(() => false);
+    console.log(
+      `[clip2:taskOutput] ready=${taskOutputReady} elapsed=${recorder.elapsedMs()}ms stats=${JSON.stringify(
+        await page.evaluate(() => window.__kiteCanvasStats || null),
+      )}`,
+    );
+    await glideCursor(page, 1120, 620, { durationMs: 380 });
+    await sleep(400);
+
+    await recorder.padToMinDuration(15_200);
+    recordFinishedClip(
+      '02-real-agy-code.mp4',
+      await recorder.stop('02-real-agy-code.mp4', { liveSec: 13.8 }),
+    );
+    await snapKey(page, '02-real-agy-code-key.png', manifest, stageDir);
+    }
+
+    // =========================================================================
+    // CLIP 3: `03-subagents-expanded.mp4` (`liveSec = 11.00s`, capture ~12.4s)
+    // Start recording right as delegation prompt is sent -> watch 3 substantive
+    // subagents (`Replay Auditor`, `Dedupe Verifier`, `Retry Benchmarker`)
+    // spawn & run live -> click left-sidebar `Expand subagents for ...` ->
+    // open RightDock run card -> parent thread finishes cleanly before liveSec!
+    // =========================================================================
+    if (shouldRun('03-subagents-expanded')) {
+    await closeRightDockIfOpen(page);
+    await enterKiteCoreThread(page, 'Gemini 4 Neon');
+    await sleep(180);
+
+    const subComposer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+    await subComposer.fill(
+      'Split webhook idempotency rollout across subagents: audit replay races, verify lock-free dedupe tests, and benchmark retry p99',
+    );
+    const subSendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
+    const sendBox = await subSendBtn.boundingBox().catch(() => null);
+    await placeCursorSilently(page, (sendBox?.x ?? 880) - 65, (sendBox?.y ?? 810) - 18);
+    await sleep(160);
+
+    await recorder.start('03-subagents-expanded');
+    await sleep(160);
+    await clickLocatorOrganic(page, subSendBtn, recorder, {
+      durationMs: 240,
+      hoverDwellMs: 70,
+      settleAfterMs: 70,
+    });
+    console.log(`[clip3:afterSend] elapsed=${recorder.elapsedMs()}ms`);
+    await glideCursor(page, 620, 480, { durationMs: 340 });
+
+    await page.waitForFunction(
+      () => {
+        const text = document.body.innerText || '';
+        return (
+          Boolean(document.querySelector('[data-testid="subagent-disclosure-group"]')) ||
+          text.includes('Replay Auditor') ||
+          text.includes('Dedupe Verifier')
+        );
+      },
+      null,
+      { timeout: 20_000 },
+    );
+    console.log(`[clip3:afterSpawn] elapsed=${recorder.elapsedMs()}ms`);
+
+    const disclosureToggle = page
+      .locator('[data-testid="subagent-disclosure-group"] button.chat-subagent-group__toggle')
+      .first();
+    if (await disclosureToggle.isVisible().catch(() => false)) {
+      if ((await disclosureToggle.getAttribute('aria-expanded')) === 'false') {
+        await disclosureToggle.click().catch(() => {});
+      }
+    }
+
+    const expandSidebarSubBtn = page
+      .locator('[data-testid="sidebar"] button[aria-label^="Expand subagents for"]')
+      .first();
+    await expandSidebarSubBtn.waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
+    console.log(`[clip3:afterWaitSidebarExpand] elapsed=${recorder.elapsedMs()}ms visible=${await expandSidebarSubBtn.isVisible().catch(() => false)}`);
+    if (await expandSidebarSubBtn.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, expandSidebarSubBtn, recorder, {
+        durationMs: 240,
+        hoverDwellMs: 60,
+        settleAfterMs: 140,
+      });
+    }
+
+    const sidePanelToggle = page.locator('[data-testid="side-panel-toggle"]').first();
+    if (
+      (await sidePanelToggle.isVisible().catch(() => false)) &&
+      !(await page.locator('button[aria-label="New tab"]').first().isVisible().catch(() => false))
+    ) {
+      await clickLocatorOrganic(page, sidePanelToggle, recorder, {
+        durationMs: 240,
+        hoverDwellMs: 60,
+        settleAfterMs: 120,
+      });
+    }
+    await openSubagentsRightDockTab(page);
+    const subagentsToggle = page.locator('[data-testid="all-threads-subagents-toggle"]').first();
+    if (await subagentsToggle.isVisible().catch(() => false)) {
+      if ((await subagentsToggle.getAttribute('aria-expanded')) === 'false') {
+        await subagentsToggle.click().catch(() => {});
+      }
+    }
+    await page
+      .waitForFunction(
+        () => document.querySelectorAll('[data-testid="subagent-run-card"]').length >= 2,
+        null,
+        { timeout: 10_000 },
+      )
+      .catch(() => {});
+    console.log(`[clip3:afterRightDockCards] elapsed=${recorder.elapsedMs()}ms`);
+
+    const firstCard = page
+      .locator('[data-testid="subagent-run-card"] button.subagent-run-card__trigger')
+      .first();
+    if (await firstCard.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, firstCard, recorder, {
+        durationMs: 240,
+        hoverDwellMs: 60,
+        settleAfterMs: 140,
+      });
+      await page
+        .waitForSelector('[data-testid="subagent-readonly-footer"]', { timeout: 2_000 })
+        .catch(() => {});
+      await glideCursor(page, 1140, 420, { durationMs: 280 });
+    }
+    console.log(`[clip3:afterCardClick] elapsed=${recorder.elapsedMs()}ms`);
+
+    // Guarantee parent thread COMPLETELY finishes its synthesis response BEFORE liveSec (11.00s)
+    await page
+      .waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+            (el.textContent || '').includes('All 3 rollout tracks verified'),
+          ),
+        null,
+        { timeout: 14_000 },
+      )
+      .catch(() => {});
+    console.log(`[clip3:afterParentDone] elapsed=${recorder.elapsedMs()}ms`);
+    await glideCursor(page, 1180, 500, { durationMs: 420 });
+
+    await recorder.padToMinDuration(13_000);
+    recordFinishedClip(
+      '03-subagents-expanded.mp4',
+      await recorder.stop('03-subagents-expanded.mp4', { liveSec: 11.4 }),
+    );
+    await snapKey(page, '03-subagents-expanded-key.png', manifest, stageDir);
+    }
+
+    // =========================================================================
+    // CLIP 4: `04-kiteswarm-manada.mp4` (`liveSec = 14.00s`, capture ~15.4s)
+    // Hero Showstopper: Genuine `/kite-swarm` thread card click -> La Manada!
+    //   0.0–4.0s: Click `/kite-swarm` card -> RightDock Overview (wolves)
+    //   4.0–7.1s: Graph -> Tactical Pack Field (`Open`)
+    //   7.1–10.0s: Tactical Pack Field -> `Hex` mode
+    //   10.0–14.0s: Orbital Constellation (`Mentions`) + hover-focus `@hunter`
+    // =========================================================================
+    if (shouldRun('04-kiteswarm-manada')) {
+    await closeRightDockIfOpen(page);
+    await enterKiteCoreThread(page, 'Gemini 4 Neon');
+    await sleep(200);
+
+    // Submit genuine `/kite-swarm` command (NEVER `/swarm`!)
+    const swarmComposer = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+    await swarmComposer.fill(
+      '/kite-swarm Ship webhook idempotency v2: trace replay races, patch retry worker, verify load tests and release gate',
+    );
+    await page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first().click();
+
+    await page.waitForFunction(
+      () =>
+        Boolean(document.querySelector('button.chat-swarm-card')) &&
+        Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+          (el.textContent || '').includes('coordinating live.'),
+        ),
+      null,
+      { timeout: 25_000 },
+    );
+    // Let Pack workers post their initial @mention handoffs onto the real board before recording
     await sleep(2200);
-    await termCanvas.click();
-    await page.keyboard.type('kite ctx read src/orchestrator/runtime.ts --mode signatures', { delay: 10 });
-    await page.keyboard.press('Enter');
-    await sleep(900);
-    await page.keyboard.type('function prompt { "kite-core > " }; cls', { delay: 10 });
-    await page.keyboard.press('Enter');
-    await sleep(800);
 
-    const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-    await threadBtn.click();
-    await sleep(600);
-    await parkCursorOffscreen(page);
+    const swarmCardBtn = page.locator('button.chat-swarm-card').last();
+    await swarmCardBtn.scrollIntoViewIfNeeded().catch(() => {});
+    const cardBox = await swarmCardBtn.boundingBox().catch(() => null);
+    await placeCursorSilently(page, (cardBox?.x ?? 520) + 90, (cardBox?.y ?? 540) - 42);
+    await sleep(200);
 
-    await recorder.start('03-mode-switch-code');
+    await recorder.start('04-kiteswarm-manada');
+    // 0.0–4.0s: Click real `/kite-swarm` thread card -> opens RightDock into La Manada Overview
+    await sleep(360);
+    await clickLocatorOrganic(page, swarmCardBtn, recorder, {
+      durationMs: 360,
+      hoverDwellMs: 110,
+      settleAfterMs: 240,
+    });
+    await page.waitForSelector('[data-testid="swarm-board-inspector"]', { state: 'visible', timeout: 15_000 });
+
+    const swarmScopeBtn = page.locator('[data-testid="agents-scope-swarm"]').first();
+    if (await swarmScopeBtn.isVisible().catch(() => false)) {
+      if ((await swarmScopeBtn.getAttribute('aria-pressed')) !== 'true' && (await swarmScopeBtn.getAttribute('aria-selected')) !== 'true') {
+        await swarmScopeBtn.click().catch(() => {});
+      }
+    }
+    const overviewTab = page.locator('[data-testid="swarm-tab-overview"]').first();
+    if (await overviewTab.isVisible().catch(() => false)) {
+      await overviewTab.click().catch(() => {});
+    }
+    await page.waitForSelector('[data-testid="swarm-overview-tab"], [data-testid="swarm-pack-formation"]', { timeout: 10_000 }).catch(() => {});
+
+    const packFormation = page.locator('[data-testid="swarm-pack-formation"] button').nth(1);
+    if (await packFormation.isVisible().catch(() => false)) {
+      await hoverLocatorOrganic(page, packFormation, { durationMs: 400, dwellMs: 520 });
+    } else {
+      await sleep(820);
+    }
+    await sleep(880);
+
+    // 4.0–7.1s: Click Graph -> Tactical Pack Field (`Open`)
+    const graphTab = page.locator('[data-testid="swarm-tab-graph"]').first();
+    await clickLocatorOrganic(page, graphTab, recorder, {
+      durationMs: 380,
+      hoverDwellMs: 110,
+      settleAfterMs: 280,
+    });
+    await page.waitForSelector('[data-testid="swarm-territory-map"]', { timeout: 8_000 }).catch(() => {});
+    const openModeBtn = page.locator('[data-testid="swarm-territory-mode-open"]').first();
+    if (await openModeBtn.isVisible().catch(() => false)) {
+      const pressed = await openModeBtn.getAttribute('aria-pressed').catch(() => null);
+      if (pressed !== 'true') {
+        await openModeBtn.click().catch(() => {});
+      }
+    }
+    await glideCursor(page, 1220, 480, { durationMs: 400 });
     await sleep(1250);
 
-    await clickLocatorSmooth(page, codeBtn, {
-      durationMs: 820,
-      hoverDwellMs: 280,
-      settleAfterMs: 1100,
-    });
-    await termCanvas.waitFor({ state: 'visible', timeout: 10_000 });
-
-    await clickLocatorSmooth(page, termCanvas, {
-      durationMs: 740,
-      hoverDwellMs: 220,
-      settleAfterMs: 360,
-    });
-    await page.keyboard.type('kite ctx read src/orchestrator/runtime.ts --mode signatures', {
-      delay: 35,
-    });
-    await page.keyboard.press('Enter');
-    await sleep(2400);
-
-    await page.keyboard.type('kite ctx stats', { delay: 38 });
-    await page.keyboard.press('Enter');
-    await parkCursorOffscreen(page);
-    await sleep(3100);
-
-    await snapKey(page, '03-mode-switch-code-key.png', manifest);
-    manifest.clips['03-mode-switch-code.mp4'] = await recorder.stop('03-mode-switch-code.mp4');
-
-    // =========================================================================
-    // CLIP 4: Wide Readable Code + Diffs Review in RightDock
-    // =========================================================================
-    await openDiffsRightDockTab(page);
-    await sleep(750);
-    await widenRightDockForDiffs(page, 780);
-    await parkCursorOffscreen(page);
-    await sleep(350);
-
-    await recorder.start('04-code-diffs-wide');
-    await sleep(1100);
-
-    const crusherBtn = page.locator('.app-browser-sidebar__page button', { hasText: 'crusher.rs' }).first();
-    if (await crusherBtn.isVisible().catch(() => false)) {
-      await clickLocatorSmooth(page, crusherBtn, {
-        durationMs: 740,
-        hoverDwellMs: 240,
-        settleAfterMs: 1150,
+    // 7.1–10.0s: Toggle Tactical Pack Field -> `Hex` mode
+    const hexModeBtn = page.locator('[data-testid="swarm-territory-mode-hex"]').first();
+    if (await hexModeBtn.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, hexModeBtn, recorder, {
+        durationMs: 340,
+        hoverDwellMs: 100,
+        settleAfterMs: 240,
       });
     }
+    await glideCursor(page, 1220, 440, { durationMs: 360 });
+    await sleep(1150);
 
-    const diffArea = page.locator('.diffs-focused-content, .diffs-stream').first();
-    const diffBox = await diffArea.boundingBox().catch(() => null);
-    if (diffBox) {
-      await moveMouseBezier(page, diffBox.x + diffBox.width * 0.55, diffBox.y + diffBox.height * 0.45, {
-        durationMs: 680,
-      });
-      await sleep(350);
-      await smoothWheelScroll(page, 240, { steps: 16, stepMs: 36 });
-      await sleep(1250);
-      await smoothWheelScroll(page, -200, { steps: 16, stepMs: 36 });
-      await sleep(950);
-    }
-
-    const swarmDiffBtn = page.locator('.app-browser-sidebar__page button', { hasText: 'swarm.ts' }).first();
-    if (await swarmDiffBtn.isVisible().catch(() => false)) {
-      await clickLocatorSmooth(page, swarmDiffBtn, {
-        durationMs: 760,
-        hoverDwellMs: 240,
-        settleAfterMs: 1300,
+    // 10.0–14.0s: Switch to Orbital Constellation (`Mentions`) + hover-focus on `@hunter`
+    const mentionsBtn = page.locator('[data-testid="swarm-graph-view-mentions"]').first();
+    if (await mentionsBtn.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, mentionsBtn, recorder, {
+        durationMs: 360,
+        hoverDwellMs: 110,
+        settleAfterMs: 280,
       });
     }
+    await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 6_000 }).catch(() => {});
+    const hunterNode = page.locator('[data-testid="swarm-topology-node-hunter"]').first();
+    if (await hunterNode.isVisible().catch(() => false)) {
+      await hoverLocatorOrganic(page, hunterNode, { durationMs: 420, dwellMs: 1100 });
+    } else {
+      const anyNode = page.locator('[data-testid^="swarm-topology-node-"]').first();
+      if (await anyNode.isVisible().catch(() => false)) {
+        await hoverLocatorOrganic(page, anyNode, { durationMs: 420, dwellMs: 1100 });
+      }
+    }
 
-    await parkCursorOffscreen(page);
-    await sleep(2500);
-    await snapKey(page, '04-code-diffs-wide-key.png', manifest);
-    manifest.clips['04-code-diffs-wide.mp4'] = await recorder.stop('04-code-diffs-wide.mp4');
+    await recorder.padToMinDuration(15_400);
+    recordFinishedClip(
+      '04-kiteswarm-manada.mp4',
+      await recorder.stop('04-kiteswarm-manada.mp4', { liveSec: 13.8 }),
+    );
+    await snapKey(page, '04-kiteswarm-manada-key.png', manifest, stageDir);
+    }
 
     // =========================================================================
-    // CLIP 5: Agents Workspace Hub (My Agents -> Templates -> 29 Engines)
+    // CLIP 5: `05-agents-execute.mp4` (`liveSec = 11.00s`, capture ~12.4s)
+    // Clean Templates browse (zero yellow "Needs setup" banner on frame 0) ->
+    // clicks `Project Guardian` in Sidebar Agents Band -> executes live
+    // release-gate audit completing before t = 9.5s alongside populated
+    // `CONTROL PANEL` Work Items!
     // =========================================================================
+    if (shouldRun('05-agents-execute')) {
     await closeRightDockIfOpen(page);
-    await threadBtn.click();
-    await sleep(550);
-    await parkCursorOffscreen(page);
-
+    const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
+    if ((await threadBtn.getAttribute('aria-pressed').catch(() => null)) !== 'true') {
+      await threadBtn.click().catch(() => {});
+      await sleep(240);
+    }
     const manageAgentsBtn = page.locator('[data-testid="sidebar-agents-manage"]').first();
     await manageAgentsBtn.waitFor({ state: 'visible', timeout: 10_000 });
-
-    await recorder.start('05-agents-hub');
-    await sleep(950);
-    await clickLocatorSmooth(page, manageAgentsBtn, {
-      durationMs: 760,
-      hoverDwellMs: 240,
-      settleAfterMs: 1900,
-    });
+    await manageAgentsBtn.click();
 
     const agentsHub = page.locator('section.agents-hub');
     await agentsHub.waitFor({ state: 'visible', timeout: 10_000 });
     const hubTabs = agentsHub.locator('[role="tablist"][aria-label="Agents workspace sections"]');
-
     const templatesTab = hubTabs.getByRole('tab', { name: /Templates/i });
-    if (await templatesTab.isVisible().catch(() => false)) {
-      await clickLocatorSmooth(page, templatesTab, {
-        durationMs: 720,
-        hoverDwellMs: 240,
-        settleAfterMs: 2200,
+    await templatesTab.click();
+    await sleep(240);
+
+    // Pre-select a clean template (`Frontend Polish Specialist`, `needsSetup: null`) so frame 0 has zero yellow banner
+    const codingCatBtn = agentsHub.locator('button', { hasText: /^Coding$/ }).first();
+    if (await codingCatBtn.isVisible().catch(() => false)) {
+      await codingCatBtn.click().catch(() => {});
+      await sleep(160);
+    }
+    const cleanCodingCard = agentsHub.locator('button', { hasText: /Frontend Polish Specialist/i }).first();
+    if (await cleanCodingCard.isVisible().catch(() => false)) {
+      await cleanCodingCard.click().catch(() => {});
+      await sleep(180);
+    }
+
+    const releasesCatBtn = agentsHub.locator('button', { hasText: /^Releases$/ }).first();
+    const releasesBox = await releasesCatBtn.boundingBox().catch(() => null);
+    await placeCursorSilently(page, (releasesBox?.x ?? 380) + 20, (releasesBox?.y ?? 220) + 45);
+    await sleep(160);
+
+    await recorder.start('05-agents-execute');
+    await sleep(180);
+
+    // Tight fluid Templates browse (Releases -> PR Diff Reviewer, both clean with zero yellow banner)
+    if (await releasesCatBtn.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, releasesCatBtn, recorder, {
+        durationMs: 220,
+        hoverDwellMs: 60,
+        settleAfterMs: 160,
+      });
+    }
+    const prReviewerCard = agentsHub.locator('button', { hasText: /PR Diff Reviewer/i }).first();
+    if (await prReviewerCard.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, prReviewerCard, recorder, {
+        durationMs: 220,
+        hoverDwellMs: 60,
+        settleAfterMs: 160,
       });
     }
 
-    const envTab = hubTabs.getByRole('tab', { name: /Environment/i });
-    if (await envTab.isVisible().catch(() => false)) {
-      await clickLocatorSmooth(page, envTab, {
-        durationMs: 720,
-        hoverDwellMs: 240,
-        settleAfterMs: 1300,
-      });
-      await agentsHub.locator('.agents-hub__engine-grid').waitFor({ state: 'visible', timeout: 6_000 });
-      await parkCursorOffscreen(page);
-      await sleep(1100);
-      await snapKey(page, '05-agents-hub-key.png', manifest);
-      await moveMouseBezier(page, 860, 520, { durationMs: 680 });
-      await sleep(220);
-      await smoothWheelScroll(page, 300, { steps: 18, stepMs: 36 });
-      await parkCursorOffscreen(page);
-      await sleep(1650);
-    }
+    // Open installed specialist `Project Guardian` from Sidebar Agents Band and execute a real live turn!
+    const guardianSidebarBtn = page
+      .locator('[data-testid="sidebar-agents-band"] button', { hasText: /Project Guardian/i })
+      .first();
+    await guardianSidebarBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await clickLocatorOrganic(page, guardianSidebarBtn, recorder, {
+      durationMs: 260,
+      hoverDwellMs: 70,
+      settleAfterMs: 180,
+    });
 
-    manifest.clips['05-agents-hub.mp4'] = await recorder.stop('05-agents-hub.mp4');
-
-    for (const staleFile of [
-      '01-thread-stream.mp4',
-      '01-thread-stream-key.png',
-      '01-thread-swarm.png',
-      '02-model-picker.png',
-      '03-code-diffs.png',
-      '04-agent-mode.png',
-      '05-routines.png',
-      'FAILURE-capture.png',
-    ]) {
-      await fsp.rm(path.join(CAPTURES_DIR, staleFile), { force: true }).catch(() => {});
-    }
-
-    await fsp.writeFile(
-      path.join(CAPTURES_DIR, 'manifest.json'),
-      JSON.stringify(manifest, null, 2),
-      'utf8',
+    const agentComposer = page.locator('.chat-composer textarea, textarea.kite-composer-textarea').first();
+    await agentComposer.waitFor({ state: 'visible', timeout: 10_000 });
+    await clickLocatorOrganic(page, agentComposer, recorder, {
+      durationMs: 220,
+      hoverDwellMs: 60,
+      settleAfterMs: 60,
+    });
+    await typeHuman(
+      page,
+      'Audit webhook idempotency contract and release gate safety',
+      recorder,
+      { minCharMs: 34, spanMs: 18, chunkSize: 1, useInsertText: true },
     );
-    console.log(`Capture complete! Manifest saved to ${path.join(CAPTURES_DIR, 'manifest.json')}`);
+    await sleep(80);
+
+    const agentSendBtn = page.locator('button.kite-composer-action-btn--send').first();
+    if (await agentSendBtn.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, agentSendBtn, recorder, {
+        durationMs: 220,
+        hoverDwellMs: 60,
+        settleAfterMs: 60,
+      });
+    } else {
+      recorder.markEnter();
+      await page.keyboard.press('Enter');
+    }
+    await glideCursor(page, 1140, 440, { durationMs: 320 });
+
+    await page
+      .waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+            (el.textContent || '').includes('Approve webhook dedupe schema v2'),
+          ),
+        null,
+        { timeout: 18_000 },
+      )
+      .catch(() => {});
+    console.log(`[clip5:afterDone] elapsed=${recorder.elapsedMs()}ms`);
+    await glideCursor(page, 1160, 320, { durationMs: 460 });
+
+    await recorder.padToMinDuration(13_000);
+    recordFinishedClip(
+      '05-agents-execute.mp4',
+      await recorder.stop('05-agents-execute.mp4', { liveSec: 11.4 }),
+    );
+    await snapKey(page, '05-agents-execute-key.png', manifest, stageDir);
+    }
+
+    const stagedManifestTmp = path.join(stageDir, 'manifest.json.tmp');
+    await fsp.writeFile(stagedManifestTmp, JSON.stringify(manifest, null, 2), 'utf8');
+    await fsp.rename(stagedManifestTmp, path.join(stageDir, 'manifest.json'));
+    captureCompleted = true;
   } catch (err) {
     await page
       .screenshot({ path: path.join(CAPTURES_DIR, 'FAILURE-capture.png'), fullPage: false })
@@ -1542,10 +3415,37 @@ async function main() {
   } finally {
     await cdp.detach().catch(() => {});
     await session.close();
+    if (captureCompleted) {
+      const stagedFiles = await fsp.readdir(stageDir);
+      for (const name of stagedFiles) {
+        if (name === 'manifest.json') continue;
+        await fsp.copyFile(path.join(stageDir, name), path.join(CAPTURES_DIR, name));
+      }
+      const manifestTmp = path.join(CAPTURES_DIR, 'manifest.json.tmp');
+      await fsp.copyFile(path.join(stageDir, 'manifest.json'), manifestTmp);
+      await fsp.rename(manifestTmp, path.join(CAPTURES_DIR, 'manifest.json'));
+
+      // Remove all obsolete v6 clips, old keyframes, and stale failure screenshots
+      const expectedFiles = new Set([
+        'manifest.json',
+        ...Object.keys(manifest.clips),
+        ...Object.keys(manifest.keyframes),
+        ...Object.values(manifest.bridges).flatMap((b) => [b.first, b.last].filter(Boolean)),
+      ]);
+      const currentFiles = await fsp.readdir(CAPTURES_DIR);
+      for (const existing of currentFiles) {
+        if (!expectedFiles.has(existing)) {
+          await fsp.rm(path.join(CAPTURES_DIR, existing), { force: true }).catch(() => {});
+        }
+      }
+      console.log(`Capture v7 HiDPI complete! Atomic manifest saved to ${path.join(CAPTURES_DIR, 'manifest.json')}`);
+    }
+    await fsp.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(demoWorkspaceRoot, { recursive: true, force: true }).catch(() => {});
   }
 }
 
 main().catch((err) => {
-  console.error('Desktop capture failed:', err);
+  console.error('Desktop capture v7 failed:', err);
   process.exit(1);
 });

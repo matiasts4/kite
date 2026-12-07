@@ -8,76 +8,76 @@ const VIDEO_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(VIDEO_ROOT, '..');
 const PUBLIC_BRAND = path.join(VIDEO_ROOT, 'public', 'brand');
 
-const AGENT_LOGOS = [
-  'agent-claude.png',
-  'agent-gemini-onDark.png',
-  'agent-codex-onDark.png',
+const VERIFIED_AGENT_LOGOS = [
   'agent-antigravity.png',
+  'agent-claude.png',
+  'agent-codex-onDark.png',
+  'agent-gemini-onDark.png',
   'agent-cursor-onDark.png',
-  'agent-opencode-onDark.png',
   'agent-copilot-onDark.png',
   'agent-grok-onDark.png',
-  'agent-deepseek.png',
   'agent-kimi-onDark.png',
-  'agent-aider-onDark.png',
 ];
 
-const PLUGIN_LOGOS = [
+const VERIFIED_PLUGIN_LOGOS = [
   'plugin-github-onDark.png',
   'plugin-supabase-onDark.png',
-  'plugin-linear-onDark.png',
   'plugin-vercel-onDark.png',
   'plugin-sentry-onDark.png',
-  'plugin-stripe-onDark.png',
-  'plugin-slack.png',
   'plugin-notion-onDark.png',
+  'plugin-slack.png',
 ];
 
-const WALLPAPERS = [
-  'event-horizon.jpg',
-  'astral-nebula.jpg',
-  'aurora-mesh.jpg',
+const VERIFIED_WALLPAPERS = [
   'lunar-eclipse.jpg',
 ];
 
-async function copyIfExists(src, dest) {
+const ARGOS_ASSETS = [
+  'argos-hound-profile.png',
+  'argos-pack-alpha.png',
+  'argos-pack-tracker.png',
+  'argos-pack-hunter.png',
+  'argos-pack-sentinel.png',
+];
+
+async function copyFileEnsureDir(src, dest) {
   await fs.mkdir(path.dirname(dest), { recursive: true });
   await fs.copyFile(src, dest);
 }
 
 async function main() {
-  await copyIfExists(
-    path.join(REPO_ROOT, 'public', 'assets', 'kite-symbol.svg'),
-    path.join(PUBLIC_BRAND, 'kite-symbol.svg'),
-  );
-  await copyIfExists(
-    path.join(REPO_ROOT, 'public', 'assets', 'kite-symbol.png'),
-    path.join(PUBLIC_BRAND, 'kite-symbol.png'),
+  // Rebuild public/brand cleanly so stale low-res assets and broken icons cannot linger.
+  await fs.rm(PUBLIC_BRAND, { recursive: true, force: true });
+  await fs.mkdir(PUBLIC_BRAND, { recursive: true });
+
+  await copyFileEnsureDir(
+    path.join(REPO_ROOT, 'src-tauri', 'icons', 'icon.png'),
+    path.join(PUBLIC_BRAND, 'kite-icon-512.png'),
   );
 
-  for (const name of AGENT_LOGOS) {
-    await copyIfExists(
+  for (const name of ARGOS_ASSETS) {
+    await copyFileEnsureDir(
+      path.join(REPO_ROOT, 'public', 'assets', 'argos', name),
+      path.join(PUBLIC_BRAND, 'argos', name),
+    );
+  }
+
+  for (const name of [...VERIFIED_AGENT_LOGOS, ...VERIFIED_PLUGIN_LOGOS]) {
+    await copyFileEnsureDir(
       path.join(REPO_ROOT, 'public', 'assets', 'logos', name),
       path.join(PUBLIC_BRAND, 'logos', name),
     );
   }
 
-  for (const name of PLUGIN_LOGOS) {
-    await copyIfExists(
-      path.join(REPO_ROOT, 'public', 'assets', 'logos', name),
-      path.join(PUBLIC_BRAND, 'logos', name),
-    );
-  }
-
-  for (const name of WALLPAPERS) {
-    await copyIfExists(
+  for (const name of VERIFIED_WALLPAPERS) {
+    await copyFileEnsureDir(
       path.join(REPO_ROOT, 'public', 'wallpapers', name),
       path.join(PUBLIC_BRAND, 'wallpapers', name),
     );
   }
 
   console.log(
-    `Synced brand assets to ${PUBLIC_BRAND} (${AGENT_LOGOS.length} agents, ${PLUGIN_LOGOS.length} plugins, ${WALLPAPERS.length} wallpapers)`,
+    `Synced clean v5 brand assets to ${PUBLIC_BRAND} (512px icon, ${ARGOS_ASSETS.length} argos renders, ${VERIFIED_AGENT_LOGOS.length} agents, ${VERIFIED_PLUGIN_LOGOS.length} plugins, ${VERIFIED_WALLPAPERS.length} 2.7K wallpapers)`,
   );
 }
 

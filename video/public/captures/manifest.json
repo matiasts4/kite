@@ -1,9 +1,11 @@
 {
-  "capturedAt": "2026-12-03T18:56:47.387Z",
+  "capturedAt": "2026-12-06T21:49:54.285Z",
+  "fps": 60,
   "viewport": {
     "width": 1440,
     "height": 900
   },
+  "deviceScale": 1.75,
   "theme": {
     "preset": "lunar-eclipse",
     "customImageUrl": "",
@@ -12,49 +14,185 @@
     "grain": false
   },
   "clips": {
-    "01-antigravity-thread.mp4": {
-      "file": "01-antigravity-thread.mp4",
-      "durationSec": 19.017,
-      "nbFrames": 1141,
-      "width": 1440,
-      "height": 900,
-      "rawSnapshots": 644
+    "01-complex-thread.mp4": {
+      "file": "01-complex-thread.mp4",
+      "durationSec": 15.483,
+      "nbFrames": 929,
+      "width": 2520,
+      "height": 1574,
+      "rawSnapshots": 567,
+      "activeFps": 36.62,
+      "cueEvents": {
+        "clicks": [
+          2.37,
+          5.22
+        ],
+        "enters": [],
+        "typingStart": 2.559,
+        "typingEnd": 4.749
+      },
+      "bridges": {
+        "first": "01-complex-thread-first.png",
+        "last": "01-complex-thread-last.png",
+        "liveSec": 13.8
+      }
     },
-    "02-swarm-live.mp4": {
-      "file": "02-swarm-live.mp4",
-      "durationSec": 21.05,
-      "nbFrames": 1263,
-      "width": 1440,
-      "height": 900,
-      "rawSnapshots": 754
+    "06-agentic-browser.mp4": {
+      "file": "06-agentic-browser.mp4",
+      "durationSec": 15.683,
+      "nbFrames": 941,
+      "width": 2520,
+      "height": 1574,
+      "rawSnapshots": 636,
+      "activeFps": 40.55,
+      "cueEvents": {
+        "clicks": [
+          0.447,
+          3.96
+        ],
+        "enters": [],
+        "typingStart": 0.593,
+        "typingEnd": 3.549
+      },
+      "bridges": {
+        "first": "06-agentic-browser-first.png",
+        "last": "06-agentic-browser-last.png",
+        "liveSec": 13.8
+      }
     },
-    "03-mode-switch-code.mp4": {
-      "file": "03-mode-switch-code.mp4",
-      "durationSec": 15.85,
-      "nbFrames": 951,
-      "width": 1440,
-      "height": 900,
-      "rawSnapshots": 183
+    "02-real-agy-code.mp4": {
+      "file": "02-real-agy-code.mp4",
+      "durationSec": 15.483,
+      "nbFrames": 929,
+      "width": 2520,
+      "height": 1574,
+      "rawSnapshots": 609,
+      "activeFps": 39.33,
+      "cueEvents": {
+        "clicks": [
+          3.511
+        ],
+        "enters": [
+          2.954
+        ],
+        "typingStart": 0.087,
+        "typingEnd": 2.885,
+        "enterSec": 2.954
+      },
+      "bridges": {
+        "first": "02-real-agy-code-first.png",
+        "last": "02-real-agy-code-last.png",
+        "liveSec": 13.8
+      }
     },
-    "04-code-diffs-wide.mp4": {
-      "file": "04-code-diffs-wide.mp4",
-      "durationSec": 15.117,
-      "nbFrames": 907,
-      "width": 1440,
-      "height": 900,
-      "rawSnapshots": 184
+    "03-subagents-expanded.mp4": {
+      "file": "03-subagents-expanded.mp4",
+      "durationSec": 13.283,
+      "nbFrames": 797,
+      "width": 2520,
+      "height": 1574,
+      "rawSnapshots": 523,
+      "activeFps": 39.37,
+      "cueEvents": {
+        "clicks": [
+          0.571,
+          3.001,
+          3.714,
+          5.3
+        ],
+        "enters": []
+      },
+      "bridges": {
+        "first": "03-subagents-expanded-first.png",
+        "last": "03-subagents-expanded-last.png",
+        "liveSec": 11.4
+      }
     },
-    "05-agents-hub.mp4": {
-      "file": "05-agents-hub.mp4",
-      "durationSec": 16.683,
-      "nbFrames": 1001,
-      "width": 1440,
-      "height": 900,
-      "rawSnapshots": 243
+    "04-kiteswarm-manada.mp4": {
+      "file": "04-kiteswarm-manada.mp4",
+      "durationSec": 15.683,
+      "nbFrames": 941,
+      "width": 2520,
+      "height": 1574,
+      "rawSnapshots": 620,
+      "activeFps": 39.53,
+      "cueEvents": {
+        "clicks": [
+          1.018,
+          4.282,
+          7.106,
+          9.717
+        ],
+        "enters": []
+      },
+      "bridges": {
+        "first": "04-kiteswarm-manada-first.png",
+        "last": "04-kiteswarm-manada-last.png",
+        "liveSec": 13.8
+      }
+    },
+    "05-agents-execute.mp4": {
+      "file": "05-agents-execute.mp4",
+      "durationSec": 13.317,
+      "nbFrames": 799,
+      "width": 2520,
+      "height": 1574,
+      "rawSnapshots": 551,
+      "activeFps": 41.38,
+      "cueEvents": {
+        "clicks": [
+          0.662,
+          1.379,
+          2.199,
+          2.985,
+          6.325
+        ],
+        "enters": [],
+        "typingStart": 3.159,
+        "typingEnd": 5.821
+      },
+      "bridges": {
+        "first": "05-agents-execute-first.png",
+        "last": "05-agents-execute-last.png",
+        "liveSec": 11.4
+      }
     }
   },
+  "bridges": {
+    "01-complex-thread.mp4": {
+      "first": "01-complex-thread-first.png",
+      "last": "01-complex-thread-last.png",
+      "liveSec": 13.8
+    },
+    "06-agentic-browser.mp4": {
+      "first": "06-agentic-browser-first.png",
+      "last": "06-agentic-browser-last.png",
+      "liveSec": 13.8
+    },
+    "02-real-agy-code.mp4": {
+      "first": "02-real-agy-code-first.png",
+      "last": "02-real-agy-code-last.png",
+      "liveSec": 13.8
+    },
+    "03-subagents-expanded.mp4": {
+      "first": "03-subagents-expanded-first.png",
+      "last": "03-subagents-expanded-last.png",
+      "liveSec": 11.4
+    },
+    "04-kiteswarm-manada.mp4": {
+      "first": "04-kiteswarm-manada-first.png",
+      "last": "04-kiteswarm-manada-last.png",
+      "liveSec": 13.8
+    },
+    "05-agents-execute.mp4": {
+      "first": "05-agents-execute-first.png",
+      "last": "05-agents-execute-last.png",
+      "liveSec": 11.4
+    }
+  },
+  "macros": {},
   "keyframes": {
-    "01b-model-picker-key.png": {
+    "01-complex-thread-key.png": {
       "viewport": {
         "width": 1440,
         "height": 900
@@ -65,10 +203,11 @@
         "dimming": "31%",
         "blur": "5px"
       },
+      "quotaBadge": "97%",
       "workModeToggle": {
-        "x": 623,
+        "x": 624,
         "y": 4,
-        "width": 195,
+        "width": 192,
         "height": 32,
         "nx": 0.5,
         "ny": 0.0222
@@ -79,96 +218,7 @@
         "width": 252,
         "height": 859,
         "nx": 0.0875,
-        "ny": 0.5228
-      },
-      "rightDock": null,
-      "swarmCard": null,
-      "composer": {
-        "x": 495,
-        "y": 511,
-        "width": 702,
-        "height": 59,
-        "nx": 0.5875,
-        "ny": 0.6
-      },
-      "modelPicker": {
-        "x": 507,
-        "y": 159,
-        "width": 416,
-        "height": 408,
-        "nx": 0.4965,
-        "ny": 0.4037
-      },
-      "terminal": null,
-      "agentsHub": null
-    },
-    "01-antigravity-thread-key.png": {
-      "viewport": {
-        "width": 1440,
-        "height": 900
-      },
-      "theme": {
-        "backdrop": "lunar-eclipse",
-        "surfaceGlass": "true",
-        "dimming": "31%",
-        "blur": "5px"
-      },
-      "workModeToggle": {
-        "x": 623,
-        "y": 4,
-        "width": 195,
-        "height": 32,
-        "nx": 0.5,
-        "ny": 0.0222
-      },
-      "sidebar": {
-        "x": 0,
-        "y": 41,
-        "width": 252,
-        "height": 859,
-        "nx": 0.0875,
-        "ny": 0.5228
-      },
-      "rightDock": null,
-      "swarmCard": null,
-      "composer": {
-        "x": 495,
-        "y": 782,
-        "width": 702,
-        "height": 59,
-        "nx": 0.5875,
-        "ny": 0.9019
-      },
-      "modelPicker": null,
-      "terminal": null,
-      "agentsHub": null
-    },
-    "02-swarm-live-key.png": {
-      "viewport": {
-        "width": 1440,
-        "height": 900
-      },
-      "theme": {
-        "backdrop": "lunar-eclipse",
-        "surfaceGlass": "true",
-        "dimming": "31%",
-        "blur": "5px"
-      },
-      "workModeToggle": {
-        "x": 623,
-        "y": 4,
-        "width": 195,
-        "height": 32,
-        "nx": 0.5,
-        "ny": 0.0222
-      },
-      "sidebar": {
-        "x": 0,
-        "y": 41,
-        "width": 252,
-        "height": 859,
-        "nx": 0.0875,
-        "ny": 0.5228
+        "ny": 0.5225
       },
       "rightDock": {
         "x": 1000,
@@ -176,29 +226,20 @@
         "width": 440,
         "height": 859,
         "nx": 0.8472,
-        "ny": 0.5228
-      },
-      "swarmCard": {
-        "x": 298,
-        "y": 167,
-        "width": 682,
-        "height": 81,
-        "nx": 0.4437,
-        "ny": 0.2303
+        "ny": 0.5225
       },
       "composer": {
         "x": 275,
-        "y": 782,
-        "width": 702,
+        "y": 783,
+        "width": 703,
         "height": 59,
         "nx": 0.4347,
-        "ny": 0.9019
+        "ny": 0.9024
       },
-      "modelPicker": null,
       "terminal": null,
       "agentsHub": null
     },
-    "03-mode-switch-code-key.png": {
+    "06-agentic-browser-key.png": {
       "viewport": {
         "width": 1440,
         "height": 900
@@ -209,10 +250,11 @@
         "dimming": "31%",
         "blur": "5px"
       },
+      "quotaBadge": "98%",
       "workModeToggle": {
-        "x": 623,
+        "x": 624,
         "y": 4,
-        "width": 194,
+        "width": 192,
         "height": 32,
         "nx": 0.5,
         "ny": 0.0222
@@ -223,71 +265,28 @@
         "width": 252,
         "height": 859,
         "nx": 0.0875,
-        "ny": 0.5228
-      },
-      "rightDock": null,
-      "swarmCard": null,
-      "composer": null,
-      "modelPicker": null,
-      "terminal": {
-        "x": 252,
-        "y": 109,
-        "width": 1188,
-        "height": 791,
-        "nx": 0.5875,
-        "ny": 0.5606
-      },
-      "agentsHub": null
-    },
-    "04-code-diffs-wide-key.png": {
-      "viewport": {
-        "width": 1440,
-        "height": 900
-      },
-      "theme": {
-        "backdrop": "lunar-eclipse",
-        "surfaceGlass": "true",
-        "dimming": "31%",
-        "blur": "5px"
-      },
-      "workModeToggle": {
-        "x": 623,
-        "y": 4,
-        "width": 194,
-        "height": 32,
-        "nx": 0.5,
-        "ny": 0.0222
-      },
-      "sidebar": {
-        "x": 0,
-        "y": 41,
-        "width": 252,
-        "height": 859,
-        "nx": 0.0875,
-        "ny": 0.5228
+        "ny": 0.5225
       },
       "rightDock": {
-        "x": 660,
+        "x": 1000,
         "y": 41,
-        "width": 780,
+        "width": 440,
         "height": 859,
-        "nx": 0.7292,
-        "ny": 0.5228
+        "nx": 0.8472,
+        "ny": 0.5225
       },
-      "swarmCard": null,
-      "composer": null,
-      "modelPicker": null,
-      "terminal": {
-        "x": 252,
-        "y": 109,
-        "width": 408,
-        "height": 791,
-        "nx": 0.3167,
-        "ny": 0.5606
+      "composer": {
+        "x": 275,
+        "y": 783,
+        "width": 703,
+        "height": 59,
+        "nx": 0.4347,
+        "ny": 0.9024
       },
+      "terminal": null,
       "agentsHub": null
     },
-    "05-agents-hub-key.png": {
+    "02-real-agy-code-key.png": {
       "viewport": {
         "width": 1440,
         "height": 900
@@ -298,10 +297,11 @@
         "dimming": "31%",
         "blur": "5px"
       },
+      "quotaBadge": "98%",
       "workModeToggle": {
-        "x": 623,
+        "x": 624,
         "y": 4,
-        "width": 195,
+        "width": 191,
         "height": 32,
         "nx": 0.5,
         "ny": 0.0222
@@ -312,21 +312,153 @@
         "width": 252,
         "height": 859,
         "nx": 0.0875,
-        "ny": 0.5228
+        "ny": 0.5225
+      },
+      "rightDock": {
+        "x": 1000,
+        "y": 41,
+        "width": 440,
+        "height": 859,
+        "nx": 0.8472,
+        "ny": 0.5225
+      },
+      "composer": null,
+      "terminal": {
+        "x": 252,
+        "y": 109,
+        "width": 748,
+        "height": 791,
+        "nx": 0.4347,
+        "ny": 0.5603
+      },
+      "agentsHub": null
+    },
+    "03-subagents-expanded-key.png": {
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": {
+        "backdrop": "lunar-eclipse",
+        "surfaceGlass": "true",
+        "dimming": "31%",
+        "blur": "5px"
+      },
+      "quotaBadge": "98%",
+      "workModeToggle": {
+        "x": 624,
+        "y": 4,
+        "width": 192,
+        "height": 32,
+        "nx": 0.5,
+        "ny": 0.0222
+      },
+      "sidebar": {
+        "x": 0,
+        "y": 41,
+        "width": 252,
+        "height": 859,
+        "nx": 0.0875,
+        "ny": 0.5225
+      },
+      "rightDock": {
+        "x": 1000,
+        "y": 41,
+        "width": 440,
+        "height": 859,
+        "nx": 0.8472,
+        "ny": 0.5225
+      },
+      "composer": {
+        "x": 275,
+        "y": 783,
+        "width": 703,
+        "height": 59,
+        "nx": 0.4347,
+        "ny": 0.9024
+      },
+      "terminal": null,
+      "agentsHub": null
+    },
+    "04-kiteswarm-manada-key.png": {
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": {
+        "backdrop": "lunar-eclipse",
+        "surfaceGlass": "true",
+        "dimming": "31%",
+        "blur": "5px"
+      },
+      "quotaBadge": "98%",
+      "workModeToggle": {
+        "x": 624,
+        "y": 4,
+        "width": 192,
+        "height": 32,
+        "nx": 0.5,
+        "ny": 0.0222
+      },
+      "sidebar": {
+        "x": 0,
+        "y": 41,
+        "width": 252,
+        "height": 859,
+        "nx": 0.0875,
+        "ny": 0.5225
+      },
+      "rightDock": {
+        "x": 1000,
+        "y": 41,
+        "width": 440,
+        "height": 859,
+        "nx": 0.8472,
+        "ny": 0.5225
+      },
+      "composer": {
+        "x": 275,
+        "y": 783,
+        "width": 703,
+        "height": 59,
+        "nx": 0.4347,
+        "ny": 0.9024
+      },
+      "terminal": null,
+      "agentsHub": null
+    },
+    "05-agents-execute-key.png": {
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": {
+        "backdrop": "lunar-eclipse",
+        "surfaceGlass": "true",
+        "dimming": "31%",
+        "blur": "5px"
+      },
+      "quotaBadge": "97%",
+      "workModeToggle": {
+        "x": 624,
+        "y": 4,
+        "width": 192,
+        "height": 32,
+        "nx": 0.5,
+        "ny": 0.0222
+      },
+      "sidebar": {
+        "x": 0,
+        "y": 41,
+        "width": 252,
+        "height": 859,
+        "nx": 0.0875,
+        "ny": 0.5225
       },
       "rightDock": null,
-      "swarmCard": null,
       "composer": null,
-      "modelPicker": null,
       "terminal": null,
-      "agentsHub": {
-        "x": 252,
-        "y": 41,
-        "width": 1188,
-        "height": 859,
-        "nx": 0.5875,
-        "ny": 0.5228
-      }
+      "agentsHub": null
     }
   }
 }

@@ -1,26 +1,102 @@
+import { Easing } from 'remotion';
+
+/**
+ * Kite Code Launch Film v5.1 — Authentic Design Tokens
+ *
+ * Sourced directly from the real Kite Code desktop application:
+ * - AGENTS.md (4-tier semantic radius & control height contracts)
+ * - src/bundle.css & src/visual-language.css ([data-theme=dark] & 4-tier glass)
+ * - src/lib/themeCustomizations.ts (kite-dark house obsidian palette)
+ * - src/motion/standard/tokens.ts (exact motion curves & spring physics)
+ * - src/components/theme/argosPrototypeFigures.tsx (Argos obsidian-gold metalwork)
+ */
 export const KITE_THEME = {
-  // Nocturnal Moonlight Editorial palette inspired by Claro de Luna + Kite emblem
-  bgVoid: '#04060B',
-  bgDeep: '#070A12',
-  bgElevated: '#0C111D',
-  surfaceGlass: 'rgba(10, 15, 26, 0.72)',
-  surfaceGlassStrong: 'rgba(8, 12, 22, 0.88)',
-  borderHairline: 'rgba(214, 232, 255, 0.11)',
-  borderBright: 'rgba(214, 232, 255, 0.24)',
-  inkPrimary: '#F4F7FC',
-  inkSecondary: '#94A1B8',
-  inkMuted: '#566278',
-  moonSilver: '#DCE7F8',
-  moonBlue: '#8BB8FF',
-  accentCyan: '#38E8FF',
-  accentGold: '#D9BC7E',
-  accentEmerald: '#34D399',
-  accentRose: '#FB7185',
-  // Semantic Kite radius contract (AGENTS.md)
+  // Warm-neutral obsidian grounds & surfaces (never cyber-navy)
+  stageGround: '#090a0c',
+  bgCanvas: '#0a0a0a',
+  bgDeepVignette: '#050608',
+  surfaceChassis: '#0b0c0f',
+  surfacePane: '#0d0f12',
+  surfacePaneAlt: '#141414',
+  surfaceElevated: '#1c1c1c',
+  surfaceOverlay: '#202020',
+  surfaceTerminal: '#0a0b0e',
+
+  // Typography ink hierarchy
+  textPrimary: '#fafafa',
+  textSecondary: '#a1a1a1',
+  textTertiary: '#6e6e6e',
+  textMuted: '#737373',
+
+  // Restrained functional accents (focus, active mode tint, semantic telemetry only)
+  accent: '#5c8fff',
+  accentFill: '#2a62ea',
+  accentBlueCore: '#dbebff',
+  opticalCyan: '#38bdf8',
+
+  // Argos sculptural metalwork palette
+  champagneGold: '#E2C086',
+  titaniumLight: '#CBD5E1',
+  titaniumMid: '#94A3B8',
+  obsidianFacetHi: '#1E2B42',
+  obsidianFacetMid: '#121A2B',
+  obsidianFacetLo: '#090E18',
+
+  // Semantic status & diff colors
+  statusRunning: '#4ade80',
+  diffAdd: '#22c55e',
+  diffDel: '#ef4444',
+  warning: '#fbbf24',
+
+  // Architectural hairlines & tactile depth
+  strokeRest: 'rgba(255, 255, 255, 0.10)',
+  strokeStrong: 'rgba(255, 255, 255, 0.20)',
+  shellSeam: 'rgba(255, 255, 255, 0.055)',
+  insetHighlight: 'inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+  insetHighlightStrong: 'inset 0 1px 0 rgba(255, 255, 255, 0.10)',
+  shadowCard: '0 14px 28px -18px rgba(0, 0, 0, 0.8)',
+  shadowOverlay: '0 18px 40px -24px rgba(0, 0, 0, 0.85)',
+  shadowStage:
+    '0 32px 80px -24px rgba(0, 0, 0, 0.88), 0 10px 28px -12px rgba(0, 0, 0, 0.72)',
+
+  // Strict 4-tier semantic radius contract (AGENTS.md)
+  radiusXs: 4,
+  radiusSm: 6,
   radiusControl: 8,
   radiusCard: 12,
   radiusDialog: 14,
   radiusPill: 9999,
-  fontSans: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-  fontMono: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+
+  // Exact real font stacks
+  fontSans:
+    '"Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+  fontMono:
+    '"JetBrains Mono", "Cascadia Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace',
+} as const;
+
+/** Concentric nested radius contract (`calc(r - 1px)`). */
+export const innerRadius = (outerRadius: number): number => Math.max(0, outerRadius - 1);
+
+/** Exact motion curves & springs from `src/motion/standard/tokens.ts` and `TitleBar.tsx`. */
+export const KITE_MOTION = {
+  easeOut: Easing.bezier(0.23, 1, 0.32, 1),
+  easeMode: Easing.bezier(0.22, 1, 0.36, 1),
+  easeCinematic: Easing.bezier(0.42, 0, 0.22, 1),
+  easeExpo: Easing.bezier(0.19, 1, 0.22, 1),
+  easeSoft: Easing.bezier(0.215, 0.61, 0.355, 1),
+  modePillSpring: {
+    stiffness: 420,
+    damping: 28,
+    mass: 0.72,
+  },
+  popSpring: {
+    stiffness: 400,
+    damping: 29,
+    mass: 1,
+  },
+  selectionSpring: {
+    stiffness: 300,
+    damping: 30,
+    mass: 1,
+  },
 } as const;

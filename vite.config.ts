@@ -1,6 +1,26 @@
 /// <reference types="vitest" />
-import { defineConfig, type Plugin } from 'vite';
+import path from 'node:path';
+import fs from 'node:fs';
+import { defineConfig, searchForWorkspaceRoot, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function resolveWorktreeFsAllow(): string[] {
+  const cwd = process.cwd();
+  const allow = new Set<string>([searchForWorkspaceRoot(cwd), cwd]);
+  let dir = path.dirname(cwd);
+  while (true) {
+    const nm = path.join(dir, 'node_modules');
+    if (fs.existsSync(nm)) {
+      allow.add(nm);
+      allow.add(dir);
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return [...allow];
+}
 
 const BROWSER_LANE_API = process.env.KITE_BROWSER_API_URL || 'http://127.0.0.1:1421';
 
@@ -85,6 +105,9 @@ export default defineConfig(({ command, mode }) => ({
     host: true,
     port: mode === 'browser' ? 1430 : 1420,
     strictPort: true,
+    fs: {
+      allow: resolveWorktreeFsAllow(),
+    },
     watch: {
       ignored: [
         '**/src-tauri/target/**',

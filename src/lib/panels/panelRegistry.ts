@@ -41,6 +41,7 @@ export type RightDockTabKind =
   | 'quotas'
   | 'skills'
   | 'odd-tracker'
+  | 'project-roadmap'
   | 'show'
   | 'sidecar'
   | 'mcp-app'

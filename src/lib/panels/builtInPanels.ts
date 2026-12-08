@@ -37,6 +37,7 @@ export type BuiltInPanelId =
   | 'quotas'
   | 'skills'
   | 'odd-tracker'
+  | 'project-roadmap'
   | 'show'
   | 'sidecar'
   | 'mcp-app'
@@ -151,6 +152,26 @@ function renderOddTrackerGlyph(): React.ReactElement {
     React.createElement('path', { d: 'M13 6h8' }),
     React.createElement('path', { d: 'M13 12h8' }),
     React.createElement('path', { d: 'M13 18h8' })
+  );
+}
+
+function renderProjectRoadmapGlyph(): React.ReactElement {
+  return React.createElement(
+    'svg',
+    {
+      width: 13,
+      height: 13,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 2,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+    },
+    React.createElement('circle', { cx: 6, cy: 19, r: 3 }),
+    React.createElement('path', { d: 'M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15' }),
+    React.createElement('circle', { cx: 18, cy: 5, r: 3 })
   );
 }
 
@@ -363,6 +384,20 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     closable: true,
     showInNewTabMenu: true,
     renderIcon: renderOddTrackerGlyph,
+  },
+  {
+    id: 'project-roadmap',
+    kind: 'project-roadmap',
+    title: 'Roadmap',
+    tooltip: 'Project Roadmap & Base Memory',
+    iconName: 'waypoints',
+    category: 'workspace',
+    allowMultiple: false,
+    allowedRegions: ['right-dock', 'bottom-drawer'],
+    defaultRegion: 'right-dock',
+    closable: true,
+    showInNewTabMenu: true,
+    renderIcon: renderProjectRoadmapGlyph,
   },
   {
     id: 'show',

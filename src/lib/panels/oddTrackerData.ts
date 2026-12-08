@@ -10,7 +10,7 @@ import {
 
 export const ODD_TRACKER_REFRESH_EVENT = 'kite:odd-tracker-refresh';
 
-export type OddSpecFilterMode = 'open' | 'completed' | 'all';
+export type OddSpecFilterMode = 'open' | 'completed' | 'archived' | 'all';
 
 export interface FilterOddSpecsOptions {
   mode?: OddSpecFilterMode;
@@ -18,6 +18,13 @@ export interface FilterOddSpecsOptions {
 }
 
 const MAX_PROMPT_DESC_CHARS = 140;
+
+/**
+ * Returns true when an ODD spec is superseded or parked and belongs in the Archived filter.
+ */
+export function isOddSpecArchived(spec: OddSpecItemDto): boolean {
+  return spec.lifecycleStatus === 'superseded' || spec.lifecycleStatus === 'parked';
+}
 
 /**
  * Dispatches a global refresh event so mounted ODD Tracker surfaces rescan workspace specs.
@@ -31,6 +38,7 @@ function matchesOddSpecQuery(spec: OddSpecItemDto, normalizedQuery: string): boo
   if (!normalizedQuery) return true;
   if (spec.title.toLowerCase().includes(normalizedQuery)) return true;
   if (spec.slug.toLowerCase().includes(normalizedQuery)) return true;
+  if (spec.module && spec.module.toLowerCase().includes(normalizedQuery)) return true;
   if (spec.objective && spec.objective.toLowerCase().includes(normalizedQuery)) return true;
 
   return spec.tasks.some((task) => {
@@ -41,8 +49,8 @@ function matchesOddSpecQuery(spec: OddSpecItemDto, normalizedQuery: string): boo
 }
 
 /**
- * Filters ODD specifications deterministically by completion status (`open` default)
- * and search query across title, slug, objective, and task metadata.
+ * Filters ODD specifications deterministically by completion/lifecycle status (`open` default)
+ * and search query across title, slug, module, objective, and task metadata.
  */
 export function filterOddSpecs(
   specs: readonly OddSpecItemDto[],
@@ -52,10 +60,17 @@ export function filterOddSpecs(
   const normalizedQuery = (options.query ?? '').trim().toLowerCase();
 
   return specs.filter((spec) => {
+    const archived = isOddSpecArchived(spec);
     if (mode === 'open') {
-      if (spec.status === 'completed') return false;
+      if (archived || spec.status === 'completed' || spec.lifecycleStatus === 'completed') {
+        return false;
+      }
     } else if (mode === 'completed') {
-      if (spec.status !== 'completed') return false;
+      if (archived || (spec.status !== 'completed' && spec.lifecycleStatus !== 'completed')) {
+        return false;
+      }
+    } else if (mode === 'archived') {
+      if (!archived) return false;
     }
     return matchesOddSpecQuery(spec, normalizedQuery);
   });

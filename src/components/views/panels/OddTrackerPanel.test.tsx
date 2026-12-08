@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import DefaultOddTrackerPanel, { OddTrackerPanel } from './OddTrackerPanel';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { OddTrackerRegionWidget } from '../../mods/OddTrackerRegionWidget';
 import * as oddTrackerIpc from '../../../lib/ipc/oddTracker';
 import {
@@ -165,6 +166,7 @@ describe('OddTrackerPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetRegionModsState();
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -173,6 +175,7 @@ describe('OddTrackerPanel', () => {
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     vi.useRealTimers();
   });
 
@@ -204,6 +207,11 @@ describe('OddTrackerPanel', () => {
   it('switches between Abiertos, Completados, and Todos and filters by search query', () => {
     mockTrackerHook();
     render(<OddTrackerPanel />);
+
+    const openTab = screen.getByRole('tab', { name: /Abiertos/i });
+    const tabPanel = screen.getByRole('tabpanel');
+    expect(openTab).toHaveAttribute('aria-controls', tabPanel.id);
+    expect(tabPanel).toHaveAttribute('aria-labelledby', openTab.id);
 
     fireEvent.click(screen.getByRole('tab', { name: /Completados/i }));
     expect(screen.getByTestId('odd-card-theme-tokens')).toBeInTheDocument();
@@ -246,10 +254,33 @@ describe('OddTrackerPanel', () => {
       fireEvent.click(continueButtons[0]);
 
       expect(eventListener).toHaveBeenCalledTimes(1);
-      const evt = eventListener.mock.calls[0][0] as CustomEvent<{ text: string; taskId: string }>;
+      const evt = eventListener.mock.calls[0][0] as CustomEvent<{
+        text: string;
+        taskId: string;
+        handled?: boolean;
+      }>;
       expect(evt.detail.taskId).toBe('T2');
       expect(evt.detail.text).toContain('odd/tasks/voice-pipeline.md');
-      expect(within(voiceCard).getByText('Insertado')).toBeInTheDocument();
+      // No active composer handled the event -> copied to clipboard & shows Copiado
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(evt.detail.text);
+      expect(within(voiceCard).getByText('Copiado')).toBeInTheDocument();
+      const copiedBtn = within(voiceCard).getByRole('button', {
+        name: 'Prompt copiado al portapapeles (sin chat activo)',
+      });
+      expect(copiedBtn).toHaveAttribute('title', 'Prompt copiado al portapapeles (sin chat activo)');
+
+      // When a composer sets detail.handled = true -> shows Insertado
+      const activeComposerListener = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ handled?: boolean }>).detail;
+        if (detail) detail.handled = true;
+      };
+      window.addEventListener('kite:insert-prompt', activeComposerListener);
+      try {
+        fireEvent.click(copiedBtn);
+        expect(within(voiceCard).getByText('Insertado')).toBeInTheDocument();
+      } finally {
+        window.removeEventListener('kite:insert-prompt', activeComposerListener);
+      }
     } finally {
       window.removeEventListener('kite:insert-prompt', eventListener);
     }
@@ -288,6 +319,11 @@ describe('OddTrackerPanel', () => {
     expect(container.querySelector('.ui-panel-header--sticky')).toBeNull();
 
     // Switch to Completados and back to Abiertos (empty/all-done state)
+    const openTab = screen.getByRole('tab', { name: /Abiertos/i });
+    const tabPanel = screen.getByRole('tabpanel');
+    expect(openTab).toHaveAttribute('aria-controls', tabPanel.id);
+    expect(tabPanel).toHaveAttribute('aria-labelledby', openTab.id);
+
     fireEvent.click(screen.getByRole('tab', { name: /Completados/i }));
     expect(screen.getByTestId('odd-card-theme-tokens')).toBeInTheDocument();
 
@@ -295,13 +331,90 @@ describe('OddTrackerPanel', () => {
     expect(screen.getByTestId('odd-tracker-all-done')).toBeInTheDocument();
     expect(screen.getByTestId('odd-tracker-panel')).toHaveClass('ui-panel-shell', 'odd-panel');
   });
+
+  it('exposes Archivados tab when superseded or parked specs exist and renders module/lifecycle pills', () => {
+    const supersededSpec: OddSpecItemDto = {
+      ...SAMPLE_SPECS[0],
+      slug: 'legacy-audio',
+      title: 'Legacy Audio',
+      lifecycleStatus: 'superseded',
+      module: 'voice-core',
+      supersededBy: ['voice-pipeline'],
+    };
+    const parkedSpec: OddSpecItemDto = {
+      ...SAMPLE_SPECS[1],
+      slug: 'paused-experiment',
+      title: 'Paused Experiment',
+      lifecycleStatus: 'parked',
+      module: 'sandbox-lab',
+    };
+    const activeWithModule: OddSpecItemDto = {
+      ...SAMPLE_SPECS[0],
+      lifecycleStatus: 'active',
+      module: 'voice-core',
+    };
+
+    mockTrackerHook({
+      snapshot: {
+        ...makeSnapshot([activeWithModule, supersededSpec, parkedSpec]),
+        openCount: 1,
+        supersededCount: 1,
+        parkedCount: 1,
+      },
+    });
+
+    render(<OddTrackerPanel />);
+
+    expect(screen.getByTestId('odd-card-voice-pipeline')).toHaveTextContent('voice-core');
+    expect(screen.queryByTestId('odd-card-legacy-audio')).not.toBeInTheDocument();
+
+    const archivedTab = screen.getByRole('tab', { name: /Archivados/i });
+    expect(archivedTab).toHaveTextContent('2');
+    fireEvent.click(archivedTab);
+
+    const legacyCard = screen.getByTestId('odd-card-legacy-audio');
+    expect(legacyCard).toHaveTextContent('Reemplazado');
+    expect(legacyCard).toHaveTextContent('voice-core');
+    expect(legacyCard).toHaveTextContent('voice-pipeline');
+
+    const parkedCard = screen.getByTestId('odd-card-paused-experiment');
+    expect(parkedCard).toHaveTextContent('Pausado');
+    expect(parkedCard).toHaveTextContent('sandbox-lab');
+  });
+
+  it('switches live between en and es locales', () => {
+    mockTrackerHook();
+    act(() => {
+      resetAppLocaleForTests('en');
+    });
+
+    render(<OddTrackerPanel workspaceId="ws-1" />);
+
+    const summary = screen.getByTestId('odd-tracker-summary');
+    expect(summary).toHaveTextContent('Open ODDs');
+    expect(summary).toHaveTextContent('Pending T');
+    expect(screen.getByRole('tab', { name: /Open/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(summary).toHaveTextContent('ODDs abiertos');
+    expect(summary).toHaveTextContent('T pendientes');
+    expect(screen.getByRole('tab', { name: /Abiertos/i })).toBeInTheDocument();
+  });
 });
 
 describe('OddTrackerRegionWidget', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetRegionModsState();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders status-bar pill and invokes onOpenFullPanel on click', () => {

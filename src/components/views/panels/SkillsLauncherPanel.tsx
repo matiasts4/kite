@@ -12,6 +12,11 @@ import {
   PanelShell,
   PanelToolbar,
 } from '../../ui/PanelPrimitives';
+import { useMessages } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './skills-launcher-panel.css';
 
 export interface SkillsLauncherPanelProps {
@@ -21,22 +26,25 @@ export interface SkillsLauncherPanelProps {
 
 interface CategoryOption {
   id: SkillCategory;
-  label: string;
+  labelKey: BrowserMarketplacePanelsMessageKey;
 }
 
 const CATEGORY_OPTIONS: readonly CategoryOption[] = [
-  { id: 'all', label: 'Todos' },
-  { id: 'plugin', label: 'Plugin' },
-  { id: 'workflow', label: 'Flujo' },
-  { id: 'verification', label: 'Verificación' },
-  { id: 'context', label: 'Contexto' },
+  { id: 'all', labelKey: 'skillsCatAll' },
+  { id: 'plugin', labelKey: 'skillsCatPlugin' },
+  { id: 'workflow', labelKey: 'skillsCatWorkflow' },
+  { id: 'verification', labelKey: 'skillsCatVerification' },
+  { id: 'context', labelKey: 'skillsCatContext' },
 ];
 
-const CATEGORY_LABELS: Record<Exclude<SkillCategory, 'all'>, string> = {
-  plugin: 'Plugin',
-  workflow: 'Flujo',
-  verification: 'Verificación',
-  context: 'Contexto',
+const CATEGORY_LABEL_KEYS: Record<
+  Exclude<SkillCategory, 'all'>,
+  BrowserMarketplacePanelsMessageKey
+> = {
+  plugin: 'skillsCatPlugin',
+  workflow: 'skillsCatWorkflow',
+  verification: 'skillsCatVerification',
+  context: 'skillsCatContext',
 };
 
 const FEEDBACK_RESET_MS = 1800;
@@ -44,13 +52,14 @@ const FEEDBACK_RESET_MS = 1800;
 interface ActionFeedback {
   skillId: string;
   control: 'copy' | 'use';
-  label: 'Copiado' | 'Insertado';
+  labelKey: 'commonCopied' | 'commonInserted';
 }
 
 export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
   workspaceId,
   onInsertTrigger,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const { items, pluginSkillCount, loading, error, refresh } = useSkillsPanelData();
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<SkillCategory>('all');
@@ -72,13 +81,13 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
     (
       skillId: string,
       control: 'copy' | 'use',
-      label: 'Copiado' | 'Insertado',
+      labelKey: 'commonCopied' | 'commonInserted',
       announcementText: string
     ) => {
       if (feedbackTimerRef.current !== null) {
         clearTimeout(feedbackTimerRef.current);
       }
-      setFeedback({ skillId, control, label });
+      setFeedback({ skillId, control, labelKey });
       setAnnouncement(announcementText);
       feedbackTimerRef.current = setTimeout(() => {
         setFeedback((current) => (current?.skillId === skillId ? null : current));
@@ -108,11 +117,11 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
       setTransientFeedback(
         skill.id,
         'copy',
-        'Copiado',
-        `Disparador de ${skill.name} copiado al portapapeles`
+        'commonCopied',
+        t('skillsCopiedAnnouncement', { name: skill.name }),
       );
     },
-    [setTransientFeedback, writeToClipboard]
+    [setTransientFeedback, t, writeToClipboard]
   );
 
   const handleUseSkill = useCallback(
@@ -122,8 +131,8 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
         setTransientFeedback(
           skill.id,
           'use',
-          'Insertado',
-          `Disparador de ${skill.name} insertado`
+          'commonInserted',
+          t('skillsInsertedAnnouncement', { name: skill.name }),
         );
         return;
       }
@@ -132,11 +141,11 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
       setTransientFeedback(
         skill.id,
         'use',
-        'Copiado',
-        `Disparador de ${skill.name} copiado al portapapeles`
+        'commonCopied',
+        t('skillsCopiedAnnouncement', { name: skill.name }),
       );
     },
-    [onInsertTrigger, setTransientFeedback, writeToClipboard]
+    [onInsertTrigger, setTransientFeedback, t, writeToClipboard]
   );
 
   const handleClearFilters = useCallback(() => {
@@ -183,29 +192,39 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
   const builtInCount = items.length - pluginSkillCount;
   const headerSubtitle =
     pluginSkillCount > 0
-      ? `${pluginSkillCount} ${pluginSkillCount === 1 ? 'plugin' : 'plugins'} · ${builtInCount} integradas`
-      : 'Acciones rápidas del espacio de trabajo';
+      ? t('skillsSubtitlePlugins', {
+          plugins: t(pluginSkillCount === 1 ? 'skillsPluginOne' : 'skillsPluginMany', {
+            count: pluginSkillCount,
+          }),
+          builtIn: builtInCount,
+        })
+      : t('skillsSubtitleDefault');
 
   const countPillText = hasActiveFilters
-    ? `${filteredItems.length} de ${items.length}`
-    : `${items.length} disponibles`;
+    ? t('skillsCountFiltered', { filtered: filteredItems.length, total: items.length })
+    : t('skillsCountAvailable', { total: items.length });
 
-  const activeCategoryLabel =
-    CATEGORY_OPTIONS.find((opt) => opt.id === activeCategory)?.label ?? 'Todos';
+  const activeCategoryOpt = CATEGORY_OPTIONS.find((opt) => opt.id === activeCategory);
+  const activeCategoryLabel = activeCategoryOpt
+    ? t(activeCategoryOpt.labelKey)
+    : t('skillsCatAll');
 
   const emptyMessage = useMemo(() => {
     const trimmed = query.trim();
     if (trimmed && activeCategory !== 'all') {
-      return `No hay skills que coincidan con "${trimmed}" en ${activeCategoryLabel}.`;
+      return t('skillsEmptyQueryCategory', {
+        query: trimmed,
+        category: activeCategoryLabel,
+      });
     }
     if (trimmed) {
-      return `No hay skills que coincidan con "${trimmed}".`;
+      return t('skillsEmptyQuery', { query: trimmed });
     }
     if (activeCategory === 'plugin') {
-      return 'No se encontraron skills de plugins activos. Activa un plugin para ver sus skills aquí.';
+      return t('skillsEmptyPlugin');
     }
-    return 'No hay skills que coincidan con el filtro activo.';
-  }, [activeCategory, activeCategoryLabel, query]);
+    return t('skillsEmptyFilter');
+  }, [activeCategory, activeCategoryLabel, query, t]);
 
   return (
     <PanelShell
@@ -216,7 +235,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
     >
       <PanelHeader
         className="skills-launcher__header"
-        title="Skills y Acciones"
+        title={t('skillsTitle')}
         subtitle={headerSubtitle}
         icon={
           <span className="skills-launcher__header-badge" aria-hidden="true">
@@ -236,8 +255,8 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
               className="skills-launcher__refresh-btn"
               onClick={() => void refresh()}
               disabled={loading}
-              aria-label="Actualizar skills"
-              title="Actualizar skills"
+              aria-label={t('skillsRefreshAria')}
+              title={t('skillsRefreshAria')}
             >
               <Icon
                 name="refresh"
@@ -263,8 +282,8 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Filtrar skills, plugins o disparadores..."
-            aria-label="Filtrar skills"
+            placeholder={t('skillsSearchPlaceholder')}
+            aria-label={t('skillsSearchAria')}
             spellCheck={false}
           />
           {query.length > 0 && (
@@ -275,8 +294,8 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                 setQuery('');
                 searchInputRef.current?.focus();
               }}
-              aria-label="Limpiar búsqueda"
-              title="Limpiar búsqueda"
+              aria-label={t('commonClearSearch')}
+              title={t('commonClearSearch')}
             >
               <Icon name="close" size="xs" />
             </button>
@@ -288,7 +307,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
           wrap={true}
           size="sm"
           className="skills-launcher__categories"
-          aria-label="Categorías de skills"
+          aria-label={t('skillsCategoriesAria')}
         >
           {CATEGORY_OPTIONS.map((option) => {
             const isSelected = activeCategory === option.id;
@@ -306,7 +325,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                 aria-pressed={isSelected}
                 onClick={() => setActiveCategory(option.id)}
               >
-                <span>{option.label}</span>
+                <span>{t(option.labelKey)}</span>
                 {count > 0 && (
                   <span className="skills-launcher__pill-count" aria-hidden="true">
                     {count}
@@ -328,9 +347,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
             />
             <div className="skills-launcher__error-text">
               <p className="skills-launcher__error-message">{error}</p>
-              <p className="skills-launcher__error-hint">
-                Mostrando acciones rápidas integradas.
-              </p>
+              <p className="skills-launcher__error-hint">{t('skillsErrorHint')}</p>
             </div>
           </div>
           <button
@@ -338,7 +355,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
             className="skills-launcher__retry-btn"
             onClick={() => void refresh()}
           >
-            Reintentar
+            {t('commonRetry')}
           </button>
         </div>
       )}
@@ -346,7 +363,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
       <div
         className="skills-launcher__list"
         role="list"
-        aria-label="Skills disponibles y acciones rápidas"
+        aria-label={t('skillsListAria')}
       >
         {filteredItems.length === 0 ? (
           <PanelCard
@@ -358,7 +375,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
             <span className="skills-launcher__empty-icon" aria-hidden="true">
               <Icon name="search" size="md" />
             </span>
-            <p className="skills-launcher__empty-title">Sin skills coincidentes</p>
+            <p className="skills-launcher__empty-title">{t('skillsEmptyTitle')}</p>
             <p className="skills-launcher__empty-copy">{emptyMessage}</p>
             {hasActiveFilters && (
               <button
@@ -366,7 +383,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                 className="skills-launcher__clear-btn"
                 onClick={handleClearFilters}
               >
-                Limpiar filtros
+                {t('skillsClearFilters')}
               </button>
             )}
           </PanelCard>
@@ -404,7 +421,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                             ·
                           </span>
                           <span className="skills-launcher__category-tag">
-                            {CATEGORY_LABELS[skill.category]}
+                            {t(CATEGORY_LABEL_KEYS[skill.category])}
                           </span>
                         </>
                       )}
@@ -419,7 +436,7 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                     ].join(' ')}
                   >
                     {isPlugin && <Icon name="sidecar" size="xs" />}
-                    {isPlugin ? 'Plugin' : 'Integrada'}
+                    {isPlugin ? t('skillsBadgePlugin') : t('skillsBadgeBuiltIn')}
                   </span>
                 </div>
 
@@ -455,10 +472,10 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                       .filter(Boolean)
                       .join(' ')}
                     onClick={() => void handleCopySkill(skill)}
-                    aria-label={`Copiar disparador de ${skill.name}`}
+                    aria-label={t('skillsCopyAria', { name: skill.name })}
                   >
                     <Icon name={isCopyConfirmed ? 'check' : 'copy'} size="xs" />
-                    <span>{isCopyConfirmed ? feedback.label : 'Copiar'}</span>
+                    <span>{isCopyConfirmed ? t(feedback.labelKey) : t('commonCopy')}</span>
                   </button>
 
                   <button
@@ -473,13 +490,13 @@ export const SkillsLauncherPanel: React.FC<SkillsLauncherPanelProps> = ({
                       .filter(Boolean)
                       .join(' ')}
                     onClick={() => void handleUseSkill(skill)}
-                    aria-label={`Usar ${skill.name}`}
+                    aria-label={t('skillsUseAria', { name: skill.name })}
                   >
                     <Icon
                       name={isUseConfirmed ? 'check' : 'sparkles'}
                       size="xs"
                     />
-                    <span>{isUseConfirmed ? feedback.label : 'Usar'}</span>
+                    <span>{isUseConfirmed ? t(feedback.labelKey) : t('skillsUse')}</span>
                   </button>
                 </div>
               </PanelCard>

@@ -539,12 +539,34 @@ export async function getVoiceCallReceipt(callId: string): Promise<VoiceCallRece
 export function ensureVoiceCallReceiptsHook(): void {
   if (receiptHookRegistered) return;
   receiptHookRegistered = true;
-  voiceSessionStore.onSessionEnded(({ threadId, turns }) => {
-    if (!turns || turns.length === 0) return;
-    const baseReceipt = buildCallReceiptFromSession({ threadId, turns });
+  voiceSessionStore.onSessionEnded(
+    ({ threadId, turns, activeTransport, activeRealtimeProvider, interimTranscript }) => {
+      const cleanedInterim = interimTranscript?.trim() ?? '';
+      const effectiveTurns: VoiceTurnRecord[] =
+        turns && turns.length > 0
+          ? turns
+          : cleanedInterim
+            ? [
+                {
+                  turnId: `interim_${Date.now()}`,
+                  userPrompt: cleanedInterim,
+                  source: 'voz',
+                  overallSuccess: true,
+                  createdAt: Date.now(),
+                  completedAt: Date.now(),
+                },
+              ]
+            : [];
+      if (effectiveTurns.length === 0) return;
+      const baseReceipt = buildCallReceiptFromSession({
+        threadId,
+        turns: effectiveTurns,
+        ...(activeTransport ? { transport: activeTransport } : {}),
+        ...(activeRealtimeProvider ? { realtimeProvider: activeRealtimeProvider } : {}),
+      });
     const pendingReceipt: VoiceCallReceipt = {
       ...baseReceipt,
-      summaryPending: turns.length > 0,
+      summaryPending: effectiveTurns.length > 0,
     };
 
     const initialSave = saveVoiceCallReceipt(pendingReceipt);
@@ -555,7 +577,7 @@ export function ensureVoiceCallReceiptsHook(): void {
     }
 
     void initialSave
-      .then(() => generateAsyncCallSummary(pendingReceipt, turns))
+      .then(() => generateAsyncCallSummary(pendingReceipt, effectiveTurns))
       .catch((err) => {
         console.warn('[voiceCallReceipts] Failed to finalize async call summary:', err);
       });

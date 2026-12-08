@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AgentAuditTab } from './AgentAuditTab';
 import { AgentEvalDrawer } from './AgentEvalDrawer';
 import { AgentBundleModal } from './AgentBundleModal';
 import { AgentCreatePane } from './AgentCreatePane';
 import { RECOMMENDED_SPECIALIST_TEMPLATES } from './agentPresets';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const mockInvoke = vi.fn();
 const mockInvokeCommand = vi.fn();
@@ -28,6 +29,7 @@ vi.mock('../../../lib/ipc/core', () => ({
 
 describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     mockInvoke.mockReset();
     mockInvokeCommand.mockReset();
     mockInvokeCommand.mockImplementation(async (cmd: string) => {
@@ -36,6 +38,10 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
       }
       return {};
     });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('filters tool audit log entries by verdict and tool family SelectMenus, and opens thread', async () => {
@@ -301,5 +307,75 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
       );
       expect(onCreated).toHaveBeenCalledWith(createdProfile);
     });
+  });
+
+  it('switches live between en and es locales in AgentAuditTab and AgentEvalDrawer', async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_audit_log') {
+        return {
+          entries: [
+            {
+              id: 'aud-2',
+              agentId: 'ag-1',
+              threadId: 'thread-1',
+              toolName: 'kite_diff',
+              toolFamily: 'diff',
+              verdict: 'denied',
+              reason: 'Policy denied',
+              durationMs: 4,
+              skillEvent: null,
+              createdAtUnixMs: Date.now(),
+            },
+          ],
+        };
+      }
+      if (cmd === 'dry_run_agent_eval') {
+        return {
+          agentId: 'ag-1',
+          compiledPromptChars: 400,
+          estimatedPromptTokens: 100,
+          totalCases: 1,
+          passedCases: 1,
+          blockedMutations: 0,
+          readinessScore: 95,
+          readinessPillars: [],
+          results: [],
+        };
+      }
+      return {};
+    });
+
+    render(
+      <>
+        <AgentAuditTab agentId="ag-1" onOpenThread={vi.fn()} />
+        <AgentEvalDrawer isOpen={true} agentId="ag-1" agentName="Auditor" onClose={vi.fn()} />
+      </>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('denied')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run Read-Only Eval' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('denegado')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actualizar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir hilo' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ejecutar evaluación en solo lectura' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ejecutar evaluación en solo lectura' }));
+    await waitFor(() => {
+      expect(screen.getByText('Puntuación de preparación: 95/100')).toBeInTheDocument();
+    });
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Readiness Score: 95/100')).toBeInTheDocument();
   });
 });

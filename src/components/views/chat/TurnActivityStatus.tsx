@@ -1,7 +1,10 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import {
   approvalWaitLabel,
+  formatDurationLabel,
   interruptedTurnLine,
   liveStageLabel,
   turnStartUnixMs,
@@ -15,17 +18,34 @@ export interface TurnApproval {
 }
 
 export function WorkingStatus({ line, stage = null }: { line: string; stage?: string | null }) {
+  const { t } = useMessages(chatComposerToolsMessages);
   const splitAt = line.indexOf(' · ');
-  const word = splitAt === -1 ? line : line.slice(0, splitAt);
+  const rawWord = splitAt === -1 ? line : line.slice(0, splitAt);
+  const word =
+    rawWord === 'Working…'
+      ? t('workingEllipsis')
+      : rawWord === 'Working'
+        ? t('working')
+        : rawWord;
   const clock = splitAt === -1 ? null : line.slice(splitAt + 3);
+  const localizedStage = stage
+    ? stage.startsWith('Subagent: ')
+      ? t('stageSubagentPrefix', { role: stage.slice('Subagent: '.length) })
+      : (() => {
+          const swarmMatch = stage.match(/^Swarm: (\d+) working$/);
+          return swarmMatch
+            ? t('stageSwarmWorking', { count: Number(swarmMatch[1]) })
+            : stage;
+        })()
+    : null;
   return (
     <span className="chat-working-caption">
       <AgentStatusIndicator status="running" size={13} className="chat-working-indicator" />
       <span className="chat-working-live">{word}</span>
       {clock ? <span className="chat-working-caption__clock"> · {clock}</span> : null}
-      {stage ? (
-        <span key={stage} className="chat-working-caption__stage" title={stage}>
-          {stage}
+      {localizedStage ? (
+        <span key={localizedStage} className="chat-working-caption__stage" title={localizedStage}>
+          {localizedStage}
         </span>
       ) : null}
     </span>
@@ -110,6 +130,7 @@ export const TurnActivityStatus = memo(function TurnActivityStatus({
   interrupted?: boolean;
   durationSeconds?: number | null;
 }) {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running || pendingApproval) return;
@@ -121,19 +142,33 @@ export const TurnActivityStatus = memo(function TurnActivityStatus({
   const stage = useMemo(() => liveStageLabel(items, swarmState), [items, swarmState]);
 
   if (pendingApproval) {
+    const rawApprovalText = approvalWaitLabel(pendingApproval.title, pendingApproval.toolName);
+    const approvalName = (pendingApproval.title || pendingApproval.toolName || '').trim();
+    const localizedApprovalText = approvalName
+      ? t('waitingForApprovalNamed', { name: approvalName })
+      : rawApprovalText === 'Waiting for approval'
+        ? t('waitingForApproval')
+        : rawApprovalText;
     return (
       <div className="chat-working-row chat-working-row--waiting" role="status">
         <span className="chat-working-row__stage">
-          {approvalWaitLabel(pendingApproval.title, pendingApproval.toolName)}
+          {localizedApprovalText}
         </span>
       </div>
     );
   }
 
   if (interrupted && !running) {
+    const rawInterrupted = interruptedTurnLine(durationSeconds);
+    const localizedInterrupted =
+      typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+        ? t('youStoppedAfter', { duration: formatDurationLabel(durationSeconds) })
+        : rawInterrupted === 'You stopped this response'
+          ? t('youStoppedResponse')
+          : rawInterrupted;
     return (
       <div className="chat-working-row" role="status">
-        <span className="chat-working-row__stage">{interruptedTurnLine(durationSeconds)}</span>
+        <span className="chat-working-row__stage">{localizedInterrupted}</span>
       </div>
     );
   }

@@ -1,3 +1,5 @@
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 import type { ApprovalRequest } from './types';
 
 export interface ChildThreadRef {
@@ -18,13 +20,17 @@ export interface ChildApprovalRow {
 
 const SETTLED_CHILD_STATUSES = new Set(['idle', 'completed', 'error', 'killed']);
 
-export function childApprovals(parentId: string, threads: ChildThreadRef[]): ChildApprovalRow[] {
+export function childApprovals(
+  parentId: string,
+  threads: ChildThreadRef[],
+  locale: AppLocale = getAppLocale()
+): ChildApprovalRow[] {
   return threads.flatMap((thread) => {
     if (thread.id === parentId) return [];
     if (thread.parentThreadId !== parentId || !thread.pendingApproval) return [];
     return [{
       threadId: thread.id,
-      title: thread.title?.trim() || 'Untitled',
+      title: thread.title?.trim() || translate(chatViewCoreMessages, 'untitled', undefined, locale),
       approval: thread.pendingApproval,
     }];
   });
@@ -59,11 +65,16 @@ export function childStopIds(
 
 export const DIRECT_MESSAGE_NOTICE = 'Message the parent thread.';
 
-export function directMessageNotice(thread: {
-  startedByAgent?: boolean;
-  parentThreadId?: string | null;
-}): string | null {
-  if (thread.startedByAgent && thread.parentThreadId) return DIRECT_MESSAGE_NOTICE;
+export function directMessageNotice(
+  thread: {
+    startedByAgent?: boolean;
+    parentThreadId?: string | null;
+  },
+  locale: AppLocale = getAppLocale()
+): string | null {
+  if (thread.startedByAgent && thread.parentThreadId) {
+    return translate(chatViewCoreMessages, 'messageParentThread', undefined, locale);
+  }
   return null;
 }
 

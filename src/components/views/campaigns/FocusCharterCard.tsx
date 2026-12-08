@@ -6,6 +6,8 @@ import type {
   FocusReference,
 } from '../../../lib/ipc/agentCampaigns';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 
 export interface FocusCharterCardProps {
   focus: FocusCharter;
@@ -16,11 +18,14 @@ export interface FocusCharterCardProps {
   onRemove?: () => void;
 }
 
-const SCOPE_PRESETS: Array<{ label: string; path: string }> = [
-  { label: 'UI Views', path: 'src/components/views/' },
-  { label: 'Backend Rust', path: 'src-tauri/src/' },
-  { label: 'Remote Gateway', path: 'src-tauri/src/remote/' },
-  { label: 'Tests & E2E', path: 'scripts/e2e/' },
+const SCOPE_PRESET_KEYS: Array<{
+  labelKey: 'presetUiViews' | 'presetBackendRust' | 'presetRemoteGateway' | 'presetTestsE2e';
+  path: string;
+}> = [
+  { labelKey: 'presetUiViews', path: 'src/components/views/' },
+  { labelKey: 'presetBackendRust', path: 'src-tauri/src/' },
+  { labelKey: 'presetRemoteGateway', path: 'src-tauri/src/remote/' },
+  { labelKey: 'presetTestsE2e', path: 'scripts/e2e/' },
 ];
 
 function splitCsv(raw: string): string[] {
@@ -38,24 +43,25 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
   onMove,
   onRemove,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const modeValue = focus.executionMode || 'inherit';
   const modeRows: SelectMenuRow[] = [
     {
       id: 'inherit',
-      title: 'Inherit campaign mode',
-      detail: 'Follow top-level campaign setting',
+      title: t('inheritCampaignMode'),
+      detail: t('inheritCampaignDetail'),
       selected: modeValue === 'inherit',
     },
     {
       id: 'autonomous',
-      title: 'Autonomous (auto build)',
-      detail: 'Build & verify immediately after blind debate',
+      title: t('execModeAutonomousOption'),
+      detail: t('focusAutonomousDetail'),
       selected: modeValue === 'autonomous',
     },
     {
       id: 'propose_first',
-      title: 'Propose First (approval gate)',
-      detail: 'Pause for approval before worktree/build spend',
+      title: t('execModeProposeFirstOption'),
+      detail: t('focusProposeFirstDetail'),
       selected: modeValue === 'propose_first',
     },
   ];
@@ -70,14 +76,14 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
   return (
     <div className="campaigns-focus-card">
       <div className="campaigns-rail__head">
-        <strong>Focus #{index + 1}</strong>
+        <strong>{t('focusCardHeading', { index: index + 1 })}</strong>
         <div className="campaigns-hero-card__actions">
           <button
             type="button"
             className="secondary-button campaigns-action-btn"
             onClick={() => onMove(-1)}
             disabled={index === 0}
-            aria-label={`Move focus ${index + 1} up`}
+            aria-label={t('moveFocusUpAria', { index: index + 1 })}
           >
             <ArrowUp size={12} />
           </button>
@@ -86,7 +92,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
             className="secondary-button campaigns-action-btn"
             onClick={() => onMove(1)}
             disabled={index === totalCount - 1}
-            aria-label={`Move focus ${index + 1} down`}
+            aria-label={t('moveFocusDownAria', { index: index + 1 })}
           >
             <ArrowDown size={12} />
           </button>
@@ -95,7 +101,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
               type="button"
               className="secondary-button campaigns-action-btn"
               onClick={onRemove}
-              aria-label={`Remove focus ${index + 1}`}
+              aria-label={t('removeFocusAria', { index: index + 1 })}
             >
               <Trash2 size={12} />
             </button>
@@ -105,18 +111,18 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
 
       <div className="campaigns-form-grid">
         <label className="campaigns-field">
-          <span>Focus title</span>
+          <span>{t('focusTitleLabel')}</span>
           <input
             type="text"
             className="campaigns-input"
             value={focus.title}
             onChange={(e) => onChange({ title: e.target.value })}
-            placeholder="e.g. Thread Composer & Streaming Polish"
+            placeholder={t('focusTitlePlaceholder')}
           />
         </label>
 
         <label className="campaigns-field">
-          <span>Target slice range (max)</span>
+          <span>{t('focusTargetRangeLabel')}</span>
           <input
             type="number"
             min={1}
@@ -133,13 +139,13 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
       </div>
 
       <div className="campaigns-field">
-        <span>Focus mode override</span>
+        <span>{t('focusModeOverrideLabel')}</span>
         <SelectMenu
-          label="Focus execution mode"
+          label={t('focusModeAria')}
           value={modeValue}
           rows={modeRows}
           triggerLabel={
-            modeRows.find((r) => r.id === modeValue)?.title ?? 'Inherit campaign mode'
+            modeRows.find((r) => r.id === modeValue)?.title ?? t('inheritCampaignMode')
           }
           onSelect={(id) =>
             onChange({
@@ -151,18 +157,18 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
       </div>
 
       <label className="campaigns-field">
-        <span>Solid criteria & goal</span>
+        <span>{t('focusGoalLabel')}</span>
         <textarea
           className="campaigns-textarea"
           value={focus.goal}
           onChange={(e) => onChange({ goal: e.target.value })}
-          placeholder="Describe what makes this area solid (ODD gaps, UX polish, test coverage)."
+          placeholder={t('focusGoalPlaceholder')}
         />
       </label>
 
       <div className="campaigns-form-grid">
         <label className="campaigns-field">
-          <span>Scope paths (comma separated)</span>
+          <span>{t('focusScopePathsLabel')}</span>
           <input
             type="text"
             className="campaigns-input"
@@ -170,7 +176,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
             onChange={(e) => onChange({ scopePaths: splitCsv(e.target.value) })}
           />
           <div className="campaigns-preset-chips">
-            {SCOPE_PRESETS.map((preset) => {
+            {SCOPE_PRESET_KEYS.map((preset) => {
               const active = focus.scopePaths.includes(preset.path);
               return (
                 <button
@@ -184,14 +190,14 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
                     onChange({ scopePaths: next });
                   }}
                 >
-                  {preset.label}
+                  {t(preset.labelKey)}
                 </button>
               );
             })}
           </div>
         </label>
         <label className="campaigns-field">
-          <span>ODD filters (comma separated)</span>
+          <span>{t('focusOddFiltersLabel')}</span>
           <input
             type="text"
             className="campaigns-input"
@@ -202,7 +208,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
       </div>
 
       <label className="campaigns-field">
-        <span>Forbidden zones (comma separated · TitleBar.tsx always protected)</span>
+        <span>{t('focusForbiddenZonesLabel')}</span>
         <input
           type="text"
           className="campaigns-input"
@@ -214,7 +220,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
 
       <div className="campaigns-refs-box">
         <div className="campaigns-rail__head">
-          <span>Internal Design References (clean-room only)</span>
+          <span>{t('internalRefsHeading')}</span>
           <button
             type="button"
             className="secondary-button campaigns-action-btn"
@@ -225,7 +231,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
             }
           >
             <Plus size={12} />
-            <span>Add Reference</span>
+            <span>{t('addReferenceBtn')}</span>
           </button>
         </div>
 
@@ -238,24 +244,24 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
                   className="campaigns-input"
                   value={refItem.label}
                   onChange={(e) => updateRef(refIdx, { label: e.target.value })}
-                  placeholder="Reference label (e.g. OSS terminal layout)"
-                  aria-label={`Reference ${refIdx + 1} label`}
+                  placeholder={t('refLabelPlaceholder')}
+                  aria-label={t('refLabelAria', { index: refIdx + 1 })}
                 />
                 <input
                   type="text"
                   className="campaigns-input"
                   value={refItem.urlOrPath}
                   onChange={(e) => updateRef(refIdx, { urlOrPath: e.target.value })}
-                  placeholder="URL or local path"
-                  aria-label={`Reference ${refIdx + 1} URL or path`}
+                  placeholder={t('refUrlPlaceholder')}
+                  aria-label={t('refUrlAria', { index: refIdx + 1 })}
                 />
                 <input
                   type="text"
                   className="campaigns-input"
                   value={refItem.notes}
                   onChange={(e) => updateRef(refIdx, { notes: e.target.value })}
-                  placeholder="What to inspect (stays internal)"
-                  aria-label={`Reference ${refIdx + 1} notes`}
+                  placeholder={t('refNotesPlaceholder')}
+                  aria-label={t('refNotesAria', { index: refIdx + 1 })}
                 />
                 <button
                   type="button"
@@ -265,7 +271,7 @@ export const FocusCharterCard: React.FC<FocusCharterCardProps> = ({
                       references: references.filter((_, i) => i !== refIdx),
                     })
                   }
-                  aria-label={`Remove reference ${refIdx + 1}`}
+                  aria-label={t('removeRefAria', { index: refIdx + 1 })}
                 >
                   <Trash2 size={12} />
                 </button>

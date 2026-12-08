@@ -6,6 +6,8 @@ import {
   parseMarkdownPlanToOdd,
   buildVerificationPrompt,
 } from '../../../lib/subagentDispatcher';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export type PlanStatus = 'ready' | 'revising' | 'implementing' | 'completed' | 'interrupted' | 'failed';
 
@@ -30,20 +32,29 @@ export interface ChatPlanPanelProps {
   onDismiss?: () => void;
 }
 
-const PLAN_STATUS_LABELS: Record<PlanStatus, string> = {
-  ready: 'Ready for review',
-  revising: 'Revising plan',
-  implementing: 'Implementing plan',
-  completed: 'Plan completed',
-  interrupted: 'Interrupted',
-  failed: 'Implementation failed',
+const PLAN_STATUS_KEYS: Record<
+  PlanStatus,
+  | 'planStatusReady'
+  | 'planStatusRevising'
+  | 'planStatusImplementing'
+  | 'planStatusCompleted'
+  | 'planStatusInterrupted'
+  | 'planStatusFailed'
+> = {
+  ready: 'planStatusReady',
+  revising: 'planStatusRevising',
+  implementing: 'planStatusImplementing',
+  completed: 'planStatusCompleted',
+  interrupted: 'planStatusInterrupted',
+  failed: 'planStatusFailed',
 };
 
-function extractPlanTitle(markdown: string): string {
+function extractPlanTitle(markdown: string, locale: AppLocale): string {
+  const fallback = translate(chatViewCoreMessages, 'proposedPlanTitle', undefined, locale);
   const line = markdown.split('\n').find((l) => l.trim().length > 0);
-  if (!line) return 'Proposed Plan';
+  if (!line) return fallback;
   const match = line.match(/^#+\s*(.+)$/);
-  return match ? match[1].trim() : 'Proposed Plan';
+  return match ? match[1].trim() : fallback;
 }
 
 export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
@@ -52,6 +63,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
   onSend,
   onDismiss,
 }) => {
+  const { locale, t } = useMessages(chatViewCoreMessages);
   const [expanded, setExpanded] = useState(false);
   const [formMode, setFormMode] = useState<'revise' | 'new' | null>(null);
   const [inputText, setInputText] = useState('');
@@ -67,10 +79,10 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(plan.markdown);
-      setStatusMessage('Copied');
+      setStatusMessage(t('copied'));
       setTimeout(() => setStatusMessage(''), 2000);
     } catch {
-      setStatusMessage('Could not copy. Select the plan text to copy it.');
+      setStatusMessage(t('planCopyError'));
     }
   };
 
@@ -97,7 +109,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
   };
 
   return (
-    <section className="chat-plan-panel" aria-label="Proposed plan">
+    <section className="chat-plan-panel" aria-label={t('proposedPlanAria')}>
       <div className="chat-plan-panel__head">
         <button
           type="button"
@@ -105,7 +117,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
           aria-controls={expanded ? contentId : undefined}
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          title={expanded ? 'Minimize artifact' : 'Expand artifact'}
+          title={expanded ? t('minimizeArtifact') : t('expandArtifact')}
         >
           <ChevronRightIcon
             size={10}
@@ -113,19 +125,19 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
             className={`chat-chevron chat-chevron--flip ${expanded ? 'chat-chevron--open' : ''}`}
           />
           <FileCodeIcon size={12} strokeWidth={2} />
-          <span>{extractPlanTitle(plan.markdown)}</span>
+          <span>{extractPlanTitle(plan.markdown, locale)}</span>
         </button>
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <span className="chat-plan-panel__status">
-            v{plan.revision} · {PLAN_STATUS_LABELS[plan.status] || plan.status}
+            v{plan.revision} · {PLAN_STATUS_KEYS[plan.status] ? t(PLAN_STATUS_KEYS[plan.status]) : plan.status}
           </span>
           {onDismiss && (
             <button
               type="button"
               className="chat-plan-panel__icon-btn chat-plan-panel__icon-btn--close"
               onClick={onDismiss}
-              title="Close / Hide artifact"
-              aria-label="Close / Hide artifact"
+              title={t('closeHideArtifact')}
+              aria-label={t('closeHideArtifact')}
               style={{
                 background: 'none',
                 border: 'none',
@@ -167,14 +179,14 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
           disabled={isBusy}
           onClick={() => setFormMode('revise')}
         >
-          Revise
+          {t('revise')}
         </button>
         <button
           type="button"
           className="secondary-button action-button--row chat-plan-panel__action"
           onClick={handleCopy}
         >
-          Copy
+          {t('copy')}
         </button>
         <button
           type="button"
@@ -182,7 +194,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
           disabled={isBusy}
           onClick={() => setFormMode('new')}
         >
-          New plan
+          {t('newPlan')}
         </button>
 
         {/* ODD Subagent Delegation Dropdown */}
@@ -191,10 +203,10 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
             type="button"
             className="secondary-button action-button--row chat-plan-panel__action"
             disabled={isBusy}
-            title="Delegate the technical specification to a terminal subagent without Git worktrees"
+            title={t('delegateOddTitle')}
             onClick={() => setShowSubagentMenu((v) => !v)}
           >
-            Delegate ODD ▾
+            {t('delegateOddBtn')}
           </button>
           {showSubagentMenu && (
             <div
@@ -221,7 +233,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                   borderBottom: '1px solid var(--glass-border, var(--separator, #333))',
                 }}
               >
-                Choose subagent
+                {t('chooseSubagent')}
               </div>
               {[
                 { id: 'grok', name: 'Grok Build' },
@@ -262,7 +274,9 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                     });
                     if (res.success) {
                       setDelegatedTask({ slug: res.slug, relativePath: res.relativePath });
-                      setStatusMessage(`Delegado a ${agent.name} (${res.relativePath})`);
+                      setStatusMessage(
+                        t('delegatedToAgent', { name: agent.name, path: res.relativePath }),
+                      );
                     }
                   }}
                 >
@@ -278,7 +292,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
           type="button"
           className="secondary-button action-button--row chat-plan-panel__action"
           disabled={isBusy || plan.status !== 'ready'}
-          title="Switch to Agent and implement this revision under the current permissions"
+          title={t('implementPlanTitle')}
           onClick={() =>
             void executeSend('Implement the reviewed plan.', {
               kind: 'implement',
@@ -287,7 +301,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
             })
           }
         >
-          {isSubmitting ? 'Starting…' : 'Implement'}
+          {isSubmitting ? t('startingEllipsis') : t('implement')}
         </button>
       </div>
       )}
@@ -307,7 +321,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
           }}
         >
           <span>
-            📋 Tarea ODD: <code>{delegatedTask.relativePath}</code>
+            {t('oddTaskLabel')} <code>{delegatedTask.relativePath}</code>
           </span>
           <button
             type="button"
@@ -318,7 +332,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
               void executeSend(prompt, { kind: 'new' });
             }}
           >
-            Verificar con Orquestador
+            {t('verifyWithOrchestrator')}
           </button>
         </div>
       )}
@@ -331,8 +345,8 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
         <form className="chat-plan-panel__form" onSubmit={handleFormSubmit}>
           <label htmlFor={inputId}>
             {formMode === 'new'
-              ? 'What should the new plan cover?'
-              : 'What should change in this plan?'}
+              ? t('newPlanPromptLabel')
+              : t('revisePlanPromptLabel')}
           </label>
           <textarea
             id={inputId}
@@ -342,7 +356,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
             disabled={isBusy}
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Type instructions for the plan..."
+            placeholder={t('planInstructionsPlaceholder')}
           />
           <div className="chat-plan-panel__form-actions">
             <button
@@ -351,14 +365,14 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
               disabled={isSubmitting}
               onClick={() => setFormMode(null)}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button
               type="submit"
               className="primary-button action-button--row"
               disabled={isBusy || !inputText.trim()}
             >
-              {formMode === 'new' ? 'Create plan' : 'Revise plan'}
+              {formMode === 'new' ? t('createPlan') : t('revisePlan')}
             </button>
           </div>
         </form>

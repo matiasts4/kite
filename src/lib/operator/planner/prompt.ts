@@ -22,6 +22,115 @@ import {
   type DraftTaskProposal,
   type PendingDisambiguationState,
 } from '../voice/voiceSessionStore';
+import { getLastAttachedContextSnapshot } from '../voice/companionTransfer';
+
+const COMPANION_SNAPSHOT_MAX_AGE_MS = 300_000;
+
+function trimClean(value: string | undefined | null, maxChars: number): string {
+  const collapsed = (value || '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= maxChars) return collapsed;
+  if (maxChars <= 1) return collapsed.slice(0, Math.max(0, maxChars));
+  return `${collapsed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function buildActiveAutonomousAgentSection(context?: TurnContext): string {
+  const boundAgentId = context?.boundAgentId?.trim() || '';
+  const ag = context?.agentVoiceContext ?? null;
+  if (!boundAgentId && !ag) return '';
+
+  const agentName =
+    ag?.agentName?.trim() ||
+    context?.boundAgentName?.trim() ||
+    boundAgentId ||
+    'Agente Autónomo';
+
+  const lines: string[] = [
+    `Identidad activa: "${agentName}"${ag?.engine ? ` (Motor: ${ag.engine})` : ''}${boundAgentId ? ` [ID: ${boundAgentId}]` : ''}.`,
+    `INSTRUCCIÓN DE PERSONA: En este turno responde EN PRIMERA PERSONA COMO "${agentName}" usando tu Soul, rol, memoria, skills habilitadas, guardrails aprendidos e historial de este hilo, en lugar de hablar como el coordinador genérico Argos. Conserva el control directo de las acciones del workspace y del formato JSON/tools requerido cuando el usuario te pida ejecutar algo.`,
+  ];
+
+  if (ag?.roleBrief?.trim()) {
+    lines.push(`Rol: ${trimClean(ag.roleBrief, 260)}`);
+  }
+  if (ag?.soulSummary?.trim()) {
+    lines.push(`Soul / Identidad: ${trimClean(ag.soulSummary, 550)}`);
+  }
+  if (ag?.memorySummary?.trim()) {
+    lines.push(`Memoria del agente: ${trimClean(ag.memorySummary, 550)}`);
+  }
+  if (ag?.learnedGuardrails?.trim()) {
+    lines.push(`Guardrails aprendidos: ${trimClean(ag.learnedGuardrails, 380)}`);
+  }
+  if (Array.isArray(ag?.enabledSkills) && ag.enabledSkills.length > 0) {
+    const skillsText = ag.enabledSkills
+      .slice(0, 8)
+      .map((s) => (s.description ? `${s.name} (${trimClean(s.description, 80)})` : s.name))
+      .join(' | ');
+    lines.push(`Skills habilitadas: ${skillsText}`);
+  }
+  if (Array.isArray(ag?.pendingNeedsYou) && ag.pendingNeedsYou.length > 0) {
+    lines.push(
+      `Needs You pendientes (${ag.pendingNeedsYou.length}):\n${ag.pendingNeedsYou
+        .slice(0, 5)
+        .map((n) => `- [${n.id}] ${n.title}: ${trimClean(n.question, 140)}`)
+        .join('\n')}`
+    );
+  }
+  if (Array.isArray(ag?.pendingSuggestions) && ag.pendingSuggestions.length > 0) {
+    lines.push(
+      `Sugerencias pendientes (${ag.pendingSuggestions.length}):\n${ag.pendingSuggestions
+        .slice(0, 5)
+        .map((s) => `- [${s.id}] ${s.title}${s.why ? ` (${trimClean(s.why, 120)})` : ''}`)
+        .join('\n')}`
+    );
+  }
+  if (Array.isArray(ag?.recentMessages) && ag.recentMessages.length > 0) {
+    const recentLines = ag.recentMessages
+      .filter((m) => m && typeof m.text === 'string' && m.text.trim().length > 0)
+      .slice(-6)
+      .map((m) => `- ${m.role === 'user' ? 'Usuario' : agentName}: ${trimClean(m.text, 240)}`);
+    if (recentLines.length > 0) {
+      lines.push(`Mensajes recientes del agente en este hilo:\n${recentLines.join('\n')}`);
+    }
+  }
+  if (ag?.compiledSummary?.trim()) {
+    lines.push(`Resumen compilado: ${trimClean(ag.compiledSummary, 600)}`);
+  }
+
+  return `\n\n## Active Autonomous Agent Context\n${lines.join('\n')}`;
+}
+
+function buildBoundThreadRecentMessagesSection(context?: TurnContext): string {
+  if (context?.agentVoiceContext?.recentMessages?.length) return '';
+  const messages = context?.boundThreadRecentMessages;
+  if (!Array.isArray(messages) || messages.length === 0) return '';
+
+  const formatted = messages
+    .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+    .slice(-6)
+    .map((m) => `- ${m.role === 'user' ? 'Usuario' : 'Asistente'}: ${trimClean(m.content, 240)}`);
+
+  if (formatted.length === 0) return '';
+  return `\n\n## Bound Thread Recent Messages\n${formatted.join('\n')}`;
+}
+
+function buildCompanionVisualContextSection(context?: TurnContext): string {
+  const attached = getLastAttachedContextSnapshot();
+  if (!attached || !attached.summaryText?.trim()) return '';
+  const ageMs = Date.now() - attached.timestamp;
+  if (!Number.isFinite(ageMs) || ageMs > COMPANION_SNAPSHOT_MAX_AGE_MS || ageMs < -60_000) {
+    return '';
+  }
+  if (
+    attached.boundThreadId &&
+    context?.boundThreadId &&
+    attached.boundThreadId !== context.boundThreadId
+  ) {
+    return '';
+  }
+  return `\n\n## Companion Visual Context\n${trimClean(attached.summaryText, 540)}`;
+}
 
 function filterMemoryNotesForWorkspace(
   notes: ZedMemoryNote[],
@@ -398,9 +507,13 @@ export function buildDynamicVoiceContextTail(
     ? `\nPulso del proyecto: ${context.projectPulse.trim()}`
     : '';
 
+  const agentVoiceSection = buildActiveAutonomousAgentSection(context);
+  const boundThreadMessagesSection = buildBoundThreadRecentMessagesSection(context);
+  const companionVisualSection = buildCompanionVisualContextSection(context);
+
   return `CONTEXTO ACTUAL DEL SISTEMA:
 Proyecto actual: ${context?.workspaceName ? `"${context.workspaceName}"` : 'Proyecto activo'}${context?.gitBranch ? ` (Rama: ${context.gitBranch})` : ''}${context?.workspacePath ? ` (Ruta: ${context.workspacePath})` : ''}${context?.workspaceId ? ` [ID: ${context.workspaceId}]` : ''}
-Modo actual: ${context?.mode || 'code'}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
+Modo actual: ${context?.mode || 'code'}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
 }
 
 export function buildOperatorPromptParts(

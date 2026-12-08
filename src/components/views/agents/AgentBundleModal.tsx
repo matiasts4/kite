@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useMessages } from '../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
 import { RECOMMENDED_SPECIALIST_TEMPLATES } from './agentPresets';
 import type { CuratedAgentTemplate } from './types';
 
@@ -20,6 +22,7 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
   onClose,
   onImported,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   const [exportedJson, setExportedJson] = useState<string>('');
   const [importJson, setImportJson] = useState<string>('');
   const [templates, setTemplates] = useState<CuratedAgentTemplate[]>([]);
@@ -68,9 +71,9 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
         request: { agentId },
       });
       setExportedJson(JSON.stringify(bundle, null, 2));
-      setStatus('Exported portable .kite-agent.json (secrets and local paths stripped).');
+      setStatus(t('bundleExportSuccess'));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Export failed');
+      setError(err instanceof Error ? err.message : t('bundleExportError'));
     } finally {
       setBusy(false);
     }
@@ -83,11 +86,11 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
     try {
       const parsed = JSON.parse(importJson);
       await invoke('import_agent_bundle', { request: { bundle: parsed } });
-      setStatus('Agent bundle imported cleanly.');
+      setStatus(t('bundleImportSuccess'));
       setImportJson('');
       onImported?.();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Invalid .kite-agent.json bundle');
+      setError(err instanceof Error ? err.message : t('bundleImportError'));
     } finally {
       setBusy(false);
     }
@@ -105,13 +108,17 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
         request: { templateId },
       });
       const scoreSuffix =
-        typeof res?.readinessScore === 'number' ? ` (Readiness ${res.readinessScore}/100)` : '';
+        typeof res?.readinessScore === 'number'
+          ? t('bundleScoreSuffix', { score: res.readinessScore })
+          : '';
       setStatus(
-        `${res?.created === false ? 'Updated' : 'Installed'} specialist: ${templateName}${scoreSuffix}`
+        res?.created === false
+          ? t('bundleTemplateUpdated', { name: templateName, scoreSuffix })
+          : t('bundleTemplateInstalled', { name: templateName, scoreSuffix })
       );
       onImported?.();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Template install failed');
+      setError(err instanceof Error ? err.message : t('bundleTemplateError'));
     } finally {
       setBusy(false);
     }
@@ -127,17 +134,17 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
       <div
         className="notif-modal-dialog ui-card agent-modal-dialog"
         role="dialog"
-        aria-label={`Portable Bundles & Templates — ${agentName}`}
+        aria-label={t('bundleDialogAria', { agentName })}
       >
         <div className="agent-playbooks__run-header">
           <div>
-            <strong>Portable `.kite-agent.json` Bundles &amp; Templates</strong>
+            <strong>{t('bundleTitle')}</strong>
             <p className="agent-knowledge__meta">
-              Share specialist charters, skills, tool policies, and relative Knowledge Pack globs without credentials or local paths.
+              {t('bundleSubtitle')}
             </p>
           </div>
           <button type="button" className="chrome-button" onClick={onClose}>
-            Close
+            {t('close')}
           </button>
         </div>
 
@@ -155,12 +162,12 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
         <div className="agent-modal-section">
           <div className="agent-modal-row">
             <button type="button" className="primary-button" disabled={busy} onClick={() => void handleExport()}>
-              Export {agentName} (.kite-agent.json)
+              {t('bundleExportBtn', { agentName })}
             </button>
           </div>
           {exportedJson ? (
             <textarea
-              aria-label="Exported agent bundle JSON"
+              aria-label={t('bundleExportedTextareaAria')}
               readOnly
               rows={6}
               className="ui-field agent-modal-textarea"
@@ -170,9 +177,9 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
         </div>
 
         <div className="agent-modal-section">
-          <span className="ui-eyebrow">Import `.kite-agent.json` Bundle</span>
+          <span className="ui-eyebrow">{t('bundleImportTitle')}</span>
           <textarea
-            aria-label="Paste bundle JSON"
+            aria-label={t('bundleImportTextareaAria')}
             rows={4}
             className="ui-field agent-modal-textarea"
             placeholder='{"schema":"kite-agent/v1","agent":{...}}'
@@ -186,13 +193,13 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
               disabled={busy || !importJson.trim()}
               onClick={() => void handleImport()}
             >
-              Import Bundle
+              {t('bundleImportBtn')}
             </button>
           </div>
         </div>
 
         <div className="agent-modal-section">
-          <span className="ui-eyebrow">Recommended Specialists (Antigravity)</span>
+          <span className="ui-eyebrow">{t('bundleRecommendedHeading')}</span>
           {recommendedTemplates.map((tpl) => (
             <div key={tpl.id} className="agent-knowledge__item ui-card">
               <div className="agent-knowledge__item-info">
@@ -207,7 +214,7 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
                 disabled={busy}
                 onClick={() => void handleInstallCuratedTemplate(tpl.id, tpl.name)}
               >
-                Install {tpl.name}
+                {t('bundleInstallTemplateBtn', { name: tpl.name })}
               </button>
             </div>
           ))}
@@ -215,7 +222,7 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
 
         {coreTemplates.length > 0 ? (
           <div className="agent-modal-section">
-            <span className="ui-eyebrow">Curated Core Templates</span>
+            <span className="ui-eyebrow">{t('bundleCoreHeading')}</span>
             {coreTemplates.map((tpl) => (
               <div key={tpl.id} className="agent-knowledge__item ui-card">
                 <div className="agent-knowledge__item-info">
@@ -230,7 +237,7 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
                   disabled={busy}
                   onClick={() => void handleInstallCuratedTemplate(tpl.id, tpl.name)}
                 >
-                  Create from template
+                  {t('bundleCreateFromTemplateBtn')}
                 </button>
               </div>
             ))}

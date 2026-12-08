@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { useMessages } from '../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
 import type { AgentProfile } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
 import type { PlaybookDefinition, PlaybookRunRecord, PlaybookStage } from './types';
@@ -48,6 +50,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
   workspaceId = null,
   onOpenThread,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   const [playbooks, setPlaybooks] = useState<PlaybookDefinition[]>([]);
   const [runs, setRuns] = useState<PlaybookRunRecord[]>([]);
   const [busy, setBusy] = useState(false);
@@ -141,7 +144,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
       ...prev,
       {
         stageId: `stage-${idx}`,
-        title: `Stage ${idx}`,
+        title: t('playbooksStageDefaultTitle', { index: idx }),
         agentProfileId: agentId,
         promptTemplate: 'Verify and review stage outputs.',
         dependsOn: prevId ? [prevId] : [],
@@ -208,7 +211,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
         resetDraft();
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : 'Failed to delete playbook');
+      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : t('playbooksErrDelete'));
     } finally {
       setBusy(false);
     }
@@ -238,7 +241,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
       if (res?.playbooks) setPlaybooks(res.playbooks);
       resetDraft();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : 'Failed to save playbook');
+      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : t('playbooksErrSave'));
     } finally {
       setBusy(false);
     }
@@ -260,7 +263,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
         setRuns((prev) => [created, ...prev.filter((r) => r.runId !== created.runId)]);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : 'Failed to run playbook');
+      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : t('playbooksErrRun'));
     } finally {
       setBusy(false);
     }
@@ -278,9 +281,26 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
         setRuns((prev) => prev.map((r) => (r.runId === updated.runId ? updated : r)));
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to retry playbook stage');
+      setError(err instanceof Error ? err.message : t('playbooksErrRetry'));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const formatRunStatus = (status: string): string => {
+    switch (status) {
+      case 'running':
+        return t('playbooksStatusRunning');
+      case 'succeeded':
+        return t('playbooksStatusSucceeded');
+      case 'failed':
+        return t('playbooksStatusFailed');
+      case 'halted':
+        return t('playbooksStatusHalted');
+      case 'pending':
+        return t('playbooksStatusPending');
+      default:
+        return status;
     }
   };
 
@@ -288,7 +308,9 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
     <div className="agent-face agent-playbooks">
       <div className="agent-mind-column">
         <p className="agent-mind-lede">
-          Coordinate multi-provider specialists across ordered DAG stages and transfer structured artifacts via <code>SharedContextStore</code>.
+          {t('playbooksLedePrefix')}
+          <code>SharedContextStore</code>
+          {t('playbooksLedeSuffix')}
         </p>
 
         {error ? (
@@ -300,21 +322,21 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
         <form className="ui-card agent-playbooks__form" onSubmit={(e) => void handleSavePlaybook(e)}>
           <div className="agent-knowledge__form-grid">
             <label className="agent-knowledge__field">
-              <span className="ui-eyebrow">Playbook name</span>
+              <span className="ui-eyebrow">{t('playbooksNameLabel')}</span>
               <input
                 type="text"
                 className="ui-field"
-                placeholder="ODD Multi-Provider Pipeline"
+                placeholder={t('playbooksNamePlaceholder')}
                 value={draftName}
                 onChange={(e) => setDraftName(e.currentTarget.value)}
               />
             </label>
             <label className="agent-knowledge__field">
-              <span className="ui-eyebrow">Description</span>
+              <span className="ui-eyebrow">{t('playbooksDescLabel')}</span>
               <input
                 type="text"
                 className="ui-field"
-                placeholder="Explore -> Architect -> Implement -> Review"
+                placeholder={t('playbooksDescPlaceholder')}
                 value={draftDescription}
                 onChange={(e) => setDraftDescription(e.currentTarget.value)}
               />
@@ -330,7 +352,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     <input
                       type="text"
                       className="ui-field"
-                      aria-label={`Stage ${idx + 1} title`}
+                      aria-label={t('playbooksStageTitleAria', { index: idx + 1 })}
                       value={st.title}
                       onChange={(e) => {
                         const val = e.currentTarget.value;
@@ -339,7 +361,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     />
                     <SelectMenu
                       variant="field"
-                      label={`Stage ${idx + 1} agent`}
+                      label={t('playbooksStageAgentAria', { index: idx + 1 })}
                       value={st.agentProfileId}
                       triggerLabel={
                         selectedAgent ? `${selectedAgent.name} (${selectedAgent.engine})` : st.agentProfileId
@@ -356,13 +378,13 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     />
                     <SelectMenu
                       variant="field"
-                      label={`Stage ${idx + 1} workspace mode`}
+                      label={t('playbooksStageWorkspaceModeAria', { index: idx + 1 })}
                       value={st.workspaceMode}
                       triggerLabel={st.workspaceMode}
                       rows={[
-                        { id: 'inherit', title: 'inherit', detail: 'Share active workspace directly' },
-                        { id: 'share', title: 'share', detail: 'Provision isolated git worktree' },
-                        { id: 'branch', title: 'branch', detail: 'Isolated branch worktree' },
+                        { id: 'inherit', title: 'inherit', detail: t('playbooksWorkspaceInheritDetail') },
+                        { id: 'share', title: 'share', detail: t('playbooksWorkspaceShareDetail') },
+                        { id: 'branch', title: 'branch', detail: t('playbooksWorkspaceBranchDetail') },
                       ]}
                       onSelect={(val) => {
                         const mode = val as 'inherit' | 'share' | 'branch';
@@ -377,8 +399,8 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     <input
                       type="text"
                       className="ui-field"
-                      aria-label={`Stage ${idx + 1} ID`}
-                      placeholder="Stage ID (e.g. explore)"
+                      aria-label={t('playbooksStageIdAria', { index: idx + 1 })}
+                      placeholder={t('playbooksStageIdPlaceholder')}
                       value={st.stageId}
                       onChange={(e) => {
                         const val = e.currentTarget.value;
@@ -388,8 +410,8 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     <input
                       type="text"
                       className="ui-field"
-                      aria-label={`Stage ${idx + 1} depends on`}
-                      placeholder="Depends on (comma-separated stage IDs)"
+                      aria-label={t('playbooksStageDependsAria', { index: idx + 1 })}
+                      placeholder={t('playbooksStageDependsPlaceholder')}
                       value={st.dependsOn.join(', ')}
                       onChange={(e) => {
                         const deps = e.currentTarget.value
@@ -402,8 +424,8 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     <input
                       type="text"
                       className="ui-field"
-                      aria-label={`Stage ${idx + 1} handoff keys`}
-                      placeholder="Handoff keys (comma-separated)"
+                      aria-label={t('playbooksStageHandoffsAria', { index: idx + 1 })}
+                      placeholder={t('playbooksStageHandoffsPlaceholder')}
                       value={st.handoffKeys.join(', ')}
                       onChange={(e) => {
                         const keys = e.currentTarget.value
@@ -418,8 +440,8 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                   <textarea
                     rows={2}
                     className="ui-field ui-field--area"
-                    aria-label={`Stage ${idx + 1} prompt template`}
-                    placeholder="Stage prompt template..."
+                    aria-label={t('playbooksStagePromptAria', { index: idx + 1 })}
+                    placeholder={t('playbooksStagePromptPlaceholder')}
                     value={st.promptTemplate}
                     onChange={(e) => {
                       const val = e.currentTarget.value;
@@ -433,29 +455,29 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                     <button
                       type="button"
                       className="chrome-button"
-                      aria-label={`Move stage ${idx + 1} up`}
+                      aria-label={t('playbooksMoveStageUpAria', { index: idx + 1 })}
                       disabled={idx === 0}
                       onClick={() => handleMoveStage(idx, -1)}
                     >
-                      Move up
+                      {t('playbooksMoveStageUp')}
                     </button>
                     <button
                       type="button"
                       className="chrome-button"
-                      aria-label={`Move stage ${idx + 1} down`}
+                      aria-label={t('playbooksMoveStageDownAria', { index: idx + 1 })}
                       disabled={idx === stages.length - 1}
                       onClick={() => handleMoveStage(idx, 1)}
                     >
-                      Move down
+                      {t('playbooksMoveStageDown')}
                     </button>
                     <button
                       type="button"
                       className="chrome-button"
-                      aria-label={`Remove stage ${idx + 1}`}
+                      aria-label={t('playbooksRemoveStageAria', { index: idx + 1 })}
                       disabled={stages.length <= 1}
                       onClick={() => handleRemoveStage(idx)}
                     >
-                      Remove stage
+                      {t('playbooksRemoveStage')}
                     </button>
                   </div>
                 </div>
@@ -465,14 +487,14 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
 
           <div className="agent-knowledge__actions">
             <button type="button" className="chrome-button" onClick={handleAddStage}>
-              + Add Stage
+              {t('playbooksAddStage')}
             </button>
             <button type="submit" className="primary-button" disabled={busy || !draftName.trim()}>
-              {editingPlaybookId ? 'Update Playbook' : 'Save Playbook'}
+              {editingPlaybookId ? t('playbooksUpdateBtn') : t('playbooksSaveBtn')}
             </button>
             {editingPlaybookId ? (
               <button type="button" className="secondary-button" disabled={busy} onClick={resetDraft}>
-                Cancel edit
+                {t('playbooksCancelEdit')}
               </button>
             ) : null}
           </div>
@@ -483,8 +505,8 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
             <input
               type="text"
               className="ui-field"
-              aria-label="Playbook run prompt"
-              placeholder="Optional shared task prompt passed to Playbook stages..."
+              aria-label={t('playbooksRunPromptAria')}
+              placeholder={t('playbooksRunPromptPlaceholder')}
               value={runInputPrompt}
               onChange={(e) => setRunInputPrompt(e.currentTarget.value)}
             />
@@ -492,7 +514,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
 
           {playbooks.length === 0 ? (
             <div className="ui-card agent-knowledge__empty">
-              No Playbooks created yet. Save a pipeline above to orchestrate specialist waves.
+              {t('playbooksEmpty')}
             </div>
           ) : (
             playbooks.map((pb) => (
@@ -501,7 +523,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                   <div>
                     <strong>{pb.name}</strong>
                     <p className="agent-knowledge__meta">
-                      {pb.description || 'Multi-stage pipeline'} · {pb.stages.length} stage(s)
+                      {pb.description || t('playbooksFallbackDesc')} · {t('playbooksStagesCount', { count: pb.stages.length })}
                     </p>
                   </div>
                   <div className="agent-playbooks__card-actions">
@@ -509,19 +531,19 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                       type="button"
                       className="chrome-button"
                       disabled={busy}
-                      aria-label={`Edit playbook ${pb.name}`}
+                      aria-label={t('playbooksEditAria', { name: pb.name })}
                       onClick={() => handleEditPlaybook(pb)}
                     >
-                      Edit
+                      {t('edit')}
                     </button>
                     <button
                       type="button"
                       className="chrome-button"
                       disabled={busy}
-                      aria-label={`Delete playbook ${pb.name}`}
+                      aria-label={t('playbooksDeleteAria', { name: pb.name })}
                       onClick={() => void handleDeletePlaybook(pb.id)}
                     >
-                      Delete
+                      {t('delete')}
                     </button>
                     <button
                       type="button"
@@ -529,7 +551,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                       disabled={busy}
                       onClick={() => void handleRunPlaybook(pb.id)}
                     >
-                      Run Playbook
+                      {t('playbooksRunBtn')}
                     </button>
                   </div>
                 </div>
@@ -540,25 +562,25 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
 
         {runs.length > 0 ? (
           <div className="agent-playbooks__runs">
-            <h3 className="ui-eyebrow">Live Stage Progress & SharedContext Handoffs</h3>
+            <h3 className="ui-eyebrow">{t('playbooksRunsHeading')}</h3>
             {runs.slice(0, 5).map((run) => (
               <div key={run.runId} className="ui-card agent-playbooks__run-card">
                 <div className="agent-playbooks__run-header">
                   <strong>{run.playbookName}</strong>
-                  <span className="agent-memory__badge">{run.status}</span>
+                  <span className="agent-memory__badge">{formatRunStatus(run.status)}</span>
                 </div>
                 <div className="agent-playbooks__graph">
                   {run.stages.map((st) => (
                     <div key={st.stageId} className="agent-playbooks__node">
                       <div className="agent-playbooks__node-top">
                         <strong>{st.title}</strong>
-                        <span className="agent-memory__badge">{st.status}</span>
+                        <span className="agent-memory__badge">{formatRunStatus(st.status)}</span>
                       </div>
                       <span className="agent-knowledge__meta">
                         {st.provider}{st.model ? ` · ${st.model}` : ''} · {formatElapsed(st.startedAtUnixMs, st.finishedAtUnixMs)}
                       </span>
                       <span className="agent-knowledge__meta">
-                        Handoffs: {st.handoffKeys.join(', ') || 'none'}
+                        {t('playbooksHandoffsLabel', { keys: st.handoffKeys.join(', ') || t('none') })}
                       </span>
                       {st.error ? (
                         <span className="agent-feedback agent-feedback--error">{st.error}</span>
@@ -570,7 +592,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                             className="chrome-button"
                             onClick={() => onOpenThread(st.threadId!)}
                           >
-                            Open thread
+                            {t('playbooksOpenThread')}
                           </button>
                         ) : null}
                         {st.status === 'failed' ? (
@@ -580,7 +602,7 @@ export const AgentPlaybooksTab: React.FC<AgentPlaybooksTabProps> = ({
                             disabled={busy}
                             onClick={() => void handleRetryStage(run.runId, st.stageId)}
                           >
-                            Retry stage
+                            {t('playbooksRetryStage')}
                           </button>
                         ) : null}
                       </div>

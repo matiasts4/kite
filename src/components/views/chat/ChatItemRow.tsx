@@ -54,6 +54,8 @@ import { useSmoothStreamingText } from './useSmoothStreamingText';
 import { McpAppFrame } from '../plugins/McpAppFrame';
 import { ShowInlineCard } from '../../mods/show/ShowInlineCard';
 import type { ShowBlockType } from '../../../lib/show/types';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export {
   groupTranscriptRows,
@@ -205,14 +207,16 @@ const KNOWN_SHOW_BLOCK_TYPES = new Set<string>([
   'confirm',
 ]);
 
-function resolveInlineShowCard(item: ChatItemWithMcpApp): InlineShowCardMeta | null {
+function resolveInlineShowCard(item: ChatItemWithMcpApp, locale: AppLocale): InlineShowCardMeta | null {
   if (item.kind !== 'tool' && item.kind !== 'command') return null;
   const rawName = `${item.toolName ?? ''} ${item.title ?? ''}`.toLowerCase();
   if (!rawName.includes('kite_show')) return null;
 
   const parsedInput = tryParseJsonRecord(item.detail);
   const pane = firstNonEmptyString(parsedInput?.pane) ?? 'show';
-  const title = firstNonEmptyString(parsedInput?.title) ?? 'Show Canvas';
+  const title =
+    firstNonEmptyString(parsedInput?.title) ??
+    translate(chatViewCoreMessages, 'showCanvasFallback', undefined, locale);
   const blocksRaw = Array.isArray(parsedInput?.blocks) ? parsedInput.blocks : [];
   const blockTypes: ShowBlockType[] = [];
   let hasPendingQuestion = false;
@@ -235,14 +239,14 @@ function resolveInlineShowCard(item: ChatItemWithMcpApp): InlineShowCardMeta | n
   };
 }
 
-function restoreErrorText(error: unknown): string {
+function restoreErrorText(error: unknown, locale: AppLocale): string {
   if (typeof error === 'string' && error.trim()) return error;
   if (error instanceof Error && error.message.trim()) return error.message;
   if (error && typeof error === 'object' && 'message' in error) {
     const message = (error as { message?: unknown }).message;
     if (typeof message === 'string' && message.trim()) return message;
   }
-  return 'File restore did not run.';
+  return translate(chatViewCoreMessages, 'fileRestoreDidNotRun', undefined, locale);
 }
 
 function restoreCommandMissing(text: string): boolean {
@@ -311,6 +315,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   fileRestoreEnabled = false,
   restoreCommandAvailable = true,
 }) => {
+  const { locale, t } = useMessages(chatViewCoreMessages);
   const parsedSwarmCommand =
     item.kind === 'user' ? parseSwarmUserCommand(item.text) : null;
   const displayedUserText = parsedSwarmCommand
@@ -384,7 +389,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           <button
             type="button"
             className="chat-turn__action-btn"
-            title={copiedUser ? 'Copied!' : 'Copy message'}
+            title={copiedUser ? t('copiedExclaim') : t('copyMessage')}
             onClick={() => {
               navigator.clipboard?.writeText(cleanUserCopyText);
               setCopiedUser(true);
@@ -392,13 +397,13 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             }}
           >
             {copiedUser ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{copiedUser ? 'Copied' : 'Copy'}</span>
+            <span>{copiedUser ? t('copied') : t('copy')}</span>
           </button>
           {onEditUserMessage && (
             <button
               type="button"
               className="chat-turn__action-btn"
-              title="Edit from here"
+              title={t('editFromHere')}
               aria-expanded={rewindOpen}
               onClick={(event) => {
                 const trigger = event.currentTarget;
@@ -415,14 +420,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               }}
             >
               <PencilIcon size={12} />
-              <span>Edit from here</span>
+              <span>{t('editFromHere')}</span>
             </button>
           )}
           {rewindOpen && onEditUserMessage ? (
             <div
               className="chat-rewind"
               role="dialog"
-              aria-label="Edit from here"
+              aria-label={t('editFromHere')}
               data-placement={rewindPlacement}
             >
               <button
@@ -435,22 +440,22 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                       setRewindOpen(false);
                     })
                     .catch((error: unknown) => {
-                      setRestoreError(restoreErrorText(error));
+                      setRestoreError(restoreErrorText(error, locale));
                     });
                 }}
               >
                 <PencilIcon size={12} />
-                <span>Rewind and keep file changes</span>
+                <span>{t('rewindKeepFiles')}</span>
               </button>
               <button
                 type="button"
                 disabled={!fileRestoreEnabled || !restoreCommandAvailable || restoreUnavailable}
                 title={
                   !restoreCommandAvailable || restoreUnavailable
-                    ? 'File restore is unavailable.'
+                    ? t('fileRestoreUnavailable')
                     : fileRestoreEnabled
                       ? undefined
-                      : 'File restore stays off unless this thread has its own isolated checkout.'
+                      : t('fileRestoreNeedsIsolatedCheckout')
                 }
                 onClick={() => {
                   if (!fileRestoreEnabled || !restoreCommandAvailable || restoreUnavailable || !onRestoreFiles) return;
@@ -461,14 +466,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                       onEditUserMessage(cleanUserTextForActions);
                     })
                     .catch((error: unknown) => {
-                      const text = restoreErrorText(error);
+                      const text = restoreErrorText(error, locale);
                       setRestoreError(text);
                       if (restoreCommandMissing(text)) setRestoreUnavailable(true);
                     });
                 }}
               >
                 <FileCodeIcon size={12} />
-                <span>Restore files too</span>
+                <span>{t('restoreFilesToo')}</span>
               </button>
               {restoreError ? <p role="alert">{restoreError}</p> : null}
             </div>
@@ -483,11 +488,11 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                 <AttachmentPreviewThumb
                   attachment={att}
                   threadId={threadId}
-                  alt={att.displayName || 'Attachment'}
+                  alt={att.displayName || t('attachment')}
                   className="chat-attachment__thumb"
                   fallback={<FileCodeIcon size={12} className="chat-attachment__icon" />}
                 />
-                <span>{att.displayName || 'Attachment'}</span>
+                <span>{att.displayName || t('attachment')}</span>
                 {att.byteSize && <small>{formatBytes(att.byteSize)}</small>}
               </li>
             ))}
@@ -497,11 +502,11 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         {item.inputSource === 'voice' && (
           <span
             className="chat-user-row__voice-badge"
-            title="Enviado por voz"
-            aria-label="Mensaje por voz"
+            title={t('sentByVoiceTitle')}
+            aria-label={t('voiceMessageAria')}
           >
             <MicIcon size={11} />
-            <span>Voz</span>
+            <span>{t('voiceBadge')}</span>
           </span>
         )}
 
@@ -548,7 +553,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             className="chat-user-row__toggle"
             onClick={() => setFolded((v) => !v)}
           >
-            {folded ? 'Show more' : 'Show less'}
+            {folded ? t('showMore') : t('showLess')}
           </button>
         )}
       </motion.article>
@@ -597,13 +602,13 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                   setCitation(null);
                 }}
               >
-                Quote in composer
+                {t('quoteInComposer')}
               </button>
             )}
             <button
               type="button"
               className="chat-turn__action-btn"
-              title={copiedAssistant ? 'Copied!' : 'Copy response'}
+              title={copiedAssistant ? t('copiedExclaim') : t('copyResponse')}
               onClick={() => {
                 navigator.clipboard?.writeText(cleanAssistantText);
                 setCopiedAssistant(true);
@@ -611,7 +616,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               }}
             >
               {copiedAssistant ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-              <span>{copiedAssistant ? 'Copied' : 'Copy'}</span>
+              <span>{copiedAssistant ? t('copied') : t('copy')}</span>
             </button>
           </div>
         )}
@@ -639,13 +644,13 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           onClick={() => setExpandedReasoning((v) => !v)}
           className="chat-reasoning-row__trigger"
           aria-expanded={expandedReasoning}
-          title={expandedReasoning ? 'Collapse reasoning details' : 'Expand full reasoning'}
+          title={expandedReasoning ? t('collapseReasoningTitle') : t('expandReasoningTitle')}
         >
           <span className="chat-reasoning-row__icon-wrap">
             <ActivityGlyph item={item} size={16} />
           </span>
           <strong className={`chat-reasoning-row__label${item.streaming && !thoughtSummary ? ' chat-activity-shine' : ''}`}>
-            {item.streaming ? (thoughtSummary || 'Thinking') : 'Thought'}
+            {item.streaming ? (thoughtSummary || t('thinking')) : t('thought')}
           </strong>
           {item.streaming && !expandedReasoning && thoughtRemainder.length > 0 && (
             <span className="chat-reasoning-row__preview">{thoughtRemainder}</span>
@@ -710,7 +715,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         />
       );
     }
-    const inlineShowCard = resolveInlineShowCard(item);
+    const inlineShowCard = resolveInlineShowCard(item, locale);
     if (inlineShowCard) {
       return (
         <div className="chat-work-entry-app">
@@ -737,7 +742,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             serverName={inlineMcpApp.serverName}
             resourceUri={inlineMcpApp.resourceUri}
             toolName={inlineMcpApp.toolName}
-            title={inlineMcpApp.title ?? item.title ?? inlineMcpApp.toolName ?? 'Extension App'}
+            title={inlineMcpApp.title ?? item.title ?? inlineMcpApp.toolName ?? t('extensionApp')}
             workspaceId={workspaceId}
             toolInput={inlineMcpApp.input ?? null}
             toolResult={inlineMcpApp.result ?? null}

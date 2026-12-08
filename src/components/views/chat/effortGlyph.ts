@@ -1,3 +1,6 @@
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n/core';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
+
 export const EFFORT_BAR_PITCH = 4;
 export const EFFORT_BAR_WIDTH = 2;
 export const EFFORT_GLYPH_HEIGHT = 14;
@@ -13,7 +16,11 @@ export function effortBarHeights(levelCount: number): number[] {
   });
 }
 
-export function resolveEffortGlyph(levels: string[], selected: string | null) {
+export function resolveEffortGlyph(
+  levels: string[],
+  selected: string | null,
+  locale: AppLocale = getAppLocale(),
+) {
   const ordinary = levels.filter((level) => !NAMED.has(level.toLowerCase()));
   const bars = ordinary.length >= 2 ? ordinary : levels;
   const selectedIndex = Math.max(
@@ -23,7 +30,10 @@ export function resolveEffortGlyph(levels: string[], selected: string | null) {
   const named = levels.find((level) => NAMED.has(level.toLowerCase()) && level.toLowerCase() === (selected ?? '').toLowerCase());
   return {
     disabled: levels.length < 2,
-    reason: levels.length < 2 ? 'does not advertise reasoning effort levels.' : null,
+    reason:
+      levels.length < 2
+        ? translate(chatComposerToolsMessages, 'doesNotAdvertiseEffort', undefined, locale)
+        : null,
     heights: effortBarHeights(bars.length),
     filledUntil: selectedIndex,
     namedLabel: named ?? null,

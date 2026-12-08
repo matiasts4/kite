@@ -1,9 +1,28 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Clock,
+  FileCode2,
+  GitBranch,
+  GitCompareArrows,
+  Inbox,
+  MessageSquare,
+  MessagesSquare,
+  MoreHorizontal,
+  Plus,
+  ShieldAlert,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import {
   answerAgentWorkItem,
   createAgentWorkItem,
   deleteAgentWorkItem,
+  isSensitiveApprovalItem,
   isVersionConflictError,
   listAgentWorkItems,
   updateAgentWorkItem,
@@ -11,67 +30,111 @@ import {
   type AgentWorkItem,
   type AgentWorkItemStatus,
 } from '../../../lib/ipc/agentItems';
+import { translate, useMessages, type MessageParams } from '../../../lib/i18n';
+import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
 import './agent-items.css';
+
+type AgentControlPanelMessageKey = keyof typeof agentControlPanelMessages.en;
+type TranslateFn = (key: AgentControlPanelMessageKey, params?: MessageParams) => string;
+
+function formatGateLabel(gateKind: string | null | undefined, t: TranslateFn): string {
+  if (gateKind === 'live_tool_approval') return t('gateLiveTool');
+  if (gateKind === 'worktree_merge_approval') return t('gateWorktreeMerge');
+  if (gateKind === 'commit_approval') return t('gateCommit');
+  return gateKind ? gateKind.replace(/_/g, ' ') : t('gateSensitiveFallback');
+}
+
+function isDenyOption(optionId: string): boolean {
+  const lower = optionId.toLowerCase();
+  return (
+    lower === 'deny' ||
+    lower === 'deny_and_stop' ||
+    lower === 'discard' ||
+    lower.startsWith('deny')
+  );
+}
 
 export type ItemsFilterTab = 'needs_you' | 'active' | 'waiting' | 'done';
 
 export interface AgentItemsPanelProps {
   agentId: string;
+  embedded?: boolean;
+  initialFilter?: ItemsFilterTab;
+  filterRequest?: { filter: ItemsFilterTab; seq: number } | null;
   onOpenThread?: (threadId: string) => void;
   onSummaryChange?: (summary: AgentItemsRailSummary) => void;
+  onActiveApprovalRequestIdsChange?: (approvalRequestIds: string[]) => void;
+  onSelectItem?: (item: AgentWorkItem) => void;
 }
 
-const STATUS_LABELS: Record<AgentWorkItemStatus, string> = {
-  planned: 'Planned',
-  working: 'Working',
-  waiting: 'Waiting',
-  needs_you: 'Needs You',
-  done: 'Done',
-  canceled: 'Canceled',
+const STATUS_LABEL_KEYS: Record<AgentWorkItemStatus, AgentControlPanelMessageKey> = {
+  planned: 'statusPlanned',
+  working: 'statusWorking',
+  waiting: 'statusWaiting',
+  needs_you: 'statusNeedsYou',
+  done: 'statusDone',
+  canceled: 'statusCanceled',
 };
 
-const CREATE_STATUS_ROWS: SelectMenuRow[] = [
-  { id: 'planned', title: 'Planned' },
-  { id: 'working', title: 'Working' },
-  { id: 'waiting', title: 'Waiting' },
-  { id: 'needs_you', title: 'Needs You' },
+const CREATE_STATUS_IDS: ReadonlyArray<AgentWorkItemStatus> = [
+  'planned',
+  'working',
+  'waiting',
+  'needs_you',
 ];
 
-const ALL_STATUS_ROWS: SelectMenuRow[] = [
-  ...CREATE_STATUS_ROWS,
-  { id: 'done', title: 'Done' },
-  { id: 'canceled', title: 'Canceled' },
+const STATUS_ORDER: AgentWorkItemStatus[] = [
+  'planned',
+  'working',
+  'waiting',
+  'needs_you',
+  'done',
+  'canceled',
 ];
 
-function formatItemError(err: unknown): string {
+function formatItemError(err: unknown, t: TranslateFn): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
   if (typeof err === 'object' && err !== null && 'message' in err) {
     const msg = (err as { message?: unknown }).message;
     if (typeof msg === 'string' && msg.trim()) return msg;
   }
-  return 'Unexpected work items error';
+  return t('itemsUnexpectedError');
 }
 
-function formatUpdatedAt(ts: number): string {
+function formatUpdatedAt(ts: number, t: TranslateFn): string {
   if (!ts) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'Just now';
+  if (diffSec < 60) return t('timeJustNow');
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return t('timeMinutesAgo', { count: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) return t('timeHoursAgo', { count: diffHr });
   const diffDays = Math.floor(diffHr / 24);
-  return `${diffDays}d ago`;
+  return t('timeDaysAgo', { count: diffDays });
 }
 
 export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
   agentId,
+  embedded = false,
+  initialFilter = 'active',
+  filterRequest = null,
   onOpenThread,
   onSummaryChange,
+  onActiveApprovalRequestIdsChange,
+  onSelectItem,
 }) => {
+  const { t } = useMessages(agentControlPanelMessages);
+  const createStatusRows = useMemo<SelectMenuRow[]>(
+    () =>
+      CREATE_STATUS_IDS.map((id) => ({
+        id,
+        title: t(STATUS_LABEL_KEYS[id]),
+      })),
+    [t],
+  );
   const [items, setItems] = useState<AgentWorkItem[]>([]);
-  const [filter, setFilter] = useState<ItemsFilterTab>('active');
+  const [filter, setFilter] = useState<ItemsFilterTab>(initialFilter);
   const [loading, setLoading] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,34 +147,70 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
   const [creating, setCreating] = useState<boolean>(false);
 
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [openReplyIds, setOpenReplyIds] = useState<Record<string, boolean>>({});
+  const [openMenuItemId, setOpenMenuItemId] = useState<string | null>(null);
+  const openMenuRef = useRef<HTMLDivElement | null>(null);
+  const openMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [resumeNotice, setResumeNotice] = useState<{
     message: string;
     threadId: string | null;
   } | null>(null);
 
-  const loadItems = useCallback(async (preserveError = false, silent = false) => {
-    if (!agentId) return;
-    if (!silent) {
-      setLoading(true);
+  useEffect(() => {
+    if (filterRequest?.filter) {
+      setFilter(filterRequest.filter);
     }
-    if (!preserveError) {
-      setError(null);
-    }
-    try {
-      const res = await listAgentWorkItems(agentId);
-      setItems(Array.isArray(res?.items) ? res.items : []);
-      if (res?.summary && onSummaryChange) {
-        onSummaryChange(res.summary);
+  }, [filterRequest?.filter, filterRequest?.seq]);
+
+  useEffect(() => {
+    if (!openMenuItemId) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (openMenuRef.current && !openMenuRef.current.contains(ev.target as Node)) {
+        setOpenMenuItemId(null);
       }
-    } catch (err: unknown) {
-      console.warn('[AgentItemsPanel] Failed to load work items:', err);
-      setError(`Unable to load work items: ${formatItemError(err)}`);
-    } finally {
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        setOpenMenuItemId(null);
+        openMenuTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuItemId]);
+
+  const loadItems = useCallback(
+    async (preserveError = false, silent = false) => {
+      if (!agentId) return;
       if (!silent) {
-        setLoading(false);
+        setLoading(true);
       }
-    }
-  }, [agentId, onSummaryChange]);
+      if (!preserveError) {
+        setError(null);
+      }
+      try {
+        const res = await listAgentWorkItems(agentId);
+        setItems(Array.isArray(res?.items) ? res.items : []);
+        if (res?.summary && onSummaryChange) {
+          onSummaryChange(res.summary);
+        }
+      } catch (err: unknown) {
+        console.warn('[AgentItemsPanel] Failed to load work items:', err);
+        const msg = formatItemError(err, (k, p) => translate(agentControlPanelMessages, k, p));
+        setError(translate(agentControlPanelMessages, 'itemsLoadError', { error: msg }));
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [agentId, onSummaryChange],
+  );
 
   useEffect(() => {
     void loadItems();
@@ -145,16 +244,38 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
     };
   }, [agentId, loadItems]);
 
+  useEffect(() => {
+    if (!onActiveApprovalRequestIdsChange) return;
+    const now = Date.now();
+    const activeIds = Array.from(
+      new Set(
+        items
+          .filter(
+            (item) =>
+              item.status === 'needs_you' &&
+              !(item.snoozeUntilUnixMs != null && item.snoozeUntilUnixMs > now) &&
+              Boolean(item.approvalRequestId),
+          )
+          .map((item) => item.approvalRequestId as string),
+      ),
+    );
+    onActiveApprovalRequestIdsChange(activeIds);
+  }, [items, onActiveApprovalRequestIdsChange]);
+
   const counts = useMemo(() => {
     const now = Date.now();
     let needsYou = 0;
+    let sensitive = 0;
     let active = 0;
     let waiting = 0;
     let done = 0;
     for (const item of items) {
       if (item.status === 'needs_you') {
         const snoozed = item.snoozeUntilUnixMs != null && item.snoozeUntilUnixMs > now;
-        if (!snoozed) needsYou += 1;
+        if (!snoozed) {
+          needsYou += 1;
+          if (isSensitiveApprovalItem(item)) sensitive += 1;
+        }
         active += 1;
       } else if (item.status === 'working' || item.status === 'planned') {
         active += 1;
@@ -165,12 +286,12 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
         done += 1;
       }
     }
-    return { needsYou, active, waiting, done };
+    return { needsYou, sensitive, active, waiting, done };
   }, [items]);
 
   const filteredItems = useMemo(() => {
     const now = Date.now();
-    return items.filter((item) => {
+    const filtered = items.filter((item) => {
       if (filter === 'needs_you') {
         return (
           item.status === 'needs_you' &&
@@ -190,6 +311,12 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
       }
       return item.status === 'done' || item.status === 'canceled';
     });
+    return filtered.slice().sort((a, b) => {
+      const aSens = a.status === 'needs_you' && isSensitiveApprovalItem(a) ? 2 : a.status === 'needs_you' ? 1 : 0;
+      const bSens = b.status === 'needs_you' && isSensitiveApprovalItem(b) ? 2 : b.status === 'needs_you' ? 1 : 0;
+      if (bSens !== aSens) return bSens - aSens;
+      return (b.updatedAtUnixMs ?? 0) - (a.updatedAtUnixMs ?? 0);
+    });
   }, [items, filter]);
 
   const replaceItem = (updated: AgentWorkItem, summary?: AgentItemsRailSummary) => {
@@ -202,11 +329,11 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
   const handleMutationError = async (err: unknown, actionLabel: string) => {
     console.warn(`[AgentItemsPanel] ${actionLabel} failed:`, err);
     if (isVersionConflictError(err)) {
-      setError('Version conflict: this item was updated elsewhere. Reloaded latest state.');
+      setError(t('itemsVersionConflictError'));
       await loadItems(true);
       return;
     }
-    setError(`${actionLabel}: ${formatItemError(err)}`);
+    setError(t('itemsActionError', { action: actionLabel, error: formatItemError(err, t) }));
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -235,7 +362,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
       setNewStatus('planned');
       setShowCreate(false);
     } catch (err: unknown) {
-      await handleMutationError(err, 'Could not create work item');
+      await handleMutationError(err, t('itemsActionCreate'));
     } finally {
       setCreating(false);
     }
@@ -260,12 +387,12 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
         | undefined;
       if (answerRes?.dispatched) {
         setResumeNotice({
-          message: 'Decision recorded — resumed linked thread.',
+          message: t('itemsResumeNotice'),
           threadId: answerRes.resumedThreadId ?? item.linkedThreadId ?? null,
         });
       }
     } catch (err: unknown) {
-      await handleMutationError(err, 'Could not submit decision');
+      await handleMutationError(err, t('itemsActionSubmitDecision'));
     } finally {
       setBusyId(null);
     }
@@ -290,18 +417,19 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
           delete next[item.id];
           return next;
         });
+        setOpenReplyIds((prev) => ({ ...prev, [item.id]: false }));
       }
       const answerRes = res as
         | (typeof res & { dispatched?: boolean; resumedThreadId?: string | null })
         | undefined;
       if (answerRes?.dispatched) {
         setResumeNotice({
-          message: 'Decision recorded — resumed linked thread.',
+          message: t('itemsResumeNotice'),
           threadId: answerRes.resumedThreadId ?? item.linkedThreadId ?? null,
         });
       }
     } catch (err: unknown) {
-      await handleMutationError(err, 'Could not submit reply');
+      await handleMutationError(err, t('itemsActionSubmitReply'));
     } finally {
       setBusyId(null);
     }
@@ -309,6 +437,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
 
   const handleSnooze = async (item: AgentWorkItem, durationMs: number) => {
     if (busyId) return;
+    setOpenMenuItemId(null);
     setBusyId(item.id);
     setError(null);
     try {
@@ -322,7 +451,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
         replaceItem(res.item, res.summary);
       }
     } catch (err: unknown) {
-      await handleMutationError(err, 'Could not snooze item');
+      await handleMutationError(err, t('itemsActionSnooze'));
     } finally {
       setBusyId(null);
     }
@@ -330,6 +459,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
 
   const handleStatusChange = async (item: AgentWorkItem, status: AgentWorkItemStatus) => {
     if (busyId || item.status === status) return;
+    setOpenMenuItemId(null);
     setBusyId(item.id);
     setError(null);
     try {
@@ -343,7 +473,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
         replaceItem(res.item, res.summary);
       }
     } catch (err: unknown) {
-      await handleMutationError(err, 'Could not update status');
+      await handleMutationError(err, t('itemsActionUpdateStatus'));
     } finally {
       setBusyId(null);
     }
@@ -351,6 +481,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
 
   const handleDelete = async (item: AgentWorkItem) => {
     if (busyId) return;
+    setOpenMenuItemId(null);
     setBusyId(item.id);
     setError(null);
     try {
@@ -360,59 +491,88 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
         onSummaryChange(res.summary);
       }
     } catch (err: unknown) {
-      await handleMutationError(err, 'Could not delete item');
+      await handleMutationError(err, t('itemsActionDelete'));
     } finally {
       setBusyId(null);
     }
   };
 
   return (
-    <div className="agent-items">
-      <div className="agent-items__header">
-        <div className="agent-items__heading">
-          <div className="agent-items__title-row">
-            <h2 className="agent-items__title">Work Items</h2>
-            {counts.needsYou > 0 ? (
-              <span className="agent-items__count">{counts.needsYou} needs you</span>
-            ) : null}
+    <div className={`agent-items${embedded ? ' agent-items--embedded' : ''}`}>
+      {!embedded ? (
+        <div className="agent-items__header">
+          <div className="agent-items__heading">
+            <div className="agent-items__title-row">
+              <h2 className="agent-items__title">{t('itemsHeaderTitle')}</h2>
+              {counts.needsYou > 0 ? (
+                <span
+                  className={`agent-items__count${counts.sensitive > 0 ? ' agent-items__count--sensitive' : ''}`}
+                >
+                  {t('itemsHeaderPendingCount', { count: counts.needsYou })}
+                </span>
+              ) : null}
+            </div>
+            <p className="agent-items__subtitle">
+              {t('itemsHeaderSubtitle')}
+            </p>
           </div>
-          <p className="agent-items__subtitle">
-            Track deliverables, resolve structured decisions, and jump back to linked runs.
-          </p>
+
+          <div className="agent-items__header-actions">
+            <button
+              type="button"
+              className="agent-items__btn"
+              onClick={() => setShowCreate((prev) => !prev)}
+            >
+              {showCreate ? <X size={12} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}
+              <span>{showCreate ? t('itemsCancel') : t('itemsNewItem')}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="agent-items__toolbar">
+        <div className="agent-items__filters" role="tablist" aria-label={t('itemsFiltersAriaLabel')}>
+          {(
+            [
+              { id: 'needs_you', label: t('itemsFilterNeedsYou'), count: counts.needsYou, urgent: counts.needsYou > 0 },
+              { id: 'active', label: t('itemsFilterActive'), count: counts.active, urgent: false },
+              { id: 'waiting', label: t('itemsFilterWaiting'), count: counts.waiting, urgent: false },
+              { id: 'done', label: t('itemsFilterDone'), count: counts.done, urgent: false },
+            ] as Array<{ id: ItemsFilterTab; label: string; count: number; urgent: boolean }>
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={filter === tab.id}
+              className={`agent-items__filter${filter === tab.id ? ' agent-items__filter--active' : ''}`}
+              onClick={() => setFilter(tab.id)}
+            >
+              <span className="agent-items__filter-label">{tab.label}</span>
+              {tab.count > 0 || !embedded ? (
+                <span
+                  className={`agent-items__filter-badge${
+                    tab.urgent ? ' agent-items__filter-badge--urgent' : ''
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              ) : null}
+            </button>
+          ))}
         </div>
 
-        <div className="agent-items__header-actions">
+        {embedded ? (
           <button
             type="button"
-            className="agent-items__btn agent-items__btn--primary"
+            className={`agent-items__add-icon-btn${showCreate ? ' agent-items__add-icon-btn--active' : ''}`}
+            aria-label={showCreate ? t('itemsCancel') : t('itemsNewItem')}
+            title={showCreate ? t('itemsCancelNewItemTitle') : t('itemsNewItem')}
             onClick={() => setShowCreate((prev) => !prev)}
           >
-            {showCreate ? 'Cancel' : 'New Item'}
+            {showCreate ? <X size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
           </button>
-        </div>
-      </div>
-
-      <div className="agent-items__filters" role="tablist" aria-label="Work item filters">
-        {(
-          [
-            { id: 'needs_you', label: 'Needs You', count: counts.needsYou },
-            { id: 'active', label: 'Active', count: counts.active },
-            { id: 'waiting', label: 'Waiting', count: counts.waiting },
-            { id: 'done', label: 'Done', count: counts.done },
-          ] as Array<{ id: ItemsFilterTab; label: string; count: number }>
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={filter === tab.id}
-            className={`agent-items__filter${filter === tab.id ? ' agent-items__filter--active' : ''}`}
-            onClick={() => setFilter(tab.id)}
-          >
-            <span>{tab.label}</span>
-            <span className="agent-items__filter-badge">{tab.count}</span>
-          </button>
-        ))}
+        ) : null}
       </div>
 
       {showCreate ? (
@@ -421,24 +581,24 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
             <input
               type="text"
               className="agent-items__input agent-items__input--grow"
-              placeholder="Work item title..."
-              aria-label="Work item title"
+              placeholder={t('itemsCreateTitlePlaceholder')}
+              aria-label={t('itemsCreateTitleAriaLabel')}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
             <SelectMenu
-              label="Initial status"
+              label={t('itemsCreateInitialStatusLabel')}
               variant="toolbar"
               value={newStatus}
-              rows={CREATE_STATUS_ROWS}
+              rows={createStatusRows}
               onSelect={(id) => setNewStatus(id as AgentWorkItemStatus)}
             />
           </div>
           <input
             type="text"
             className="agent-items__input"
-            placeholder="Optional description or context..."
-            aria-label="Work item description"
+            placeholder={t('itemsCreateDescPlaceholder')}
+            aria-label={t('itemsCreateDescAriaLabel')}
             value={newDescription}
             onChange={(e) => setNewDescription(e.target.value)}
           />
@@ -446,8 +606,8 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
             <input
               type="text"
               className="agent-items__input"
-              placeholder="Decision question for owner..."
-              aria-label="Decision question"
+              placeholder={t('itemsCreateQuestionPlaceholder')}
+              aria-label={t('itemsCreateQuestionAriaLabel')}
               value={newQuestion}
               onChange={(e) => setNewQuestion(e.target.value)}
             />
@@ -458,7 +618,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
               className="agent-items__btn agent-items__btn--primary"
               disabled={!newTitle.trim() || creating}
             >
-              {creating ? 'Creating…' : 'Create Item'}
+              {creating ? t('itemsCreating') : t('itemsCreateSubmit')}
             </button>
           </div>
         </form>
@@ -479,7 +639,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
               className="agent-items__btn"
               onClick={() => onOpenThread(resumeNotice.threadId!)}
             >
-              Open thread
+              {t('itemsOpenThread')}
             </button>
           ) : null}
         </div>
@@ -487,55 +647,128 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
 
       {loading ? (
         <div className="agent-items__empty">
-          <strong>Loading work items…</strong>
+          <strong>{t('itemsLoading')}</strong>
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="agent-items__empty">
+          <span className="agent-items__empty-icon" aria-hidden="true">
+            {filter === 'needs_you' || filter === 'done' ? (
+              <CheckCircle2 size={16} strokeWidth={1.8} />
+            ) : (
+              <Inbox size={16} strokeWidth={1.8} />
+            )}
+          </span>
           <strong>
             {filter === 'needs_you'
-              ? 'No decisions waiting on you'
+              ? t('itemsEmptyNeedsYouTitle')
               : filter === 'waiting'
-                ? 'No waiting items'
+                ? t('itemsEmptyWaitingTitle')
                 : filter === 'done'
-                  ? 'No completed items yet'
-                  : 'No active work items'}
+                  ? t('itemsEmptyDoneTitle')
+                  : t('itemsEmptyActiveTitle')}
           </strong>
           <span>
             {filter === 'needs_you'
-              ? 'When this agent reaches a choice or approval gate, structured Needs You prompts appear here and resume its thread once answered.'
+              ? t('itemsEmptyNeedsYouDesc')
               : filter === 'waiting'
-                ? 'Items paused on external blockers or follow-ups appear here.'
+                ? t('itemsEmptyWaitingDesc')
                 : filter === 'done'
-                  ? 'Finished and canceled deliverables are archived here for reference.'
-                  : 'Agents log deliverables and Needs You decision gates here as they work, or you can add one above.'}
+                  ? t('itemsEmptyDoneDesc')
+                  : t('itemsEmptyActiveDesc')}
           </span>
         </div>
       ) : (
         <div className="agent-items__list">
           {filteredItems.map((item) => {
             const isNeedsYou = item.status === 'needs_you';
+            const isSensitive = isSensitiveApprovalItem(item);
+            const sensitiveModules = (item.sensitiveModules ?? []).filter(Boolean);
+            const targetPaths = (item.targetPaths ?? []).filter(Boolean);
             const isBusy = busyId === item.id;
-            const statusLabel =
-              STATUS_LABELS[item.status as AgentWorkItemStatus] ?? item.status;
+            const statusLabelKey = STATUS_LABEL_KEYS[item.status as AgentWorkItemStatus];
+            const statusLabel = statusLabelKey ? t(statusLabelKey) : item.status;
+            const isReplyOpen = Boolean(openReplyIds[item.id] || (replyDrafts[item.id] ?? '').length > 0);
+            const isMenuOpen = openMenuItemId === item.id;
 
             return (
               <article
                 key={item.id}
-                className={`agent-items__card${isNeedsYou ? ' agent-items__card--needs-you' : ''}`}
+                data-testid={`agent-work-item-${item.id}`}
+                className={`agent-items__card agent-items__card--status-${item.status}${
+                  isNeedsYou ? ' agent-items__card--needs-you' : ''
+                }${isSensitive ? ' agent-items__card--sensitive' : ''}${
+                  onSelectItem ? ' agent-items__card--clickable' : ''
+                }`}
+                onClick={onSelectItem ? () => onSelectItem(item) : undefined}
               >
                 <div className="agent-items__card-head">
                   <div className="agent-items__card-title-group">
+                    <div className="agent-items__badge-row">
+                      {isSensitive ? (
+                        <span className="agent-items__gate-pill">
+                          <ShieldAlert size={11} aria-hidden="true" />
+                          <span>{formatGateLabel(item.gateKind, t)}</span>
+                        </span>
+                      ) : isNeedsYou ? (
+                        <span className="agent-items__status-pill agent-items__status-pill--needs_you">
+                          <AlertCircle size={11} aria-hidden="true" />
+                          <span>{statusLabel}</span>
+                        </span>
+                      ) : (
+                        <span
+                          className={`agent-items__status-pill agent-items__status-pill--${item.status}`}
+                        >
+                          {statusLabel}
+                        </span>
+                      )}
+                      {sensitiveModules.map((mod) => (
+                        <span key={mod} className="agent-items__module-pill">
+                          {t('sensitiveModuleTag', { module: mod })}
+                        </span>
+                      ))}
+                    </div>
                     <h3 className="agent-items__card-title">{item.title}</h3>
                     {item.description ? (
                       <p className="agent-items__card-desc">{item.description}</p>
                     ) : null}
                   </div>
-                  <div className="agent-items__card-meta">
-                    <span className={`agent-items__status-pill agent-items__status-pill--${item.status}`}>
-                      {statusLabel}
-                    </span>
-                  </div>
                 </div>
+
+                {isSensitive &&
+                (targetPaths.length > 0 ||
+                  item.commandPreview ||
+                  item.diffStat ||
+                  item.worktreeBranch) ? (
+                  <div className="agent-items__gate-preview">
+                    {targetPaths.length > 0 ? (
+                      <div className="agent-items__gate-line">
+                        <FileCode2 size={12} aria-hidden="true" className="agent-items__gate-icon" />
+                        <code>
+                          {targetPaths.slice(0, 4).join(', ')}
+                          {targetPaths.length > 4 ? ` (+${targetPaths.length - 4})` : ''}
+                        </code>
+                      </div>
+                    ) : null}
+                    {item.commandPreview ? (
+                      <div className="agent-items__gate-line">
+                        <Terminal size={12} aria-hidden="true" className="agent-items__gate-icon" />
+                        <code>{item.commandPreview}</code>
+                      </div>
+                    ) : null}
+                    {item.diffStat ? (
+                      <div className="agent-items__gate-line">
+                        <GitCompareArrows size={12} aria-hidden="true" className="agent-items__gate-icon" />
+                        <span>{item.diffStat}</span>
+                      </div>
+                    ) : null}
+                    {item.worktreeBranch ? (
+                      <div className="agent-items__gate-line">
+                        <GitBranch size={12} aria-hidden="true" className="agent-items__gate-icon" />
+                        <code>{item.worktreeBranch}</code>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {isNeedsYou ? (
                   <div className="agent-items__decision-box">
@@ -544,111 +777,244 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
                     ) : null}
                     {item.options && item.options.length > 0 ? (
                       <div className="agent-items__options">
-                        {item.options.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            disabled={isBusy}
-                            className={`agent-items__option-pill${
-                              opt.recommended ? ' agent-items__option-pill--recommended' : ''
-                            }`}
-                            title={opt.description ?? undefined}
-                            onClick={() => void handleQuickReply(item, opt.id)}
-                          >
-                            <span>{opt.label}</span>
-                            {opt.recommended ? (
-                              <span className="agent-items__option-tag">Recommended</span>
-                            ) : null}
-                          </button>
-                        ))}
+                        {item.options.map((opt) => {
+                          const isDeny = isSensitive && isDenyOption(opt.id);
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={isBusy}
+                              className={`agent-items__option-pill${
+                                isDeny
+                                  ? ' agent-items__option-pill--danger'
+                                  : opt.recommended
+                                    ? ' agent-items__option-pill--recommended'
+                                    : ''
+                              }`}
+                              title={opt.description ?? undefined}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleQuickReply(item, opt.id);
+                              }}
+                            >
+                              <span>{opt.label}</span>
+                              {opt.recommended ? (
+                                <span className="agent-items__option-tag">
+                                  {t('recommendedTag')}
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
                       </div>
                     ) : null}
-                    <div className="agent-items__reply-row">
-                      <input
-                        type="text"
-                        className="agent-items__input agent-items__input--grow"
-                        placeholder="Custom reply..."
-                        aria-label={`Custom reply for ${item.title}`}
-                        value={replyDrafts[item.id] ?? ''}
-                        onChange={(e) =>
-                          setReplyDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="agent-items__btn agent-items__btn--primary"
-                        disabled={isBusy || !(replyDrafts[item.id] ?? '').trim()}
-                        onClick={() => void handleCustomReply(item)}
-                      >
-                        Reply
-                      </button>
-                    </div>
+
+                    {!isSensitive ? (
+                      isReplyOpen ? (
+                        <div
+                          className="agent-items__reply-row"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            className="agent-items__input agent-items__input--grow"
+                            placeholder={t('itemsCustomReplyPlaceholder')}
+                            aria-label={t('itemsCustomReplyAriaLabel', { title: item.title })}
+                            value={replyDrafts[item.id] ?? ''}
+                            onChange={(e) =>
+                              setReplyDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && (replyDrafts[item.id] ?? '').trim()) {
+                                e.preventDefault();
+                                void handleCustomReply(item);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="agent-items__btn agent-items__btn--primary"
+                            disabled={isBusy || !(replyDrafts[item.id] ?? '').trim()}
+                            onClick={() => void handleCustomReply(item)}
+                          >
+                            {t('itemsReplyButton')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="agent-items__reply-toggle"
+                          data-testid={`agent-item-custom-reply-toggle-${item.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenReplyIds((prev) => ({ ...prev, [item.id]: true }));
+                          }}
+                        >
+                          <MessageSquare size={12} aria-hidden="true" />
+                          <span>{t('itemsWriteCustomReply')}</span>
+                        </button>
+                      )
+                    ) : null}
                   </div>
                 ) : null}
 
                 {item.waitNote ? (
-                  <p className="agent-items__wait-note">Waiting on: {item.waitNote}</p>
+                  <p className="agent-items__wait-note">
+                    {t('itemsWaitingOn', { note: item.waitNote })}
+                  </p>
                 ) : null}
 
                 {item.answer ? (
-                  <p className="agent-items__answer-note">Decision: {item.answer}</p>
+                  <p className="agent-items__answer-note">
+                    {t('itemsDecisionAnswer', { answer: item.answer })}
+                  </p>
                 ) : null}
 
                 <div className="agent-items__card-footer">
-                  <div className="agent-items__card-actions">
-                    <SelectMenu
-                      label={`Status for ${item.title}`}
-                      variant="toolbar"
-                      value={item.status}
-                      disabled={isBusy}
-                      rows={ALL_STATUS_ROWS}
-                      onSelect={(id) => void handleStatusChange(item, id as AgentWorkItemStatus)}
-                    />
-
-                    {isNeedsYou ? (
-                      <>
-                        <button
-                          type="button"
-                          className="agent-items__btn"
-                          disabled={isBusy}
-                          onClick={() => void handleSnooze(item, 3_600_000)}
-                        >
-                          Snooze 1h
-                        </button>
-                        <button
-                          type="button"
-                          className="agent-items__btn"
-                          disabled={isBusy}
-                          onClick={() => void handleSnooze(item, 86_400_000)}
-                        >
-                          Snooze 1d
-                        </button>
-                      </>
-                    ) : null}
-
-                    {item.linkedThreadId && onOpenThread ? (
+                  <div
+                    className="agent-items__card-actions"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {onSelectItem ? (
                       <button
                         type="button"
-                        className="agent-items__btn"
-                        onClick={() => onOpenThread(item.linkedThreadId!)}
+                        className="agent-items__btn agent-items__btn--ghost"
+                        onClick={() => onSelectItem(item)}
                       >
-                        Jump to thread
+                        {t('itemsDetails')}
                       </button>
                     ) : null}
 
-                    <button
-                      type="button"
-                      className="agent-items__btn"
-                      disabled={isBusy}
-                      onClick={() => void handleDelete(item)}
-                    >
-                      Delete
-                    </button>
+                    {item.linkedThreadId && (isSensitive || onOpenThread) ? (
+                      <button
+                        type="button"
+                        className="agent-items__btn agent-items__btn--ghost"
+                        onClick={() => {
+                          if (onOpenThread) {
+                            onOpenThread(item.linkedThreadId!);
+                          } else {
+                            window.dispatchEvent(
+                              new CustomEvent('kite:select-thread', {
+                                detail: { threadId: item.linkedThreadId!, mode: 'chat' },
+                              }),
+                            );
+                          }
+                        }}
+                      >
+                        <MessagesSquare size={12} aria-hidden="true" />
+                        <span>
+                          {isSensitive ? t('itemsInspectThread') : t('itemsJumpToThread')}
+                        </span>
+                      </button>
+                    ) : null}
                   </div>
 
-                  <span className="agent-items__time">
-                    v{item.version} · {formatUpdatedAt(item.updatedAtUnixMs)}
-                  </span>
+                  <div
+                    className="agent-items__footer-right"
+                    ref={isMenuOpen ? openMenuRef : undefined}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="agent-items__time">
+                      v{item.version} · {formatUpdatedAt(item.updatedAtUnixMs, t)}
+                    </span>
+
+                    <button
+                      ref={isMenuOpen ? openMenuTriggerRef : undefined}
+                      type="button"
+                      className="agent-items__more-btn"
+                      aria-label={t('itemsMoreActionsAriaLabel', { title: item.title })}
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                      data-testid={`agent-item-more-${item.id}`}
+                      disabled={isBusy}
+                      onClick={() =>
+                        setOpenMenuItemId((prev) => (prev === item.id ? null : item.id))
+                      }
+                    >
+                      <MoreHorizontal size={13} aria-hidden="true" />
+                    </button>
+
+                    {isMenuOpen ? (
+                      <div
+                        className="agent-items__overflow-menu"
+                        role="menu"
+                        aria-label={t('itemsActionsMenuAriaLabel', { title: item.title })}
+                        data-testid={`agent-item-menu-${item.id}`}
+                      >
+                        <div
+                          className="agent-items__overflow-group"
+                          role="group"
+                          aria-label={t('itemsMenuStatusLabel')}
+                        >
+                          <span className="agent-items__overflow-label">
+                            {t('itemsMenuStatusLabel')}
+                          </span>
+                          {STATUS_ORDER.map((statusOption) => {
+                            const selected = item.status === statusOption;
+                            return (
+                              <button
+                                key={statusOption}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                className={`agent-items__overflow-item${
+                                  selected ? ' agent-items__overflow-item--checked' : ''
+                                }`}
+                                disabled={isBusy}
+                                onClick={() => void handleStatusChange(item, statusOption)}
+                              >
+                                <span className="agent-items__overflow-check" aria-hidden="true">
+                                  {selected ? <Check size={12} /> : null}
+                                </span>
+                                <span>{t(STATUS_LABEL_KEYS[statusOption])}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="agent-items__overflow-divider" role="separator" />
+
+                        {isNeedsYou ? (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="agent-items__overflow-item"
+                              disabled={isBusy}
+                              onClick={() => void handleSnooze(item, 3_600_000)}
+                            >
+                              <Clock size={12} aria-hidden="true" />
+                              <span>{t('itemsSnooze1h')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="agent-items__overflow-item"
+                              disabled={isBusy}
+                              onClick={() => void handleSnooze(item, 86_400_000)}
+                            >
+                              <Clock size={12} aria-hidden="true" />
+                              <span>{t('itemsSnooze1d')}</span>
+                            </button>
+                          </>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="agent-items__overflow-item agent-items__overflow-item--danger"
+                          disabled={isBusy}
+                          onClick={() => void handleDelete(item)}
+                        >
+                          <Trash2 size={12} aria-hidden="true" />
+                          <span>{t('itemsDelete')}</span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               </article>
             );

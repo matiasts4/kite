@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, ShieldCheck, X } from 'lucide-react';
 import type { AgentProfile, Workspace } from '../../../types';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type {
   CampaignExecutionMode,
   EvolutionCampaign,
@@ -32,6 +34,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
   onClose,
   onSave,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const defaultAgentId = useMemo(
     () =>
       agents.find((a) => a.name.toLowerCase().includes('evolution'))?.id ??
@@ -110,7 +113,12 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
   }));
 
   const workspaceRows: SelectMenuRow[] = [
-    { id: '', title: 'No workspace bound', detail: 'Read-only default', selected: !workspaceId },
+    {
+      id: '',
+      title: t('noWorkspaceBound'),
+      detail: t('readOnlyDefault'),
+      selected: !workspaceId,
+    },
     ...workspaces.map((w) => ({
       id: w.id,
       title: w.displayName || w.id,
@@ -122,14 +130,14 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
   const executionModeRows: SelectMenuRow[] = [
     {
       id: 'autonomous',
-      title: 'Autonomous (auto build)',
-      detail: 'Builds & verifies approved debate slices automatically',
+      title: t('execModeAutonomousOption'),
+      detail: t('execModeAutonomousDetail'),
       selected: executionMode === 'autonomous',
     },
     {
       id: 'propose_first',
-      title: 'Propose First (approval gate)',
-      detail: 'Stops after blind debate until you approve before build spend',
+      title: t('execModeProposeFirstOption'),
+      detail: t('execModeProposeFirstDetail'),
       selected: executionMode === 'propose_first',
     },
   ];
@@ -154,19 +162,19 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setLocalError('Campaign name is required.');
+      setLocalError(t('errCampaignNameRequired'));
       return;
     }
     if (!agentId.trim()) {
-      setLocalError('Select an owner agent.');
+      setLocalError(t('errOwnerAgentRequired'));
       return;
     }
     if (weeklyWarnPercent >= weeklyPausePercent) {
-      setLocalError('Weekly warn (%) must be lower than weekly hard pause (%).');
+      setLocalError(t('errWarnLowerThanPause'));
       return;
     }
     if (focuses.length === 0 || focuses.some((f) => !f.title.trim())) {
-      setLocalError('Every Focus Charter needs a title.');
+      setLocalError(t('errFocusTitleRequired'));
       return;
     }
     setLocalError(null);
@@ -226,7 +234,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       className="campaigns-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={editingCampaign ? 'Edit Evolution Campaign' : 'New Evolution Campaign'}
+      aria-label={editingCampaign ? t('editCampaignTitle') : t('newCampaignTitle')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
@@ -234,7 +242,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
       <form className="campaigns-modal" onSubmit={(e) => void handleSubmit(e)}>
         <div className="campaigns-modal__header">
           <strong>
-            {editingCampaign ? 'Edit Evolution Campaign' : 'New Evolution Campaign'}
+            {editingCampaign ? t('editCampaignTitle') : t('newCampaignTitle')}
           </strong>
           <div className="campaigns-hero-card__actions">
             <button
@@ -244,13 +252,13 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
               disabled={busy}
             >
               <ShieldCheck size={13} />
-              <span>Apply Canary Preset</span>
+              <span>{t('applyCanaryPreset')}</span>
             </button>
             <button
               type="button"
               className="secondary-button campaigns-action-btn"
               onClick={onClose}
-              aria-label="Close campaign editor"
+              aria-label={t('closeCampaignEditorAria')}
             >
               <X size={14} />
             </button>
@@ -265,24 +273,24 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
 
         <div className="campaigns-form-grid">
           <label className="campaigns-field">
-            <span>Campaign name</span>
+            <span>{t('campaignNameLabel')}</span>
             <input
               type="text"
               className="campaigns-input"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Overnight Thread & UX Evolution"
+              placeholder={t('campaignNamePlaceholder')}
             />
           </label>
 
           <div className="campaigns-field">
-            <span>Owner agent</span>
+            <span>{t('ownerAgentLabel')}</span>
             <SelectMenu
-              label="Owner agent"
+              label={t('ownerAgentLabel')}
               value={agentId}
               rows={agentRows}
               triggerLabel={
-                agentRows.find((r) => r.id === agentId)?.title ?? 'Select agent…'
+                agentRows.find((r) => r.id === agentId)?.title ?? t('selectAgentPlaceholder')
               }
               triggerEngine={agentRows.find((r) => r.id === agentId)?.engine}
               onSelect={(id) => setAgentId(id)}
@@ -290,28 +298,28 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
           </div>
 
           <div className="campaigns-field">
-            <span>Target workspace</span>
+            <span>{t('targetWorkspaceLabel')}</span>
             <SelectMenu
-              label="Target workspace"
+              label={t('targetWorkspaceLabel')}
               value={workspaceId}
               rows={workspaceRows}
               triggerLabel={
                 workspaceRows.find((r) => r.id === workspaceId)?.title ??
-                'No workspace bound'
+                t('noWorkspaceBound')
               }
               onSelect={(id) => setWorkspaceId(id)}
             />
           </div>
 
           <div className="campaigns-field">
-            <span>Execution mode</span>
+            <span>{t('executionModeLabel')}</span>
             <SelectMenu
-              label="Campaign execution mode"
+              label={t('executionModeAria')}
               value={executionMode}
               rows={executionModeRows}
               triggerLabel={
                 executionModeRows.find((r) => r.id === executionMode)?.title ??
-                'Autonomous (auto build)'
+                t('execModeAutonomousOption')
               }
               onSelect={(id) => setExecutionMode(id as CampaignExecutionMode)}
             />
@@ -319,7 +327,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
 
           <div className="campaigns-form-grid">
             <label className="campaigns-field">
-              <span>Weekly warn (%)</span>
+              <span>{t('weeklyWarnLabel')}</span>
               <input
                 type="number"
                 min={1}
@@ -330,7 +338,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
               />
             </label>
             <label className="campaigns-field">
-              <span>Weekly hard pause (%)</span>
+              <span>{t('weeklyHardPauseLabel')}</span>
               <input
                 type="number"
                 min={2}
@@ -343,7 +351,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
           </div>
 
           <label className="campaigns-field">
-            <span>5h fallback max slices / cycle</span>
+            <span>{t('fallbackMaxSlicesLabel')}</span>
             <input
               type="number"
               min={1}
@@ -355,7 +363,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
           </label>
 
           <label className="campaigns-field">
-            <span>Circuit breaker (consecutive fails)</span>
+            <span>{t('circuitBreakerLabel')}</span>
             <input
               type="number"
               min={1}
@@ -373,12 +381,12 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
             checked={dryRun}
             onChange={(e) => setDryRun(e.target.checked)}
           />
-          <span>Dry-Run: Scout + Blind Debate only — zero build quota</span>
+          <span>{t('dryRunCheckboxLabel')}</span>
         </label>
 
         <div className="campaigns-focus-list">
           <div className="campaigns-modal__header">
-            <strong>Focus Charters (executed in order)</strong>
+            <strong>{t('focusChartersHeading')}</strong>
             <button
               type="button"
               className="secondary-button campaigns-action-btn"
@@ -387,7 +395,7 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
               }
             >
               <Plus size={13} />
-              <span>Add Focus</span>
+              <span>{t('addFocusBtn')}</span>
             </button>
           </div>
 
@@ -415,14 +423,14 @@ export const CampaignEditorDrawer: React.FC<CampaignEditorDrawerProps> = ({
             onClick={onClose}
             disabled={busy}
           >
-            Cancel
+            {t('cancelLabel')}
           </button>
           <button
             type="submit"
             className="primary-button campaigns-toolbar__create"
             disabled={busy}
           >
-            <span>{busy ? 'Saving…' : 'Save Campaign'}</span>
+            <span>{busy ? t('savingBtn') : t('saveCampaignBtn')}</span>
           </button>
         </div>
       </form>

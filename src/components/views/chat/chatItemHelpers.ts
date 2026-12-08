@@ -172,6 +172,76 @@ function stripSystemMessageEnvelopes(rawText: string): string {
   return out;
 }
 
+/** Strips internal `:::suggestion` and ```` ```kite-agent-offer ```` protocol directives outside code fences. */
+export function stripStructuredAgentDirectives(rawText: string): string {
+  if (!rawText) return '';
+  const lines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const kept: string[] = [];
+  let regularFenceChar: '`' | '~' | null = null;
+  let inDirectiveFence = false;
+  let inSuggestionBlock = false;
+  let strippedAny = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (regularFenceChar) {
+      kept.push(line);
+      if (trimmed.startsWith(regularFenceChar.repeat(3))) {
+        regularFenceChar = null;
+      }
+      continue;
+    }
+
+    if (inSuggestionBlock) {
+      strippedAny = true;
+      if (trimmed.startsWith(':::') || trimmed.endsWith(':::')) {
+        inSuggestionBlock = false;
+      }
+      continue;
+    }
+
+    if (inDirectiveFence) {
+      strippedAny = true;
+      if (/^`{3,}/.test(trimmed)) {
+        inDirectiveFence = false;
+      }
+      continue;
+    }
+
+    if (/^:::\s*suggestion(?=$|[\s{])/i.test(trimmed)) {
+      strippedAny = true;
+      const afterMarker = trimmed.replace(/^:::\s*suggestion/i, '').trimEnd();
+      if (!afterMarker.endsWith(':::')) {
+        inSuggestionBlock = true;
+      }
+      continue;
+    }
+
+    if (/^`{3,}\s*kite-agent-offer\b/i.test(trimmed)) {
+      strippedAny = true;
+      inDirectiveFence = true;
+      continue;
+    }
+
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      regularFenceChar = trimmed[0] as '`' | '~';
+      kept.push(line);
+      continue;
+    }
+
+    kept.push(line);
+  }
+
+  if (!strippedAny) return rawText;
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+}
+
+function hasAgentOfferBlock(rawText: string): boolean {
+  if (!rawText.includes('kite-agent-offer')) return false;
+  return /```kite-agent-offer\s*\r?\n[\s\S]*?\r?\n```/.test(rawText);
+}
+
 export function sanitizeAssistantProtocolText(rawText: string): string {
   const withoutSystemEnvelopes = stripSystemMessageEnvelopes(rawText);
   if (withoutSystemEnvelopes.length === 0) {
@@ -198,7 +268,7 @@ export function sanitizeAssistantProtocolText(rawText: string): string {
     })
     .join('\n');
 
-  let cleaned = withoutProtocolBlobs;
+  let cleaned = stripStructuredAgentDirectives(withoutProtocolBlobs);
   const withoutQuiet = cleaned.replace(QUIET_NOTICE_RE, '\n').trim();
   if (withoutQuiet.length > 0) {
     cleaned = withoutQuiet;
@@ -288,7 +358,11 @@ function isNonRenderedTranscriptItem(item: ChatItem): boolean {
   if (!RENDERED_CHAT_KINDS.has(rawKind)) return true;
   if (item.kind === 'note' && isHiddenNoteItem(item)) return true;
   if (item.kind === 'reasoning' && item.text.trim().length === 0) return true;
-  if (item.kind === 'assistant' && visibleAssistantText(item.text).trim().length === 0) {
+  if (
+    item.kind === 'assistant' &&
+    visibleAssistantText(item.text).trim().length === 0 &&
+    !hasAgentOfferBlock(item.text)
+  ) {
     return true;
   }
   if (item.kind === 'quotaHandoff' && !item.handoffOffer) return true;

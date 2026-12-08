@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { SubagentInspectorView } from './SubagentInspectorView';
 import { getActiveSubagentInspection } from '../../../lib/subagentNav';
 
@@ -201,10 +202,12 @@ describe('SubagentInspectorView', () => {
   afterEach(() => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     tauriListeners.clear();
+    resetAppLocaleForTests();
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests();
     getThreadSubagentDetailMock.mockResolvedValue(null);
     getThreadSwarmStateMock.mockResolvedValue(null);
     listAllSubagentRunsMock.mockResolvedValue({
@@ -1797,5 +1800,44 @@ describe('SubagentInspectorView', () => {
     } finally {
       delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     }
+  });
+
+  it('updates SubagentInspectorView header, brief, and readonly footer live when switching en <-> es', async () => {
+    const thread = makeThread({ swarmState: null });
+    loadChatThreadMock.mockResolvedValueOnce(thread);
+
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-main-1"
+        requestedTarget={{
+          threadId: 'thread-main-1',
+          subagentId: 'sub-1',
+          mode: 'subagent',
+        }}
+      />,
+    );
+
+    expect(await screen.findByRole('button', { name: /Task Brief/i })).toBeInTheDocument();
+    expect(screen.getByTestId('subagent-readonly-footer')).toHaveTextContent(
+      /Read-only subagent thread/i,
+    );
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: /Resumen de tarea/i })).toBeInTheDocument();
+    expect(screen.getByTestId('subagent-readonly-footer')).toHaveTextContent(
+      /Hilo de subagente de solo lectura/i,
+    );
+    expect(screen.getByTestId('subagent-model-hierarchy')).toHaveTextContent(/Principal:/i);
+    expect(screen.getByTestId('subagent-model-hierarchy')).toHaveTextContent(/Subagente:/i);
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: /Task Brief/i })).toBeInTheDocument();
   });
 });

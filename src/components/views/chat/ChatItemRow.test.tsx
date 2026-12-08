@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import userEvent from '@testing-library/user-event';
 import {
   ChatItemRow,
@@ -12,6 +13,10 @@ import {
   computeNextRevealLength,
   SMOOTH_STREAM_MIN_FRAME_MS,
 } from './useSmoothStreamingText';
+import {
+  stripStructuredAgentDirectives,
+  visibleAssistantText,
+} from './chatItemHelpers';
 import { SubagentGroupRow } from './SubagentActivityCard';
 import type { ChatItem } from '../../../types';
 import { OPEN_RIGHT_DOCK_FILE_EVENT, type FilePreviewRequest } from '../../../lib/filePreviewNav';
@@ -41,6 +46,10 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
       configurable: true,
       value: { writeText },
     });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders user message with Copy and Edit buttons', () => {
@@ -1521,5 +1530,83 @@ describe('ChatItemRow smooth streaming reveal', () => {
       expect(multiSwarmRows[1].item.id).toBe('sw-b1');
       expect(multiSwarmRows[1].item.swarmMeta?.swarmTitle).toBe('Swarm Beta');
     }
+  });
+
+  it('strips single-line, multi-line, and streaming :::suggestion / kite-agent-offer blocks while preserving fenced docs and offer-only rows', () => {
+    const raw = [
+      '3. Deuda de verificación E2E.',
+      '',
+      ':::suggestion {"title": "Lanzar Sprint 2", "why": "Falta tool-registry"} :::',
+      '',
+      ':::suggestion',
+      '```json',
+      '{"title": "Reconciliar ODD", "why": "T1 pendiente"}',
+      '```',
+      ':::',
+      '',
+      '```markdown',
+      ':::suggestion',
+      '{"title": "Example inside documentation code fence"}',
+      ':::',
+      '```',
+      '',
+      ':::suggestion {"title": "Partial streaming JSON"',
+    ].join('\n');
+
+    const cleaned = visibleAssistantText(raw);
+    expect(cleaned).toContain('3. Deuda de verificación E2E.');
+    expect(cleaned).not.toContain('Lanzar Sprint 2');
+    expect(cleaned).not.toContain('Reconciliar ODD');
+    expect(cleaned).not.toContain('Partial streaming JSON');
+    expect(cleaned).toContain('Example inside documentation code fence');
+
+    const offerOnly = [
+      '```kite-agent-offer',
+      '{"templateId": "product-owner", "name": "Product Owner"}',
+      '```',
+    ].join('\n');
+    expect(stripStructuredAgentDirectives(offerOnly)).toBe('');
+    const offerRows = groupTranscriptRows([
+      mockItem({ id: 'a-offer', kind: 'assistant', text: offerOnly }),
+    ]);
+    expect(offerRows).toHaveLength(1);
+  });
+
+  it('switches ChatItemRow and ChatWorkGroup UI labels live between English and Spanish', () => {
+    render(
+      <div>
+        <ChatItemRow
+          item={mockItem({ id: 'u-i18n', kind: 'user', text: 'Hello' })}
+          onEditUserMessage={vi.fn()}
+        />
+        <ChatWorkGroup
+          items={[
+            mockItem({
+              id: 'c-i18n',
+              kind: 'command',
+              command: 'git status',
+              title: 'git status',
+              text: '',
+              status: 'completed',
+              durationSeconds: 2.5,
+            }),
+          ]}
+        />
+      </div>,
+    );
+
+    expect(screen.getByText('Copy')).toBeInTheDocument();
+    expect(screen.getByText('Edit from here')).toBeInTheDocument();
+    expect(screen.getByText('Ran 1 command')).toBeInTheDocument();
+    expect(screen.getByText('Worked for 2.5s')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Copiar')).toBeInTheDocument();
+    expect(screen.getByText('Editar desde aquí')).toBeInTheDocument();
+    expect(screen.getByText('Ejecutó 1 comando')).toBeInTheDocument();
+    expect(screen.getByText('Trabajó durante 2.5s')).toBeInTheDocument();
   });
 });

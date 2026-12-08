@@ -6,6 +6,11 @@ import { tweens } from '../../../motion/standard/tokens';
 import { SpinnerIcon } from './ChatIcons';
 import { SingleThreadPane } from './SingleThreadPane';
 import { ThreadSplitPickerPane } from './pane/ThreadSplitPickerPane';
+import { useMessages } from '../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../lib/i18n/messages/chatComposerTools';
 import {
   MAX_THREAD_SPLIT_PANES,
   buildTreeFromThreadIds,
@@ -220,18 +225,18 @@ function isThreadDragEvent(e: React.DragEvent): boolean {
   return types.length === 0;
 }
 
-function dropZoneLabel(zone: ThreadSplitDropZone): string {
+function dropZoneLabelKey(zone: ThreadSplitDropZone): ChatComposerToolsKey {
   switch (zone) {
     case 'left':
-      return 'Split left';
+      return 'splitLeft';
     case 'right':
-      return 'Split right';
+      return 'splitRight';
     case 'top':
-      return 'Split up';
+      return 'splitUp';
     case 'bottom':
-      return 'Split down';
+      return 'splitDown';
     default:
-      return 'Replace pane';
+      return 'replacePane';
   }
 }
 
@@ -405,6 +410,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
   onDropThread,
   onDropThreadOnLeaf,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const effectiveTree = React.useMemo(
     () => splitTree ?? buildTreeFromThreadIds(gridThreadIds),
     [splitTree, gridThreadIds]
@@ -825,7 +831,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
     if (!dropTarget || dropTarget.leafId !== leaf.id) return null;
     return (
       <div className={`thread-split-drop thread-split-drop--${dropTarget.zone}`}>
-        <span className="thread-split-drop__label">{dropZoneLabel(dropTarget.zone)}</span>
+        <span className="thread-split-drop__label">{t(dropZoneLabelKey(dropTarget.zone))}</span>
       </div>
     );
   };
@@ -902,7 +908,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
                   data-testid="thread-split-divider"
                   aria-orientation={isVertical ? 'vertical' : 'horizontal'}
                   aria-label={
-                    isVertical ? 'Resize left and right panes' : 'Resize top and bottom panes'
+                    isVertical ? t('resizeLeftRightPanes') : t('resizeTopBottomPanes')
                   }
                   aria-valuemin={20}
                   aria-valuemax={80}

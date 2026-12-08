@@ -26,8 +26,10 @@ import { ThreadGrid } from './chat/ThreadGrid';
 import { ThemeHeroFigure } from '../theme/ThemeHeroFigure';
 import { ChatComposer } from './chat/ChatComposer';
 import { ChatRail } from './chat/ChatRail';
-import { useChatSession } from './chat/useChatSession';
+import { emitMarkThreadRead, useChatSession } from './chat/useChatSession';
 import type { DriverDeclaration, SessionProjection } from '../../lib/session/types';
+import { useMessages } from '../../lib/i18n';
+import { chatViewCoreMessages } from '../../lib/i18n/messages/chatViewCore';
 
 export type {
   ChatProvider,
@@ -85,13 +87,19 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
     engineLabel,
   } = props;
 
+  const { t } = useMessages(chatViewCoreMessages);
   const session = useChatSession(props);
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
   const handleFocusThread = useCallback((tid: string) => {
+    const prevFocused = sessionRef.current.focusedThreadId;
+    const isSplitMulti = sessionRef.current.gridThreadIds.length > 1;
     sessionRef.current.setFocusedThreadId(tid);
     void sessionRef.current.persistGrid(sessionRef.current.gridThreadIds, tid);
+    if (isSplitMulti && prevFocused !== tid) {
+      emitMarkThreadRead(tid);
+    }
   }, []);
   const handleCreateNewThreadInLeaf = useCallback((leafId: string) => {
     void sessionRef.current.handleCreateNewThreadInLeaf(leafId);
@@ -205,9 +213,9 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
     return (
       <AgentChatSurface
         agentId={agentId}
-        agentName={agentName || 'Agent'}
+        agentName={agentName || t('agentFallback')}
         agentAvatar={props.agentAvatar ?? null}
-        engineLabel={engineLabel || 'Agent'}
+        engineLabel={engineLabel || t('agentFallback')}
         workspaceId={workspaceId}
         workspaces={props.workspaces}
         agents={props.agents}
@@ -224,6 +232,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
           id: t.id,
           title: t.title,
           status: t.status,
+          unread: Boolean(session.threadsMap[t.id]?.unread ?? t.unread),
           running: Boolean(session.isRunning[t.id]) || t.status === 'running',
           routineId: (t as any).routineId ?? (t as any).routine_id ?? null,
           placeCount: (t as any).place_display_names?.length || (t as any).placeDisplayNames?.length || 1,
@@ -300,7 +309,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
   if (session.gridThreadIds.length === 0 && !session.splitTree) {
     return (
       <section
-        aria-label="No thread selected"
+        aria-label={t('noThreadSelectedAria')}
         className="pane chat-surface chat-surface--empty"
         style={{
           width: '100%',
@@ -328,7 +337,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
               margin: 0,
             }}
           >
-            Pick a thread to continue.
+            {t('pickThreadToContinue')}
           </p>
           <button
             type="button"
@@ -340,7 +349,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
               borderRadius: '6px',
             }}
           >
-            New thread
+            {t('newThread')}
           </button>
         </div>
       </section>

@@ -1,9 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetAppLocaleForTests } from '../../../lib/i18n';
 import { consumeFreshContext, resolveSessionCommand } from './sessionCommands';
 
 const COMPACT_REFUSAL = 'This provider cannot compact.';
 
 describe('session commands', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('asks to compact only when /compact is the whole trimmed message on codex or claude', () => {
     expect(resolveSessionCommand('/compact', 'codex')).toEqual({ kind: 'compact' });
     expect(resolveSessionCommand('  /compact  ', 'claude')).toEqual({ kind: 'compact' });
@@ -18,6 +26,10 @@ describe('session commands', () => {
     expect(resolveSessionCommand('/compact', 'cursor')).toEqual({
       kind: 'refuse-compact',
       notice: COMPACT_REFUSAL,
+    });
+    expect(resolveSessionCommand('/compact', 'cursor', 'es')).toEqual({
+      kind: 'refuse-compact',
+      notice: 'Este proveedor no admite compactación.',
     });
     expect(resolveSessionCommand('please /compact', 'codex')).toEqual({ kind: 'message' });
     expect(resolveSessionCommand('/compact now', 'claude')).toEqual({ kind: 'message' });

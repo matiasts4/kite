@@ -1,8 +1,6 @@
 import React from 'react';
-import {
-  NEW_SESSION_MESSAGE,
-  RESUME_ACTION_LABEL,
-} from '../../../lib/session/recovery';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 export interface SessionResumeBarProps {
   /** True only when a provider-issued handle exists. */
@@ -19,9 +17,12 @@ export interface SessionResumeBarProps {
 export const SessionResumeBar: React.FC<SessionResumeBarProps> = ({
   available,
   onResume,
-  label = RESUME_ACTION_LABEL,
-  newSessionMessage = NEW_SESSION_MESSAGE,
+  label,
+  newSessionMessage,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
+  const resolvedLabel = label ?? t('resumeSession');
+  const resolvedNewSessionMessage = newSessionMessage ?? t('newSessionWillStart');
   return (
     <div
       className="chat-session-resume"
@@ -33,10 +34,10 @@ export const SessionResumeBar: React.FC<SessionResumeBarProps> = ({
           className="chat-session-resume__action"
           onClick={onResume}
         >
-          {label}
+          {resolvedLabel}
         </button>
       ) : (
-        <span className="chat-session-resume__notice">{newSessionMessage}</span>
+        <span className="chat-session-resume__notice">{resolvedNewSessionMessage}</span>
       )}
     </div>
   );

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import { SessionLifecycleBar, SESSION_LIFECYCLE_LABELS } from './SessionLifecycleBar';
 import {
   SESSION_LIFECYCLES,
@@ -76,5 +77,41 @@ describe('SessionLifecycleBar', () => {
     );
 
     expect(screen.getByText(/1 approval/)).toBeInTheDocument();
+  });
+
+  it('switches lifecycle labels and approval summary live between en and es', () => {
+    resetAppLocaleForTests('en');
+    try {
+      render(
+        <SessionLifecycleBar
+          projection={projection('running', {
+            pendingApprovals: [
+              {
+                id: 'req-1',
+                toolName: 'fileChange',
+                title: 'Write one file',
+                detail: null,
+                risk: 'low',
+                impact: 'One file',
+              },
+            ],
+          })}
+        />
+      );
+      expect(screen.getByRole('status')).toHaveTextContent('Session running');
+      expect(screen.getByText(/1 approval/)).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Sesión en ejecución');
+      expect(screen.getByText(/1 aprobación/)).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
+    }
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 });

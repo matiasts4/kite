@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useMessages } from '../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { OrbRenderer } from './orbRenderer';
+import { ArgosEmblemOrb } from './ArgosEmblemOrb';
 import {
   getArgosFigureShaderMode,
+  isEmblemArgosFigure,
   sanitizeArgosFigure,
   type ArgosFigureId,
 } from '../lib/operator/operatorConfig';
@@ -76,7 +80,7 @@ function resolvePaletteKey(state: string): string {
 
 export const ArgosOrb: React.FC<ArgosOrbProps> = ({
   state = 'connected',
-  figure = 'plasma-orb',
+  figure = 'argos-emblem',
   size = 132,
   level = 0,
   getLevel,
@@ -88,12 +92,14 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
   ariaLabel,
   badge,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const rootRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<OrbRenderer | null>(null);
   const [hasWebGL, setHasWebGL] = useState(true);
 
   const safeFigure = sanitizeArgosFigure(figure);
+  const useEmblem = isEmblemArgosFigure(safeFigure);
   const shaderMode = getArgosFigureShaderMode(safeFigure);
 
   const targetTiltRef = useRef({ x: 0, y: 0 });
@@ -185,8 +191,8 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
   }, [pointerTargetRef]);
 
   useEffect(() => {
-    // Tiny indicators (<32px) stay pure CSS with zero WebGL contexts
-    if (size < 32) {
+    // Tiny indicators (<32px) and the sculpted Argos emblem stay pure DOM/SVG with zero WebGL contexts
+    if (size < 32 || useEmblem) {
       setHasWebGL(false);
       return;
     }
@@ -206,7 +212,7 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       renderer.dispose();
       rendererRef.current = null;
     };
-  }, [size]);
+  }, [size, useEmblem]);
 
   useEffect(() => {
     if (size < 32) return;
@@ -319,6 +325,9 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
         const thinkingVal =
           curState === 'thinking' || curState === 'connecting' ? 1.0 : 0.0;
         const idleVal = curState === 'idle' || curState === 'muted' ? 1.0 : 0.0;
+        const speakingVal = curState === 'speaking' ? 1.0 : 0.0;
+        const listeningVal = curState === 'listening' ? 1.0 : 0.0;
+        const errorVal = curState === 'error' ? 1.0 : 0.0;
 
         renderer.render({
           time: elapsedSec,
@@ -326,6 +335,9 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
           reactivity,
           thinking: thinkingVal,
           idle: idleVal,
+          speaking: speakingVal,
+          listening: listeningVal,
+          error: errorVal,
           hover: curHover,
           ripple: ripplePhase,
           rippleOriginX: rippleOriginRef.current.x,
@@ -493,6 +505,9 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       reactivity: isIdle ? 0.3 : 0.85,
       thinking: state === 'thinking' || state === 'connecting' ? 1.0 : 0.0,
       idle: isIdle ? 1.0 : 0.0,
+      speaking: state === 'speaking' ? 1.0 : 0.0,
+      listening: state === 'listening' ? 1.0 : 0.0,
+      error: state === 'error' ? 1.0 : 0.0,
       hover: 0,
       ripple: 0,
       rippleOriginX: 0,
@@ -502,7 +517,7 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       tiltY: 0,
       paletteKey: resolvePaletteKey(state),
     });
-  }, [size, state, shaderMode, level]);
+  }, [size, state, shaderMode, level, useEmblem]);
 
   const computeLocalNormalized = (e: React.PointerEvent<HTMLElement>) => {
     const el = rootRef.current;
@@ -553,7 +568,11 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
         `zed-orb--${state}`,
         `zed-orb--mode-${safeFigure}`,
         interactive ? 'argos-orb--interactive zed-orb--interactive' : '',
-        hasWebGL ? 'zed-orb--webgl' : 'zed-orb--fallback',
+        useEmblem
+          ? 'argos-orb--emblem'
+          : hasWebGL
+          ? 'zed-orb--webgl'
+          : 'zed-orb--fallback',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -568,43 +587,49 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       onPointerLeave={handlePointerLeave}
       onPointerDown={handlePointerDown}
       title={title}
-      aria-label={ariaLabel ?? title}
+      aria-label={ariaLabel ?? title ?? (interactive ? t('argosOrbAriaLabel', { state }) : undefined)}
     >
-      <span className="zed-orb__backdrop" aria-hidden="true" />
-      <span className="zed-orb__aura" aria-hidden="true" />
+      {useEmblem ? (
+        <ArgosEmblemOrb state={state} size={size} />
+      ) : (
+        <>
+          <span className="zed-orb__backdrop" aria-hidden="true" />
+          <span className="zed-orb__aura" aria-hidden="true" />
 
-      <canvas ref={canvasRef} className="zed-orb__canvas" aria-hidden="true" />
+          <canvas ref={canvasRef} className="zed-orb__canvas" aria-hidden="true" />
 
-      {!hasWebGL && (
-        <span className="zed-orb__sphere" aria-hidden="true">
-          <span className="zed-orb__plasma zed-orb__plasma--a" />
-          <span className="zed-orb__plasma zed-orb__plasma--b" />
-          <span className="zed-orb__plasma zed-orb__plasma--c" />
-          <span className="zed-orb__core" />
-          <span className="zed-orb__caustics" />
-          <span className="zed-orb__fresnel" />
-          <span className="zed-orb__specular" />
-          <span className="zed-orb__specular-secondary" />
-          <span className="zed-orb__sheen" />
-        </span>
+          {!hasWebGL && (
+            <span className="zed-orb__sphere" aria-hidden="true">
+              <span className="zed-orb__plasma zed-orb__plasma--a" />
+              <span className="zed-orb__plasma zed-orb__plasma--b" />
+              <span className="zed-orb__plasma zed-orb__plasma--c" />
+              <span className="zed-orb__core" />
+              <span className="zed-orb__caustics" />
+              <span className="zed-orb__fresnel" />
+              <span className="zed-orb__specular" />
+              <span className="zed-orb__specular-secondary" />
+              <span className="zed-orb__sheen" />
+            </span>
+          )}
+
+          <svg
+            className="zed-orb__sweep"
+            viewBox="0 0 120 120"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <circle
+              cx="60"
+              cy="60"
+              r="54"
+              fill="none"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeDasharray="68 280"
+            />
+          </svg>
+        </>
       )}
-
-      <svg
-        className="zed-orb__sweep"
-        viewBox="0 0 120 120"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <circle
-          cx="60"
-          cy="60"
-          r="54"
-          fill="none"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeDasharray="68 280"
-        />
-      </svg>
 
       {badge && <span className="zed-orb__badge">{badge}</span>}
     </Tag>

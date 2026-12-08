@@ -52,11 +52,14 @@ import {
 import { runLedger } from '../../runLedger';
 import {
   voiceSessionStore,
+  type DeferredProposalAction,
   type DraftExecutionStep,
   type DraftTaskProposal,
 } from '../../voice/voiceSessionStore';
 import { executeLaunchAgentAction } from './launchAgent';
 import { executeLaunchThreadAction } from './launchThread';
+import { executeManageRoutinesAction } from './manageRoutines';
+import { executeManageTasksAction } from './manageTasks';
 import { executeOpenTerminalsAction } from './openTerminals';
 import { executeSpawnSubagentAction } from './spawnSubagent';
 
@@ -950,14 +953,39 @@ function normalizeDraftSteps(rawSteps?: DraftStepInput[]): DraftExecutionStep[] 
   }));
 }
 
+function normalizeDeferredAction(raw: unknown): DeferredProposalAction | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as { kind?: unknown; action?: unknown };
+  if (
+    (candidate.kind === 'manage_routines' || candidate.kind === 'manage_tasks') &&
+    candidate.action &&
+    typeof candidate.action === 'object' &&
+    !Array.isArray(candidate.action)
+  ) {
+    return {
+      kind: candidate.kind,
+      action: { ...(candidate.action as Record<string, unknown>) },
+    };
+  }
+  return undefined;
+}
+
+export type ProposeTaskActionWithDeferred = ProposeTaskAction & {
+  deferredAction?: DeferredProposalAction;
+};
+
 export async function executeProposeTaskAction(
-  action: ProposeTaskAction,
+  action: ProposeTaskActionWithDeferred,
   actionIdx: number = 0,
-  context?: TurnContext
+  context?: TurnContext,
+  options?: { deferredAction?: DeferredProposalAction }
 ): Promise<ActionReceipt> {
   const scopeKey = resolveProposalScope(context);
   const now = Date.now();
   const normalizedSteps = normalizeDraftSteps(action.steps);
+  const deferredAction = normalizeDeferredAction(
+    options?.deferredAction ?? action.deferredAction
+  );
   const proposal: DraftTaskProposal = {
     proposalId: `prop-${now}-${Math.random().toString(36).slice(2, 6)}`,
     status: 'awaiting_confirmation',
@@ -975,6 +1003,7 @@ export async function executeProposeTaskAction(
     ...(action.questionForUser ? { questionForUser: action.questionForUser } : {}),
     ...(action.contextRefs ? { contextRefs: action.contextRefs } : {}),
     ...(normalizedSteps ? { steps: normalizedSteps } : {}),
+    ...(deferredAction ? { deferredAction } : {}),
     revision: 1,
     createdAt: now,
     updatedAt: now,
@@ -1360,6 +1389,77 @@ export async function executeConfirmProposalAction(
 
   if (proposal.steps && proposal.steps.length > 0) {
     return executeMultiStepPlanProposal(proposal, scopeKey, actionIdx, context);
+  }
+
+  if (proposal.deferredAction) {
+    const deferred = proposal.deferredAction;
+    voiceSessionStore.updateDraftProposal(scopeKey, { status: 'executing' });
+    let delegatedReceipt: ActionReceipt;
+    try {
+      if (deferred.kind === 'manage_routines') {
+        delegatedReceipt = await executeManageRoutinesAction(
+          {
+            ...(deferred.action as Record<string, unknown>),
+            type: 'manage_routines',
+            confirmed: true,
+          } as Parameters<typeof executeManageRoutinesAction>[0],
+          actionIdx,
+          context
+        );
+      } else if (deferred.kind === 'manage_tasks') {
+        delegatedReceipt = await executeManageTasksAction(
+          {
+            ...(deferred.action as Record<string, unknown>),
+            type: 'manage_tasks',
+            confirmed: true,
+          } as Parameters<typeof executeManageTasksAction>[0],
+          actionIdx,
+          context
+        );
+      } else {
+        delegatedReceipt = {
+          actionIdx,
+          type: 'confirm_proposal',
+          ok: false,
+          summaryEs: 'Tipo de acción diferida no soportado.',
+          error: 'unsupported_deferred_action',
+        };
+      }
+    } finally {
+      voiceSessionStore.updateDraftProposal(scopeKey, { status: 'confirmed' });
+      voiceSessionStore.clearDraftProposal(scopeKey);
+    }
+
+    if (!delegatedReceipt.ok) {
+      return {
+        actionIdx,
+        type: 'confirm_proposal',
+        ok: false,
+        summaryEs: delegatedReceipt.summaryEs,
+        spokenSummaryEs: delegatedReceipt.spokenSummaryEs ?? delegatedReceipt.summaryEs,
+        error: delegatedReceipt.error,
+        data: {
+          proposalId: proposal.proposalId,
+          targetKind: proposal.targetKind,
+          deferredKind: deferred.kind,
+          delegatedReceipt,
+        },
+      };
+    }
+
+    return {
+      actionIdx,
+      type: 'confirm_proposal',
+      ok: true,
+      summaryEs: `Propuesta confirmada (${proposal.proposalId}): ${delegatedReceipt.summaryEs}`,
+      spokenSummaryEs: delegatedReceipt.spokenSummaryEs ?? delegatedReceipt.summaryEs,
+      data: {
+        proposalId: proposal.proposalId,
+        targetKind: proposal.targetKind,
+        deferredKind: deferred.kind,
+        delegatedReceipt,
+      },
+    };
   }
 
   voiceSessionStore.updateDraftProposal(scopeKey, { status: 'confirmed' });

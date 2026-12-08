@@ -1,22 +1,23 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { RoutinesView } from '../RoutinesView';
+import { SAFE_BACKGROUND_PRESETS } from './safeBackgroundPresets';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const mockInvokeCommand = vi.fn();
-const mockInvoke = vi.fn();
 
 vi.mock('../../../lib/ipc', () => ({
   invokeCommand: (...args: unknown[]) => mockInvokeCommand(...args),
 }));
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (...args: unknown[]) => mockInvoke(...args),
+vi.mock('../../../lib/ipc/core', () => ({
+  invokeCommand: (...args: unknown[]) => mockInvokeCommand(...args),
 }));
 
 describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     mockInvokeCommand.mockReset();
-    mockInvoke.mockReset();
     mockInvokeCommand.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_routines') {
         return {
@@ -64,24 +65,75 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     });
   });
 
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders event cadence summary and opens SQLite Run History drawer', async () => {
-    mockInvoke.mockResolvedValue({
-      runs: [
-        {
-          runId: 'run-100',
-          routineId: 'routine-1',
-          agentId: 'agent-1',
-          triggerKind: 'on_git_commit',
-          status: 'succeeded',
-          startedAtUnixMs: Date.now() - 5000,
-          finishedAtUnixMs: Date.now() - 1000,
-          threadId: 'thread-abc',
-          summary: 'Verified clean commit.',
-          changedFilesCount: 2,
-          retryAttempt: 0,
-          error: null,
-        },
-      ],
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        return {
+          schemaVersion: 1,
+          routines: [
+            {
+              id: 'routine-1',
+              agentId: 'agent-1',
+              name: 'Commit Sanity Check',
+              prompt: 'Inspect git commit diff',
+              cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+              enabled: true,
+              author: 'builder',
+              workspaceId: null,
+              createdAtUnixMs: 1000,
+              nextRunAtUnixMs: Date.now() + 60000,
+              lastRunAtUnixMs: null,
+              lastRunThreadId: null,
+              lastError: null,
+              triggerType: 'event',
+              outputActions: ['notify_desktop', 'announce_via_argos'],
+            },
+          ],
+          agentRevisions: [{ agentId: 'agent-1', revision: 'a'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            purpose: 'Review diffs',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+        ];
+      }
+      if (cmd === 'list_routine_runs') {
+        if (args?.routineId === 'routine-1') {
+          return {
+            runs: [
+              {
+                runId: 'run-100',
+                routineId: 'routine-1',
+                agentId: 'agent-1',
+                triggerKind: 'on_git_commit',
+                status: 'succeeded',
+                startedAtUnixMs: Date.now() - 5000,
+                finishedAtUnixMs: Date.now() - 1000,
+                threadId: 'thread-abc',
+                summary: 'Verified clean commit.',
+                changedFilesCount: 2,
+                retryAttempt: 0,
+                error: null,
+              },
+            ],
+          };
+        }
+        return { runs: [] };
+      }
+      return null;
     });
 
     render(<RoutinesView />);
@@ -94,8 +146,9 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     fireEvent.click(screen.getByRole('button', { name: /History for Commit Sanity Check/i }));
 
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith('list_routine_runs', {
-        request: { routineId: 'routine-1', limit: 30 },
+      expect(mockInvokeCommand).toHaveBeenCalledWith('list_routine_runs', {
+        routineId: 'routine-1',
+        limit: 30,
       });
       expect(screen.getByText('Verified clean commit.')).toBeInTheDocument();
       expect(screen.getByText(/Trigger: on_git_commit/i)).toBeInTheDocument();
@@ -116,7 +169,7 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
   });
 
   it('tracks quiet HEARTBEAT_OK runs and toggles Actionable only in RoutinesView and RoutineRunHistoryDrawer', async () => {
-    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
       if (cmd === 'list_routines') {
         return {
           schemaVersion: 1,
@@ -174,31 +227,7 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
         ];
       }
       if (cmd === 'list_routine_runs') {
-        return {
-          runs: [
-            {
-              runId: 'run-q-global',
-              routineId: 'routine-2',
-              agentId: 'agent-1',
-              triggerKind: 'cron',
-              status: 'quiet',
-              startedAtUnixMs: Date.now() - 4000,
-              finishedAtUnixMs: Date.now() - 3000,
-              threadId: null,
-              summary: 'HEARTBEAT_OK',
-              changedFilesCount: 0,
-              retryAttempt: 0,
-              error: null,
-            },
-          ],
-        };
-      }
-      return null;
-    });
-
-    mockInvoke.mockImplementation(async (cmd: string, payload?: any) => {
-      if (cmd === 'list_routine_runs') {
-        if (payload?.request?.routineId === 'routine-2') {
+        if (args?.routineId === 'routine-2') {
           return {
             runs: [
               {
@@ -534,5 +563,705 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     expect(createPayloads[0].draft.oneShot).toBe(true);
     expect(createPayloads[0].draft.precheckCommand).toContain('gh pr view');
     expect(typeof createPayloads[0].draft.deadlineUnixMs).toBe('number');
+  });
+
+  it('creates all 3 Safe Background Presets and toggles linked skill chips in Safe Background mode', async () => {
+    for (const preset of SAFE_BACKGROUND_PRESETS) {
+      const serialized = JSON.stringify(preset);
+      expect(serialized).not.toContain('.kite/');
+      expect(serialized).not.toContain('.codegraph/');
+      expect(serialized).not.toContain('verify:ipc');
+      expect(serialized).not.toContain('verify:design');
+      expect(serialized).not.toContain('[AUDIT CLEAN]');
+      expect(serialized).not.toContain('workspace:');
+      expect(preset.precheckExpect).toBe('nonzero');
+      expect(preset.suggestedSkills).toEqual(['clean-diff-audit']);
+      expect(preset.outputActions).toEqual(['notify_desktop']);
+    }
+
+    const createPayloads: any[] = [];
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        return {
+          schemaVersion: 1,
+          routines: [],
+          agentRevisions: [{ agentId: 'agent-1', revision: 'a'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            purpose: 'Review diffs',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+        ];
+      }
+      if (cmd === 'list_routine_runs') {
+        return { runs: [] };
+      }
+      if (cmd === 'list_discoverable_skills') {
+        return {
+          skills: [
+            {
+              id: 'odd-workflow',
+              refKey: 'workspace:odd-workflow',
+              name: 'odd-workflow',
+              description: 'ODD workflow guidance',
+              scope: 'workspace',
+              eligible: true,
+            },
+          ],
+        };
+      }
+      if (cmd === 'create_routine') {
+        createPayloads.push(args);
+        return {
+          schemaVersion: 1,
+          routines: [],
+          agentRevisions: [{ agentId: 'agent-1', revision: 'b'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      return null;
+    });
+
+    render(<RoutinesView workspaceId="ws-1" />);
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: /New routine/i }).length).toBeGreaterThan(0);
+    });
+
+    // 1. Commit Security Audit preset
+    fireEvent.click(screen.getAllByRole('button', { name: /New routine/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Commit Security Audit/i }));
+    expect(screen.getByRole('note', { name: /Sensitive Modules Gate/i })).toHaveTextContent(
+      /Swarm · Chat · Protected Shell · Core Runtime -> Mandatory Approval Dot/i,
+    );
+    expect(screen.getByRole('button', { name: 'Isolated Worktree' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Guarded local commits/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(createPayloads.length).toBe(1);
+    });
+    expect(createPayloads[0].draft).toMatchObject({
+      name: 'Commit Security Audit',
+      routineMode: 'safe_background',
+      backgroundPreset: 'commit_safety',
+      permissionMode: 'readOnly',
+      isolationMode: 'none',
+      commitPolicy: 'none',
+      sensitiveApprovalPolicy: 'inherit_strict',
+      triggerType: 'event',
+      cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+      precheckCommand: 'git status --porcelain',
+      precheckExpect: 'nonzero',
+      outputActions: ['notify_desktop'],
+      linkedSkillRefs: [],
+    });
+
+    // 2. Reference Cleanup (Skills) preset + toggle discovered skill chip
+    fireEvent.click(screen.getByRole('button', { name: /Safe presets/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Reference Cleanup \(Skills\)/i }));
+    const oddSkillChip = await screen.findByRole('button', { name: /odd-workflow/i });
+    expect(oddSkillChip).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(oddSkillChip);
+    expect(oddSkillChip).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(createPayloads.length).toBe(2);
+    });
+    expect(createPayloads[1].draft).toMatchObject({
+      name: 'Reference Cleanup (Skills)',
+      routineMode: 'safe_background',
+      backgroundPreset: 'reference_cleanup',
+      permissionMode: 'auto',
+      isolationMode: 'worktree',
+      commitPolicy: 'local_only_guarded',
+      sensitiveApprovalPolicy: 'inherit_strict',
+      triggerType: 'schedule',
+      cadence: { kind: 'clock', hour: 18, minute: 0, weekdays: [2, 3, 4, 5, 6] },
+      precheckCommand: null,
+      precheckExpect: 'nonzero',
+      outputActions: ['notify_desktop'],
+      linkedSkillRefs: ['workspace:odd-workflow'],
+    });
+
+    // 3. Daily Safe Commits preset + toggle curated clean-diff-audit skill chip
+    fireEvent.click(screen.getAllByRole('button', { name: /New routine/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Daily Safe Commits/i }));
+    const cleanDiffChip = screen.getByRole('button', { name: /clean-diff-audit/i });
+    expect(cleanDiffChip).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(cleanDiffChip);
+    expect(cleanDiffChip).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(createPayloads.length).toBe(3);
+    });
+    expect(createPayloads[2].draft).toMatchObject({
+      name: 'Daily Safe Commits',
+      routineMode: 'safe_background',
+      backgroundPreset: 'daily_commits',
+      permissionMode: 'auto',
+      isolationMode: 'none',
+      commitPolicy: 'local_only_guarded',
+      sensitiveApprovalPolicy: 'inherit_strict',
+      triggerType: 'schedule',
+      cadence: { kind: 'clock', hour: 18, minute: 30, weekdays: [2, 3, 4, 5, 6] },
+      precheckCommand: 'git status --porcelain',
+      precheckExpect: 'nonzero',
+      outputActions: ['notify_desktop'],
+      linkedSkillRefs: ['global:clean-diff-audit'],
+    });
+  });
+
+  it('renders Safe BG, Worktree, skill count, Waiting Approval badges and Open Approval Dot CTA in RoutineCard and RoutineRunHistoryDrawer', async () => {
+    const dispatchedEvents: CustomEvent[] = [];
+    const listener = (ev: Event) => {
+      dispatchedEvents.push(ev as CustomEvent);
+    };
+    window.addEventListener('kite:open-agent-inspector', listener);
+
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        return {
+          schemaVersion: 1,
+          routines: [
+            {
+              id: 'r-safe-bg',
+              agentId: 'agent-1',
+              name: 'Daily Safe Commits',
+              prompt: 'Group safe commits',
+              cadence: { kind: 'clock', hour: 18, minute: 30, weekdays: [2, 3, 4, 5, 6] },
+              enabled: true,
+              author: 'builder',
+              workspaceId: 'ws-1',
+              createdAtUnixMs: 1000,
+              nextRunAtUnixMs: Date.now() + 60000,
+              lastRunAtUnixMs: Date.now() - 2000,
+              lastRunThreadId: null,
+              lastError: null,
+              triggerType: 'schedule',
+              routineMode: 'safe_background',
+              backgroundPreset: 'daily_commits',
+              isolationMode: 'worktree',
+              linkedSkillRefs: ['global:clean-diff-audit'],
+              commitPolicy: 'local_only_guarded',
+              sensitiveApprovalPolicy: 'inherit_strict',
+              lastRunStatus: 'waiting_approval',
+              pendingApprovalItemId: 'item-approval-42',
+            },
+          ],
+          agentRevisions: [{ agentId: 'agent-1', revision: 'a'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            purpose: 'Review diffs',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+        ];
+      }
+      if (cmd === 'list_routine_runs') {
+        if (args?.routineId === 'r-safe-bg') {
+          return {
+            runs: [
+              {
+                runId: 'run-wait-1',
+                routineId: 'r-safe-bg',
+                agentId: 'agent-1',
+                triggerKind: 'clock',
+                status: 'waiting_approval',
+                startedAtUnixMs: Date.now() - 5000,
+                finishedAtUnixMs: null,
+                threadId: null,
+                summary: 'Quarantined Swarm edit awaiting approval dot.',
+                changedFilesCount: 2,
+                retryAttempt: 0,
+                error: null,
+                worktreeBranch: 'auto/routine-daily-commits-123',
+                commitSha: 'abcdef1234567890',
+                approvalItemId: 'item-approval-42',
+              },
+            ],
+          };
+        }
+        return { runs: [] };
+      }
+      return null;
+    });
+
+    try {
+      render(<RoutinesView />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Daily Safe Commits')).toBeInTheDocument();
+        expect(screen.getByText('Safe BG')).toBeInTheDocument();
+        expect(screen.getByText('Worktree')).toBeInTheDocument();
+        expect(screen.getByText('1 skill')).toBeInTheDocument();
+        expect(screen.getByText('Waiting Approval')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Open Approval Dot for Daily Safe Commits/i }));
+      expect(dispatchedEvents.length).toBe(1);
+      expect(dispatchedEvents[0].detail).toEqual({
+        agentId: 'agent-1',
+        tab: 'items',
+        itemId: 'item-approval-42',
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /History for Daily Safe Commits/i }));
+      await waitFor(() => {
+        expect(screen.getAllByText('Waiting approval').length).toBeGreaterThanOrEqual(2);
+        expect(screen.getByText('Branch: auto/routine-daily-commits-123')).toBeInTheDocument();
+        expect(screen.getByText('Commit: abcdef12')).toBeInTheDocument();
+      });
+
+      const drawerCtas = screen.getAllByRole('button', { name: /Open Approval Dot/i });
+      fireEvent.click(drawerCtas[drawerCtas.length - 1]);
+      expect(dispatchedEvents.length).toBe(2);
+      expect(dispatchedEvents[1].detail).toEqual({
+        agentId: 'agent-1',
+        tab: 'items',
+        itemId: 'item-approval-42',
+      });
+    } finally {
+      window.removeEventListener('kite:open-agent-inspector', listener);
+    }
+  });
+
+  it('normalizes cron and on_session_open triggers in filters and edit drawer, unlocks preset isolation, and clears safe background fields when switching to standard', async () => {
+    const updatePayloads: any[] = [];
+    const createPayloads: any[] = [];
+
+    const mockRoutines = [
+      {
+        id: 'r-cron-1',
+        agentId: 'agent-1',
+        name: 'Cron Audit',
+        prompt: 'Check repo on cron',
+        cadence: { kind: 'cron', expr: '0 9 * * 1-5' },
+        enabled: true,
+        author: 'builder',
+        workspaceId: 'ws-1',
+        createdAtUnixMs: 1000,
+        nextRunAtUnixMs: Date.now() + 60000,
+        lastRunAtUnixMs: null,
+        lastRunThreadId: null,
+        lastError: null,
+        triggerType: 'cron',
+        routineMode: 'safe_background',
+        backgroundPreset: 'daily_commits',
+        isolationMode: 'none',
+        commitPolicy: 'local_only_guarded',
+        linkedSkillRefs: ['global:clean-diff-audit'],
+      },
+      {
+        id: 'r-session-1',
+        agentId: 'agent-1',
+        name: 'Startup Brief',
+        prompt: 'Summarize workspace on startup',
+        cadence: { kind: 'on_session_open' },
+        enabled: true,
+        author: 'builder',
+        workspaceId: 'ws-1',
+        createdAtUnixMs: 2000,
+        nextRunAtUnixMs: Date.now() + 120000,
+        lastRunAtUnixMs: null,
+        lastRunThreadId: null,
+        lastError: null,
+        triggerType: 'on_session_open',
+        routineMode: 'look_around',
+      },
+    ];
+
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        return {
+          schemaVersion: 1,
+          routines: mockRoutines,
+          agentRevisions: [{ agentId: 'agent-1', revision: 'a'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            purpose: 'Review diffs',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+        ];
+      }
+      if (cmd === 'list_routine_runs') {
+        return { runs: [] };
+      }
+      if (cmd === 'update_routine') {
+        updatePayloads.push(args);
+        return {
+          schemaVersion: 1,
+          routines: mockRoutines,
+          agentRevisions: [{ agentId: 'agent-1', revision: 'b'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'create_routine') {
+        createPayloads.push(args);
+        return {
+          schemaVersion: 1,
+          routines: mockRoutines,
+          agentRevisions: [{ agentId: 'agent-1', revision: 'c'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      return null;
+    });
+
+    render(<RoutinesView workspaceId="ws-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Cron Audit')).toBeInTheDocument();
+      expect(screen.getByText('Startup Brief')).toBeInTheDocument();
+    });
+
+    // Schedule filter includes triggerType === 'cron'
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+    expect(screen.getByText('Cron Audit')).toBeInTheDocument();
+    expect(screen.queryByText('Startup Brief')).toBeNull();
+
+    // Event filter includes triggerType === 'on_session_open'
+    fireEvent.click(screen.getByRole('button', { name: 'Event' }));
+    expect(screen.getByText('Startup Brief')).toBeInTheDocument();
+    expect(screen.queryByText('Cron Audit')).toBeNull();
+
+    // Edit Cron routine -> Schedule / Cron controls + UTC Cron Expression stay visible; can unlock preset or switch to Standard
+    fireEvent.click(screen.getByRole('button', { name: 'All Triggers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Cron Audit' }));
+
+    const cronInput = screen.getByLabelText(/UTC Cron Expression/i) as HTMLInputElement;
+    expect(cronInput.value).toBe('0 9 * * 1-5');
+
+    // Preset starts locked to none, then Switch to Custom unlocks Isolated Worktree
+    expect(screen.getByRole('button', { name: 'Isolated Worktree' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Custom' }));
+    expect(screen.getByRole('button', { name: 'Isolated Worktree' })).not.toBeDisabled();
+
+    // Switch routine mode from safe_background to standard -> explicit null/none/[] payload clears sticky DB fields
+    fireEvent.click(screen.getByRole('button', { name: 'Standard' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+
+    await waitFor(() => {
+      expect(updatePayloads.length).toBe(1);
+    });
+    expect(updatePayloads[0].update).toMatchObject({
+      routineMode: 'standard',
+      backgroundPreset: null,
+      isolationMode: 'none',
+      commitPolicy: 'none',
+      linkedSkillRefs: [],
+      cadence: { kind: 'cron', expr: '0 9 * * 1-5' },
+    });
+
+    // Edit on_session_open routine -> shows read-only 4-hour cooldown note instead of editable debounce input
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Startup Brief' }));
+    expect(screen.getByRole('note', { name: /Session open cooldown/i })).toHaveTextContent(/4-hour cooldown/i);
+    expect(screen.queryByLabelText('Event Debounce Seconds')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Create a new on_session_open routine via Event tab + SelectMenu
+    fireEvent.click(screen.getAllByRole('button', { name: /New routine/i })[0]);
+    fireEvent.change(screen.getByLabelText(/Routine Name/i), { target: { value: 'Session Startup Check' } });
+    fireEvent.change(screen.getByLabelText(/Instructions Prompt/i), {
+      target: { value: 'Check pending items on startup' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Repo Event' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Routine Event Kind' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Session open/i }));
+
+    expect(screen.getByRole('note', { name: /Session open cooldown/i })).toHaveTextContent(/4-hour cooldown/i);
+    expect(screen.queryByLabelText('Event Debounce Seconds')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(createPayloads.length).toBe(1);
+    });
+    expect(createPayloads[0].draft).toMatchObject({
+      name: 'Session Startup Check',
+      triggerType: 'event',
+      cadence: { kind: 'on_session_open' },
+      routineMode: 'standard',
+      backgroundPreset: null,
+      isolationMode: 'none',
+      commitPolicy: 'none',
+      linkedSkillRefs: [],
+    });
+  });
+
+  it('renders Precheck (!0), preserves precheckExpect and daily_commits/commit_safety locks on edit, and clears notifyTeammateId when unchecked', async () => {
+    const updatePayloads: any[] = [];
+    const mockRoutines = [
+      {
+        id: 'r-ref-cleanup',
+        agentId: 'agent-1',
+        name: 'Reference Cleanup (Skills)',
+        prompt: 'Sweep stale references in worktree',
+        cadence: { kind: 'clock', hour: 18, minute: 0, weekdays: [2, 3, 4, 5, 6] },
+        enabled: true,
+        author: 'builder',
+        workspaceId: 'ws-1',
+        createdAtUnixMs: 1000,
+        nextRunAtUnixMs: Date.now() + 60000,
+        lastRunAtUnixMs: null,
+        lastRunThreadId: null,
+        lastError: null,
+        triggerType: 'schedule',
+        routineMode: 'safe_background',
+        backgroundPreset: 'reference_cleanup',
+        isolationMode: 'worktree',
+        commitPolicy: 'local_only_guarded',
+        sensitiveApprovalPolicy: 'inherit_strict',
+        precheckCommand: 'git diff --name-only',
+        precheckExpect: 'nonzero',
+        outputActions: ['notify_desktop', 'notify_teammate'],
+        notifyTeammateId: 'agent-2',
+      },
+      {
+        id: 'r-daily-commits',
+        agentId: 'agent-1',
+        name: 'Daily Safe Commits',
+        prompt: 'Group safe local commits',
+        cadence: { kind: 'clock', hour: 18, minute: 30, weekdays: [2, 3, 4, 5, 6] },
+        enabled: true,
+        author: 'builder',
+        workspaceId: 'ws-1',
+        createdAtUnixMs: 2000,
+        nextRunAtUnixMs: Date.now() + 120000,
+        lastRunAtUnixMs: null,
+        lastRunThreadId: null,
+        lastError: null,
+        triggerType: 'schedule',
+        routineMode: 'safe_background',
+        backgroundPreset: 'daily_commits',
+        isolationMode: 'none',
+        commitPolicy: 'local_only_guarded',
+        sensitiveApprovalPolicy: 'inherit_strict',
+        precheckCommand: 'git status --porcelain',
+        precheckExpect: 'nonzero',
+        outputActions: ['notify_desktop'],
+      },
+      {
+        id: 'r-commit-safety',
+        agentId: 'agent-1',
+        name: 'Commit Security Audit',
+        prompt: 'Audit latest commit delta',
+        cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+        enabled: true,
+        author: 'builder',
+        workspaceId: 'ws-1',
+        createdAtUnixMs: 3000,
+        nextRunAtUnixMs: Date.now() + 180000,
+        lastRunAtUnixMs: null,
+        lastRunThreadId: null,
+        lastError: null,
+        triggerType: 'event',
+        routineMode: 'safe_background',
+        backgroundPreset: 'commit_safety',
+        isolationMode: 'none',
+        commitPolicy: 'none',
+        sensitiveApprovalPolicy: 'inherit_strict',
+        precheckCommand: 'git status --porcelain',
+        precheckExpect: 'nonzero',
+        outputActions: ['notify_desktop'],
+      },
+    ];
+
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        return {
+          schemaVersion: 1,
+          routines: mockRoutines,
+          agentRevisions: [{ agentId: 'agent-1', revision: 'a'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            purpose: 'Review diffs',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+          {
+            id: 'agent-2',
+            name: 'Coordinator',
+            engine: 'antigravity',
+            purpose: 'Coordinate follow-ups',
+            createdAtUnixMs: 2000,
+            pinned: false,
+            order: 1,
+          },
+        ];
+      }
+      if (cmd === 'list_routine_runs') {
+        return { runs: [] };
+      }
+      if (cmd === 'update_routine') {
+        updatePayloads.push(args);
+        return {
+          schemaVersion: 1,
+          routines: mockRoutines,
+          agentRevisions: [{ agentId: 'agent-1', revision: 'b'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      return null;
+    });
+
+    render(<RoutinesView workspaceId="ws-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Reference Cleanup (Skills)')).toBeInTheDocument();
+      expect(screen.getByText('Daily Safe Commits')).toBeInTheDocument();
+      expect(screen.getByText('Commit Security Audit')).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('Precheck (!0)')).toHaveLength(3);
+
+    // 1. Edit reference_cleanup: preserves precheckExpect='nonzero' and clears notifyTeammateId when unchecked
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Reference Cleanup (Skills)' }));
+    const nonzeroBtn = screen.getByRole('button', { name: 'Non-zero = Run' });
+    const zeroBtn = screen.getByRole('button', { name: 'Exit 0 = Run' });
+    expect(nonzeroBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(zeroBtn).toHaveAttribute('aria-pressed', 'false');
+
+    const notifyTeammateCheckbox = screen.getByRole('checkbox', { name: /Notify teammate/i });
+    expect(notifyTeammateCheckbox).toBeChecked();
+    fireEvent.click(notifyTeammateCheckbox);
+    expect(notifyTeammateCheckbox).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+    await waitFor(() => {
+      expect(updatePayloads.length).toBe(1);
+    });
+    expect(updatePayloads[0].update).toMatchObject({
+      backgroundPreset: 'reference_cleanup',
+      isolationMode: 'worktree',
+      commitPolicy: 'local_only_guarded',
+      precheckExpect: 'nonzero',
+      notifyTeammateId: null,
+      outputActions: ['notify_desktop'],
+    });
+
+    // Toggle precheckExpect to 'zero' on edit and submit
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Reference Cleanup (Skills)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Exit 0 = Run' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+    await waitFor(() => {
+      expect(updatePayloads.length).toBe(2);
+    });
+    expect(updatePayloads[1].update.precheckExpect).toBe('zero');
+
+    // 2. Edit daily_commits: Working Tree (Guarded) active, Isolated Worktree disabled, preserves precheckExpect='nonzero'
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Daily Safe Commits' }));
+    expect(screen.getByRole('button', { name: 'Working Tree (Guarded)' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Isolated Worktree' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Guarded local commits/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Non-zero = Run' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+    await waitFor(() => {
+      expect(updatePayloads.length).toBe(3);
+    });
+    expect(updatePayloads[2].update).toMatchObject({
+      backgroundPreset: 'daily_commits',
+      isolationMode: 'none',
+      commitPolicy: 'local_only_guarded',
+      precheckExpect: 'nonzero',
+    });
+
+    // 3. Edit commit_safety: Read-Only Audit active, worktree & guarded commits locked, preserves precheckExpect='nonzero'
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Commit Security Audit' }));
+    expect(screen.getByRole('button', { name: 'Read-Only Audit' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Isolated Worktree' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Audit only \(no commits\)/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /Guarded local commits/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Non-zero = Run' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+    await waitFor(() => {
+      expect(updatePayloads.length).toBe(4);
+    });
+    expect(updatePayloads[3].update).toMatchObject({
+      backgroundPreset: 'commit_safety',
+      isolationMode: 'none',
+      commitPolicy: 'none',
+      precheckExpect: 'nonzero',
+    });
+  });
+
+  it('switches RoutinesView header, filters, and card badges live between en and es without reload', async () => {
+    render(<RoutinesView />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Commit Sanity Check')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Automated Routines')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'All Triggers' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actionable only' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /New routine/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Rutinas automatizadas')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Todos los disparadores' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Solo accionables' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Nueva rutina/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Automated Routines')).toBeInTheDocument();
   });
 });

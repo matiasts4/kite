@@ -39,29 +39,41 @@ describe('ZedOrb — Interactive Multi-Mode Living Figures & Low-Resource Pacing
     vi.clearAllMocks();
   });
 
-  it('supports all 8 volumetric interactive figure modes and maps legacy figure IDs cleanly', () => {
+  it('supports all 8 replacement non-spherical persona figures and migrates retired sphere IDs cleanly', () => {
     expect(ZED_FIGURE_OPTIONS.map((o) => o.id)).toEqual([
-      'plasma-orb',
-      'ferrofluid',
-      'frosted-sphere',
-      'eclipse-halo',
-      'silk-wave',
-      'crystal-prism',
-      'orbital-gyro',
-      'chromatic-pearl',
+      'argos-emblem',
+      'optical-aperture',
+      'dot-matrix',
+      'radial-scope',
+      'particle-swarm',
+      'acoustic-ribbons',
+      'ink-flux',
+      'visor-monolith',
     ]);
-    expect(sanitizeZedFigure('theme-sync')).toBe('plasma-orb');
-    expect(sanitizeZedFigure('aurora-ring')).toBe('orbital-gyro');
-    expect(sanitizeZedFigure('acoustic-pulse')).toBe('silk-wave');
-    expect(sanitizeZedFigure('kinetic-ring')).toBe('orbital-gyro');
-    expect(sanitizeZedFigure('kite-crest')).toBe('crystal-prism');
-    expect(sanitizeZedFigure('pixel-companion')).toBe('ferrofluid');
-    expect(sanitizeZedFigure('editorial-botanical')).toBe('frosted-sphere');
-    expect(sanitizeZedFigure('unknown')).toBe('plasma-orb');
+    // Retired sphere modes migrate cleanly
+    expect(sanitizeZedFigure('plasma-orb')).toBe('argos-emblem');
+    expect(sanitizeZedFigure('ferrofluid')).toBe('ink-flux');
+    expect(sanitizeZedFigure('frosted-sphere')).toBe('visor-monolith');
+    expect(sanitizeZedFigure('eclipse-halo')).toBe('optical-aperture');
+    expect(sanitizeZedFigure('silk-wave')).toBe('acoustic-ribbons');
+    expect(sanitizeZedFigure('crystal-prism')).toBe('argos-emblem');
+    expect(sanitizeZedFigure('orbital-gyro')).toBe('radial-scope');
+    expect(sanitizeZedFigure('chromatic-pearl')).toBe('particle-swarm');
+    // Older legacy IDs migrate cleanly
+    expect(sanitizeZedFigure('theme-sync')).toBe('argos-emblem');
+    expect(sanitizeZedFigure('aurora-ring')).toBe('radial-scope');
+    expect(sanitizeZedFigure('acoustic-pulse')).toBe('acoustic-ribbons');
+    expect(sanitizeZedFigure('kinetic-ring')).toBe('radial-scope');
+    expect(sanitizeZedFigure('kite-crest')).toBe('argos-emblem');
+    expect(sanitizeZedFigure('pixel-companion')).toBe('dot-matrix');
+    expect(sanitizeZedFigure('editorial-botanical')).toBe('ink-flux');
+    expect(sanitizeZedFigure('unknown')).toBe('argos-emblem');
 
-    const { rerender } = render(<ZedOrb figure="plasma-orb" size={72} state="connected" />);
-    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'plasma-orb');
+    const { rerender, container } = render(<ZedOrb figure="argos-emblem" size={72} state="connected" />);
+    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'argos-emblem');
     expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-shader-mode', '0');
+    expect(container.querySelector('.argos-emblem')).not.toBeNull();
+    expect(container.querySelector('canvas')).toBeNull();
 
     for (const opt of ZED_FIGURE_OPTIONS) {
       rerender(<ZedOrb figure={opt.id} size={72} state="listening" />);
@@ -80,13 +92,13 @@ describe('ZedOrb — Interactive Multi-Mode Living Figures & Low-Resource Pacing
       return calls[calls.length - 1]?.[0];
     };
 
-    const { rerender } = render(<ZedOrb figure="ferrofluid" size={72} state="connected" />);
+    const { rerender } = render(<ZedOrb figure="optical-aperture" size={72} state="connected" />);
     expect(rafSpy).not.toHaveBeenCalled();
     expect(orbRendererSpies.render).toHaveBeenCalled();
     expect(lastRenderParams()?.mode).toBe(1);
 
-    rerender(<ZedOrb figure="crystal-prism" size={72} state="thinking" />);
-    expect(lastRenderParams()?.mode).toBe(5);
+    rerender(<ZedOrb figure="visor-monolith" size={72} state="thinking" />);
+    expect(lastRenderParams()?.mode).toBe(7);
     expect(lastRenderParams()?.thinking).toBe(1);
     rafSpy.mockRestore();
   });
@@ -99,13 +111,13 @@ describe('ZedOrb — Interactive Multi-Mode Living Figures & Low-Resource Pacing
     });
 
     try {
-      const { rerender } = render(<ZedOrb figure="plasma-orb" size={72} state="idle" />);
+      const { rerender } = render(<ZedOrb figure="dot-matrix" size={72} state="idle" />);
       // Renders one crisp static frame on mount without scheduling a continuous RAF loop
       expect(orbRendererSpies.render).toHaveBeenCalledTimes(1);
       expect(rafSpy).toHaveBeenCalledTimes(0);
 
       // Entering an active voice state wakes the RAF loop immediately
-      rerender(<ZedOrb figure="plasma-orb" size={72} state="thinking" />);
+      rerender(<ZedOrb figure="dot-matrix" size={72} state="thinking" />);
       expect(rafSpy).toHaveBeenCalledTimes(1);
       expect(rafCallback).not.toBeNull();
       rafCallback!(performance.now() + 32);
@@ -113,7 +125,7 @@ describe('ZedOrb — Interactive Multi-Mode Living Figures & Low-Resource Pacing
       expect(rafSpy).toHaveBeenCalledTimes(2);
 
       // Returning to calm idle stops scheduling new RAF frames after rendering the settled frame
-      rerender(<ZedOrb figure="plasma-orb" size={72} state="idle" />);
+      rerender(<ZedOrb figure="dot-matrix" size={72} state="idle" />);
       const rafCountBeforeSettle = rafSpy.mock.calls.length;
       rafCallback!(performance.now() + 64);
       expect(rafSpy).toHaveBeenCalledTimes(rafCountBeforeSettle);
@@ -144,7 +156,7 @@ describe('ZedOrb — Interactive Multi-Mode Living Figures & Low-Resource Pacing
       const hostRef = React.useRef<HTMLDivElement | null>(null);
       return (
         <div ref={hostRef} data-testid="orb-host">
-          <ZedOrb figure="orbital-gyro" size={72} state="connected" pointerTargetRef={hostRef} />
+          <ZedOrb figure="radial-scope" size={72} state="connected" pointerTargetRef={hostRef} />
         </div>
       );
     };
@@ -173,7 +185,7 @@ describe('ZedOrb — Interactive Multi-Mode Living Figures & Low-Resource Pacing
       const calls = orbRendererSpies.render.mock.calls;
       const lastCall = calls[calls.length - 1]?.[0];
       expect(lastCall).toBeDefined();
-      expect(lastCall?.mode).toBe(6);
+      expect(lastCall?.mode).toBe(3);
       expect(lastCall?.hover).toBeGreaterThan(0);
       expect(lastCall?.tiltX).toBeGreaterThan(0);
       expect(lastCall?.ripple).toBeGreaterThan(0);

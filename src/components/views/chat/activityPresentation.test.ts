@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetAppLocaleForTests } from '../../../lib/i18n';
 import {
   activityIconKind,
   activityTraceLabel,
@@ -23,6 +24,14 @@ import {
 function item(partial: ActivityItem): ActivityItem {
   return partial;
 }
+
+beforeEach(() => {
+  resetAppLocaleForTests('en');
+});
+
+afterEach(() => {
+  resetAppLocaleForTests();
+});
 
 describe('working line', () => {
   it('reads Working · plus a live timer when the turn has a start', () => {
@@ -412,5 +421,17 @@ describe('tool labels', () => {
         }),
       ),
     ).toBe('Working');
+  });
+
+  it('localizes activity labels cleanly when locale is es', () => {
+    expect(workingLine(1_000, 4_200, 'es')).toBe('Trabajando · 3s');
+    expect(workingLine(null, 5_000, 'es')).toBe('Trabajando…');
+    expect(compactingForLine(1_000, 126_000, 'es')).toBe('Compactando · 2m 5s');
+    expect(approvalWaitLabel('Bash', 'bash', 'es')).toBe('Esperando aprobación · Bash');
+    expect(workedForLine(4.2, 'es')).toBe('Trabajó durante 4.2s');
+    expect(interruptedTurnLine(null, 'es')).toBe('Detuviste esta respuesta');
+    expect(commandStatusLabel(item({ kind: 'command', command: 'git status', status: 'completed' }), 'es')).toBe('Ejecutó git');
+    expect(summarizeWorkBurst([item({ kind: 'command', command: 'git status' })], 'es')).toBe('Ejecutó 1 comando');
+    expect(splitTraceLabel('Leyó src/main.ts')).toEqual({ verb: 'Leyó', target: 'src/main.ts' });
   });
 });

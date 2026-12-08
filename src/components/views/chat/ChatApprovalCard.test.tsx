@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import { ChatApprovalCard } from './ChatApprovalCard';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ChatApprovalCard, ChatApprovalSlimBar } from './ChatApprovalCard';
 import type { ApprovalRequest } from './types';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const DIFF_DETAIL = [
   'diff --git a/src/example.ts b/src/example.ts',
@@ -28,9 +29,13 @@ function makeApproval(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest
 }
 
 describe('ChatApprovalCard', () => {
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders unified diff approval detail with a single line-number gutter via @pierre/diffs', async () => {
     const { container } = render(
-      <ChatApprovalCard approval={makeApproval()} onDecision={vi.fn()} />
+      <ChatApprovalCard approval={makeApproval()} onDecision={vi.fn()} />,
     );
 
     expect(screen.queryByTestId('chat-approval-detail')).not.toBeInTheDocument();
@@ -54,7 +59,7 @@ describe('ChatApprovalCard', () => {
           detail: 'Append onboarding instructions to README.md',
         })}
         onDecision={vi.fn()}
-      />
+      />,
     );
 
     const rawDetail = screen.getByTestId('chat-approval-detail');
@@ -63,13 +68,157 @@ describe('ChatApprovalCard', () => {
     expect(screen.queryByText('No changes in this diff.')).not.toBeInTheDocument();
   });
 
-  it('renders Always allow button and dispatches alwaysAllow decision', () => {
+  it('opens split scope menu and dispatches allowOnce, allowForSession, alwaysAllow, deny, and denyAndStop', () => {
     const onDecision = vi.fn();
     render(<ChatApprovalCard approval={makeApproval()} onDecision={onDecision} />);
 
-    const alwaysAllowBtn = screen.getByRole('button', { name: 'Always allow' });
-    expect(alwaysAllowBtn).toBeInTheDocument();
-    alwaysAllowBtn.click();
-    expect(onDecision).toHaveBeenCalledWith('alwaysAllow', 'req-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    expect(onDecision).toHaveBeenLastCalledWith('allowOnce', 'req-1');
+
+    fireEvent.click(screen.getByTestId('chat-approval-scope-trigger'));
+    expect(screen.getByTestId('chat-approval-scope-menu')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /Always allow/i }));
+    expect(onDecision).toHaveBeenLastCalledWith('alwaysAllow', 'req-1');
+    expect(screen.queryByTestId('chat-approval-scope-menu')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('chat-approval-scope-trigger'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Allow for session/i }));
+    expect(onDecision).toHaveBeenLastCalledWith('allowForSession', 'req-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    expect(onDecision).toHaveBeenLastCalledWith('deny', 'req-1');
+
+    fireEvent.click(screen.getByRole('button', { name: /Deny & stop/i }));
+    expect(onDecision).toHaveBeenLastCalledWith('denyAndStop', 'req-1');
+  });
+
+  it('starts compact in docked mode with 1-line preview and supports minimize/expand plus placement switch', () => {
+    const onChangePlacement = vi.fn();
+    render(
+      <ChatApprovalCard
+        approval={makeApproval({
+          toolName: 'shell',
+          title: 'Run cargo check',
+          detail: 'cargo check --manifest-path src-tauri/Cargo.toml',
+          risk: 'command',
+        })}
+        variant="docked"
+        placement="docked"
+        onChangePlacement={onChangePlacement}
+        onDecision={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('chat-approval-detail')).not.toBeInTheDocument();
+    const preview = screen.getByTestId('chat-approval-detail-preview');
+    expect(preview).toHaveTextContent('cargo check --manifest-path src-tauri/Cargo.toml');
+
+    fireEvent.click(preview);
+    expect(screen.getByTestId('chat-approval-detail')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    expect(onChangePlacement).toHaveBeenCalledWith('inline');
+
+    fireEvent.click(screen.getByTestId('chat-approval-minimize'));
+    expect(screen.getByTestId('chat-approval-minimized')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-approval-card')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('chat-approval-expand'));
+    expect(screen.getByTestId('chat-approval-card')).toBeInTheDocument();
+  });
+
+  it('renders sensitiveGate module pills and restricts scope menu to single approval', () => {
+    const onDecision = vi.fn();
+    render(
+      <ChatApprovalCard
+        approval={makeApproval({
+          title: 'Edit Swarm coordinator',
+          sensitiveGate: {
+            matchedModules: ['Swarm', 'Chat'],
+            reason: 'Protected module edit',
+          },
+        })}
+        onDecision={onDecision}
+      />,
+    );
+
+    expect(screen.getByText('Sensitive gate')).toBeInTheDocument();
+    expect(screen.getByText('Sensitive: Swarm')).toBeInTheDocument();
+    expect(screen.getByText('Sensitive: Chat')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-approval-scope-trigger')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }));
+    expect(onDecision).toHaveBeenCalledWith('allowOnce', 'req-1');
+  });
+
+  it('keeps Approve once label consistent when sensitive approval is minimized in docked mode and restores focus on Escape', () => {
+    const onDecision = vi.fn();
+    const { rerender } = render(
+      <ChatApprovalCard
+        approval={makeApproval({
+          title: 'Edit Swarm coordinator',
+          sensitiveGate: { matchedModules: ['Swarm'] },
+        })}
+        variant="docked"
+        onDecision={onDecision}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('chat-approval-minimize'));
+    expect(screen.getByTestId('chat-approval-minimized')).toHaveTextContent('Approve once');
+
+    rerender(<ChatApprovalCard approval={makeApproval()} onDecision={onDecision} />);
+    const trigger = screen.getByTestId('chat-approval-scope-trigger');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('chat-approval-scope-menu')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(document.activeElement).toHaveAttribute('role', 'menuitem');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('chat-approval-scope-menu')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('renders ChatApprovalSlimBar with quick Allow, Deny, and Jump to card controls', () => {
+    const onDecision = vi.fn();
+    const onJump = vi.fn();
+    render(
+      <ChatApprovalSlimBar
+        approval={makeApproval({ title: 'Run database migration' })}
+        onDecision={onDecision}
+        onJumpToCard={onJump}
+      />,
+    );
+
+    expect(screen.getByTestId('chat-approval-slim-bar')).toHaveTextContent('Run database migration');
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    expect(onDecision).toHaveBeenLastCalledWith('allowOnce', 'req-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    expect(onDecision).toHaveBeenLastCalledWith('deny', 'req-1');
+
+    fireEvent.click(screen.getByTestId('chat-approval-slim-jump'));
+    expect(onJump).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches live between English and Spanish labels', () => {
+    render(<ChatApprovalCard approval={makeApproval()} onDecision={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny & stop' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Permitir' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rechazar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rechazar y detener' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
   });
 });

@@ -565,7 +565,7 @@
   padding: 1px 5px;
   border-radius: var(--vl-radius-xs);
   border: 1px solid var(--block-stroke);
-  background: var(--pane);
+  background: var(--chip-fill);
   color: var(--text-secondary);
   font-size: var(--text-badge, 10px);
   font-weight: var(--weight-semibold, 600);

@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { useMessages } from '../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
 import {
   ACCESSORIES,
   ACCESSORY_NAMES,
@@ -88,6 +90,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   onUpdateAvatar,
   onResetAvatar,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   const [isCustomizingAvatar, setIsCustomizingAvatar] = useState<boolean>(false);
   const [previewState, setPreviewState] = useState<AvatarState>('idle');
   const [previewMood, setPreviewMood] = useState<AvatarMood>('idle');
@@ -146,22 +149,27 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     setPokeSeq((seq) => seq + 1);
   };
 
+  const getFormLabel = (form: typeof FORMS[number]) => t(`avatarForm_${form}`);
+  const getEyeLabel = (eye: typeof EYES[number]) => t(`avatarEye_${eye}`);
+  const getAuraLabel = (aura: AvatarAura) => t(`avatarAura_${aura}`);
+  const getAccessoryLabel = (accessory: AvatarAccessory) => t(`avatarAcc_${accessory}`);
+
   const summaryTitle =
     customAvatar === null
-      ? 'Generated'
-      : `${FORM_NAMES[derivedAvatar.form]} · ${EYE_NAMES[derivedAvatar.eyes]}`;
+      ? t('avatarGeneratedTitle')
+      : `${getFormLabel(derivedAvatar.form)} · ${getEyeLabel(derivedAvatar.eyes)}`;
 
   return (
     <fieldset className="form-field agent-face-picker agent-setting-group">
-      <legend className="agent-setting-label">Face</legend>
+      <legend className="agent-setting-label">{t('avatarLegend')}</legend>
       <div className="agent-face-picker__summary">
         <AgentAvatar id={effectiveId} choice={customAvatar} size={44} variant="card" interactive />
         <div className="agent-face-picker__copy">
           <strong>{summaryTitle}</strong>
           <small>
             {customAvatar === null
-              ? "Made from this agent's id — it never changes on its own."
-              : 'Yours. Reset to go back to the generated one.'}
+              ? t('avatarGeneratedDesc')
+              : t('avatarCustomDesc')}
           </small>
         </div>
         <button
@@ -171,7 +179,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
           onClick={() => setIsCustomizingAvatar((prev) => !prev)}
           disabled={saving}
         >
-          {isCustomizingAvatar ? 'Done' : 'Customize'}
+          {isCustomizingAvatar ? t('avatarDoneBtn') : t('avatarCustomizeBtn')}
         </button>
       </div>
 
@@ -179,7 +187,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
         <div className="agent-face-picker__controls">
           <div className="ap-studio__stage">
             <div className="ap-studio__toolbar">
-              <div className="ap-state-bar" role="group" aria-label="Preview state">
+              <div className="ap-state-bar" role="group" aria-label={t('avatarPreviewStateAria')}>
                 <button
                   type="button"
                   aria-pressed={previewState === 'idle' && previewMood === 'idle'}
@@ -188,7 +196,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                   }`}
                   onClick={() => handlePreviewState('idle')}
                 >
-                  Idle
+                  {t('avatarStateIdle')}
                 </button>
                 <button
                   type="button"
@@ -198,7 +206,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                   }`}
                   onClick={() => handlePreviewState('running')}
                 >
-                  Working
+                  {t('avatarStateWorking')}
                 </button>
                 <button
                   type="button"
@@ -208,14 +216,14 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                   }`}
                   onClick={() => handlePreviewState('needsYou')}
                 >
-                  Alert
+                  {t('avatarStateAlert')}
                 </button>
                 <button
                   type="button"
                   className="ap-studio__pill-btn"
                   onClick={handlePokePreview}
                 >
-                  Poke
+                  {t('avatarStatePoke')}
                 </button>
               </div>
             </div>
@@ -233,23 +241,24 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
               />
             </div>
 
-            <span className="ap-studio__hint">Move cursor around or click to poke</span>
+            <span className="ap-studio__hint">{t('avatarHint')}</span>
           </div>
 
           <div className="agent-face-picker__row">
-            <span className="agent-face-picker__row-label">Shape</span>
+            <span className="agent-face-picker__row-label">{t('avatarRowShape')}</span>
             <div className="agent-face-picker__options agent-face-picker__options--wrap">
               {FORMS.map((form) => {
                 const isSelected = derivedAvatar.form === form;
+                const label = getFormLabel(form);
                 return (
                   <button
                     key={form}
                     type="button"
-                    aria-label={FORM_NAMES[form]}
+                    aria-label={label}
                     aria-pressed={isSelected}
                     className={`agent-face-option ${isSelected ? 'agent-face-option--selected' : ''}`}
                     onClick={() => onUpdateAvatar({ ...derivedAvatar, form })}
-                    title={FORM_NAMES[form]}
+                    title={label}
                     disabled={saving}
                   >
                     <svg aria-hidden="true" width={20} height={20} viewBox="0 0 100 100">
@@ -262,7 +271,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
           </div>
 
           <div className="agent-face-picker__row">
-            <span className="agent-face-picker__row-label">Eyes</span>
+            <span className="agent-face-picker__row-label">{t('avatarRowEyes')}</span>
             <div className="agent-face-picker__options agent-face-picker__options--wrap">
               {EYES.map((eye) => {
                 const isSelected = derivedAvatar.eyes === eye;
@@ -277,7 +286,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                     onClick={() => onUpdateAvatar({ ...derivedAvatar, eyes: eye })}
                     disabled={saving}
                   >
-                    {EYE_NAMES[eye]}
+                    {getEyeLabel(eye)}
                   </button>
                 );
               })}
@@ -285,7 +294,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
           </div>
 
           <div className="agent-face-picker__row">
-            <span className="agent-face-picker__row-label">Accessory</span>
+            <span className="agent-face-picker__row-label">{t('avatarRowAccessory')}</span>
             <div className="agent-face-picker__options agent-face-picker__options--wrap">
               {ACCESSORIES.map((accessory) => {
                 const isSelected = activeAccessory === accessory;
@@ -300,7 +309,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                     onClick={() => onUpdateAvatar({ ...derivedAvatar, accessory })}
                     disabled={saving}
                   >
-                    {ACCESSORY_NAMES[accessory]}
+                    {getAccessoryLabel(accessory)}
                   </button>
                 );
               })}
@@ -308,7 +317,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
           </div>
 
           <div className="agent-face-picker__row">
-            <span className="agent-face-picker__row-label">Aura</span>
+            <span className="agent-face-picker__row-label">{t('avatarRowAura')}</span>
             <div className="agent-face-picker__options agent-face-picker__options--wrap">
               {AURAS.map((aura) => {
                 const isSelected = activeAura === aura;
@@ -323,7 +332,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                     onClick={() => onUpdateAvatar({ ...derivedAvatar, aura })}
                     disabled={saving}
                   >
-                    {AURA_NAMES[aura]}
+                    {getAuraLabel(aura)}
                   </button>
                 );
               })}
@@ -331,7 +340,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
           </div>
 
           <div className="agent-face-picker__row">
-            <span className="agent-face-picker__row-label">Colour</span>
+            <span className="agent-face-picker__row-label">{t('avatarRowColour')}</span>
             <div className="agent-face-picker__options agent-face-picker__options--wrap">
               {SWATCHES.map((color, idx) => {
                 const isSelected = derivedAvatar.swatch === idx;
@@ -339,7 +348,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                   <button
                     key={color}
                     type="button"
-                    aria-label={`Colour ${idx + 1}`}
+                    aria-label={t('avatarColourAria', { index: idx + 1 })}
                     aria-pressed={isSelected}
                     className={`agent-face-option ${isSelected ? 'agent-face-option--selected' : ''}`}
                     onClick={() => onUpdateAvatar({ ...derivedAvatar, swatch: idx })}
@@ -361,24 +370,24 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
               className="secondary-button action-button--row"
               onClick={handleShuffleAvatar}
               disabled={saving}
-              title="A different companion at random"
+              title={t('avatarShuffleTitle')}
             >
               <span aria-hidden="true" className="action-button__icon">
                 <DicesIcon size={14} />
               </span>
-              Shuffle
+              {t('avatarShuffleBtn')}
             </button>
             <button
               type="button"
               className="secondary-button action-button--row"
               disabled={saving || customAvatar === null}
               onClick={onResetAvatar}
-              title="Go back to the face generated from this agent's id"
+              title={t('avatarResetTitle')}
             >
               <span aria-hidden="true" className="action-button__icon">
                 <RotateCcwIcon size={14} />
               </span>
-              Reset
+              {t('reset')}
             </button>
           </div>
         </div>

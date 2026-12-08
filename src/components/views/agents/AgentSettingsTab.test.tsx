@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { AgentSettingsTab, type AgentSettingsDraft } from './AgentSettingsTab';
 import {
   AgentMcpSection,
@@ -28,7 +29,12 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests();
     vi.spyOn(ipc, 'invokeCommand').mockResolvedValue({ allServers: [] });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders connected plugins from usePluginConnections in the MCP list', () => {
@@ -388,6 +394,245 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
         screen.getByText(/Interactive agent chats are not stopped by this timer/i)
       ).toBeInTheDocument();
     });
+
+    it('includes campaign and subagents canonical tool families and updates their policy decisions', async () => {
+      const user = userEvent.setup();
+      let currentDraft: AgentSettingsDraft = {
+        ...defaultDraft,
+        toolPolicies: {},
+      };
+      const setSettingsDraft = vi.fn((updater) => {
+        currentDraft = typeof updater === 'function' ? updater(currentDraft) : updater;
+      });
+      const setSettingsDirty = vi.fn();
+
+      const { rerender } = render(
+        <AgentSettingsTab
+          agentId="agent-1"
+          settingsDraft={currentDraft}
+          setSettingsDraft={setSettingsDraft}
+          settingsDirty={false}
+          setSettingsDirty={setSettingsDirty}
+          onSaveSettings={vi.fn()}
+          onRevertSettings={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('Evolution Campaigns')).toBeInTheDocument();
+      expect(screen.getByText('Subagents & Delegation')).toBeInTheDocument();
+
+      const campaignGroup = screen.getByRole('group', { name: /Policy for campaign/i });
+      const subagentsGroup = screen.getByRole('group', { name: /Policy for subagents/i });
+      expect(campaignGroup.querySelector('button:nth-child(1)')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(subagentsGroup.querySelector('button:nth-child(1)')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+
+      await user.click(campaignGroup.querySelector('button:nth-child(2)') as HTMLButtonElement);
+      expect(setSettingsDirty).toHaveBeenCalledWith(true);
+      expect(currentDraft.toolPolicies?.campaign).toBe('ask');
+
+      await user.click(subagentsGroup.querySelector('button:nth-child(3)') as HTMLButtonElement);
+      expect(currentDraft.toolPolicies?.subagents).toBe('deny');
+
+      rerender(
+        <AgentSettingsTab
+          agentId="agent-1"
+          settingsDraft={currentDraft}
+          setSettingsDraft={setSettingsDraft}
+          settingsDirty={true}
+          setSettingsDirty={setSettingsDirty}
+          onSaveSettings={vi.fn()}
+          onRevertSettings={vi.fn()}
+        />
+      );
+
+      expect(
+        screen
+          .getByRole('group', { name: /Policy for campaign/i })
+          .querySelector('button:nth-child(2)')
+      ).toHaveAttribute('aria-pressed', 'true');
+      expect(
+        screen
+          .getByRole('group', { name: /Policy for subagents/i })
+          .querySelector('button:nth-child(3)')
+      ).toHaveAttribute('aria-pressed', 'true');
+    });
+  });
+
+  describe('Proactive Posture (S6)', () => {
+    it('hydrates posture, handles ArrowLeft/ArrowRight navigation, sends update_agent_profile with syncStarterRoutines, and rolls back on error', async () => {
+      const user = userEvent.setup();
+      const agentsChangedSpy = vi.fn();
+      const routinesChangedSpy = vi.fn();
+      window.addEventListener('kite:agents-changed', agentsChangedSpy);
+      window.addEventListener('kite:routines-changed', routinesChangedSpy);
+
+      let failNextUpdate = false;
+      const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+        if (cmd === 'load_agent_profile') {
+          return {
+            id: 'agent-1',
+            name: 'Research Agent',
+            engine: 'claude',
+            proactivePosture: 'on_demand',
+          };
+        }
+        if (cmd === 'update_agent_profile') {
+          if (failNextUpdate) {
+            throw new Error('Failed to persist posture');
+          }
+          return {};
+        }
+        return { allServers: [] };
+      });
+
+      let currentDraft: AgentSettingsDraft = { ...defaultDraft };
+      const setSettingsDraft = vi.fn((updater) => {
+        currentDraft = typeof updater === 'function' ? updater(currentDraft) : updater;
+      });
+      const setSettingsDirty = vi.fn();
+
+      try {
+        const { rerender } = render(
+          <AgentSettingsTab
+            agentId="agent-1"
+            settingsDraft={currentDraft}
+            setSettingsDraft={setSettingsDraft}
+            settingsDirty={false}
+            setSettingsDirty={setSettingsDirty}
+            onSaveSettings={vi.fn()}
+            onRevertSettings={vi.fn()}
+          />
+        );
+
+        const group = screen.getByRole('radiogroup', { name: 'Proactive Posture' });
+        expect(group).toBeInTheDocument();
+
+        const onDemandRadio = screen.getByTestId('proactive-posture-on_demand');
+        const proactiveRadio = screen.getByTestId('proactive-posture-proactive');
+        const autonomousRadio = screen.getByTestId('proactive-posture-autonomous');
+
+        expect(onDemandRadio).toHaveAttribute('aria-checked', 'true');
+        expect(proactiveRadio).toHaveAttribute('aria-checked', 'false');
+        expect(autonomousRadio).toHaveAttribute('aria-checked', 'false');
+
+        // Click Proactive
+        await user.click(proactiveRadio);
+        expect(invokeSpy).toHaveBeenCalledWith('update_agent_profile', {
+          agentId: 'agent-1',
+          proactivePosture: 'proactive',
+          syncStarterRoutines: true,
+        });
+        expect(currentDraft.proactivePosture).toBe('proactive');
+        expect(currentDraft.syncStarterRoutines).toBe(true);
+        expect(agentsChangedSpy).toHaveBeenCalledTimes(1);
+        expect(routinesChangedSpy).toHaveBeenCalledTimes(1);
+
+        rerender(
+          <AgentSettingsTab
+            agentId="agent-1"
+            settingsDraft={currentDraft}
+            setSettingsDraft={setSettingsDraft}
+            settingsDirty={false}
+            setSettingsDirty={setSettingsDirty}
+            onSaveSettings={vi.fn()}
+            onRevertSettings={vi.fn()}
+          />
+        );
+        expect(proactiveRadio).toHaveAttribute('aria-checked', 'true');
+
+        // ArrowRight from Proactive -> Autonomous
+        proactiveRadio.focus();
+        await user.keyboard('{ArrowRight}');
+        expect(invokeSpy).toHaveBeenCalledWith('update_agent_profile', {
+          agentId: 'agent-1',
+          proactivePosture: 'autonomous',
+          syncStarterRoutines: true,
+        });
+        expect(currentDraft.proactivePosture).toBe('autonomous');
+        expect(document.activeElement).toBe(autonomousRadio);
+
+        rerender(
+          <AgentSettingsTab
+            agentId="agent-1"
+            settingsDraft={currentDraft}
+            setSettingsDraft={setSettingsDraft}
+            settingsDirty={false}
+            setSettingsDirty={setSettingsDirty}
+            onSaveSettings={vi.fn()}
+            onRevertSettings={vi.fn()}
+          />
+        );
+        expect(autonomousRadio).toHaveAttribute('aria-checked', 'true');
+
+        // ArrowLeft from Autonomous -> Proactive
+        await user.keyboard('{ArrowLeft}');
+        expect(invokeSpy).toHaveBeenCalledWith('update_agent_profile', {
+          agentId: 'agent-1',
+          proactivePosture: 'proactive',
+          syncStarterRoutines: true,
+        });
+        expect(currentDraft.proactivePosture).toBe('proactive');
+        expect(document.activeElement).toBe(proactiveRadio);
+
+        rerender(
+          <AgentSettingsTab
+            agentId="agent-1"
+            settingsDraft={currentDraft}
+            setSettingsDraft={setSettingsDraft}
+            settingsDirty={false}
+            setSettingsDirty={setSettingsDirty}
+            onSaveSettings={vi.fn()}
+            onRevertSettings={vi.fn()}
+          />
+        );
+
+        // Error rollback restores previous posture and surfaces alert
+        failNextUpdate = true;
+        await user.click(onDemandRadio);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Failed to persist posture');
+        expect(currentDraft.proactivePosture).toBe('proactive');
+      } finally {
+        window.removeEventListener('kite:agents-changed', agentsChangedSpy);
+        window.removeEventListener('kite:routines-changed', routinesChangedSpy);
+      }
+    });
+
+    it('marks draft dirty with proactivePosture and syncStarterRoutines when agentId is not resolved yet', async () => {
+      const user = userEvent.setup();
+      const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+        if (cmd === 'list_agent_profiles') return [];
+        return { allServers: [] };
+      });
+
+      let currentDraft: AgentSettingsDraft = { ...defaultDraft, proactivePosture: 'on_demand' };
+      const setSettingsDraft = vi.fn((updater) => {
+        currentDraft = typeof updater === 'function' ? updater(currentDraft) : updater;
+      });
+      const setSettingsDirty = vi.fn();
+
+      render(
+        <AgentSettingsTab
+          settingsDraft={currentDraft}
+          setSettingsDraft={setSettingsDraft}
+          settingsDirty={false}
+          setSettingsDirty={setSettingsDirty}
+          onSaveSettings={vi.fn()}
+          onRevertSettings={vi.fn()}
+        />
+      );
+
+      await user.click(screen.getByTestId('proactive-posture-autonomous'));
+      expect(currentDraft.proactivePosture).toBe('autonomous');
+      expect(currentDraft.syncStarterRoutines).toBe(true);
+      expect(setSettingsDirty).toHaveBeenCalledWith(true);
+      expect(invokeSpy).not.toHaveBeenCalledWith('update_agent_profile', expect.anything());
+    });
   });
 
   describe('Canonical MCP Deduplication & Filtering (S7)', () => {
@@ -598,6 +843,54 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
       expect(
         screen.getByRole('switch', { name: /Enable context7 for this agent/i })
       ).toHaveAttribute('aria-checked', 'true');
+    });
+  });
+
+  describe('Live bilingual localization (en / es)', () => {
+    it('updates Agent Settings, Proactive Posture, Tool Policy, and MCP labels live when switching between en and es', () => {
+      vi.spyOn(pluginHook, 'usePluginConnections').mockReturnValue({
+        connections: [],
+        ready: true,
+        error: null,
+        pending: false,
+        action: vi.fn(),
+        refresh: vi.fn(),
+      });
+
+      render(
+        <AgentSettingsTab
+          settingsDraft={defaultDraft}
+          setSettingsDraft={vi.fn()}
+          settingsDirty={false}
+          setSettingsDirty={vi.fn()}
+          onSaveSettings={vi.fn()}
+          onRevertSettings={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('Proactive Posture')).toBeInTheDocument();
+      expect(screen.getByText('On Demand')).toBeInTheDocument();
+      expect(screen.getByText('Integrations & MCP Servers')).toBeInTheDocument();
+      expect(screen.getByText('Tool Policies & Sandbox Guardrails')).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByText('Postura proactiva')).toBeInTheDocument();
+      expect(screen.getByText('Bajo demanda')).toBeInTheDocument();
+      expect(screen.getByText('Proactivo')).toBeInTheDocument();
+      expect(screen.getByText('Autónomo')).toBeInTheDocument();
+      expect(screen.getByText('Integraciones y servidores MCP')).toBeInTheDocument();
+      expect(screen.getByText('Políticas de herramientas y barreras de sandbox')).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Permitir' }).length).toBeGreaterThan(0);
+
+      act(() => {
+        setAppLocale('en');
+      });
+
+      expect(screen.getByText('Proactive Posture')).toBeInTheDocument();
+      expect(screen.getByText('On Demand')).toBeInTheDocument();
     });
   });
 });

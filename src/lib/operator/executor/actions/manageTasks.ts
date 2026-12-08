@@ -202,6 +202,10 @@ export async function executeManageTasksAction(
         title: `Actualizar ${bulkIds.length} tareas (${bulkIds.join(', ')}) a ${targetState}`,
         taskBrief: `Mover ${bulkIds.join(', ')} a estado ${targetState}`,
         questionForUser: `Vas a mover ${bulkIds.length} tareas (${bulkIds.join(', ')}) a ${targetState}. ¿Confirmás que lo ejecute?`,
+        deferredAction: {
+          kind: 'manage_tasks',
+          action: { ...action, confirmed: true } as Record<string, unknown>,
+        },
       },
       actionIdx,
       context
@@ -218,7 +222,89 @@ export async function executeManageTasksAction(
     };
   }
 
+  const nextState = normalizeTicketState(action.state);
+  if (action.operation === 'move_state' && !nextState) {
+    return {
+      actionIdx,
+      type: 'manage_tasks',
+      ok: false,
+      summaryEs: 'Necesito un estado válido (To Do, In Progress, Review o Done).',
+      spokenSummaryEs: 'Decime a qué estado querés mover la tarea: To Do, In Progress, Review o Done.',
+      error: 'invalid_state',
+    };
+  }
+
   const snapshot = await ipc.getTicketSnapshot();
+  if (bulkIds.length > 1 && action.confirmed) {
+    const updatedIssues: Array<{ id: string; title: string; state: TicketState }> = [];
+    const missingIds: string[] = [];
+    const failedIds: string[] = [];
+
+    for (const rawId of bulkIds) {
+      const target = resolveTargetIssue(snapshot?.issues || [], rawId);
+      if (!target.issue) {
+        missingIds.push(rawId);
+        continue;
+      }
+      const bulkPayload: Record<string, unknown> = {
+        id: target.issue.id,
+        ...(nextState ? { state: nextState } : {}),
+        ...(action.description !== undefined ? { description: action.description } : {}),
+        ...(action.priority ? { priority: action.priority } : {}),
+        ...(action.oddPath?.trim() ? { oddPath: action.oddPath.trim() } : {}),
+      };
+      const bulkRes = await ipc.ticketCall('save_issue', bulkPayload);
+      if (!bulkRes?.ok) {
+        failedIds.push(target.issue.id);
+      } else {
+        updatedIssues.push({
+          id: target.issue.id,
+          title: target.issue.title,
+          state: nextState || target.issue.state,
+        });
+      }
+    }
+
+    if (updatedIssues.length === 0) {
+      const msg = `No pude actualizar las tareas solicitadas (${bulkIds.join(', ')}).`;
+      return {
+        actionIdx,
+        type: 'manage_tasks',
+        ok: false,
+        summaryEs: msg,
+        spokenSummaryEs: msg,
+        error: missingIds.length === bulkIds.length ? 'task_not_found' : 'ticket_update_failed',
+        data: { operation: action.operation, missingIds, failedIds },
+      };
+    }
+
+    const updatedList = updatedIssues.map((i) => i.id).join(', ');
+    const targetLabel = nextState ? ` a ${nextState}` : '';
+    const partialNote =
+      missingIds.length > 0 || failedIds.length > 0
+        ? ` (no pude actualizar: ${[...missingIds, ...failedIds].join(', ')})`
+        : '';
+    const spoken = `Actualicé ${updatedIssues.length} tareas (${updatedList})${targetLabel}${partialNote}.`;
+    return {
+      actionIdx,
+      type: 'manage_tasks',
+      ok: failedIds.length === 0 && missingIds.length === 0,
+      summaryEs: spoken,
+      spokenSummaryEs: spoken,
+      ...(failedIds.length > 0 || missingIds.length > 0
+        ? { error: 'partial_bulk_update_failed' }
+        : {}),
+      data: {
+        operation: action.operation,
+        updatedIds: updatedIssues.map((i) => i.id),
+        issues: updatedIssues,
+        state: nextState,
+        missingIds,
+        failedIds,
+      },
+    };
+  }
+
   const resolved = resolveTargetIssue(
     snapshot?.issues || [],
     action.taskId || bulkIds[0],
@@ -251,18 +337,6 @@ export async function executeManageTasksAction(
       summaryEs: spoken,
       spokenSummaryEs: spoken,
       error: 'task_not_found',
-    };
-  }
-
-  const nextState = normalizeTicketState(action.state);
-  if (action.operation === 'move_state' && !nextState) {
-    return {
-      actionIdx,
-      type: 'manage_tasks',
-      ok: false,
-      summaryEs: 'Necesito un estado válido (To Do, In Progress, Review o Done).',
-      spokenSummaryEs: 'Decime a qué estado querés mover la tarea: To Do, In Progress, Review o Done.',
-      error: 'invalid_state',
     };
   }
 

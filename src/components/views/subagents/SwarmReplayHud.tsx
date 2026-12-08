@@ -13,6 +13,8 @@ import {
   Users,
 } from 'lucide-react';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import './swarm-members-graph-raw.css';
 import './swarm-constellation.css';
 
@@ -46,42 +48,49 @@ export const SwarmGraphTopStrip: React.FC<SwarmGraphTopStripProps> = ({
   onChangeView,
   isLive,
   activeFrame,
-}) => (
-  <div className="swarm-graph__top-strip" data-testid="swarm-graph-top-strip">
-    <div className="swarm-graph__top-meta">
-      <span className="swarm-graph__summary" data-testid="swarm-graph-summary">
-        {totalPosts} {totalPosts === 1 ? 'post' : 'posts'} · {durationLabel}
-      </span>
-      {!isLive && activeFrame && (
-        <span className="swarm-graph__top-caption" data-testid="swarm-graph-replay-caption" title={`#${activeFrame.seq} @${activeFrame.author}: ${activeFrame.summary}`}>
-          #{activeFrame.seq} @{activeFrame.author}: {activeFrame.summary}
+}) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
+  return (
+    <div className="swarm-graph__top-strip" data-testid="swarm-graph-top-strip">
+      <div className="swarm-graph__top-meta">
+        <span className="swarm-graph__summary" data-testid="swarm-graph-summary">
+          {t('graphSummaryPosts', {
+            count: totalPosts,
+            unit: totalPosts === 1 ? t('postSingular') : t('postPlural'),
+            duration: durationLabel,
+          })}
         </span>
-      )}
+        {!isLive && activeFrame && (
+          <span className="swarm-graph__top-caption" data-testid="swarm-graph-replay-caption" title={`#${activeFrame.seq} @${activeFrame.author}: ${activeFrame.summary}`}>
+            #{activeFrame.seq} @{activeFrame.author}: {activeFrame.summary}
+          </span>
+        )}
+      </div>
+      <div className="swarm-graph__view-switch" role="group" aria-label={t('graphViewModeAria')}>
+        <button
+          type="button"
+          data-testid="swarm-graph-view-territory"
+          aria-pressed={activeGraphView === 'territory'}
+          className={`swarm-graph__seg-btn${activeGraphView === 'territory' ? ' swarm-graph__seg-btn--active' : ''}`}
+          onClick={() => onChangeView('territory')}
+        >
+          <Hexagon size={11} strokeWidth={1.8} aria-hidden="true" />
+          <span>{t('graphViewPack')}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="swarm-graph-view-mentions"
+          aria-pressed={activeGraphView === 'mentions'}
+          className={`swarm-graph__seg-btn${activeGraphView === 'mentions' ? ' swarm-graph__seg-btn--active' : ''}`}
+          onClick={() => onChangeView('mentions')}
+        >
+          <Network size={11} strokeWidth={1.8} aria-hidden="true" />
+          <span>{t('graphViewMentions')}</span>
+        </button>
+      </div>
     </div>
-    <div className="swarm-graph__view-switch" role="group" aria-label="Graph view mode">
-      <button
-        type="button"
-        data-testid="swarm-graph-view-territory"
-        aria-pressed={activeGraphView === 'territory'}
-        className={`swarm-graph__seg-btn${activeGraphView === 'territory' ? ' swarm-graph__seg-btn--active' : ''}`}
-        onClick={() => onChangeView('territory')}
-      >
-        <Hexagon size={11} strokeWidth={1.8} aria-hidden="true" />
-        <span>Pack</span>
-      </button>
-      <button
-        type="button"
-        data-testid="swarm-graph-view-mentions"
-        aria-pressed={activeGraphView === 'mentions'}
-        className={`swarm-graph__seg-btn${activeGraphView === 'mentions' ? ' swarm-graph__seg-btn--active' : ''}`}
-        onClick={() => onChangeView('mentions')}
-      >
-        <Network size={11} strokeWidth={1.8} aria-hidden="true" />
-        <span>Mentions</span>
-      </button>
-    </div>
-  </div>
-);
+  );
+};
 
 export interface SwarmReplayHudProps {
   activeGraphView: 'territory' | 'mentions';
@@ -131,7 +140,9 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
   onToggleHideInactive,
   onToggleExpandAll,
   onExportGif,
-}) => (
+}) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
+  return (
   <div className="swarm-graph__hud" data-testid="swarm-graph-controls">
     <div className="swarm-graph__hud-row">
       <div className="swarm-graph__transport">
@@ -139,7 +150,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
           type="button"
           className="swarm-graph__icon-btn"
           data-testid="swarm-graph-jump-start"
-          aria-label="Jump to start"
+          aria-label={t('replayJumpStartAria')}
           disabled={frameCount === 0 || (!isLive && effectiveIndex <= 0)}
           onClick={onJumpStart}
         >
@@ -149,7 +160,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
           type="button"
           className="swarm-graph__icon-btn"
           data-testid="swarm-graph-step-back"
-          aria-label="Step back"
+          aria-label={t('replayStepBackAria')}
           disabled={frameCount === 0 || effectiveIndex <= 0}
           onClick={onStepBack}
         >
@@ -159,7 +170,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
           type="button"
           className="swarm-graph__icon-btn"
           data-testid="swarm-graph-play-pause"
-          aria-label={isPlaying ? 'Pause replay' : 'Play replay'}
+          aria-label={isPlaying ? t('replayPauseAria') : t('replayPlayAria')}
           disabled={frameCount <= 1}
           onClick={onTogglePlay}
         >
@@ -169,7 +180,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
           type="button"
           className="swarm-graph__icon-btn"
           data-testid="swarm-graph-step-forward"
-          aria-label="Step forward"
+          aria-label={t('replayStepForwardAria')}
           disabled={frameCount === 0 || isLive}
           onClick={onStepForward}
         >
@@ -181,7 +192,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
         type="range"
         className="swarm-graph__scrubber"
         data-testid="swarm-graph-scrubber"
-        aria-label="Replay timeline step"
+        aria-label={t('replayScrubberAria')}
         min={0}
         max={lastFrameIdx}
         value={effectiveIndex}
@@ -201,7 +212,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
         onClick={onJumpLive}
       >
         <Radio size={10} strokeWidth={2} aria-hidden="true" />
-        <span>Live</span>
+        <span>{t('liveLabel')}</span>
       </button>
     </div>
 
@@ -211,13 +222,13 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
         data-testid="swarm-graph-pacing-toggle"
         className={`swarm-graph__ctrl-btn${pacing === 'realtime' ? ' swarm-graph__ctrl-btn--active' : ''}`}
         onClick={onTogglePacing}
-        title="Switch between even step delay and post timestamp pacing"
+        title={t('replayPacingTitle')}
       >
-        <span>{pacing === 'even' ? 'Even' : 'Real'}</span>
+        <span>{pacing === 'even' ? t('replayPacingEven') : t('replayPacingReal')}</span>
       </button>
 
       <SelectMenu
-        label="Replay speed"
+        label={t('replaySpeedLabel')}
         variant="field"
         className="swarm-graph__speed-select"
         value={speed}
@@ -234,7 +245,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
         onClick={onToggleHideInactive}
       >
         <EyeOff size={11} strokeWidth={1.75} aria-hidden="true" />
-        <span>Hide inactive</span>
+        <span>{t('hideInactiveBtn')}</span>
       </button>
 
       {activeGraphView === 'mentions' && (
@@ -247,21 +258,22 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
             onClick={onToggleExpandAll}
           >
             <Users size={11} strokeWidth={1.75} aria-hidden="true" />
-            <span>Expand @all</span>
+            <span>{t('expandAllBtn')}</span>
           </button>
           <button
             type="button"
             data-testid="swarm-graph-export-gif"
             className="swarm-graph__ctrl-btn"
             disabled={frameCount === 0 || exportingGif}
-            title="Export topology replay GIF"
+            title={t('exportGifTitle')}
             onClick={onExportGif}
           >
             <Download size={11} strokeWidth={1.75} aria-hidden="true" />
-            <span>{exportingGif ? 'Exporting…' : 'GIF'}</span>
+            <span>{exportingGif ? t('exportingGifLabel') : t('gifLabel')}</span>
           </button>
         </>
       )}
     </div>
   </div>
-);
+  );
+};

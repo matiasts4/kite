@@ -3,6 +3,8 @@ import { Columns2, Plus, Search, X } from 'lucide-react';
 import { BrandLogo } from '../../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
 import type { ExtendedChatThread } from '../types';
+import { useMessages } from '../../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
 export interface ThreadSplitPickerPaneProps {
   leafId: string;
@@ -26,6 +28,7 @@ export const ThreadSplitPickerPane: React.FC<ThreadSplitPickerPaneProps> = ({
   onCreateNewThread,
   onClose,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -100,21 +103,21 @@ export const ThreadSplitPickerPane: React.FC<ThreadSplitPickerPaneProps> = ({
     <section
       className="thread-split-picker"
       data-testid="thread-split-picker"
-      aria-label="Split thread picker"
+      aria-label={t('splitThreadPickerAria')}
       onClick={onFocus}
       onKeyDown={handleKeyDown}
     >
-      <header className="chat-thread-header" role="toolbar" aria-label="Split pane header">
+      <header className="chat-thread-header" role="toolbar" aria-label={t('splitPaneHeaderAria')}>
         <div className="chat-thread-header__place">
           <Columns2 size={13} aria-hidden="true" />
-          <strong>Open in split</strong>
+          <strong>{t('openInSplit')}</strong>
         </div>
         <div className="chat-thread-header__trailing">
           <button
             type="button"
             className="chrome-button chat-thread-header__close"
-            aria-label="Close split pane"
-            title="Close pane (Ctrl+W)"
+            aria-label={t('closeSplitPaneAria')}
+            title={t('closePaneShortcutTitle')}
             data-testid="thread-split-picker-close"
             onClick={(e) => {
               e.stopPropagation();
@@ -129,9 +132,9 @@ export const ThreadSplitPickerPane: React.FC<ThreadSplitPickerPaneProps> = ({
       <div className="thread-split-picker__body">
         <div className="thread-split-picker__card">
           <div className="thread-split-picker__heading">
-            <h3 className="thread-split-picker__title">Open a thread side by side</h3>
+            <h3 className="thread-split-picker__title">{t('splitPickerTitle')}</h3>
             <p className="thread-split-picker__subtitle">
-              Pick an existing conversation or start a fresh thread in this pane.
+              {t('splitPickerSubtitle')}
             </p>
           </div>
 
@@ -142,8 +145,8 @@ export const ThreadSplitPickerPane: React.FC<ThreadSplitPickerPaneProps> = ({
                 ref={inputRef}
                 type="text"
                 autoFocus
-                aria-label="Search threads to open in split"
-                placeholder="Search threads…"
+                aria-label={t('searchThreadsSplitAria')}
+                placeholder={t('searchThreadsPlaceholder')}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -159,14 +162,14 @@ export const ThreadSplitPickerPane: React.FC<ThreadSplitPickerPaneProps> = ({
               }}
             >
               <Plus size={13} aria-hidden="true" />
-              <span>New thread</span>
+              <span>{t('newThread')}</span>
             </button>
           </div>
 
-          <div className="thread-split-picker__list" role="listbox" aria-label="Threads">
+          <div className="thread-split-picker__list" role="listbox" aria-label={t('threadsAria')}>
             {filteredThreads.length === 0 ? (
               <div className="thread-split-picker__empty">
-                No matching threads found. Start a new thread instead.
+                {t('splitPickerEmpty')}
               </div>
             ) : (
               filteredThreads.map((thread, idx) => {
@@ -194,13 +197,13 @@ export const ThreadSplitPickerPane: React.FC<ThreadSplitPickerPaneProps> = ({
                       <BrandLogo engine={thread.provider || 'antigravity'} size={14} />
                     )}
                     <span className="thread-split-picker__row-title">
-                      {thread.title || 'Chat Thread'}
+                      {thread.title || t('chatThreadFallback')}
                     </span>
                     {wsLabel ? (
                       <span className="thread-split-picker__row-meta">{wsLabel}</span>
                     ) : null}
                     {isOpen ? (
-                      <span className="thread-split-picker__badge">Open</span>
+                      <span className="thread-split-picker__badge">{t('openBadge')}</span>
                     ) : null}
                   </button>
                 );

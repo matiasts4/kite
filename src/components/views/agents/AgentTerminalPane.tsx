@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { TerminalView } from '../TerminalView';
 import { SquareTerminalIcon } from '../../code/codeIcons';
 import { invokeCommand } from '../../../lib/ipc';
+import { useMessages } from '../../../lib/i18n';
+import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import {
   AGENT_AVAILABILITY_CHANGED_EVENT,
   getToolJobForEngine,
@@ -70,6 +72,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
   readOnly = false,
   workspaceId,
 }) => {
+  const { t } = useMessages(agentMemoryAutopilotMessages);
   const key = agentId || agentName;
   const [sessionId, setSessionId] = useState<string | null>(() => sessions.get(key) ?? null);
   const [phase, setPhase] = useState<Phase>(sessionId ? 'loading' : 'suspended');
@@ -171,7 +174,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
       setSessionId(null);
       setPhase('suspended');
     } catch {
-      setInlineError('The terminal could not be stopped safely. Try again.');
+      setInlineError(t('terminalStopError'));
     } finally {
       setStopping(false);
     }
@@ -182,7 +185,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
     try {
       await invokeCommand('terminate_terminal', { sessionId, owner: 'user' });
     } catch {
-      setInlineError('The exited session could not be retired safely. Try Stop again.');
+      setInlineError(t('terminalRetireError'));
       return;
     }
     if (sessions.get(key) === sessionId) sessions.delete(key);
@@ -193,7 +196,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
     <div className="agent-terminal__notice">
       <SquareTerminalIcon size={14} />
       <p>
-        {engineName} runs here in a native terminal from {agentName}’s protected home. Only the Agent brief is sent at startup; memory and skills stay out of this session.
+        {t('terminalNotice', { engineName, agentName })}
       </p>
     </div>
   );
@@ -204,7 +207,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
       setCopiedCommand(true);
       window.setTimeout(() => setCopiedCommand(false), 2000);
     } catch {
-      setInstallError(`Copy command manually: ${cmd}`);
+      setInstallError(t('terminalCopyError', { cmd }));
     }
   };
 
@@ -214,7 +217,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
     try {
       const started = await triggerJob(engine, 'install');
       if (started?.status === 'failed') {
-        setInstallError(started.error || `Could not install ${engineName}.`);
+        setInstallError(started.error || t('terminalInstallFailed', { engineName }));
       } else if (started?.status === 'succeeded') {
         const probed = await invokeCommand<{
           teammates?: Array<{ engine?: string; installed?: boolean }>;
@@ -236,7 +239,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
       const message =
         err instanceof Error && err.message.trim()
           ? err.message
-          : `Could not launch installer for ${engineName}.`;
+          : t('terminalInstallLaunchFailed', { engineName });
       setInstallError(message);
     } finally {
       setStartingInstall(false);
@@ -251,7 +254,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
     const errorMessage =
       installError ||
       (!isInstalling && job?.status === 'failed'
-        ? job.error || `Could not install ${engineName}.`
+        ? job.error || t('terminalInstallFailed', { engineName })
         : null);
 
     return (
@@ -259,7 +262,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
         {notice}
         <div className="agent-terminal__state agent-terminal__state--error" role="alert">
           <AlertIcon />
-          <strong>{engineName} isn’t available on this system</strong>
+          <strong>{t('terminalUnavailableTitle', { engineName })}</strong>
           <span>{getEngineInstallHint(engine)}</span>
           <div className="agent-terminal__actions">
             {installSupport === 'auto' && (
@@ -270,10 +273,10 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
                 onClick={() => void handleInstallEngine()}
               >
                 {isInstalling
-                  ? 'Installing…'
+                  ? t('terminalInstalling')
                   : errorMessage
-                    ? 'Retry installation'
-                    : 'Install'}
+                    ? t('terminalRetryInstall')
+                    : t('terminalInstall')}
               </button>
             )}
             {installCmd && (
@@ -282,7 +285,7 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
                 className="secondary-button"
                 onClick={() => void handleCopyCommand(installCmd)}
               >
-                {copiedCommand ? 'Copied' : 'Copy command'}
+                {copiedCommand ? t('copied') : t('terminalCopyCommand')}
               </button>
             )}
           </div>
@@ -305,18 +308,18 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
           <span aria-hidden="true" className="agent-terminal__logo">
             <BrandLogo engine={engine} size={28} />
           </span>
-          <strong>{agentName} isn’t running</strong>
-          <span>Launch it and it runs here, from its own home — no folder to pick.</span>
+          <strong>{t('terminalNotRunningTitle', { agentName })}</strong>
+          <span>{t('terminalNotRunningSubtitle')}</span>
           <button
             type="button"
             className="primary-button"
             disabled={readOnly}
-            title={`Launch ${engineName} in ${agentName}’s home`}
+            title={t('terminalLaunchTitle', { engineName, agentName })}
             onClick={launch}
           >
-            Launch
+            {t('terminalLaunch')}
           </button>
-          {readOnly ? <small role="note">Terminal launch is unavailable while app data is read-only.</small> : null}
+          {readOnly ? <small role="note">{t('terminalReadOnlyLaunchNote')}</small> : null}
         </div>
       </div>
     );
@@ -324,12 +327,12 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
 
   const statusLabel =
     phase === 'loading'
-      ? 'Starting terminal…'
+      ? t('terminalStatusLoading')
       : phase === 'exited'
-        ? 'Terminal exited'
+        ? t('terminalStatusExited')
         : phase === 'error'
-          ? 'Terminal needs attention'
-          : 'Terminal running';
+          ? t('terminalStatusError')
+          : t('terminalStatusRunning');
 
   return (
     <div className="agent-terminal" data-state={phase} data-session-id={sessionId || undefined}>
@@ -350,25 +353,25 @@ export const AgentTerminalPane: React.FC<AgentTerminalPaneProps> = ({
           {phase === 'exited' ? (
             <button type="button" disabled={readOnly} onClick={() => void startNewSession()}>
               <PlayIcon />
-              Start new session
+              {t('terminalStartNewSession')}
             </button>
           ) : null}
           <button
             type="button"
             disabled={readOnly}
             onClick={() => setResumeOpen(true)}
-            title="Resume previous conversation"
+            title={t('terminalResumeTitle')}
           >
-            Resume…
+            {t('terminalResume')}
           </button>
           <button type="button" disabled={stopping} onClick={() => void stop()}>
             <StopIcon />
-            {stopping ? 'Stopping…' : 'Stop'}
+            {stopping ? t('terminalStopping') : t('terminalStop')}
           </button>
         </div>
         {readOnly ? (
           <div className="agent-terminal__readonly" role="note">
-            App data is read-only. Terminal input is disabled, but you can still stop the process.
+            {t('terminalReadOnlyNote')}
           </div>
         ) : null}
         {inlineError ? (

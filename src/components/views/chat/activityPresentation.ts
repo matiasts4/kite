@@ -1,3 +1,6 @@
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
+
 /** Pure labels for a running turn. The panes render these strings; tests assert them. */
 
 export interface ActivityItem {
@@ -63,8 +66,12 @@ export function formatDurationLabel(seconds: number): string {
   return parts.join(' ');
 }
 
-export function workingLine(startedAtUnixMs: number | null | undefined, nowMs: number): string {
-  return workingForLine(startedAtUnixMs, nowMs);
+export function workingLine(
+  startedAtUnixMs: number | null | undefined,
+  nowMs: number,
+  locale: AppLocale = getAppLocale(),
+): string {
+  return workingForLine(startedAtUnixMs, nowMs, locale);
 }
 
 /** `Working · 12s`, `Working · 2m 5s`, or `Working…` when the turn has no start. */
@@ -76,16 +83,28 @@ export function formatWorkingClock(seconds: number): string {
   return `${minutes}m ${remain}s`;
 }
 
-export function workingForLine(startedAtUnixMs: number | null | undefined, nowMs: number): string {
-  if (typeof startedAtUnixMs !== 'number' || startedAtUnixMs <= 0) return 'Working…';
+export function workingForLine(
+  startedAtUnixMs: number | null | undefined,
+  nowMs: number,
+  locale: AppLocale = getAppLocale(),
+): string {
+  if (typeof startedAtUnixMs !== 'number' || startedAtUnixMs <= 0) {
+    return translate(chatViewCoreMessages, 'workingEllipsis', undefined, locale);
+  }
   const seconds = Math.max(0, (nowMs - startedAtUnixMs) / 1000);
-  return `Working · ${formatWorkingClock(seconds)}`;
+  return translate(chatViewCoreMessages, 'workingClock', { clock: formatWorkingClock(seconds) }, locale);
 }
 
-export function compactingForLine(startedAtUnixMs: number | null | undefined, nowMs: number): string {
-  if (typeof startedAtUnixMs !== 'number' || startedAtUnixMs <= 0) return 'Compacting…';
+export function compactingForLine(
+  startedAtUnixMs: number | null | undefined,
+  nowMs: number,
+  locale: AppLocale = getAppLocale(),
+): string {
+  if (typeof startedAtUnixMs !== 'number' || startedAtUnixMs <= 0) {
+    return translate(chatViewCoreMessages, 'compactingEllipsis', undefined, locale);
+  }
   const seconds = Math.max(0, (nowMs - startedAtUnixMs) / 1000);
-  return `Compacting · ${formatWorkingClock(seconds)}`;
+  return translate(chatViewCoreMessages, 'compactingClock', { clock: formatWorkingClock(seconds) }, locale);
 }
 
 export function turnStartUnixMs(items: ActivityItem[]): number | null {
@@ -98,21 +117,43 @@ export function turnStartUnixMs(items: ActivityItem[]): number | null {
   return null;
 }
 
-export function workedForLine(seconds: number | null | undefined): string | null {
+export function workedForLine(
+  seconds: number | null | undefined,
+  locale: AppLocale = getAppLocale(),
+): string | null {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null;
-  return `Worked for ${formatDurationLabel(seconds)}`;
+  return translate(
+    chatViewCoreMessages,
+    'workedForDuration',
+    { duration: formatDurationLabel(seconds) },
+    locale,
+  );
 }
 
-export function interruptedTurnLine(seconds: number | null | undefined): string {
+export function interruptedTurnLine(
+  seconds: number | null | undefined,
+  locale: AppLocale = getAppLocale(),
+): string {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
-    return 'You stopped this response';
+    return translate(chatViewCoreMessages, 'stoppedResponse', undefined, locale);
   }
-  return `You stopped after ${formatDurationLabel(seconds)}`;
+  return translate(
+    chatViewCoreMessages,
+    'stoppedAfterDuration',
+    { duration: formatDurationLabel(seconds) },
+    locale,
+  );
 }
 
-export function approvalWaitLabel(title?: string | null, toolName?: string | null): string {
+export function approvalWaitLabel(
+  title?: string | null,
+  toolName?: string | null,
+  locale: AppLocale = getAppLocale(),
+): string {
   const name = (title || toolName || '').trim();
-  return name ? `Waiting for approval · ${name}` : 'Waiting for approval';
+  return name
+    ? translate(chatViewCoreMessages, 'waitingForApprovalNamed', { name }, locale)
+    : translate(chatViewCoreMessages, 'waitingForApproval', undefined, locale);
 }
 
 function trimmed(value: string | null | undefined): string {
@@ -200,46 +241,73 @@ function isFailed(item: ActivityItem): boolean {
  */
 export function liveStageLabel(
   items: ActivityItem[],
-  swarmState?: ActivitySwarmSummary | null
+  swarmState?: ActivitySwarmSummary | null,
+  locale: AppLocale = getAppLocale(),
 ): string | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (!item || item.kind === 'user') return null;
     if (item.kind === 'assistant') {
-      if (item.streaming && trimmed(item.text).length > 0) return 'Writing';
+      if (item.streaming && trimmed(item.text).length > 0) {
+        return translate(chatViewCoreMessages, 'stageWriting', undefined, locale);
+      }
       continue;
     }
     if (item.kind === 'reasoning') {
-      if (trimmed(item.text).length > 0) return 'Thinking';
+      if (trimmed(item.text).length > 0) {
+        return translate(chatViewCoreMessages, 'thinking', undefined, locale);
+      }
       continue;
     }
     if (item.kind === 'tool' || item.kind === 'command') {
       if (item.toolKind === 'subagent' || item.subagentMeta) {
-        const role = trimmed(item.subagentMeta?.role) || trimmed(item.title) || 'Worker';
-        return `Subagent: ${role}`;
+        const role =
+          trimmed(item.subagentMeta?.role) ||
+          trimmed(item.title) ||
+          translate(chatViewCoreMessages, 'workerFallback', undefined, locale);
+        return translate(chatViewCoreMessages, 'subagentStage', { role }, locale);
       }
       if (item.toolKind === 'swarm' || item.swarmMeta) {
         const workingCount = (swarmState?.members ?? []).filter((m) => m.state === 'working').length;
-        if (workingCount > 0) return `Swarm: ${workingCount} working`;
+        if (workingCount > 0) {
+          return translate(chatViewCoreMessages, 'swarmStageCount', { count: workingCount }, locale);
+        }
         const hinted = item.swarmMeta?.memberNames?.length ?? 0;
-        if (hinted > 0) return `Swarm: ${hinted} working`;
-        return `Swarm: ${trimmed(swarmState?.title) || trimmed(item.swarmMeta?.swarmTitle) || 'active'}`;
+        if (hinted > 0) {
+          return translate(chatViewCoreMessages, 'swarmStageCount', { count: hinted }, locale);
+        }
+        const title =
+          trimmed(swarmState?.title) ||
+          trimmed(item.swarmMeta?.swarmTitle) ||
+          translate(chatViewCoreMessages, 'swarmActiveFallback', undefined, locale);
+        return translate(chatViewCoreMessages, 'swarmStageTitle', { title }, locale);
       }
-      return activityTraceLabel(item);
+      return activityTraceLabel(item, locale);
     }
   }
   return null;
 }
 
-export function commandProgram(item: ActivityItem): string {
+export function commandProgram(
+  item: ActivityItem,
+  locale: AppLocale = getAppLocale(),
+): string {
   const raw = (trimmed(item.command) || trimmed(item.title) || trimmed(item.text))
     .replace(/^(?:execute|executed|ran|running)\s+/i, '')
     .replace(/^`+|`+$/g, '')
     .trim();
   const first = raw.split(/\s+/)[0] ?? '';
   const base = first.split(/[/\\]/).pop() ?? first;
-  return base.replace(/^`+|`+$/g, '') || 'command';
+  return base.replace(/^`+|`+$/g, '') || translate(chatViewCoreMessages, 'commandFallback', undefined, locale);
 }
+
+const COMMAND_STATUS_WORD_KEYS: Record<CommandStatusWord, 'cmdRunning' | 'cmdRan' | 'cmdFailed' | 'cmdDeclined' | 'cmdStopped'> = {
+  Running: 'cmdRunning',
+  Ran: 'cmdRan',
+  Failed: 'cmdFailed',
+  Declined: 'cmdDeclined',
+  Stopped: 'cmdStopped',
+};
 
 export function commandStatusWord(item: ActivityItem): CommandStatusWord {
   const outcome = `${item.status ?? ''} ${item.detail ?? ''}`.toLowerCase();
@@ -255,8 +323,17 @@ export function commandStatusWord(item: ActivityItem): CommandStatusWord {
   return 'Ran';
 }
 
-export function commandStatusLabel(item: ActivityItem): string {
-  return `${commandStatusWord(item)} ${commandProgram(item)}`;
+export function commandStatusLabel(
+  item: ActivityItem,
+  locale: AppLocale = getAppLocale(),
+): string {
+  const word = translate(
+    chatViewCoreMessages,
+    COMMAND_STATUS_WORD_KEYS[commandStatusWord(item)],
+    undefined,
+    locale,
+  );
+  return `${word} ${commandProgram(item, locale)}`;
 }
 
 function oneLine(value: string | null | undefined): string {
@@ -301,7 +378,7 @@ function mcpToolLabel(serverName: string | null | undefined, title: string): str
   return tool ? `${server} · ${tool}` : null;
 }
 
-const LABEL_VERBS = /^(Read|Ran|Running|Failed|Declined|Stopped|Searched|Execute|Browser)\s+(.+)$/;
+const LABEL_VERBS = /^(Read|Ran|Running|Failed|Declined|Stopped|Searched|Execute|Browser|Leyó|Ejecutó|Ejecutando|Falló|Rechazado|Detenido|Buscó|Ejecutar|Navegador)\s+(.+)$/;
 
 /**
  * Splits a trace label into a leading verb and its target so rows can show the
@@ -478,12 +555,18 @@ function argumentHint(item: ActivityItem): string {
 }
 
 /** `1 lines, 569 bytes` becomes quiet row meta, not a second sentence. */
-export function outputStatLabel(text: string | null | undefined): string | null {
+export function outputStatLabel(
+  text: string | null | undefined,
+  locale: AppLocale = getAppLocale(),
+): string | null {
   const match = trimmed(text).match(OUTPUT_STAT);
   if (!match) return null;
   const lines = Number(match[1]);
   const bytes = Number(match[2]);
-  const lineLabel = lines === 1 ? '1 line' : `${lines} lines`;
+  const lineLabel =
+    lines === 1
+      ? translate(chatViewCoreMessages, 'linesOne', undefined, locale)
+      : translate(chatViewCoreMessages, 'linesMany', { count: lines }, locale);
   let size = `${bytes} B`;
   if (bytes >= 1024 * 1024) size = `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   else if (bytes >= 1024) size = `${(bytes / 1024).toFixed(bytes >= 10 * 1024 ? 0 : 1)} KB`;
@@ -553,23 +636,29 @@ export function toolExpandedBody(item: ActivityItem): string {
 }
 
 /** One secondary sentence for a work row. The expanded body keeps the raw output. */
-export function activityTraceLabel(item: ActivityItem): string {
+export function activityTraceLabel(
+  item: ActivityItem,
+  locale: AppLocale = getAppLocale(),
+): string {
   if (item.kind === 'reasoning') {
     const line = liveThoughtLine(item.text);
     if (line) return line;
     const live =
       Boolean(item.streaming) || item.status === 'running' || item.status === 'inProgress';
-    return live ? 'Thinking' : 'Thought';
+    return live
+      ? translate(chatViewCoreMessages, 'thinking', undefined, locale)
+      : translate(chatViewCoreMessages, 'thought', undefined, locale);
   }
 
   const kind = activityIconKind(item);
   if (kind === 'shell' || item.kind === 'command') {
-    const program = commandProgram(item);
+    const program = commandProgram(item, locale);
     // A "program" made of regex syntax is a search pattern, not something that was run.
     if (searchPatternLike(program)) {
-      return `Searched ${oneLine(item.command) || oneLine(item.title) || oneLine(item.text)}`;
+      const query = oneLine(item.command) || oneLine(item.title) || oneLine(item.text);
+      return translate(chatViewCoreMessages, 'traceSearched', { query }, locale);
     }
-    return commandStatusLabel(item);
+    return commandStatusLabel(item, locale);
   }
 
   const storedPath = traceFilePath(item);
@@ -577,11 +666,15 @@ export function activityTraceLabel(item: ActivityItem): string {
   const hint = argumentHint(item);
   if (kind === 'read') {
     const path = extractActionPath(item, /^(?:read|view|analyz(?:e|ed|ing)|inspect(?:ed)?|list(?:ed)?)\s+/i);
-    return path ? `Read ${displayPath(path)}` : 'Read file';
+    return path
+      ? translate(chatViewCoreMessages, 'traceReadPath', { path: displayPath(path) }, locale)
+      : translate(chatViewCoreMessages, 'traceReadFile', undefined, locale);
   }
   if (kind === 'edit') {
     const path = extractActionPath(item, /^(?:changed|edit|edited|write|wrote)\s+/i);
-    return path ? displayPath(path) : 'Changed files';
+    return path
+      ? displayPath(path)
+      : translate(chatViewCoreMessages, 'traceChangedFiles', undefined, locale);
   }
   if (kind === 'web') {
     const query = (
@@ -590,7 +683,9 @@ export function activityTraceLabel(item: ActivityItem): string {
       plain ||
       (genericAction(oneLine(item.title)) ? '' : oneLine(item.title))
     ).replace(/^searched\s+/i, '');
-    return query ? `Searched ${query}` : 'Searched the web';
+    return query
+      ? translate(chatViewCoreMessages, 'traceSearched', { query }, locale)
+      : translate(chatViewCoreMessages, 'traceSearchedWeb', undefined, locale);
   }
   if (kind === 'code-search') {
     const query = (
@@ -599,29 +694,38 @@ export function activityTraceLabel(item: ActivityItem): string {
       plain ||
       (genericAction(oneLine(item.title)) ? '' : oneLine(item.title))
     ).replace(/^searched\s+/i, '');
-    return query ? `Searched ${query}` : 'Searched files';
+    return query
+      ? translate(chatViewCoreMessages, 'traceSearched', { query }, locale)
+      : translate(chatViewCoreMessages, 'traceSearchedFiles', undefined, locale);
   }
   if (kind === 'browser') {
     const where = storedPath ? displayPath(storedPath) : plain || hint || oneLine(item.title);
-    return where ? `Browser ${where}` : 'Used browser';
+    return where
+      ? translate(chatViewCoreMessages, 'traceBrowserWhere', { where }, locale)
+      : translate(chatViewCoreMessages, 'traceUsedBrowser', undefined, locale);
   }
 
   const title = oneLine(item.title) || oneLine(item.toolName);
   const mcp = mcpToolLabel(item.serverName, title);
   if (mcp) return hint && !mcp.includes(hint) ? `${mcp} ${hint}` : mcp;
-  if (searchPatternLike(title)) return `Searched ${title}`;
+  if (searchPatternLike(title)) {
+    return translate(chatViewCoreMessages, 'traceSearched', { query: title }, locale);
+  }
   if (title && hint && !title.includes(hint)) return `${title} ${hint}`;
   if (title && storedPath && !title.includes(displayPath(storedPath))) {
     return `${title} ${displayPath(storedPath)}`;
   }
-  return title || storedPath || plain || 'Tool';
+  return title || storedPath || plain || translate(chatViewCoreMessages, 'traceToolFallback', undefined, locale);
 }
 
 function fileKey(item: ActivityItem, index: number): string {
   return trimmed(item.filePath) || trimmed(item.detail) || trimmed(item.title) || `item-${index}`;
 }
 
-export function summarizeWorkBurst(items: ActivityItem[]): string {
+export function summarizeWorkBurst(
+  items: ActivityItem[],
+  locale: AppLocale = getAppLocale(),
+): string {
   const reads = new Set<string>();
   const edits = new Set<string>();
   let commands = 0;
@@ -634,14 +738,14 @@ export function summarizeWorkBurst(items: ActivityItem[]): string {
     else if (kind === 'web' || kind === 'code-search' || kind === 'browser') searches += 1;
   });
   const parts: string[] = [];
-  if (reads.size === 1) parts.push('Read 1 file');
-  else if (reads.size > 1) parts.push(`Read ${reads.size} files`);
-  if (edits.size === 1) parts.push('Changed 1 file');
-  else if (edits.size > 1) parts.push(`Changed ${edits.size} files`);
-  if (commands === 1) parts.push('Ran 1 command');
-  else if (commands > 1) parts.push(`Ran ${commands} commands`);
-  if (searches === 1) parts.push('Searched 1 time');
-  else if (searches > 1) parts.push(`Searched ${searches} times`);
+  if (reads.size === 1) parts.push(translate(chatViewCoreMessages, 'burstReadOne', undefined, locale));
+  else if (reads.size > 1) parts.push(translate(chatViewCoreMessages, 'burstReadMany', { count: reads.size }, locale));
+  if (edits.size === 1) parts.push(translate(chatViewCoreMessages, 'burstChangedOne', undefined, locale));
+  else if (edits.size > 1) parts.push(translate(chatViewCoreMessages, 'burstChangedMany', { count: edits.size }, locale));
+  if (commands === 1) parts.push(translate(chatViewCoreMessages, 'burstRanOne', undefined, locale));
+  else if (commands > 1) parts.push(translate(chatViewCoreMessages, 'burstRanMany', { count: commands }, locale));
+  if (searches === 1) parts.push(translate(chatViewCoreMessages, 'burstSearchedOne', undefined, locale));
+  else if (searches > 1) parts.push(translate(chatViewCoreMessages, 'burstSearchedMany', { count: searches }, locale));
   return parts.join(', ');
 }
 
@@ -673,59 +777,88 @@ function extractSearchQuery(item: ActivityItem): string {
 }
 
 /** Concise single-line progressive headline for an active tool or step. */
-export function liveActivityHeadline(item: ActivityItem): string {
+export function liveActivityHeadline(
+  item: ActivityItem,
+  locale: AppLocale = getAppLocale(),
+): string {
   const kind = activityIconKind(item);
   const title = oneLine(item.title) || oneLine(item.toolName);
   const isExplore = /explore/i.test(title) || /explore/i.test(item.toolName ?? '');
 
   if (kind === 'read') {
     const path = extractActionPath(item, /^(?:read|view|analyz(?:e|ed|ing)|inspect(?:ed)?|list(?:ed)?)\s+/i);
-    return path ? `Reading ${basenamePath(path)}` : 'Reading file';
+    return path
+      ? translate(chatViewCoreMessages, 'liveReadingFileNamed', { name: basenamePath(path) }, locale)
+      : translate(chatViewCoreMessages, 'liveReadingFile', undefined, locale);
   }
   if (kind === 'edit') {
     const path = extractActionPath(item, /^(?:changed|edit|edited|write|wrote)\s+/i);
-    return path ? `Editing ${basenamePath(path)}` : 'Editing files';
+    return path
+      ? translate(chatViewCoreMessages, 'liveEditingFileNamed', { name: basenamePath(path) }, locale)
+      : translate(chatViewCoreMessages, 'liveEditingFiles', undefined, locale);
   }
   if (kind === 'code-search') {
-    if (isExplore) return 'Exploring';
+    if (isExplore) return translate(chatViewCoreMessages, 'liveExploring', undefined, locale);
     const query = extractSearchQuery(item);
-    return query ? `Searching ${query}` : 'Exploring';
+    return query
+      ? translate(chatViewCoreMessages, 'liveSearchingQuery', { query }, locale)
+      : translate(chatViewCoreMessages, 'liveExploring', undefined, locale);
   }
   if (kind === 'web') {
     const query = extractSearchQuery(item);
-    return query ? `Searching ${query}` : 'Searching the web';
+    return query
+      ? translate(chatViewCoreMessages, 'liveSearchingQuery', { query }, locale)
+      : translate(chatViewCoreMessages, 'liveSearchingWeb', undefined, locale);
   }
   if (kind === 'shell' || item.kind === 'command') {
-    const program = commandProgram(item);
-    return searchPatternLike(program) ? 'Exploring' : `Running ${program}`;
+    const program = commandProgram(item, locale);
+    return searchPatternLike(program)
+      ? translate(chatViewCoreMessages, 'liveExploring', undefined, locale)
+      : translate(chatViewCoreMessages, 'liveRunningProgram', { program }, locale);
   }
   if (kind === 'browser') {
     const storedPath = traceFilePath(item);
     const where = storedPath ? basenamePath(storedPath) : plainTarget(item.detail) || argumentHint(item);
-    return where ? `Browsing ${where}` : 'Using browser';
+    return where
+      ? translate(chatViewCoreMessages, 'liveBrowsingWhere', { where }, locale)
+      : translate(chatViewCoreMessages, 'liveUsingBrowser', undefined, locale);
   }
-  if (kind === 'plan') return 'Planning';
-  if (kind === 'reasoning') return liveThoughtLine(item.text) || 'Thinking';
+  if (kind === 'plan') return translate(chatViewCoreMessages, 'livePlanning', undefined, locale);
+  if (kind === 'reasoning') {
+    return liveThoughtLine(item.text) || translate(chatViewCoreMessages, 'thinking', undefined, locale);
+  }
   if (kind === 'mcp') {
-    if (isExplore) return 'Exploring';
-    return mcpToolLabel(item.serverName, title) || title || 'Working';
+    if (isExplore) return translate(chatViewCoreMessages, 'liveExploring', undefined, locale);
+    return (
+      mcpToolLabel(item.serverName, title) ||
+      title ||
+      translate(chatViewCoreMessages, 'working', undefined, locale)
+    );
   }
-  if (isExplore) return 'Exploring';
-  const fallback = activityTraceLabel(item);
-  return fallback && fallback !== 'Tool' ? fallback : 'Working';
+  if (isExplore) return translate(chatViewCoreMessages, 'liveExploring', undefined, locale);
+  const fallback = activityTraceLabel(item, locale);
+  const toolFallback = translate(chatViewCoreMessages, 'traceToolFallback', undefined, locale);
+  return fallback && fallback !== toolFallback
+    ? fallback
+    : translate(chatViewCoreMessages, 'working', undefined, locale);
 }
 
 /** Single-line header headline for a collapsed live work group, reflecting the latest active task. */
-export function liveWorkGroupHeadline(items: ActivityItem[]): string {
+export function liveWorkGroupHeadline(
+  items: ActivityItem[],
+  locale: AppLocale = getAppLocale(),
+): string {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (
       item &&
       (item.streaming || item.status === 'running' || item.status === 'inProgress' || item.status === 'pending')
     ) {
-      return liveActivityHeadline(item);
+      return liveActivityHeadline(item, locale);
     }
   }
   const last = items[items.length - 1];
-  return last ? liveActivityHeadline(last) : 'Working';
+  return last
+    ? liveActivityHeadline(last, locale)
+    : translate(chatViewCoreMessages, 'working', undefined, locale);
 }

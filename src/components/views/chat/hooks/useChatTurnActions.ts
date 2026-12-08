@@ -326,6 +326,7 @@ export function useChatTurnActions({
           ...t,
           items: nextItems,
           status: 'running' as const,
+          unread: false,
           stoppedByBuilder: false,
           turnFailure: undefined,
           ...readThreadSendBinding(boundThread),

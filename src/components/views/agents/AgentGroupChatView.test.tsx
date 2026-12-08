@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import type { AgentProfile } from '../../../types';
 import type { AgentGroupMessage, AgentGroupRoom } from '../../../lib/ipc/agentGroups';
 import { AgentGroupChatView } from './AgentGroupChatView';
 import { AgentGroupCreateModal } from './AgentGroupCreateModal';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const mockCreateAgentGroup = vi.fn();
 const mockUpdateAgentGroup = vi.fn();
@@ -69,6 +70,11 @@ describe('AgentGroupCreateModal & AgentGroupChatView (S2)', () => {
     mockLoadAgentGroupMessages.mockReset();
     mockPostAgentGroupMessage.mockReset();
     Element.prototype.scrollIntoView = vi.fn();
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('validates room name and minimum 2 members before creating a group room', async () => {
@@ -367,5 +373,39 @@ describe('AgentGroupCreateModal & AgentGroupChatView (S2)', () => {
       expect(mockDeleteAgentGroup).toHaveBeenCalledWith(SAMPLE_ROOM.id);
     });
     expect(onRoomDeleted).toHaveBeenCalledWith(SAMPLE_ROOM.id);
+  });
+
+  it('switches group chat and group create modal controls live between en and es', async () => {
+    mockLoadAgentGroupMessages.mockResolvedValue([]);
+
+    render(<AgentGroupChatView room={SAMPLE_ROOM} agents={ALL_AGENTS} />);
+
+    expect(screen.getByTestId('group-audience-pill')).toHaveTextContent(
+      'Audience: All 2 members'
+    );
+    expect(screen.getByRole('button', { name: 'Edit room' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTestId('group-audience-pill')).toHaveTextContent(
+      'Audiencia: Los 2 miembros'
+    );
+    expect(screen.getByRole('button', { name: 'Editar sala' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Eliminar sala' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enviar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar sala' }));
+    expect(screen.getByRole('dialog', { name: 'Editar sala grupal de agentes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Guardar sala' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('dialog', { name: 'Edit Agent Group Room' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Room' })).toBeInTheDocument();
   });
 });

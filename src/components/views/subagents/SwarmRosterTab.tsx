@@ -14,6 +14,8 @@ import {
   type ChatProviderModelOption,
 } from '../../../lib/ipc/chat';
 import { PACK_CHARACTERS, resolvePackCharacter } from '../../../lib/packCharacters';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmBoardPost, SwarmMember } from '../../../types';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { PackPoseFigure } from '../../ui/PackCharacterAvatar';
@@ -21,9 +23,9 @@ import { SelectMenu } from '../../ui/SelectMenu';
 import {
   formatCompactSwarmActivity,
   formatInspectorModelName,
+  getSwarmProviderOptions,
   KEEP_PROVIDER_VALUE,
   memberStateDescription,
-  SWARM_PROVIDER_OPTIONS,
 } from './swarmBoardHelpers';
 import './swarm-members-graph-raw.css';
 import './swarm-overview-board.css';
@@ -52,10 +54,13 @@ export interface SwarmRosterTabProps {
 
 type RosterBucketKey = 'active' | 'standby' | 'killed';
 
-const ROSTER_GROUPS: Array<{ key: RosterBucketKey; label: string }> = [
-  { key: 'active', label: 'Active' },
-  { key: 'standby', label: 'Standing by' },
-  { key: 'killed', label: 'Killed / Retired' },
+const ROSTER_GROUP_KEYS: Array<{
+  key: RosterBucketKey;
+  labelKey: 'rosterGroupActive' | 'rosterGroupStandby' | 'rosterGroupKilled';
+}> = [
+  { key: 'active', labelKey: 'rosterGroupActive' },
+  { key: 'standby', labelKey: 'rosterGroupStandby' },
+  { key: 'killed', labelKey: 'rosterGroupKilled' },
 ];
 
 function resolveRosterBucket(member: SwarmMember): RosterBucketKey {
@@ -111,6 +116,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
   onInspectWorker,
   onOpenWorkerThread,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [modelCatalogByProvider, setModelCatalogByProvider] = useState<
     Record<string, ChatProviderModelOption[]>
   >({});
@@ -221,10 +227,11 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
     const kCount = buckets.killed.length;
     const onlyKilled = filteredMembers.length > 0 && kCount === filteredMembers.length;
     const includeKilled = onlyKilled || showKilled;
-    const groups = ROSTER_GROUPS.filter(
+    const groups = ROSTER_GROUP_KEYS.filter(
       (g) => (g.key !== 'killed' || includeKilled) && buckets[g.key].length > 0,
     ).map((g) => ({
-      ...g,
+      key: g.key,
+      label: t(g.labelKey),
       items: buckets[g.key],
     }));
     return {
@@ -232,7 +239,9 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
       killedCount: kCount,
       allKilled: onlyKilled,
     };
-  }, [filteredMembers, showKilled]);
+  }, [filteredMembers, showKilled, t]);
+
+  const providerOptions = useMemo(() => getSwarmProviderOptions(locale), [locale]);
 
   const anyWorking = useMemo(
     () => members.some((m) => (m.state ?? '').toLowerCase() === 'working'),
@@ -267,9 +276,9 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
           <input
             type="text"
             data-testid="swarm-members-search"
-            aria-label="Search pack members"
+            aria-label={t('searchMembersAria')}
             className="swarm-members__search-input"
-            placeholder="Search pack members..."
+            placeholder={t('searchMembersPlaceholder')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -277,7 +286,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
             <button
               type="button"
               className="swarm-members__search-clear"
-              aria-label="Clear member search"
+              aria-label={t('clearMemberSearchAria')}
               onClick={() => setSearchQuery('')}
             >
               <X size={11} strokeWidth={2} aria-hidden="true" />
@@ -298,7 +307,9 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
               <Eye size={11} strokeWidth={1.75} aria-hidden="true" />
             )}
             <span>
-              {showKilled ? `Hide killed (${killedCount})` : `Show killed (${killedCount})`}
+              {showKilled
+                ? t('hideKilledCount', { count: killedCount })
+                : t('showKilledCount', { count: killedCount })}
             </span>
           </button>
         )}
@@ -308,7 +319,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
         <section
           className="swarm-coordinator-card"
           data-testid="swarm-member-card-coordinator"
-          aria-label="Alpha coordinator"
+          aria-label={t('alphaCoordinatorAria')}
         >
           <PackPoseFigure
             isCoordinator
@@ -328,7 +339,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                     {parentProvider && <BrandLogo engine={parentProvider} size={11} />}
                     <span>
                       {parentModelLabel
-                        ? formatInspectorModelName(parentModelLabel, parentProvider)
+                        ? formatInspectorModelName(parentModelLabel, parentProvider, locale)
                         : parentProvider}
                     </span>
                   </span>
@@ -338,13 +349,11 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                 <span
                   className={`swarm-state-dot ${anyWorking ? 'swarm-state-dot--working' : 'swarm-state-dot--waiting'}`}
                 />
-                <span>{anyWorking ? 'Coordinating' : 'Standing by'}</span>
+                <span>{anyWorking ? t('coordinatingLabel') : t('statusStandingBy')}</span>
               </span>
             </div>
             <div className={`swarm-post-card__body${anyWorking ? ' pack-shimmer-text' : ''}`}>
-              {anyWorking
-                ? 'Coordinating active La Manada workers'
-                : 'Ready to dispatch and synthesize pack updates'}
+              {anyWorking ? t('coordinatingWorkersDesc') : t('readyToDispatchDesc')}
             </div>
           </div>
         </section>
@@ -352,11 +361,11 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
 
       {filteredMembers.length === 0 ? (
         <div className="subagent-inspector__empty">
-          <strong>{members.length === 0 ? 'No swarm members yet' : 'No matching pack members'}</strong>
+          <strong>
+            {members.length === 0 ? t('emptyRosterTitle') : t('emptyRosterMatchTitle')}
+          </strong>
           <span>
-            {members.length === 0
-              ? 'Spawned workers, narrators, and monitors will appear here.'
-              : 'Try searching by @name, archetype, role, model, or state.'}
+            {members.length === 0 ? t('emptyRosterBody') : t('emptyRosterMatchBody')}
           </span>
         </div>
       ) : (
@@ -364,7 +373,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
           <section
             key={group.key}
             className="swarm-members__group"
-            aria-label={`${group.label} members`}
+            aria-label={t('rosterGroupMembersAria', { label: group.label })}
           >
             <div className="swarm-members__group-label">
               {group.label} ({group.items.length})
@@ -377,8 +386,8 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                   (member.childThreadId && r.childThreadId === member.childThreadId) ||
                   r.swarmMemberName?.toLowerCase() === member.name.toLowerCase(),
               );
-              const stateInfo = memberStateDescription(member, matchedRun);
-              const modelLabel = formatInspectorModelName(member.model, member.provider);
+              const stateInfo = memberStateDescription(member, matchedRun, locale);
+              const modelLabel = formatInspectorModelName(member.model, member.provider, locale);
               const normalizedState = (member.state ?? 'waiting').trim().toLowerCase();
               const isWorking = normalizedState === 'working';
               const stepCount = matchedRun?.stepCount ?? 0;
@@ -435,12 +444,12 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                             <button
                               type="button"
                               className="subagent-badge subagent-badge--interactive"
-                              aria-label={`Switch model for @${member.name}`}
+                              aria-label={t('switchModelForAria', { name: member.name })}
                               disabled={member.state === 'working'}
                               title={
                                 member.state === 'working'
-                                  ? 'Wait until worker is sleeping or stopped to switch model'
-                                  : 'Click to hot-swap worker provider or model'
+                                  ? t('switchModelBusyTitle')
+                                  : t('switchModelReadyTitle')
                               }
                               onClick={() => onToggleEditWorker(member)}
                             >
@@ -464,7 +473,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                           )}
                           <span className="swarm-state-badge">
                             <span className={`swarm-state-dot ${stateInfo.dotClass}`} />
-                            <span>{isWorking ? 'Working' : stateInfo.label}</span>
+                            <span>{isWorking ? t('statusWorking') : stateInfo.label}</span>
                           </span>
                         </div>
                       </div>
@@ -483,7 +492,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
 
                       {member.failureMessage && (
                         <div className="swarm-roster-card__failure" role="status">
-                          {member.failureKind === 'quota' ? 'Quota: ' : ''}
+                          {member.failureKind === 'quota' ? t('quotaPrefix') : ''}
                           {member.failureMessage}
                         </div>
                       )}
@@ -498,45 +507,47 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                         <div className="swarm-roster-card__switch-panel">
                           <div className="swarm-roster-card__switch-controls">
                             <SelectMenu
-                              label={`Target provider for @${member.name}`}
+                              label={t('targetProviderForAria', { name: member.name })}
                               variant="field"
                               className="swarm-roster-card__select"
                               value={switchProvider || KEEP_PROVIDER_VALUE}
-                              triggerLabel={switchProvider || 'keep provider'}
-                              rows={SWARM_PROVIDER_OPTIONS}
+                              triggerLabel={switchProvider || t('keepProviderOption')}
+                              rows={providerOptions}
                               onSelect={(id) =>
                                 onChangeSwitchProvider(id === KEEP_PROVIDER_VALUE ? '' : id)
                               }
                             />
                             <input
                               type="text"
-                              aria-label={`Target model for @${member.name}`}
+                              aria-label={t('targetModelForAria', { name: member.name })}
                               className="swarm-roster-card__input"
                               value={switchModel}
-                              placeholder="Model id…"
+                              placeholder={t('modelIdPlaceholder')}
                               onChange={(e) => onChangeSwitchModel(e.target.value)}
                             />
                             <button
                               type="button"
                               className="swarm-roster-card__inspect-btn"
-                              aria-label={`Apply switch for @${member.name}`}
+                              aria-label={t('applySwitchForAria', { name: member.name })}
                               disabled={!switchModel.trim() || switchingWorker}
                               onClick={() => onApplySwitch(member)}
                             >
-                              Apply
+                              {t('applyLabel')}
                             </button>
                           </div>
                           {loadingCatalogProvider === effectiveProvider &&
                             catalogModels.length === 0 && (
                               <span className="swarm-post-card__time">
-                                Loading {effectiveProvider} models…
+                                {t('loadingProviderModels', { provider: effectiveProvider })}
                               </span>
                             )}
                           {catalogModels.length > 0 && (
                             <div
                               className="swarm-roster-card__model-chips"
                               role="group"
-                              aria-label={`Suggested models for ${effectiveProvider}`}
+                              aria-label={t('suggestedModelsForAria', {
+                                provider: effectiveProvider,
+                              })}
                             >
                               {catalogModels.slice(0, 8).map((opt) => {
                                 const active = switchModel.trim() === opt.id;
@@ -560,16 +571,17 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                       <div className="swarm-roster-card__actions">
                         <div className="swarm-roster-card__meta-strip">
                           <span className="swarm-post-card__time">
-                            Channels: {(member.channels ?? ['main']).map((c) => `#${c}`).join(', ')}
+                            {t('channelsLabelPrefix')}{' '}
+                            {(member.channels ?? ['main']).map((c) => `#${c}`).join(', ')}
                           </span>
                           {stepCount > 0 && (
                             <span className="subagent-badge">
-                              {stepCount} {stepCount === 1 ? 'step' : 'steps'}
+                              {stepCount} {stepCount === 1 ? t('stepSingular') : t('stepPlural')}
                             </span>
                           )}
                           {posts !== undefined && (
                             <span className="subagent-badge">
-                              {postCount} {postCount === 1 ? 'post' : 'posts'}
+                              {postCount} {postCount === 1 ? t('postSingular') : t('postPlural')}
                             </span>
                           )}
                           {unreadCount > 0 && (
@@ -577,7 +589,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                               className="swarm-unread-badge"
                               data-testid={`swarm-member-unread-${member.name}`}
                             >
-                              {unreadCount} unread
+                              {t('unreadShort', { count: unreadCount })}
                             </span>
                           )}
                         </div>
@@ -586,12 +598,12 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                             <button
                               type="button"
                               className="swarm-roster-card__kill-btn"
-                              aria-label={`Kill @${member.name}`}
+                              aria-label={t('killWorkerAria', { name: member.name })}
                               disabled={killingWorker === member.name}
                               onClick={() => onKillWorker(member)}
                             >
                               <XCircle size={11} strokeWidth={1.75} aria-hidden="true" />
-                              <span>Kill</span>
+                              <span>{t('killLabel')}</span>
                             </button>
                           )}
                           {canOpenThread && (
@@ -599,20 +611,20 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                               type="button"
                               className="swarm-roster-card__thread-btn"
                               data-testid={`swarm-member-open-thread-${member.name}`}
-                              aria-label={`Open thread for @${member.name}`}
+                              aria-label={t('openThreadForAria', { name: member.name })}
                               onClick={() => handleOpenThread(member, matchedRun)}
                             >
                               <ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
-                              <span>Open Thread</span>
+                              <span>{t('openThreadTitleCase')}</span>
                             </button>
                           )}
                           <button
                             type="button"
                             className="swarm-roster-card__inspect-btn"
-                            aria-label={`Inspect @${member.name}`}
+                            aria-label={t('inspectMemberAria', { name: member.name })}
                             onClick={() => onInspectWorker(member)}
                           >
-                            <span>Inspect @{member.name}</span>
+                            <span>{t('inspectMemberLabel', { name: member.name })}</span>
                             <ArrowUpRight size={11} strokeWidth={1.75} aria-hidden="true" />
                           </button>
                         </div>

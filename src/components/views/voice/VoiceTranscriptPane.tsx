@@ -6,7 +6,8 @@ import {
   type VoiceCallReceipt,
 } from '../../../lib/operator/voice/voiceCallReceipts';
 import { CheckIcon, ChevronRightIcon, CopyIcon, MicIcon } from '../chat/ChatIcons';
-import { formatWorkedForLabel } from '../chat/voiceTranscript';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './VoiceTranscriptPane.css';
 
 export interface VoiceTranscriptPaneProps {
@@ -17,16 +18,23 @@ export interface VoiceTranscriptPaneProps {
 
 function formatTransportBadge(
   transport: 'cascaded' | 'realtime',
-  realtimeProvider?: RealtimeVoiceProvider
+  realtimeProvider: RealtimeVoiceProvider | undefined,
+  locale: AppLocale,
 ): string {
   if (transport === 'realtime') {
-    if (realtimeProvider === 'gemini_live') return 'Realtime · Gemini Live';
-    if (realtimeProvider === 'xai') return 'Realtime · xAI';
-    if (realtimeProvider === 'openai') return 'Realtime · OpenAI';
-    if (realtimeProvider === 'elevenlabs') return 'Realtime · ElevenLabs';
-    return 'Realtime';
+    const prefix = translate(
+      browserMarketplacePanelsMessages,
+      'vtTransportRealtimePrefix',
+      undefined,
+      locale,
+    );
+    if (realtimeProvider === 'gemini_live') return `${prefix} · Gemini Live`;
+    if (realtimeProvider === 'xai') return `${prefix} · xAI`;
+    if (realtimeProvider === 'openai') return `${prefix} · OpenAI`;
+    if (realtimeProvider === 'elevenlabs') return `${prefix} · ElevenLabs`;
+    return prefix;
   }
-  return 'Cascaded';
+  return translate(browserMarketplacePanelsMessages, 'vtTransportCascaded', undefined, locale);
 }
 
 function formatDurationBadge(durationMs: number): string {
@@ -37,10 +45,24 @@ function formatDurationBadge(durationMs: number): string {
   return rem > 0 ? `${mins} m ${rem} s` : `${mins} m`;
 }
 
-function formatTurnTime(timestampMs: number): string {
+function formatTurnWorkedLabel(durationMs: number | undefined, locale: AppLocale): string | null {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 1000) {
+    return null;
+  }
+  const roundedSec = Math.round((durationMs / 1000) * 10) / 10;
+  const formatted = Number.isInteger(roundedSec) ? `${roundedSec} s` : `${roundedSec.toFixed(1)} s`;
+  return translate(
+    browserMarketplacePanelsMessages,
+    'vtWorkedLabel',
+    { duration: formatted },
+    locale,
+  );
+}
+
+function formatTurnTime(timestampMs: number, locale: AppLocale): string {
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
   try {
-    return new Intl.DateTimeFormat('es', {
+    return new Intl.DateTimeFormat(locale === 'es' ? 'es' : 'en', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
@@ -50,9 +72,17 @@ function formatTurnTime(timestampMs: number): string {
   }
 }
 
-function buildClipboardTranscript(receipt: VoiceCallReceipt): string {
+function buildClipboardTranscript(receipt: VoiceCallReceipt, locale: AppLocale): string {
   const lines: string[] = [
-    `Transcripción de voz (${formatTransportBadge(receipt.transport, receipt.realtimeProvider)} · ${formatDurationBadge(receipt.durationMs)})`,
+    translate(
+      browserMarketplacePanelsMessages,
+      'vtClipboardHeader',
+      {
+        transport: formatTransportBadge(receipt.transport, receipt.realtimeProvider, locale),
+        duration: formatDurationBadge(receipt.durationMs),
+      },
+      locale,
+    ),
   ];
 
   if (receipt.summaryLead) {
@@ -67,17 +97,31 @@ function buildClipboardTranscript(receipt: VoiceCallReceipt): string {
   const turns = [...(receipt.turnsSnapshot ?? [])].sort((a, b) => a.createdAt - b.createdAt);
   if (turns.length > 0) {
     lines.push('');
+    const speakerYou = translate(browserMarketplacePanelsMessages, 'vtSpeakerYou', undefined, locale);
+    const speakerAssistant = translate(
+      browserMarketplacePanelsMessages,
+      'vtSpeakerAssistant',
+      undefined,
+      locale,
+    );
     for (const turn of turns) {
-      const timeLabel = formatTurnTime(turn.createdAt);
+      const timeLabel = formatTurnTime(turn.createdAt, locale);
       const prefix = timeLabel ? `[${timeLabel}] ` : '';
       if (turn.userPrompt) {
-        lines.push(`${prefix}Tú: ${turn.userPrompt}`);
+        lines.push(`${prefix}${speakerYou}: ${turn.userPrompt}`);
       }
       if (turn.tools && turn.tools.length > 0) {
-        lines.push(`Herramientas: ${turn.tools.join(', ')}`);
+        lines.push(
+          translate(
+            browserMarketplacePanelsMessages,
+            'vtClipboardTools',
+            { tools: turn.tools.join(', ') },
+            locale,
+          ),
+        );
       }
       if (turn.reply) {
-        lines.push(`${prefix}Asistente: ${turn.reply}`);
+        lines.push(`${prefix}${speakerAssistant}: ${turn.reply}`);
       }
     }
   }
@@ -90,6 +134,7 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
   threadId = null,
   className = '',
 }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const [targetCallId, setTargetCallId] = useState<string | null>(callId);
   const [targetThreadId, setTargetThreadId] = useState<string | null>(threadId);
   const [receipt, setReceipt] = useState<VoiceCallReceipt | null>(null);
@@ -215,7 +260,7 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
 
   const handleCopy = async () => {
     if (!receipt) return;
-    const text = buildClipboardTranscript(receipt);
+    const text = buildClipboardTranscript(receipt, locale);
     try {
       await navigator.clipboard?.writeText(text);
       setCopied(true);
@@ -250,7 +295,7 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
           <div className="kite-voice-transcript-pane__header-info">
             <div className="kite-voice-transcript-pane__title-row">
               <MicIcon size={14} />
-              <h2 className="kite-voice-transcript-pane__title">Transcripción de voz</h2>
+              <h2 className="kite-voice-transcript-pane__title">{t('vtTitle')}</h2>
             </div>
           </div>
         </header>
@@ -258,13 +303,8 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
           <span className="kite-voice-transcript-pane__empty-icon" aria-hidden="true">
             <MicIcon size={16} />
           </span>
-          <p className="kite-voice-transcript-pane__empty-title">
-            No hay transcripciones de voz todavía
-          </p>
-          <p className="kite-voice-transcript-pane__empty-detail">
-            Cuando finalices una sesión de voz con turnos hablados, verás aquí el resumen y cada
-            intervención.
-          </p>
+          <p className="kite-voice-transcript-pane__empty-title">{t('vtEmptyTitle')}</p>
+          <p className="kite-voice-transcript-pane__empty-detail">{t('vtEmptyDetail')}</p>
         </div>
       </section>
     );
@@ -281,12 +321,12 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
         <div className="kite-voice-transcript-pane__header-info">
           <div className="kite-voice-transcript-pane__title-row">
             <MicIcon size={14} />
-            <h2 className="kite-voice-transcript-pane__title">Transcripción de voz</h2>
+            <h2 className="kite-voice-transcript-pane__title">{t('vtTitle')}</h2>
           </div>
           {receipt && (
             <div className="kite-voice-transcript-pane__meta">
               <span className="kite-voice-transcript-pane__meta-pill">
-                {formatTransportBadge(receipt.transport, receipt.realtimeProvider)}
+                {formatTransportBadge(receipt.transport, receipt.realtimeProvider, locale)}
               </span>
               <span className="kite-voice-transcript-pane__meta-pill">
                 {formatDurationBadge(receipt.durationMs)}
@@ -301,10 +341,10 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
             className="kite-voice-transcript-pane__copy-btn"
             data-copied={copied ? 'true' : undefined}
             onClick={() => void handleCopy()}
-            aria-label={copied ? 'Copiado' : 'Copiar transcripción'}
+            aria-label={copied ? t('commonCopied') : t('vtCopyTranscript')}
           >
             {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{copied ? 'Copiado' : 'Copiar transcripción'}</span>
+            <span>{copied ? t('commonCopied') : t('vtCopyTranscript')}</span>
           </button>
         )}
       </header>
@@ -314,7 +354,7 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
           {(showPendingSummary || hasStructuredSummary) && (
             <div className="kite-voice-transcript-pane__summary-card">
               {showPendingSummary ? (
-                <span className="kite-voice-transcript-pane__shimmer">Resumiendo llamada…</span>
+                <span className="kite-voice-transcript-pane__shimmer">{t('vtSummarizingCall')}</span>
               ) : (
                 <>
                   {receipt.summaryLead && (
@@ -337,8 +377,8 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
           {sortedTurns.length > 0 && (
             <div className="kite-voice-transcript-pane__turns">
               {sortedTurns.map((turn) => {
-                const workedLabel = formatWorkedForLabel(turn.durationMs);
-                const turnTime = formatTurnTime(turn.createdAt);
+                const workedLabel = formatTurnWorkedLabel(turn.durationMs, locale);
+                const turnTime = formatTurnTime(turn.createdAt, locale);
                 return (
                   <article
                     key={turn.turnId}
@@ -354,7 +394,9 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
 
                     {turn.userPrompt && (
                       <div className="kite-voice-transcript-pane__speaker-block">
-                        <span className="kite-voice-transcript-pane__speaker-label">Tú</span>
+                        <span className="kite-voice-transcript-pane__speaker-label">
+                          {t('vtSpeakerYou')}
+                        </span>
                         <p className="kite-voice-transcript-pane__turn-text">{turn.userPrompt}</p>
                       </div>
                     )}
@@ -372,7 +414,7 @@ export const VoiceTranscriptPane: React.FC<VoiceTranscriptPaneProps> = ({
                             className="kite-voice-transcript-pane__thread-btn"
                             onClick={() => handleSelectThread(turn.delegatedThreadId!)}
                           >
-                            <span>Abrir hilo</span>
+                            <span>{t('commonOpenThread')}</span>
                             <ChevronRightIcon size={11} />
                           </button>
                         )}

@@ -17,18 +17,27 @@ import './agents/agent-surface.css';
 import './agents/agent-groups.css';
 import './agents/agent-hub.css';
 import { invokeCommand } from '../../lib/ipc';
+import { translate, useMessages } from '../../lib/i18n';
+import { agentShellHubMessages } from '../../lib/i18n/messages/agentShellHub';
 import { listAgentGroups, type AgentGroupRoom } from '../../lib/ipc/agentGroups';
-import { listAgentWorkItems } from '../../lib/ipc/agentItems';
+import {
+  isSensitiveApprovalItem,
+  listAgentWorkItems,
+  type AgentItemsRailSummary,
+  type AgentWorkItem,
+} from '../../lib/ipc/agentItems';
 import { listAgentSuggestions, type AgentSuggestion } from '../../lib/ipc/agentSuggestions';
 import { subscribeLiveChatRuns } from '../../lib/liveChatRunsStore';
-import type { AgentProfile, Workspace } from '../../types';
+import type { AgentProfile, ProactivePosture, Workspace } from '../../types';
 import { AgentAvatar } from '../AgentAvatar';
 import { ThemeHeroFigure } from '../theme/ThemeHeroFigure';
 import { ChatView } from './ChatView';
 import {
   AgentControlPanel,
   type AgentControlPanelTab,
+  type InspectedAgentEntry,
 } from './agents/AgentControlPanel';
+import type { ItemsFilterTab } from './agents/AgentItemsPanel';
 import {
   LearnedSkillDocument,
   AgentMindSnapshot,
@@ -175,6 +184,28 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   );
 };
 
+function mergeAgentUpdateIntoFullProfile(
+  prev: FullAgentProfile,
+  updated: AgentProfile,
+): FullAgentProfile {
+  return {
+    ...prev,
+    ...updated,
+    defaultPlan:
+      typeof updated.defaultPlan === 'boolean'
+        ? updated.defaultPlan
+        : updated.defaultPlan === 'true'
+          ? true
+          : updated.defaultPlan === 'false'
+            ? false
+            : prev.defaultPlan,
+    reflectionMode: updated.reflectionMode ?? prev.reflectionMode,
+    allowAgentScheduling: updated.allowAgentScheduling ?? prev.allowAgentScheduling,
+    allowAgentMessaging: updated.allowAgentMessaging ?? prev.allowAgentMessaging,
+    proactivePosture: updated.proactivePosture ?? prev.proactivePosture ?? 'on_demand',
+  };
+}
+
 export type AgentViewMode =
   | 'chats'
   | 'settings'
@@ -233,6 +264,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   onOpenRoutines,
   runningCount: runningCountProp,
 }) => {
+  const { t } = useMessages(agentShellHubMessages);
   const [internalAgents, setInternalAgents] = useState<AgentProfile[]>([]);
   const agents = agentsProp ?? internalAgents;
 
@@ -259,6 +291,9 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   );
   const [isEvalOpen, setIsEvalOpen] = useState(false);
   const [isBundleOpen, setIsBundleOpen] = useState(false);
+  const [memoryInitialView, setMemoryInitialView] = useState<
+    'notes' | 'soul' | 'topics' | 'packs' | 'learned' | undefined
+  >(undefined);
 
   const setViewMode = useCallback(
     (mode: AgentViewMode) => {
@@ -308,6 +343,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     reflectionMode: string;
     allowAgentScheduling: boolean;
     allowAgentMessaging: boolean;
+    proactivePosture?: ProactivePosture | null;
+    syncStarterRoutines?: boolean;
     defaultMode?: string | null;
     defaultPlan?: boolean;
     defaultModel?: string | null;
@@ -318,6 +355,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     maxTurnsPerRun?: number | null;
     maxDurationSecs?: number | null;
     failoverEngines?: string[];
+    sensitivePathRules?: string[];
     avatar?: any;
   }>({
     name: '',
@@ -327,6 +365,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     reflectionMode: 'ask',
     allowAgentScheduling: true,
     allowAgentMessaging: true,
+    proactivePosture: 'on_demand',
+    syncStarterRoutines: false,
     defaultMode: null,
     defaultPlan: false,
     defaultModel: null,
@@ -337,6 +377,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     maxTurnsPerRun: null,
     maxDurationSecs: null,
     failoverEngines: [],
+    sensitivePathRules: [],
     avatar: null,
   });
   const [settingsDirty, setSettingsDirty] = useState<boolean>(false);
@@ -349,10 +390,17 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
   const [inspectorOpen, setInspectorOpenState] = useState<boolean>(readInitialInspectorOpen);
   const [inspectorTab, setInspectorTab] = useState<AgentControlPanelTab>('items');
+  const [inspectedEntry, setInspectedEntry] = useState<InspectedAgentEntry | null>(null);
+  const [itemsFilterRequest, setItemsFilterRequest] = useState<{
+    filter: ItemsFilterTab;
+    seq: number;
+  } | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1366
   );
   const [needsYouCount, setNeedsYouCount] = useState<number>(0);
+  const [sensitiveApprovalCount, setSensitiveApprovalCount] = useState<number>(0);
+  const [sensitiveModules, setSensitiveModules] = useState<string[]>([]);
   const [pendingSuggestionsCount, setPendingSuggestionsCount] = useState<number>(0);
 
   const setInspectorOpen = useCallback((next: boolean) => {
@@ -363,6 +411,9 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       } catch (err) {
         console.warn('[AgentsView] Failed to persist inspector preference:', err);
       }
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-inspector-toggled', { detail: { open: next } })
+      );
     }
   }, []);
 
@@ -422,7 +473,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       }
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to load agents roster:', err);
-      setError(err instanceof Error ? err.message : 'Failed to connect to agent roster');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'rosterLoadError'));
     } finally {
       setLoading(false);
     }
@@ -461,6 +512,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           reflectionMode: fullProf.reflectionMode || 'ask',
           allowAgentScheduling: fullProf.allowAgentScheduling ?? true,
           allowAgentMessaging: fullProf.allowAgentMessaging ?? true,
+          proactivePosture: fullProf.proactivePosture ?? 'on_demand',
+          syncStarterRoutines: false,
           defaultMode: fullProf.defaultMode || null,
           defaultPlan: Boolean(fullProf.defaultPlan),
           defaultModel: fullProf.defaultModel || null,
@@ -471,6 +524,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           maxTurnsPerRun: fullProf.maxTurnsPerRun ?? null,
           maxDurationSecs: fullProf.maxDurationSecs ?? null,
           failoverEngines: fullProf.failoverEngines ?? [],
+          sensitivePathRules: fullProf.sensitivePathRules ?? [],
           avatar: fullProf.avatar || null,
         });
         setSettingsDirty(false);
@@ -481,11 +535,15 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to load agent mind/profile:', err);
       loadedAgentDataRef.current = null;
-      setError(err instanceof Error ? err.message : 'Failed to load agent memory');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'memoryLoadError'));
     }
   }, []);
 
   const activeAgentId = (agents.find((a) => a.id === selectedAgentId) || agents[0])?.id ?? null;
+
+  useEffect(() => {
+    setInspectedEntry(null);
+  }, [activeAgentId]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -497,12 +555,32 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
   useEffect(() => {
     const handleOpenInspector = (event: Event) => {
-      const detail = (event as CustomEvent<{ tab?: AgentControlPanelTab }>).detail;
-      const nextTab: AgentControlPanelTab =
-        detail?.tab === 'suggestions' || detail?.tab === 'overview' || detail?.tab === 'items'
-          ? detail.tab
-          : 'items';
+      const detail = (
+        event as CustomEvent<{
+          tab?: AgentControlPanelTab;
+          filter?: ItemsFilterTab;
+          suggestion?: AgentSuggestion;
+          item?: AgentWorkItem;
+        }>
+      ).detail;
+      const nextTab: AgentControlPanelTab = detail?.suggestion
+        ? 'suggestions'
+        : detail?.item
+          ? 'items'
+          : detail?.tab === 'suggestions' || detail?.tab === 'overview' || detail?.tab === 'items'
+            ? detail.tab
+            : 'items';
       setInspectorTab(nextTab);
+      if (detail?.filter) {
+        setItemsFilterRequest({ filter: detail.filter, seq: Date.now() });
+      }
+      if (detail?.suggestion) {
+        setInspectedEntry({ kind: 'suggestion', suggestion: detail.suggestion });
+      } else if (detail?.item) {
+        setInspectedEntry({ kind: 'item', item: detail.item });
+      } else {
+        setInspectedEntry(null);
+      }
       if (typeof window !== 'undefined' && window.innerWidth < INSPECTOR_DESKTOP_MIN_WIDTH) {
         setViewMode(
           nextTab === 'suggestions' ? 'suggestions' : nextTab === 'overview' ? 'settings' : 'items'
@@ -524,6 +602,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     const suggestionsSeq = ++suggestionsSeqRef.current;
     if (!agentId) {
       setNeedsYouCount(0);
+      setSensitiveApprovalCount(0);
+      setSensitiveModules([]);
       setPendingSuggestionsCount(0);
       return;
     }
@@ -540,22 +620,45 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       ]);
       if (itemsSeqRef.current === itemsSeq) {
         if (itemsRes && typeof itemsRes === 'object') {
-          if (typeof itemsRes.summary?.needsYouCount === 'number') {
-            setNeedsYouCount(itemsRes.summary.needsYouCount);
-          } else if (Array.isArray(itemsRes.items)) {
-            const now = Date.now();
-            setNeedsYouCount(
-              itemsRes.items.filter(
+          const now = Date.now();
+          const activeNeedsYouItems = Array.isArray(itemsRes.items)
+            ? itemsRes.items.filter(
                 (item) =>
                   item.status === 'needs_you' &&
                   !(item.snoozeUntilUnixMs != null && item.snoozeUntilUnixMs > now)
-              ).length
-            );
+              )
+            : [];
+          if (typeof itemsRes.summary?.needsYouCount === 'number') {
+            setNeedsYouCount(itemsRes.summary.needsYouCount);
+          } else if (Array.isArray(itemsRes.items)) {
+            setNeedsYouCount(activeNeedsYouItems.length);
           } else {
             setNeedsYouCount(0);
           }
+          if (typeof itemsRes.summary?.sensitiveApprovalCount === 'number') {
+            setSensitiveApprovalCount(itemsRes.summary.sensitiveApprovalCount);
+          } else {
+            setSensitiveApprovalCount(
+              activeNeedsYouItems.filter((item) => isSensitiveApprovalItem(item)).length
+            );
+          }
+          if (Array.isArray(itemsRes.summary?.sensitiveModules)) {
+            setSensitiveModules(itemsRes.summary.sensitiveModules);
+          } else {
+            setSensitiveModules(
+              Array.from(
+                new Set(
+                  activeNeedsYouItems
+                    .flatMap((item) => item.sensitiveModules ?? [])
+                    .filter(Boolean)
+                )
+              )
+            );
+          }
         } else {
           setNeedsYouCount(0);
+          setSensitiveApprovalCount(0);
+          setSensitiveModules([]);
         }
       }
 
@@ -579,9 +682,11 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     }
   }, []);
 
-  const handleItemsSummaryChange = useCallback((summary: { needsYouCount: number }) => {
+  const handleItemsSummaryChange = useCallback((summary: AgentItemsRailSummary) => {
     itemsSeqRef.current += 1;
     setNeedsYouCount(summary.needsYouCount);
+    setSensitiveApprovalCount(summary.sensitiveApprovalCount ?? 0);
+    setSensitiveModules(summary.sensitiveModules ?? []);
   }, []);
 
   useEffect(() => {
@@ -592,11 +697,22 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     if (!activeAgentId) return;
     let cancelled = false;
     const onItemsChanged = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ agentId?: string; summary?: { needsYouCount?: number } }>).detail;
+      const detail = (
+        ev as CustomEvent<{
+          agentId?: string;
+          summary?: Partial<AgentItemsRailSummary>;
+        }>
+      ).detail;
       if (detail?.agentId && detail.agentId !== activeAgentId) return;
       if (typeof detail?.summary?.needsYouCount === 'number') {
         itemsSeqRef.current += 1;
         setNeedsYouCount(detail.summary.needsYouCount);
+        if (typeof detail.summary.sensitiveApprovalCount === 'number') {
+          setSensitiveApprovalCount(detail.summary.sensitiveApprovalCount);
+        }
+        if (Array.isArray(detail.summary.sensitiveModules)) {
+          setSensitiveModules(detail.summary.sensitiveModules);
+        }
       } else {
         void refreshInspectorSummaries(activeAgentId);
       }
@@ -783,10 +899,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         confirmedByBuilder: true,
       });
       setMind(updatedMind);
-      showNotification('Raw memory file saved.');
+      showNotification(translate(agentShellHubMessages, 'rawMemorySaved'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to save raw memory:', err);
-      setError(err instanceof Error ? err.message : 'Failed to save raw memory');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'rawMemorySaveError'));
     } finally {
       setMemorySaving(false);
     }
@@ -815,10 +931,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         confirmedByBuilder: true,
       });
       setMind(updatedMind);
-      showNotification('Note added to agent memory.');
+      showNotification(translate(agentShellHubMessages, 'memoryNoteAdded'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to add note:', err);
-      setError(err instanceof Error ? err.message : 'Failed to add note');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'memoryNoteAddError'));
     } finally {
       setMemorySaving(false);
     }
@@ -852,10 +968,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         confirmedByBuilder: true,
       });
       setMind(updatedMind);
-      showNotification('Memory entry updated.');
+      showNotification(translate(agentShellHubMessages, 'memoryEntryUpdated'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to edit entry:', err);
-      setError(err instanceof Error ? err.message : 'Failed to update entry');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'memoryEntryUpdateError'));
     } finally {
       setMemorySaving(false);
     }
@@ -884,10 +1000,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       });
       setMind(updatedMind);
       setLastDeletedEntry({ target: memoryTarget, index, text });
-      showNotification('Memory entry removed.');
+      showNotification(translate(agentShellHubMessages, 'memoryEntryRemoved'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to delete entry:', err);
-      setError(err instanceof Error ? err.message : 'Failed to delete entry');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'memoryEntryDeleteError'));
     } finally {
       setMemorySaving(false);
     }
@@ -917,10 +1033,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       });
       setMind(updatedMind);
       setLastDeletedEntry(null);
-      showNotification('Restored deleted entry.');
+      showNotification(translate(agentShellHubMessages, 'memoryEntryRestored'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to undo delete:', err);
-      setError(err instanceof Error ? err.message : 'Failed to restore entry');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'memoryEntryRestoreError'));
     } finally {
       setMemorySaving(false);
     }
@@ -940,7 +1056,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       setSkillDocument(doc);
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to load skill document:', err);
-      setError(err instanceof Error ? err.message : 'Failed to open skill');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'skillOpenError'));
     } finally {
       setSkillLoading(false);
     }
@@ -949,7 +1065,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   const handleSaveSkill = async (source: string) => {
     if (!profile || !skillDocument) return;
     if (source.trim().length === 0) {
-      setError('Skill draft cannot be empty.');
+      setError(translate(agentShellHubMessages, 'skillEmptyError'));
       return;
     }
     setSkillSaving(true);
@@ -964,10 +1080,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       });
       setMind(updatedMind);
       await handleSelectSkill(skillDocument.id);
-      showNotification(`Skill "${skillDocument.name}" saved.`);
+      showNotification(translate(agentShellHubMessages, 'skillSaved', { name: skillDocument.name }));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to save skill:', err);
-      setError(err instanceof Error ? err.message : 'Failed to save skill');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'skillSaveError'));
     } finally {
       setSkillSaving(false);
     }
@@ -987,10 +1103,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       setMind(result.mind);
       setSelectedSkillId(null);
       setSkillDocument(null);
-      showNotification(`Skill "${skillDocument.name}" deleted.`);
+      showNotification(translate(agentShellHubMessages, 'skillDeleted', { name: skillDocument.name }));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to delete skill:', err);
-      setError(err instanceof Error ? err.message : 'Failed to delete skill');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'skillDeleteError'));
     } finally {
       setSkillSaving(false);
     }
@@ -1008,10 +1124,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         confirmedByBuilder: true,
       });
       setMind(res.mind);
-      showNotification(`Starter "${starterId}" installed successfully.`);
+      showNotification(translate(agentShellHubMessages, 'starterInstalled', { id: starterId }));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to install starter:', err);
-      setError(err instanceof Error ? err.message : 'Failed to install starter');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'starterInstallError'));
     } finally {
       setInstallingStarterId(null);
     }
@@ -1033,6 +1149,9 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         reflectionMode: settingsDraft.reflectionMode,
         allowAgentScheduling: settingsDraft.allowAgentScheduling,
         allowAgentMessaging: settingsDraft.allowAgentMessaging,
+        proactivePosture:
+          settingsDraft.proactivePosture ?? profile.proactivePosture ?? 'on_demand',
+        syncStarterRoutines: settingsDraft.syncStarterRoutines ?? true,
         defaultMode: settingsDraft.defaultMode,
         defaultPlan: settingsDraft.defaultPlan ? 'true' : 'false',
         defaultModel: settingsDraft.defaultModel,
@@ -1043,7 +1162,15 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         maxTurnsPerRun: settingsDraft.maxTurnsPerRun ?? null,
         maxDurationSecs: settingsDraft.maxDurationSecs ?? null,
         failoverEngines: settingsDraft.failoverEngines ?? [],
+        sensitivePathRules: settingsDraft.sensitivePathRules ?? [],
       });
+      if (updatedProfile) {
+        setProfile((prev) =>
+          prev && prev.id === updatedProfile.id
+            ? mergeAgentUpdateIntoFullProfile(prev, updatedProfile)
+            : prev,
+        );
+      }
       if (onAgentUpdated && updatedProfile) {
         onAgentUpdated(updatedProfile);
       } else {
@@ -1051,10 +1178,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         setInternalAgents(updatedRoster);
       }
       setSettingsDirty(false);
-      showNotification('Agent settings saved.');
+      showNotification(translate(agentShellHubMessages, 'settingsSaved'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to save settings:', err);
-      setError(err instanceof Error ? err.message : 'Failed to save settings');
+      setError(err instanceof Error ? err.message : translate(agentShellHubMessages, 'settingsSaveError'));
     } finally {
       setLoading(false);
     }
@@ -1070,6 +1197,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       reflectionMode: profile.reflectionMode || 'ask',
       allowAgentScheduling: profile.allowAgentScheduling ?? true,
       allowAgentMessaging: profile.allowAgentMessaging ?? true,
+      proactivePosture: profile.proactivePosture ?? 'on_demand',
+      syncStarterRoutines: false,
       defaultMode: profile.defaultMode || null,
       defaultPlan: Boolean(profile.defaultPlan),
       defaultModel: profile.defaultModel || null,
@@ -1080,17 +1209,25 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       maxTurnsPerRun: profile.maxTurnsPerRun ?? null,
       maxDurationSecs: profile.maxDurationSecs ?? null,
       failoverEngines: profile.failoverEngines ?? [],
+      sensitivePathRules: profile.sensitivePathRules ?? [],
       avatar: profile.avatar || null,
     });
     setSettingsDirty(false);
   };
 
   const handleSelectTab = (tab: AgentViewMode) => {
+    setMemoryInitialView(undefined);
     setViewMode(tab);
     if (tab !== 'chats' && tab !== 'starters' && tab !== 'hub') {
       setLastSettingsTab(tab);
     }
   };
+
+  const handleInspectLearnings = useCallback(() => {
+    setMemoryInitialView('learned');
+    setViewMode('memory');
+    setLastSettingsTab('memory');
+  }, [setViewMode]);
 
   const handleToggleSettings = () => {
     if (viewMode === 'chats') {
@@ -1189,7 +1326,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         <div className="agent-detail-state">
           <div className="ui-status-notice" data-tone="loading" role="status">
             <div className="ui-status-notice__copy">
-              <strong>Opening Agent view…</strong>
+              <strong>{t('openingAgentView')}</strong>
             </div>
           </div>
         </div>
@@ -1207,10 +1344,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           <BotIcon size={30} />
         </span>
         <div className="empty-surface__copy">
-          <h1>No agents yet</h1>
-          <p>
-            An agent is a teammate you name — “X content expert”, “Release notes writer”, “Inbox triage” — and hand real work to. It remembers what it learns about your work and writes down the procedures it figures out, so it’s better next month than it is today. Claude Code or Codex is only the engine underneath.
-          </p>
+          <h1>{t('noAgentsYet')}</h1>
+          <p>{t('noAgentsDescription')}</p>
         </div>
         <div className="empty-surface__action agent-empty-actions">
           <button
@@ -1222,7 +1357,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             }}
           >
             <Sparkles size={14} aria-hidden="true" />
-            <span>Browse Templates</span>
+            <span>{t('browseTemplates')}</span>
           </button>
           <button
             type="button"
@@ -1230,7 +1365,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             onClick={() => setInternalCreatingAgent(true)}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>New Agent</span>
+            <span>{t('newAgent')}</span>
           </button>
         </div>
       </section>
@@ -1251,7 +1386,12 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       );
       return;
     }
-    setInspectorOpen(!inspectorOpen);
+    const nextOpen = !inspectorOpen;
+    if (nextOpen && (needsYouCount > 0 || sensitiveApprovalCount > 0)) {
+      setInspectorTab('items');
+      setItemsFilterRequest({ filter: 'needs_you', seq: Date.now() });
+    }
+    setInspectorOpen(nextOpen);
   };
 
   return (
@@ -1268,7 +1408,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         <span className="agent-pane__identity">
           <h1>{profile?.id === selectedAgent.id && profile.name ? profile.name : selectedAgent.name}</h1>
           <small>
-            Powered by {getEngineDisplayName(selectedAgent.engine)}
+            {t('poweredByEngine', { engine: getEngineDisplayName(selectedAgent.engine) })}
           </small>
         </span>
 
@@ -1277,36 +1417,69 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             <>
               <span className={`running-pill${currentRunningCount > 0 ? ' running-pill--live' : ''}`}>
                 <i />
-                {currentRunningCount} working
+                {t('workingCount', { count: currentRunningCount })}
               </span>
 
               <button
                 type="button"
                 className="agent-header-btn"
-                aria-label="Open agent rooms"
-                title="Open multi-agent group conversation rooms"
+                aria-label={t('openAgentRoomsAria')}
+                title={t('openAgentRoomsTitle')}
                 onClick={() => handleSelectTab('groups')}
               >
                 <MessagesSquare size={13} aria-hidden="true" />
-                <span>Rooms</span>
+                <span>{t('rooms')}</span>
               </button>
 
               <button
                 type="button"
                 className={`agent-header-btn${inspectorVisible ? ' agent-header-btn--active' : ''}`}
-                aria-label="Toggle agent inspector"
+                aria-label={t('toggleInspectorAria')}
                 aria-pressed={inspectorVisible}
-                title={inspectorVisible ? 'Hide agent control panel' : 'Show agent control panel'}
+                title={inspectorVisible ? t('hideControlPanelTitle') : t('showControlPanelTitle')}
                 onClick={handleToggleInspector}
               >
                 <PanelRight size={13} aria-hidden="true" />
-                <span>Inspector</span>
-                {needsYouCount > 0 && (
+                <span>{t('inspectorLabel')}</span>
+                {(needsYouCount > 0 || sensitiveApprovalCount > 0) ? (
+                  <span
+                    className={`agent-header-btn__count${sensitiveApprovalCount > 0 ? ' agent-header-btn__count--sensitive' : ''}`}
+                    data-testid="agent-inspector-approval-count"
+                    aria-label={
+                      sensitiveApprovalCount > 0
+                        ? sensitiveModules.length > 0
+                          ? t(
+                              sensitiveApprovalCount === 1
+                                ? 'sensitiveApprovalOneWithModules'
+                                : 'sensitiveApprovalManyWithModules',
+                              { count: sensitiveApprovalCount, modules: sensitiveModules.join(', ') }
+                            )
+                          : t(
+                              sensitiveApprovalCount === 1
+                                ? 'sensitiveApprovalOne'
+                                : 'sensitiveApprovalMany',
+                              { count: sensitiveApprovalCount }
+                            )
+                        : t(needsYouCount === 1 ? 'itemsNeedYouOne' : 'itemsNeedYouMany', {
+                            count: needsYouCount,
+                          })
+                    }
+                  >
+                    <span
+                      className={`agent-header-btn__dot${sensitiveApprovalCount > 0 ? ' agent-header-btn__dot--sensitive' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{sensitiveApprovalCount > 0 ? sensitiveApprovalCount : needsYouCount}</span>
+                  </span>
+                ) : pendingSuggestionsCount > 0 ? (
                   <span
                     className="agent-header-btn__dot"
-                    aria-label={`${needsYouCount} items need you`}
+                    aria-label={t(
+                      pendingSuggestionsCount === 1 ? 'pendingProposalOne' : 'pendingProposalMany',
+                      { count: pendingSuggestionsCount }
+                    )}
                   />
-                )}
+                ) : null}
               </button>
             </>
           )}
@@ -1315,23 +1488,19 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             type="button"
             className={`agent-edit-toggle${viewMode !== 'chats' ? ' agent-edit-toggle--active' : ''}`}
             onClick={handleToggleSettings}
-            aria-label={viewMode === 'chats' ? 'Edit agent' : 'Back to chat'}
+            aria-label={viewMode === 'chats' ? t('editAgentAria') : t('backToChatAria')}
             aria-pressed={viewMode !== 'chats'}
-            title={
-              viewMode === 'chats'
-                ? 'Edit settings, skills, memory, playbooks, and audit'
-                : 'Return to agent chats'
-            }
+            title={viewMode === 'chats' ? t('editAgentTitle') : t('backToChatTitle')}
           >
             {viewMode === 'chats' ? (
               <>
                 <Settings size={13} aria-hidden="true" />
-                <span>Edit</span>
+                <span>{t('edit')}</span>
               </>
             ) : (
               <>
                 <X size={13} aria-hidden="true" />
-                <span>Back to chat</span>
+                <span>{t('backToChatAria')}</span>
               </>
             )}
           </button>
@@ -1342,23 +1511,23 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
       {/* Configuration Modules (visible only while editing the agent) */}
       {viewMode !== 'chats' && (
-        <nav aria-label={`${selectedAgent.name} sections`} className="agent-face-tabs ui-tabs">
+        <nav aria-label={t('agentSectionsAria', { name: selectedAgent.name })} className="agent-face-tabs ui-tabs">
           <div className="ui-tabs__list">
             <button
               type="button"
-              aria-label="Agent Settings"
+              aria-label={t('agentSettingsAria')}
               className={viewMode === 'settings' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('settings')}
               aria-current={viewMode === 'settings' ? 'page' : undefined}
-              title="Name, face, engine, brief, and the defaults new chats inherit"
+              title={t('agentSettingsTitle')}
             >
               <SlidersHorizontal size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Settings">Settings</span>
+              <span className="ui-tab__label" data-label={t('settings')}>{t('settings')}</span>
             </button>
 
             <button
               type="button"
-              aria-label={skillsCount > 0 ? `Agent Skills, ${skillsCount}` : 'Agent Skills'}
+              aria-label={skillsCount > 0 ? t('agentSkillsAriaCount', { count: skillsCount }) : t('agentSkillsAria')}
               className={viewMode === 'skills' || viewMode === 'starters' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => {
                 handleSelectTab('skills');
@@ -1367,90 +1536,90 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               aria-current={viewMode === 'skills' || viewMode === 'starters' ? 'page' : undefined}
               title={
                 skillsCount > 0
-                  ? `Procedures this agent wrote for itself — ${skillsCount}`
-                  : 'Procedures this agent wrote for itself'
+                  ? t('agentSkillsTitleCount', { count: skillsCount })
+                  : t('agentSkillsTitle')
               }
             >
               <Wand2 size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Skills">Skills</span>
+              <span className="ui-tab__label" data-label={t('skills')}>{t('skills')}</span>
               {skillsCount > 0 && <span className="ui-tab__count" data-count="">{skillsCount}</span>}
             </button>
 
             <button
               type="button"
-              aria-label={memoryNoteCount > 0 ? `Agent Memory, ${memoryNoteCount}` : 'Agent Memory'}
+              aria-label={memoryNoteCount > 0 ? t('agentMemoryAriaCount', { count: memoryNoteCount }) : t('agentMemoryAria')}
               className={viewMode === 'memory' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('memory')}
               aria-current={viewMode === 'memory' ? 'page' : undefined}
               title={
                 memoryNoteCount > 0
-                  ? `What this agent knows between chats — ${memoryNoteCount}`
-                  : 'What this agent knows between chats'
+                  ? t('agentMemoryTitleCount', { count: memoryNoteCount })
+                  : t('agentMemoryTitle')
               }
             >
               <Brain size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Memory">Memory</span>
+              <span className="ui-tab__label" data-label={t('memory')}>{t('memory')}</span>
               {memoryNoteCount > 0 && <span className="ui-tab__count" data-count="">{memoryNoteCount}</span>}
             </button>
 
             <button
               type="button"
-              aria-label="Agent Playbooks"
+              aria-label={t('agentPlaybooksAria')}
               className={viewMode === 'playbooks' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('playbooks')}
               aria-current={viewMode === 'playbooks' ? 'page' : undefined}
-              title="Multi-agent specialist Playbooks & handoff pipelines"
+              title={t('agentPlaybooksTitle')}
             >
               <BookOpen size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Playbooks">Playbooks</span>
+              <span className="ui-tab__label" data-label={t('playbooks')}>{t('playbooks')}</span>
             </button>
 
             <button
               type="button"
-              aria-label="Agent Audit"
+              aria-label={t('agentAuditAria')}
               className={viewMode === 'audit' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('audit')}
               aria-current={viewMode === 'audit' ? 'page' : undefined}
-              title="Persistent tool call and policy audit log"
+              title={t('agentAuditTitle')}
             >
               <ShieldCheck size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Audit">Audit</span>
+              <span className="ui-tab__label" data-label={t('audit')}>{t('audit')}</span>
             </button>
 
             <button
               type="button"
-              aria-label="Agent Items"
+              aria-label={t('agentItemsAria')}
               className={viewMode === 'items' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('items')}
               aria-current={viewMode === 'items' ? 'page' : undefined}
-              title="Work items and structured Needs You decisions"
+              title={t('agentItemsTitle')}
             >
               <ListChecks size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Items">Items</span>
+              <span className="ui-tab__label" data-label={t('items')}>{t('items')}</span>
             </button>
 
             <button
               type="button"
-              aria-label="Agent Suggestions"
+              aria-label={t('agentSuggestionsAria')}
               className={viewMode === 'suggestions' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('suggestions')}
               aria-current={viewMode === 'suggestions' ? 'page' : undefined}
-              title="Proactive Look-Around suggestions for this agent"
+              title={t('agentSuggestionsTitle')}
             >
               <Sparkles size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Suggestions">Suggestions</span>
+              <span className="ui-tab__label" data-label={t('suggestions')}>{t('suggestions')}</span>
             </button>
 
             <button
               type="button"
-              aria-label="Agent Rooms"
+              aria-label={t('agentRoomsAria')}
               className={viewMode === 'groups' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('groups')}
               aria-current={viewMode === 'groups' ? 'page' : undefined}
-              title="Persistent multi-agent group conversation rooms"
+              title={t('agentRoomsTitle')}
             >
               <MessagesSquare size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label="Rooms">Rooms</span>
+              <span className="ui-tab__label" data-label={t('rooms')}>{t('rooms')}</span>
             </button>
           </div>
         </nav>
@@ -1489,7 +1658,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
               needsYouCount={needsYouCount}
+              sensitiveApprovalCount={sensitiveApprovalCount}
+              sensitiveModules={sensitiveModules}
               pendingSuggestionsCount={pendingSuggestionsCount}
+              itemsFilterRequest={itemsFilterRequest}
               onClose={() => setInspectorOpen(false)}
               onOpenThread={(tid) =>
                 window.dispatchEvent(
@@ -1499,9 +1671,37 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               onItemsSummaryChange={handleItemsSummaryChange}
               onStartSuggestionInChat={handleStartSuggestionInChat}
               onOpenModule={(module) => handleSelectTab(module)}
+              onInspectLearnings={handleInspectLearnings}
               onOpenRoutines={onOpenRoutines}
               onOpenDryRunEval={() => setIsEvalOpen(true)}
               onOpenBundleModal={() => setIsBundleOpen(true)}
+              onAgentUpdated={(updated) => {
+                setProfile((prev) =>
+                  prev && prev.id === updated.id
+                    ? mergeAgentUpdateIntoFullProfile(prev, updated)
+                    : prev,
+                );
+                setSettingsDraft((prev) =>
+                  profile?.id === updated.id || selectedAgent.id === updated.id
+                    ? {
+                        ...prev,
+                        proactivePosture:
+                          updated.proactivePosture ?? prev.proactivePosture ?? 'on_demand',
+                      }
+                    : prev,
+                );
+                if (onAgentUpdated) {
+                  onAgentUpdated(updated);
+                } else {
+                  setInternalAgents((current) =>
+                    current.map((item) =>
+                      item.id === updated.id ? { ...item, ...updated } : item,
+                    ),
+                  );
+                }
+              }}
+              inspectedEntry={inspectedEntry}
+              onSelectEntry={setInspectedEntry}
             />
           )}
         </div>
@@ -1516,6 +1716,12 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             workspaces={workspaces}
             placeDisplayNames={settingsDraft?.placeDisplayNames ?? selectedAgent.placeDisplayNames ?? []}
             mind={mind}
+            initialView={memoryInitialView}
+            onOpenThread={(tid) =>
+              window.dispatchEvent(
+                new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
+              )
+            }
             memoryTarget={memoryTarget}
             setMemoryTarget={setMemoryTarget}
             memoryBudget={settingsDraft.memoryBudget}
@@ -1627,7 +1833,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         <Suspense fallback={null}>
           <div className="agent-rooms-shell">
             <div className="agent-rooms-bar">
-              <div className="agent-rooms-bar__list" role="tablist" aria-label="Agent group rooms">
+              <div className="agent-rooms-bar__list" role="tablist" aria-label={t('agentGroupRoomsAria')}>
                 {groupRooms.map((room) => (
                   <button
                     key={room.id}
@@ -1649,7 +1855,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
                   setIsGroupModalOpen(true);
                 }}
               >
-                + New room
+                {t('newRoomButton')}
               </button>
             </div>
 
@@ -1659,10 +1865,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               if (!activeRoom) {
                 return (
                   <div className="agent-rooms-empty">
-                    <h2>No agent group rooms yet</h2>
-                    <p>
-                      Create a shared room with two or more specialists to route @mentions and keep cross-agent discussions persistent.
-                    </p>
+                    <h2>{t('noGroupRoomsTitle')}</h2>
+                    <p>{t('noGroupRoomsDescription')}</p>
                     <button
                       type="button"
                       className="primary-button"
@@ -1671,7 +1875,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
                         setIsGroupModalOpen(true);
                       }}
                     >
-                      Create group room
+                      {t('createGroupRoomButton')}
                     </button>
                   </div>
                 );
@@ -1737,7 +1941,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           fallback={
             <div className="agent-detail-state">
               <div className="ui-status-notice" data-tone="loading" role="status">
-                Loading agent settings…
+                {t('loadingAgentSettings')}
               </div>
             </div>
           }

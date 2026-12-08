@@ -12,7 +12,26 @@ import type {
   DebateRecord,
   EvolutionCampaign,
 } from '../../../lib/ipc/agentCampaigns';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import { PIPELINE_STAGES } from './types';
+
+function localizedStageLabel(stageId: string, fallback: string, locale: AppLocale): string {
+  switch (stageId) {
+    case 'scout':
+      return translate(subagentsCampaignsMessages, 'stageScout', undefined, locale);
+    case 'blind_debate':
+      return translate(subagentsCampaignsMessages, 'stageBlindDebate', undefined, locale);
+    case 'odd_and_build':
+      return translate(subagentsCampaignsMessages, 'stageOddAndBuild', undefined, locale);
+    case 'verify_and_evidence':
+      return translate(subagentsCampaignsMessages, 'stageVerifyAndEvidence', undefined, locale);
+    case 'settle':
+      return translate(subagentsCampaignsMessages, 'stageSettle', undefined, locale);
+    default:
+      return fallback;
+  }
+}
 
 export interface CampaignPipelineStripProps {
   campaign: EvolutionCampaign;
@@ -27,6 +46,7 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
   activeSlice,
   onOpenThread,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [debateExpanded, setDebateExpanded] = useState(false);
 
   const stageOrder = PIPELINE_STAGES.map((s) => s.id);
@@ -57,7 +77,7 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
 
   return (
     <div className="campaigns-section-card" data-testid="campaign-pipeline-strip">
-      <div className="campaigns-pipeline" role="list" aria-label="Campaign pipeline stages">
+      <div className="campaigns-pipeline" role="list" aria-label={t('pipelineStagesAria')}>
         {PIPELINE_STAGES.map((stage, idx) => {
           const isActive = campaign.currentStage === stage.id;
           const isDone = activeStageIdx > idx && campaign.currentStage !== 'idle';
@@ -70,7 +90,7 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
               }`}
             >
               <CheckCircle2 size={13} aria-hidden="true" />
-              <span>{stage.label}</span>
+              <span>{localizedStageLabel(stage.id, stage.label, locale)}</span>
             </div>
           );
         })}
@@ -81,20 +101,27 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
           <span>
             {snap?.fallbackActive ? (
               <>
-                <strong>5h / Slice Fallback Active:</strong>{' '}
-                {snap.slicesInCycle}/{campaign.quotaPolicy.fallbackMaxSlicesPerCycle} slices used
+                <strong>{t('fallbackActiveLabel')}</strong>{' '}
+                {t('fallbackSlicesUsed', {
+                  used: snap.slicesInCycle,
+                  max: campaign.quotaPolicy.fallbackMaxSlicesPerCycle,
+                })}
                 {snap.windowName ? ` (${snap.windowName})` : ''}
               </>
             ) : (
               <>
-                <strong>Weekly Quota Budget:</strong> {delta.toFixed(1)}% / {pauseCap}% cap
+                <strong>{t('weeklyQuotaBudgetLabel')}</strong>{' '}
+                {t('weeklyQuotaCap', { delta: delta.toFixed(1), cap: pauseCap })}
                 {snap?.windowName ? ` (${snap.windowName})` : ''}
               </>
             )}
           </span>
           <span>
-            Warn at {campaign.quotaPolicy.weeklyWarnPercent}% · Circuit breaker{' '}
-            {campaign.consecutiveFailures}/{campaign.quotaPolicy.maxConsecutiveFailures}
+            {t('quotaWarnAndBreaker', {
+              warn: campaign.quotaPolicy.weeklyWarnPercent,
+              fails: campaign.consecutiveFailures,
+              max: campaign.quotaPolicy.maxConsecutiveFailures,
+            })}
           </span>
         </div>
         <div className="campaigns-quota-track" aria-hidden="true">
@@ -117,7 +144,7 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
               onClick={() => onOpenThread(activeSlice.activeThreadId!)}
             >
               <ExternalLink size={12} aria-hidden="true" />
-              <span>Open Live Thread</span>
+              <span>{t('openLiveThreadBtn')}</span>
             </button>
           )}
         </div>
@@ -134,8 +161,11 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
             {debateExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             <ShieldAlert size={13} />
             <span>
-              Blind Pre-Build Debate: {debate.proposalTitle} — {debate.finalDecision} (Round{' '}
-              {debate.round})
+              {t('blindPreBuildDebateSummary', {
+                title: debate.proposalTitle,
+                decision: debate.finalDecision,
+                round: debate.round,
+              })}
             </span>
           </button>
 
@@ -146,8 +176,8 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
                   <div className="campaigns-rail__head">
                     <strong>
                       {judge.judgeRole === 'product_value'
-                        ? 'Judge A · Product Value'
-                        : 'Judge B · Skeptic & Blast-Radius'}
+                        ? t('judgeProductValue')
+                        : t('judgeSkepticFull')}
                     </strong>
                     <span
                       className={`campaigns-pill ${
@@ -163,10 +193,16 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
                   </div>
                   <span>{judge.rationale}</span>
                   {judge.blockingObjections.length > 0 && (
-                    <small>Objections: {judge.blockingObjections.join(' · ')}</small>
+                    <small>
+                      {t('objectionsPrefix', {
+                        items: judge.blockingObjections.join(' · '),
+                      })}
+                    </small>
                   )}
                   {judge.requiredGuards.length > 0 && (
-                    <small>Guards: {judge.requiredGuards.join(' · ')}</small>
+                    <small>
+                      {t('guardsPrefix', { items: judge.requiredGuards.join(' · ') })}
+                    </small>
                   )}
                 </div>
               ))}

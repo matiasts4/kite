@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 import { HtmlRenderDialog } from './HtmlRenderDialog';
 
 function withExternalLinkBridge(html: string): string {
@@ -8,7 +10,9 @@ function withExternalLinkBridge(html: string): string {
   return `${html}${bridge}`;
 }
 
-export function HtmlRenderFrame({ html, title = 'Visual reply' }: { html: string; title?: string }) {
+export function HtmlRenderFrame({ html, title }: { html: string; title?: string }) {
+  const { t } = useMessages(chatViewCoreMessages);
+  const resolvedTitle = title ?? t('visualReplyTitle');
   const [open, setOpen] = useState(false);
   const srcDoc = withExternalLinkBridge(html);
 
@@ -29,10 +33,10 @@ export function HtmlRenderFrame({ html, title = 'Visual reply' }: { html: string
         className="html-render-frame__expand chrome-button"
         onClick={() => setOpen(true)}
       >
-        Expand
+        {t('expand')}
       </button>
-      <iframe title={title} sandbox="allow-scripts" srcDoc={srcDoc} className="html-render-frame__iframe" />
-      {open ? <HtmlRenderDialog html={srcDoc} title={title} onClose={() => setOpen(false)} /> : null}
+      <iframe title={resolvedTitle} sandbox="allow-scripts" srcDoc={srcDoc} className="html-render-frame__iframe" />
+      {open ? <HtmlRenderDialog html={srcDoc} title={resolvedTitle} onClose={() => setOpen(false)} /> : null}
     </section>
   );
 }

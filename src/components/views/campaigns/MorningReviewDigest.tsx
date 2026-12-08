@@ -17,7 +17,9 @@ import {
   type EvidenceArtifact,
   type FocusCharter,
 } from '../../../lib/ipc/agentCampaigns';
-import { formatSliceStatusLabel, type DigestFilter } from './types';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
+import { type DigestFilter } from './types';
 
 export interface MorningReviewDigestProps {
   slices: CampaignSlice[];
@@ -31,15 +33,52 @@ export interface MorningReviewDigestProps {
   onOpenThread?: (threadId: string) => void;
 }
 
-const FILTER_OPTIONS: Array<{ id: DigestFilter; label: string }> = [
-  { id: 'ready_for_review', label: 'Ready for Review' },
-  { id: 'awaiting_approval', label: 'Awaiting Approval' },
-  { id: 'needs_you', label: 'Needs You' },
-  { id: 'debate_rejected', label: 'Debate Rejected' },
-  { id: 'accepted', label: 'Accepted' },
-  { id: 'rejected', label: 'Rejected' },
-  { id: 'all', label: 'All Slices' },
+const FILTER_OPTION_KEYS: Array<{
+  id: DigestFilter;
+  labelKey:
+    | 'filterReadyForReview'
+    | 'filterAwaitingApproval'
+    | 'filterNeedsYou'
+    | 'filterDebateRejected'
+    | 'filterAccepted'
+    | 'filterRejected'
+    | 'filterAllSlices';
+}> = [
+  { id: 'ready_for_review', labelKey: 'filterReadyForReview' },
+  { id: 'awaiting_approval', labelKey: 'filterAwaitingApproval' },
+  { id: 'needs_you', labelKey: 'filterNeedsYou' },
+  { id: 'debate_rejected', labelKey: 'filterDebateRejected' },
+  { id: 'accepted', labelKey: 'filterAccepted' },
+  { id: 'rejected', labelKey: 'filterRejected' },
+  { id: 'all', labelKey: 'filterAllSlices' },
 ];
+
+function localizedSliceStatusLabel(status: string, locale: AppLocale): string {
+  switch (status) {
+    case 'awaiting_approval':
+      return translate(subagentsCampaignsMessages, 'filterAwaitingApproval', undefined, locale);
+    case 'approved_for_build':
+      return translate(subagentsCampaignsMessages, 'sliceApprovedQueued', undefined, locale);
+    case 'ready_for_review':
+      return translate(subagentsCampaignsMessages, 'filterReadyForReview', undefined, locale);
+    case 'needs_you':
+      return translate(subagentsCampaignsMessages, 'filterNeedsYou', undefined, locale);
+    case 'debate_rejected':
+      return translate(subagentsCampaignsMessages, 'filterDebateRejected', undefined, locale);
+    case 'accepted':
+      return translate(subagentsCampaignsMessages, 'sliceAcceptedMerged', undefined, locale);
+    case 'rejected':
+      return translate(subagentsCampaignsMessages, 'filterRejected', undefined, locale);
+    case 'building':
+      return translate(subagentsCampaignsMessages, 'sliceBuilding', undefined, locale);
+    case 'verifying':
+      return translate(subagentsCampaignsMessages, 'sliceVerifying', undefined, locale);
+    case 'debating':
+      return translate(subagentsCampaignsMessages, 'stageBlindDebate', undefined, locale);
+    default:
+      return status;
+  }
+}
 
 function resolveArtifactUrl(
   sliceId: string,
@@ -81,6 +120,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
   onRejectSlice,
   onOpenThread,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [expandedDebates, setExpandedDebates] = useState<Record<string, boolean>>({});
@@ -117,14 +157,12 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
     <div className="campaigns-section-card" data-testid="morning-review-digest">
       <div className="campaigns-hero-card__top">
         <div className="campaigns-hero-card__title-group">
-          <h3 className="campaigns-hero-card__title">Morning Review Digest</h3>
-          <span className="campaigns-hero-card__sub">
-            Inspect verified diffs, blind debate decisions, and screenshots before merging locally.
-          </span>
+          <h3 className="campaigns-hero-card__title">{t('digestTitle')}</h3>
+          <span className="campaigns-hero-card__sub">{t('digestSubtitle')}</span>
         </div>
 
-        <div className="campaigns-subtabs" role="tablist" aria-label="Digest filter">
-          {FILTER_OPTIONS.map((opt) => {
+        <div className="campaigns-subtabs" role="tablist" aria-label={t('digestFilterAria')}>
+          {FILTER_OPTION_KEYS.map((opt) => {
             const count =
               opt.id === 'all'
                 ? slices.length
@@ -138,7 +176,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                 className={`campaigns-subtab${filter === opt.id ? ' campaigns-subtab--active' : ''}`}
                 onClick={() => onFilterChange(opt.id)}
               >
-                {opt.label}
+                {t(opt.labelKey)}
                 {count > 0 ? ` (${count})` : ''}
               </button>
             );
@@ -148,10 +186,8 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
 
       {filtered.length === 0 ? (
         <div className="campaigns-empty">
-          <strong>No slices match this filter yet.</strong>
-          <span>
-            Start or resume the campaign so Scout, Blind Debate, and Verify can produce reviewable slices.
-          </span>
+          <strong>{t('digestEmptyTitle')}</strong>
+          <span>{t('digestEmptyBody')}</span>
         </div>
       ) : (
         <div className="campaigns-slice-list">
@@ -191,13 +227,16 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                               : 'campaigns-pill--warn'
                           }`}
                         >
-                          Gate: {evidence.gateVerdict} ({evidence.tier})
+                          {t('gateBadge', {
+                            verdict: evidence.gateVerdict,
+                            tier: evidence.tier,
+                          })}
                         </span>
                       )}
                     </div>
                   </div>
                   <span className={`campaigns-pill ${statusTone}`}>
-                    {formatSliceStatusLabel(slice.status)}
+                    {localizedSliceStatusLabel(slice.status, locale)}
                   </span>
                 </div>
 
@@ -210,8 +249,12 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                       {slice.oddPath || evidence?.oddPath}
                     </span>
                   )}
-                  {evidence?.diffStat && <span>Diff: {evidence.diffStat}</span>}
-                  {evidence?.testSummary && <span>Tests: {evidence.testSummary}</span>}
+                  {evidence?.diffStat && (
+                    <span>{t('diffPrefix', { stat: evidence.diffStat })}</span>
+                  )}
+                  {evidence?.testSummary && (
+                    <span>{t('testsPrefix', { summary: evidence.testSummary })}</span>
+                  )}
                 </div>
 
                 {slice.reviewNote && (
@@ -222,13 +265,21 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
 
                 {slice.status === 'awaiting_approval' && slice.proposal && (
                   <div className="campaigns-proposal-box">
-                    <strong>Proposed Change (no build spend yet):</strong>
+                    <strong>{t('proposedChangeHeading')}</strong>
                     <span>{slice.proposal.proposedChange}</span>
                     {slice.proposal.expectedUserValue && (
-                      <small>Expected value: {slice.proposal.expectedUserValue}</small>
+                      <small>
+                        {t('expectedValuePrefix', {
+                          text: slice.proposal.expectedUserValue,
+                        })}
+                      </small>
                     )}
                     {slice.proposal.verificationPlan && (
-                      <small>Verification plan: {slice.proposal.verificationPlan}</small>
+                      <small>
+                        {t('verificationPlanPrefix', {
+                          text: slice.proposal.verificationPlan,
+                        })}
+                      </small>
                     )}
                   </div>
                 )}
@@ -241,7 +292,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                       onClick={() => onOpenThread(slice.activeThreadId!)}
                     >
                       <ExternalLink size={12} aria-hidden="true" />
-                      <span>Inspect Live Thread</span>
+                      <span>{t('inspectLiveThreadBtn')}</span>
                     </button>
                   </div>
                 )}
@@ -256,8 +307,10 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                     >
                       {debateOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       <span>
-                        Blind Debate: {slice.debate.finalDecision} ({slice.debate.judges.length}{' '}
-                        judges)
+                        {t('blindDebateSummary', {
+                          decision: slice.debate.finalDecision,
+                          count: slice.debate.judges.length,
+                        })}
                       </span>
                     </button>
                     {debateOpen && (
@@ -266,8 +319,8 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                           <div key={j.judgeRole} className="campaigns-judge-card">
                             <strong>
                               {j.judgeRole === 'product_value'
-                                ? 'Judge A · Product Value'
-                                : 'Judge B · Skeptic'}{' '}
+                                ? t('judgeProductValue')
+                                : t('judgeSkepticShort')}{' '}
                               — {j.verdict}
                             </strong>
                             <span>{j.rationale}</span>
@@ -318,7 +371,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                             artifact: art,
                           })
                         }
-                        aria-label={`Inspect ${art.label}`}
+                        aria-label={t('inspectArtifactAria', { label: art.label })}
                       >
                         {isPng && !failed && (
                           <img
@@ -350,11 +403,11 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                             <span className="campaigns-artifact-fallback__name">{filename}</span>
                             <small>
                               {failed
-                                ? 'Preview unavailable'
+                                ? t('previewUnavailable')
                                 : isDiff
-                                  ? 'Diff artifact'
+                                  ? t('diffArtifactLabel')
                                   : isLog
-                                    ? 'Log artifact'
+                                    ? t('logArtifactLabel')
                                     : art.kind.toUpperCase()}
                             </small>
                           </div>
@@ -394,13 +447,13 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                           data-testid={`before-after-${slice.id}`}
                         >
                           <div className="campaigns-compare-col">
-                            <strong>Before</strong>
+                            <strong>{t('beforeLabel')}</strong>
                             <div className="campaigns-artifacts">
                               {beforeArts.map(renderTile)}
                             </div>
                           </div>
                           <div className="campaigns-compare-col">
-                            <strong>After</strong>
+                            <strong>{t('afterLabel')}</strong>
                             <div className="campaigns-artifacts">
                               {afterArts.map(renderTile)}
                             </div>
@@ -432,7 +485,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                         onClick={() => void onApproveProposal(slice.id)}
                       >
                         <Check size={13} />
-                        <span>{busy ? 'Starting…' : 'Approve & Build'}</span>
+                        <span>{busy ? t('startingBtn') : t('approveAndBuildBtn')}</span>
                       </button>
                     ) : (
                       <button
@@ -442,7 +495,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                         onClick={() => void onAcceptSlice(slice.id)}
                       >
                         <Check size={13} />
-                        <span>{busy ? 'Merging…' : 'Accept & Merge'}</span>
+                        <span>{busy ? t('mergingBtn') : t('acceptAndMergeBtn')}</span>
                       </button>
                     )}
 
@@ -453,22 +506,21 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                           className="campaigns-input"
                           value={rejectReason}
                           onChange={(e) => setRejectReason(e.target.value)}
-                          placeholder="Why reject? (saved to taste memory)"
-                          aria-label="Rejection reason"
+                          placeholder={t('rejectReasonPlaceholder')}
+                          aria-label={t('rejectionReasonAria')}
                         />
                         <button
                           type="button"
                           className="secondary-button campaigns-action-btn"
                           disabled={busy}
                           onClick={async () => {
-                            const reason =
-                              rejectReason.trim() || 'Rejected by user in morning review';
+                            const reason = rejectReason.trim() || t('defaultRejectReason');
                             await onRejectSlice(slice.id, reason);
                             setRejectingId(null);
                             setRejectReason('');
                           }}
                         >
-                          <span>Confirm Reject</span>
+                          <span>{t('confirmRejectBtn')}</span>
                         </button>
                         <button
                           type="button"
@@ -478,7 +530,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                             setRejectReason('');
                           }}
                         >
-                          <span>Cancel</span>
+                          <span>{t('cancelLabel')}</span>
                         </button>
                       </div>
                     ) : (
@@ -492,7 +544,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                         }}
                       >
                         <X size={13} />
-                        <span>Reject</span>
+                        <span>{t('rejectBtn')}</span>
                       </button>
                     )}
                   </div>
@@ -525,7 +577,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                   type="button"
                   className="secondary-button campaigns-action-btn"
                   onClick={() => setLightbox(null)}
-                  aria-label="Close evidence preview"
+                  aria-label={t('closeEvidencePreviewAria')}
                 >
                   <X size={14} />
                 </button>
@@ -549,11 +601,21 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
               ) : (
                 <div className="campaigns-artifact-lightbox-info">
                   <strong>
-                    {failed ? 'Preview unavailable' : `${artifact.kind.toUpperCase()} Artifact`}
+                    {failed
+                      ? t('previewUnavailable')
+                      : t('kindArtifactLabel', { kind: artifact.kind.toUpperCase() })}
                   </strong>
                   <span>{artifact.label}</span>
-                  {artifact.phase && <span>Phase: {artifact.phase.toUpperCase()}</span>}
-                  {artifact.viewport && <span>Viewport: {artifact.viewport}</span>}
+                  {artifact.phase && (
+                    <span>
+                      {t('artifactPhasePrefix', { phase: artifact.phase.toUpperCase() })}
+                    </span>
+                  )}
+                  {artifact.viewport && (
+                    <span>
+                      {t('artifactViewportPrefix', { viewport: artifact.viewport })}
+                    </span>
+                  )}
                 </div>
               )}
               <small>{artifact.path}</small>

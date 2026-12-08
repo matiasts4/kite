@@ -29,6 +29,8 @@ import { useEffectiveLayoutStructure } from '../../../../lib/templates/useSurfac
 import { getPlatform } from '../../../../lib/shortcuts/shortcutsRegistry';
 import type { ExtendedChatThread } from '../types';
 import type { UseThreadBranchesResult } from './useThreadBranches';
+import { useMessages } from '../../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
 export interface SingleThreadHeaderProps {
   thread: ExtendedChatThread;
@@ -97,6 +99,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   onToggleMaximize,
   onClosePane,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const [wsDropdownOpen, setWsDropdownOpen] = useState(false);
   const [splitMenuOpen, setSplitMenuOpen] = useState(false);
   const wsDropdownRef = useRef<HTMLDivElement>(null);
@@ -172,7 +175,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   const platform = getPlatform();
 
   return (
-    <header className="chat-thread-header" role="toolbar" aria-label="Thread header">
+    <header className="chat-thread-header" role="toolbar" aria-label={t('threadHeaderAria')}>
       <div className="chat-thread-header__place">
         {/* Workspace / Project selector */}
         <div className="chat-thread-header__menu-wrap" ref={wsDropdownRef}>
@@ -185,16 +188,20 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               setBranchDropdownOpen(false);
               setSplitMenuOpen(false);
             }}
-            title={effectiveWorkspaceName ? `Active project: ${effectiveWorkspaceName} (Click to switch)` : 'Select project folder'}
+            title={
+              effectiveWorkspaceName
+                ? t('activeProjectTitle', { name: effectiveWorkspaceName })
+                : t('selectProjectFolderTitle')
+            }
           >
             <FolderIcon size={13} style={{ color: 'var(--text-secondary)' }} />
-            <strong>{effectiveWorkspaceName ?? 'No folder'}</strong>
+            <strong>{effectiveWorkspaceName ?? t('noFolder')}</strong>
             <ChevronDownIcon size={10} className={`chat-thread-header__chevron${wsDropdownOpen ? ' chat-thread-header__chevron--open' : ''}`} />
           </button>
 
           {wsDropdownOpen && (
             <div className="chat-thread-header__menu" onClick={(e) => e.stopPropagation()}>
-              <div className="chat-thread-header__menu-header">Select Project</div>
+              <div className="chat-thread-header__menu-header">{t('selectProjectHeader')}</div>
               <div className="chat-thread-header__menu-list">
                 {(() => {
                   const selectedWsId = thread.workspaceId ?? (currentWorkspaceId ?? null);
@@ -209,7 +216,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                         }}
                       >
                         <FolderIcon size={13} />
-                        <span className="chat-thread-header__menu-item-text">No folder</span>
+                        <span className="chat-thread-header__menu-item-text">{t('noFolder')}</span>
                         {!selectedWsId && <CheckIcon size={12} className="chat-thread-header__menu-item-check" />}
                       </button>
                       {workspaces && workspaces.length > 0 ? (
@@ -232,7 +239,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                           );
                         })
                       ) : (
-                        <div className="chat-thread-header__menu-empty">No projects found</div>
+                        <div className="chat-thread-header__menu-empty">{t('noProjectsFound')}</div>
                       )}
                     </>
                   );
@@ -261,17 +268,17 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                   void loadBranches();
                 }
               }}
-              title={`Git Branch: ${gitBranch || 'detached'} (Click to switch or create)`}
+              title={t('gitBranchTitle', { branch: gitBranch || t('detachedBranch') })}
             >
               <GitBranchIcon size={11} />
-              <span>{gitBranch || 'branch'}</span>
+              <span>{gitBranch || t('branchFallback')}</span>
               <ChevronDownIcon size={10} className={`chat-thread-header__chevron${branchDropdownOpen ? ' chat-thread-header__chevron--open' : ''}`} />
             </button>
 
             {branchDropdownOpen && (
               <div className="chat-thread-header__menu chat-thread-header__menu--branch" onClick={(e) => e.stopPropagation()}>
                 <div className="chat-thread-header__menu-header">
-                  <span>Git Branches</span>
+                  <span>{t('gitBranchesHeader')}</span>
                   {!isCreatingBranch && (
                     <button
                       type="button"
@@ -280,10 +287,10 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                         setIsCreatingBranch(true);
                         setBranchError(null);
                       }}
-                      title="Create new branch"
+                      title={t('createNewBranchTitle')}
                     >
                       <PlusIcon size={10} />
-                      <span>New</span>
+                      <span>{t('newShort')}</span>
                     </button>
                   )}
                 </div>
@@ -298,7 +305,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                   <div className="chat-thread-header__create-branch-box">
                     <input
                       type="text"
-                      placeholder="branch-name"
+                      placeholder={t('branchNamePlaceholder')}
                       value={newBranchInput}
                       autoFocus
                       onChange={(e) => setNewBranchInput(e.target.value)}
@@ -314,14 +321,14 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                         onClick={() => void handleCreateBranch()}
                         disabled={!newBranchInput.trim()}
                       >
-                        Create
+                        {t('create')}
                       </button>
                       <button
                         type="button"
                         className="secondary-button"
                         onClick={() => setIsCreatingBranch(false)}
                       >
-                        Cancel
+                        {t('cancel')}
                       </button>
                     </div>
                   </div>
@@ -331,7 +338,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                       <SearchIcon size={12} />
                       <input
                         type="text"
-                        placeholder="Filter branches..."
+                        placeholder={t('filterBranchesPlaceholder')}
                         value={branchSearch}
                         autoFocus
                         onChange={(e) => setBranchSearch(e.target.value)}
@@ -340,7 +347,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
 
                     <div className="chat-thread-header__menu-list">
                       {branchesLoading ? (
-                        <div className="chat-thread-header__menu-loading">Loading branches...</div>
+                        <div className="chat-thread-header__menu-loading">{t('loadingBranches')}</div>
                       ) : filteredBranches.length > 0 ? (
                         filteredBranches.map((b) => {
                           const isCurrent = b === gitBranch;
@@ -368,10 +375,10 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                                 setIsCreatingBranch(true);
                               }}
                             >
-                              Create branch "{branchSearch.trim()}"
+                              {t('createNamedBranch', { name: branchSearch.trim() })}
                             </button>
                           ) : (
-                            'No branches found'
+                            t('noBranchesFound')
                           )}
                         </div>
                       )}
@@ -405,7 +412,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={onSaveRename}
-              title="Save title"
+              title={t('saveTitle')}
             >
               <CheckIcon size={12} />
             </button>
@@ -413,7 +420,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={onCancelRename}
-              title="Cancel"
+              title={t('cancel')}
             >
               <CloseIcon size={12} />
             </button>
@@ -431,14 +438,14 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               e.dataTransfer.setData('text/plain', thread.id);
             }}
             onClick={() => onStartRename(thread.id, thread.title)}
-            title={canDragTitle ? 'Click to rename chat · Drag to reorder pane' : 'Click to rename chat'}
+            title={canDragTitle ? t('renameOrReorderChatTitle') : t('renameChatTitle')}
           >
             <span
               className={`chat-thread-header__title-text${
                 titleRecentlyUpdated ? ' chat-thread-header__title-text--updated' : ''
               }`}
             >
-              {thread.title || 'Chat Thread'}
+              {thread.title || t('chatThreadFallback')}
             </span>
             <PencilIcon size={11} className="chat-thread-header__title-icon" />
           </div>
@@ -447,11 +454,11 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           <button
             type="button"
             className="chat-thread-header__regen-btn"
-            aria-label="Regenerate title"
+            aria-label={t('regenerateTitle')}
             title={
               thread.titleOrigin === 'user'
-                ? 'Regenerate title (manual title is pinned)'
-                : 'Regenerate title'
+                ? t('regenerateTitlePinned')
+                : t('regenerateTitle')
             }
             disabled={regeneratingTitle}
             onClick={(e) => {
@@ -501,8 +508,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
             <button
               type="button"
               className="chrome-button chat-thread-header__split-btn"
-              aria-label="Split Right"
-              title={canSplit ? 'Split Right (Ctrl+\\)' : 'Maximum of 4 split panes reached'}
+              aria-label={t('splitRight')}
+              title={canSplit ? t('splitRightShortcutTitle') : t('maxSplitPanesReached')}
               data-testid="thread-split-right-btn"
               disabled={!canSplit}
               onClick={(e) => {
@@ -519,8 +526,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               className={`chrome-button chat-thread-header__split-btn${
                 splitMenuOpen ? ' chat-thread-header__split-btn--active' : ''
               }`}
-              aria-label="Split layout options"
-              title="Split layout options"
+              aria-label={t('splitLayoutOptions')}
+              title={t('splitLayoutOptions')}
               aria-expanded={splitMenuOpen}
               aria-haspopup="menu"
               data-testid="thread-split-menu-btn"
@@ -538,7 +545,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               <div
                 className="chat-thread-header__menu chat-thread-header__menu--right"
                 role="menu"
-                aria-label="Split layout menu"
+                aria-label={t('splitLayoutMenuAria')}
                 onClick={(e) => e.stopPropagation()}
               >
                 <button
@@ -552,7 +559,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                   }}
                 >
                   <Columns2 size={13} aria-hidden="true" />
-                  <span className="chat-thread-header__menu-item-text">Split Right</span>
+                  <span className="chat-thread-header__menu-item-text">{t('splitRight')}</span>
                   <span className="chat-thread-header__menu-shortcut">Ctrl+\</span>
                 </button>
                 <button
@@ -566,7 +573,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                   }}
                 >
                   <Rows2 size={13} aria-hidden="true" />
-                  <span className="chat-thread-header__menu-item-text">Split Down</span>
+                  <span className="chat-thread-header__menu-item-text">{t('splitDown')}</span>
                   <span className="chat-thread-header__menu-shortcut">Ctrl+Shift+\</span>
                 </button>
 
@@ -584,7 +591,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                         }}
                       >
                         <ArrowLeftRight size={13} aria-hidden="true" />
-                        <span className="chat-thread-header__menu-item-text">Swap Panes</span>
+                        <span className="chat-thread-header__menu-item-text">{t('swapPanes')}</span>
                       </button>
                     )}
                     {onEqualizePanes && (
@@ -598,7 +605,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                         }}
                       >
                         <LayoutGrid size={13} aria-hidden="true" />
-                        <span className="chat-thread-header__menu-item-text">Equalize Panes</span>
+                        <span className="chat-thread-header__menu-item-text">{t('equalizePanes')}</span>
                       </button>
                     )}
                     {onToggleMaximize && (
@@ -617,7 +624,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                           <Maximize2 size={13} aria-hidden="true" />
                         )}
                         <span className="chat-thread-header__menu-item-text">
-                          {isMaximized ? 'Restore Pane' : 'Maximize Pane'}
+                          {isMaximized ? t('restorePane') : t('maximizePane')}
                         </span>
                       </button>
                     )}
@@ -631,7 +638,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                       }}
                     >
                       <CloseIcon size={13} />
-                      <span className="chat-thread-header__menu-item-text">Close Pane</span>
+                      <span className="chat-thread-header__menu-item-text">{t('closePane')}</span>
                       <span className="chat-thread-header__menu-shortcut">Ctrl+W</span>
                     </button>
                   </>
@@ -647,10 +654,10 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           className={`chrome-button${resolvedDockVisible ? ' chrome-button--selected' : ''}`}
           data-testid="side-panel-toggle"
           data-dock-position={resolvedDockPosition}
-          aria-label={resolvedDockPosition === 'bottom' ? 'Bottom panel' : 'Side panel'}
+          aria-label={resolvedDockPosition === 'bottom' ? t('bottomPanel') : t('sidePanel')}
           aria-pressed={resolvedDockVisible}
           aria-keyshortcuts={platform === 'macos' ? 'Meta+Shift+B' : 'Control+Shift+B'}
-          title={`${resolvedDockPosition === 'bottom' ? 'Bottom panel' : 'Side panel'} (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
+          title={`${resolvedDockPosition === 'bottom' ? t('bottomPanel') : t('sidePanel')} (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
           onClick={() => {
             if (onToggleRightDock) {
               onToggleRightDock();
@@ -669,8 +676,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           <button
             type="button"
             className="chrome-button"
-            aria-label={isMaximized ? 'Restore pane' : 'Maximize pane'}
-            title={isMaximized ? 'Restore pane' : 'Maximize pane'}
+            aria-label={isMaximized ? t('restorePane') : t('maximizePane')}
+            title={isMaximized ? t('restorePane') : t('maximizePane')}
             data-testid="thread-pane-maximize-btn"
             onClick={(e) => {
               e.stopPropagation();
@@ -690,8 +697,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           <button
             type="button"
             className="chrome-button chat-thread-header__close"
-            aria-label="Remove thread from view"
-            title="Remove from view (Ctrl+W)"
+            aria-label={t('removeThreadFromViewAria')}
+            title={t('removeFromViewTitle')}
             data-testid="thread-pane-close-btn"
             onClick={(e) => {
               e.stopPropagation();

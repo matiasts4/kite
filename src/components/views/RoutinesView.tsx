@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { AgentProfile } from '../../types';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../lib/i18n/messages/routinesPluginsNotifications';
 import type {
   RoutineItem,
   RoutineCollection,
@@ -9,6 +11,11 @@ import type {
   RoutineOutputAction,
   RoutineRunRecord,
   RoutineMode,
+  SafeBackgroundPreset,
+  RoutineIsolationMode,
+  RoutineCommitPolicy,
+  RoutineSensitiveApprovalPolicy,
+  RoutinePrecheckExpect,
 } from './routines/types';
 import { RoutineRunHistoryDrawer } from './routines/RoutineRunHistoryDrawer';
 import {
@@ -22,6 +29,7 @@ import {
   X,
   Search,
   ArrowLeft,
+  Sparkles,
 } from './routines/routineIcons';
 import { RoutineEditorDrawer } from './routines/RoutineEditorDrawer';
 import { RoutineCard } from './routines/RoutineCard';
@@ -37,7 +45,7 @@ export interface RoutinesViewProps {
   embedded?: boolean;
 }
 
-export function formatRoutineError(err: unknown): string {
+export function formatRoutineError(err: unknown, locale?: AppLocale): string {
   if (err instanceof Error) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
   if (typeof err === 'object' && err !== null) {
@@ -46,7 +54,7 @@ export function formatRoutineError(err: unknown): string {
     if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
     if (typeof rec.code === 'string' && rec.code.trim()) return rec.code;
   }
-  return 'Unexpected routine error';
+  return translate(routinesPluginsNotificationsMessages, 'routineErrorUnexpected', undefined, locale);
 }
 
 function getErrorCode(err: unknown): string | undefined {
@@ -57,44 +65,58 @@ function getErrorCode(err: unknown): string | undefined {
   return undefined;
 }
 
-const WEEKDAY_NAMES: Record<number, string> = {
-  2: 'Mon',
-  3: 'Tue',
-  4: 'Wed',
-  5: 'Thu',
-  6: 'Fri',
-  7: 'Sat',
-  1: 'Sun',
+const WEEKDAY_KEYS: Record<number, keyof typeof routinesPluginsNotificationsMessages.en> = {
+  2: 'weekdayMon',
+  3: 'weekdayTue',
+  4: 'weekdayWed',
+  5: 'weekdayThu',
+  6: 'weekdayFri',
+  7: 'weekdaySat',
+  1: 'weekdaySun',
 };
 
-function formatCadenceInterval(seconds: number): string {
+function formatCadenceInterval(seconds: number, locale?: AppLocale): string {
   const s = Math.round(seconds);
   if (s % 86400 === 0) {
     const days = s / 86400;
-    return days === 1 ? 'every day' : `every ${days} days`;
+    return days === 1
+      ? translate(routinesPluginsNotificationsMessages, 'cadenceEveryDay', undefined, locale)
+      : translate(routinesPluginsNotificationsMessages, 'cadenceEveryNDays', { count: days }, locale);
   }
   if (s % 3600 === 0) {
     const hours = s / 3600;
-    return hours === 1 ? 'every hour' : `every ${hours} hours`;
+    return hours === 1
+      ? translate(routinesPluginsNotificationsMessages, 'cadenceEveryHour', undefined, locale)
+      : translate(routinesPluginsNotificationsMessages, 'cadenceEveryNHours', { count: hours }, locale);
   }
   const mins = Math.max(1, Math.floor(s / 60));
-  return mins === 1 ? 'every minute' : `every ${mins} minutes`;
+  return mins === 1
+    ? translate(routinesPluginsNotificationsMessages, 'cadenceEveryMinute', undefined, locale)
+    : translate(routinesPluginsNotificationsMessages, 'cadenceEveryNMinutes', { count: mins }, locale);
 }
 
-export function formatCadence(routine: RoutineItem): string {
+export function formatCadence(routine: RoutineItem, locale?: AppLocale): string {
   const cadence = routine.cadence;
-  if (!cadence?.kind) return 'Manual';
+  if (!cadence?.kind) {
+    return translate(routinesPluginsNotificationsMessages, 'cadenceManual', undefined, locale);
+  }
 
   if (cadence.kind === 'interval') {
-    return formatCadenceInterval(cadence.seconds || 3600);
+    return formatCadenceInterval(cadence.seconds || 3600, locale);
   }
 
   if (cadence.kind === 'cron') {
     return `cron: ${cadence.expr}`;
   }
 
+  if (cadence.kind === 'on_session_open') {
+    return translate(routinesPluginsNotificationsMessages, 'cadenceSessionOpen', undefined, locale);
+  }
+
   if (cadence.kind === 'event') {
-    return cadence.eventKind;
+    return cadence.eventKind === 'on_session_open'
+      ? translate(routinesPluginsNotificationsMessages, 'cadenceSessionOpen', undefined, locale)
+      : cadence.eventKind;
   }
 
   if (cadence.kind === 'clock') {
@@ -104,45 +126,92 @@ export function formatCadence(routine: RoutineItem): string {
     const weekdays = cadence.weekdays;
 
     if (!weekdays || weekdays.length === 0 || weekdays.length === 7) {
-      return `every day at ${time}`;
+      return translate(routinesPluginsNotificationsMessages, 'cadenceEveryDayAt', { time }, locale);
     }
 
     const isWeekdays =
       weekdays.length === 5 && [2, 3, 4, 5, 6].every((d) => weekdays.includes(d));
-    if (isWeekdays) return `weekdays at ${time}`;
+    if (isWeekdays) {
+      return translate(routinesPluginsNotificationsMessages, 'cadenceWeekdaysAt', { time }, locale);
+    }
 
     const isWeekends =
       weekdays.length === 2 && [1, 7].every((d) => weekdays.includes(d));
-    if (isWeekends) return `weekends at ${time}`;
+    if (isWeekends) {
+      return translate(routinesPluginsNotificationsMessages, 'cadenceWeekendsAt', { time }, locale);
+    }
 
     const daysList = [2, 3, 4, 5, 6, 7, 1]
       .filter((d) => weekdays.includes(d))
-      .map((d) => WEEKDAY_NAMES[d] || String(d));
-    return `${daysList.join(', ')} at ${time}`;
+      .map((d) => {
+        const key = WEEKDAY_KEYS[d];
+        return key
+          ? translate(routinesPluginsNotificationsMessages, key, undefined, locale)
+          : String(d);
+      });
+    return translate(
+      routinesPluginsNotificationsMessages,
+      'cadenceDaysAt',
+      { days: daysList.join(', '), time },
+      locale,
+    );
   }
 
-  return 'Scheduled';
+  return translate(routinesPluginsNotificationsMessages, 'cadenceScheduled', undefined, locale);
 }
 
-export function formatCompactFutureTime(timestampMs?: number | null): string {
-  if (!timestampMs) return 'Not scheduled';
+export function formatCompactFutureTime(
+  timestampMs?: number | null,
+  locale?: AppLocale,
+): string {
+  if (!timestampMs) {
+    return translate(routinesPluginsNotificationsMessages, 'futureNotScheduled', undefined, locale);
+  }
   const diffSec = Math.floor((timestampMs - Date.now()) / 1000);
-  if (diffSec <= 0) return 'due now';
+  if (diffSec <= 0) {
+    return translate(routinesPluginsNotificationsMessages, 'futureDueNow', undefined, locale);
+  }
   const diffMin = Math.max(1, Math.round(diffSec / 60));
-  if (diffMin < 60) return `in ${diffMin}m`;
+  if (diffMin < 60) {
+    return translate(routinesPluginsNotificationsMessages, 'futureInMinutes', { count: diffMin }, locale);
+  }
   const diffHr = Math.round(diffSec / 3600);
-  if (diffHr < 48) return `in ${diffHr}h`;
+  if (diffHr < 48) {
+    return translate(routinesPluginsNotificationsMessages, 'futureInHours', { count: diffHr }, locale);
+  }
   const diffDays = Math.round(diffSec / 86400);
-  if (diffDays < 14) return `in ${diffDays}d`;
+  if (diffDays < 14) {
+    return translate(routinesPluginsNotificationsMessages, 'futureInDays', { count: diffDays }, locale);
+  }
   const diffWeeks = Math.max(2, Math.round(diffDays / 7));
-  if (diffWeeks < 8) return `in ${diffWeeks}w`;
+  if (diffWeeks < 8) {
+    return translate(routinesPluginsNotificationsMessages, 'futureInWeeks', { count: diffWeeks }, locale);
+  }
   const diffMonths = Math.max(2, Math.round(diffDays / 30.4375));
-  return `in ${diffMonths}mo`;
+  return translate(routinesPluginsNotificationsMessages, 'futureInMonths', { count: diffMonths }, locale);
 }
 
 function getAgentRevision(collection: RoutineCollection | null, agentId: string): string | null {
   if (!collection?.agentRevisions) return null;
   return collection.agentRevisions.find((r) => r.agentId === agentId)?.revision ?? null;
+}
+
+function normalizeRoutineTriggerFilter(routine: RoutineItem): 'schedule' | 'webhook' | 'event' | 'manual' {
+  const raw = routine.triggerType || 'schedule';
+  if (
+    raw === 'on_session_open' ||
+    routine.cadence?.kind === 'on_session_open' ||
+    (routine.cadence?.kind === 'event' && routine.cadence.eventKind === 'on_session_open')
+  ) {
+    return 'event';
+  }
+  if (raw === 'cron' || routine.cadence?.kind === 'cron') {
+    return 'schedule';
+  }
+  if (raw === 'webhook' || raw === 'event' || raw === 'manual') {
+    return raw;
+  }
+  return 'schedule';
 }
 
 export const RoutinesView: React.FC<RoutinesViewProps> = ({
@@ -153,6 +222,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   readOnly = false,
   embedded = false,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [collection, setCollection] = useState<RoutineCollection | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -173,6 +243,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   // Drawer / Modal states
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
   const [editingRoutine, setEditingRoutine] = useState<RoutineItem | null>(null);
+  const [editorInitialPresetId, setEditorInitialPresetId] =
+    useState<Exclude<SafeBackgroundPreset, 'custom'> | null>(null);
   const [deleteConfirmRoutine, setDeleteConfirmRoutine] = useState<RoutineItem | null>(null);
   const [historyRoutine, setHistoryRoutine] = useState<RoutineItem | null>(null);
 
@@ -212,14 +284,17 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     } catch (err: unknown) {
       console.error('[RoutinesView] Failed to load routines:', err);
       if (version === requestVersionRef.current) {
-        setStatusMessage({ type: 'error', text: `Failed to load routines: ${formatRoutineError(err)}` });
+        setStatusMessage({
+          type: 'error',
+          text: t('routineLoadError', { error: formatRoutineError(err, locale) }),
+        });
       }
     } finally {
       if (version === requestVersionRef.current) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [locale, t]);
 
   useEffect(() => {
     loadData();
@@ -308,15 +383,20 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       setStatusMessage({
         type: runResult.skipped ? 'info' : 'success',
         text: runResult.replayed
-          ? `Routine request replayed. Thread: ${runResult.threadId || 'active'}`
+          ? t('routineRunReplayed', {
+              thread: runResult.threadId || t('routineRunReplayedActiveThread'),
+            })
           : runResult.skipped
-          ? `Routine "${routine.name}" skipped by precheck (0 tokens used).`
-          : `Routine "${routine.name}" started successfully.`,
+          ? t('routineRunSkipped', { name: routine.name })
+          : t('routineRunStarted', { name: routine.name }),
       });
       setTimeout(() => setStatusMessage(null), 5000);
     } catch (err: unknown) {
       console.error('[RoutinesView] Run routine error:', err);
-      setStatusMessage({ type: 'error', text: `Could not start routine: ${formatRoutineError(err)}` });
+      setStatusMessage({
+        type: 'error',
+        text: t('routineRunError', { error: formatRoutineError(err, locale) }),
+      });
       setTimeout(() => setStatusMessage(null), 6000);
     } finally {
       setRunningRoutineId(null);
@@ -343,12 +423,17 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       setCollection(updated);
       setStatusMessage({
         type: 'success',
-        text: routine.enabled ? `Routine "${routine.name}" paused.` : `Routine "${routine.name}" resumed.`,
+        text: routine.enabled
+          ? t('routinePausedToast', { name: routine.name })
+          : t('routineResumedToast', { name: routine.name }),
       });
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err: unknown) {
       console.error('[RoutinesView] Toggle error:', err);
-      setStatusMessage({ type: 'error', text: `Failed to toggle routine: ${formatRoutineError(err)}` });
+      setStatusMessage({
+        type: 'error',
+        text: t('routineToggleError', { error: formatRoutineError(err, locale) }),
+      });
     } finally {
       setBusy(false);
     }
@@ -366,9 +451,15 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     outputActions?: RoutineOutputAction[];
     notifyTeammateId?: string | null;
     precheckCommand?: string | null;
+    precheckExpect?: RoutinePrecheckExpect;
     oneShot?: boolean;
     deadlineUnixMs?: number | null;
     routineMode?: RoutineMode;
+    backgroundPreset?: SafeBackgroundPreset | null;
+    isolationMode?: RoutineIsolationMode | null;
+    linkedSkillRefs?: string[];
+    commitPolicy?: RoutineCommitPolicy | null;
+    sensitiveApprovalPolicy?: RoutineSensitiveApprovalPolicy | null;
   }): Promise<boolean> => {
     if (readOnly) return false;
     setBusy(true);
@@ -380,6 +471,28 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         effectiveMode === 'look_around'
           ? 'readOnly'
           : (draft.permissionMode ?? editingRoutine?.permissionMode ?? 'readOnly');
+      const safeBackgroundPayload =
+        effectiveMode === 'safe_background'
+          ? {
+              backgroundPreset: draft.backgroundPreset ?? 'custom',
+              isolationMode:
+                draft.backgroundPreset === 'commit_safety' ||
+                draft.backgroundPreset === 'daily_commits'
+                  ? 'none'
+                  : (draft.isolationMode ?? 'worktree'),
+              linkedSkillRefs: draft.linkedSkillRefs ?? [],
+              commitPolicy:
+                draft.backgroundPreset === 'commit_safety'
+                  ? 'none'
+                  : (draft.commitPolicy ?? 'local_only_guarded'),
+              sensitiveApprovalPolicy: draft.sensitiveApprovalPolicy ?? 'inherit_strict',
+            }
+          : {
+              backgroundPreset: null,
+              isolationMode: 'none' as RoutineIsolationMode,
+              commitPolicy: 'none' as RoutineCommitPolicy,
+              linkedSkillRefs: [] as string[],
+            };
 
       if (editingRoutine) {
         const updatedSnapshot = await invokeRoutineWithConflictRetry<RoutineCollection>(agentId, (rev) =>
@@ -398,16 +511,18 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               outputActions: draft.outputActions ?? [],
               notifyTeammateId: draft.notifyTeammateId ?? null,
               precheckCommand: draft.precheckCommand ?? null,
+              precheckExpect: draft.precheckExpect ?? 'zero',
               oneShot: Boolean(draft.oneShot),
               deadlineUnixMs: draft.deadlineUnixMs ?? null,
               routineMode: effectiveMode,
+              ...safeBackgroundPayload,
             },
           })
         );
         setCollection(updatedSnapshot);
         setStatusMessage({
           type: 'success',
-          text: `Routine "${draft.name}" updated successfully.`,
+          text: t('routineUpdatedToast', { name: draft.name }),
         });
       } else {
         const updatedSnapshot = await invokeRoutineWithConflictRetry<RoutineCollection>(agentId, (rev) =>
@@ -425,16 +540,18 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               outputActions: draft.outputActions ?? [],
               notifyTeammateId: draft.notifyTeammateId ?? null,
               precheckCommand: draft.precheckCommand ?? null,
+              precheckExpect: draft.precheckExpect ?? 'zero',
               oneShot: Boolean(draft.oneShot),
               deadlineUnixMs: draft.deadlineUnixMs ?? null,
               routineMode: effectiveMode,
+              ...safeBackgroundPayload,
             },
           })
         );
         setCollection(updatedSnapshot);
         setStatusMessage({
           type: 'success',
-          text: `Routine "${draft.name}" created successfully.`,
+          text: t('routineCreatedToast', { name: draft.name }),
         });
       }
 
@@ -442,7 +559,10 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       return true;
     } catch (err: unknown) {
       console.error('[RoutinesView] Save error:', err);
-      setStatusMessage({ type: 'error', text: `Failed to save routine: ${formatRoutineError(err)}` });
+      setStatusMessage({
+        type: 'error',
+        text: t('routineSaveError', { error: formatRoutineError(err, locale) }),
+      });
       throw err;
     } finally {
       setBusy(false);
@@ -473,11 +593,14 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       }
 
       setDeleteConfirmRoutine(null);
-      setStatusMessage({ type: 'info', text: `Routine "${routine.name}" deleted.` });
+      setStatusMessage({ type: 'info', text: t('routineDeletedToast', { name: routine.name }) });
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err: unknown) {
       console.error('[RoutinesView] Delete error:', err);
-      setStatusMessage({ type: 'error', text: `Failed to delete routine: ${formatRoutineError(err)}` });
+      setStatusMessage({
+        type: 'error',
+        text: t('routineDeleteError', { error: formatRoutineError(err, locale) }),
+      });
     } finally {
       setBusy(false);
     }
@@ -523,7 +646,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         }
       }
 
-      const rTrigger = r.triggerType || 'schedule';
+      const rTrigger = normalizeRoutineTriggerFilter(r);
       if (triggerFilter !== 'all' && rTrigger !== triggerFilter) return false;
 
       if (searchQuery.trim()) {
@@ -553,6 +676,31 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     }
   };
 
+  const handleOpenApprovalDot = (routine: RoutineItem, run?: RoutineRunRecord | React.MouseEvent) => {
+    const isRunRecord = run && typeof run === 'object' && 'runId' in run;
+    const targetRun = isRunRecord ? (run as RoutineRunRecord) : undefined;
+    if (!isRunRecord && run && 'stopPropagation' in run && typeof run.stopPropagation === 'function') {
+      run.stopPropagation();
+    }
+    const itemId = targetRun?.approvalItemId ?? routine.pendingApprovalItemId ?? undefined;
+    const agentId = targetRun?.agentId || routine.agentId;
+    const threadId = targetRun?.threadId || routine.lastRunThreadId;
+    window.dispatchEvent(
+      new CustomEvent('kite:open-agent-inspector', {
+        detail: {
+          agentId,
+          tab: 'items',
+          itemId,
+        },
+      }),
+    );
+    if (threadId && onOpenThread && agentId) {
+      onOpenThread(agentId, threadId);
+    } else if (threadId && onOpenLastRun && agentId) {
+      onOpenLastRun(agentId, threadId);
+    }
+  };
+
   const toolbarButtons = (
     <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
       <button
@@ -570,16 +718,42 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
           gap: '5px',
           cursor: 'pointer',
         }}
-        title="Refresh routines collection"
+        title={t('routinesRefreshTitle')}
       >
         <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-        <span>Refresh</span>
+        <span>{t('commonRefresh')}</span>
       </button>
 
       <button
         type="button"
         onClick={() => {
           setEditingRoutine(null);
+          setEditorInitialPresetId('commit_safety');
+          setIsEditorOpen(true);
+        }}
+        disabled={busy || readOnly}
+        className="secondary-button"
+        style={{
+          padding: 'var(--space-0, 0) var(--space-3, 12px)',
+          height: 'var(--vl-control-md)',
+          borderRadius: 'var(--control-radius)',
+          fontSize: 'var(--text-caption)',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '5px',
+          cursor: 'pointer',
+        }}
+        title={t('routinesSafePresetsTitle')}
+      >
+        <Sparkles size={12} />
+        <span>{t('routinesSafePresetsBtn')}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          setEditingRoutine(null);
+          setEditorInitialPresetId(null);
           setIsEditorOpen(true);
         }}
         disabled={busy || readOnly}
@@ -597,7 +771,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         }}
       >
         <Plus size={13} />
-        <span>New routine</span>
+        <span>{t('routinesNewBtn')}</span>
       </button>
     </div>
   );
@@ -609,7 +783,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
           ? 'routine-pane routine-pane--embedded select-none'
           : 'pane destination-pane routine-pane select-none'
       }
-      aria-label={embedded ? 'Automated Routines' : undefined}
+      aria-label={embedded ? t('routinesTitle') : undefined}
     >
       {!embedded && (
         <header className="pane-titlebar pane-titlebar--large">
@@ -618,19 +792,19 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               type="button"
               onClick={onBack}
               className="secondary-button routine-titlebar__back"
-              aria-label="Back to Threads"
-              title="Back to Threads"
+              aria-label={t('routinesBackToThreadsAria')}
+              title={t('routinesBackToThreadsAria')}
             >
               <ArrowLeft size={13} />
-              <span>Back</span>
+              <span>{t('commonBack')}</span>
             </button>
           )}
           <span aria-hidden="true" className="pane-titlebar__icon">
             <Clock size={16} />
           </span>
           <span className="pane-titlebar__copy">
-            <strong>Automated Routines</strong>
-            <small>Work your agents pick up on their own.</small>
+            <strong>{t('routinesTitle')}</strong>
+            <small>{t('routinesSubtitle')}</small>
           </span>
 
           {/* Global Toolbar actions */}
@@ -685,7 +859,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                 type="button"
                 onClick={() => setStatusMessage(null)}
                 style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}
-                aria-label="Close message"
+                aria-label={t('routinesCloseMessageAria')}
               >
                 <X size={12} />
               </button>
@@ -702,14 +876,14 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search routines by name, prompt or agent..."
+                  placeholder={t('routinesSearchPlaceholder')}
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     style={{ background: 'none', border: 0, color: 'var(--text-secondary)', cursor: 'pointer' }}
-                    aria-label="Clear search"
+                    aria-label={t('commonClearSearch')}
                   >
                     <X size={12} />
                   </button>
@@ -720,11 +894,11 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               <div className="routine-toolbar__group">
                 {(
                   [
-                    { id: 'all', label: 'All Triggers' },
-                    { id: 'schedule', label: 'Schedule' },
-                    { id: 'webhook', label: 'Webhook' },
-                    { id: 'event', label: 'Event' },
-                    { id: 'manual', label: 'Manual' },
+                    { id: 'all', label: t('routinesTriggerAll') },
+                    { id: 'schedule', label: t('routinesTriggerSchedule') },
+                    { id: 'webhook', label: t('routinesTriggerWebhook') },
+                    { id: 'event', label: t('routinesTriggerEvent') },
+                    { id: 'manual', label: t('routinesTriggerManual') },
                   ] as const
                 ).map((f) => {
                   const active = triggerFilter === f.id;
@@ -747,9 +921,9 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               <div className="routine-toolbar__group">
                 {(
                   [
-                    { id: 'all', label: `All (${rawRoutines.length})` },
-                    { id: 'active', label: `Active (${activeCount})` },
-                    { id: 'paused', label: 'Paused' },
+                    { id: 'all', label: t('routinesStatusAll', { count: rawRoutines.length }) },
+                    { id: 'active', label: t('routinesStatusActive', { count: activeCount }) },
+                    { id: 'paused', label: t('routinesStatusPaused') },
                   ] as const
                 ).map((s) => {
                   const active = statusFilter === s.id;
@@ -773,12 +947,12 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   className="routine-triage-btn"
                   aria-pressed={actionableOnly}
                   onClick={() => setActionableOnly((prev) => !prev)}
-                  title="Filter out routines whose latest tick ended cleanly with HEARTBEAT_OK"
+                  title={t('routinesActionableOnlyTitle')}
                 >
-                  Actionable only
+                  {t('routinesActionableOnly')}
                 </button>
                 <span className="routine-quiet-summary">
-                  {quietTicksCount} quiet ticks auto-archived
+                  {t('routinesQuietTicksSummary', { count: quietTicksCount })}
                 </span>
               </div>
             </div>
@@ -788,7 +962,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
           {loading && rawRoutines.length === 0 ? (
             <div className="routine-loading" style={{ padding: '60px 0', textAlign: 'center' }}>
               <Loader2 size={24} className="animate-spin" style={{ color: 'var(--accent, #5c8fff)' }} />
-              <span className="sr-only">Opening routines…</span>
+              <span className="sr-only">{t('routinesLoadingSr')}</span>
             </div>
           ) : rawRoutines.length === 0 ? (
             /* Empty state */
@@ -797,12 +971,12 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                 <Clock size={32} strokeWidth={1.5} />
               </div>
               <h1 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary, #fafafa)', marginBottom: '8px' }}>
-                No routines yet
+                {t('routinesEmptyTitle')}
               </h1>
               <p style={{ fontSize: '13px', color: 'var(--text-secondary, #a1a1a1)', maxWidth: '480px', margin: '0 auto 20px', lineHeight: 1.5 }}>
                 {agents.length === 0
-                  ? 'Create an agent first, then add a job here — or let the agent schedule one itself while you work.'
-                  : 'A routine is a job an agent picks up on a clock or trigger: morning triage, an hourly sweep, or repository checks. You can add one, or an agent can create one with the schedule tool.'}
+                  ? t('routinesEmptyNoAgentsDesc')
+                  : t('routinesEmptyWithAgentsDesc')}
               </p>
               {agents.length > 0 && (
                 <button
@@ -810,6 +984,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   disabled={readOnly || busy}
                   onClick={() => {
                     setEditingRoutine(null);
+                    setEditorInitialPresetId(null);
                     setIsEditorOpen(true);
                   }}
                   className="primary-button routine-empty__button"
@@ -822,25 +997,36 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  New routine
+                  {t('routinesNewBtn')}
                 </button>
               )}
             </div>
           ) : filteredRoutines.length === 0 ? (
             <div style={{ padding: '40px 20px', textAlign: 'center', color: 'var(--text-secondary, #9da2b4)', fontSize: '13px' }}>
-              No routines matched the selected filter or search query.
+              {t('routinesFilteredEmpty')}
             </div>
           ) : (
             /* Routine list */
-            <ul aria-label="Scheduled routines" className="ui-card routine-list" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            <ul aria-label={t('routinesListAria')} className="ui-card routine-list" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
               {filteredRoutines.map((routine) => {
                 const isRunning = runningRoutineId === routine.id;
                 const agent = agents.find((a) => a.id === routine.agentId);
+                const latestRun = latestRunStatusByRoutine.get(routine.id);
+                const effectiveRoutine =
+                  routine.lastRunStatus || routine.pendingApprovalItemId
+                    ? routine
+                    : latestRun?.status === 'waiting_approval'
+                      ? {
+                          ...routine,
+                          lastRunStatus: latestRun.status,
+                          pendingApprovalItemId: latestRun.approvalItemId ?? null,
+                        }
+                      : routine;
 
                 return (
                   <RoutineCard
                     key={routine.id}
-                    routine={routine}
+                    routine={effectiveRoutine}
                     agent={agent}
                     busy={busy}
                     readOnly={readOnly}
@@ -851,11 +1037,13 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     onToggle={handleToggle}
                     onEdit={(r) => {
                       setEditingRoutine(r);
+                      setEditorInitialPresetId(null);
                       setIsEditorOpen(true);
                     }}
                     onDelete={(r) => setDeleteConfirmRoutine(r)}
                     onViewHistory={(r) => setHistoryRoutine(r)}
                     onOpenThread={handleOpenThreadAction}
+                    onOpenApprovalDot={handleOpenApprovalDot}
                   />
                 );
               })}
@@ -868,6 +1056,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         routine={historyRoutine}
         onClose={() => setHistoryRoutine(null)}
         onOpenThread={onOpenThread || onOpenLastRun}
+        onOpenApprovalDot={handleOpenApprovalDot}
       />
 
       {/* Routine Editor Drawer/Modal */}
@@ -876,10 +1065,13 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         onClose={() => {
           setIsEditorOpen(false);
           setEditingRoutine(null);
+          setEditorInitialPresetId(null);
         }}
         onSave={handleSaveRoutineDraft}
         editingRoutine={editingRoutine}
         agents={agents}
+        workspaceId={workspaceId}
+        initialPresetId={editorInitialPresetId}
         busy={busy}
       />
 
@@ -917,14 +1109,26 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--status-failed, #ff6568)', marginBottom: '12px' }}>
               <Trash2 size={18} />
               <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600, color: 'var(--text-primary, #fafafa)' }}>
-                Delete Routine
+                {t('routinesDeleteModalTitle')}
               </h3>
             </div>
             <p style={{ fontSize: '13px', color: 'var(--text-primary, #fafafa)', lineHeight: 1.4, margin: '0 0 8px' }}>
-              Are you sure you want to delete routine <strong>&quot;{deleteConfirmRoutine.name}&quot;</strong>?
+              {(() => {
+                const token = `"${deleteConfirmRoutine.name}"`;
+                const text = t('routinesDeleteModalQuestion', { name: deleteConfirmRoutine.name });
+                const idx = text.indexOf(token);
+                if (idx < 0) return text;
+                return (
+                  <>
+                    {text.slice(0, idx)}
+                    <strong>{token}</strong>
+                    {text.slice(idx + token.length)}
+                  </>
+                );
+              })()}
             </p>
             <p style={{ fontSize: '12px', color: 'var(--text-secondary, #9da2b4)', lineHeight: 1.4, margin: '0 0 20px' }}>
-              This will cancel future background schedules. Existing threads or previous notifications remain preserved.
+              {t('routinesDeleteModalDesc')}
             </p>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
@@ -944,7 +1148,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                Cancel
+                {t('commonCancel')}
               </button>
               <button
                 type="button"
@@ -962,7 +1166,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                {busy ? 'Deleting...' : 'Delete Routine'}
+                {busy ? t('routinesDeleteBusyBtn') : t('routinesDeleteConfirmBtn')}
               </button>
             </div>
           </div>

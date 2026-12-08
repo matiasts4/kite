@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import { VoiceSpeedPopover } from './VoiceSpeedPopover';
 
 export interface VoiceCallBarProps {
@@ -65,6 +67,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
   showCallActions = false,
   className = '',
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -176,7 +179,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             </span>
           )}
           <span className="kite-voice-callbar__speaker-label">
-            {activeSpeaker === 'you' ? 'Tú' : 'Argos'}
+            {activeSpeaker === 'you' ? t('voiceSpeakerYou') : t('voiceSpeakerArgos')}
           </span>
         </span>
 
@@ -186,7 +189,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             data-link-phase={linkPhase}
             className="kite-voice-callbar__link-status"
           >
-            {linkPhase === 'connecting' ? 'Conectando…' : 'Reconectando…'}
+            {linkPhase === 'connecting' ? t('connectingEllipsis') : t('reconnectingEllipsis')}
           </span>
         ) : (
           <span data-testid="voice-call-timer" className="kite-voice-callbar__timer">
@@ -205,8 +208,8 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
           type="button"
           data-testid="voice-teleprompter-collapse"
           aria-expanded={!collapsed}
-          aria-label={collapsed ? 'Expandir teleprompter' : 'Minimizar teleprompter'}
-          title={collapsed ? 'Expandir teleprompter' : 'Minimizar teleprompter'}
+          aria-label={collapsed ? t('expandTeleprompter') : t('minimizeTeleprompter')}
+          title={collapsed ? t('expandTeleprompter') : t('minimizeTeleprompter')}
           onClick={onToggleCollapse}
           className="kite-voice-callbar__collapse-btn rounded-control"
         >
@@ -232,8 +235,8 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
               type="button"
               data-testid="voice-call-mic-toggle"
               aria-pressed={Boolean(micMuted)}
-              aria-label={micMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
-              title={micMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
+              aria-label={micMuted ? t('unmuteMic') : t('muteMic')}
+              title={micMuted ? t('unmuteMic') : t('muteMic')}
               data-muted={micMuted ? 'true' : undefined}
               onClick={onToggleMicMuted}
               className="kite-voice-callbar__action-btn rounded-control"
@@ -260,8 +263,8 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
               type="button"
               data-testid="voice-call-speaker-toggle"
               aria-pressed={Boolean(speakerMuted)}
-              aria-label={speakerMuted ? 'Activar voz en altavoz' : 'Silenciar voz en altavoz'}
-              title={speakerMuted ? 'Activar voz en altavoz' : 'Silenciar voz en altavoz'}
+              aria-label={speakerMuted ? t('unmuteSpeaker') : t('muteSpeaker')}
+              title={speakerMuted ? t('unmuteSpeaker') : t('muteSpeaker')}
               data-muted={speakerMuted ? 'true' : undefined}
               onClick={onToggleSpeakerMuted}
               className="kite-voice-callbar__action-btn rounded-control"
@@ -285,8 +288,8 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
             <button
               type="button"
               data-testid="voice-call-end"
-              aria-label="Finalizar sesión de voz"
-              title="Finalizar sesión de voz"
+              aria-label={t('endVoiceSession')}
+              title={t('endVoiceSession')}
               onClick={onEndSession}
               className="kite-voice-callbar__end-btn rounded-pill"
             >
@@ -294,7 +297,7 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
                 <path d="M18 6 6 18" />
                 <path d="m6 6 12 12" />
               </svg>
-              <span className="kite-voice-callbar__end-label">Finalizar</span>
+              <span className="kite-voice-callbar__end-label">{t('end')}</span>
             </button>
           </>
         ) : null}

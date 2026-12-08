@@ -23,7 +23,14 @@ function hasTauriRuntime(): boolean {
   }
 }
 
-export type AllowlistedCheckPreset = 'tsc' | 'vitest' | 'cargo_test' | 'sanitizer';
+export type AllowlistedCheckPreset =
+  | 'tsc'
+  | 'vitest'
+  | 'cargo_check'
+  | 'cargo_test'
+  | 'sanitizer'
+  | 'verify_ipc'
+  | 'verify_design';
 
 export const ALLOWLISTED_CHECK_PRESETS: Record<
   AllowlistedCheckPreset,
@@ -39,6 +46,11 @@ export const ALLOWLISTED_CHECK_PRESETS: Record<
     baseCommand: 'npx vitest run',
     supportsFilter: true,
   },
+  cargo_check: {
+    label: 'Cargo Check',
+    baseCommand: 'cargo check --manifest-path src-tauri/Cargo.toml --bins',
+    supportsFilter: false,
+  },
   cargo_test: {
     label: 'Cargo Test',
     baseCommand: 'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code',
@@ -49,6 +61,16 @@ export const ALLOWLISTED_CHECK_PRESETS: Record<
     baseCommand: 'node .kite/sanitizer/audit-references.mjs --check',
     supportsFilter: false,
   },
+  verify_ipc: {
+    label: 'Verify IPC Contracts',
+    baseCommand: 'npm run verify:ipc',
+    supportsFilter: false,
+  },
+  verify_design: {
+    label: 'Verify Design Rules',
+    baseCommand: 'npm run verify:design',
+    supportsFilter: false,
+  },
 };
 
 const SAFE_FILTER_RE = /^[a-zA-Z0-9_./:-]+$/;
@@ -57,6 +79,8 @@ export function sanitizeCheckTargetFilter(raw?: string): { ok: boolean; filter?:
   const trimmed = (raw || '').trim();
   if (!trimmed) return { ok: true };
   if (
+    trimmed.length > 200 ||
+    trimmed.startsWith('-') ||
     trimmed.includes('..') ||
     trimmed.includes(';') ||
     trimmed.includes('|') ||
@@ -255,15 +279,17 @@ export async function executeRunCheckAction(
     };
   }
 
-  const command =
-    presetSpec.supportsFilter && filterCheck.filter
-      ? `${presetSpec.baseCommand} ${filterCheck.filter}`
-      : presetSpec.baseCommand;
+  const effectiveFilter =
+    presetSpec.supportsFilter && filterCheck.filter ? filterCheck.filter : undefined;
+  const command = effectiveFilter
+    ? `${presetSpec.baseCommand} ${effectiveFilter}`
+    : presetSpec.baseCommand;
 
   try {
     const res = await ipc.invokeCommand<{
       ok?: boolean;
       exitCode?: number;
+      timedOut?: boolean;
       passed?: number;
       failed?: number;
       output?: string;
@@ -272,8 +298,7 @@ export async function executeRunCheckAction(
       ccrHash?: string;
     }>('ctx_exec', {
       preset: action.preset,
-      command,
-      ...(filterCheck.filter ? { targetFilter: filterCheck.filter } : {}),
+      ...(effectiveFilter ? { targetFilter: effectiveFilter } : {}),
       ...(context?.workspaceId ? { workspaceId: context.workspaceId } : {}),
     });
 
@@ -285,14 +310,16 @@ export async function executeRunCheckAction(
       res?.ccrHash ||
       (rawOutput ? ctxClient.ccrStoreLocal(rawOutput) : ctxClient.ccrStoreLocal(command));
 
-    const passedOk = res?.ok !== undefined ? Boolean(res.ok) : res?.exitCode === 0;
+    const passedOk = !res?.timedOut && (res?.ok !== undefined ? Boolean(res.ok) : res?.exitCode === 0);
     const countsPart =
       typeof res?.passed === 'number' || typeof res?.failed === 'number'
         ? ` (${res?.passed ?? 0} pasaron, ${res?.failed ?? 0} fallaron)`
         : '';
-    const spoken = passedOk
-      ? `${presetSpec.label} pasó correctamente${countsPart}.`
-      : `${presetSpec.label} falló${countsPart}. Revisá los detalles con <<ccr:${ccrHash}>>.`;
+    const spoken = res?.timedOut
+      ? `${presetSpec.label} excedió el tiempo límite.`
+      : passedOk
+        ? `${presetSpec.label} pasó correctamente${countsPart}.`
+        : `${presetSpec.label} falló${countsPart}. Revisá los detalles con <<ccr:${ccrHash}>>.`;
 
     return {
       actionIdx,
@@ -300,11 +327,12 @@ export async function executeRunCheckAction(
       ok: passedOk,
       summaryEs: spoken,
       spokenSummaryEs: spoken,
-      ...(passedOk ? {} : { error: 'check_failed' }),
+      ...(passedOk ? {} : { error: res?.timedOut ? 'check_timed_out' : 'check_failed' }),
       data: {
         preset: action.preset,
         command,
         exitCode: res?.exitCode ?? (passedOk ? 0 : 1),
+        ...(res?.timedOut ? { timedOut: true } : {}),
         passed: res?.passed,
         failed: res?.failed,
         ccrHash,

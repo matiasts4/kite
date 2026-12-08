@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
+import { useMessages } from '../../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../../lib/i18n/messages/agentConfigSkills';
 import { usePluginConnections } from '../../plugins/usePluginConnections';
 import { OFFICIAL_PLUGINS } from '../../plugins/catalog';
 import { getEngineDisplayName } from '../engineMetadata';
@@ -101,6 +103,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
   saving = false,
   onToggleServer,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   const [allMcpServers, setAllMcpServers] = useState<McpServerItem[]>([]);
   const [mcpScope, setMcpScope] = useState<'provider' | 'all'>('provider');
   const [expandedMcpId, setExpandedMcpId] = useState<string | null>(null);
@@ -239,8 +242,10 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
         id: c.id,
         name: meta?.name || c.id,
         provider: 'kite',
-        providerLabel: 'Kite Plugin',
-        description: c.account ? `${meta?.summary ?? 'Plugin'} (${c.account})` : meta?.summary ?? 'Connected plugin',
+        providerLabel: t('mcpKitePluginLabel'),
+        description: c.account
+          ? `${meta?.summary ?? t('mcpPluginFallback')} (${c.account})`
+          : meta?.summary ?? t('mcpConnectedPlugin'),
         builtin: false,
         pluginId: c.id,
         toolCount: meta?.permissions?.length ?? 0,
@@ -250,7 +255,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
     }
 
     return [...dedupedServers, ...uniquePluginServers];
-  }, [allMcpServers, pluginConnections]);
+  }, [allMcpServers, pluginConnections, t]);
 
   const providerScopedServers = useMemo(
     () =>
@@ -273,7 +278,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
   return (
     <section className="agent-setting-group">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-        <h2 className="agent-setting-label" style={{ margin: 0 }}>Integrations & MCP Servers</h2>
+        <h2 className="agent-setting-label" style={{ margin: 0 }}>{t('mcpHeading')}</h2>
         {combinedMcpServers.length > 0 && (
           <div style={{ display: 'inline-flex', gap: '4px', background: 'var(--chip-fill)', padding: '2px', borderRadius: 'var(--vl-radius-sm, 6px)', border: '1px solid var(--block-stroke)' }}>
             <button
@@ -290,7 +295,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
               style={{ fontSize: '11px', padding: '2px 8px', height: 'var(--vl-control-sm, 26px)', borderRadius: 'var(--vl-radius-xs, 4px)' }}
               onClick={() => setMcpScope('all')}
             >
-              All Providers ({combinedMcpServers.length})
+              {t('mcpAllProviders', { count: combinedMcpServers.length })}
             </button>
           </div>
         )}
@@ -299,7 +304,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
       {visibleMcpServers.length === 0 ? (
         <div className="ui-card agent-settings__readonly-row agent-settings__empty-row">
           <PuzzleIcon size={14} />
-          <span>No plugins connected</span>
+          <span>{t('mcpEmpty')}</span>
         </div>
       ) : (
         <div className="ui-card agent-settings__rows">
@@ -339,19 +344,19 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
                             color: 'var(--text-secondary)',
                             cursor: 'pointer',
                           }}
-                          title="Inspect MCP tools"
+                          title={t('mcpInspectToolsTitle')}
                         >
-                          {srv.toolCount} tools {isExpanded ? '▴' : '▾'}
+                          {t('mcpToolsCount', { count: srv.toolCount })} {isExpanded ? '▴' : '▾'}
                         </button>
                       )}
                     </span>
-                    <small>{srv.description || 'Native MCP server integration'}</small>
+                    <small>{srv.description || t('mcpNativeFallback')}</small>
                   </span>
                   <span className="agent-settings__control">
                     <button
                       type="button"
                       role="switch"
-                      aria-label={`Enable ${srv.name} for this agent`}
+                      aria-label={t('mcpEnableServerAria', { name: srv.name })}
                       aria-checked={isEnabled}
                       className="ui-switch"
                       disabled={readOnly || saving}
@@ -387,7 +392,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
                     ))}
                     {tools.length > 36 && (
                       <small style={{ fontSize: '10px', color: 'var(--text-tertiary)', alignSelf: 'center' }}>
-                        +{tools.length - 36} more
+                        {t('mcpMoreTools', { count: tools.length - 36 })}
                       </small>
                     )}
                   </div>
@@ -398,7 +403,7 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
         </div>
       )}
       <p className="agent-setting-hint">
-        Native MCP servers are grouped by provider ({getEngineDisplayName(engine)}) and can be toggled individually per agent.
+        {t('mcpHint', { provider: getEngineDisplayName(engine) })}
       </p>
     </section>
   );

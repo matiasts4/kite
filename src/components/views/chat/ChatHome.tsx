@@ -11,9 +11,16 @@ import {
   ChatMode,
   ExtendedChatThread,
   PROVIDER_CATALOG,
-  MODE_LABELS,
 } from './types';
 import { ThemeHeroFigure } from '../../theme/ThemeHeroFigure';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
+
+const MODE_KEY_MAP = {
+  readOnly: { title: 'mode_readOnly_title', detail: 'mode_readOnly_detail' },
+  acceptEdits: { title: 'mode_acceptEdits_title', detail: 'mode_acceptEdits_detail' },
+  fullAccess: { title: 'mode_fullAccess_title', detail: 'mode_fullAccess_detail' },
+} as const;
 
 export interface ChatHomeProps {
   onStartThread: (prompt: string, provider: ChatProvider, mode: ChatMode, model?: string) => void;
@@ -26,13 +33,14 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
   knownThreads = [],
   onSelectThread,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const [prompt, setPrompt] = useState('');
   const [provider, setProvider] = useState<ChatProvider>('claude');
   const [mode, setMode] = useState<ChatMode>('fullAccess');
   const [activeDropdown, setActiveDropdown] = useState<'provider' | 'mode' | null>(null);
 
   const providerMeta = PROVIDER_CATALOG[provider] || PROVIDER_CATALOG.claude;
-  const currentModeMeta = MODE_LABELS[mode] || MODE_LABELS.fullAccess;
+  const currentModeKeys = MODE_KEY_MAP[mode] || MODE_KEY_MAP.fullAccess;
 
   const handleSend = () => {
     const text = prompt.trim();
@@ -45,14 +53,14 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
       {/* Hero Header */}
       <div className="chat-home__hero">
         <ThemeHeroFigure mood={prompt.trim().length > 0 ? 'curious' : 'idle'} variant="hero" />
-        <h1>What’s on your mind?</h1>
-        <p>Pick a model. Then ask.</p>
+        <h1>{t('chatHomeHeading')}</h1>
+        <p>{t('chatHomeSubtitle')}</p>
       </div>
 
       {/* Composer */}
       <div className="composer">
         <label className="sr-only" htmlFor="chat-composer">
-          Message
+          {t('messageLabel')}
         </label>
         <textarea
           id="chat-composer"
@@ -64,7 +72,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
               handleSend();
             }
           }}
-          placeholder="Ask anything…"
+          placeholder={t('askAnythingPlaceholder')}
           rows={2}
           autoFocus
         />
@@ -72,9 +80,9 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
         {/* Mode selection popover */}
         {activeDropdown === 'mode' && (
           <div className="chat-select-dropdown left-32">
-            <div className="chat-select-dropdown-header">Execution Mode</div>
+            <div className="chat-select-dropdown-header">{t('executionMode')}</div>
             {(['acceptEdits', 'readOnly', 'fullAccess'] as ChatMode[]).map((m) => {
-              const meta = MODE_LABELS[m];
+              const keys = MODE_KEY_MAP[m];
               return (
                 <div
                   key={m}
@@ -84,8 +92,8 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                   }}
                   className={`chat-select-option ${mode === m ? 'chat-select-option--active' : ''}`}
                 >
-                  <span style={{ fontWeight: 'var(--weight-semibold)' }}>{meta.title}</span>
-                  <span className="chat-select-option__detail">{meta.detail}</span>
+                  <span style={{ fontWeight: 'var(--weight-semibold)' }}>{t(keys.title)}</span>
+                  <span className="chat-select-option__detail">{t(keys.detail)}</span>
                 </div>
               );
             })}
@@ -95,7 +103,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
         {/* Provider selection popover */}
         {activeDropdown === 'provider' && (
           <div className="chat-select-dropdown left-2">
-            <div className="chat-select-dropdown-header">AI Provider</div>
+            <div className="chat-select-dropdown-header">{t('aiProvider')}</div>
             {(Object.keys(PROVIDER_CATALOG) as ChatProvider[]).map((pKey) => {
               const pMeta = PROVIDER_CATALOG[pKey];
               return (
@@ -120,11 +128,11 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
           {/* Provider button */}
           <button
             type="button"
-            title="Provider selection"
+            title={t('providerSelectionTitle')}
             onClick={() => setActiveDropdown((prev) => (prev === 'provider' ? null : 'provider'))}
           >
             <CpuIcon size={14} style={{ color: 'var(--brand-purple)' }} />
-            <span>Automatic · {providerMeta.label}</span>
+            <span>{t('automaticProvider', { provider: providerMeta.label })}</span>
             <ChevronDownIcon size={10} style={{ color: 'var(--text-secondary)' }} />
           </button>
 
@@ -133,11 +141,11 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
           {/* Permissions button */}
           <button
             type="button"
-            title="Permissions mode"
+            title={t('permissionsModeTitle')}
             onClick={() => setActiveDropdown((prev) => (prev === 'mode' ? null : 'mode'))}
           >
             <CompassIcon size={13} style={{ color: 'var(--accent)' }} />
-            <span>{currentModeMeta.title}</span>
+            <span>{t(currentModeKeys.title)}</span>
             <ChevronDownIcon size={10} style={{ color: 'var(--text-secondary)' }} />
           </button>
 
@@ -149,8 +157,8 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             className="composer__send"
             disabled={!prompt.trim()}
             onClick={handleSend}
-            aria-label="Send message"
-            title={prompt.trim() ? 'Send prompt (Enter)' : 'Type a message'}
+            aria-label={t('sendMessage')}
+            title={prompt.trim() ? t('sendPromptTitle') : t('typeMessageTitle')}
           >
             <SendIcon size={14} />
           </button>
@@ -161,14 +169,14 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
       {knownThreads.length > 0 && onSelectThread && (
         <div style={{ width: '100%', maxWidth: '720px', marginTop: 'var(--space-6)' }}>
           <div style={{ fontSize: 'var(--text-caption)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: 'var(--space-2)', padding: '0 4px' }}>
-            Recent Conversations
+            {t('recentConversations')}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 'var(--space-2)' }}>
-            {knownThreads.slice(0, 4).map((t) => (
+            {knownThreads.slice(0, 4).map((tItem) => (
               <button
-                key={t.id}
+                key={tItem.id}
                 type="button"
-                onClick={() => onSelectThread(t.id)}
+                onClick={() => onSelectThread(tItem.id)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -184,7 +192,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
               >
                 <MessageSquareIcon size={13} style={{ color: 'var(--text-secondary)', flex: 'none' }} />
                 <span style={{ fontSize: 'var(--text-row)', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                  {t.title || 'Untitled Thread'}
+                  {tItem.title || t('untitledThread')}
                 </span>
               </button>
             ))}

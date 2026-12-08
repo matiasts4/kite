@@ -11,68 +11,84 @@ import { legacyOperatorMemoryNotesStorageKey } from '../../kiteLegacyIds';
 
 export const ARGOS_FIGURE_OPTIONS: readonly ArgosFigureDescriptor[] = [
   {
-    id: 'plasma-orb',
-    label: 'Orbe Plasma',
-    blurb: 'Esfera volumétrica clásica con vidrio refractivo y plasma fluido',
+    id: 'argos-emblem',
+    label: 'Emblema Argos',
+    blurb: 'Perfil escultórico de Argos con visor óptico que sigue el cursor y modula con tu voz',
+    category: 'identity',
+    renderer: 'emblem',
     shaderMode: 0,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Identidad · Óptica',
   },
   {
-    id: 'ferrofluid',
-    label: 'Ferrofluido Sólido',
-    blurb: 'Esfera líquida continua y sólida que se moldea hacia el cursor y la voz',
+    id: 'optical-aperture',
+    label: 'Diafragma Óptico',
+    blurb: 'Obturador mecánico de 8 láminas anodizadas que abre, gira al pensar y respira al hablar',
+    category: 'instrument',
+    renderer: 'webgl',
     shaderMode: 1,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Instrumento · Óptico',
   },
   {
-    id: 'frosted-sphere',
-    label: 'Vidrio Satinado',
-    blurb: 'Cristal esmerilado minimalista con foco de luz interna difusa',
+    id: 'dot-matrix',
+    label: 'Matriz LED',
+    blurb: 'Chasis mate con matriz 9×9 de micro-LEDs: radar al pensar, ondas al oír y EQ al hablar',
+    category: 'instrument',
+    renderer: 'webgl',
     shaderMode: 2,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Instrumento · LED',
   },
   {
-    id: 'eclipse-halo',
-    label: 'Eclipse',
-    blurb: 'Núcleo oscuro sólido con corona luminosa que orienta su brillo al cursor',
+    id: 'radial-scope',
+    label: 'Osciloscopio',
+    blurb: 'Dial polar vectorial de estudio con escala graduada y espectro acústico limpio',
+    category: 'instrument',
+    renderer: 'webgl',
     shaderMode: 3,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Instrumento · Vector',
   },
   {
-    id: 'silk-wave',
-    label: 'Seda Líquida',
-    blurb: 'Esfera translúcida con velos de luz fluidos que ondulan al hablar',
+    id: 'particle-swarm',
+    label: 'Enjambre 3D',
+    blurb: 'Constelación magnética en espacio libre que se ordena en hélice al pensar y vibra con voz',
+    category: 'generative',
+    renderer: 'webgl',
     shaderMode: 4,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Generativo · 3D',
   },
   {
-    id: 'crystal-prism',
-    label: 'Gema Esculpida',
-    blurb: 'Poliedro de cristal 3D suavemente biselado con refracción óptica',
+    id: 'acoustic-ribbons',
+    label: 'Hilos Acústicos',
+    blurb: 'Cintas armónicas 3D suspendidas en el aire sin esfera plástica ni brillo artificial',
+    category: 'generative',
+    renderer: 'webgl',
     shaderMode: 5,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Generativo · Hilos',
   },
   {
-    id: 'orbital-gyro',
-    label: 'Esfera Orbital',
-    blurb: 'Núcleo sólido de vidrio rodeado por dos anillos 3D inclinables',
+    id: 'ink-flux',
+    label: 'Tinta Fluida',
+    blurb: 'Silueta orgánica mate de tinta viva con capas editoriales que mutan con cada estado',
+    category: 'generative',
+    renderer: 'webgl',
     shaderMode: 6,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Generativo · Fluido',
   },
   {
-    id: 'chromatic-pearl',
-    label: 'Perla Iridiscente',
-    blurb: 'Superficie nacarada sólida con iridiscencia física y reflejos de estudio',
+    id: 'visor-monolith',
+    label: 'Monolito Visor',
+    blurb: 'Cápsula de obsidiana mate con visor sobrio que parpadea, sigue tu mirada y ecualiza voz',
+    category: 'companion',
+    renderer: 'webgl',
     shaderMode: 7,
     resourceTier: 'optimized',
-    resourceLabel: 'Interactivo · Ligero',
+    resourceLabel: 'Compañero · Gestos',
   },
 ] as const;
 
@@ -83,15 +99,25 @@ export const ZED_FIGURE_OPTIONS = ARGOS_FIGURE_OPTIONS;
 const VALID_ARGOS_FIGURES = new Set<ArgosFigureId>(ARGOS_FIGURE_OPTIONS.map((item) => item.id));
 
 const LEGACY_ARGOS_FIGURE_MIGRATION: Record<string, ArgosFigureId> = {
-  'theme-sync': 'plasma-orb',
-  'aurora-ring': 'orbital-gyro',
-  'acoustic-pulse': 'silk-wave',
-  'kite-crest': 'crystal-prism',
-  'isometric-construct': 'crystal-prism',
-  'kinetic-ring': 'orbital-gyro',
-  'orbital-constellation': 'orbital-gyro',
-  'pixel-companion': 'ferrofluid',
-  'editorial-botanical': 'frosted-sphere',
+  // Retired sphere modes (T14 -> T22 complete replacement)
+  'plasma-orb': 'argos-emblem',
+  ferrofluid: 'ink-flux',
+  'frosted-sphere': 'visor-monolith',
+  'eclipse-halo': 'optical-aperture',
+  'silk-wave': 'acoustic-ribbons',
+  'crystal-prism': 'argos-emblem',
+  'orbital-gyro': 'radial-scope',
+  'chromatic-pearl': 'particle-swarm',
+  // Earlier legacy IDs
+  'theme-sync': 'argos-emblem',
+  'aurora-ring': 'radial-scope',
+  'acoustic-pulse': 'acoustic-ribbons',
+  'kite-crest': 'argos-emblem',
+  'isometric-construct': 'optical-aperture',
+  'kinetic-ring': 'radial-scope',
+  'orbital-constellation': 'particle-swarm',
+  'pixel-companion': 'dot-matrix',
+  'editorial-botanical': 'ink-flux',
 };
 
 export function sanitizeArgosFigure(figure?: string | null): ArgosFigureId {
@@ -101,7 +127,7 @@ export function sanitizeArgosFigure(figure?: string | null): ArgosFigureId {
   if (figure && figure in LEGACY_ARGOS_FIGURE_MIGRATION) {
     return LEGACY_ARGOS_FIGURE_MIGRATION[figure];
   }
-  return 'plasma-orb';
+  return 'argos-emblem';
 }
 
 export const sanitizeZedFigure = sanitizeArgosFigure;
@@ -112,9 +138,17 @@ export function resolveArgosFigure(figure?: ArgosFigureId | null): ResolvedArgos
 
 export const resolveZedFigure = resolveArgosFigure;
 
-export function getArgosFigureShaderMode(figure?: ArgosFigureId | null): number {
+export function getArgosFigureDescriptor(figure?: ArgosFigureId | null): ArgosFigureDescriptor {
   const safe = sanitizeArgosFigure(figure);
-  return ARGOS_FIGURE_OPTIONS.find((item) => item.id === safe)?.shaderMode ?? 0;
+  return ARGOS_FIGURE_OPTIONS.find((item) => item.id === safe) ?? ARGOS_FIGURE_OPTIONS[0];
+}
+
+export function isEmblemArgosFigure(figure?: ArgosFigureId | null): boolean {
+  return getArgosFigureDescriptor(figure).renderer === 'emblem';
+}
+
+export function getArgosFigureShaderMode(figure?: ArgosFigureId | null): number {
+  return getArgosFigureDescriptor(figure).shaderMode;
 }
 
 export const getZedFigureShaderMode = getArgosFigureShaderMode;
@@ -142,7 +176,7 @@ export const DEFAULT_ARGOS_PERSONA: ArgosPersonaConfig = {
   standingInstructions: '',
   rememberBetweenCalls: true,
   afterCallMode: 'summary+decisions',
-  figure: 'plasma-orb',
+  figure: 'argos-emblem',
 };
 
 export const DEFAULT_ZED_PERSONA: ArgosPersonaConfig = DEFAULT_ARGOS_PERSONA;

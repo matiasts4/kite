@@ -494,6 +494,8 @@ function readActiveTitleFromDom(): string {
     const viewTitleEl = document.querySelector(
       '[data-active-view-title], [aria-current="page"], main h1, h1'
     );
+    const attrTitle = viewTitleEl?.getAttribute('data-active-view-title')?.trim();
+    if (attrTitle) return attrTitle;
     const heading = viewTitleEl?.textContent?.trim();
     if (heading) return heading;
     return document.title?.trim() || 'Kite Code';

@@ -390,7 +390,15 @@ export const ReadDiffActionSchema = z.object({
 
 export const RunCheckActionSchema = z.object({
   type: z.literal('run_check'),
-  preset: z.enum(['tsc', 'vitest', 'cargo_test', 'sanitizer']),
+  preset: z.enum([
+    'tsc',
+    'vitest',
+    'cargo_check',
+    'cargo_test',
+    'sanitizer',
+    'verify_ipc',
+    'verify_design',
+  ]),
   targetFilter: z.string().optional(),
 });
 
@@ -584,6 +592,21 @@ export interface ConfiguredTierModel {
   effort?: string | null;
 }
 
+export interface TurnContextAgentVoiceSummary {
+  agentId: string;
+  agentName: string;
+  engine?: string;
+  roleBrief?: string;
+  soulSummary?: string;
+  memorySummary?: string;
+  learnedGuardrails?: string;
+  enabledSkills?: Array<{ id: string; name: string; description: string }>;
+  pendingNeedsYou?: Array<{ id: string; title: string; question: string }>;
+  pendingSuggestions?: Array<{ id: string; title: string; why: string }>;
+  recentMessages?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  compiledSummary: string;
+}
+
 export interface TurnContext {
   workspaceId?: string;
   workspaceName?: string;
@@ -591,6 +614,10 @@ export interface TurnContext {
   gitBranch?: string;
   mode?: string;
   boundThreadId?: string;
+  boundAgentId?: string | null;
+  boundAgentName?: string | null;
+  agentVoiceContext?: TurnContextAgentVoiceSummary | null;
+  boundThreadRecentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
   voiceSessionActive?: boolean;
   configuredOrchestrator?: ConfiguredTierModel | null;
   configuredWorker?: ConfiguredTierModel | null;
@@ -1238,11 +1265,23 @@ export const OPERATOR_NATIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'run_check',
-      description: 'Run strictly allowlisted non-destructive verification presets (tsc, vitest, cargo_test, sanitizer).',
+      description:
+        'Run strictly allowlisted non-destructive verification presets (tsc, vitest, cargo_check, cargo_test, sanitizer, verify_ipc, verify_design).',
       parameters: {
         type: 'object',
         properties: {
-          preset: { type: 'string', enum: ['tsc', 'vitest', 'cargo_test', 'sanitizer'] },
+          preset: {
+            type: 'string',
+            enum: [
+              'tsc',
+              'vitest',
+              'cargo_check',
+              'cargo_test',
+              'sanitizer',
+              'verify_ipc',
+              'verify_design',
+            ],
+          },
           targetFilter: { type: 'string' },
         },
         required: ['preset'],
@@ -1303,7 +1342,8 @@ export const OPERATOR_NATIVE_TOOLS = [
           },
           confirmed: {
             type: 'boolean',
-            description: 'Must be true only after the user explicitly confirms quota-spending approve_campaign_proposal.',
+            description:
+              'Must be true only after the user explicitly confirms quota-spending approve_campaign_proposal or live chat tool/command approval.',
           },
         },
         required: ['operation', 'targetQuery'],

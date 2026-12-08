@@ -1,3 +1,9 @@
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
+
 export interface SpecialistAgentPreset {
   id: string;
   name: string;
@@ -86,3 +92,63 @@ export const RECOMMENDED_SPECIALIST_TEMPLATES: SpecialistAgentPreset[] = [
       'Investigate product capabilities, codebase architecture, and docs; produce clean-room specifications aligned with the active workspace; and launch orchestrator threads when requested.',
   },
 ];
+
+const PRESET_MESSAGE_KEYS: Record<
+  string,
+  { roleKey: BrowserMarketplacePanelsMessageKey; summaryKey: BrowserMarketplacePanelsMessageKey }
+> = {
+  architect: { roleKey: 'presetArchitectRole', summaryKey: 'presetArchitectSummary' },
+  frontend: { roleKey: 'presetFrontendRole', summaryKey: 'presetFrontendSummary' },
+  debugger: { roleKey: 'presetDebuggerRole', summaryKey: 'presetDebuggerSummary' },
+  reviewer: { roleKey: 'presetReviewerRole', summaryKey: 'presetReviewerSummary' },
+  backend: { roleKey: 'presetBackendRole', summaryKey: 'presetBackendSummary' },
+  release: { roleKey: 'presetReleaseRole', summaryKey: 'presetReleaseSummary' },
+  'ship-guard': { roleKey: 'presetShipGuardRole', summaryKey: 'presetShipGuardSummary' },
+  'discovery-architect': {
+    roleKey: 'presetDiscoveryArchitectRole',
+    summaryKey: 'presetDiscoveryArchitectSummary',
+  },
+};
+
+export function getLocalizedPresetRoleBadge(
+  preset: SpecialistAgentPreset,
+  locale: AppLocale = getAppLocale(),
+): string {
+  const keys = PRESET_MESSAGE_KEYS[preset.id];
+  return keys
+    ? translate(browserMarketplacePanelsMessages, keys.roleKey, undefined, locale)
+    : preset.roleBadge;
+}
+
+export function getLocalizedPresetSummary(
+  preset: SpecialistAgentPreset,
+  locale: AppLocale = getAppLocale(),
+): string {
+  const keys = PRESET_MESSAGE_KEYS[preset.id];
+  return keys
+    ? translate(browserMarketplacePanelsMessages, keys.summaryKey, undefined, locale)
+    : preset.summary;
+}
+
+export function getLocalizedPreset(
+  preset: SpecialistAgentPreset,
+  locale: AppLocale = getAppLocale(),
+): SpecialistAgentPreset {
+  return {
+    ...preset,
+    roleBadge: getLocalizedPresetRoleBadge(preset, locale),
+    summary: getLocalizedPresetSummary(preset, locale),
+  };
+}
+
+export function getSpecialistAgentPresets(
+  locale: AppLocale = getAppLocale(),
+): SpecialistAgentPreset[] {
+  return SPECIALIST_AGENT_PRESETS.map((preset) => getLocalizedPreset(preset, locale));
+}
+
+export function getRecommendedSpecialistTemplates(
+  locale: AppLocale = getAppLocale(),
+): SpecialistAgentPreset[] {
+  return RECOMMENDED_SPECIALIST_TEMPLATES.map((preset) => getLocalizedPreset(preset, locale));
+}

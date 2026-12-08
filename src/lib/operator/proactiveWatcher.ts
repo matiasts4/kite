@@ -13,6 +13,7 @@ import {
 import type { ActiveAgentTerminal } from '../terminalRegistry';
 import { ttsNarrator } from './ttsNarrator';
 import { voiceTurnArbitrator } from './voice/turnArbitrator';
+import { voiceSessionStore } from './voice/voiceSessionStore';
 
 /** Minimum silence window per session so rapid output fluctuations never spam speech. */
 export const PROACTIVE_COOLDOWN_MS = 8000;
@@ -89,6 +90,7 @@ interface WatchedSession {
 
 interface WatcherSettings {
   speak: (text: string) => void | Promise<void>;
+  hasCustomSpeak: boolean;
   sessionSpeak?: (text: string) => void | Promise<void>;
   isVoiceSessionOpen?: () => boolean;
   reportAttention: (payload: ProactiveAttentionPayload) => void;
@@ -276,10 +278,17 @@ function buildAnnouncement(
   return null;
 }
 
+function defaultIsVoiceSessionOpen(): boolean {
+  const phase = voiceSessionStore.getSnapshot().phase;
+  return phase === 'active' || phase === 'starting';
+}
+
 function voiceSessionIsOpen(settings: WatcherSettings): boolean {
-  if (!settings.isVoiceSessionOpen) return false;
   try {
-    return settings.isVoiceSessionOpen() === true;
+    if (settings.isVoiceSessionOpen) {
+      return settings.isVoiceSessionOpen() === true;
+    }
+    return defaultIsVoiceSessionOpen();
   } catch {
     // A broken flag must not open a session or stop the notice.
     return false;
@@ -287,10 +296,18 @@ function voiceSessionIsOpen(settings: WatcherSettings): boolean {
 }
 
 function speakSafely(settings: WatcherSettings, text: string): void {
+  const voiceSnap = voiceSessionStore.getSnapshot();
+  if (voiceSnap.speakerMuted || voiceSnap.progressUpdatesEnabled === false) {
+    return;
+  }
+  const sessionOpen = voiceSessionIsOpen(settings);
+  if (!sessionOpen && !settings.hasCustomSpeak) {
+    return;
+  }
   // An open session is the mouth. A closed or absent session uses the existing sink.
   // Never call a session opener from here, and arbitrate against active turns so audio never overlaps.
   const sink =
-    voiceSessionIsOpen(settings) && settings.sessionSpeak ? settings.sessionSpeak : settings.speak;
+    sessionOpen && settings.sessionSpeak ? settings.sessionSpeak : settings.speak;
   voiceTurnArbitrator.requestProactiveSpeech(
     text,
     (queuedText) => {
@@ -377,6 +394,7 @@ export function startProactiveAgentWatcher(options: ProactiveWatcherOptions = {}
 
   const settings: WatcherSettings = {
     speak: options.speak ?? defaultSpeak,
+    hasCustomSpeak: typeof options.speak === 'function',
     sessionSpeak: options.sessionSpeak,
     isVoiceSessionOpen: options.isVoiceSessionOpen,
     reportAttention: options.reportAttention ?? defaultReportAttention,

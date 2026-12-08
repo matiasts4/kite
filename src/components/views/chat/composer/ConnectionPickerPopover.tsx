@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { composerMenuStyle } from './composerMenu';
 import { CheckIcon } from '../ChatIcons';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -31,6 +33,7 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
   disabled = false,
   onSelectConnection,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
@@ -40,7 +43,7 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
   const selectedConnection = candidates.find(
     (c) => c.connectionId === threadConnectionId
   );
-  const label = selectedConnection?.displayName ?? 'Choose connection';
+  const label = selectedConnection?.displayName ?? t('chooseConnection');
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
@@ -88,9 +91,9 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
       <ComposerControl
         ref={triggerRef}
         role="combobox"
-        aria-label="Connection"
+        aria-label={t('connectionAria')}
         aria-expanded={isOpen}
-        title="Account connection used for this send"
+        title={t('connectionUsedTitle')}
         disabled={disabled}
         data-state={isOpen ? 'open' : 'closed'}
         onClick={() => {
@@ -107,7 +110,7 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
           <div
             ref={panelRef}
             role="dialog"
-            aria-label="Account connection"
+            aria-label={t('accountConnectionAria')}
             className="kite-floating-card kite-context-menu"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords, PANEL_WIDTH))}
           >
@@ -121,7 +124,7 @@ export const ConnectionPickerPopover: React.FC<ConnectionPickerPopoverProps> = (
                 letterSpacing: '0.04em',
               }}
             >
-              Account Connection
+              {t('accountConnectionHeading')}
             </div>
             <div className="kite-context-menu-list">
               {candidates.map((c) => {

@@ -1,5 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { ChevronRight, Waypoints } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { GlobalSubagentEntry } from '../../../lib/ipc/chat';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
@@ -69,6 +71,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
   onFocusThread,
   onToggleHistory,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [statusFilter, setStatusFilter] = useState<'all' | 'live'>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<'all' | 'current'>('all');
   const [expandedThreadIds, setExpandedThreadIds] = useState<Set<string>>(() => new Set());
@@ -145,12 +148,12 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
       if (!group) {
         group = {
           threadId: entry.threadId,
-          threadTitle: entry.threadTitle || 'Untitled Thread',
+          threadTitle: entry.threadTitle || t('untitledThread'),
           workspaceId: entry.workspaceId ?? null,
           parentProvider: entry.parentProvider ?? null,
           parentModelLabel:
             entry.parentModel || entry.parentProvider
-              ? formatInspectorModelName(entry.parentModel, entry.parentProvider)
+              ? formatInspectorModelName(entry.parentModel, entry.parentProvider, locale)
               : null,
           activeCount: 0,
           waitingCount: 0,
@@ -167,7 +170,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
       group.entries.push(entry);
     }
     return Array.from(map.values());
-  }, [filteredEntries]);
+  }, [filteredEntries, locale, t]);
 
   return (
     <div className="subagent-global" data-testid="global-subagents-view">
@@ -175,7 +178,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
         <div className="subagent-global__summary-title">
           <Waypoints size={13} aria-hidden="true" />
           <span>
-            <strong>{scopedAllCount}</strong> total
+            <strong>{scopedAllCount}</strong> {t('totalCountSummary')}
           </span>
         </div>
         <div className="subagent-global__summary-badges">
@@ -183,11 +186,11 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
             {scopedRunningCount > 0 && (
               <AgentStatusIndicator status="running" size={10} />
             )}
-            <span>{scopedLiveCount} live</span>
+            <span>{t('liveCountBadge', { count: scopedLiveCount })}</span>
           </span>
           {scopedWaitingCount > 0 && (
             <span className="subagent-badge subagent-badge--waiting">
-              {scopedWaitingCount} waiting
+              {t('waitingCountBadge', { count: scopedWaitingCount })}
             </span>
           )}
         </div>
@@ -197,7 +200,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
         <div
           className="subagent-inspector__segmented"
           role="tablist"
-          aria-label="Filter global subagents"
+          aria-label={t('filterGlobalSubagentsAria')}
         >
           <button
             type="button"
@@ -206,7 +209,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
             className={`subagent-inspector__segment-btn${statusFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
             onClick={() => setStatusFilter('all')}
           >
-            All ({scopedAllCount})
+            {t('allCountTab', { count: scopedAllCount })}
           </button>
           <button
             type="button"
@@ -215,7 +218,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
             className={`subagent-inspector__segment-btn${statusFilter === 'live' ? ' subagent-inspector__segment-btn--active' : ''}`}
             onClick={() => setStatusFilter('live')}
           >
-            Live ({scopedLiveCount})
+            {t('liveCountTab', { count: scopedLiveCount })}
           </button>
         </div>
 
@@ -223,7 +226,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
           <div
             className="subagent-inspector__segmented"
             role="tablist"
-            aria-label="Workspace filter"
+            aria-label={t('workspaceFilterAria')}
           >
             <button
               type="button"
@@ -232,7 +235,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
               className={`subagent-inspector__segment-btn${workspaceFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
               onClick={() => setWorkspaceFilter('all')}
             >
-              All projects
+              {t('allProjects')}
             </button>
             <button
               type="button"
@@ -241,7 +244,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
               className={`subagent-inspector__segment-btn${workspaceFilter === 'current' ? ' subagent-inspector__segment-btn--active' : ''}`}
               onClick={() => setWorkspaceFilter('current')}
             >
-              This project
+              {t('thisProject')}
             </button>
           </div>
         )}
@@ -250,7 +253,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
           <div
             className="subagent-inspector__segmented"
             role="tablist"
-            aria-label="Session history scope"
+            aria-label={t('sessionHistoryScopeAria')}
           >
             <button
               type="button"
@@ -261,7 +264,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                 if (includeHistory) onToggleHistory();
               }}
             >
-              This session
+              {t('thisSession')}
             </button>
             <button
               type="button"
@@ -272,7 +275,9 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                 if (!includeHistory) onToggleHistory();
               }}
             >
-              {historyCount > 0 && !includeHistory ? `Previous (+${historyCount})` : 'All history'}
+              {historyCount > 0 && !includeHistory
+                ? t('previousCountTab', { count: historyCount })
+                : t('allHistory')}
             </button>
           </div>
         )}
@@ -282,17 +287,17 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
         <div className="subagent-inspector__empty" data-testid="global-subagents-empty">
           <strong>
             {statusFilter === 'live'
-              ? 'No active subagents running'
+              ? t('emptyGlobalLiveTitle')
               : includeHistory
-                ? 'No subagents across threads yet'
-                : 'No subagents in this session yet'}
+                ? t('emptyGlobalHistoryTitle')
+                : t('emptyGlobalSessionTitle')}
           </strong>
           <span>
             {statusFilter === 'live'
-              ? 'All recorded subagents across your threads have settled.'
+              ? t('emptyGlobalLiveBody')
               : includeHistory
-                ? 'Subagents launched in any thread will appear together here.'
-                : 'Subagents launched or resumed in this session appear here.'}
+                ? t('emptyGlobalHistoryBody')
+                : t('emptyGlobalSessionBody')}
           </span>
           {statusFilter === 'live' && workspaceScopedEntries.length > 0 && (
             <button
@@ -300,7 +305,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
               className="subagent-inspector__empty-cta"
               onClick={() => setStatusFilter('all')}
             >
-              Show all ({workspaceScopedEntries.length})
+              {t('showAllCount', { count: workspaceScopedEntries.length })}
             </button>
           )}
           {statusFilter === 'all' && !includeHistory && historyCount > 0 && onToggleHistory && (
@@ -309,7 +314,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
               className="subagent-inspector__empty-cta"
               onClick={onToggleHistory}
             >
-              Show previous sessions ({historyCount})
+              {t('showPreviousSessions', { count: historyCount })}
             </button>
           )}
         </div>
@@ -330,7 +335,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                     type="button"
                     className="subagent-global__thread-btn"
                     onClick={() => onFocusThread(group.threadId)}
-                    title={`Focus thread: ${group.threadTitle}`}
+                    title={t('focusThreadTitle', { title: group.threadTitle })}
                   >
                     {group.parentProvider && (
                       <BrandLogo
@@ -343,14 +348,16 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                   </button>
                   <div className="subagent-global__group-meta">
                     {isCurrentThread && (
-                      <span className="subagent-badge subagent-badge--hierarchy">Current</span>
+                      <span className="subagent-badge subagent-badge--hierarchy">
+                        {t('currentBadge')}
+                      </span>
                     )}
                     {group.parentModelLabel && (
                       <span className="subagent-badge">{group.parentModelLabel}</span>
                     )}
                     {group.waitingCount > 0 && (
                       <span className="subagent-badge subagent-badge--waiting">
-                        {group.waitingCount} waiting
+                        {t('waitingCountBadge', { count: group.waitingCount })}
                       </span>
                     )}
                     <button
@@ -362,15 +369,18 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                       aria-expanded={isExpanded}
                       aria-label={
                         isExpanded
-                          ? `Collapse sub-agents for ${group.threadTitle}`
-                          : `Expand sub-agents for ${group.threadTitle}`
+                          ? t('collapseSubagentsAria', { title: group.threadTitle })
+                          : t('expandSubagentsAria', { title: group.threadTitle })
                       }
                       onClick={() => handleToggleGroup(group.threadId)}
                     >
                       <span className="subagent-global__group-count">
                         {group.activeCount > 0
-                          ? `${group.activeCount} live · ${group.entries.length}`
-                          : `${group.entries.length} ${group.entries.length === 1 ? 'run' : 'runs'}`}
+                          ? t('groupLiveCount', {
+                              active: group.activeCount,
+                              total: group.entries.length,
+                            })
+                          : `${group.entries.length} ${group.entries.length === 1 ? t('runSingular') : t('runPlural')}`}
                       </span>
                       <ChevronRight
                         size={12}

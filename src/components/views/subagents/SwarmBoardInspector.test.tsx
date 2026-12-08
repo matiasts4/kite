@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { SwarmBoardInspector } from './SwarmBoardInspector';
 import { formatCompactSwarmActivity } from './SwarmRosterTab';
 import type { SubagentRun, SwarmState } from '../../../types';
@@ -96,8 +97,13 @@ const sampleSwarm: SwarmState = {
 
 describe('SwarmBoardInspector', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     listChatProviderModelsMock.mockReset();
     listChatProviderModelsMock.mockResolvedValue({ models: [] });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders Board Feed with channel filters, #seq pills, and clickable @mention pills', () => {
@@ -988,5 +994,42 @@ describe('SwarmBoardInspector', () => {
     fireEvent.click(jumpBtn);
     expect(scrollTop).toBe(1040);
     expect(screen.queryByTestId('swarm-board-latest')).toBeNull();
+  });
+
+  it('switches SwarmBoardInspector tabs, feed composer, roster, and raw tab live between en and es', () => {
+    render(
+      <SwarmBoardInspector
+        swarmState={sampleSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('swarm-tab-overview')).toHaveTextContent('Overview');
+    expect(screen.getByTestId('swarm-tab-feed')).toHaveTextContent(/Board/);
+    expect(screen.getByTestId('swarm-tab-members')).toHaveTextContent(/Members/);
+    expect(screen.getByTestId('swarm-tab-graph')).toHaveTextContent('Graph');
+    expect(screen.getByTestId('swarm-tab-raw')).toHaveTextContent('Raw');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTestId('swarm-tab-overview')).toHaveTextContent('Resumen');
+    expect(screen.getByTestId('swarm-tab-feed')).toHaveTextContent(/Tablero/);
+    expect(screen.getByTestId('swarm-tab-members')).toHaveTextContent(/Miembros/);
+    expect(screen.getByTestId('swarm-tab-graph')).toHaveTextContent('Grafo');
+    expect(screen.getByTestId('swarm-tab-raw')).toHaveTextContent('Sin formato');
+
+    fireEvent.click(screen.getByTestId('swarm-tab-feed'));
+    expect(screen.getByRole('button', { name: 'Publicar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('swarm-tab-raw'));
+    expect(screen.getByTestId('swarm-raw-copy')).toHaveTextContent('Copiar');
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByTestId('swarm-raw-copy')).toHaveTextContent('Copy');
   });
 });

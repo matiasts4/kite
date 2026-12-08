@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
+import { useMessages } from '../../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../../lib/i18n/messages/agentConfigSkills';
 import { SelectMenu } from '../../../ui/SelectMenu';
 import { EffortPicker } from '../../chat/EffortPicker';
 import { reconcileEffortForModel, resolveEffortChoicesForModel } from '../../chat/driverDeclaration';
@@ -27,15 +29,16 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
   readOnly = false,
   saving = false,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   const isChatCapableEngine = supportsAgentChat(settingsDraft.engine);
   const currentChatProvider = engineToChatProvider(settingsDraft.engine);
   const [liveModels, setLiveModels] = useState<ModelOption[]>([]);
-  const [modelsNote, setModelsNote] = useState<string | null>(null);
+  const [hasNoModels, setHasNoModels] = useState<boolean>(false);
 
   useEffect(() => {
     let mounted = true;
     setLiveModels([]);
-    setModelsNote(null);
+    setHasNoModels(false);
     invokeCommand<{ models?: ModelOption[] }>('list_chat_provider_models', {
       provider: currentChatProvider,
       forceRefresh: false,
@@ -44,14 +47,12 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
         if (!mounted) return;
         const models = Array.isArray(res?.models) ? res.models : [];
         setLiveModels(models.filter((model) => model.id && model.id !== AUTOMATIC_MODEL_ID));
-        setModelsNote(
-          models.length > 0 ? null : 'This program has not listed its models yet.'
-        );
+        setHasNoModels(models.length === 0);
       })
       .catch(() => {
         if (!mounted) return;
         setLiveModels([]);
-        setModelsNote('This program has not listed its models yet.');
+        setHasNoModels(true);
       });
     return () => {
       mounted = false;
@@ -61,48 +62,64 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
   const modelRows = [
     {
       id: AUTOMATIC_MODEL_ID,
-      title: 'Automatic',
-      detail: 'The connected program chooses.',
+      title: t('modelDefaultsAutoModelTitle'),
+      detail: t('modelDefaultsAutoModelDetail'),
     },
     ...liveModels.map((model) => ({
       id: model.id,
       title: model.name,
-      detail: model.description || 'Listed by the connected program',
+      detail: model.description || t('modelDefaultsListedByProgram'),
     })),
   ];
   const selectedLiveModel = liveModels.find((model) => model.id === settingsDraft.defaultModel);
 
   return (
     <section className="agent-setting-group">
-      <h2 className="agent-setting-label">New chats start with</h2>
+      <h2 className="agent-setting-label">{t('modelDefaultsHeading')}</h2>
       <div className="ui-card agent-settings__rows">
         {isChatCapableEngine ? (
           <>
             <div className="agent-settings__row">
               <span className="agent-settings__row-copy">
-                <strong>Access</strong>
-                <small>How far a turn may go without asking.</small>
+                <strong>{t('modelDefaultsAccessLabel')}</strong>
+                <small>{t('modelDefaultsAccessDesc')}</small>
               </span>
               <span className="agent-settings__control">
                 <SelectMenu
                   variant="field"
-                  label="Access"
+                  label={t('modelDefaultsAccessLabel')}
                   value={settingsDraft.defaultMode || 'automatic'}
                   triggerLabel={
                     settingsDraft.defaultMode === 'fullAccess'
-                      ? 'Full access'
+                      ? t('modelDefaultsAccessFullTitle')
                       : settingsDraft.defaultMode === 'readOnly'
-                      ? 'Read only'
+                      ? t('modelDefaultsAccessReadOnlyTitle')
                       : settingsDraft.defaultMode === 'acceptEdits'
-                      ? 'Auto-accept edits'
-                      : 'Automatic'
+                      ? t('modelDefaultsAccessAcceptEditsTitle')
+                      : t('modelDefaultsAccessAutoTitle')
                   }
                   disabled={readOnly || saving}
                   rows={[
-                    { id: 'automatic', title: 'Automatic', detail: 'Agent picks execution mode based on task' },
-                    { id: 'acceptEdits', title: 'Auto-accept edits', detail: 'Edits are applied without prompt' },
-                    { id: 'fullAccess', title: 'Full access', detail: 'Full file and command execution permissions' },
-                    { id: 'readOnly', title: 'Read only', detail: 'Discussion and planning only, no file edits' },
+                    {
+                      id: 'automatic',
+                      title: t('modelDefaultsAccessAutoTitle'),
+                      detail: t('modelDefaultsAccessAutoDetail'),
+                    },
+                    {
+                      id: 'acceptEdits',
+                      title: t('modelDefaultsAccessAcceptEditsTitle'),
+                      detail: t('modelDefaultsAccessAcceptEditsDetail'),
+                    },
+                    {
+                      id: 'fullAccess',
+                      title: t('modelDefaultsAccessFullTitle'),
+                      detail: t('modelDefaultsAccessFullDetail'),
+                    },
+                    {
+                      id: 'readOnly',
+                      title: t('modelDefaultsAccessReadOnlyTitle'),
+                      detail: t('modelDefaultsAccessReadOnlyDetail'),
+                    },
                   ]}
                   onSelect={(id) => {
                     setSettingsDraft((prev: any) => ({ ...prev, defaultMode: id === 'automatic' ? null : id }));
@@ -114,14 +131,14 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
             {(settingsDraft.engine === 'claude-code' || settingsDraft.engine === 'antigravity') ? (
               <div className="agent-settings__row">
                 <span className="agent-settings__row-copy">
-                  <strong>Plan first</strong>
-                  <small>Start in Plan — think it through before touching anything.</small>
+                  <strong>{t('modelDefaultsPlanLabel')}</strong>
+                  <small>{t('modelDefaultsPlanDesc')}</small>
                 </span>
                 <span className="agent-settings__control">
                   <button
                     type="button"
                     role="switch"
-                    aria-label="Plan first"
+                    aria-label={t('modelDefaultsPlanLabel')}
                     aria-checked={Boolean(settingsDraft.defaultPlan)}
                     className="ui-switch"
                     disabled={readOnly || saving}
@@ -140,18 +157,18 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
             ) : null}
             <div className="agent-settings__row">
               <span className="agent-settings__row-copy">
-                <strong>Model</strong>
-                <small>Which model {getEngineDisplayName(settingsDraft.engine)} uses.</small>
+                <strong>{t('modelDefaultsModelLabel')}</strong>
+                <small>{t('modelDefaultsModelDesc', { engine: getEngineDisplayName(settingsDraft.engine) })}</small>
               </span>
               <span className="agent-settings__control">
                 <SelectMenu
                   variant="field"
-                  label="Model"
+                  label={t('modelDefaultsModelLabel')}
                   value={settingsDraft.defaultModel || AUTOMATIC_MODEL_ID}
                   triggerLabel={
                     modelRows.find((r) => r.id === (settingsDraft.defaultModel || AUTOMATIC_MODEL_ID))?.title ||
                     settingsDraft.defaultModel ||
-                    'Automatic'
+                    t('modelDefaultsAutoModelTitle')
                   }
                   disabled={readOnly || saving}
                   rows={modelRows}
@@ -191,20 +208,20 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
                     setSettingsDirty(true);
                   }}
                 />
-                {modelsNote ? <small>{modelsNote}</small> : null}
+                {hasNoModels ? <small>{t('modelDefaultsNoModelsListed')}</small> : null}
               </span>
             </div>
             {selectedLiveModel?.supportsEffort ? (
               <div className="agent-settings__row">
                 <span className="agent-settings__row-copy">
-                  <strong>Reasoning effort</strong>
-                  <small>How much reasoning this model uses before it answers.</small>
+                  <strong>{t('modelDefaultsEffortLabel')}</strong>
+                  <small>{t('modelDefaultsEffortDesc')}</small>
                 </span>
                 <span className="agent-settings__control">
                   <EffortPicker
                     variant="field"
-                    label="Reasoning effort"
-                    detail="How much reasoning this model uses before it answers."
+                    label={t('modelDefaultsEffortLabel')}
+                    detail={t('modelDefaultsEffortDesc')}
                     disabled={readOnly || saving}
                     choices={resolveEffortChoicesForModel(selectedLiveModel)?.choices}
                     value={
@@ -239,11 +256,11 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
         ) : (
           <div className="agent-settings__row">
             <span className="agent-settings__row-copy">
-              <strong>Chat defaults</strong>
-              <small>{getEngineDisplayName(settingsDraft.engine)} runs in a terminal in this release.</small>
+              <strong>{t('modelDefaultsChatDefaultsLabel')}</strong>
+              <small>{t('modelDefaultsTerminalReleaseDesc', { engine: getEngineDisplayName(settingsDraft.engine) })}</small>
             </span>
             <span className="agent-settings__control">
-              <strong className="agent-settings__row-value">Not applicable</strong>
+              <strong className="agent-settings__row-value">{t('modelDefaultsNotApplicable')}</strong>
             </span>
           </div>
         )}

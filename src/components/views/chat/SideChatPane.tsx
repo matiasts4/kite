@@ -1,4 +1,6 @@
 import { bringBackAllowed } from './childApprovals';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 export function SideChatPane({
   question,
@@ -11,13 +13,14 @@ export function SideChatPane({
   onBringBack: (text: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useMessages(chatComposerToolsMessages);
   const allowBringBack = bringBackAllowed(parentRunning);
   return (
-    <aside className="side-chat-pane rounded-card" aria-label="Side chat">
+    <aside className="side-chat-pane rounded-card" aria-label={t('sideChatAria')}>
       <header>
-        <strong>Side</strong>
+        <strong>{t('sideHeading')}</strong>
         <button type="button" onClick={onClose}>
-          Close
+          {t('close')}
         </button>
       </header>
       <p>{question}</p>
@@ -29,7 +32,7 @@ export function SideChatPane({
           onBringBack(question);
         }}
       >
-        Bring back
+        {t('bringBack')}
       </button>
     </aside>
   );

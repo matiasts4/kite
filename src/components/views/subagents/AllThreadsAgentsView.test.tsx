@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   SESSION_THREAD_TOUCHED_EVENT,
   resetSessionThreadActivityForTest,
@@ -131,6 +132,7 @@ function makeLoadedThread(id: string, title: string): ExtendedChatThread {
 describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests();
     resetSessionThreadActivityForTest();
     loadChatThreadMock.mockResolvedValue(null);
     getThreadSubagentDetailMock.mockResolvedValue(null);
@@ -154,6 +156,7 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   it('defaults to All Threads when opened directly and shows main threads (with & without subagents), unread green dot, agent chats, and code mode agent terminals while excluding plain shells', async () => {
@@ -583,5 +586,32 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
       expect(screen.getAllByTestId('all-threads-agent-card')).toHaveLength(1);
     });
     expect(screen.getByText('Old Session Thread 7')).toBeInTheDocument();
+  });
+
+  it('switches All Threads and Global Subagents UI live between English and Spanish', async () => {
+    render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
+    await screen.findByTestId('all-threads-agents-view');
+
+    expect(screen.getByRole('tab', { name: /All Threads/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Sub-agents/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /This session/i })).toBeInTheDocument();
+    expect(screen.getByText('No threads active in this session yet')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: /Todos los hilos/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Subagentes/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Esta sesión/i })).toBeInTheDocument();
+    expect(screen.getByText('Aún no hay hilos activos en esta sesión')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Subagentes/i }));
+    expect(await screen.findByText('Aún no hay subagentes en esta sesión')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('No subagents in this session yet')).toBeInTheDocument();
   });
 });

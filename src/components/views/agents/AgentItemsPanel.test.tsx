@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { AgentItemsPanel } from './AgentItemsPanel';
 
 const mockInvokeCommand = vi.fn();
@@ -21,6 +22,7 @@ const makeSummary = (overrides = {}) => ({
 
 describe('AgentItemsPanel (S2)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     mockInvokeCommand.mockReset();
     mockInvokeCommand.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_agent_work_items') {
@@ -275,5 +277,244 @@ describe('AgentItemsPanel (S2)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Open thread' }));
     expect(onOpenThread).toHaveBeenCalledWith('thread-99');
+  });
+
+  it('pins sensitive approval items first with module pills, diff/command preview, Inspect thread, and expectedVersion actions', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [
+            {
+              id: 'item-normal',
+              agentId: 'agent-1',
+              title: 'Regular decision',
+              status: 'needs_you',
+              question: 'Pick color token?',
+              options: [{ id: 'a', label: 'Accent' }],
+              version: 1,
+              createdAtUnixMs: 1000,
+              updatedAtUnixMs: 1000,
+            },
+            {
+              id: 'item-sensitive',
+              agentId: 'agent-1',
+              title: 'Modify Swarm state coordinator',
+              status: 'needs_you',
+              gateKind: 'live_tool_approval',
+              sensitiveModules: ['Swarm', 'Chat'],
+              targetPaths: ['src-tauri/src/chat/swarm/state.rs'],
+              commandPreview: 'cargo check --bins',
+              diffStat: '1 file changed (+12/-4)',
+              linkedThreadId: 'thread-swarm-7',
+              question: 'Allow editing protected Swarm module?',
+              options: [
+                { id: 'allow_once', label: 'Approve once', recommended: true },
+                { id: 'deny', label: 'Deny' },
+                { id: 'deny_and_stop', label: 'Deny & Stop' },
+              ],
+              version: 4,
+              createdAtUnixMs: 2000,
+              updatedAtUnixMs: 2000,
+            },
+          ],
+          summary: makeSummary({ needsYouCount: 2, sensitiveApprovalCount: 1, sensitiveModules: ['Swarm', 'Chat'] }),
+        };
+      }
+      if (cmd === 'answer_agent_work_item') {
+        return {
+          answered: true,
+          item: {
+            id: 'item-sensitive',
+            agentId: 'agent-1',
+            title: 'Modify Swarm state coordinator',
+            status: 'working',
+            options: [],
+            answer: 'Approve once',
+            selectedOptionId: 'allow_once',
+            version: 5,
+            createdAtUnixMs: 2000,
+            updatedAtUnixMs: 3000,
+          },
+          summary: makeSummary({ needsYouCount: 1, sensitiveApprovalCount: 0 }),
+        };
+      }
+      return null;
+    });
+
+    const onOpenThread = vi.fn();
+    render(<AgentItemsPanel agentId="agent-1" onOpenThread={onOpenThread} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Sensitive: Swarm')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Sensitive: Chat')).toBeInTheDocument();
+    expect(screen.getByText('src-tauri/src/chat/swarm/state.rs')).toBeInTheDocument();
+    expect(screen.getByText('cargo check --bins')).toBeInTheDocument();
+    expect(screen.getByText('1 file changed (+12/-4)')).toBeInTheDocument();
+
+    const cards = document.querySelectorAll('.agent-items__card');
+    expect(cards[0]).toHaveAttribute('data-testid', 'agent-work-item-item-sensitive');
+    expect(cards[1]).toHaveAttribute('data-testid', 'agent-work-item-item-normal');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect thread' }));
+    expect(onOpenThread).toHaveBeenCalledWith('thread-swarm-7');
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve once/i }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('answer_agent_work_item', {
+        agentId: 'agent-1',
+        itemId: 'item-sensitive',
+        expectedVersion: 4,
+        optionId: 'allow_once',
+      });
+    });
+  });
+
+  it('calls onSelectItem when clicking card or Details without firing on quick-reply buttons', async () => {
+    const onSelectItem = vi.fn();
+    render(<AgentItemsPanel agentId="agent-1" onSelectItem={onSelectItem} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Approve database index')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+    expect(onSelectItem.mock.calls[0][0].id).toBe('item-needs');
+
+    fireEvent.click(screen.getByRole('button', { name: /Yes, concurrently/i }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('answer_agent_work_item', {
+        agentId: 'agent-1',
+        itemId: 'item-needs',
+        expectedVersion: 1,
+        optionId: 'yes',
+      });
+    });
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals custom reply on demand, exposes Snooze/Delete in overflow menu, and honors filterRequest', async () => {
+    render(
+      <AgentItemsPanel
+        agentId="agent-1"
+        filterRequest={{ filter: 'needs_you', seq: 1 }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Approve database index')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('tab', { name: /Needs You/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.queryByText('Wait for CI build')).not.toBeInTheDocument();
+
+    // Overflow menu exposes native status radio items, Snooze & Delete cleanly
+    fireEvent.click(screen.getByTestId('agent-item-more-item-needs'));
+    expect(screen.getByTestId('agent-item-menu-item-needs')).toBeInTheDocument();
+    expect(screen.getByRole('menuitemradio', { name: 'Needs You' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByRole('menuitem', { name: 'Snooze 1h' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+
+    // Selecting a status inside the overflow menu fires update_agent_work_item without closing early
+    mockInvokeCommand.mockImplementationOnce(async () => ({
+      item: {
+        id: 'item-needs',
+        agentId: 'agent-1',
+        title: 'Approve database index',
+        status: 'needs_you',
+        options: [],
+        version: 1,
+        createdAtUnixMs: Date.now() - 120_000,
+        updatedAtUnixMs: Date.now(),
+      },
+      summary: makeSummary(),
+    }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Waiting' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith(
+        'update_agent_work_item',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          itemId: 'item-needs',
+          status: 'waiting',
+        }),
+      );
+    });
+    expect(screen.queryByTestId('agent-item-menu-item-needs')).not.toBeInTheDocument();
+
+    // Custom reply is progressively disclosed
+    expect(
+      screen.queryByLabelText('Custom reply for Approve database index'),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-item-custom-reply-toggle-item-needs'));
+    const input = screen.getByLabelText('Custom reply for Approve database index');
+    fireEvent.change(input, { target: { value: 'Run after midnight' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('answer_agent_work_item', {
+        agentId: 'agent-1',
+        itemId: 'item-needs',
+        expectedVersion: 1,
+        answer: 'Run after midnight',
+      });
+    });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('switches filter tabs, status pills, actions, and overflow menu live between English and Spanish', async () => {
+    render(
+      <AgentItemsPanel
+        agentId="agent-1"
+        onOpenThread={vi.fn()}
+        onSelectItem={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Approve database index')).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('tab', { name: /Needs You/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Active/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Waiting/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Done/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Item' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Details' })[0]).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Jump to thread' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: /Requiere tu atención/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Activos/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /En espera/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Completados/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Nuevo elemento' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Detalles' })[0]).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ir al hilo' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-item-more-item-needs'));
+    expect(screen.getByRole('menuitemradio', { name: 'Requiere tu atención' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Posponer 1 h' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Eliminar' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: 'New Item' })).toBeInTheDocument();
   });
 });

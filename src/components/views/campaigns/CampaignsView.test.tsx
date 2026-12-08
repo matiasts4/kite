@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { CampaignsView } from '../CampaignsView';
 import * as campaignsIpc from '../../../lib/ipc/agentCampaigns';
 import type { AgentProfile, Workspace } from '../../../types';
@@ -170,6 +171,7 @@ const SAMPLE_SLICE: CampaignSlice = {
 describe('CampaignsView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests();
     vi.mocked(campaignsIpc.listAgentCampaigns).mockResolvedValue({
       campaigns: [SAMPLE_CAMPAIGN],
     });
@@ -196,6 +198,7 @@ describe('CampaignsView', () => {
 
   afterEach(() => {
     cleanup();
+    resetAppLocaleForTests();
   });
 
   it('renders pipeline strip, quota pause notice, blind debate verdicts, and visual evidence', async () => {
@@ -523,5 +526,46 @@ describe('CampaignsView', () => {
     await waitFor(() => {
       expect(campaignsIpc.deleteAgentCampaign).toHaveBeenCalledWith('camp-1');
     });
+  });
+
+  it('switches CampaignsView, pipeline strip, editor drawer, and morning digest live between en and es', async () => {
+    render(
+      <CampaignsView
+        agents={SAMPLE_AGENTS}
+        workspaces={SAMPLE_WORKSPACES}
+      />,
+    );
+
+    expect(await screen.findByText('Evolution Campaigns')).toBeInTheDocument();
+    expect(screen.getByTestId('morning-review-digest')).toHaveTextContent('Morning Review Digest');
+    expect(screen.getByTestId('campaign-pipeline-strip')).toHaveTextContent('Verify & Evidence');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Campañas de evolución')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Nueva campaña' })).toBeInTheDocument();
+    expect(screen.getByTestId('morning-review-digest')).toHaveTextContent(
+      'Resumen matutino de revisión',
+    );
+    expect(screen.getByTestId('campaign-pipeline-strip')).toHaveTextContent(
+      'Verificación y evidencia',
+    );
+    expect(screen.getByRole('button', { name: 'Aceptar y fusionar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva campaña' }));
+    expect(
+      screen.getByRole('dialog', { name: 'Nueva campaña de evolución' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Aplicar perfil Canary' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(
+      screen.getByRole('dialog', { name: 'New Evolution Campaign' }),
+    ).toBeInTheDocument();
   });
 });

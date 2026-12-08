@@ -2,7 +2,15 @@
 // Aggregates strictly workspace-scoped terminals, threads, subagents, and autonomous agents
 // with event-driven cache invalidation and hard token budgeting.
 
-import { invokeCommand, isTauriEnvironment, listChatSummaries, listLiveChatRuns } from '../../ipc';
+import {
+  getAgentVoiceContext,
+  invokeCommand,
+  isTauriEnvironment,
+  listChatSummaries,
+  listLiveChatRuns,
+  loadChatThread,
+} from '../../ipc';
+import type { AgentVoiceContextResponse } from '../../ipc/voiceContext';
 import { getActiveAgentTerminals } from '../../terminalRegistry';
 import { cleanAgentTitle } from '../../agentNames';
 import type { AgentProfile } from '../../../types';
@@ -18,6 +26,7 @@ type ChatThreadSummary = Awaited<ReturnType<typeof listChatSummaries>>[number];
 import type {
   ConfiguredTierModel,
   TurnContext,
+  TurnContextAgentVoiceSummary,
   WorkspaceAutonomousAgentSnapshot,
   WorkspaceSubagentSnapshot,
   WorkspaceThreadSnapshot,
@@ -48,6 +57,9 @@ const MAX_TERMINALS = 8;
 const MAX_THREADS = 8;
 const MAX_SUBAGENTS = 6;
 const MAX_AGENTS = 8;
+const VOICE_CONTEXT_FETCH_TIMEOUT_MS = 650;
+const MAX_BOUND_RECENT_MESSAGES = 6;
+const MAX_BOUND_MESSAGE_CHARS = 320;
 
 interface CachedWorkspaceEntry {
   key: string;
@@ -421,6 +433,140 @@ export async function fetchWorkspaceSnapshot(
   return snapshot;
 }
 
+function isEphemeralVoiceThreadId(threadId?: string | null): boolean {
+  const clean = (threadId || '').trim().toLowerCase();
+  if (!clean || clean === 'new') return true;
+  return clean.startsWith('voice-') || clean.startsWith('companion-');
+}
+
+function truncateCleanText(value: unknown, maxChars: number): string {
+  if (typeof value !== 'string') return '';
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= maxChars) return collapsed;
+  if (maxChars <= 1) return collapsed.slice(0, Math.max(0, maxChars));
+  return `${collapsed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      }
+    );
+  });
+}
+
+function boundAgentVoiceContext(raw: AgentVoiceContextResponse): TurnContextAgentVoiceSummary {
+  const recentMessages = Array.isArray(raw.recentMessages)
+    ? raw.recentMessages
+        .filter(
+          (m) =>
+            m &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.text === 'string' &&
+            m.text.trim().length > 0
+        )
+        .slice(-MAX_BOUND_RECENT_MESSAGES)
+        .map((m) => ({
+          role: m.role,
+          text: truncateCleanText(m.text, MAX_BOUND_MESSAGE_CHARS),
+        }))
+    : undefined;
+
+  return {
+    agentId: raw.agentId,
+    agentName: truncateCleanText(raw.agentName, 80) || raw.agentId,
+    ...(raw.engine ? { engine: raw.engine } : {}),
+    ...(raw.roleBrief ? { roleBrief: truncateCleanText(raw.roleBrief, 280) } : {}),
+    ...(raw.soulSummary ? { soulSummary: truncateCleanText(raw.soulSummary, 600) } : {}),
+    ...(raw.memorySummary ? { memorySummary: truncateCleanText(raw.memorySummary, 600) } : {}),
+    ...(raw.learnedGuardrails
+      ? { learnedGuardrails: truncateCleanText(raw.learnedGuardrails, 400) }
+      : {}),
+    ...(Array.isArray(raw.enabledSkills) && raw.enabledSkills.length > 0
+      ? {
+          enabledSkills: raw.enabledSkills.slice(0, 8).map((s) => ({
+            id: s.id,
+            name: truncateCleanText(s.name, 64),
+            description: truncateCleanText(s.description, 120),
+          })),
+        }
+      : {}),
+    ...(Array.isArray(raw.pendingNeedsYou) && raw.pendingNeedsYou.length > 0
+      ? {
+          pendingNeedsYou: raw.pendingNeedsYou.slice(0, 5).map((n) => ({
+            id: n.id,
+            title: truncateCleanText(n.title, 80),
+            question: truncateCleanText(n.question, 160),
+          })),
+        }
+      : {}),
+    ...(Array.isArray(raw.pendingSuggestions) && raw.pendingSuggestions.length > 0
+      ? {
+          pendingSuggestions: raw.pendingSuggestions.slice(0, 5).map((s) => ({
+            id: s.id,
+            title: truncateCleanText(s.title, 80),
+            why: truncateCleanText(s.why, 140),
+          })),
+        }
+      : {}),
+    ...(recentMessages && recentMessages.length > 0 ? { recentMessages } : {}),
+    compiledSummary: truncateCleanText(raw.compiledSummary, 1000),
+  };
+}
+
+function extractRecentMessagesFromThread(
+  thread: unknown
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const items = Array.isArray((thread as { items?: unknown[] } | null)?.items)
+    ? ((thread as { items: unknown[] }).items as Array<{
+        kind?: string;
+        role?: string;
+        text?: string;
+        content?: string;
+        internalDispatch?: boolean;
+      }>)
+    : [];
+  const extracted: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const item of items) {
+    if (!item || item.internalDispatch) continue;
+    const role =
+      item.kind === 'user' || item.role === 'user'
+        ? 'user'
+        : item.kind === 'assistant' || item.role === 'assistant'
+          ? 'assistant'
+          : null;
+    if (!role) continue;
+    const content = truncateCleanText(
+      typeof item.text === 'string' ? item.text : item.content,
+      MAX_BOUND_MESSAGE_CHARS
+    );
+    if (!content) continue;
+    extracted.push({ role, content });
+  }
+  return extracted.slice(-MAX_BOUND_RECENT_MESSAGES);
+}
+
 /**
  * Builds a complete `TurnContext` enriched with strictly workspace-scoped terminals,
  * threads, subagents, autonomous agents, and live voice session binding.
@@ -429,13 +575,63 @@ export async function buildEnrichedTurnContext(
   mode?: string,
   workspaceId?: string | null
 ): Promise<TurnContext> {
-  const snapshot = await fetchWorkspaceSnapshot(workspaceId);
   const voiceSnapshot = voiceSessionStore.getSnapshot();
   const isVoiceSessionActive =
     voiceSnapshot.phase === 'active' || voiceSnapshot.phase === 'starting';
+  const boundThreadId = isVoiceSessionActive
+    ? voiceSnapshot.boundThreadId?.trim() || undefined
+    : undefined;
+  const boundAgentId = isVoiceSessionActive
+    ? voiceSnapshot.boundAgentId?.trim() || undefined
+    : undefined;
+  const boundAgentName = isVoiceSessionActive
+    ? voiceSnapshot.boundAgentName?.trim() || undefined
+    : undefined;
+
+  const resolvedWsId =
+    workspaceId?.trim() || resolveAuthoritativeWorkspace(workspaceId).workspaceId;
+
+  const [snapshot, rawAgentVoiceCtx, rawLoadedThread] = await Promise.all([
+    fetchWorkspaceSnapshot(workspaceId),
+    boundAgentId && typeof getAgentVoiceContext === 'function'
+      ? withTimeout(
+          getAgentVoiceContext({
+            agentId: boundAgentId,
+            threadId: boundThreadId ?? null,
+            workspaceId: resolvedWsId ?? null,
+          }).catch(() => null),
+          VOICE_CONTEXT_FETCH_TIMEOUT_MS
+        )
+      : Promise.resolve(null),
+    !boundAgentId &&
+    boundThreadId &&
+    !isEphemeralVoiceThreadId(boundThreadId) &&
+    typeof loadChatThread === 'function'
+      ? withTimeout(loadChatThread(boundThreadId).catch(() => null), VOICE_CONTEXT_FETCH_TIMEOUT_MS)
+      : Promise.resolve(null),
+  ]);
+
   const resolvedMode =
     mode ||
     (isVoiceSessionActive && voiceSnapshot.activeSurface === 'thread' ? 'thread' : 'code');
+
+  const agentVoiceContext = rawAgentVoiceCtx ? boundAgentVoiceContext(rawAgentVoiceCtx) : undefined;
+  let boundThreadRecentMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+
+  if (agentVoiceContext?.recentMessages && agentVoiceContext.recentMessages.length > 0) {
+    boundThreadRecentMessages = agentVoiceContext.recentMessages.map((m) => ({
+      role: m.role,
+      content: m.text,
+    }));
+  } else if (rawLoadedThread) {
+    boundThreadRecentMessages = extractRecentMessagesFromThread(rawLoadedThread);
+  }
+
+  if (boundThreadId && boundThreadRecentMessages.length > 0) {
+    voiceSessionStore.seedThreadTextHistory(boundThreadId, boundThreadRecentMessages);
+  }
+
+  const resolvedAgentName = boundAgentName || agentVoiceContext?.agentName || undefined;
 
   return {
     mode: resolvedMode,
@@ -450,7 +646,11 @@ export async function buildEnrichedTurnContext(
       ? { configuredWorker: snapshot.configuredWorker }
       : {}),
     ...(snapshot.projectPulse ? { projectPulse: snapshot.projectPulse } : {}),
-    boundThreadId: isVoiceSessionActive ? (voiceSnapshot.boundThreadId ?? undefined) : undefined,
+    boundThreadId,
+    ...(boundAgentId ? { boundAgentId } : {}),
+    ...(resolvedAgentName ? { boundAgentName: resolvedAgentName } : {}),
+    ...(agentVoiceContext ? { agentVoiceContext } : {}),
+    ...(boundThreadRecentMessages.length > 0 ? { boundThreadRecentMessages } : {}),
     voiceSessionActive: isVoiceSessionActive,
     activeTerminals: snapshot.activeTerminals,
     activeThreads: snapshot.activeThreads,

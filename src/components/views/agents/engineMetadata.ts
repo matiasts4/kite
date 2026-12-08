@@ -1,5 +1,10 @@
 import React from 'react';
 import { SquareTerminalIcon } from '../../code/codeIcons';
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 
 export type EngineInstallSupport = 'auto' | 'manual' | 'unavailable';
 
@@ -378,8 +383,26 @@ export function normalizeEngineKey(engine?: string | null): string {
   return aliasMap[raw] || raw;
 }
 
-export function getEngineDisplayName(engine?: string | null): string {
-  if (!engine) return 'This engine';
+const PROSE_INSTALL_HINT_KEYS: Record<string, BrowserMarketplacePanelsMessageKey> = {
+  opencode2: 'engineHintOpencode2',
+  'deep-seek': 'engineHintDeepseek',
+  deepseek: 'engineHintDeepseek',
+  kiro: 'engineHintKiro',
+  goose: 'engineHintGoose',
+  devin: 'engineHintDevin',
+  'mimo-code': 'engineHintMimo',
+  muse: 'engineHintMuse',
+  qoder: 'engineHintQoder',
+  qodercli: 'engineHintQoder',
+};
+
+export function getEngineDisplayName(
+  engine?: string | null,
+  locale: AppLocale = getAppLocale(),
+): string {
+  if (!engine) {
+    return translate(browserMarketplacePanelsMessages, 'engineFallbackDisplayName', undefined, locale);
+  }
   const raw = engine.toLowerCase().trim();
   const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[normalizeEngineKey(raw)];
   return meta?.displayName || engine;
@@ -392,15 +415,23 @@ export function getEngineVendor(engine?: string | null): string | null {
   return meta?.vendor ?? null;
 }
 
-export function getEngineInstallHint(engine?: string | null): string {
+export function getEngineInstallHint(
+  engine?: string | null,
+  locale: AppLocale = getAppLocale(),
+): string {
   if (!engine) {
-    return 'Install the engine or choose another engine in Settings. Kite re-checks as soon as an installer finishes.';
+    return translate(browserMarketplacePanelsMessages, 'engineDefaultInstallHint', undefined, locale);
   }
   const raw = engine.toLowerCase().trim();
-  const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[normalizeEngineKey(raw)];
+  const canonical = normalizeEngineKey(raw);
+  const proseKey = PROSE_INSTALL_HINT_KEYS[raw] ?? PROSE_INSTALL_HINT_KEYS[canonical];
+  if (proseKey) {
+    return translate(browserMarketplacePanelsMessages, proseKey, undefined, locale);
+  }
+  const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[canonical];
   return (
     meta?.installHint ||
-    'Install the engine or choose another engine in Settings. Kite re-checks as soon as an installer finishes.'
+    translate(browserMarketplacePanelsMessages, 'engineDefaultInstallHint', undefined, locale)
   );
 }
 

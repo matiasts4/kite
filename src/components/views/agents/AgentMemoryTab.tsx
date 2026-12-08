@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Workspace } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AgentLearningPanel } from './AgentLearningPanel';
+import { translate, useMessages } from '../../../lib/i18n';
+import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import './agent-home.css';
 import {
   AgentHomeSnapshot,
@@ -298,6 +300,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   initialView,
   onOpenThread: onOpenThreadProp,
 }) => {
+  const { t } = useMessages(agentMemoryAutopilotMessages);
   const [internalTarget, setInternalTarget] = useState<MemoryTarget>('memory');
   const [memoryRoomView, setMemoryRoomView] = useState<'notes' | 'soul' | 'topics' | 'packs' | 'learned'>(
     initialView ?? 'notes',
@@ -362,7 +365,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   const [packSearchChars, setPackSearchChars] = useState<number>(0);
 
   const activeMind = mindProp ?? localMind;
-  const effectiveAgentName = profile?.name ?? agentNameProp ?? 'This agent';
+  const effectiveAgentName = profile?.name ?? agentNameProp ?? t('thisAgent');
   const effectiveAgentId = profile?.id ?? agentIdProp ?? activeMind?.agentId ?? '';
   const activeTarget = memoryTargetProp ?? internalTarget;
 
@@ -417,7 +420,10 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setSoulSnapshot(snap);
       setSoulDraft(snap.soul ?? '');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to load SOUL.md';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : translate(agentMemoryAutopilotMessages, 'soulLoadError');
       console.warn('[AgentMemoryTab] loadAgentSoul failed:', err);
       setSoulError(msg);
     } finally {
@@ -436,7 +442,10 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setMaxTopicBytes(res.maxTopicBytes);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to list memory topics';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : translate(agentMemoryAutopilotMessages, 'topicsListError');
       console.warn('[AgentMemoryTab] listAgentMemoryTopics failed:', err);
       setTopicsError(msg);
     } finally {
@@ -598,7 +607,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setMetaOverride(res.memoryMeta);
       }
     } catch (err: unknown) {
-      setInlineError(err instanceof Error ? err.message : 'Failed to update memory status');
+      setInlineError(err instanceof Error ? err.message : t('updateMetaError'));
     }
   };
 
@@ -683,7 +692,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
           ? err.message
           : typeof err === 'object' && err !== null && 'message' in err
             ? String((err as { message: unknown }).message)
-            : 'Failed to attach Knowledge Pack';
+            : t('packAttachError');
       setPackError(msg);
     } finally {
       setPackBusy(false);
@@ -724,7 +733,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
           ? err.message
           : typeof err === 'object' && err !== null && 'message' in err
             ? String((err as { message: unknown }).message)
-            : 'Failed to update Knowledge Pack';
+            : t('packUpdateError');
       setPackError(msg);
     } finally {
       setPackBusy(false);
@@ -744,7 +753,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         resetPackForm();
       }
     } catch (err: unknown) {
-      setPackError(err instanceof Error ? err.message : 'Failed to remove Knowledge Pack');
+      setPackError(err instanceof Error ? err.message : t('packRemoveError'));
     } finally {
       setPackBusy(false);
     }
@@ -764,7 +773,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       });
       setKnowledgeSnapshot(snap);
     } catch (err: unknown) {
-      setPackError(err instanceof Error ? err.message : 'Failed to reindex Knowledge Packs');
+      setPackError(err instanceof Error ? err.message : t('packReindexError'));
     } finally {
       setPackBusy(false);
     }
@@ -785,7 +794,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setPackSearchMatches(snap?.matches ?? []);
       setPackSearchChars(snap?.totalChars ?? 0);
     } catch (err: unknown) {
-      setPackError(err instanceof Error ? err.message : 'Failed to search Knowledge Packs');
+      setPackError(err instanceof Error ? err.message : t('packSearchError'));
     } finally {
       setPackBusy(false);
     }
@@ -806,9 +815,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       );
       setSoulSnapshot(saved);
       setSoulDraft(saved.soul ?? '');
-      setSoulStatus('Saved SOUL.md and synchronized agent instructions.');
+      setSoulStatus(t('soulSaveSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to save SOUL.md';
+      const msg = err instanceof Error ? err.message : t('soulSaveError');
       console.warn('[AgentMemoryTab] writeAgentSoul failed:', err);
       setSoulError(msg);
     } finally {
@@ -824,7 +833,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       const delta = await computeAgentMindTurnDelta(effectiveAgentId, false);
       setTurnDelta(delta);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to compute turn delta';
+      const msg = err instanceof Error ? err.message : t('turnDeltaError');
       console.warn('[AgentMemoryTab] computeAgentMindTurnDelta failed:', err);
       setSoulError(msg);
     } finally {
@@ -844,7 +853,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setTopicContentDraft(doc.content);
       setTopicRevision(doc.revision);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to read topic';
+      const msg = err instanceof Error ? err.message : t('topicReadError');
       console.warn('[AgentMemoryTab] readAgentMemoryTopic failed:', err);
       setTopicsError(msg);
     } finally {
@@ -880,10 +889,10 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setTopicSlugInput(saved.slug);
       setTopicContentDraft(saved.content);
       setTopicRevision(saved.revision);
-      setTopicStatus(`Saved memory/${saved.slug}.md`);
+      setTopicStatus(t('topicSaveSuccess', { slug: saved.slug }));
       await loadTopicsData();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to save memory topic';
+      const msg = err instanceof Error ? err.message : t('topicSaveError');
       console.warn('[AgentMemoryTab] writeAgentMemoryTopic failed:', err);
       setTopicsError(msg);
     } finally {
@@ -908,9 +917,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       setTopicSlugInput('');
       setTopicContentDraft('');
       setTopicRevision(null);
-      setTopicStatus(`Deleted memory/${res.slug}.md`);
+      setTopicStatus(t('topicDeleteSuccess', { slug: res.slug }));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to delete memory topic';
+      const msg = err instanceof Error ? err.message : t('topicDeleteError');
       console.warn('[AgentMemoryTab] deleteAgentMemoryTopic failed:', err);
       setTopicsError(msg);
     } finally {
@@ -929,7 +938,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       const res = await forgetAgentMemoryFact(effectiveAgentId, query, true);
       if (res.removedCount > 0) {
         const filesLabel = res.affectedFiles.join(', ') || 'MEMORY.md';
-        setForgetStatus(`Removed ${res.removedCount} matching line(s) from ${filesLabel}.`);
+        setForgetStatus(
+          t('forgetRemovedStatus', { count: res.removedCount, files: filesLabel })
+        );
         setForgetQuery('');
         try {
           const updatedMind = await loadAgentMind(effectiveAgentId);
@@ -938,14 +949,14 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         } catch (refreshErr: unknown) {
           console.warn('[AgentMemoryTab] Failed to refresh mind after forget:', refreshErr);
           setForgetError(
-            refreshErr instanceof Error ? refreshErr.message : 'Forgot fact, but failed to reload mind.'
+            refreshErr instanceof Error ? refreshErr.message : t('forgetReloadError')
           );
         }
       } else {
-        setForgetStatus(`No matching memory lines found for "${query}".`);
+        setForgetStatus(t('forgetNotFoundStatus', { query }));
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to forget fact';
+      const msg = err instanceof Error ? err.message : t('forgetErrorFallback');
       console.warn('[AgentMemoryTab] forgetAgentMemoryFact failed:', err);
       setForgetError(msg);
     } finally {
@@ -955,13 +966,15 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
 
   const validateEdit = (text: string, kind: 'structured' | 'rawBuilderEdit'): boolean => {
     if (getUtf8ByteLength(text) > MAX_RAW_BYTE_SIZE) {
-      setInlineError('This edit is too large for the bounded memory file.');
+      setInlineError(t('editTooLargeError'));
       return false;
     }
     if (kind === 'structured' && measureMemoryLength(text) > activeBudget) {
-      const label = activeTarget === 'memory' ? 'note' : 'detail';
       setInlineError(
-        `At the ${formatBudget(activeBudget)} cap — shorten or remove a ${label} before adding another.`
+        t(
+          activeTarget === 'memory' ? 'atBudgetCapMemoryError' : 'atBudgetCapUserError',
+          { budget: formatBudget(activeBudget) }
+        )
       );
       return false;
     }
@@ -1014,7 +1027,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       return true;
     } catch (err: unknown) {
       console.error('[AgentMemoryTab] Error writing agent memory:', err);
-      setInlineError(err instanceof Error ? err.message : 'Failed to write agent memory');
+      setInlineError(err instanceof Error ? err.message : t('writeMemoryError'));
       return false;
     } finally {
       setLocalSaving(false);
@@ -1047,7 +1060,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setNewNoteText('');
       } catch (err: unknown) {
         console.error('[AgentMemoryTab] Add note error:', err);
-        setInlineError(err instanceof Error ? err.message : 'Failed to add note');
+        setInlineError(err instanceof Error ? err.message : t('addNoteError'));
       }
     } else {
       const nextText = serializeMemoryEntries([...memoryEntries, trimmed]);
@@ -1064,7 +1077,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
     const next = [...memoryEntries];
 
     if (next[editingEntry.index] !== editingEntry.original) {
-      setInlineError('This note changed while it was open. Re-open it before saving.');
+      setInlineError(t('noteChangedWhileOpenError'));
       return;
     }
 
@@ -1082,7 +1095,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setEditingEntry(null);
       } catch (err: unknown) {
         console.error('[AgentMemoryTab] Inline edit error:', err);
-        setInlineError(err instanceof Error ? err.message : 'Failed to update entry');
+        setInlineError(err instanceof Error ? err.message : t('updateEntryError'));
       }
     } else {
       if (trimmed.length === 0) {
@@ -1100,7 +1113,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
 
   const handleDeleteEntry = async (index: number, text: string) => {
     if (memoryEntries[index] !== text) {
-      setInlineError('This note changed before it could be removed. Re-read and try again.');
+      setInlineError(t('noteChangedBeforeDeleteError'));
       return;
     }
 
@@ -1112,7 +1125,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setInternalLastDeleted({ target: activeTarget, index, text });
       } catch (err: unknown) {
         console.error('[AgentMemoryTab] Delete error:', err);
-        setInlineError(err instanceof Error ? err.message : 'Failed to delete entry');
+        setInlineError(err instanceof Error ? err.message : t('deleteEntryError'));
       }
     } else {
       const next = [...memoryEntries];
@@ -1136,7 +1149,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setInternalLastDeleted(null);
       } catch (err: unknown) {
         console.error('[AgentMemoryTab] Undo error:', err);
-        setInlineError(err instanceof Error ? err.message : 'Failed to restore entry');
+        setInlineError(err instanceof Error ? err.message : t('restoreEntryError'));
       }
     } else {
       const next = [...memoryEntries];
@@ -1163,7 +1176,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         setRawDraft(null);
       } catch (err: unknown) {
         console.error('[AgentMemoryTab] Raw save error:', err);
-        setInlineError(err instanceof Error ? err.message : 'Failed to save raw memory');
+        setInlineError(err instanceof Error ? err.message : t('saveRawError'));
       }
     } else {
       const ok = await executeWrite(rawDraft, 'rawBuilderEdit');
@@ -1178,15 +1191,15 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
     return (
       <div className="agent-face agent-memory agent-memory--raw">
         <header className="agent-memory__raw-toolbar">
-          <strong>{activeTarget === 'memory' ? 'Editing notes' : 'Editing who you are'}</strong>
-          <span>Raw builder edit bypasses the character cap, but remains revision-checked.</span>
+          <strong>{activeTarget === 'memory' ? t('rawEditingNotes') : t('rawEditingUser')}</strong>
+          <span>{t('rawBypassNotice')}</span>
           <button
             type="button"
             className="secondary-button action-button--row"
             disabled={isSaving}
             onClick={() => setRawDraft(null)}
           >
-            Cancel
+            {t('cancel')}
           </button>
           <button
             type="button"
@@ -1198,7 +1211,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
             }
             onClick={() => void handleSaveRaw()}
           >
-            {isSaving ? 'Saving…' : 'Save raw file'}
+            {isSaving ? t('saving') : t('rawSaveButton')}
           </button>
         </header>
 
@@ -1209,7 +1222,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         )}
 
         <label className="sr-only" htmlFor="agent-memory-raw-editor">
-          Raw {activeTarget === 'memory' ? 'notes' : 'about you'} file
+          {activeTarget === 'memory' ? t('rawNotesLabel') : t('rawUserLabel')}
         </label>
         <textarea
           id="agent-memory-raw-editor"
@@ -1228,30 +1241,36 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   const isEmpty = memoryEntries.length === 0;
 
   const defaultLedeOrTitle = isUnreadable
-    ? 'This file could not be read safely. Editing stays locked; the original was not replaced.'
+    ? t('unreadableLede')
     : inlineError || (
       isAtCap
-        ? `At the cap — shorten or remove a ${activeTarget === 'memory' ? 'note' : 'detail'} before adding another.`
+        ? t(activeTarget === 'memory' ? 'atCapLedeMemory' : 'atCapLedeUser')
         : isEmpty
-          ? activeTarget === 'memory'
-            ? `${effectiveAgentName} hasn't remembered anything yet. Add a convention, a decision and why.`
-            : `${effectiveAgentName} doesn't know anything about you yet. Preferences, names, how you like work.`
-          : activeTarget === 'memory'
-            ? `What ${effectiveAgentName} carries between chats.`
-            : `What ${effectiveAgentName} should already know about you.`
+          ? t(activeTarget === 'memory' ? 'emptyLedeMemory' : 'emptyLedeUser', {
+              agent: effectiveAgentName,
+            })
+          : t(activeTarget === 'memory' ? 'ledeMemory' : 'ledeUser', {
+              agent: effectiveAgentName,
+            })
     );
 
-  const emptyExampleDescription =
-    activeTarget === 'memory'
-      ? 'For example: "Ship notes go in the #releases channel, never in a DM — the team reads that channel on Fridays."'
-      : 'For example: "I go by Matt. Short replies, no preamble — I read on a phone between meetings."';
+  const emptyExampleDescription = t(
+    activeTarget === 'memory' ? 'emptyExampleMemory' : 'emptyExampleUser'
+  );
+
+  const tabCoreLabel = t('tabCoreMemory');
+  const tabAboutYouLabel = t('tabAboutYou');
+  const tabSoulLabel = t('tabSoul');
+  const tabTopicsLabel = t('tabTopics');
+  const tabPacksLabel = t('tabKnowledgePacks');
+  const tabLearnedLabel = t('tabLearned');
 
   return (
     <div className="agent-face agent-memory agent-memory--ledger">
       {/* Subbar with target toggle, meter & raw button */}
       <div className="agent-mind-bar">
         <div className="ui-tabs">
-          <div aria-label="Memory room" className="ui-tabs__list" role="tablist">
+          <div aria-label={t('memoryRoomAria')} className="ui-tabs__list" role="tablist">
             <button
               type="button"
               role="tab"
@@ -1260,8 +1279,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'notes' && activeTarget === 'memory' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTarget('memory')}
             >
-              <span className="ui-tab__label" data-label="Core Memory">
-                Core Memory
+              <span className="ui-tab__label" data-label={tabCoreLabel}>
+                {tabCoreLabel}
               </span>
               {notesCount > 0 ? (
                 <span className="ui-tab__count" data-count="">
@@ -1278,8 +1297,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'notes' && activeTarget === 'user' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTarget('user')}
             >
-              <span className="ui-tab__label" data-label="About you">
-                About you
+              <span className="ui-tab__label" data-label={tabAboutYouLabel}>
+                {tabAboutYouLabel}
               </span>
               {aboutYouCount > 0 ? (
                 <span className="ui-tab__count" data-count="">
@@ -1296,8 +1315,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'soul' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => setMemoryRoomView('soul')}
             >
-              <span className="ui-tab__label" data-label="Soul">
-                Soul
+              <span className="ui-tab__label" data-label={tabSoulLabel}>
+                {tabSoulLabel}
               </span>
             </button>
 
@@ -1309,8 +1328,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'topics' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => setMemoryRoomView('topics')}
             >
-              <span className="ui-tab__label" data-label="Topics">
-                Topics
+              <span className="ui-tab__label" data-label={tabTopicsLabel}>
+                {tabTopicsLabel}
               </span>
               {topics.length > 0 ? (
                 <span className="ui-tab__count" data-count="">
@@ -1327,8 +1346,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'packs' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => setMemoryRoomView('packs')}
             >
-              <span className="ui-tab__label" data-label="Knowledge Packs">
-                Knowledge Packs
+              <span className="ui-tab__label" data-label={tabPacksLabel}>
+                {tabPacksLabel}
               </span>
               {(knowledgeSnapshot?.packs.length ?? 0) > 0 ? (
                 <span className="ui-tab__count" data-count="">
@@ -1345,8 +1364,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               className={memoryRoomView === 'learned' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => setMemoryRoomView('learned')}
             >
-              <span className="ui-tab__label" data-label="Learned">
-                Learned
+              <span className="ui-tab__label" data-label={tabLearnedLabel}>
+                {tabLearnedLabel}
               </span>
             </button>
           </div>
@@ -1359,10 +1378,10 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                     type="button"
                     disabled={isLocked}
                     onClick={() => void handleUndo()}
-                    title="Restore the last deleted entry"
+                    title={t('undoTitle')}
                   >
                     <RotateCcwIcon size={11} />
-                    Undo
+                    {t('undo')}
                   </button>
                 )}
 
@@ -1370,12 +1389,12 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   className={`agent-memory__meter${isOverCap ? ' agent-memory__meter--over' : ''}`}
                   title={
                     isOverCap
-                      ? `This file is over its ${formatBudget(activeBudget)} cap — new writes are refused until something is shortened or removed.`
-                      : `Hard size cap for this file. Notes is set in Settings; About you is fixed at ${formatBudget(USER_MEMORY_BUDGET)}.`
+                      ? t('budgetOverTitle', { budget: formatBudget(activeBudget) })
+                      : t('budgetNormalTitle', { userBudget: formatBudget(USER_MEMORY_BUDGET) })
                   }
                 >
                   <span
-                    aria-label="Memory budget used"
+                    aria-label={t('budgetUsedAria')}
                     aria-valuemax={100}
                     aria-valuemin={0}
                     aria-valuenow={Math.round(usedFraction * 100)}
@@ -1384,7 +1403,10 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                     style={hairlineStyle}
                   />
                   <span data-count="">
-                    {formatBudget(memoryUsedLength)} of {formatBudget(activeBudget)}
+                    {t('budgetOf', {
+                      used: formatBudget(memoryUsedLength),
+                      budget: formatBudget(activeBudget),
+                    })}
                   </span>
                 </span>
 
@@ -1392,9 +1414,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   type="button"
                   disabled={isLocked}
                   onClick={() => setRawDraft(activeRawText)}
-                  title="Edit the whole file as text"
+                  title={t('rawTitle')}
                 >
-                  Raw
+                  {t('raw')}
                 </button>
               </div>
             </div>
@@ -1406,7 +1428,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         <div className="agent-memory__room" id="agent-soul-room" role="tabpanel">
           <div className="agent-mind-column agent-home__panel">
             <p className="agent-mind-lede">
-              Define this agent&apos;s identity, tone, and operating charter in <code>SOUL.md</code>. Changes sync automatically into compiled instructions.
+              {t('soulLedePrefix')}
+              <code>SOUL.md</code>
+              {t('soulLedeSuffix')}
             </p>
 
             {soulError ? (
@@ -1425,17 +1449,19 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               <div className="agent-home__header">
                 <h2 className="agent-home__title">SOUL.md</h2>
                 <span className="agent-home__meta">
-                  {soulSnapshot?.revision ? `Rev ${soulSnapshot.revision.slice(0, 8)}` : 'New file'}
+                  {soulSnapshot?.revision
+                    ? t('soulRev', { rev: soulSnapshot.revision.slice(0, 8) })
+                    : t('soulNewFile')}
                 </span>
               </div>
               <label className="sr-only" htmlFor="agent-soul-editor">
-                Agent soul markdown
+                {t('soulEditorLabel')}
               </label>
               <textarea
                 id="agent-soul-editor"
                 className="agent-home__textarea"
-                aria-label="Agent soul markdown"
-                placeholder="# Persona\nDescribe voice, priorities, and decision principles..."
+                aria-label={t('soulEditorLabel')}
+                placeholder={t('soulEditorPlaceholder')}
                 value={soulDraft}
                 disabled={soulBusy || readOnlyProp}
                 onChange={(e) => setSoulDraft(e.currentTarget.value)}
@@ -1446,7 +1472,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   className="primary-button"
                   disabled={soulBusy || readOnlyProp || !effectiveAgentId}
                 >
-                  {soulBusy ? 'Saving…' : 'Save Soul'}
+                  {soulBusy ? t('saving') : t('saveSoul')}
                 </button>
                 <button
                   type="button"
@@ -1454,7 +1480,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   disabled={soulBusy || !effectiveAgentId}
                   onClick={() => void handleCheckTurnDelta()}
                 >
-                  Check Turn Delta
+                  {t('checkTurnDelta')}
                 </button>
               </div>
             </form>
@@ -1463,8 +1489,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               <div className="agent-home__delta-card" role="status">
                 <strong>
                   {turnDelta.changed
-                    ? `Detected edits in ${turnDelta.changedFiles.length} file(s)`
-                    : 'No external home changes since last turn snapshot'}
+                    ? t('turnDeltaChanged', { count: turnDelta.changedFiles.length })
+                    : t('turnDeltaUnchanged')}
                 </strong>
                 {turnDelta.diffSummary ? (
                   <span className="agent-home__meta">{turnDelta.diffSummary}</span>
@@ -1484,7 +1510,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         <div className="agent-memory__room" id="agent-topics-room" role="tabpanel">
           <div className="agent-mind-column agent-home__panel">
             <p className="agent-mind-lede">
-              Store structured reference notes under <code>memory/&lt;topic&gt;.md</code> (up to 100 topics, 20 KB each).
+              {t('topicsLedePrefix')}
+              <code>memory/&lt;topic&gt;.md</code>
+              {t('topicsLedeSuffix')}
             </p>
 
             {topicsError ? (
@@ -1502,14 +1530,14 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
             <div className="agent-home__topics-grid">
               <div className="agent-home__topics-sidebar">
                 <div className="agent-home__header">
-                  <span className="ui-eyebrow">Topics ({topics.length}/100)</span>
+                  <span className="ui-eyebrow">{t('topicsCountHeader', { count: topics.length })}</span>
                   <button
                     type="button"
                     className="chrome-button agent-home__new-topic-btn"
                     disabled={topicBusy || readOnlyProp}
                     onClick={handleNewTopic}
                   >
-                    + New Topic
+                    {t('newTopicButton')}
                   </button>
                 </div>
                 {topics.length > 0 ? (
@@ -1532,21 +1560,21 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <span className="agent-home__meta">No topic files yet.</span>
+                  <span className="agent-home__meta">{t('noTopicsYet')}</span>
                 )}
               </div>
 
               <form className="ui-card agent-home__card" onSubmit={(e) => void handleSaveTopic(e)}>
                 <div className="agent-home__field-group">
                   <label className="ui-eyebrow" htmlFor="agent-topic-slug">
-                    Topic slug (lowercase letters, digits, - or _)
+                    {t('topicSlugLabel')}
                   </label>
                   <input
                     id="agent-topic-slug"
                     type="text"
                     className="ui-field"
-                    aria-label="Topic slug"
-                    placeholder="architecture-notes"
+                    aria-label={t('topicSlugAria')}
+                    placeholder={t('topicSlugPlaceholder')}
                     value={topicSlugInput}
                     disabled={topicBusy || readOnlyProp || Boolean(selectedTopicSlug)}
                     onChange={(e) => setTopicSlugInput(e.currentTarget.value)}
@@ -1555,17 +1583,20 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                 <div className="agent-home__field-group">
                   <div className="agent-home__header">
                     <label className="ui-eyebrow" htmlFor="agent-topic-content">
-                      Topic markdown
+                      {t('topicMarkdownLabel')}
                     </label>
                     <span className="agent-home__meta">
-                      {getUtf8ByteLength(topicContentDraft)} / {maxTopicBytes} bytes
+                      {t('topicBytesUsed', {
+                        used: getUtf8ByteLength(topicContentDraft),
+                        max: maxTopicBytes,
+                      })}
                     </span>
                   </div>
                   <textarea
                     id="agent-topic-content"
                     className="agent-home__textarea"
-                    aria-label="Topic markdown content"
-                    placeholder="# Topic Title\nWrite focused notes..."
+                    aria-label={t('topicMarkdownAria')}
+                    placeholder={t('topicMarkdownPlaceholder')}
                     value={topicContentDraft}
                     disabled={topicBusy || readOnlyProp}
                     onChange={(e) => setTopicContentDraft(e.currentTarget.value)}
@@ -1582,7 +1613,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                       !(selectedTopicSlug ?? topicSlugInput).trim()
                     }
                   >
-                    {topicBusy ? 'Saving…' : 'Save Topic'}
+                    {topicBusy ? t('saving') : t('saveTopic')}
                   </button>
                   {selectedTopicSlug ? (
                     <button
@@ -1591,7 +1622,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                       disabled={topicBusy || readOnlyProp}
                       onClick={() => void handleDeleteTopic()}
                     >
-                      Delete Topic
+                      {t('deleteTopic')}
                     </button>
                   ) : null}
                 </div>
@@ -1603,7 +1634,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         <div className="agent-memory__room" id="agent-knowledge-packs-room" role="tabpanel">
           <div className="agent-mind-column agent-knowledge">
             <p className="agent-mind-lede">
-              Attach project folders or ODD docs within authorized Places. Kite injects only a compact manifest (&lt;=120 tokens) and serves snippets on demand via <code>kite_ctx</code>.
+              {t('packsLedePrefix')}
+              <code>kite_ctx</code>
+              {t('packsLedeSuffix')}
             </p>
 
             {packError ? (
@@ -1615,37 +1648,37 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
             <form className="ui-card agent-knowledge__form" onSubmit={(e) => void handleSaveKnowledgePack(e)}>
               <div className="agent-knowledge__form-grid">
                 <label className="agent-knowledge__field">
-                  <span className="ui-eyebrow">Pack name</span>
+                  <span className="ui-eyebrow">{t('packNameLabel')}</span>
                   <input
                     type="text"
                     className="ui-field"
-                    placeholder="Architecture & ODDs"
+                    placeholder={t('packNamePlaceholder')}
                     value={packName}
                     onChange={(e) => setPackName(e.currentTarget.value)}
                   />
                 </label>
                 <div className="agent-knowledge__field">
-                  <span className="ui-eyebrow">Authorized root folder</span>
+                  <span className="ui-eyebrow">{t('packRootLabel')}</span>
                   <SelectMenu
                     variant="field"
-                    label="Authorized root folder"
+                    label={t('packRootLabel')}
                     value={selectedRootChoice}
                     triggerLabel={
                       isCustomRoot
-                        ? 'Custom path...'
+                        ? t('packCustomPath')
                         : workspacesProp.find((w) => w.id === selectedRootChoice)?.displayName ||
-                          'Select workspace'
+                          t('packSelectWorkspace')
                     }
                     rows={[
                       ...workspacesProp.map((ws) => ({
                         id: ws.id,
                         title: ws.displayName,
-                        detail: 'Workspace root (auto-authorizes Place)',
+                        detail: t('packWorkspaceDetail'),
                       })),
                       {
                         id: '__custom__',
-                        title: 'Custom path...',
-                        detail: 'Enter a folder path manually',
+                        title: t('packCustomPath'),
+                        detail: t('packCustomPathDetail'),
                       },
                     ]}
                     onSelect={(id) => {
@@ -1659,7 +1692,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                     <input
                       type="text"
                       className="ui-field"
-                      aria-label="Custom folder path"
+                      aria-label={t('packCustomPathAria')}
                       placeholder="C:\repo\docs"
                       value={packRoot}
                       onChange={(e) => setPackRoot(e.currentTarget.value)}
@@ -1667,7 +1700,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   ) : null}
                 </div>
                 <label className="agent-knowledge__field">
-                  <span className="ui-eyebrow">File globs</span>
+                  <span className="ui-eyebrow">{t('packGlobsLabel')}</span>
                   <input
                     type="text"
                     className="ui-field"
@@ -1683,7 +1716,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   className="primary-button"
                   disabled={packBusy || !canSubmitPack}
                 >
-                  {editingPackId ? 'Save Knowledge Pack' : 'Attach Knowledge Pack'}
+                  {editingPackId ? t('saveKnowledgePack') : t('attachKnowledgePack')}
                 </button>
                 {editingPackId ? (
                   <button
@@ -1692,7 +1725,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                     disabled={packBusy}
                     onClick={resetPackForm}
                   >
-                    Cancel edit
+                    {t('cancelEdit')}
                   </button>
                 ) : null}
                 <button
@@ -1701,11 +1734,14 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   disabled={packBusy}
                   onClick={() => void handleReindexKnowledgePacks()}
                 >
-                  Reindex all
+                  {t('reindexAll')}
                 </button>
                 {knowledgeSnapshot ? (
                   <span className="agent-knowledge__budget">
-                    {knowledgeSnapshot.totalChunks} chunks indexed · Manifest {knowledgeSnapshot.manifestPreview.length}/480 chars
+                    {t('packsBudgetSummary', {
+                      chunks: knowledgeSnapshot.totalChunks,
+                      len: knowledgeSnapshot.manifestPreview.length,
+                    })}
                   </span>
                 ) : null}
               </div>
@@ -1721,11 +1757,16 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                         <div>
                           <strong>{pack.name}</strong>
                           {!pack.enabled ? (
-                            <span className="agent-memory__badge">Disabled</span>
+                            <span className="agent-memory__badge">{t('packDisabledBadge')}</span>
                           ) : null}
                         </div>
                         <span className="agent-knowledge__meta">
-                          {pack.root} · {pack.globs.join(', ') || '*'} · {entry?.fileCount ?? 0} files / {entry?.chunkCount ?? 0} chunks
+                          {t('packItemMeta', {
+                            root: pack.root,
+                            globs: pack.globs.join(', ') || '*',
+                            files: entry?.fileCount ?? 0,
+                            chunks: entry?.chunkCount ?? 0,
+                          })}
                         </span>
                       </div>
                       <div className="agent-knowledge__item-actions">
@@ -1733,7 +1774,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                           type="button"
                           role="switch"
                           aria-checked={pack.enabled}
-                          aria-label={`Enable ${pack.name}`}
+                          aria-label={t('packEnableAria', { name: pack.name })}
                           className={`agent-skills__switch${pack.enabled ? ' is-checked' : ''}`}
                           disabled={packBusy}
                           onClick={() => void handleToggleKnowledgePack(pack)}
@@ -1746,7 +1787,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                           disabled={packBusy}
                           onClick={() => handleEditKnowledgePack(pack)}
                         >
-                          Edit
+                          {t('edit')}
                         </button>
                         <button
                           type="button"
@@ -1754,7 +1795,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                           disabled={packBusy}
                           onClick={() => void handleDeleteKnowledgePack(pack.id)}
                         >
-                          Remove
+                          {t('remove')}
                         </button>
                       </div>
                     </div>
@@ -1763,7 +1804,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               </div>
             ) : (
               <div className="ui-card agent-knowledge__empty">
-                No Knowledge Packs attached yet.
+                {t('packsEmpty')}
               </div>
             )}
 
@@ -1772,8 +1813,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                 <input
                   type="search"
                   className="ui-field"
-                  aria-label="Test Knowledge Pack search"
-                  placeholder="Test on-demand query across indexed packs..."
+                  aria-label={t('packSearchAria')}
+                  placeholder={t('packSearchPlaceholder')}
                   value={packSearchQuery}
                   onChange={(e) => setPackSearchQuery(e.currentTarget.value)}
                 />
@@ -1782,13 +1823,16 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   className="chrome-button"
                   disabled={packBusy || !packSearchQuery.trim()}
                 >
-                  Search Packs
+                  {t('searchPacksButton')}
                 </button>
               </div>
               {packSearchMatches.length > 0 ? (
                 <div className="agent-knowledge__matches">
                   <div className="agent-knowledge__meta">
-                    Returned {packSearchMatches.length} excerpt(s) ({packSearchChars}/3200 chars budget)
+                    {t('packSearchSummary', {
+                      count: packSearchMatches.length,
+                      chars: packSearchChars,
+                    })}
                   </div>
                   {packSearchMatches.map((m, idx) => (
                     <div key={`${m.packId}-${m.lineStart}-${idx}`} className="agent-knowledge__match">
@@ -1831,8 +1875,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         <div className="agent-memory__read-issue" role="alert">
           <AlertTriangleIcon size={17} />
           <span>
-            <strong>Memory opened read-only</strong>
-            {' '}Recovery requires a separate native confirmation flow; this view will not overwrite an unreadable file.
+            <strong>{t('memoryReadOnlyTitle')}</strong>
+            {' '}{t('memoryReadOnlyBody')}
           </span>
         </div>
       )}
@@ -1860,8 +1904,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                 <input
                   type="text"
                   className="ui-field"
-                  aria-label="Forget fact query"
-                  placeholder="Forget a fact across MEMORY.md and topics..."
+                  aria-label={t('forgetFactAria')}
+                  placeholder={t('forgetFactPlaceholder')}
                   value={forgetQuery}
                   disabled={forgetBusy}
                   onChange={(e) => setForgetQuery(e.currentTarget.value)}
@@ -1871,7 +1915,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                   className="chrome-button agent-home__forget-btn"
                   disabled={forgetBusy || !forgetQuery.trim()}
                 >
-                  {forgetBusy ? 'Forgetting…' : 'Forget Fact'}
+                  {forgetBusy ? t('forgetting') : t('forgetFact')}
                 </button>
               </div>
               {forgetError ? (
@@ -1897,8 +1941,8 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               <input
                 type="search"
                 className="ui-field agent-memory__filter-input"
-                aria-label="Filter memory notes"
-                placeholder="Filter notes or conventions..."
+                aria-label={t('filterMemoryAria')}
+                placeholder={t('filterMemoryPlaceholder')}
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.currentTarget.value)}
               />
@@ -1907,7 +1951,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                 className="chrome-button"
                 onClick={() => setShowArchived((v) => !v)}
               >
-                {showArchived ? 'Hide archived' : 'Show archived'}
+                {showArchived ? t('hideArchived') : t('showArchived')}
               </button>
             </div>
 
@@ -1930,7 +1974,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                         {editingEntry?.index === entry.index && editingEntry.original === entry.text ? (
                           <div className="agent-memory__inline-editor">
                             <label className="sr-only" htmlFor={`memory-entry-${entry.index}`}>
-                              Edit memory entry
+                              {t('editMemoryEntry')}
                             </label>
                             <textarea
                               id={`memory-entry-${entry.index}`}
@@ -1948,7 +1992,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                               disabled={isSaving}
                               onClick={() => setEditingEntry(null)}
                             >
-                              Cancel
+                              {t('cancel')}
                             </button>
                             <button
                               type="button"
@@ -1956,7 +2000,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                               disabled={isSaving || editingEntry.draft.trim() === entry.text}
                               onClick={() => void handleSaveInline()}
                             >
-                              Save
+                              {t('save')}
                             </button>
                           </div>
                         ) : (
@@ -1972,12 +2016,12 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                                   draft: entry.text,
                                 })
                               }
-                              title="Edit memory entry"
+                              title={t('editMemoryEntry')}
                             >
                               <span>{entry.body}</span>
-                              {isPinned ? <span className="agent-memory__badge agent-memory__badge--pinned">Pinned</span> : null}
-                              {isArchived ? <span className="agent-memory__badge">Archived</span> : null}
-                              {isStale ? <span className="agent-memory__badge agent-memory__badge--stale">Stale</span> : null}
+                              {isPinned ? <span className="agent-memory__badge agent-memory__badge--pinned">{t('badgePinned')}</span> : null}
+                              {isArchived ? <span className="agent-memory__badge">{t('badgeArchived')}</span> : null}
+                              {isStale ? <span className="agent-memory__badge agent-memory__badge--stale">{t('badgeStale')}</span> : null}
                             </button>
                             <div className="agent-memory__entry-actions">
                               {effectiveAgentId ? (
@@ -1985,34 +2029,34 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                                   <button
                                     type="button"
                                     className="agent-memory__meta-btn"
-                                    aria-label={isPinned ? 'Unpin memory entry' : 'Pin memory entry'}
+                                    aria-label={isPinned ? t('unpinMemoryEntry') : t('pinMemoryEntry')}
                                     onClick={() => void handleMemoryMetaAction(entry.text, isPinned ? 'unpin' : 'pin')}
                                   >
-                                    {isPinned ? 'Unpin' : 'Pin'}
+                                    {isPinned ? t('unpin') : t('pin')}
                                   </button>
                                   {isStale ? (
                                     <button
                                       type="button"
                                       className="agent-memory__meta-btn"
-                                      aria-label="Verify memory entry"
+                                      aria-label={t('verifyMemoryEntry')}
                                       onClick={() => void handleMemoryMetaAction(entry.text, 'verify')}
                                     >
-                                      Verify
+                                      {t('verify')}
                                     </button>
                                   ) : null}
                                   <button
                                     type="button"
                                     className="agent-memory__meta-btn"
-                                    aria-label={isArchived ? 'Restore memory entry' : 'Archive memory entry'}
+                                    aria-label={isArchived ? t('restoreMemoryEntry') : t('archiveMemoryEntry')}
                                     onClick={() => void handleMemoryMetaAction(entry.text, isArchived ? 'unarchive' : 'archive')}
                                   >
-                                    {isArchived ? 'Restore' : 'Archive'}
+                                    {isArchived ? t('restore') : t('archive')}
                                   </button>
                                 </>
                               ) : null}
                               <button
                                 type="button"
-                                aria-label="Edit memory entry"
+                                aria-label={t('editMemoryEntry')}
                                 disabled={isLocked}
                                 onClick={() =>
                                   setEditingEntry({
@@ -2026,7 +2070,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                               </button>
                               <button
                                 type="button"
-                                aria-label="Delete memory entry"
+                                aria-label={t('deleteMemoryEntry')}
                                 disabled={isLocked}
                                 onClick={() => void handleDeleteEntry(entry.index, entry.text)}
                               >
@@ -2052,7 +2096,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
               <h1>{defaultLedeOrTitle}</h1>
               {isEmpty && !isWarningLede && <p>{emptyExampleDescription}</p>}
             </div>
-            <span className="sr-only">No memory entries</span>
+            <span className="sr-only">{t('noMemoryEntries')}</span>
           </section>
         )}
       </div>
@@ -2062,20 +2106,20 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
         {nearDuplicateMatch && !duplicateAcknowledged ? (
           <div className="agent-memory__dup-warning" role="status">
             <span>
-              Possible duplicate ({Math.round(nearDuplicateMatch.score * 100)}% overlap with existing note).
+              {t('possibleDuplicate', { pct: Math.round(nearDuplicateMatch.score * 100) })}
             </span>
             <button
               type="button"
               className="chrome-button"
               onClick={() => setDuplicateAcknowledged(true)}
             >
-              Add anyway
+              {t('addAnyway')}
             </button>
           </div>
         ) : null}
         <div className="agent-memory__composer">
           <label className="sr-only" htmlFor="agent-memory-note">
-            {activeTarget === 'memory' ? 'Add a memory note' : 'Add something about you'}
+            {activeTarget === 'memory' ? t('addMemoryNoteLabel') : t('addUserDetailLabel')}
           </label>
           <textarea
             id="agent-memory-note"
@@ -2094,15 +2138,15 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
             }}
             placeholder={
               activeTarget === 'memory'
-                ? 'A convention, a decision and why…'
-                : 'How you like work, a name, a constraint…'
+                ? t('addMemoryNotePlaceholder')
+                : t('addUserDetailPlaceholder')
             }
           />
           {newNoteText.trim().length > 0 && (
             <button
               type="button"
               className="agent-memory__send"
-              aria-label="Add"
+              aria-label={t('addButtonAria')}
               disabled={isLocked || (Boolean(nearDuplicateMatch) && !duplicateAcknowledged)}
               onClick={() => void handleAddNote()}
             >

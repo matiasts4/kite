@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, Waypoints } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun } from '../../../types';
 import { isSuppressedNoiseRun } from '../chat/subagentRunHelpers';
 import { SubagentRunCard } from './SubagentRunCard';
@@ -24,6 +26,7 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
   onInspectRun,
   onStopRun,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const [filter, setFilter] = useState<'all' | 'live'>('all');
   const [showFailedGroup, setShowFailedGroup] = useState(false);
 
@@ -77,14 +80,16 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
       <div className="subagent-overview__toolbar">
         <div className="subagent-overview__summary">
           <Waypoints size={13} aria-hidden="true" />
-          <strong>{visibleRuns.length} subagents</strong>
+          <strong>{t('subagentsCountHeading', { count: visibleRuns.length })}</strong>
           {waitingCount > 0 && (
             <span className="subagent-badge subagent-badge--waiting">
-              {waitingCount} waiting
+              {t('waitingCountBadge', { count: waitingCount })}
             </span>
           )}
           {activeCount - waitingCount > 0 && (
-            <span className="subagent-badge">{activeCount - waitingCount} running</span>
+            <span className="subagent-badge">
+              {t('countRunning', { count: activeCount - waitingCount })}
+            </span>
           )}
         </div>
 
@@ -92,7 +97,7 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
           <div
             className="subagent-inspector__segmented"
             role="tablist"
-            aria-label="Filter thread subagents"
+            aria-label={t('filterThreadSubagentsAria')}
           >
             <button
               type="button"
@@ -101,7 +106,7 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
               className={`subagent-inspector__segment-btn${effectiveFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
               onClick={() => setFilter('all')}
             >
-              All ({visibleRuns.length})
+              {t('allCountTab', { count: visibleRuns.length })}
             </button>
             <button
               type="button"
@@ -110,7 +115,7 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
               className={`subagent-inspector__segment-btn${effectiveFilter === 'live' ? ' subagent-inspector__segment-btn--active' : ''}`}
               onClick={() => setFilter('live')}
             >
-              Live ({activeCount})
+              {t('liveCountTab', { count: activeCount })}
             </button>
           </div>
         )}
@@ -138,10 +143,16 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
             >
               <span className="subagent-dot subagent-dot--failed" aria-hidden="true" />
               <span>
-                {foldedFailedRuns.length} empty failed {foldedFailedRuns.length === 1 ? 'attempt' : 'attempts'}
+                {t('emptyFailedAttemptsLabel', {
+                  count: foldedFailedRuns.length,
+                  unit:
+                    foldedFailedRuns.length === 1
+                      ? t('emptyFailedAttemptSingular')
+                      : t('emptyFailedAttemptPlural'),
+                })}
               </span>
               <span className="subagent-overview__failed-hint">
-                {showFailedGroup ? 'Hide' : 'Show'}
+                {showFailedGroup ? t('hideLabel') : t('showLabel')}
               </span>
               <ChevronDown
                 size={12}

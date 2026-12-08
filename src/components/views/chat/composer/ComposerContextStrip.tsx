@@ -11,6 +11,8 @@ import {
   PlusIcon,
 } from '../ChatIcons';
 import { ComposerSurface } from './ComposerSurface';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -66,6 +68,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
   onSelectEnvMode,
   className = '',
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const isPresent = useIsPresent();
   const [isEnvOpen, setIsEnvOpen] = useState(false);
   const [isBranchOpen, setIsBranchOpen] = useState(false);
@@ -173,7 +176,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
           type="button"
           onClick={() => setIsEnvOpen((prev) => !prev)}
           className="kite-context-strip-btn"
-          title="Select workspace environment"
+          title={t('selectWorkspaceEnv')}
           aria-expanded={isEnvOpen}
         >
           {envMode === 'worktree' ? (
@@ -182,7 +185,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
             <FolderIcon size={13} className="text-icon-muted shrink-0" />
           )}
           <span style={{ maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {envMode === 'worktree' ? 'Worktree' : currentWorkspace || 'Local'}
+            {envMode === 'worktree' ? t('worktreeLabel') : currentWorkspace || t('localWorkspaceShort')}
           </span>
           <ChevronDownIcon size={10} className="opacity-60 shrink-0" />
         </button>
@@ -193,7 +196,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
             <div
               ref={envMenuRef}
               role="dialog"
-              aria-label="Workspace Environment"
+              aria-label={t('workspaceEnvAria')}
               className="kite-floating-card kite-context-menu"
               style={composerMenuStyle(anchoredPopoverPositionStyle(envCoords, 180))}
             >
@@ -208,7 +211,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                 }}
               >
                 <FolderIcon size={13} className="text-icon-muted shrink-0" />
-                <span className="kite-context-menu-item-text">Local Workspace</span>
+                <span className="kite-context-menu-item-text">{t('localWorkspace')}</span>
                 {envMode === 'local' && (
                   <CheckIcon size={13} className="shrink-0 text-primary" />
                 )}
@@ -225,7 +228,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                 }}
               >
                 <FolderGitSvg size={13} className="text-info shrink-0" />
-                <span className="kite-context-menu-item-text">Git Worktree</span>
+                <span className="kite-context-menu-item-text">{t('gitWorktree')}</span>
                 {envMode === 'worktree' && (
                   <CheckIcon size={13} className="shrink-0 text-primary" />
                 )}
@@ -249,7 +252,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                       textTransform: 'uppercase',
                     }}
                   >
-                    Workspaces
+                    {t('workspacesHeading')}
                   </div>
                   {currentWorkspaceId !== null && currentWorkspaceId !== undefined && onSelectWorkspace && (
                     <button
@@ -261,7 +264,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                       }}
                     >
                       <FolderIcon size={12} className="shrink-0 text-icon-muted" />
-                      <span className="kite-context-menu-item-text">No folder</span>
+                      <span className="kite-context-menu-item-text">{t('noFolder')}</span>
                     </button>
                   )}
                   {workspaces.map((ws) => {
@@ -303,7 +306,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
           type="button"
           onClick={() => setIsBranchOpen((prev) => !prev)}
           className="kite-context-strip-btn"
-          title={`Git branch: ${currentBranch || 'main'}`}
+          title={t('gitBranchTitle', { branch: currentBranch || 'main' })}
           aria-expanded={isBranchOpen}
         >
           <GitBranchIcon size={13} className="text-icon-muted shrink-0" />
@@ -319,7 +322,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
             <div
               ref={branchMenuRef}
               role="dialog"
-              aria-label="Select Git Branch"
+              aria-label={t('selectGitBranchAria')}
               className="kite-floating-card kite-context-menu"
               style={composerMenuStyle(anchoredPopoverPositionStyle(branchCoords))}
             >
@@ -329,7 +332,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                 <input
                   ref={branchSearchInputRef}
                   type="text"
-                  placeholder="Filter branches..."
+                  placeholder={t('filterBranchesPlaceholder')}
                   value={branchSearch}
                   onChange={(e) => setBranchSearch(e.target.value)}
                 />
@@ -376,7 +379,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                     >
                       <PlusIcon size={13} className="shrink-0" />
                       <span className="kite-context-menu-item-text">
-                        Create branch "{branchSearch.trim()}"
+                        {t('createBranchNamed', { branch: branchSearch.trim() })}
                       </span>
                     </button>
                   )}

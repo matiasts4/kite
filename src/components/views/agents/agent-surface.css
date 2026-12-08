@@ -30,10 +30,6 @@ html[data-surface-glass='true'] body.kite-app .pane.agents-hub {
   min-height: 0;
 }
 
-.agent-pane:has(.agent-inbox-strip) {
-  min-height: 0;
-}
-
 .agent-pane__header {
   min-height: 44px;
   padding: 6px 12px;
@@ -128,8 +124,6 @@ html[data-surface-glass='true'] body.kite-app .pane.agents-hub {
 ._body_85ff1_45,
 ._rail_33zx5_27,
 .pane.agent-pane .agent-chat-surface,
-.pane.agent-pane .agent-inbox-strip,
-.pane.agent-pane .agent-inbox-strip > summary,
 .pane.agent-pane .agent-terminal,
 .pane.agent-pane .agent-terminal__toolbar,
 .pane.agent-pane .agent-terminal__readonly,
@@ -151,8 +145,6 @@ html[data-surface-glass='true'] body.kite-app .pane.agent-pane ._surface_85ff1_1
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane ._body_85ff1_45,
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane ._rail_33zx5_27,
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane .agent-chat-surface,
-html[data-surface-glass='true'] body.kite-app .pane.agent-pane .agent-inbox-strip,
-html[data-surface-glass='true'] body.kite-app .pane.agent-pane .agent-inbox-strip > summary,
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane .agent-terminal,
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane .agent-terminal__toolbar,
 html[data-surface-glass='true'] body.kite-app .pane.agent-pane .agent-terminal__readonly,
@@ -170,8 +162,6 @@ html[data-surface-glass='true'] body.kite-app .pane.agent-editor .agent-editor__
 html[data-surface-glass='true'] body.kite-app .pane ._surface_85ff1_11,
 html[data-surface-glass='true'] body.kite-app .pane ._body_85ff1_45,
 html[data-surface-glass='true'] body.kite-app .pane ._rail_33zx5_27,
-html[data-surface-glass='true'] body.kite-app .pane .agent-inbox-strip,
-html[data-surface-glass='true'] body.kite-app .pane .agent-inbox-strip > summary,
 html[data-surface-glass='true'] body.kite-app .pane .agent-terminal__readonly,
 html[data-surface-glass='true'] body.kite-app .pane .agent-terminal__inline-error,
 html[data-surface-glass='true'] body.kite-app .pane .agent-settings,
@@ -244,6 +234,12 @@ html[data-surface-glass='true'] body.kite-app .pane .agent-face-tabs {
     box-shadow var(--duration-ink, 120ms) var(--ease-ink, ease-out);
 }
 
+._row_33zx5_181._selected_33zx5_211:has(._closeButton_33zx5_467) ._selectButton_33zx5_229,
+._row_33zx5_181:hover:has(._closeButton_33zx5_467) ._selectButton_33zx5_229,
+._row_33zx5_181:focus-within:has(._closeButton_33zx5_467) ._selectButton_33zx5_229 {
+  padding-inline-end: 24px;
+}
+
 ._row_33zx5_181:hover:not(._selected_33zx5_211) ._selectButton_33zx5_229 {
   background: color-mix(in srgb, var(--hover-fill, rgba(255, 255, 255, 0.08)) 85%, transparent);
   color: var(--text-primary);
@@ -281,99 +277,7 @@ html[data-surface-glass='true'] body.kite-app ._row_33zx5_181._selected_33zx5_21
   border-radius: var(--pill-radius, 9999px);
 }
 
-/* 5. Teammate Inbox Strip ------------------------------------------------ */
-
-.agent-inbox-strip {
-  min-height: var(--control-row, 28px);
-  padding: 0 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--separator) 75%, transparent);
-  flex: 0 0 auto;
-}
-
-.agent-inbox-strip[open] {
-  flex: 0 1 auto;
-}
-
-.agent-inbox-strip > summary {
-  height: var(--control-row, 28px);
-  min-height: var(--control-row, 28px);
-  margin: 0 calc(-1 * var(--space-1, 4px));
-  padding: 0 var(--space-1, 4px);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-caption, 11px);
-  font-weight: var(--weight-medium, 500);
-  line-height: var(--leading-caption, 14px);
-  border-radius: var(--vl-radius-sm, 6px);
-  transition: color var(--duration-ink, 120ms) var(--ease-ink, ease-out);
-}
-
-html:not([data-surface-glass='true']) .agent-inbox-strip[open] > summary {
-  background: var(--pane);
-}
-
-html[data-surface-glass='true'] body.kite-app .agent-inbox__message {
-  background: var(--glass-elevated-bg);
-  border-color: var(--glass-card-border);
-  border-radius: var(--control-radius, 8px);
-}
-
-.agent-inbox__message-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  min-height: var(--vl-control-md, 32px);
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--control-radius, 8px);
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease-out);
-}
-
-.agent-inbox__message-btn:hover,
-.agent-inbox__message-btn:focus-visible {
-  background: var(--hover-fill);
-}
-
-.agent-inbox__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px;
-  width: 100%;
-}
-
-.agent-inbox__direction {
-  color: var(--text-secondary);
-  font-size: var(--text-caption, 11px);
-}
-
-.agent-inbox__thread-cue {
-  margin-left: auto;
-  color: var(--text-secondary);
-  font-size: var(--text-caption, 11px);
-  font-weight: var(--weight-medium, 500);
-}
-
-.agent-inbox__message-btn:hover .agent-inbox__thread-cue,
-.agent-inbox__message-btn:focus-visible .agent-inbox__thread-cue {
-  color: var(--text-primary);
-}
-
-.agent-inbox__btn {
-  height: var(--vl-control-sm, 26px);
-  min-height: var(--vl-control-sm, 26px);
-  padding: 0 10px;
-  font-size: var(--text-caption, 11px);
-  border-radius: var(--vl-radius-sm, 6px);
-}
-
-/* 6. Agent Face Tabs (Settings / Memory / Skills) ------------------------ */
+/* 5. Agent Face Tabs (Settings / Memory / Skills) ------------------------ */
 
 .agent-face-tabs {
   min-height: 36px;
@@ -441,6 +345,11 @@ html[data-surface-glass='true'] body.kite-app .agent-inbox__message {
 ._surface_85ff1_11 .chat-thread-layout--draft .chat-thread-layout__composer,
 .agent-pane .chat-thread-layout--draft .chat-thread-layout__composer {
   padding: 0 var(--space-6);
+}
+
+._surface_85ff1_11 .chat-thread-layout--voice-draft .chat-thread-layout__composer,
+.agent-pane .chat-thread-layout--voice-draft .chat-thread-layout__composer {
+  padding: var(--space-1) var(--space-6) var(--space-4);
 }
 
 ._surface_85ff1_11 .chat-thread-layout__composer > .kite-composer-shell,

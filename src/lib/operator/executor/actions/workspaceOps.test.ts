@@ -3,6 +3,7 @@ import * as ipc from '../../../ipc';
 import { ctxClient } from '../../context/ctxClient';
 import { ActionSchema } from '../../contract';
 import { executePlan } from '../index';
+import { executeRunCheckAction } from './workspaceOps';
 import { sendUiAck, type UiBusRequestPayload } from '../ui-bus';
 
 vi.mock('../../../ipc', () => ({
@@ -117,17 +118,135 @@ describe('S5 / T5 — Diff Inspection, Allowlisted Verification Checks & App Nav
       { workspaceId: 'ws-1' }
     );
     expect(okRes.overallSuccess).toBe(true);
-    expect(ipc.invokeCommand).toHaveBeenCalledWith(
-      'ctx_exec',
-      expect.objectContaining({
-        preset: 'vitest',
-        command: 'npx vitest run src/lib/operator',
-      })
-    );
+    expect(ipc.invokeCommand).toHaveBeenCalledWith('ctx_exec', {
+      preset: 'vitest',
+      targetFilter: 'src/lib/operator',
+      workspaceId: 'ws-1',
+    });
     const data = okRes.receipts[0].data as any;
     expect(data.ccrHash).toBeTruthy();
     expect(await ctxClient.ccrRetrieve(data.ccrHash)).toContain('18 passed');
     expect(okRes.receipts[0].spokenSummaryEs).toContain('18');
+  });
+
+  it('sends exact allowlisted ctx_exec payload shape for all 7 presets and strips targetFilter when unsupported', async () => {
+    vi.mocked(ipc.invokeCommand).mockResolvedValue({
+      ok: true,
+      exitCode: 0,
+      output: 'ok',
+    });
+
+    const cases = [
+      { preset: 'tsc' as const, targetFilter: 'ignored-filter', expectFilter: false },
+      { preset: 'vitest' as const, targetFilter: 'src/lib/operator', expectFilter: true },
+      { preset: 'cargo_check' as const, targetFilter: 'ignored-filter', expectFilter: false },
+      { preset: 'cargo_test' as const, targetFilter: 'ctx_bridge::tests', expectFilter: true },
+      { preset: 'sanitizer' as const, targetFilter: 'ignored-filter', expectFilter: false },
+      { preset: 'verify_ipc' as const, targetFilter: 'ignored-filter', expectFilter: false },
+      { preset: 'verify_design' as const, targetFilter: 'ignored-filter', expectFilter: false },
+    ];
+
+    for (const testCase of cases) {
+      vi.mocked(ipc.invokeCommand).mockClear();
+      const receipt = await executeRunCheckAction(
+        {
+          type: 'run_check',
+          preset: testCase.preset,
+          targetFilter: testCase.targetFilter,
+        },
+        0,
+        { workspaceId: 'ws-ctx-1' }
+      );
+
+      expect(receipt.ok).toBe(true);
+      expect(ipc.invokeCommand).toHaveBeenCalledTimes(1);
+      expect(ipc.invokeCommand).toHaveBeenCalledWith(
+        'ctx_exec',
+        testCase.expectFilter
+          ? {
+              preset: testCase.preset,
+              targetFilter: testCase.targetFilter,
+              workspaceId: 'ws-ctx-1',
+            }
+          : {
+              preset: testCase.preset,
+              workspaceId: 'ws-ctx-1',
+            }
+      );
+    }
+  });
+
+  it('surfaces ctx_exec rejections, non-zero exit codes, timeouts, and disallowed presets without crashing', async () => {
+    // Runtime disallowed preset check (bypassing Zod)
+    const disallowed = await executeRunCheckAction({
+      type: 'run_check',
+      preset: 'rm_rf' as any,
+    });
+    expect(disallowed.ok).toBe(false);
+    expect(disallowed.error).toBe('disallowed_preset');
+    expect(ipc.invokeCommand).not.toHaveBeenCalled();
+
+    // Unsafe filter characters rejected client-side before IPC
+    for (const badFilter of ['../secret', '-flag', 'foo|bar', 'foo&bar', 'foo`id`', 'foo$HOME']) {
+      const unsafe = await executeRunCheckAction({
+        type: 'run_check',
+        preset: 'vitest',
+        targetFilter: badFilter,
+      });
+      expect(unsafe.ok).toBe(false);
+      expect(unsafe.error).toBe('unsafe_target_filter');
+    }
+    expect(ipc.invokeCommand).not.toHaveBeenCalled();
+
+    // IPC rejection from Rust ctx_bridge
+    vi.mocked(ipc.invokeCommand).mockRejectedValueOnce(
+      new Error('ctx_exec rejected disallowed preset')
+    );
+    const rejected = await executeRunCheckAction(
+      { type: 'run_check', preset: 'tsc' },
+      0,
+      { workspaceId: 'ws-ctx-1' }
+    );
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toBe('ctx_exec rejected disallowed preset');
+    expect(rejected.summaryEs).toContain('TypeScript (tsc)');
+
+    // Non-zero exit code stores stderr in CcrStore and returns check_failed
+    vi.mocked(ipc.invokeCommand).mockResolvedValueOnce({
+      ok: false,
+      exitCode: 2,
+      passed: 10,
+      failed: 1,
+      stderr: 'error TS2322: Type string is not assignable to number',
+    });
+    const failed = await executeRunCheckAction(
+      { type: 'run_check', preset: 'tsc' },
+      0,
+      { workspaceId: 'ws-ctx-1' }
+    );
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toBe('check_failed');
+    const failedData = failed.data as any;
+    expect(failedData.exitCode).toBe(2);
+    expect(failedData.ccrHash).toBeTruthy();
+    expect(await ctxClient.ccrRetrieve(failedData.ccrHash)).toContain('TS2322');
+
+    // Timeout payload
+    vi.mocked(ipc.invokeCommand).mockResolvedValueOnce({
+      ok: false,
+      timedOut: true,
+      exitCode: -1,
+    });
+    const timedOut = await executeRunCheckAction({ type: 'run_check', preset: 'cargo_test' });
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.error).toBe('check_timed_out');
+    expect((timedOut.data as any).timedOut).toBe(true);
+
+    // Missing Tauri runtime
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValueOnce(false);
+    const noTauri = await executeRunCheckAction({ type: 'run_check', preset: 'vitest' });
+    expect(noTauri.ok).toBe(false);
+    expect(noTauri.error).toBe('tauri_unavailable');
   });
 
   it('navigate_view dispatches typed UI bus event and waits for ACK', async () => {

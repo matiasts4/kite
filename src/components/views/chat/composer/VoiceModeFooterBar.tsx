@@ -2,6 +2,8 @@
 // and keeps 32px call controls (or Send when typed draft exists) on the right.
 
 import React, { useEffect, useRef, useState } from 'react';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import { ArrowUpIcon } from '../ChatIcons';
 import { useVoiceSession } from '../../../../lib/operator/voice/voiceSessionStore';
 import { ttsNarrator } from '../../../../lib/operator/ttsNarrator';
@@ -55,6 +57,7 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
   onReconnectMic,
   className = '',
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const voice = useVoiceSession();
   const hasObservedListeningRef = useRef(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -120,17 +123,17 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
   const effectiveTransport = voice.activeTransport ?? transportMode;
 
   const statusText = (() => {
-    if (voice.micMuted) return 'Micrófono en pausa';
-    if (voice.isPausedForDictation) return 'En pausa por dictado';
+    if (voice.micMuted) return t('voiceStatusMicPaused');
+    if (voice.isPausedForDictation) return t('voiceStatusPausedForDictation');
     if (hasVoiceError) return voice.voiceError!.message;
-    if (showFlatlineWarning) return 'Sin señal de micrófono';
-    if (isThinking) return voice.activeTurnDetail || 'Ejecutando en el espacio de trabajo…';
-    if (isSpeaking) return 'Respondiendo en voz alta…';
-    if (voice.isTranscribing) return 'Transcribiendo tu orden…';
-    if (isTransitioningMic) return 'Preparando micrófono…';
-    if (isAwaitingConfirmation) return 'Esperando tu confirmación…';
-    if (isInHandsFreeWindow) return 'Esperando tu respuesta…';
-    return 'Escuchando en vivo';
+    if (showFlatlineWarning) return t('voiceStatusNoMicSignal');
+    if (isThinking) return voice.activeTurnDetail || t('voiceStatusExecutingWorkspace');
+    if (isSpeaking) return t('voiceStatusSpeakingAloud');
+    if (voice.isTranscribing) return t('voiceStatusTranscribingOrder');
+    if (isTransitioningMic) return t('voiceStatusPreparingMic');
+    if (isAwaitingConfirmation) return t('voiceStatusAwaitingConfirmation');
+    if (isInHandsFreeWindow) return t('voiceStatusAwaitingReply');
+    return t('voiceStatusListeningLive');
   })();
 
   const statusTone = voice.micMuted
@@ -212,11 +215,11 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
             type="button"
             onClick={onReconnectMic}
             data-testid="voice-reconnect-mic-btn"
-            aria-label="Reconectar micrófono"
-            title="Reconectar micrófono"
+            aria-label={t('reconnectMicrophone')}
+            title={t('reconnectMicrophone')}
             className="kite-voice-reconnect-btn h-8 rounded-control px-2.5 text-xs font-medium inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
           >
-            Reconectar
+            {t('reconnect')}
           </button>
         ) : null}
       </div>
@@ -227,8 +230,8 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
           <button
             type="button"
             onClick={() => voice.toggleMicMuted()}
-            title={voice.micMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
-            aria-label={voice.micMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
+            title={voice.micMuted ? t('unmuteMic') : t('muteMic')}
+            aria-label={voice.micMuted ? t('unmuteMic') : t('muteMic')}
             aria-pressed={voice.micMuted}
             className="kite-voice-ctrl-btn"
             data-muted={voice.micMuted || undefined}
@@ -254,8 +257,8 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
           <button
             type="button"
             onClick={handleToggleSpeaker}
-            title={voice.speakerMuted ? 'Activar voz en altavoz' : 'Silenciar voz en altavoz'}
-            aria-label={voice.speakerMuted ? 'Activar voz en altavoz' : 'Silenciar voz en altavoz'}
+            title={voice.speakerMuted ? t('unmuteSpeaker') : t('muteSpeaker')}
+            aria-label={voice.speakerMuted ? t('unmuteSpeaker') : t('muteSpeaker')}
             aria-pressed={voice.speakerMuted}
             className="kite-voice-ctrl-btn"
             data-muted={voice.speakerMuted || undefined}
@@ -279,7 +282,7 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
             <span
               data-testid="voice-footer-timer"
               className="kite-voice-footer-timer tabular-nums"
-              aria-label={`Duración de llamada ${durationLabel}`}
+              aria-label={t('callDurationAria', { duration: durationLabel })}
             >
               {durationLabel}
             </span>
@@ -297,8 +300,8 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
                 onClick={onCyclePlaybackSpeed}
                 disabled={!onCyclePlaybackSpeed}
                 data-testid="voice-playback-speed-btn"
-                title={`Velocidad de reproducción: ${formattedSpeed}`}
-                aria-label={`Velocidad de reproducción ${formattedSpeed}`}
+                title={t('playbackSpeedTitle', { speed: formattedSpeed })}
+                aria-label={t('playbackSpeedAria', { speed: formattedSpeed })}
                 className="kite-voice-ctrl-btn kite-voice-speed-btn h-8 rounded-control text-xs font-medium tabular-nums"
               >
                 {formattedSpeed}
@@ -311,8 +314,8 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
           <button
             type="button"
             onClick={handleEnd}
-            title="Finalizar sesión de voz"
-            aria-label="Finalizar sesión de voz"
+            title={t('endVoiceSession')}
+            aria-label={t('endVoiceSession')}
             className="kite-voice-end-pill"
           >
             <svg
@@ -330,7 +333,7 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
               <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" />
               <line x1="22" y1="2" x2="2" y2="22" />
             </svg>
-            <span>Finalizar</span>
+            <span>{t('end')}</span>
           </button>
         </div>
 
@@ -338,8 +341,8 @@ export const VoiceModeFooterBar: React.FC<VoiceModeFooterBarProps> = ({
           <button
             type="button"
             onClick={onSendDraft}
-            aria-label="Enviar a la sesión de voz"
-            title="Enviar a la sesión de voz (Enter)"
+            aria-label={t('sendToVoiceSession')}
+            title={t('sendToVoiceSessionTitle')}
             className="kite-composer-action-btn kite-composer-action-btn--send"
           >
             <ArrowUpIcon size={16} />

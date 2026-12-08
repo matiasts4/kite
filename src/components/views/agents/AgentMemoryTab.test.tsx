@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AgentMemoryTab, normalizeMemoryKey } from './AgentMemoryTab';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { AgentMindSnapshot } from './types';
 
 const mockInvoke = vi.fn();
@@ -60,6 +61,7 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
   };
 
   beforeEach(() => {
+    resetAppLocaleForTests();
     mockInvoke.mockReset();
     mockLoadAgentMind.mockReset();
     mockWriteAgentMemory.mockReset();
@@ -71,6 +73,10 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
     mockDeleteAgentMemoryTopic.mockReset();
     mockForgetAgentMemoryFact.mockReset();
     mockComputeAgentMindTurnDelta.mockReset();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('filters memory notes, flags stale/pinned badges, and warns on near-duplicates', async () => {
@@ -479,5 +485,33 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
       expect(mockLoadAgentMind).toHaveBeenCalledWith(sampleMind.agentId);
       expect(screen.getByText(/Removed 1 matching line\(s\) from MEMORY\.md/i)).toBeInTheDocument();
     });
+  });
+
+  it('switches live between en and es locales across tabs, badges, and controls', () => {
+    render(<AgentMemoryTab agentName="Architect" mind={sampleMind} />);
+
+    expect(screen.getByRole('tab', { name: /Core Memory/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /About you/i })).toBeInTheDocument();
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+    expect(screen.getByText('Stale')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show archived' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: /Memoria central/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Sobre ti/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Temas/i })).toBeInTheDocument();
+    expect(screen.getByText('Fijada')).toBeInTheDocument();
+    expect(screen.getByText('Desactualizada')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mostrar archivadas' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('tab', { name: /Core Memory/i })).toBeInTheDocument();
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
   });
 });

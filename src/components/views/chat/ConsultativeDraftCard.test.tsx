@@ -1,14 +1,20 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ConsultativeDraftCard } from './ConsultativeDraftCard';
 import { voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('S7 / T6 — ConsultativeDraftCard v2 (Single-Step & Multi-Step Plans)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     voiceSessionStore.stopSession();
     voiceSessionStore.clearDraftProposal('thread-card-1');
     voiceSessionStore.registerTextTurnExecutor(null);
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders backward-compatible single-step DraftTaskProposal and triggers confirm/cancel', () => {
@@ -42,10 +48,10 @@ describe('S7 / T6 — ConsultativeDraftCard v2 (Single-Step & Multi-Step Plans)'
     expect(screen.getByText('Auditar autenticación')).toBeInTheDocument();
     expect(screen.queryByTestId('consultative-draft-steps')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(voiceSessionStore.getDraftProposal('thread-card-1')).toBeNull();
   });
@@ -94,11 +100,11 @@ describe('S7 / T6 — ConsultativeDraftCard v2 (Single-Step & Multi-Step Plans)'
     // Disable both steps -> Confirm disabled
     fireEvent.click(step1Toggle);
     fireEvent.click(step2Toggle);
-    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled();
 
     // Re-enable step 1 and simulate live executing status
     fireEvent.click(step1Toggle);
-    expect(screen.getByRole('button', { name: 'Confirmar' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirm' })).not.toBeDisabled();
 
     act(() => {
       voiceSessionStore.updateDraftProposal('thread-card-1', {
@@ -112,6 +118,15 @@ describe('S7 / T6 — ConsultativeDraftCard v2 (Single-Step & Multi-Step Plans)'
       });
     });
 
+    expect(screen.getByTestId('draft-step-status-s1')).toHaveTextContent('Running');
+    expect(screen.getByTestId('draft-step-status-s2')).toHaveTextContent('Skipped');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
     expect(screen.getByTestId('draft-step-status-s1')).toHaveTextContent('Ejecutando');
     expect(screen.getByTestId('draft-step-status-s2')).toHaveTextContent('Omitido');
   });

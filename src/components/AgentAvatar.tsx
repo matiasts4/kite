@@ -24,6 +24,8 @@ import {
 } from './agent-presence/types';
 import { PALETTES, SWATCHES, getAvatarPalette } from './agent-presence/palettes';
 import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
+import { useMessages } from '../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { applyElementGaze, useViewportGaze } from '../lib/useViewportGaze';
 
 export type {
@@ -69,6 +71,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   label,
   className = '',
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const maskId = `agent-avatar-mask-${uid}`;
@@ -220,7 +223,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       onPointerMove={handleLocalPointerMove}
       role="button"
       tabIndex={0}
-      title={label ?? 'Click to poke'}
+      title={label ?? t('avatarClickToPoke')}
     >
       {svg}
     </span>

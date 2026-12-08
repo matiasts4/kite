@@ -64,6 +64,13 @@ export function isChatProvider(value: unknown): value is ChatProvider {
 
 export type ChatMode = 'acceptEdits' | 'fullAccess' | 'readOnly';
 
+export interface ApprovalSensitiveGate {
+  matchedModules: string[];
+  matchedPaths?: string[];
+  reason?: string;
+  severity?: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   toolName: string;
@@ -71,6 +78,7 @@ export interface ApprovalRequest {
   detail: string | null;
   risk: string;
   impact: string;
+  sensitiveGate?: ApprovalSensitiveGate | null;
 }
 
 export interface DiffLine {

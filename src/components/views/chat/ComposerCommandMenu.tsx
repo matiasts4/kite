@@ -1,5 +1,10 @@
 import { useEffect, useId, useRef } from 'react';
 import type { ProviderSlashCommand } from '../../../types';
+import { useMessages } from '../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../lib/i18n/messages/chatComposerTools';
 import { composerMenuStyle } from './composer/composerMenu';
 import {
   buildCommandMenuItems,
@@ -28,18 +33,19 @@ export type ComposerCommandMenuProps =
   | ControlledComposerCommandMenuProps
   | LegacyComposerCommandMenuProps;
 
-function sectionLabel(kind: CommandMenuItemKind): string {
+function sectionLabelKey(kind: CommandMenuItemKind): ChatComposerToolsKey {
   switch (kind) {
     case 'command':
-      return 'Commands';
+      return 'commandsSection';
     case 'provider-command':
-      return 'Provider';
+      return 'providerSection';
     case 'skill':
-      return 'Skills';
+      return 'skillsSection';
   }
 }
 
 export function ComposerCommandMenu(props: ComposerCommandMenuProps) {
+  const { locale, t } = useMessages(chatComposerToolsMessages);
   const fallbackId = useId();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -57,6 +63,7 @@ export function ComposerCommandMenu(props: ComposerCommandMenuProps) {
           provider: props.provider,
           skills: props.skills,
           providerCommands: props.providerCommands,
+          locale,
         });
       })();
 
@@ -95,7 +102,7 @@ export function ComposerCommandMenu(props: ComposerCommandMenuProps) {
       className="composer-command-menu rounded-card"
       style={composerMenuStyle({})}
       role="listbox"
-      aria-label={mode === 'skill' ? 'Skills' : 'Commands'}
+      aria-label={mode === 'skill' ? t('skillsSection') : t('commandsSection')}
     >
       {items.map((item, idx) => {
         const isActive = idx === activeIndex;
@@ -106,7 +113,7 @@ export function ComposerCommandMenu(props: ComposerCommandMenuProps) {
           <div key={item.id} className="composer-command-menu__group">
             {showHeader ? (
               <div className="composer-command-menu__section" aria-hidden="true">
-                {sectionLabel(item.kind)}
+                {t(sectionLabelKey(item.kind))}
               </div>
             ) : null}
             <button
@@ -147,9 +154,9 @@ export function ComposerCommandMenu(props: ComposerCommandMenuProps) {
         );
       })}
       <div className="composer-command-menu__footer" aria-hidden="true">
-        <span>↑↓ navigate</span>
-        <span>↵/Tab select</span>
-        <span>Esc close</span>
+        <span>{t('commandFooterNavigate')}</span>
+        <span>{t('commandFooterSelect')}</span>
+        <span>{t('commandFooterClose')}</span>
       </div>
     </div>
   );

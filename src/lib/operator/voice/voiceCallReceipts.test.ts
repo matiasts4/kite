@@ -9,6 +9,8 @@ import {
   saveVoiceCallReceipt,
 } from './voiceCallReceipts';
 import { voiceSessionStore } from './voiceSessionStore';
+import { RealtimeVoiceBridge } from './realtimeBridge';
+import * as executor from '../executor';
 import { runLedger } from '../runLedger';
 import * as ipc from '../../ipc';
 import * as configStorage from '../config/storage';
@@ -23,10 +25,36 @@ vi.mock('../../ipc', async () => {
   };
 });
 
+const realtimeEventListeners = new Map<string, Array<(event: { payload: any }) => void>>();
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (eventName: string, handler: (event: { payload: any }) => void) => {
+    const existing = realtimeEventListeners.get(eventName) || [];
+    existing.push(handler);
+    realtimeEventListeners.set(eventName, existing);
+    return () => {
+      const list = realtimeEventListeners.get(eventName) || [];
+      realtimeEventListeners.set(
+        eventName,
+        list.filter((fn) => fn !== handler)
+      );
+    };
+  }),
+}));
+
+function emitRealtimeNativeEvent(eventName: string, payload: unknown): void {
+  const handlers = realtimeEventListeners.get(eventName) || [];
+  for (const handler of [...handlers]) {
+    handler({ payload });
+  }
+}
+
 describe('voiceCallReceipts (T8 — Post-Call Persistence & History)', () => {
   beforeEach(() => {
     localStorage.clear();
     runLedger.clearHistory();
+    realtimeEventListeners.clear();
+    voiceSessionStore.stopSession();
     vi.clearAllMocks();
   });
 
@@ -431,5 +459,290 @@ describe('voiceCallReceipts (T8 — Post-Call Persistence & History)', () => {
     expect(finalized.summaryPoints?.join(' ')).toContain('Realtime · ElevenLabs');
 
     loadSpy.mockRestore();
+  });
+
+  it('S3/T8: keeps Realtime active turn open across intermediate tool receipts until spoken/text reply completes', async () => {
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValue({ ok: true, connected: true });
+    ensureVoiceCallReceiptsHook();
+
+    const execSpy = vi
+      .spyOn(executor, 'executePlan')
+      .mockResolvedValueOnce({
+        overallSuccess: true,
+        reply: 'Working tree checked.',
+        receipts: [
+          { actionIdx: 0, type: 'peek_changes', ok: true, summaryEs: 'Cambios listos', durationMs: 35 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        overallSuccess: true,
+        reply: 'Work status checked.',
+        receipts: [
+          {
+            actionIdx: 0,
+            type: 'peek_work_status',
+            ok: true,
+            summaryEs: '2 agentes activos',
+            durationMs: 45,
+          },
+        ],
+      });
+
+    let activeRt: {
+      turnId: string;
+      userPrompt: string;
+      createdAt: number;
+      replyAcc: string;
+      receipts: Array<{ actionIdx: number; type: string; ok: boolean; summaryEs: string; durationMs?: number }>;
+    } | null = null;
+
+    const bridge = new RealtimeVoiceBridge({
+      onUserSpeech: (ev) => {
+        if (!ev.interim && ev.text.trim()) {
+          activeRt = {
+            turnId: 'rt-multi-tool-1',
+            userPrompt: ev.text.trim(),
+            createdAt: 1000,
+            replyAcc: '',
+            receipts: [],
+          };
+          voiceSessionStore.addThreadVoiceTurn('thr-rt-open', {
+            turnId: activeRt.turnId,
+            userPrompt: activeRt.userPrompt,
+            source: 'voz',
+            strategy: 'realtime',
+            createdAt: activeRt.createdAt,
+          });
+        }
+      },
+      onToolExecuted: (ev) => {
+        if (!activeRt) return;
+        activeRt.receipts = [...activeRt.receipts, ...(ev.receipts ?? [])];
+        voiceSessionStore.addThreadVoiceTurn('thr-rt-open', {
+          turnId: activeRt.turnId,
+          userPrompt: activeRt.userPrompt,
+          source: 'voz',
+          strategy: 'realtime',
+          overallSuccess: ev.ok,
+          receipts: activeRt.receipts,
+          createdAt: activeRt.createdAt,
+        });
+      },
+      onTranscript: (ev) => {
+        if (!activeRt) return;
+        if (ev.delta) activeRt.replyAcc += ev.delta;
+        const isTerminal = ev.type === 'response.done' || ev.type === 'turnComplete';
+        if (activeRt.replyAcc.trim() || activeRt.receipts.length > 0) {
+          voiceSessionStore.addThreadVoiceTurn('thr-rt-open', {
+            turnId: activeRt.turnId,
+            userPrompt: activeRt.userPrompt,
+            source: 'voz',
+            strategy: 'realtime',
+            overallSuccess: true,
+            receipts: activeRt.receipts,
+            ...(activeRt.replyAcc.trim() ? { reply: activeRt.replyAcc.trim() } : {}),
+            createdAt: activeRt.createdAt,
+            ...(isTerminal ? { completedAt: 1800 } : {}),
+          });
+        }
+        if (isTerminal && !bridge.hasPendingToolTurn() && activeRt.replyAcc.trim()) {
+          activeRt = null;
+        }
+      },
+    });
+
+    try {
+      voiceSessionStore.startSession('thr-rt-open', 'thread');
+      voiceSessionStore.setActiveTransport('realtime', 'openai');
+      await bridge.connect({ provider: 'openai' });
+      await bridge.subscribeEvents(() => ({ workspaceId: 'ws-kite', mode: 'thread' }));
+
+      emitRealtimeNativeEvent('voice:realtime-user-speech', {
+        text: 'Revisa cambios y agentes activos',
+        interim: false,
+      });
+
+      // Tool 1 arrives
+      emitRealtimeNativeEvent('voice:realtime-tool-call', {
+        callId: 'c-1',
+        name: 'peek_changes',
+        arguments: { includeDiff: false },
+      });
+      await vi.waitFor(() => expect(execSpy).toHaveBeenCalledTimes(1));
+      expect(bridge.hasPendingToolTurn()).toBe(true);
+
+      // Intermediate transcript done (no audio/text reply yet) keeps turn open
+      emitRealtimeNativeEvent('voice:realtime-transcript', {
+        type: 'response.audio_transcript.done',
+        turnComplete: false,
+      });
+      expect(activeRt).not.toBeNull();
+      expect(bridge.hasPendingToolTurn()).toBe(true);
+
+      // Tool 2 arrives on the same open turn
+      emitRealtimeNativeEvent('voice:realtime-tool-call', {
+        callId: 'c-2',
+        name: 'peek_work_status',
+        arguments: { scope: 'all' },
+      });
+      await vi.waitFor(() => expect(execSpy).toHaveBeenCalledTimes(2));
+
+      // Post-tool spoken transcript delta + response.done completes the turn
+      emitRealtimeNativeEvent('voice:realtime-transcript', {
+        type: 'response.audio_transcript.delta',
+        delta: 'Tienes dos agentes activos y cambios listos.',
+      });
+      expect(bridge.hasPendingToolTurn()).toBe(false);
+
+      emitRealtimeNativeEvent('voice:realtime-transcript', {
+        type: 'response.done',
+      });
+      expect(activeRt).toBeNull();
+
+      voiceSessionStore.stopSession();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const receipts = await listVoiceCallReceipts(10);
+      const saved = receipts.find((r) => r.boundThreadId === 'thr-rt-open');
+      expect(saved).toBeDefined();
+      expect(saved?.turnCount).toBe(1);
+      expect(saved?.toolsExecuted).toEqual(['peek_changes', 'peek_work_status']);
+      expect(saved?.turnsSnapshot).toHaveLength(1);
+      expect(saved?.turnsSnapshot?.[0]).toMatchObject({
+        turnId: 'rt-multi-tool-1',
+        userPrompt: 'Revisa cambios y agentes activos',
+        reply: 'Tienes dos agentes activos y cambios listos.',
+        tools: ['peek_changes', 'peek_work_status'],
+      });
+    } finally {
+      await bridge.disconnect();
+      voiceSessionStore.clearThreadVoiceTurns('thr-rt-open');
+    }
+  });
+
+  it('S3/T8: merges late user STT arriving after tool calls without splitting voice call receipts', async () => {
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValue({ ok: true, connected: true });
+    ensureVoiceCallReceiptsHook();
+
+    let activeRt: {
+      turnId: string;
+      userPrompt: string;
+      createdAt: number;
+      replyAcc: string;
+      receipts: Array<{ actionIdx: number; type: string; ok: boolean; summaryEs: string }>;
+    } | null = null;
+
+    // Simulate ArgosStrip's late-STT merge behavior: tool arrives before final STT transcript
+    const onToolExecuted = () => {
+      if (!activeRt) {
+        activeRt = {
+          turnId: 'rt-late-stt-1',
+          userPrompt: '',
+          createdAt: 2000,
+          replyAcc: '',
+          receipts: [],
+        };
+      }
+      activeRt.receipts = [
+        ...activeRt.receipts,
+        { actionIdx: 0, type: 'search_threads', ok: true, summaryEs: 'Hilo encontrado' },
+      ];
+      voiceSessionStore.addThreadVoiceTurn('thr-rt-late', {
+        turnId: activeRt.turnId,
+        userPrompt: activeRt.userPrompt,
+        source: 'voz',
+        strategy: 'realtime',
+        overallSuccess: true,
+        receipts: activeRt.receipts,
+        createdAt: activeRt.createdAt,
+      });
+    };
+
+    const onLateUserSpeech = (text: string) => {
+      if (activeRt && !activeRt.userPrompt.trim()) {
+        activeRt.userPrompt = text;
+        voiceSessionStore.addThreadVoiceTurn('thr-rt-late', {
+          turnId: activeRt.turnId,
+          userPrompt: text,
+          source: 'voz',
+          strategy: 'realtime',
+          receipts: activeRt.receipts,
+          createdAt: activeRt.createdAt,
+        });
+      }
+    };
+
+    const onFinalReply = (reply: string) => {
+      if (!activeRt) return;
+      activeRt.replyAcc = reply;
+      voiceSessionStore.addThreadVoiceTurn('thr-rt-late', {
+        turnId: activeRt.turnId,
+        userPrompt: activeRt.userPrompt,
+        source: 'voz',
+        strategy: 'realtime',
+        overallSuccess: true,
+        receipts: activeRt.receipts,
+        reply,
+        createdAt: activeRt.createdAt,
+        completedAt: 2600,
+      });
+      activeRt = null;
+    };
+
+    voiceSessionStore.startSession('thr-rt-late', 'thread');
+    voiceSessionStore.setActiveTransport('realtime', 'gemini_live');
+
+    onToolExecuted();
+    onLateUserSpeech('Busca el hilo de notificaciones');
+    onFinalReply('Encontré el hilo de notificaciones.');
+
+    const storedTurns = voiceSessionStore.getThreadVoiceTurns('thr-rt-late');
+    expect(storedTurns).toHaveLength(1);
+    expect(storedTurns[0]).toMatchObject({
+      turnId: 'rt-late-stt-1',
+      userPrompt: 'Busca el hilo de notificaciones',
+      reply: 'Encontré el hilo de notificaciones.',
+    });
+    expect(storedTurns[0].receipts).toHaveLength(1);
+
+    voiceSessionStore.stopSession();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const receipts = await listVoiceCallReceipts(10);
+    const saved = receipts.find((r) => r.boundThreadId === 'thr-rt-late');
+    expect(saved).toBeDefined();
+    expect(saved?.turnCount).toBe(1);
+    expect(saved?.toolsExecuted).toEqual(['search_threads']);
+    expect(saved?.turnsSnapshot).toEqual([
+      expect.objectContaining({
+        turnId: 'rt-late-stt-1',
+        userPrompt: 'Busca el hilo de notificaciones',
+        reply: 'Encontré el hilo de notificaciones.',
+        tools: ['search_threads'],
+      }),
+    ]);
+
+    voiceSessionStore.clearThreadVoiceTurns('thr-rt-late');
+  });
+
+  it('persists a 1-turn fallback receipt when stopSession fires with interimTranscript and 0 completed turns', async () => {
+    ensureVoiceCallReceiptsHook();
+
+    voiceSessionStore.startSession('thr-interim-only', 'thread');
+    voiceSessionStore.setVoiceRuntimeState({
+      interimTranscript: 'Revisar estado del repositorio antes de cerrar',
+    });
+    voiceSessionStore.stopSession();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const receipts = await listVoiceCallReceipts(10);
+    const saved = receipts.find((r) => r.boundThreadId === 'thr-interim-only');
+    expect(saved).toBeDefined();
+    expect(saved?.turnCount).toBe(1);
+    expect(saved?.turnsSnapshot?.[0]).toMatchObject({
+      userPrompt: 'Revisar estado del repositorio antes de cerrar',
+    });
   });
 });

@@ -6,6 +6,8 @@ import { eases, tweens } from '../../../motion/standard/tokens';
 import { ChevronDownIcon, FileCodeIcon } from './ChatIcons';
 import { ComposerSurface } from './composer/ComposerSurface';
 import { stripWorkspacePathPrefix } from '../../../lib/diffPreviewNav';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export interface ChangedFile {
   path: string;
@@ -41,6 +43,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
   onOpenTurnDiff,
   onOpenFile,
 }: ChangedFilesCardProps) {
+  const { t } = useMessages(chatViewCoreMessages);
   const [open, setOpen] = useState(false);
   const reduceMotion = useReduceMotion() || prefersReducedMotion();
   const totals = useMemo(
@@ -63,7 +66,10 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
     [files, workspaceName]
   );
   if (files.length === 0) return null;
-  const label = files.length === 1 ? '1 changed file' : `${files.length} changed files`;
+  const label =
+    files.length === 1
+      ? t('changedFilesOne')
+      : t('changedFilesMany', { count: files.length });
   const isComposerTop = variant === 'composer-top';
 
   const fileList = (
@@ -101,7 +107,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
             isComposerTop ? 'kite-composer-top-strip__btn' : 'changed-files-card__btn'
           }
           aria-expanded={open}
-          aria-label={open ? 'Collapse changed files' : 'Expand changed files'}
+          aria-label={open ? t('collapseChangedFilesAria') : t('expandChangedFilesAria')}
           onClick={() => setOpen((value) => !value)}
         >
           {isComposerTop && (
@@ -112,7 +118,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
               }`}
             />
           )}
-          <span>{open ? 'Collapse' : 'Expand'}</span>
+          <span>{open ? t('collapse') : t('expand')}</span>
         </button>
         <button
           type="button"
@@ -123,7 +129,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
           }
           onClick={onOpenTurnDiff}
         >
-          Open diff
+          {t('openDiff')}
         </button>
       </div>
     </header>

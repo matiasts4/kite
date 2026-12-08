@@ -1,4 +1,6 @@
 import { usageDetails } from './usageDetails';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 export function ThreadUsageCard({
   reported,
@@ -13,6 +15,7 @@ export function ThreadUsageCard({
   contextWindowTokens?: number;
   transcriptText?: string;
 }) {
+  const { t } = useMessages(chatComposerToolsMessages);
   const hasRecord = reported !== undefined
     || inputTokens !== undefined
     || outputTokens !== undefined
@@ -23,10 +26,10 @@ export function ThreadUsageCard({
   );
   if (!details) return null;
   return (
-    <section className="thread-usage-card rounded-card" aria-label="Thread usage">
-      <span>Input {details.inputTokens}</span>
-      <span>Output {details.outputTokens}</span>
-      <span>Context {details.contextWindowTokens}</span>
+    <section className="thread-usage-card rounded-card" aria-label={t('threadUsageAria')}>
+      <span>{t('usageInput', { count: details.inputTokens })}</span>
+      <span>{t('usageOutput', { count: details.outputTokens })}</span>
+      <span>{t('usageContext', { count: details.contextWindowTokens })}</span>
     </section>
   );
 }

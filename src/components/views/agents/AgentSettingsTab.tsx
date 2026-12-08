@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
-import type { AgentProfile, Workspace } from '../../../types';
+import { useMessages } from '../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
+import type { AgentProfile, ProactivePosture, Workspace } from '../../../types';
 import type { AvatarChoice } from '../../AgentAvatar';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AgentAvatarCustomizer } from './AgentAvatarCustomizer';
@@ -33,6 +35,32 @@ export const OFFICIAL_ENGINES: EngineMetaItem[] = TEAMMATE_ENGINE_IDS.map((id) =
 
 const NOTES_CAPS = [2200, 3500, 6000, 12000];
 
+const PROACTIVE_POSTURE_KEYS: ReadonlyArray<{
+  id: ProactivePosture;
+  labelKey: 'postureOnDemandLabel' | 'postureProactiveLabel' | 'postureAutonomousLabel';
+  hintKey: 'postureOnDemandHint' | 'postureProactiveHint' | 'postureAutonomousHint';
+  descKey: 'postureOnDemandDesc' | 'postureProactiveDesc' | 'postureAutonomousDesc';
+}> = [
+  {
+    id: 'on_demand',
+    labelKey: 'postureOnDemandLabel',
+    hintKey: 'postureOnDemandHint',
+    descKey: 'postureOnDemandDesc',
+  },
+  {
+    id: 'proactive',
+    labelKey: 'postureProactiveLabel',
+    hintKey: 'postureProactiveHint',
+    descKey: 'postureProactiveDesc',
+  },
+  {
+    id: 'autonomous',
+    labelKey: 'postureAutonomousLabel',
+    hintKey: 'postureAutonomousHint',
+    descKey: 'postureAutonomousDesc',
+  },
+];
+
 function formatCap(n: number): string {
   return n >= 1000 ? `${n / 1000}k` : String(n);
 }
@@ -45,6 +73,8 @@ export interface AgentSettingsDraft {
   reflectionMode: string;
   allowAgentScheduling: boolean;
   allowAgentMessaging: boolean;
+  proactivePosture?: ProactivePosture | null;
+  syncStarterRoutines?: boolean;
   defaultMode?: string | null;
   defaultPlan?: boolean;
   defaultModel?: string | null;
@@ -53,6 +83,7 @@ export interface AgentSettingsDraft {
   maxTurnsPerRun?: number | null;
   maxDurationSecs?: number | null;
   failoverEngines?: string[];
+  sensitivePathRules?: string[];
   avatar?: AvatarChoice | string | null;
   [key: string]: any;
 }
@@ -92,6 +123,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
   onOpenBundleModal,
   workspaces,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   const [saving, setSaving] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -99,6 +131,9 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
   const [initialEngine, setInitialEngine] = useState<string>(settingsDraft.engine || 'antigravity');
   const [readinessReport, setReadinessReport] = useState<DryRunEvalReport | null>(null);
   const [readinessLoading, setReadinessLoading] = useState<boolean>(false);
+  const [loadedPosture, setLoadedPosture] = useState<ProactivePosture | null>(null);
+  const [postureError, setPostureError] = useState<string | null>(null);
+  const postureRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const [customAvatar, setCustomAvatar] = useState<AvatarChoice | null>(() => {
     if (settingsDraft.avatar) {
@@ -171,6 +206,100 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
     }
   }, [resolvedAgentId, refreshReadinessScore]);
 
+  useEffect(() => {
+    if (!resolvedAgentId || settingsDraft.proactivePosture !== undefined) return;
+    let active = true;
+    invokeCommand<AgentProfile>('load_agent_profile', { agentId: resolvedAgentId })
+      .then((prof) => {
+        if (!active || !prof) return;
+        if (
+          prof.proactivePosture === 'on_demand' ||
+          prof.proactivePosture === 'proactive' ||
+          prof.proactivePosture === 'autonomous'
+        ) {
+          setLoadedPosture(prof.proactivePosture);
+        }
+      })
+      .catch((err) => {
+        console.warn('[AgentSettingsTab] Could not load proactive posture:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [resolvedAgentId, settingsDraft.proactivePosture]);
+
+  const proactivePostureOptions = useMemo(
+    () =>
+      PROACTIVE_POSTURE_KEYS.map((item) => ({
+        id: item.id,
+        label: t(item.labelKey),
+        hint: t(item.hintKey),
+        description: t(item.descKey),
+      })),
+    [t]
+  );
+
+  const currentPosture: ProactivePosture =
+    (settingsDraft.proactivePosture ?? loadedPosture ?? 'on_demand') as ProactivePosture;
+
+  const handleSelectPosture = async (nextPosture: ProactivePosture) => {
+    if (readOnly || saving) return;
+    const prevPosture = currentPosture;
+    setPostureError(null);
+    setLoadedPosture(nextPosture);
+    setSettingsDraft((prev: any) => ({
+      ...prev,
+      proactivePosture: nextPosture,
+      syncStarterRoutines: true,
+    }));
+    if (resolvedAgentId) {
+      try {
+        await invokeCommand('update_agent_profile', {
+          agentId: resolvedAgentId,
+          proactivePosture: nextPosture,
+          syncStarterRoutines: true,
+        });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('kite:agents-changed'));
+          window.dispatchEvent(new CustomEvent('kite:routines-changed'));
+        }
+      } catch (err: unknown) {
+        console.warn('[AgentSettingsTab] Failed to update proactive posture:', err);
+        setLoadedPosture(prevPosture);
+        setSettingsDraft((prev: any) => ({
+          ...prev,
+          proactivePosture: prevPosture,
+        }));
+        setPostureError(err instanceof Error ? err.message : t('postureUpdateFailed'));
+      }
+    } else {
+      setSettingsDirty(true);
+    }
+  };
+
+  const handlePostureKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (
+      e.key !== 'ArrowLeft' &&
+      e.key !== 'ArrowRight' &&
+      e.key !== 'ArrowUp' &&
+      e.key !== 'ArrowDown'
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+    const nextIndex =
+      (index + delta + proactivePostureOptions.length) %
+      proactivePostureOptions.length;
+    const nextOption = proactivePostureOptions[nextIndex];
+    if (!nextOption) return;
+    postureRadioRefs.current[nextIndex]?.focus();
+    void handleSelectPosture(nextOption.id);
+  };
+
   const effectiveId = resolvedAgentId || settingsDraft.name || 'agent-preview';
 
   const handleUpdateAvatar = (choice: AvatarChoice) => {
@@ -227,6 +356,8 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
           defaultMode: settingsDraft.defaultMode,
           defaultPlan: settingsDraft.defaultPlan ? 'true' : 'false',
           defaultModel: settingsDraft.defaultModel,
+          proactivePosture: currentPosture,
+          syncStarterRoutines: settingsDraft.syncStarterRoutines ?? true,
           defaultProviderOptions: settingsDraft.defaultProviderOptions ?? [],
           placeDisplayNames: settingsDraft.placeDisplayNames ?? [],
           disabledPluginIds: settingsDraft.disabledPluginIds ?? [],
@@ -234,6 +365,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
           maxTurnsPerRun: settingsDraft.maxTurnsPerRun ?? null,
           maxDurationSecs: settingsDraft.maxDurationSecs ?? null,
           failoverEngines: settingsDraft.failoverEngines ?? [],
+          sensitivePathRules: settingsDraft.sensitivePathRules ?? [],
         });
       }
       setInitialEngine(settingsDraft.engine);
@@ -258,7 +390,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
       window.dispatchEvent(new CustomEvent('kite:agent-deleted', { detail: { agentId: resolvedAgentId } }));
       window.dispatchEvent(new CustomEvent('kite:agents-changed'));
     } catch (err: unknown) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to delete agent profile.');
+      setDeleteError(err instanceof Error ? err.message : t('deleteProfileFailed'));
     } finally {
       setDeleting(false);
     }
@@ -339,7 +471,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
           {/* Name */}
           <section className="agent-setting-group">
             <label className="agent-setting-label" htmlFor="agent-settings-name">
-              Name
+              {t('settingsNameLabel')}
             </label>
             <input
               id="agent-settings-name"
@@ -352,7 +484,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                 setSettingsDraft((prev: any) => ({ ...prev, name: value }));
                 setSettingsDirty(true);
               }}
-              placeholder="X content expert"
+              placeholder={t('settingsNamePlaceholder')}
               disabled={readOnly || saving}
             />
           </section>
@@ -370,7 +502,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
 
           {/* Powered by */}
           <fieldset className="agent-setting-group">
-            <legend className="agent-setting-label">Powered by</legend>
+            <legend className="agent-setting-label">{t('settingsPoweredByLegend')}</legend>
             <div className="agent-settings__engine-grid">
               {settingsDraft.engine === 'terminal' ? (
                 <button
@@ -384,7 +516,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                   </span>
                   <span className="engine-chip__copy">
                     <strong>Terminal</strong>
-                    <small>Legacy profile</small>
+                    <small>{t('settingsLegacyProfile')}</small>
                   </span>
                   <CheckIcon size={12} className="engine-chip__check" />
                 </button>
@@ -418,15 +550,15 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
             </div>
             <p className="agent-setting-hint">
               {settingsDraft.engine === initialEngine
-                ? 'The engine that does the work. It decides how well tasks get executed, not what this agent is for.'
-                : 'Changing the engine starts this agent’s chats on a fresh session — transcripts stay, continuity doesn’t. Memory and skills carry over.'}
+                ? t('settingsEngineHintSame')
+                : t('settingsEngineHintChanged')}
             </p>
           </fieldset>
 
           {/* Brief */}
           <section className="agent-setting-group">
             <label className="agent-setting-label" htmlFor="agent-settings-brief">
-              Brief
+              {t('settingsBriefLabel')}
             </label>
             <textarea
               id="agent-settings-brief"
@@ -439,13 +571,59 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                 setSettingsDraft((prev: any) => ({ ...prev, purpose: value }));
                 setSettingsDirty(true);
               }}
-              placeholder="You write and schedule posts for our X account. Keep the brand voice: builders, ship, vibe coding…"
+              placeholder={t('settingsBriefPlaceholder')}
               disabled={readOnly || saving}
             />
             <p className="agent-setting-hint">
-              Leads the briefing on every turn — the job, the standards, the voice. Everything past this the agent learns on its own.
+              {t('settingsBriefHint')}
             </p>
           </section>
+
+          {/* Proactive Posture */}
+          <fieldset className="agent-setting-group">
+            <legend className="agent-setting-label">{t('postureLegend')}</legend>
+            <div
+              role="radiogroup"
+              aria-label={t('postureLegend')}
+              className="agent-settings__choice-row agent-settings__choice-row--three"
+              data-testid="settings-proactive-posture"
+            >
+              {proactivePostureOptions.map((opt, idx) => {
+                const isSelected = currentPosture === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    ref={(el) => {
+                      postureRadioRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    tabIndex={isSelected ? 0 : -1}
+                    disabled={readOnly || saving}
+                    data-testid={`proactive-posture-${opt.id}`}
+                    title={opt.description}
+                    onClick={() => void handleSelectPosture(opt.id)}
+                    onKeyDown={(e) => handlePostureKeyDown(e, idx)}
+                  >
+                    <strong>{opt.label}</strong>
+                    <small>{opt.hint}</small>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="agent-setting-hint">
+              {proactivePostureOptions.find((opt) => opt.id === currentPosture)?.description}
+              {currentPosture !== 'on_demand'
+                ? ` ${t('postureStarterSyncHint')}`
+                : ''}
+            </p>
+            {postureError ? (
+              <p className="agent-feedback agent-feedback--error" role="alert">
+                {postureError}
+              </p>
+            ) : null}
+          </fieldset>
 
           {/* Integrations & MCP Servers (By Provider & Agent) */}
           <AgentMcpSection
@@ -463,6 +641,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
             maxTurnsPerRun={settingsDraft.maxTurnsPerRun ?? null}
             maxDurationSecs={settingsDraft.maxDurationSecs ?? null}
             failoverEngines={settingsDraft.failoverEngines ?? []}
+            sensitivePathRules={settingsDraft.sensitivePathRules ?? []}
             readOnly={readOnly}
             saving={saving}
             onChangePolicy={(family, decision) => {
@@ -484,6 +663,10 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
               setSettingsDraft((prev: any) => ({ ...prev, failoverEngines: engines }));
               setSettingsDirty(true);
             }}
+            onChangeSensitivePathRules={(rules) => {
+              setSettingsDraft((prev: any) => ({ ...prev, sensitivePathRules: rules }));
+              setSettingsDirty(true);
+            }}
           />
 
           {/* New chats start with */}
@@ -497,7 +680,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
 
           {/* Notes cap */}
           <fieldset className="agent-setting-group">
-            <legend className="agent-setting-label">Notes cap</legend>
+            <legend className="agent-setting-label">{t('notesCapLegend')}</legend>
             <div className="agent-settings__choice-row">
               {NOTES_CAPS.map((cap) => {
                 const isPressed = (settingsDraft.memoryBudget ?? 2200) === cap;
@@ -512,20 +695,20 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                       setSettingsDirty(true);
                     }}
                   >
-                    <strong>{formatCap(cap)} chars</strong>
-                    {cap === 2200 ? <small>default</small> : null}
+                    <strong>{t('notesCapChars', { cap: formatCap(cap) })}</strong>
+                    {cap === 2200 ? <small>{t('defaultBadge')}</small> : null}
                   </button>
                 );
               })}
             </div>
             <p className="agent-setting-hint">
-              Hard limit for Notes. About you stays capped separately at 1.4k characters.
+              {t('notesCapHint')}
             </p>
           </fieldset>
 
           {/* Learn after a turn */}
           <fieldset className="agent-setting-group">
-            <legend className="agent-setting-label">Learn after a turn</legend>
+            <legend className="agent-setting-label">{t('reflectionLegend')}</legend>
             <div className="agent-settings__choice-row agent-settings__choice-row--three">
               {(['ask', 'auto', 'off'] as const).map((mode) => (
                 <button
@@ -538,32 +721,40 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                     setSettingsDirty(true);
                   }}
                 >
-                  <strong>{mode === 'ask' ? 'Ask' : mode === 'auto' ? 'Auto' : 'Off'}</strong>
-                  {mode === 'ask' ? <small>default</small> : null}
+                  <strong>
+                    {mode === 'ask'
+                      ? t('reflectionModeAsk')
+                      : mode === 'auto'
+                        ? t('reflectionModeAuto')
+                        : t('reflectionModeOff')}
+                  </strong>
+                  {mode === 'ask' ? <small>{t('defaultBadge')}</small> : null}
                 </button>
               ))}
             </div>
             <p className="agent-setting-hint">
-              Ask shows what it learned; Auto writes; Off skips the reflection pass.
+              {t('reflectionHint')}
             </p>
           </fieldset>
 
           {/* Routines */}
           <section className="agent-setting-group">
-            <h2 className="agent-setting-label">Routines</h2>
+            <h2 className="agent-setting-label">{t('routinesHeading')}</h2>
             <div className="ui-card agent-settings__rows">
               <div className="agent-settings__row">
                 <span className="agent-settings__row-copy">
-                  <strong>May create routines</strong>
+                  <strong>{t('mayCreateRoutinesLabel')}</strong>
                   <small>
-                    Lets {settingsDraft.name.trim() || 'this agent'} create and edit recurring jobs.
+                    {t('mayCreateRoutinesDesc', {
+                      name: settingsDraft.name.trim() || t('thisAgentFallback'),
+                    })}
                   </small>
                 </span>
                 <span className="agent-settings__control">
                   <button
                     type="button"
                     role="switch"
-                    aria-label="May create routines"
+                    aria-label={t('mayCreateRoutinesLabel')}
                     aria-checked={Boolean(settingsDraft.allowAgentScheduling)}
                     className="ui-switch"
                     disabled={readOnly || saving}
@@ -582,8 +773,8 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
 
               <div className="agent-settings__row">
                 <span className="agent-settings__row-copy">
-                  <strong>All routines</strong>
-                  <small>Turn on jobs your agents scheduled, add your own, or run one now.</small>
+                  <strong>{t('allRoutinesLabel')}</strong>
+                  <small>{t('allRoutinesDesc')}</small>
                 </span>
                 <span className="agent-settings__control">
                   <button
@@ -595,30 +786,32 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                     <span aria-hidden="true" className="action-button__icon">
                       <ClockIcon size={14} />
                     </span>
-                    Open Routines
+                    {t('openRoutinesBtn')}
                   </button>
                 </span>
               </div>
             </div>
-            <p className="agent-setting-hint">Jobs fire while the app is running.</p>
+            <p className="agent-setting-hint">{t('routinesHint')}</p>
           </section>
 
           {/* Teammates */}
           <section className="agent-setting-group">
-            <h2 className="agent-setting-label">Teammates</h2>
+            <h2 className="agent-setting-label">{t('teammatesHeading')}</h2>
             <div className="ui-card agent-settings__rows">
               <div className="agent-settings__row">
                 <span className="agent-settings__row-copy">
-                  <strong>May message teammates</strong>
+                  <strong>{t('mayMessageTeammatesLabel')}</strong>
                   <small>
-                    Lets {settingsDraft.name.trim() || 'this agent'} send agent mail — and take mail from other agents.
+                    {t('mayMessageTeammatesDesc', {
+                      name: settingsDraft.name.trim() || t('thisAgentFallback'),
+                    })}
                   </small>
                 </span>
                 <span className="agent-settings__control">
                   <button
                     type="button"
                     role="switch"
-                    aria-label="May message teammates"
+                    aria-label={t('mayMessageTeammatesLabel')}
                     aria-checked={Boolean(settingsDraft.allowAgentMessaging)}
                     className="ui-switch"
                     disabled={readOnly || saving}
@@ -636,16 +829,16 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
               </div>
             </div>
             <p className="agent-setting-hint">
-              When this is on, the agent can message your other agents and be messaged back. Both agents need it on.
+              {t('teammatesHint')}
             </p>
           </section>
 
           {/* Places */}
           <section className="agent-setting-group">
-            <h2 className="agent-setting-label">Places</h2>
-            <ul aria-label="Approved place names" className="ui-card agent-settings__places">
+            <h2 className="agent-setting-label">{t('placesHeading')}</h2>
+            <ul aria-label={t('placesApprovedAria')} className="ui-card agent-settings__places">
               {places.length === 0 ? (
-                <li className="agent-settings__place-empty">Home only</li>
+                <li className="agent-settings__place-empty">{t('placesEmptyHomeOnly')}</li>
               ) : (
                 places.map((p) => (
                   <li key={p} className="agent-settings__place-chip">
@@ -655,8 +848,8 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                       className="agent-settings__place-remove"
                       onClick={() => handleRemovePlace(p)}
                       disabled={readOnly || saving}
-                      title={`Remove ${p}`}
-                      aria-label={`Remove ${p}`}
+                      title={t('placesRemoveAria', { place: p })}
+                      aria-label={t('placesRemoveAria', { place: p })}
                     >
                       <CloseIcon size={11} />
                     </button>
@@ -669,8 +862,8 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                 type="text"
                 className="ui-field rounded-control text-row flex-1"
                 style={{ height: 'var(--vl-control-md, 32px)' }}
-                placeholder="Add folder or place name…"
-                aria-label="Add folder or place name"
+                placeholder={t('placesInputPlaceholder')}
+                aria-label={t('placesInputAria')}
                 value={newPlaceInput}
                 onChange={(e) => setNewPlaceInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -684,11 +877,11 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
               {workspaces && workspaces.length > 0 && (
                 <SelectMenu
                   variant="field"
-                  label="Add from workspace"
+                  label={t('placesWorkspaceSelectLabel')}
                   value=""
-                  triggerLabel="Add from workspace…"
+                  triggerLabel={t('placesWorkspaceSelectTrigger')}
                   rows={workspaces.map((w: any) => {
-                    const wsName = w.displayName || w.name || 'Workspace';
+                    const wsName = w.displayName || w.name || t('placesWorkspaceFallback');
                     return { id: wsName, title: wsName };
                   })}
                   disabled={readOnly || saving}
@@ -704,17 +897,17 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                 onClick={() => handleAddPlace()}
                 disabled={readOnly || saving || !newPlaceInput.trim()}
               >
-                Add
+                {t('add')}
               </button>
             </div>
             <p className="agent-setting-hint">
-              Folders beyond its home that new chats may write in. It always runs from its home and can read anywhere.
+              {t('placesHint')}
             </p>
           </section>
 
           {(onOpenDryRunEval || onOpenBundleModal || resolvedAgentId) ? (
             <section className="agent-setting-group">
-              <h2 className="agent-setting-label">Validation, Readiness &amp; Portable Bundles</h2>
+              <h2 className="agent-setting-label">{t('readinessHeading')}</h2>
               {readinessReport && typeof readinessReport.readinessScore === 'number' ? (
                 <div className="ui-card agent-readiness__card">
                   <div className="agent-readiness__header">
@@ -722,7 +915,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                       className="agent-readiness__score-pill"
                       data-strong={readinessReport.readinessScore >= 85 ? 'true' : 'false'}
                     >
-                      Readiness Score: {readinessReport.readinessScore}/100
+                      {t('readinessScorePill', { score: readinessReport.readinessScore })}
                     </span>
                     <button
                       type="button"
@@ -730,7 +923,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                       disabled={readinessLoading}
                       onClick={() => void refreshReadinessScore(resolvedAgentId)}
                     >
-                      {readinessLoading ? 'Checking…' : 'Refresh score'}
+                      {readinessLoading ? t('readinessChecking') : t('readinessRefreshScore')}
                     </button>
                   </div>
                   {Array.isArray(readinessReport.readinessPillars) &&
@@ -745,7 +938,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                           <div className="agent-readiness__pillar-top">
                             <strong>{pillar.label}</strong>
                             <span className="agent-readiness__pillar-status">
-                              {pillar.passed ? '✓ Passed' : 'Needs work'} ({pillar.score}/{pillar.maxScore})
+                              {pillar.passed ? t('readinessPassed') : t('readinessNeedsWork')} ({pillar.score}/{pillar.maxScore})
                             </span>
                           </div>
                           <span className="agent-knowledge__meta">{pillar.hint}</span>
@@ -762,7 +955,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                     className="secondary-button action-button--row"
                     onClick={onOpenDryRunEval}
                   >
-                    Dry-Run Eval Testbench
+                    {t('readinessDryRunBtn')}
                   </button>
                 ) : null}
                 {onOpenBundleModal ? (
@@ -771,33 +964,39 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                     className="secondary-button action-button--row"
                     onClick={onOpenBundleModal}
                   >
-                    Export / Import .kite-agent.json
+                    {t('readinessBundleBtn')}
                   </button>
                 ) : null}
               </div>
               <p className="agent-setting-hint">
-                Test charter + policy behavior safely in read-only dry-run mode or share stripped specialist bundles.
+                {t('readinessHint')}
               </p>
             </section>
           ) : null}
 
           {/* Delete */}
           <section className="agent-setting-group">
-            <h2 className="agent-setting-label">Delete</h2>
+            <h2 className="agent-setting-label">{t('deleteHeading')}</h2>
             <button
               type="button"
               className="secondary-button action-button--row agent-settings__delete"
               disabled={readOnly || saving || deleting}
               onClick={() => void handleDelete()}
-              title={`Delete ${settingsDraft.name || 'this agent'} and everything it learned`}
+              title={t('deleteAgentTitle', {
+                name: settingsDraft.name || t('thisAgentFallback'),
+              })}
             >
               <span aria-hidden="true" className="action-button__icon">
                 <TrashIcon size={14} />
               </span>
-              {deleting ? 'Waiting for confirmation…' : `Delete ${settingsDraft.name || 'Agent'}…`}
+              {deleting
+                ? t('deleteAgentWaiting')
+                : t('deleteAgentButton', {
+                    name: settingsDraft.name || t('deleteAgentFallback'),
+                  })}
             </button>
             <p className="agent-setting-hint">
-              Its chats, everything it remembered, and the skills it wrote go with it.
+              {t('deleteAgentHint')}
             </p>
           </section>
         </div>
@@ -805,14 +1004,14 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
 
       {settingsDirty ? (
         <footer className="agent-settings__footer">
-          <span>{readOnly ? 'Saved state is read-only.' : 'Unsaved changes.'}</span>
+          <span>{readOnly ? t('footerReadOnly') : t('footerUnsaved')}</span>
           <button
             type="button"
             className="secondary-button action-button--row"
             onClick={onRevertSettings}
             disabled={saving}
           >
-            Revert
+            {t('footerRevert')}
           </button>
           <button
             type="button"
@@ -821,7 +1020,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
             onClick={() => void handleSave()}
             disabled={readOnly || saving || !settingsDraft.name.trim()}
           >
-            {saving ? 'Saving…' : 'Save'}
+            {saving ? t('saving') : t('save')}
           </button>
         </footer>
       ) : null}

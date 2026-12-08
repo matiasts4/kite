@@ -115,6 +115,10 @@ export interface DraftExecutionStep {
   summaryEs?: string;
 }
 
+export type DeferredProposalAction =
+  | { kind: 'manage_routines'; action: Record<string, unknown> }
+  | { kind: 'manage_tasks'; action: Record<string, unknown> };
+
 export interface DraftTaskProposal {
   proposalId: string;
   status: 'drafting' | 'awaiting_confirmation' | 'executing' | 'confirmed' | 'cancelled';
@@ -132,6 +136,7 @@ export interface DraftTaskProposal {
   questionForUser?: string;
   contextRefs?: string[];
   steps?: DraftExecutionStep[];
+  deferredAction?: DeferredProposalAction;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -169,6 +174,8 @@ export interface VoiceTurnRecord {
 export interface VoiceSessionState {
   phase: VoiceSessionPhase;
   boundThreadId: string | null;
+  boundAgentId?: string | null;
+  boundAgentName?: string | null;
   activeSurface: VoiceSurface;
   micMuted: boolean;
   speakerMuted: boolean;
@@ -202,6 +209,14 @@ export type VoiceTextTurnExecutor = (
 
 export const MAX_VOICE_HISTORY_THREADS = 8;
 
+export interface VoiceSessionEndedInfo {
+  threadId: string | null;
+  turns: VoiceTurnRecord[];
+  activeTransport?: VoiceTransportKind;
+  activeRealtimeProvider?: RealtimeProviderId;
+  interimTranscript?: string;
+}
+
 class VoiceSessionStore {
   private state: VoiceSessionState = {
     phase: 'inactive',
@@ -230,10 +245,11 @@ class VoiceSessionStore {
 
   private turnsByThread: Record<string, VoiceTurnRecord[]> = {};
   private voiceTurnsLruOrder: string[] = [];
+  private seededThreadTextById = new Map<string, ProviderMessage[]>();
   private pendingDisambiguationByScope: Record<string, PendingDisambiguationState> = {};
   private draftProposalByScope: Record<string, DraftTaskProposal> = {};
   private textTurnExecutor: VoiceTextTurnExecutor | null = null;
-  private onSessionEndedListeners = new Set<(info: { threadId: string | null; turns: VoiceTurnRecord[] }) => void>();
+  private onSessionEndedListeners = new Set<(info: VoiceSessionEndedInfo) => void>();
 
   private listeners = new Set<() => void>();
   private audioLevelListeners = new Set<() => void>();
@@ -290,12 +306,39 @@ class VoiceSessionStore {
     });
   }
 
-  startSession(threadId?: string | null, surface: VoiceSurface = 'orb') {
+  startSession(
+    threadId?: string | null,
+    surface: VoiceSurface = 'orb',
+    opts?: { agentId?: string | null; agentName?: string | null }
+  ) {
     if (this.state.phase === 'active' || this.state.phase === 'starting') {
-      if (threadId !== undefined && threadId !== this.state.boundThreadId) {
+      const nextThread = threadId !== undefined ? threadId : this.state.boundThreadId;
+      const threadChanged = threadId !== undefined && threadId !== this.state.boundThreadId;
+      const nextAgentId =
+        opts?.agentId !== undefined
+          ? opts.agentId
+          : threadChanged
+            ? null
+            : this.state.boundAgentId;
+      const nextAgentName =
+        opts?.agentName !== undefined
+          ? opts.agentName
+          : opts?.agentId !== undefined
+            ? null
+            : threadChanged
+              ? null
+              : this.state.boundAgentName;
+      if (
+        nextThread !== this.state.boundThreadId ||
+        surface !== this.state.activeSurface ||
+        nextAgentId !== this.state.boundAgentId ||
+        nextAgentName !== this.state.boundAgentName
+      ) {
         this.state = {
           ...this.state,
-          boundThreadId: threadId,
+          boundThreadId: nextThread,
+          boundAgentId: nextAgentId ?? null,
+          boundAgentName: nextAgentName ?? null,
           activeSurface: surface,
         };
         this.notify();
@@ -310,6 +353,8 @@ class VoiceSessionStore {
       ...this.state,
       phase: 'starting',
       boundThreadId: threadId ?? null,
+      boundAgentId: opts?.agentId ?? null,
+      boundAgentName: opts?.agentName ?? null,
       activeSurface: surface,
       isPausedForDictation: false,
       activeTurnStage: undefined,
@@ -341,6 +386,9 @@ class VoiceSessionStore {
 
     const closingThreadId = this.state.boundThreadId;
     const closingTurns = closingThreadId ? this.getThreadVoiceTurns(closingThreadId) : [];
+    const closingTransport = this.state.activeTransport;
+    const closingRealtimeProvider = this.state.activeRealtimeProvider;
+    const closingInterimTranscript = this.state.interimTranscript;
 
     this.state = {
       ...this.state,
@@ -351,10 +399,14 @@ class VoiceSessionStore {
     this.nextTeleprompterSeq = 1;
     this.rawUserTeleprompterBySeq.clear();
     this.pendingEarlyAudioSpans = [];
+    this.draftProposalByScope = {};
+    this.pendingDisambiguationByScope = {};
     this.state = {
       ...this.state,
       phase: 'inactive',
       boundThreadId: null,
+      boundAgentId: null,
+      boundAgentName: null,
       activeSurface: 'orb',
       isPausedForDictation: false,
       liveAudioLevel: 0,
@@ -371,29 +423,39 @@ class VoiceSessionStore {
       isSpeaking: false,
       micFlatlined: false,
       interimTranscript: '',
+      draftProposal: null,
+      handsFreeReplyUntilMs: undefined,
     };
     this.notify();
     this.notifyAudioLevels();
 
     for (const cb of this.onSessionEndedListeners) {
       try {
-        cb({ threadId: closingThreadId, turns: closingTurns });
+        cb({
+          threadId: closingThreadId,
+          turns: closingTurns,
+          activeTransport: closingTransport,
+          activeRealtimeProvider: closingRealtimeProvider,
+          interimTranscript: closingInterimTranscript,
+        });
       } catch {}
     }
   }
 
-  onSessionEnded(
-    listener: (info: { threadId: string | null; turns: VoiceTurnRecord[] }) => void
-  ): () => void {
+  onSessionEnded(listener: (info: VoiceSessionEndedInfo) => void): () => void {
     this.onSessionEndedListeners.add(listener);
     return () => this.onSessionEndedListeners.delete(listener);
   }
 
-  toggleSession(threadId?: string | null, surface: VoiceSurface = 'orb') {
+  toggleSession(
+    threadId?: string | null,
+    surface: VoiceSurface = 'orb',
+    opts?: { agentId?: string | null; agentName?: string | null }
+  ) {
     if (this.state.phase === 'active' || this.state.phase === 'starting') {
       this.stopSession();
     } else {
-      this.startSession(threadId, surface);
+      this.startSession(threadId, surface, opts);
     }
   }
 
@@ -1157,6 +1219,13 @@ class VoiceSessionStore {
       this.draftProposalByScope[newThreadId] = this.draftProposalByScope[oldThreadId];
       delete this.draftProposalByScope[oldThreadId];
     }
+    if (this.seededThreadTextById.has(oldThreadId)) {
+      const seededOld = this.seededThreadTextById.get(oldThreadId) || [];
+      this.seededThreadTextById.delete(oldThreadId);
+      if (seededOld.length > 0 && !this.seededThreadTextById.has(newThreadId)) {
+        this.seededThreadTextById.set(newThreadId, seededOld);
+      }
+    }
     const rebindBound = this.state.boundThreadId === oldThreadId;
     if (rebindBound || oldTurns.length > 0) {
       this.state = {
@@ -1351,13 +1420,33 @@ class VoiceSessionStore {
     return typeof this.state.handsFreeReplyUntilMs === 'number' && this.state.handsFreeReplyUntilMs > nowMs;
   }
 
+  seedThreadTextHistory(threadId: string, messages: ProviderMessage[]) {
+    if (!threadId) return;
+    const normalized = (messages || [])
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim().length > 0)
+      .map((m) => ({ role: m.role, content: m.content.trim() }))
+      .slice(-16);
+    this.seededThreadTextById.delete(threadId);
+    if (normalized.length > 0) {
+      this.seededThreadTextById.set(threadId, normalized);
+      while (this.seededThreadTextById.size > MAX_VOICE_HISTORY_THREADS) {
+        const oldest = this.seededThreadTextById.keys().next().value;
+        if (!oldest) break;
+        this.seededThreadTextById.delete(oldest);
+      }
+    }
+  }
+
   getConversationHistory(threadId?: string | null, maxTurns: number = 8): ProviderMessage[] {
     const targetId = threadId ?? this.state.boundThreadId;
     if (!targetId) return [];
+    const limit = Math.max(1, maxTurns);
     const turns = this.getThreadVoiceTurns(targetId);
-    if (turns.length === 0) return [];
+    const seeded = this.seededThreadTextById.get(targetId) || [];
+    if (turns.length === 0 && seeded.length === 0) return [];
 
-    const recent = [...turns]
+    const voiceMessages: ProviderMessage[] = [];
+    const recentVoice = [...turns]
       .sort((a, b) => a.createdAt - b.createdAt)
       .filter((t) => {
         const prompt = (t.userPrompt || '').trim();
@@ -1365,34 +1454,66 @@ class VoiceSessionStore {
         if (!prompt && !t.isProactiveReport) return false;
         return true;
       })
-      .slice(-Math.max(1, maxTurns));
+      .slice(-limit);
 
-    const messages: ProviderMessage[] = [];
-    for (const turn of recent) {
+    for (const turn of recentVoice) {
       const reply = (turn.reply || '').trim();
       // Skip in-flight optimistic user bubbles (no reply yet) so the current turn is never duplicated in history.
       if (!reply) continue;
       if (turn.isProactiveReport && !(turn.userPrompt || '').trim()) {
         // Merge proactive assistant reports onto the preceding assistant message to preserve
         // strict user/assistant alternation across all LLM providers (and avoid orphan leading assistant turns).
-        const prev = messages[messages.length - 1];
+        const prev = voiceMessages[voiceMessages.length - 1];
         if (prev && prev.role === 'assistant') {
           prev.content = `${prev.content}\n\n[Reporte automático]: ${reply}`;
         }
         continue;
       }
-      messages.push({ role: 'user', content: turn.userPrompt });
-      messages.push({
+      voiceMessages.push({ role: 'user', content: turn.userPrompt });
+      voiceMessages.push({
         role: 'assistant',
         content: turn.interrupted ? `${reply} [respuesta interrumpida por el usuario]` : reply,
       });
     }
-    return messages;
+
+    if (seeded.length === 0) {
+      return voiceMessages;
+    }
+
+    const voiceKeys = new Set(
+      voiceMessages.map((m) => `${m.role}:${m.content.trim().toLowerCase()}`)
+    );
+    const combinedRaw: ProviderMessage[] = [];
+    for (const m of seeded) {
+      const key = `${m.role}:${m.content.trim().toLowerCase()}`;
+      if (voiceKeys.has(key)) continue;
+      combinedRaw.push({ role: m.role, content: m.content });
+    }
+    combinedRaw.push(...voiceMessages);
+
+    // Enforce strict user/assistant alternation and strip orphan leading assistant messages.
+    const alternating: ProviderMessage[] = [];
+    for (const msg of combinedRaw) {
+      if (alternating.length === 0 && msg.role === 'assistant') continue;
+      const prev = alternating[alternating.length - 1];
+      if (prev && prev.role === msg.role) {
+        prev.content = `${prev.content}\n\n${msg.content}`;
+      } else {
+        alternating.push({ ...msg });
+      }
+    }
+
+    let sliced = alternating.slice(-(limit * 2));
+    if (sliced.length > 0 && sliced[0].role === 'assistant') {
+      sliced = sliced.slice(1);
+    }
+    return sliced;
   }
 
   clearThreadVoiceTurns(threadId: string) {
     if (!threadId) return;
     delete this.turnsByThread[threadId];
+    this.seededThreadTextById.delete(threadId);
     this.voiceTurnsLruOrder = this.voiceTurnsLruOrder.filter((id) => id !== threadId);
     clearSessionWorkingContext(threadId);
     try {
@@ -1411,9 +1532,18 @@ class VoiceSessionStore {
 export const voiceSessionStore = new VoiceSessionStore();
 
 export function useVoiceSession(): VoiceSessionState & {
-  startSession: (threadId?: string | null, surface?: VoiceSurface) => void;
+  startSession: (
+    threadId?: string | null,
+    surface?: VoiceSurface,
+    opts?: { agentId?: string | null; agentName?: string | null }
+  ) => void;
   stopSession: () => void;
-  toggleSession: (threadId?: string | null, surface?: VoiceSurface) => void;
+  toggleSession: (
+    threadId?: string | null,
+    surface?: VoiceSurface,
+    opts?: { agentId?: string | null; agentName?: string | null }
+  ) => void;
+  seedThreadTextHistory: (threadId: string, messages: ProviderMessage[]) => void;
   toggleMicMuted: () => void;
   setMicMuted: (muted: boolean) => void;
   toggleSpeakerMuted: () => void;
@@ -1470,9 +1600,10 @@ export function useVoiceSession(): VoiceSessionState & {
 
   return {
     ...snapshot,
-    startSession: (threadId, surface) => voiceSessionStore.startSession(threadId, surface),
+    startSession: (threadId, surface, opts) => voiceSessionStore.startSession(threadId, surface, opts),
     stopSession: () => voiceSessionStore.stopSession(),
-    toggleSession: (threadId, surface) => voiceSessionStore.toggleSession(threadId, surface),
+    toggleSession: (threadId, surface, opts) => voiceSessionStore.toggleSession(threadId, surface, opts),
+    seedThreadTextHistory: (threadId, messages) => voiceSessionStore.seedThreadTextHistory(threadId, messages),
     toggleMicMuted: () => voiceSessionStore.toggleMicMuted(),
     setMicMuted: (muted) => voiceSessionStore.setMicMuted(muted),
     toggleSpeakerMuted: () => voiceSessionStore.toggleSpeakerMuted(),

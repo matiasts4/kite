@@ -28,11 +28,16 @@ import {
   subscribeLiveChatProviders,
 } from '../driverDeclaration';
 import {
-  catalogEmptyMessage,
-  providerStatusBadgeLabel,
   type CatalogEmptyKind,
+  type CatalogEmptyVersionContext,
 } from '../catalogEmptyState';
 import { type ChatProviderDescriptor } from '../../../../lib/ipc/chat';
+import type { MessageParams } from '../../../../lib/i18n/core';
+import { useMessages } from '../../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../../lib/i18n/messages/chatComposerTools';
 import { DriverDeclaration, DriverChoice, DriverModelChoice } from '../../../../lib/session/types';
 import { BrandLogo } from '../../agents/engineMetadata';
 import { SearchIcon, CheckIcon, PlusIcon } from '../ChatIcons';
@@ -141,8 +146,68 @@ function saveFavorites(favs: FavoriteModelEntry[]) {
   }
 }
 
-function getModelBadge(model: DriverChoice): string | null {
-  if (model.id === AUTOMATIC_MODEL_ID) return 'Default';
+const EFFORT_LABEL_KEYS: Record<string, ChatComposerToolsKey> = {
+  none: 'effortOff',
+  minimal: 'effortMinimal',
+  low: 'effortLow',
+  medium: 'effortMedium',
+  high: 'effortHigh',
+  xhigh: 'effortVeryHigh',
+  'extra-high': 'effortVeryHigh',
+  'very-high': 'effortVeryHigh',
+  max: 'effortMax',
+  ultra: 'effortUltra',
+};
+
+const EFFORT_DETAIL_KEYS: Record<string, ChatComposerToolsKey> = {
+  none: 'effortDetailOff',
+  minimal: 'effortDetailMinimal',
+  low: 'effortDetailLow',
+  medium: 'effortDetailMedium',
+  high: 'effortDetailHigh',
+  xhigh: 'effortDetailVeryHigh',
+  'extra-high': 'effortDetailVeryHigh',
+  'very-high': 'effortDetailVeryHigh',
+  max: 'effortDetailMax',
+  ultra: 'effortDetailUltra',
+};
+
+function localizeCatalogEmpty(
+  kind: CatalogEmptyKind,
+  provider: string,
+  t: (key: ChatComposerToolsKey, params?: MessageParams) => string,
+  version?: CatalogEmptyVersionContext | null
+): string {
+  if (kind === 'missing-binary') return t('catalogMissingBinaryMsg');
+  if (kind === 'too-old') {
+    const label = provider.trim() || t('catalogTooOldDefaultProvider');
+    const min = version?.minVersion?.trim() || '';
+    const detected = version?.detectedVersion?.trim() || '';
+    if (detected && min) return t('catalogTooOldBoth', { provider: label, detected, min });
+    if (min) return t('catalogTooOldMin', { provider: label, min });
+    if (detected) return t('catalogTooOldDetected', { provider: label, detected });
+    return t('catalogTooOldGeneric', { provider: label });
+  }
+  if (kind === 'signed-out') return t('catalogSignedOutMsg');
+  if (kind === 'loading') return t('catalogLoadingMsg');
+  return t('catalogEmptyMsg');
+}
+
+function localizeProviderStatusBadge(
+  status: 'ready' | 'missing-binary' | 'too-old' | 'signed-out' | null | undefined,
+  t: (key: ChatComposerToolsKey) => string
+): string | null {
+  if (status === 'missing-binary') return t('providerStatusMissingBinary');
+  if (status === 'too-old') return t('providerStatusTooOld');
+  if (status === 'signed-out') return t('providerStatusSignedOut');
+  return null;
+}
+
+function getModelBadge(
+  model: DriverChoice,
+  t: (key: ChatComposerToolsKey) => string
+): string | null {
+  if (model.id === AUTOMATIC_MODEL_ID) return t('modelBadgeDefault');
   const label = model.label.toLowerCase();
   const id = model.id.toLowerCase();
   if (
@@ -151,10 +216,10 @@ function getModelBadge(model: DriverChoice): string | null {
     /\bmini\b/.test(label) ||
     label.includes('speed')
   ) {
-    return 'Fast';
+    return t('modelBadgeFast');
   }
   if (label.includes('opus') || label.includes('max') || id.includes('opus') || id.includes('deepseek-r1')) {
-    return 'Max';
+    return t('modelBadgeMax');
   }
   return null;
 }
@@ -233,6 +298,23 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   onChangeEffort,
   onChangeOrchestrator,
 }) => {
+  const { locale, t } = useMessages(chatComposerToolsMessages);
+  const localizeEffortLabel = useCallback(
+    (effortId: string, fallback?: string) => {
+      const lower = effortId.toLowerCase();
+      const key = EFFORT_LABEL_KEYS[lower];
+      return key ? t(key) : EFFORT_LABELS[lower] || fallback || effortId;
+    },
+    [t]
+  );
+  const localizeEffortDetail = useCallback(
+    (effortId: string, fallback?: string) => {
+      const lower = effortId.toLowerCase();
+      const key = EFFORT_DETAIL_KEYS[lower];
+      return key ? t(key) : EFFORT_DETAILS[lower] || fallback || '';
+    },
+    [t]
+  );
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeRailTab, setActiveRailTab] = useState<'favorites' | ChatProvider>(provider);
@@ -432,7 +514,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   const currentModelOption = models.find((m: DriverChoice) => m.id === currentModelId);
   const currentModelName =
     !model || model === AUTOMATIC_MODEL_ID
-      ? 'Automatic'
+      ? t('automatic')
       : currentModelOption?.label || model;
   const modelTriggerLabel = currentModelName.replace(/^Claude /u, '');
 
@@ -445,13 +527,14 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   const effectiveEffortStep =
     effortSteps.find((s) => s.id.toLowerCase() === effectiveEffortId.toLowerCase()) ||
     effortSteps[0];
-  const effectiveEffortLabel =
-    EFFORT_LABELS[effectiveEffortId.toLowerCase()] ||
-    effectiveEffortStep?.label ||
-    effectiveEffortId;
+  const effectiveEffortLabel = localizeEffortLabel(
+    effectiveEffortId,
+    effectiveEffortStep?.label
+  );
   const standardEffortGlyph = resolveEffortGlyph(
     effortSteps.map((s) => s.id),
-    effectiveEffortId
+    effectiveEffortId,
+    locale
   );
 
   const orchestratorConfig = declaration.orchestrator ?? null;
@@ -488,10 +571,10 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
     [executorSelection, orchestratorConfig]
   );
   const plannerEffortLabel = plannerSelection
-    ? EFFORT_LABELS[plannerSelection.effort.toLowerCase()] || plannerSelection.effort
+    ? localizeEffortLabel(plannerSelection.effort)
     : '';
   const executorEffortLabel = executorSelection
-    ? EFFORT_LABELS[executorSelection.effort.toLowerCase()] || executorSelection.effort
+    ? localizeEffortLabel(executorSelection.effort)
     : '';
   const plannerEffortResolved = resolveEffortChoicesForModel(plannerModelChoice);
   const plannerEffortSteps =
@@ -500,7 +583,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
       : DEFAULT_EFFORT_CHOICES;
   const plannerEffortGlyph = resolveEffortGlyph(
     plannerEffortSteps.map((s) => s.id),
-    plannerSelection?.effort ?? plannerEffortResolved?.defaultEffort ?? 'medium'
+    plannerSelection?.effort ?? plannerEffortResolved?.defaultEffort ?? 'medium',
+    locale
   );
   const executorEffortResolved = resolveEffortChoicesForModel(executorModelChoice);
   const executorEffortSteps =
@@ -509,7 +593,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
       : DEFAULT_EFFORT_CHOICES;
   const executorEffortGlyph = resolveEffortGlyph(
     executorEffortSteps.map((s) => s.id),
-    executorSelection?.effort ?? executorEffortResolved?.defaultEffort ?? 'medium'
+    executorSelection?.effort ?? executorEffortResolved?.defaultEffort ?? 'medium',
+    locale
   );
 
   const activeRoleChoices =
@@ -534,19 +619,23 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
     activeRoleEffortResolved?.defaultEffort ||
     activeRoleEffortSteps[0]?.id ||
     'medium';
-  const activeRoleEffortLabel =
-    EFFORT_LABELS[activeRoleEffortId.toLowerCase()] || activeRoleEffortId;
+  const activeRoleEffortLabel = localizeEffortLabel(activeRoleEffortId);
   const activeRoleEffortGlyph = resolveEffortGlyph(
     activeRoleEffortSteps.map((s) => s.id),
-    activeRoleEffortId
+    activeRoleEffortId,
+    locale
   );
-  const effectiveEffortDetail =
-    EFFORT_DETAILS[effectiveEffortId.toLowerCase()] || effectiveEffortStep?.detail || '';
+  const effectiveEffortDetail = localizeEffortDetail(
+    effectiveEffortId,
+    effectiveEffortStep?.detail
+  );
   const activeRoleEffortStep = activeRoleEffortSteps.find(
     (s) => s.id.toLowerCase() === activeRoleEffortId.toLowerCase()
   );
-  const activeRoleEffortDetail =
-    EFFORT_DETAILS[activeRoleEffortId.toLowerCase()] || activeRoleEffortStep?.detail || '';
+  const activeRoleEffortDetail = localizeEffortDetail(
+    activeRoleEffortId,
+    activeRoleEffortStep?.detail
+  );
 
   const selectOrchestratorRoleModel = (choice: DriverModelChoice) => {
     if (!onChangeOrchestrator) return;
@@ -632,6 +721,11 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
       if (models.length > 1 || activeMetaModels.length === 0) {
         list = models.map((m) => ({
           ...m,
+          label: m.id === AUTOMATIC_MODEL_ID && m.label === 'Automatic' ? t('automatic') : m.label,
+          detail:
+            m.id === AUTOMATIC_MODEL_ID && m.detail === 'The connected program chooses.'
+              ? t('automaticDetail')
+              : m.detail,
           itemProvider: provider,
         }));
       } else {
@@ -648,7 +742,19 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
             itemProvider: provider,
           }));
         list = [
-          ...(autoRow ? [{ ...autoRow, itemProvider: provider }] : []),
+          ...(autoRow
+            ? [
+                {
+                  ...autoRow,
+                  label: autoRow.label === 'Automatic' ? t('automatic') : autoRow.label,
+                  detail:
+                    autoRow.detail === 'The connected program chooses.'
+                      ? t('automaticDetail')
+                      : autoRow.detail,
+                  itemProvider: provider,
+                },
+              ]
+            : []),
           ...mappedLive,
         ];
       }
@@ -657,8 +763,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
       list = [
         {
           id: AUTOMATIC_MODEL_ID,
-          label: 'Automatic',
-          detail: 'The connected program chooses.',
+          label: t('automatic'),
+          detail: t('automaticDetail'),
           supportsEffort: false,
           itemProvider: activeRailTab,
         },
@@ -687,7 +793,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
         m.id.toLowerCase().includes(q) ||
         (m.detail && m.detail.toLowerCase().includes(q))
     );
-  }, [activeRailTab, favorites, mergedCatalog, models, provider, searchQuery]);
+  }, [activeRailTab, favorites, mergedCatalog, models, provider, searchQuery, t]);
 
   const handleSelectModelRow = (item: DisplayedModelItem) => {
     const targetProv = item.itemProvider || provider;
@@ -722,12 +828,13 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               catalogState === 'signed-out')
           ? catalogState
           : null;
-  const activeTabStatusBadge = providerStatusBadgeLabel(
+  const activeTabStatusBadge = localizeProviderStatusBadge(
     effectiveStatusKind === 'missing-binary' ||
       effectiveStatusKind === 'too-old' ||
       effectiveStatusKind === 'signed-out'
       ? effectiveStatusKind
-      : null
+      : null,
+    t
   );
 
   return (
@@ -736,19 +843,32 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
       <ComposerControl
         ref={triggerRef}
         role="combobox"
-        aria-label="Model"
+        aria-label={t('modelAria')}
         aria-expanded={isOpen}
         className="kite-composer-model-trigger"
         title={
           showOrchestratorRoles && plannerModelChoice && executorModelChoice
-            ? `${currentModelName} — Planner: ${plannerModelChoice.label} (${plannerEffortLabel}) · Executor: ${executorModelChoice.label} (${executorEffortLabel})`
+            ? t('modelOrchestratorSummaryTitle', {
+                model: currentModelName,
+                planner: plannerModelChoice.label,
+                plannerEffort: plannerEffortLabel,
+                executor: executorModelChoice.label,
+                executorEffort: executorEffortLabel,
+              })
             : selectedQuotaExhausted
-            ? `${currentModelName} — Model quota exhausted (0%: ${selectedQuotaWindow?.name || 'quota limit'})`
+            ? t('modelQuotaExhaustedTitle', {
+                model: currentModelName,
+                window: selectedQuotaWindow?.name || t('quotaLimitFallback'),
+              })
             : selectedQuotaLow && selectedQuotaPct !== null
-            ? `${currentModelName} — Low quota (${selectedQuotaPct}%: ${selectedQuotaWindow?.name || 'quota limit'})`
+            ? t('modelQuotaLowTitle', {
+                model: currentModelName,
+                pct: selectedQuotaPct,
+                window: selectedQuotaWindow?.name || t('quotaLimitFallback'),
+              })
             : showStandardEffort && model && model !== AUTOMATIC_MODEL_ID
             ? `${currentModelName} (${effectiveEffortLabel})`
-            : modelReason || `Model: ${currentModelName}`
+            : modelReason || t('modelTitlePrefix', { model: currentModelName })
         }
         disabled={disabled}
         data-state={isOpen ? 'open' : 'closed'}
@@ -822,7 +942,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
           <div
             ref={panelRef}
             role="dialog"
-            aria-label="Select model and provider"
+            aria-label={t('selectModelAndProviderAria')}
             className={`kite-floating-card kite-model-picker-card${showOrchestratorRoles ? ' kite-model-picker-card--orchestrator' : ''}`}
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
@@ -831,8 +951,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               {/* Favorites Star Tab */}
               <button
                 type="button"
-                title="Favorite Models"
-                aria-label="Favorite Models"
+                title={t('favoriteModels')}
+                aria-label={t('favoriteModels')}
                 onClick={() => setActiveRailTab('favorites')}
                 className={`kite-model-rail-btn ${
                   activeRailTab === 'favorites' ? 'kite-model-rail-btn--active' : ''
@@ -857,7 +977,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                       catalogState === 'signed-out')
                       ? catalogState
                       : undefined);
-                  const railBadge = providerStatusBadgeLabel(railStatus);
+                  const railBadge = localizeProviderStatusBadge(railStatus, t);
                   return (
                     <button
                       key={p.id}
@@ -905,8 +1025,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               <span className="kite-model-rail-divider" aria-hidden="true" />
               <button
                 type="button"
-                title="Add or connect provider"
-                aria-label="Add provider"
+                title={t('addOrConnectProvider')}
+                aria-label={t('addProvider')}
                 data-testid="model-picker-add-provider"
                 onClick={() => {
                   setIsOpen(false);
@@ -932,8 +1052,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search models..."
-                  aria-label="Search models"
+                  placeholder={t('searchModelsPlaceholder')}
+                  aria-label={t('searchModelsAria')}
                   className="kite-model-search-input"
                 />
               </div>
@@ -942,8 +1062,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               <div className="kite-model-section-header">
                 <span>
                   {activeRailTab === 'favorites'
-                    ? 'Favorite Models'
-                    : `${activeTabProviderRow.label} Models`}
+                    ? t('favoriteModels')
+                    : t('providerModelsTitle', { provider: activeTabProviderRow.label })}
                 </span>
                 {activeRailTab !== 'favorites' &&
                   (activeTabProviderRow.detail || activeTabStatusBadge) && (
@@ -982,7 +1102,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                         : 'var(--warning-text)',
                   }}
                 >
-                  {catalogEmptyMessage(effectiveStatusKind, activeTabProviderRow.label, {
+                  {localizeCatalogEmpty(effectiveStatusKind, activeTabProviderRow.label, t, {
                     minVersion: activeTabEntry?.minVersion,
                     detectedVersion: activeTabEntry?.detectedVersion,
                   })}
@@ -992,7 +1112,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               {/* Model Options List */}
               <div
                 role="listbox"
-                aria-label={`${activeTabProviderRow.label} Models`}
+                aria-label={t('providerModelsTitle', { provider: activeTabProviderRow.label })}
                 className="kite-model-list"
               >
                 {displayedModels.length > 0 ? (
@@ -1000,7 +1120,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                     const itemProv = item.itemProvider || provider;
                     const isSelected = itemProv === provider && item.id === currentModelId;
                     const favored = isFavorite(itemProv, item.id);
-                    const badge = getModelBadge(item);
+                    const badge = getModelBadge(item, t);
                     const itemProviderEntry = mergedCatalog[itemProv] ?? PROVIDER_CATALOG[itemProv];
                     const itemProviderRow =
                       providers.find((row) => row.id === itemProv) ?? {
@@ -1078,8 +1198,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                               type="button"
                               aria-label={
                                 favored
-                                  ? `Unfavorite ${item.label}`
-                                  : `Favorite ${item.label}`
+                                  ? t('unfavoriteModelAria', { label: item.label })
+                                  : t('favoriteModelAria', { label: item.label })
                               }
                               onClick={(e) =>
                                 toggleFavorite(e, itemProv, item.id, item.label, item.detail)
@@ -1098,12 +1218,13 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                 ) : (
                   <div className="kite-model-empty-state">
                     {searchQuery.trim()
-                      ? `No models match "${searchQuery}"`
+                      ? t('noModelsMatch', { query: searchQuery })
                       : activeRailTab === 'favorites'
-                      ? 'No favorite models saved yet. Click the star on any model to save it here.'
-                      : catalogEmptyMessage(
+                      ? t('noFavoritesYet')
+                      : localizeCatalogEmpty(
                           effectiveStatusKind ?? catalogState ?? 'empty',
                           activeTabProviderRow.label,
+                          t,
                           {
                             minVersion: activeTabEntry?.minVersion,
                             detectedVersion: activeTabEntry?.detectedVersion,
@@ -1119,14 +1240,14 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   data-testid="model-picker-orchestrator-section"
                 >
                   <div className="kite-model-thinking-header">
-                    <span className="kite-model-thinking-title">Orchestrator roles</span>
-                    <span className="kite-model-thinking-subtitle">Plan → Execute</span>
+                    <span className="kite-model-thinking-title">{t('orchestratorRoles')}</span>
+                    <span className="kite-model-thinking-subtitle">{t('planToExecute')}</span>
                   </div>
 
                   <div
                     className="kite-model-orch-tabs"
                     role="tablist"
-                    aria-label="Orchestrator role"
+                    aria-label={t('orchestratorRoleAria')}
                   >
                     <button
                       type="button"
@@ -1139,7 +1260,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                       onClick={() => setActiveOrchestratorRole('planner')}
                     >
                       <span className="kite-model-orch-tab-head">
-                        <span className="kite-model-orch-tab-role">Planner</span>
+                        <span className="kite-model-orch-tab-role">{t('plannerRole')}</span>
                         <EffortBarsSvg
                           heights={plannerEffortGlyph.heights}
                           filledUntil={plannerEffortGlyph.filledUntil}
@@ -1163,7 +1284,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                       onClick={() => setActiveOrchestratorRole('executor')}
                     >
                       <span className="kite-model-orch-tab-head">
-                        <span className="kite-model-orch-tab-role">Executor</span>
+                        <span className="kite-model-orch-tab-role">{t('executorRole')}</span>
                         <EffortBarsSvg
                           heights={executorEffortGlyph.heights}
                           filledUntil={executorEffortGlyph.filledUntil}
@@ -1180,7 +1301,11 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   <div
                     className="kite-model-orch-models"
                     role="listbox"
-                    aria-label={`${activeOrchestratorRole === 'planner' ? 'Planner' : 'Executor'} models`}
+                    aria-label={
+                      activeOrchestratorRole === 'planner'
+                        ? t('plannerModelsAria')
+                        : t('executorModelsAria')
+                    }
                   >
                     {activeRoleChoices.map((choice) => {
                       const selected =
@@ -1210,7 +1335,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                         filledUntil={activeRoleEffortGlyph.filledUntil}
                         height={12}
                       />
-                      <span className="kite-model-thinking-sublabel">Thinking</span>
+                      <span className="kite-model-thinking-sublabel">{t('thinking')}</span>
                     </span>
                     <span className="kite-model-thinking-value">{activeRoleEffortLabel}</span>
                   </div>
@@ -1218,7 +1343,11 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   <div
                     className="kite-model-effort-tiers"
                     role="radiogroup"
-                    aria-label={`${activeOrchestratorRole === 'planner' ? 'Planner' : 'Executor'} reasoning effort`}
+                    aria-label={
+                      activeOrchestratorRole === 'planner'
+                        ? t('plannerEffortAria')
+                        : t('executorEffortAria')
+                    }
                     onKeyDown={(e) => {
                       const currentIdx = activeRoleEffortSteps.findIndex(
                         (s) => s.id.toLowerCase() === activeRoleEffortId.toLowerCase()
@@ -1240,7 +1369,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   >
                     {activeRoleEffortSteps.map((step) => {
                       const active = step.id.toLowerCase() === activeRoleEffortId.toLowerCase();
-                      const label = EFFORT_LABELS[step.id.toLowerCase()] || step.label;
+                      const label = localizeEffortLabel(step.id, step.label);
                       return (
                         <button
                           key={step.id}
@@ -1274,7 +1403,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                         filledUntil={standardEffortGlyph.filledUntil}
                         height={13}
                       />
-                      <span className="kite-model-thinking-title">Thinking</span>
+                      <span className="kite-model-thinking-title">{t('thinking')}</span>
                     </span>
                     <span className="kite-model-thinking-value">{effectiveEffortLabel}</span>
                   </div>
@@ -1282,7 +1411,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   <div
                     className="kite-model-effort-tiers"
                     role="radiogroup"
-                    aria-label="Reasoning effort"
+                    aria-label={t('reasoningEffort')}
                     onKeyDown={(e) => {
                       const currentIdx = effortSteps.findIndex(
                         (s) => s.id.toLowerCase() === effectiveEffortId.toLowerCase()
@@ -1302,7 +1431,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   >
                     {effortSteps.map((step) => {
                       const active = step.id.toLowerCase() === effectiveEffortId.toLowerCase();
-                      const label = EFFORT_LABELS[step.id.toLowerCase()] || step.label;
+                      const label = localizeEffortLabel(step.id, step.label);
                       return (
                         <button
                           key={step.id}

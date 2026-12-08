@@ -1,5 +1,7 @@
 import React, { Suspense, useMemo } from 'react';
 import type { FileDiffContentsLoader } from '@pierre/diffs';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 const LazyKiteDiffView = React.lazy(() =>
   import('../../diffs/KiteDiffView').then((m) => ({ default: m.KiteDiffView }))
@@ -93,6 +95,7 @@ export const UnifiedDiffView: React.FC<UnifiedDiffViewProps> = ({
   ignoreWhitespace = false,
   loadDiffFiles,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const fileDiff = useMemo(
     () =>
       parseDiffDataToFileMetadata(diff, {
@@ -120,7 +123,7 @@ export const UnifiedDiffView: React.FC<UnifiedDiffViewProps> = ({
 
   return (
     <figure
-      aria-label={`Diff, ${additions} additions, ${deletions} deletions`}
+      aria-label={t('diffAriaLabel', { additions, deletions })}
       className="diff-view diff-view--modern"
     >
       {rawTextFallback !== null ? (
@@ -139,7 +142,7 @@ export const UnifiedDiffView: React.FC<UnifiedDiffViewProps> = ({
             hideFileHeader={true}
             lineDiffType="word-alt"
             loadDiffFiles={loadDiffFiles}
-            emptyMessage="No changes in this diff."
+            emptyMessage={t('noChangesInDiff')}
           />
         </Suspense>
       )}

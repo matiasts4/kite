@@ -423,4 +423,137 @@ describe('planTurnLLM — KV-Cache Split, Tool Pruning, History Compaction & Pre
       vi.mocked(ipc.isTauriEnvironment).mockReturnValue(false);
     }
   });
+
+  it('S3/T8: keeps staticPrefix free of duplicate pendingPromptSuffix across pendingDisambiguation turns', async () => {
+    const capturedMessages: ProviderMessage[][] = [];
+    const mockProvider: PlannerProvider = {
+      id: 'opencode',
+      plan: vi.fn(async (messages) => {
+        capturedMessages.push(messages);
+        return {
+          rawText: JSON.stringify({
+            answer: 'Entendido, uso el workspace kite.',
+            reply: 'Entendido, uso el workspace kite.',
+            actions: [],
+          }),
+          latencyMs: 90,
+          model: 'deepseek-v4.1-flash',
+        };
+      }),
+    };
+
+    await planTurnLLM(
+      'hola',
+      mockProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread' },
+      'turn-no-dup-1'
+    );
+
+    await planTurnLLM(
+      'en kite',
+      mockProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread' },
+      'turn-no-dup-2',
+      undefined,
+      {
+        pendingDisambiguation: {
+          question: '¿En qué proyecto querés correr los tests?',
+          missingSlot: 'workspace',
+          originalInput: 'corre los tests',
+          candidates: ['kite', 'docs'],
+          createdAt: Date.now(),
+          remainingTurns: 2,
+        },
+      }
+    );
+
+    expect(capturedMessages).toHaveLength(2);
+    // staticPrefix must remain byte-identical and never carry pending disambiguation suffix
+    expect(capturedMessages[0][0].content).toBe(capturedMessages[1][0].content);
+    expect(capturedMessages[1][0].content).not.toContain('DESAMBIGUACIÓN PENDIENTE');
+
+    // dynamicTail carries DESAMBIGUACIÓN PENDIENTE exactly once
+    const dynamicTail = capturedMessages[1][1].content;
+    const matches = dynamicTail.match(/DESAMBIGUACIÓN PENDIENTE DEL TURNO ANTERIOR/g) ?? [];
+    expect(matches).toHaveLength(1);
+    expect(dynamicTail).toContain('corre los tests');
+  });
+
+  it('S1/T8: hydrates bound Autonomous Agent Soul, memory, learned guardrails, skills, pending items, and thread history into dynamicTail without breaking staticPrefix', async () => {
+    const capturedCalls: ProviderMessage[][] = [];
+    const mockProvider: PlannerProvider = {
+      id: 'opencode',
+      plan: vi.fn(async (messages) => {
+        capturedCalls.push(messages);
+        return {
+          rawText: JSON.stringify({
+            answer: 'Soy Sentinel Watchdog y ya revisé tus guardrails e items pendientes.',
+            reply: 'Soy Sentinel Watchdog y ya revisé tus guardrails e items pendientes.',
+            actions: [],
+          }),
+          latencyMs: 110,
+          model: 'deepseek-v4.1-flash',
+        };
+      }),
+    };
+
+    await planTurnLLM(
+      '¿cómo venimos?',
+      mockProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread' },
+      'turn-generic-argos'
+    );
+
+    await planTurnLLM(
+      '¿qué tienes pendiente?',
+      mockProvider,
+      {
+        workspaceId: 'ws-1',
+        workspaceName: 'kite',
+        mode: 'thread',
+        boundThreadId: 'thr-agent-99',
+        boundAgentId: 'agent-watchdog',
+        boundAgentName: 'Sentinel Watchdog',
+        voiceSessionActive: true,
+        agentVoiceContext: {
+          agentId: 'agent-watchdog',
+          agentName: 'Sentinel Watchdog',
+          engine: 'claude',
+          roleBrief: 'Autonomous delivery verifier',
+          soulSummary: 'Protect release quality with crisp concise updates.',
+          memorySummary: 'Last verification fixed routine prechecks.',
+          learnedGuardrails: 'Never run destructive git reset commands.',
+          enabledSkills: [{ id: 'skill-qa', name: 'blast-radius', description: 'Verify side effects' }],
+          pendingNeedsYou: [
+            { id: 'ny-1', title: 'Approve staging deploy', question: 'Deploy build 42?' },
+          ],
+          pendingSuggestions: [
+            { id: 'sug-1', title: 'Audit flaky timing', why: 'Two retries observed' },
+          ],
+          recentMessages: [
+            { role: 'user', text: 'Revisa el último build' },
+            { role: 'assistant', text: 'Build verificado sin errores.' },
+          ],
+          compiledSummary: 'Watchdog ready on ws-1',
+        },
+      },
+      'turn-bound-agent'
+    );
+
+    expect(capturedCalls).toHaveLength(2);
+    // KV-cache prefix stays byte-identical between generic Argos and bound agent turns
+    expect(capturedCalls[0][0].content).toBe(capturedCalls[1][0].content);
+
+    const agentTail = capturedCalls[1][1].content;
+    expect(agentTail).toContain('## Active Autonomous Agent Context');
+    expect(agentTail).toContain('EN PRIMERA PERSONA COMO "Sentinel Watchdog"');
+    expect(agentTail).toContain('Autonomous delivery verifier');
+    expect(agentTail).toContain('Protect release quality with crisp concise updates.');
+    expect(agentTail).toContain('Last verification fixed routine prechecks.');
+    expect(agentTail).toContain('Never run destructive git reset commands.');
+    expect(agentTail).toContain('blast-radius');
+    expect(agentTail).toContain('Approve staging deploy');
+    expect(agentTail).toContain('Audit flaky timing');
+    expect(agentTail).toContain('Build verificado sin errores.');
+  });
 });

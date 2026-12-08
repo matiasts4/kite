@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, act } from '@testing-library/react';
+import { render, act, screen } from '@testing-library/react';
 import { LiveElapsedClock } from './LiveElapsedClock';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('LiveElapsedClock shared interval ticker', () => {
   beforeEach(() => {
@@ -11,6 +12,7 @@ describe('LiveElapsedClock shared interval ticker', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   it('shares a single setInterval across multiple running clocks and clears it when all unmount', () => {
@@ -36,5 +38,15 @@ describe('LiveElapsedClock shared interval ticker', () => {
 
     unmount();
     expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches default idle label live between English and Spanish', () => {
+    render(<LiveElapsedClock running={false} />);
+    expect(screen.getByText('Live')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText('En vivo')).toBeInTheDocument();
   });
 });

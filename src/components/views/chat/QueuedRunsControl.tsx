@@ -2,6 +2,8 @@ import { queueVisibleRows } from './composerPrimaryAction';
 import { CloseIcon, FileCodeIcon, PencilIcon } from './ChatIcons';
 import { AttachmentPreviewThumb } from './attachmentPreview';
 import { formatBytes, type ChatAttachment } from './types';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export interface QueuedRunRow {
   id: string;
@@ -29,13 +31,14 @@ export function QueuedRunsControl({
   onCancelEdit?: () => void;
   onRemove: (id: string) => void;
 }) {
+  const { t } = useMessages(chatViewCoreMessages);
   if (rows.length === 0) return null;
   const { visible, hidden } = queueVisibleRows(rows, expanded);
   return (
-    <section className="queued-runs" aria-label="Queued messages">
+    <section className="queued-runs" aria-label={t('queuedMessagesAria')}>
       <div className="queued-runs__header">
         <span className="queued-runs__title">
-          Queued ({rows.length})
+          {t('queuedCountTitle', { count: rows.length })}
         </span>
         {(hidden > 0 || (expanded && rows.length > 3)) && (
           <button
@@ -43,7 +46,7 @@ export function QueuedRunsControl({
             className="queued-runs__toggle"
             onClick={onToggle}
           >
-            {hidden > 0 ? `Show ${hidden} more` : 'Show less'}
+            {hidden > 0 ? t('showNMore', { count: hidden }) : t('showLess')}
           </button>
         )}
       </div>
@@ -58,20 +61,20 @@ export function QueuedRunsControl({
             <div className="queued-runs__main">
               <div className="queued-runs__meta">
                 <span className="queued-runs__badge">
-                  {isEditing ? 'Editing' : `#${idx + 1}`}
+                  {isEditing ? t('editing') : `#${idx + 1}`}
                 </span>
                 {row.text ? (
                   <p className="queued-runs__text">{row.text}</p>
                 ) : hasAttachments ? (
                   <p className="queued-runs__text queued-runs__text--muted">
-                    Attached file(s)
+                    {t('attachedFiles')}
                   </p>
                 ) : null}
               </div>
               {hasAttachments && (
                 <div className="queued-runs__attachments">
                   {row.attachments!.map((att) => {
-                    const name = att.displayName || (att as { name?: string }).name || 'Attachment';
+                    const name = att.displayName || (att as { name?: string }).name || t('attachment');
                     const size = att.byteSize || (att as { sizeBytes?: number }).sizeBytes || 0;
                     return (
                       <span key={att.resourceId} className="queued-runs__attachment">
@@ -95,23 +98,23 @@ export function QueuedRunsControl({
                 className="queued-runs__btn queued-runs__btn--primary"
                 onClick={() => onSendNow(row.id)}
               >
-                Send now
+                {t('sendNow')}
               </button>
               {isEditing && onCancelEdit ? (
                 <button
                   type="button"
                   className="queued-runs__btn"
-                  title="Cancel edit"
+                  title={t('cancelEditTitle')}
                   onClick={onCancelEdit}
                 >
-                  Cancel
+                  {t('cancel')}
                 </button>
               ) : (
                 <button
                   type="button"
                   className="queued-runs__btn queued-runs__btn--icon"
-                  aria-label="Edit"
-                  title="Edit queued message"
+                  aria-label={t('edit')}
+                  title={t('editQueuedMessageTitle')}
                   onClick={() => onEdit(row.id)}
                 >
                   <PencilIcon size={12} />
@@ -120,8 +123,8 @@ export function QueuedRunsControl({
               <button
                 type="button"
                 className="queued-runs__btn queued-runs__btn--icon queued-runs__btn--danger"
-                aria-label="Remove"
-                title="Remove queued message"
+                aria-label={t('remove')}
+                title={t('removeQueuedMessageTitle')}
                 onClick={() => onRemove(row.id)}
               >
                 <CloseIcon size={12} />

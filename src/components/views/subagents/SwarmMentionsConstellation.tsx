@@ -1,5 +1,7 @@
 import React, { useId, useMemo, useState } from 'react';
 import { PACK_CHARACTERS, resolvePackCharacter } from '../../../lib/packCharacters';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember } from '../../../types';
 import {
   buildSwarmTopologyEdges,
@@ -241,6 +243,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
   batonKey,
   onInspectWorker,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const uid = useId().replace(/:/g, '');
   const markerDefaultId = `${uid}-arrow-default`;
   const markerActiveId = `${uid}-arrow-active`;
@@ -300,7 +303,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
         data-focused-node={hoveredNodeId ?? ''}
         className="swarm-constellation__svg"
         viewBox={`0 0 ${SVG_WIDTH} ${layout.svgHeight}`}
-        aria-label="Swarm orbital mention constellation"
+        aria-label={t('constellationAria')}
       >
         <defs>
           <marker id={markerDefaultId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -395,7 +398,13 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
             onMouseEnter={() => setHoveredNodeId('coordinator')}
             onMouseLeave={() => setHoveredNodeId((prev) => (prev === 'coordinator' ? null : prev))}
           >
-            <title>{`Coordinator · Alpha (${parentModelLabel}${parentProvider ? ` · ${parentProvider}` : ''}) · ${coordPosts} ${coordPosts === 1 ? 'post' : 'posts'}`}</title>
+            <title>
+              {t('coordinatorNodeTitle', {
+                model: `${parentModelLabel}${parentProvider ? ` · ${parentProvider}` : ''}`,
+                count: coordPosts,
+                unit: coordPosts === 1 ? t('postSingular') : t('postPlural'),
+              })}
+            </title>
             <ellipse
               cx={layout.coordNode.cx}
               cy={layout.coordNode.cy + COORD_HALF - 8}
@@ -422,7 +431,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
               className="swarm-constellation__plate"
             />
             <text x={layout.coordNode.cx - 58} y={layout.coordNode.cy + COORD_HALF + 7} className="swarm-constellation__title">
-              Coordinator
+              {t('coordinatorNodeLabel')}
             </text>
             <text x={layout.coordNode.cx + 58} y={layout.coordNode.cy + COORD_HALF + 7} textAnchor="end" className="swarm-graph-svg-node__count">
               {coordPosts}p
@@ -434,7 +443,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
               <g className="swarm-graph-svg-pill swarm-graph-svg-pill--baton">
                 <rect x={layout.coordNode.cx + 22} y={layout.coordNode.cy + COORD_HALF + 10} width={38} height={14} rx={6} />
                 <text x={layout.coordNode.cx + 41} y={layout.coordNode.cy + COORD_HALF + 20} textAnchor="middle">
-                  baton
+                  {t('batonBadge')}
                 </text>
               </g>
             )}
@@ -442,7 +451,9 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
 
           {visibleMembers.length === 0 && (
             <text x={SVG_WIDTH / 2} y={190} textAnchor="middle" className="swarm-graph-svg-empty">
-              {members.length === 0 ? 'No workers added to this swarm yet.' : 'All workers hidden by inactive filter.'}
+              {members.length === 0
+                ? t('emptyConstellationNoWorkers')
+                : t('emptyConstellationHidden')}
             </text>
           )}
 
@@ -452,7 +463,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
                 r.subagentId === member.subagentId ||
                 r.swarmMemberName?.toLowerCase() === member.name.toLowerCase(),
             );
-            const stateInfo = memberStateDescription(member, matchedRun);
+            const stateInfo = memberStateDescription(member, matchedRun, locale);
             const normalizedState = (member.state ?? 'waiting').trim().toLowerCase();
             const packChar = resolvePackCharacter({
               name: member.name,
@@ -462,7 +473,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
             const postCount = effectiveGraphData.postCountByAuthor.get(member.name) ?? 0;
             const isBaton = batonKey === member.name.toLowerCase();
             const hasStall = isMemberInvolvedInStall(member.name, effectiveGraphData.stallPosts);
-            const formattedModel = formatInspectorModelName(member.model, member.provider);
+            const formattedModel = formatInspectorModelName(member.model, member.provider, locale);
             const nodeDimmed = Boolean(connectedNodeIds && !connectedNodeIds.has(node.id));
             const glowGradientId = hasStall
               ? `${uid}-glow-stall`
@@ -497,7 +508,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
                 key={member.name}
                 role="button"
                 tabIndex={0}
-                aria-label={`Inspect @${member.name} (${member.role})`}
+                aria-label={t('inspectNodeAria', { name: member.name, role: member.role })}
                 data-testid={`swarm-topology-node-${member.name}`}
                 className={nodeClasses}
                 onClick={() => onInspectWorker?.(member)}
@@ -512,7 +523,17 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
                   }
                 }}
               >
-                <title>{`@${member.name} · ${packChar.name} (${member.role}) · ${formattedModel} · ${stateInfo.label} · ${postCount} ${postCount === 1 ? 'post' : 'posts'}`}</title>
+                <title>
+                  {t('workerNodeTitle', {
+                    name: member.name,
+                    char: packChar.name,
+                    role: member.role,
+                    model: formattedModel,
+                    state: stateInfo.label,
+                    count: postCount,
+                    unit: postCount === 1 ? t('postSingular') : t('postPlural'),
+                  })}
+                </title>
                 <ellipse
                   cx={node.cx}
                   cy={node.cy + WORKER_HALF - 8}
@@ -552,14 +573,14 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
                   <g className="swarm-graph-svg-pill swarm-graph-svg-pill--stall">
                     <rect x={node.cx + 22} y={node.cy + WORKER_HALF + 10} width={34} height={14} rx={6} />
                     <text x={node.cx + 39} y={node.cy + WORKER_HALF + 20} textAnchor="middle">
-                      stall
+                      {t('badgeStall')}
                     </text>
                   </g>
                 ) : isBaton ? (
                   <g className="swarm-graph-svg-pill swarm-graph-svg-pill--baton">
                     <rect x={node.cx + 20} y={node.cy + WORKER_HALF + 10} width={36} height={14} rx={6} />
                     <text x={node.cx + 38} y={node.cy + WORKER_HALF + 20} textAnchor="middle">
-                      baton
+                      {t('batonBadge')}
                     </text>
                   </g>
                 ) : matchedRun && matchedRun.stepCount > 0 ? (

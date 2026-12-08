@@ -7,6 +7,8 @@ import {
   swarmSwitchWorkerModel,
 } from '../../../lib/ipc/chat';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { SwarmActivityGraph } from './SwarmActivityGraph';
@@ -62,6 +64,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   onCreateChannel,
   onToggleArchiveChannel,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const [activeTab, setActiveTab] = useState<SwarmTab>('graph');
   const [selectedChannel, setSelectedChannel] = useState<string>('all');
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
@@ -118,7 +121,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         }
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to mark swarm board as read');
+      setActionError(err instanceof Error ? err.message : t('errMarkSwarmRead'));
     }
   };
 
@@ -141,7 +144,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
       }
       setSelectedChannel(clean);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to create swarm channel');
+      setActionError(err instanceof Error ? err.message : t('errCreateSwarmChannel'));
     }
   };
 
@@ -165,7 +168,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         setSelectedChannel('all');
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update swarm channel');
+      setActionError(err instanceof Error ? err.message : t('errUpdateSwarmChannel'));
     }
   };
 
@@ -205,7 +208,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
       }
       setComposerText('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to post swarm message');
+      setActionError(err instanceof Error ? err.message : t('errPostSwarmMessage'));
     } finally {
       setPosting(false);
     }
@@ -234,7 +237,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
       setSwitchModel('');
       setSwitchProvider('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to switch worker model');
+      setActionError(err instanceof Error ? err.message : t('errSwitchWorkerModel'));
     } finally {
       setSwitchingWorker(false);
     }
@@ -254,7 +257,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         }
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to kill swarm worker');
+      setActionError(err instanceof Error ? err.message : t('errKillSwarmWorker'));
     } finally {
       setKillingWorker(null);
     }
@@ -330,22 +333,26 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
     [members],
   );
 
+  const boardTitle = swarmState.title || t('swarmBoardTitleFallback');
+
   return (
     <div className="swarm-board" data-testid="swarm-board-inspector">
       <div className="swarm-board__overview">
         <div className="swarm-board__title-row">
-          <span className="swarm-board__title" title={swarmState.title || 'Swarm Board'}>
-            {swarmState.title || 'Swarm Board'}
+          <span className="swarm-board__title" title={boardTitle}>
+            {boardTitle}
           </span>
           <div className="swarm-board__header-right" data-testid="swarm-board-status">
             <span
               className={`swarm-board__live-indicator${workingCount > 0 ? ' swarm-board__live-indicator--working' : ''}`}
             >
               <span className="swarm-board__live-dot" aria-hidden="true" />
-              <span>Live</span>
+              <span>{t('liveLabel')}</span>
             </span>
             {workingCount > 0 && (
-              <span className="swarm-board__active-count">{workingCount} active</span>
+              <span className="swarm-board__active-count">
+                {t('activeCountLabel', { count: workingCount })}
+              </span>
             )}
           </div>
         </div>
@@ -354,7 +361,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
       <div
         className="swarm-board__subtabs"
         role="tablist"
-        aria-label="Swarm views"
+        aria-label={t('swarmViewsAria')}
         onKeyDown={handleTabKeyDown}
       >
         <button
@@ -365,7 +372,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`swarm-board__tab${activeTab === 'overview' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('overview')}
         >
-          <span>Overview</span>
+          <span>{t('swarmTabOverview')}</span>
           {overviewBadgeCount > 0 && (
             <span className="swarm-board__tab-count" data-testid="swarm-tab-badge-overview">
               {overviewBadgeCount}
@@ -380,7 +387,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`swarm-board__tab${activeTab === 'feed' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('feed')}
         >
-          <span>Board</span>
+          <span>{t('swarmTabBoard')}</span>
           <span className="swarm-board__tab-count">{posts.length}</span>
         </button>
         <button
@@ -391,7 +398,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`swarm-board__tab${activeTab === 'roster' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('roster')}
         >
-          <span>Members</span>
+          <span>{t('swarmTabMembers')}</span>
           <span className="swarm-board__tab-count">{activeMemberCount}</span>
         </button>
         <button
@@ -402,7 +409,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`swarm-board__tab${activeTab === 'graph' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('graph')}
         >
-          <span>Graph</span>
+          <span>{t('swarmTabGraph')}</span>
         </button>
         <button
           type="button"
@@ -412,7 +419,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           className={`swarm-board__tab${activeTab === 'raw' ? ' swarm-board__tab--active' : ''}`}
           onClick={() => setActiveTab('raw')}
         >
-          <span>Raw</span>
+          <span>{t('swarmTabRaw')}</span>
         </button>
       </div>
 
@@ -523,9 +530,9 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           <div
             className="swarm-board__quick-targets"
             role="group"
-            aria-label="Quick mention targets"
+            aria-label={t('quickMentionTargetsAria')}
           >
-            <span className="swarm-board__quick-label">Target:</span>
+            <span className="swarm-board__quick-label">{t('targetPrefix')}</span>
             <button
               type="button"
               className="swarm-mention-pill"
@@ -543,7 +550,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           </div>
           <div className="swarm-board__composer-row">
             <SelectMenu
-              label="Target swarm channel"
+              label={t('targetSwarmChannelLabel')}
               variant="field"
               className="swarm-board__channel-select"
               value={composerChannel}
@@ -559,7 +566,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
               type="text"
               className="swarm-board__composer-input"
               value={composerText}
-              placeholder="Post @worker or @all to swarm board…"
+              placeholder={t('composerPlaceholder')}
               disabled={posting}
               onChange={(e) => setComposerText(e.target.value)}
             />
@@ -568,7 +575,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
               className="swarm-board__composer-submit"
               disabled={posting || !composerText.trim()}
             >
-              Post
+              {t('postButton')}
             </button>
           </div>
         </form>

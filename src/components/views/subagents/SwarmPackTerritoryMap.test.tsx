@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { SwarmState } from '../../../types';
 import { SwarmActivityGraph } from './SwarmActivityGraph';
 import { buildSwarmGraphData } from './swarmBoardHelpers';
@@ -66,6 +67,14 @@ const baseSwarm: SwarmState = {
 };
 
 describe('SwarmPackTerritoryMap', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('defaults to Open clearing mode without duplicate title bar and switches cleanly to Hex mode', () => {
     render(<SwarmPackTerritoryMap swarmState={baseSwarm} />);
 
@@ -341,5 +350,38 @@ describe('SwarmPackTerritoryMap', () => {
     fireEvent.mouseLeave(trackerNode);
     expect(constellationSvg).toHaveAttribute('data-focused-node', '');
     expect(sentinelNode.getAttribute('class')).not.toContain('swarm-constellation--dimmed');
+  });
+
+  it('switches territory map and replay HUD labels live between en and es', () => {
+    const graphData = buildSwarmGraphData(baseSwarm.posts, baseSwarm.members);
+    render(
+      <SwarmActivityGraph
+        members={baseSwarm.members}
+        parentModelLabel="Opus 4.6"
+        graphData={graphData}
+        posts={baseSwarm.posts}
+        swarmState={baseSwarm}
+      />,
+    );
+
+    expect(screen.getByTestId('swarm-graph-view-territory')).toHaveTextContent('Pack');
+    expect(screen.getByTestId('swarm-graph-view-mentions')).toHaveTextContent('Mentions');
+    expect(screen.getByTestId('swarm-territory-mode-open')).toHaveTextContent('Open');
+    expect(screen.getByTestId('swarm-territory-legend')).toHaveTextContent('Active');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTestId('swarm-graph-view-territory')).toHaveTextContent('Manada');
+    expect(screen.getByTestId('swarm-graph-view-mentions')).toHaveTextContent('Menciones');
+    expect(screen.getByTestId('swarm-territory-mode-open')).toHaveTextContent('Abierto');
+    expect(screen.getByTestId('swarm-territory-legend')).toHaveTextContent('Activos');
+    expect(screen.getByTestId('swarm-graph-hide-inactive')).toHaveTextContent('Ocultar inactivos');
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByTestId('swarm-graph-hide-inactive')).toHaveTextContent('Hide inactive');
   });
 });

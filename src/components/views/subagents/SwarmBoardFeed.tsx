@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { resolvePackCharacter } from '../../../lib/packCharacters';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import { useTranscriptLiveEdge } from '../../../motion/useTranscriptMotion';
 import type { SwarmBoardPost, SwarmChannel, SwarmMember } from '../../../types';
 import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
@@ -89,6 +91,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
   onCreateChannel,
   onToggleArchiveChannel,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const [searchQuery, setSearchQuery] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [fromFilter, setFromFilter] = useState(ALL_FILTER);
@@ -188,16 +191,26 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
   }, [members, memberByName, allPosts, filteredPosts]);
 
   const fromRows: SelectMenuRow[] = useMemo(
-    () => [{ id: ALL_FILTER, title: 'All posters' }, ...participantNames.map((n) => ({ id: n, title: `@${n}` }))],
-    [participantNames],
+    () => [
+      { id: ALL_FILTER, title: t('allPostersOption') },
+      ...participantNames.map((n) => ({ id: n, title: `@${n}` })),
+    ],
+    [participantNames, t],
   );
   const toRows: SelectMenuRow[] = useMemo(
-    () => [{ id: ALL_FILTER, title: 'All recipients' }, { id: 'all', title: '@all' }, ...participantNames.map((n) => ({ id: n, title: `@${n}` }))],
-    [participantNames],
+    () => [
+      { id: ALL_FILTER, title: t('allRecipientsOption') },
+      { id: 'all', title: '@all' },
+      ...participantNames.map((n) => ({ id: n, title: `@${n}` })),
+    ],
+    [participantNames, t],
   );
   const channelRows: SelectMenuRow[] = useMemo(
-    () => [{ id: 'all', title: 'All channels' }, ...channels.map((ch) => ({ id: ch, title: `#${ch}` }))],
-    [channels],
+    () => [
+      { id: 'all', title: t('allChannelsOption') },
+      ...channels.map((ch) => ({ id: ch, title: `#${ch}` })),
+    ],
+    [channels, t],
   );
 
   const archivedSet = useMemo(() => {
@@ -243,7 +256,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
       setCreatingChannel(false);
     } catch (err) {
       console.warn('[SwarmBoardFeed] Failed to create channel:', err);
-      setChannelError(err instanceof Error ? err.message : 'Failed to create channel');
+      setChannelError(err instanceof Error ? err.message : t('errCreateChannel'));
     } finally {
       setChannelBusy(false);
     }
@@ -258,7 +271,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
       if (archived && selectedChannel === name) onSelectChannel('all');
     } catch (err) {
       console.warn('[SwarmBoardFeed] Failed to update channel archive state:', err);
-      setChannelError(err instanceof Error ? err.message : 'Failed to update channel');
+      setChannelError(err instanceof Error ? err.message : t('errUpdateChannel'));
     } finally {
       setChannelBusy(false);
     }
@@ -304,14 +317,19 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
             <input
               type="text"
               data-testid="swarm-board-search"
-              aria-label="Search board posts"
+              aria-label={t('searchBoardPostsAria')}
               className="swarm-feed__search-input"
-              placeholder="Search posts, @mentions, #seq…"
+              placeholder={t('searchBoardPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
             {searchQuery && (
-              <button type="button" className="swarm-feed__search-clear" aria-label="Clear search" onClick={() => setSearchQuery('')}>
+              <button
+                type="button"
+                className="swarm-feed__search-clear"
+                aria-label={t('clearSearchAria')}
+                onClick={() => setSearchQuery('')}
+              >
                 <X size={11} strokeWidth={2} aria-hidden="true" />
               </button>
             )}
@@ -324,7 +342,11 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
             onClick={() => setFiltersOpen((prev) => !prev)}
           >
             <SlidersHorizontal size={11} strokeWidth={1.8} aria-hidden="true" />
-            <span>{activeFilterCount > 0 ? `Filters (${activeFilterCount})` : 'Filters'}</span>
+            <span>
+              {activeFilterCount > 0
+                ? t('filtersCount', { count: activeFilterCount })
+                : t('filtersLabel')}
+            </span>
           </button>
           <button
             type="button"
@@ -338,12 +360,12 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
               if (next) scrollToLatest();
             }}
           >
-            <span>Follow</span>
+            <span>{t('followLabel')}</span>
           </button>
           {onMarkRead && hasUnread && (
             <button type="button" data-testid="swarm-board-mark-read" className="swarm-feed__tool-btn" onClick={() => void onMarkRead(maxSeq)}>
               <CheckCheck size={11} strokeWidth={1.8} aria-hidden="true" />
-              <span>Mark read</span>
+              <span>{t('markReadLabel')}</span>
             </button>
           )}
         </div>
@@ -351,17 +373,55 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
         {filtersOpen && (
           <div className="swarm-feed__filters" data-testid="swarm-board-filters-panel">
             <div className="swarm-feed__filter-grid">
-              <SelectMenu label="Filter by poster" variant="field" className="swarm-feed__filter-select" value={fromFilter} triggerLabel={fromFilter === ALL_FILTER ? 'From: All' : `From: @${fromFilter}`} rows={fromRows} onSelect={setFromFilter} />
-              <SelectMenu label="Filter by recipient" variant="field" className="swarm-feed__filter-select" value={toFilter} triggerLabel={toFilter === ALL_FILTER ? 'To: All' : `To: @${toFilter}`} rows={toRows} onSelect={setToFilter} />
-              <SelectMenu label="Filter by channel" variant="field" className="swarm-feed__filter-select" value={selectedChannel} triggerLabel={selectedChannel === 'all' ? 'Channel: All' : `#${selectedChannel}`} rows={channelRows} onSelect={onSelectChannel} />
+              <SelectMenu
+                label={t('filterByPosterLabel')}
+                variant="field"
+                className="swarm-feed__filter-select"
+                value={fromFilter}
+                triggerLabel={
+                  fromFilter === ALL_FILTER
+                    ? t('fromAll')
+                    : t('fromTarget', { target: fromFilter })
+                }
+                rows={fromRows}
+                onSelect={setFromFilter}
+              />
+              <SelectMenu
+                label={t('filterByRecipientLabel')}
+                variant="field"
+                className="swarm-feed__filter-select"
+                value={toFilter}
+                triggerLabel={
+                  toFilter === ALL_FILTER ? t('toAll') : t('toTarget', { target: toFilter })
+                }
+                rows={toRows}
+                onSelect={setToFilter}
+              />
+              <SelectMenu
+                label={t('filterByChannelLabel')}
+                variant="field"
+                className="swarm-feed__filter-select"
+                value={selectedChannel}
+                triggerLabel={selectedChannel === 'all' ? t('channelAll') : `#${selectedChannel}`}
+                rows={channelRows}
+                onSelect={onSelectChannel}
+              />
               {activeFilterCount > 0 && (
-                <button type="button" className="swarm-feed__tool-btn" onClick={() => { setFromFilter(ALL_FILTER); setToFilter(ALL_FILTER); setHiddenMembers(new Set()); }}>
-                  Reset
+                <button
+                  type="button"
+                  className="swarm-feed__tool-btn"
+                  onClick={() => {
+                    setFromFilter(ALL_FILTER);
+                    setToFilter(ALL_FILTER);
+                    setHiddenMembers(new Set());
+                  }}
+                >
+                  {t('resetLabel')}
                 </button>
               )}
             </div>
             <div className="swarm-feed__hide-row" data-testid="swarm-board-hide-chips">
-              <span className="swarm-feed__hide-label">Hide:</span>
+              <span className="swarm-feed__hide-label">{t('hideLabelPrefix')}</span>
               {participantNames.map((name) => {
                 const isHidden = hiddenMembers.has(name);
                 const chipMember = memberByName.get(name);
@@ -383,9 +443,9 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
           </div>
         )}
 
-        <div className="swarm-board__channels" aria-label="Swarm channels">
+        <div className="swarm-board__channels" aria-label={t('swarmChannelsAria')}>
           <button type="button" className={`swarm-channel-pill${selectedChannel === 'all' ? ' swarm-channel-pill--active' : ''}`} onClick={() => onSelectChannel('all')}>
-            All
+            {t('allLabel')}
           </button>
           {activeChannels.map((ch) => (
             <span key={ch} className="swarm-feed__channel-group">
@@ -393,7 +453,13 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
                 #{ch}
               </button>
               {onToggleArchiveChannel && ch !== 'main' && selectedChannel === ch && (
-                <button type="button" className="swarm-feed__channel-action" aria-label={`Archive #${ch}`} disabled={channelBusy} onClick={() => void handleToggleArchive(ch, true)}>
+                <button
+                  type="button"
+                  className="swarm-feed__channel-action"
+                  aria-label={t('archiveChannelAria', { channel: ch })}
+                  disabled={channelBusy}
+                  onClick={() => void handleToggleArchive(ch, true)}
+                >
                   <Archive size={11} strokeWidth={1.75} aria-hidden="true" />
                 </button>
               )}
@@ -401,7 +467,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
           ))}
           {archivedChannels.length > 0 && (
             <button type="button" className={`swarm-channel-pill${showArchivedChannels ? ' swarm-channel-pill--active' : ''}`} onClick={() => setShowArchivedChannels((prev) => !prev)}>
-              Archived ({archivedChannels.length})
+              {t('archivedCount', { count: archivedChannels.length })}
             </button>
           )}
           {showArchivedChannels && archivedChannels.map((ch) => (
@@ -410,7 +476,13 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
                 #{ch}
               </button>
               {onToggleArchiveChannel && (
-                <button type="button" className="swarm-feed__channel-action" aria-label={`Unarchive #${ch}`} disabled={channelBusy} onClick={() => void handleToggleArchive(ch, false)}>
+                <button
+                  type="button"
+                  className="swarm-feed__channel-action"
+                  aria-label={t('unarchiveChannelAria', { channel: ch })}
+                  disabled={channelBusy}
+                  onClick={() => void handleToggleArchive(ch, false)}
+                >
                   <ArchiveRestore size={11} strokeWidth={1.75} aria-hidden="true" />
                 </button>
               )}
@@ -418,17 +490,37 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
           ))}
           {onCreateChannel && (
             <button type="button" data-testid="swarm-board-new-channel-btn" className="swarm-channel-pill" onClick={() => setCreatingChannel((prev) => !prev)}>
-              <Plus size={10} strokeWidth={2} aria-hidden="true" /> Channel
+              <Plus size={10} strokeWidth={2} aria-hidden="true" /> {t('newChannelBtn')}
             </button>
           )}
         </div>
 
         {creatingChannel && onCreateChannel && (
           <form className="swarm-feed__new-channel-form" data-testid="swarm-board-new-channel-form" onSubmit={(e) => void handleCreateChannelSubmit(e)}>
-            <input type="text" aria-label="New channel name" className="swarm-feed__new-channel-input" placeholder="channel-name" value={newChannelName} disabled={channelBusy} onChange={(e) => setNewChannelName(e.target.value)} />
-            <input type="text" aria-label="New channel topic" className="swarm-feed__new-channel-input" placeholder="Optional topic" value={newChannelTopic} disabled={channelBusy} onChange={(e) => setNewChannelTopic(e.target.value)} />
-            <button type="submit" className="swarm-feed__tool-btn swarm-feed__tool-btn--active" disabled={channelBusy || !newChannelName.trim()}>Create</button>
-            <button type="button" className="swarm-feed__tool-btn" onClick={() => { setCreatingChannel(false); setChannelError(null); }}>Cancel</button>
+            <input
+              type="text"
+              aria-label={t('newChannelNameAria')}
+              className="swarm-feed__new-channel-input"
+              placeholder={t('newChannelNamePlaceholder')}
+              value={newChannelName}
+              disabled={channelBusy}
+              onChange={(e) => setNewChannelName(e.target.value)}
+            />
+            <input
+              type="text"
+              aria-label={t('newChannelTopicAria')}
+              className="swarm-feed__new-channel-input"
+              placeholder={t('newChannelTopicPlaceholder')}
+              value={newChannelTopic}
+              disabled={channelBusy}
+              onChange={(e) => setNewChannelTopic(e.target.value)}
+            />
+            <button type="submit" className="swarm-feed__tool-btn swarm-feed__tool-btn--active" disabled={channelBusy || !newChannelName.trim()}>
+              {t('createLabel')}
+            </button>
+            <button type="button" className="swarm-feed__tool-btn" onClick={() => { setCreatingChannel(false); setChannelError(null); }}>
+              {t('cancelLabel')}
+            </button>
           </form>
         )}
         {channelError && <div className="subagent-inspector__error" role="alert">{channelError}</div>}
@@ -437,14 +529,14 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
       <div className="swarm-board__scroll" ref={scrollRef} onScroll={handleFeedScroll}>
         {hiddenEarlierCount > 0 && (
           <button type="button" data-testid="swarm-board-show-earlier" className="swarm-feed__earlier-btn" onClick={() => setVisibleLimit((prev) => prev + PAGE_STEP)}>
-            Show earlier posts ({hiddenEarlierCount})
+            {t('showEarlierPosts', { count: hiddenEarlierCount })}
           </button>
         )}
 
         {visiblePosts.length === 0 ? (
           <div className="subagent-inspector__empty">
-            <strong>No board posts yet</strong>
-            <span>{basePosts.length > 0 ? 'No posts match the active search or filter criteria.' : 'Posts matching this channel will stream here chronologically.'}</span>
+            <strong>{t('emptyBoardTitle')}</strong>
+            <span>{basePosts.length > 0 ? t('emptyBoardFiltered') : t('emptyBoardDefault')}</span>
           </div>
         ) : (
           visiblePosts.map((post, idx) => {
@@ -485,7 +577,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
               <React.Fragment key={post.seq}>
                 {isUnreadBoundary && (
                   <div className="swarm-feed__unread-divider" data-testid="swarm-board-unread-divider">
-                    <span>New</span>
+                    <span>{t('unreadDividerNew')}</span>
                   </div>
                 )}
                 <article
@@ -518,12 +610,12 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
                       )}
                       {doneFlagged && (
                         <span className="swarm-post-badge swarm-post-badge--done" data-testid={`swarm-post-done-${post.seq}`}>
-                          done
+                          {t('badgeDone')}
                         </span>
                       )}
                       {stallFlagged && (
                         <span className="swarm-post-badge swarm-post-badge--stall" data-testid={`swarm-post-stall-${post.seq}`}>
-                          stall
+                          {t('badgeStall')}
                         </span>
                       )}
                     </div>
@@ -546,7 +638,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
                         });
                       }}
                     >
-                      {isExpanded ? 'Show less' : 'Show more'}
+                      {isExpanded ? t('showLess') : t('showMore')}
                     </button>
                   )}
                 </article>
@@ -559,7 +651,7 @@ export const SwarmBoardFeed: React.FC<SwarmBoardFeedProps> = ({
       {visiblePosts.length > 0 && !atBottom && (
         <button type="button" data-testid="swarm-board-latest" className="swarm-feed__latest-btn" onClick={scrollToLatest}>
           <ArrowDown size={11} strokeWidth={2} aria-hidden="true" />
-          <span>Latest</span>
+          <span>{t('latestBtn')}</span>
         </button>
       )}
     </div>

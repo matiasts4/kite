@@ -5,6 +5,8 @@ import {
   type DraftStepStatus,
   type DraftTaskProposal,
 } from '../../../lib/operator/voice/voiceSessionStore';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export interface ConsultativeDraftCardProps {
   threadId?: string | null;
@@ -13,39 +15,51 @@ export interface ConsultativeDraftCardProps {
   onCancel?: () => void;
 }
 
-const TARGET_LABELS: Record<DraftTaskProposal['targetKind'], string> = {
-  subagent: 'Subagente',
-  thread: 'Hilo',
-  agent: 'Agente',
-  terminal: 'Terminal',
+const TARGET_LABEL_KEYS: Record<
+  DraftTaskProposal['targetKind'],
+  'draftTargetSubagent' | 'draftTargetThread' | 'draftTargetAgent' | 'draftTargetTerminal'
+> = {
+  subagent: 'draftTargetSubagent',
+  thread: 'draftTargetThread',
+  agent: 'draftTargetAgent',
+  terminal: 'draftTargetTerminal',
 };
 
 const STEP_STATUS_META: Record<
   DraftStepStatus,
-  { label: string; bg: string; color: string }
+  {
+    labelKey:
+      | 'draftStepPending'
+      | 'draftStepRunning'
+      | 'draftStepDone'
+      | 'draftStepFailed'
+      | 'draftStepSkipped';
+    bg: string;
+    color: string;
+  }
 > = {
   pending: {
-    label: 'Pendiente',
+    labelKey: 'draftStepPending',
     bg: 'var(--chip-fill, rgba(255, 255, 255, 0.08))',
     color: 'var(--text-secondary, #c4c4cc)',
   },
   running: {
-    label: 'Ejecutando',
+    labelKey: 'draftStepRunning',
     bg: 'var(--accent-tint, rgba(59, 130, 246, 0.18))',
     color: 'var(--accent, #60a5fa)',
   },
   done: {
-    label: 'Listo',
+    labelKey: 'draftStepDone',
     bg: 'rgba(16, 185, 129, 0.16)',
     color: '#34d399',
   },
   failed: {
-    label: 'Error',
+    labelKey: 'draftStepFailed',
     bg: 'rgba(239, 68, 68, 0.16)',
     color: '#f87171',
   },
   skipped: {
-    label: 'Omitido',
+    labelKey: 'draftStepSkipped',
     bg: 'rgba(148, 163, 184, 0.14)',
     color: 'var(--text-secondary, #94a3b8)',
   },
@@ -57,6 +71,7 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const voice = useVoiceSession();
   const proposal = voice.draftProposal;
 
@@ -76,14 +91,14 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
   const confirmDisabled = isExecuting || (isMultiStep && enabledStepsCount === 0);
 
   const targetLabel = isMultiStep
-    ? `Plan (${enabledStepsCount}/${steps.length})`
-    : TARGET_LABELS[proposal.targetKind] ?? 'Subagente';
+    ? t('draftPlanCount', { enabled: enabledStepsCount, total: steps.length })
+    : t(TARGET_LABEL_KEYS[proposal.targetKind] ?? 'draftTargetSubagent');
   const statusLabel =
     proposal.status === 'executing'
-      ? 'Ejecutando plan'
+      ? t('draftStatusExecuting')
       : proposal.status === 'awaiting_confirmation'
-        ? 'Esperando confirmación'
-        : 'Borrador';
+        ? t('draftStatusAwaiting')
+        : t('draftStatusDrafting');
 
   const effectiveScope = threadId ?? voice.boundThreadId;
 
@@ -113,7 +128,7 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
       data-testid="consultative-draft-card"
       data-status={proposal.status}
       data-target={proposal.targetKind}
-      aria-label={`Propuesta de ${targetLabel}: ${proposal.title}`}
+      aria-label={t('draftProposalAria', { target: targetLabel, title: proposal.title })}
       style={{
         width: compact ? '100%' : undefined,
         maxWidth: compact ? '340px' : '720px',
@@ -294,7 +309,7 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {badge.label}
+                    {t(badge.labelKey)}
                   </span>
                 </li>
               );
@@ -335,7 +350,7 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
             padding: '0 12px',
           }}
         >
-          Cancelar
+          {t('cancel')}
         </button>
         <button
           type="button"
@@ -348,7 +363,7 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
             padding: '0 14px',
           }}
         >
-          Confirmar
+          {t('confirm')}
         </button>
       </footer>
     </section>

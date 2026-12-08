@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { composerMenuStyle } from './composerMenu';
 import { PaperclipIcon, FileCodeIcon, FolderIcon } from '../ChatIcons';
 import { ComposerControl } from './ComposerControl';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -21,6 +23,7 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
   disabled = false,
   onPickAttachments,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
@@ -78,9 +81,9 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
       <ComposerControl
         ref={triggerRef}
         role="button"
-        aria-label="Attach files or a folder"
+        aria-label={t('attachFilesOrFolder')}
         aria-expanded={isOpen}
-        title="Attach files or a folder"
+        title={t('attachFilesOrFolder')}
         disabled={disabled}
         data-state={isOpen ? 'open' : 'closed'}
         onClick={() => {
@@ -97,7 +100,7 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
           <div
             ref={panelRef}
             role="dialog"
-            aria-label="Attach to message"
+            aria-label={t('attachToMessageAria')}
             className="kite-floating-card kite-attach-menu"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
@@ -108,8 +111,8 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
             >
               <FileCodeIcon size={15} className="shrink-0 text-muted-foreground" />
               <div className="kite-attach-item-text">
-                <span className="kite-attach-item-title">Add files…</span>
-                <span className="kite-attach-item-detail">Choose one or more files</span>
+                <span className="kite-attach-item-title">{t('addFilesEllipsis')}</span>
+                <span className="kite-attach-item-detail">{t('addFilesDetail')}</span>
               </div>
             </button>
 
@@ -120,8 +123,8 @@ export const AttachMenuPopover: React.FC<AttachMenuPopoverProps> = ({
             >
               <FolderIcon size={15} className="shrink-0 text-muted-foreground" />
               <div className="kite-attach-item-text">
-                <span className="kite-attach-item-title">Add folder…</span>
-                <span className="kite-attach-item-detail">The agent can read everything inside</span>
+                <span className="kite-attach-item-title">{t('addFolderEllipsis')}</span>
+                <span className="kite-attach-item-detail">{t('addFolderDetail')}</span>
               </div>
             </button>
           </div>,

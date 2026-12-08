@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AgentTerminalPane } from './AgentTerminalPane';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import * as ipc from '../../../lib/ipc';
 import {
   AGENT_AVAILABILITY_CHANGED_EVENT,
@@ -26,6 +27,7 @@ vi.mock('../../modals/AgentPaneResumeModal', () => ({
 
 describe('AgentTerminalPane engine install recovery', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     vi.clearAllMocks();
     resetAgentUpdatesForTest();
   });
@@ -33,6 +35,7 @@ describe('AgentTerminalPane engine install recovery', () => {
   afterEach(() => {
     cleanup();
     resetAgentUpdatesForTest();
+    resetAppLocaleForTests();
   });
 
   it('triggers start_agent_tool_job on missing engine, surfaces errors, and unlocks Launch on real install', async () => {
@@ -109,5 +112,50 @@ describe('AgentTerminalPane engine install recovery', () => {
 
     await screen.findByText(/isn’t available on this system/i);
     expect(screen.queryByRole('button', { name: /Install/i })).toBeNull();
+  });
+
+  it('switches live between en and es locales in unavailable and idle terminal states', async () => {
+    vi.mocked(ipc.invokeCommand).mockResolvedValueOnce({
+      hasProbed: true,
+      teammates: [{ engine: 'codex', installed: false }],
+    });
+
+    render(
+      <AgentTerminalPane
+        agentId="agent-codex-i18n"
+        agentName="Codex Runner"
+        engine="codex"
+      />,
+    );
+
+    expect(await screen.findByRole('button', { name: /^Install$/i })).toBeInTheDocument();
+    expect(screen.getByText(/Codex isn’t available on this system/i)).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: /^Instalar$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copiar comando/i })).toBeInTheDocument();
+    expect(screen.getByText(/Codex no está disponible en este sistema/i)).toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(AGENT_AVAILABILITY_CHANGED_EVENT, {
+          detail: {
+            teammates: [{ engine: 'codex', installed: true }],
+          },
+        }),
+      );
+    });
+
+    expect(await screen.findByRole('button', { name: /^Iniciar$/i })).toBeInTheDocument();
+    expect(screen.getByText(/Codex Runner no está en ejecución/i)).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: /^Launch$/i })).toBeInTheDocument();
   });
 });

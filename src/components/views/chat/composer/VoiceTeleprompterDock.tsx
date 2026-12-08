@@ -8,6 +8,8 @@ import {
   tokenizeTeleprompterParagraph,
   type LiveTeleprompterLine,
 } from '../../../../lib/operator/voice/audioSpanSync';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import type { VoiceGlowPalette } from './composerVoiceGlowShader';
 
 export interface VoiceTeleprompterDockProps {
@@ -154,6 +156,7 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
   statusHint,
   className = '',
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [mounted, setMounted] = useState(open);
   const [leaving, setLeaving] = useState(false);
   const collapsed = false;
@@ -484,10 +487,10 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
 
   const idleMessage =
     linkPhase === 'connecting'
-      ? 'Conectando…'
+      ? t('connectingEllipsis')
       : linkPhase === 'reconnecting'
-        ? 'Reconectando…'
-        : statusHint || (micPrompt ? 'Permite el acceso al micrófono para hablar.' : '');
+        ? t('reconnectingEllipsis')
+        : statusHint || (micPrompt ? t('allowMicAccessToSpeak') : '');
 
   let cursorAssigned = false;
 
@@ -504,7 +507,7 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
         data-has-lyrics={hasLyrics ? 'true' : 'false'}
         data-speaker={waveSpeaker}
         data-leaving={leaving ? 'true' : undefined}
-        aria-label="Teleprompter de voz"
+        aria-label={t('voiceTeleprompterAria')}
         className="kite-voice-teleprompter"
       >
         <div className="kite-voice-teleprompter__collapse">
@@ -607,7 +610,7 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                       </p>
                     ) : null}
                     <div className="kite-voice-teleprompter__thinking-row">
-                      <span>Transcribiendo tu voz</span>
+                      <span>{t('transcribingYourVoice')}</span>
                       <span className="kite-voice-teleprompter__dots" aria-hidden="true">
                         <span className="kite-voice-teleprompter__dot" />
                         <span className="kite-voice-teleprompter__dot" />
@@ -629,7 +632,7 @@ export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
                       </p>
                     ) : null}
                     <div className="kite-voice-teleprompter__thinking-row">
-                      <span>Pensando</span>
+                      <span>{t('thinking')}</span>
                       <span className="kite-voice-teleprompter__dots" aria-hidden="true">
                         <span className="kite-voice-teleprompter__dot" />
                         <span className="kite-voice-teleprompter__dot" />

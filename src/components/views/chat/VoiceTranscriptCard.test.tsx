@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceCallReceipt } from '../../../lib/operator/voice/voiceCallReceipts';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import { VoiceTranscriptCard } from './VoiceTranscriptCard';
 
 function makeReceipt(overrides: Partial<VoiceCallReceipt> = {}): VoiceCallReceipt {
@@ -20,6 +21,14 @@ function makeReceipt(overrides: Partial<VoiceCallReceipt> = {}): VoiceCallReceip
 }
 
 describe('VoiceTranscriptCard (S7)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders header, formatted duration pill, Abrir chip, and pending summary shimmer', () => {
     const receipt = makeReceipt({ summaryPending: true });
     render(<VoiceTranscriptCard receipt={receipt} />);
@@ -105,5 +114,23 @@ describe('VoiceTranscriptCard (S7)', () => {
       screen.getByText('Resumen disponible aunque siga marcando pendiente.')
     ).toBeInTheDocument();
     expect(screen.getAllByTestId('voice-transcript-summary-point')).toHaveLength(1);
+  });
+
+  it('switches VoiceTranscriptCard labels live between en and es', () => {
+    resetAppLocaleForTests('en');
+    const receipt = makeReceipt({ summaryPending: true });
+    render(<VoiceTranscriptCard receipt={receipt} />);
+
+    expect(screen.getByText('Voice transcript')).toBeInTheDocument();
+    expect(screen.getByText('Open')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-transcript-summary-pending')).toHaveTextContent('Summarizing call…');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Transcripción de voz')).toBeInTheDocument();
+    expect(screen.getByText('Abrir')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-transcript-summary-pending')).toHaveTextContent('Resumiendo llamada…');
   });
 });

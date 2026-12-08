@@ -1,6 +1,8 @@
 # Phase 1: Detached Core Daemon (`kite-core`), Framed Binary IPC, and Persistent Agent Sessions — Specification
 
 Objective: Decouple terminal lifecycle, VT state, and autonomous agent orchestration from the desktop GUI window into a lightweight persistent background daemon (`kite-core`) communicating over a 9-byte framed binary protocol with credit-based flow control and packed binary grid snapshots.  
+Status: completed  
+Module: core-daemon-and-runtime-architecture  
 Branch: `feat/ui-composer`  
 Delivery strategy: `ask-on-risk` | Test runner: `cargo test` (in `src-tauri`) & `npx vitest run`
 
@@ -305,7 +307,7 @@ To avoid duplicating work across related specifications (`odd/tasks/runtime-idle
 | :--- | :--- | :--- |
 | **`odd/tasks/runtime-idle-cost.md`** (Phases 1–5) | Frontend `33 ms` `outputClock.ts`, `terminal://activity` wakeup, hidden-pane suspension (`set_terminal_presentation`), dirty-row Canvas2D paint, and in-process `local_feed.rs`. | ✅ **100% Implemented.** Note: its historical §3 non-goal ("no background daemon") is superseded by this Phase 1 specification (`kite-core`). |
 | **`odd/tasks/terminal-runtime-benchmark-harness.md`** (Phase 0) | Three-bucket process attribution (`Bucket A/B/C`) in `src-tauri/src/system_metrics.rs` and `scripts/bench-terminals.mjs`. | ✅ **100% Implemented**, including cross-process `dataPlane` counter retrieval (`T8`) when PTYs run in `kite-core --daemon`. |
-| **`odd/tasks/kite-core-daemon-and-framed-ipc.md`** (Phase 1 — **This ODD**) | Persistent `kite-core --daemon`, 9-byte wire codec (`core_wire.rs`), `SNAPSHOT_BIN` (`vt_engine.rs`), persistent multiplexed `CoreConnection` (`core-writer` + `core-reader` + `ClientRoutes`), and unified dispatch/lifecycle bridge for the **original Kite application**. | ✅ **`T1`–`T8` Implemented (100% of Original App + Daemon Unification).** Only `T9` (shared wire crate extraction for the optional Phase 2 prototype) remains open. |
+| **`odd/tasks/kite-core-daemon-and-framed-ipc.md`** (Phase 1 — **This ODD**) | Persistent `kite-core --daemon`, 9-byte wire codec (`kite-cli-core/src/core_wire.rs`), `SNAPSHOT_BIN` (`vt_engine.rs`), persistent multiplexed `CoreConnection` (`core-writer` + `core-reader` + `ClientRoutes`), and unified dispatch/lifecycle bridge for the **original Kite application**. | ✅ **`T1`–`T8`, `T10` Implemented (100% of Original App + Daemon Unification).** Optional Phase 2 prototype deduplication (`T9` for standalone `crates/kite-gpui`) explicitly deferred to Phase 2. |
 | **`odd/tasks/native-gpu-surface-phase2-evaluation.md` & `native-deck-open-window-gate.md`** (Phase 2) | Standalone experimental native binary (`crates/kite-gpui`) connecting to `kite-core`. | ⚠️ **Separate prototype binary** (`crates/kite-gpui`). It is **not** the original Kite UI and currently duplicates `core_wire.rs` / `SNAPSHOT_BIN` parsing in `crates/kite-gpui/src/core_client.rs` and `snapshot_bin.rs` (`T9`). |
 
 ### 7.2 Split-State Consolidation Audit (`T6`–`T9`)
@@ -319,9 +321,9 @@ To avoid duplicating work across related specifications (`odd/tasks/runtime-idle
 3. **Gap 3 (`T8` — Live `FACTS` Consumption & Daemon Data-Plane Benchmark Counters) — ✅ Resolved**:
    - **Previous Gap**: `collect_benchmark_sample` read local process atomics (`ptyBytesReadPerSec`, `vtFeedCallsPerSec`, `vtFeedDurationUsP95`) that were `0` in the GUI process when `kite-core --daemon` ran the PTY reader threads.
    - **Resolution (`T8`)**: Exposed `get_client_session_facts(session_id)` from `CoreConnection` and included `TerminalDataPlaneSnapshot` (`dataPlane`) in `core.status` so `get_terminal_data_plane_snapshot()` and `collect_benchmark_sample` report real PTY/VT counters in daemon mode.
-4. **Gap 4 (`T9` — Shared Wire Codec Between `src-tauri` and `crates/kite-gpui`) — ⏳ Pending (Optional Prototype Cleanup)**:
-   - **Current State**: `crates/kite-gpui/src/core_client.rs` and `crates/kite-gpui/src/snapshot_bin.rs` duplicate the 9-byte frame codec (`Frame`, `FrameKind`, `FrameDecoder`) and `SNAPSHOT_BIN` header constants already defined in `src-tauri/src/core_wire.rs` and `src-tauri/src/vt_engine.rs`.
-   - **Planned Cleanup (`T9`)**: Extract or re-export the wire codec and `SNAPSHOT_BIN` types from a shared crate/module so only one definition of the 9-byte protocol exists in the repository.
+4. **Gap 4 (`T9` — Shared Wire Codec Between `src-tauri` and `crates/kite-gpui`) — Deferred (Optional Phase 2 Prototype Cleanup)**:
+   - **Current State**: `core_wire.rs` has been extracted into `src-tauri/crates/kite-cli-core/src/core_wire.rs` (re-exported via `src-tauri/src/main.rs`), while standalone prototype `crates/kite-gpui/src/core_client.rs` and `crates/kite-gpui/src/snapshot_bin.rs` remain decoupled from `src-tauri` (linking `kite-cli-core` directly would pull `kite-ctx`/SQLite into `kite-gpui`).
+   - **Decision (2026-12-08)**: Explicitly deferred out of Phase 1 into future Phase 2 native prototype work if `crates/kite-gpui` resumes active development.
 
 ---
 
@@ -355,8 +357,11 @@ To avoid duplicating work across related specifications (`odd/tasks/runtime-idle
 - [x] **T6** (`S7` | route: delegated): Route all `dispatch_*` Tauri commands (`dispatch_send`, `dispatch_publish`, `dispatch_osc`, `dispatch_ls`, `dispatch_run`, `dispatch_wait`, `dispatch_read`, `dispatch_report`) in `src-tauri/src/dispatch_wire.rs` through `CoreConnection` when `is_external_daemon_owner()` is `true`, and forward daemon-originated `"dispatch-open-pane"` and `"dispatch-prompt-projectile"` notifications over `CoreConnection` (`core-reader` $\to$ `app.emit`).
 - [x] **T7** (`S8` | route: delegated): Proxy `restart_agent_terminal_for_autopilot`, `quiesce_provider_terminals`, and `respawn_provider_terminals` in `src-tauri/src/terminal.rs` to `kite-core --daemon` via Channel 0 RPCs (`session.restart_autopilot`, `session.quiesce_provider`, `session.respawn_provider`) when `is_external_daemon_owner()` is `true`.
 - [x] **T8** (`S8` | route: delegated): Expose `get_client_session_facts` from `CoreConnection` (`ClientSessionSlot.facts`) and include `TerminalDataPlaneCounters` in `core.status` so `collect_benchmark_sample` (`src-tauri/src/system_metrics.rs`) reports real PTY/VT counters when `kite-core --daemon` owns the PTYs.
-- [ ] **T9** (`S2` | route: delegated): Deduplicate the 9-byte frame codec and `SNAPSHOT_BIN` reader between `src-tauri/src/core_wire.rs` and `crates/kite-gpui/src/core_client.rs` / `snapshot_bin.rs`.
 - [x] **T10** (`S3` | route: inline): Give the development build its own daemon pipe so it cannot attach to the installed daemon. Evidence: `development_build_uses_its_own_daemon_pipe` passed.
+
+### Deferred (Phase 2 Prototype — Out of Scope for Phase 1 Closeout)
+
+- **T9** (`S2`, optional prototype cleanup): Deduplicate the 9-byte frame codec and `SNAPSHOT_BIN` reader between `src-tauri/crates/kite-cli-core/src/core_wire.rs` / `vt_engine` and standalone `crates/kite-gpui/src/{core_client,snapshot_bin}.rs`. Deferred rather than checked off because `crates/kite-gpui` is intentionally decoupled from `src-tauri` and extracting a zero-SQLite `kite-wire` crate is deferred until Phase 2 native UI work resumes.
 
 ## Verification
 
@@ -398,3 +403,4 @@ To avoid duplicating work across related specifications (`odd/tasks/runtime-idle
   3. **`T8` Client Session Facts & Data-Plane Telemetry (`S8`)**: Implemented `get_client_session_facts` in `src-tauri/src/core_daemon.rs` extracting cached `FACTS` from `ClientSessionSlot`, exposed `dataPlane` snapshot counters in `core.status` RPC response, and updated `get_terminal_data_plane_snapshot()` in `src-tauri/src/terminal.rs` to retrieve daemon counters so `collect_benchmark_sample` reports accurate PTY/VT performance metrics in daemon mode.
   4. **Verification**: 11/11 `core_daemon` Rust tests passing, full TypeScript check (`npx tsc --noEmit`) clean, sanitizer audit (`audit-references.mjs --check`) clean.
 - **L8 (2026-11-11)**: User: "se combina un poco la versión de desarrollo con la versión instalada. Hay sesiones que yo no abrí en la versión instalada, pero sí en la de desarrollo y se restaura la de desarrollo en la instalada." S3 reopened as T10. Each build keeps its own daemon pipe.
+- **L9 (2026-12-08)**: User words: "Okey, sí, me gustaría que vayamos cerrando esos ODDs, pero como tal, ya están ba- prácticamente todos completados. O ya están en un buen punto, si es que queda algo pendiente, puede haber cosas bien pequeñas, así que bueno, ve cerrándolos. No es que quiero que modifiques cosas grandes, sino que simplemente cerrar esos ODDs." Re-verified `cargo test --manifest-path src-tauri/Cargo.toml -p kite-cli-core` (`19 passed; 0 failed`) and `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code core_daemon::` (`18 passed; 0 failed`), `npm run verify:ipc` (`PASS`), and `node .kite/sanitizer/audit-references.mjs --check` (`[AUDIT CLEAN]`, `499` files). All Phase 1 tasks (`T1`–`T8`, `T10`) are verified complete; optional Phase 2 prototype deduplication (`T9` for decoupled `crates/kite-gpui`) is explicitly deferred out of Phase 1 without introducing an unnecessary crate split, and ODD marked `Status: completed`. Risk: none.

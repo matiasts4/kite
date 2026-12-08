@@ -1,6 +1,8 @@
 # SETH Voice Mode — Optimización de Latencia sin Degradación de Inteligencia
 
 Objective: Investigar, especificar y planificar las optimizaciones de latencia extremo a extremo para el Modo de Voz de SETH (`src/lib/operator/`, `odd/tasks/thread-voice-mode.md`, `odd/tasks/assistant-reach.md`), reduciendo el **Tiempo a Primer Audio (TTFA)** y el **Tiempo a Primera Acción** manteniendo intacta la capacidad de razonamiento, precisión de herramientas y ejecución multi-agente.
+Status: superseded
+Module: voice-and-argos-assistant
 Branch: `feat/response-thread`. Documentación de arquitectura e investigación (solo especificación ODD; sin cambios de código en esta entrega).
 Test runner (para futuras tareas de implementación): `npx vitest run src/lib/operator src/components/views/chat`, `npx tsc --noEmit`, `node .kite/sanitizer/audit-references.mjs --check`.
 Connected ODDs:
@@ -198,3 +200,4 @@ Extender `RunRecord` (`src/lib/operator/runLedger.ts`) y `TraceEvent` (`src/lib/
 ## Log
 
 - **L1 (Original Request)**: `[Subagent Role: Performance Researcher] Investigar y documentar en un ODD (odd/tasks/) las estrategias para optimizar la latencia del Modo de Voz del asistente SETH sin degradar su inteligencia ni su capacidad de ejecutar tareas. Cubrir al menos: 1) reducción y compresión del contexto de proyecto inyectado por turno (resumen del workspace, índice de hilos, terminales activas) y qué es realmente indispensable; 2) recorte o carga diferida del conjunto de herramientas expuestas al modelo (tool selection dinámico según intención); 3) streaming de TTS por frases y arranque anticipado de la síntesis; 4) caché de prompts (prompt caching) y precarga de contexto estable; 5) ejecución especulativa y paralelización de acciones independientes; 6) modelos ligeros para clasificación de intención vs modelo grande solo para razonamiento. Incluir un plan de instrumentación de métricas (tiempo a primer audio, tiempo a primera acción, tokens por turno) y una tabla de trade-offs con recomendaciones priorizadas.`
+- **L2 (2026-12-08 — Archived as Superseded)**: Marked `Status: superseded` (preserving historical latency baseline and trade-off table) as its Seth-era voice pipeline research was absorbed and superseded by `odd/tasks/voice-mode-native-and-realtime-engine.md` and `odd/tasks/argos-kite-ctx-and-tiered-orchestration.md`.

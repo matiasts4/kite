@@ -170,7 +170,7 @@ export function assertPreviewCoverage({
   mods = [],
   packagedPreviews = { layouts: {}, mods: {} },
   builtinLayoutIds = ['default'],
-  builtinModIds = ['show', 'odd-tracker', 'quotas', 'skills'],
+  builtinModIds = ['show', 'odd-tracker', 'project-roadmap', 'quotas', 'skills'],
   strictPreviews = false,
 }) {
   const missing = [];

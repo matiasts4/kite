@@ -99,7 +99,7 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
     return;
   }
 
-  const newTabBtn = page.locator('button[aria-label="New tab"]').first();
+  const newTabBtn = page.locator('button[aria-label="New tab"], button[aria-label="Nueva pestaña"]').first();
   if (!(await newTabBtn.isVisible().catch(() => false))) {
     const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
     await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
@@ -117,7 +117,7 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
   await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button');
   await newTabBtn.click();
 
-  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
+  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"], [role="menu"][aria-label="Nueva pestaña"]');
   await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
   const menuItem = newTabMenu
     .locator('[role="menuitem"]')
@@ -134,7 +134,7 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
 }
 
 async function openTasksRightDockTab(page) {
-  return openRightDockTabByKind(page, 'tasks', /^Tasks$/, 'Tasks');
+  return openRightDockTabByKind(page, 'tasks', /^(Tasks|Tareas)$/, 'Tasks');
 }
 
 async function assertLoadedRealPreviewImages(page, scopeSelector, imgSelector, label, timeoutMs = 12_000) {
@@ -173,6 +173,63 @@ async function assertLoadedRealPreviewImages(page, scopeSelector, imgSelector, l
   );
 }
 
+async function assertAllVisiblePreviewImagesHealthy(page, scopeSelector, imgSelector, label) {
+  const result = await page.evaluate(
+    ({ scopeSel, imgSel }) => {
+      const root = scopeSel ? document.querySelector(scopeSel) : document;
+      if (!root) return { foundRoot: false, count: 0, broken: [], clipped: [] };
+      const imgs = Array.from(root.querySelectorAll(imgSel));
+      const broken = [];
+      const clipped = [];
+      for (const img of imgs) {
+        const rect = img.getBoundingClientRect();
+        const style = window.getComputedStyle(img);
+        const visible =
+          rect.width > 0 &&
+          rect.height > 0 &&
+          style.visibility !== 'hidden' &&
+          style.display !== 'none';
+        if (!visible) continue;
+        if (!img.complete || img.naturalWidth <= 0) {
+          broken.push({
+            testId: img.getAttribute('data-testid') || '',
+            src: (img.getAttribute('src') || '').slice(0, 80),
+            naturalWidth: img.naturalWidth,
+          });
+        }
+        const viewport = img.closest('.gqp-real-frame__viewport');
+        if (viewport && !viewport.classList.contains('gqp-real-frame__viewport--zoomed')) {
+          const vpRect = viewport.getBoundingClientRect();
+          if (
+            rect.left < vpRect.left - 2 ||
+            rect.right > vpRect.right + 2 ||
+            rect.top < vpRect.top - 2 ||
+            rect.bottom > vpRect.bottom + 2
+          ) {
+            clipped.push({
+              testId: img.getAttribute('data-testid') || '',
+              imgRect: { w: Math.round(rect.width), h: Math.round(rect.height) },
+              vpRect: { w: Math.round(vpRect.width), h: Math.round(vpRect.height) },
+            });
+          }
+        }
+      }
+      return { foundRoot: true, count: imgs.length, broken, clipped };
+    },
+    { scopeSel: scopeSelector, imgSel: imgSelector }
+  );
+  if (!result.foundRoot || result.count === 0) {
+    throw new Error(`${label}: no matching "${imgSelector}" found inside "${scopeSelector || 'document'}"`);
+  }
+  if (result.broken.length > 0) {
+    throw new Error(`${label}: broken preview image(s): ${JSON.stringify(result.broken)}`);
+  }
+  if (result.clipped.length > 0) {
+    throw new Error(`${label}: clipped preview image(s): ${JSON.stringify(result.clipped)}`);
+  }
+  return result;
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
@@ -188,7 +245,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
 
   // 1. Open Settings via genuine click on the Sidebar Footer Settings button.
-  const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"]');
+  const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"], .sidebar__footer button[aria-label="Configuración"]');
   await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button');
   await settingsBtn.click();
 
@@ -232,10 +289,10 @@ export async function run(ctx) {
       const connPanel = pane.locator('.qt-conn-panel').first();
       await connPanel.waitFor({ state: 'visible', timeout: 1_500 }).catch(() => {});
       if (!(await connPanel.isVisible().catch(() => false))) {
-        const addBtn = pane.getByRole('button', { name: /\+ Agregar proveedor/i }).first();
+        const addBtn = pane.getByRole('button', { name: /\+ (Add provider|Agregar proveedor)/i }).first();
         if (await addBtn.isVisible().catch(() => false)) {
           await addBtn.click();
-          const addModal = page.locator('div[role="dialog"]', { hasText: 'Agregar proveedores de IA' });
+          const addModal = page.locator('div[role="dialog"]', { hasText: /Add AI providers|Agregar proveedores de IA/i });
           await addModal.waitFor({ state: 'visible', timeout: 5_000 });
           const agyCard = addModal.locator('.qt-provider-pick-card', { hasText: 'Antigravity' }).first();
           const pickCard = (await agyCard.isVisible().catch(() => false))
@@ -243,7 +300,7 @@ export async function run(ctx) {
             : addModal.locator('.qt-provider-pick-card').first();
           if (await pickCard.isVisible().catch(() => false)) {
             await pickCard.click();
-            const confirmBtn = addModal.getByRole('button', { name: /Agregar 1 proveedor/i });
+            const confirmBtn = addModal.getByRole('button', { name: /Add 1 provider|Agregar 1 proveedor/i });
             await confirmBtn.click();
           } else {
             await page.keyboard.press('Escape');
@@ -266,23 +323,27 @@ export async function run(ctx) {
 
     if (tab.id === 'customizations') {
       // Exercise agent activity indicator color swatches + custom in-app ColorPickerPopover
-      const cyanBtn = pane.locator('button.customizations-indicator-swatch[aria-label="Cian"]');
-      await assertVisibleAndClickableRect(cyanBtn, 'Indicator Cian swatch');
+      const cyanBtn = pane.locator(
+        'button.customizations-indicator-swatch[aria-label="Cyan"], button.customizations-indicator-swatch[aria-label="Cian"]'
+      );
+      await assertVisibleAndClickableRect(cyanBtn, 'Indicator Cyan swatch');
       await cyanBtn.click();
       await page.waitForTimeout(100);
       const previewIndicator = pane.locator('[data-testid="agent-indicator-live-preview"] [data-testid="agent-status-indicator"]').first();
       const colorMode = await previewIndicator.getAttribute('data-color-mode');
       if (colorMode !== 'cyan') {
-        throw new Error(`Expected indicator color mode "cyan" after clicking Cian swatch, got "${colorMode}"`);
+        throw new Error(`Expected indicator color mode "cyan" after clicking Cyan swatch, got "${colorMode}"`);
       }
 
-      const customTrigger = pane.locator('button[aria-label="Color personalizado del indicador"]');
+      const customTrigger = pane.locator(
+        'button[aria-label="Custom indicator color"], button[aria-label="Color personalizado del indicador"]'
+      );
       await assertVisibleAndClickableRect(customTrigger, 'Indicator custom color popover trigger');
       await customTrigger.click();
       const popover = page.locator('[data-testid="color-picker-popover"]');
       await popover.waitFor({ state: 'visible', timeout: 5_000 });
       await captureArtifactScreenshot(page, artifactsDir, '02b-settings-color-picker-1366x840');
-      const hexInput = popover.locator('input[aria-label="Código hexadecimal"]');
+      const hexInput = popover.locator('input[aria-label="Hex code"], input[aria-label="Código hexadecimal"]');
       await hexInput.fill('#22d3ee');
       await hexInput.press('Enter');
       await popover.waitFor({ state: 'hidden', timeout: 5_000 });
@@ -292,13 +353,15 @@ export async function run(ctx) {
       }
 
       // Scroll down to verify new backdrops and animated hero figures render cleanly
-      const backdropHeading = pane.locator('h2', { hasText: 'Fondo de Escenario y Atmósfera' });
+      const backdropHeading = pane.locator('h2', {
+        hasText: /Stage Backdrop & Atmosphere|Fondo de Escenario y Atmósfera/i,
+      });
       await backdropHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(220);
       await captureArtifactScreenshot(page, artifactsDir, '02c-settings-backdrops-figures-1366x840');
 
       const figureHeading = pane.locator('h2', {
-        hasText: /Argos y marca de agua|Figuras de portada y marca de agua/i,
+        hasText: /Argos & watermark|Argos y marca de agua|Figuras de portada y marca de agua/i,
       });
       await figureHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(220);
@@ -331,7 +394,7 @@ export async function run(ctx) {
       ]);
       await captureArtifactScreenshot(page, artifactsDir, '02e-settings-templates-installed-1366x840');
 
-      const gallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: 'Galería' });
+      const gallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Gallery|Galería)$/i });
       await assertVisibleAndClickableRect(gallerySubTabBtn, 'Settings Layouts Gallery tab');
       await gallerySubTabBtn.click();
       await pane
@@ -476,9 +539,9 @@ export async function run(ctx) {
         await statusBarLayoutPill.click();
         await dialog.waitFor({ state: 'visible', timeout: 8_000 });
         await pane.waitFor({ state: 'visible', timeout: 8_000 });
-        const resetDefaultBtn = pane.getByRole('button', { name: 'Restablecer a Default' }).first();
+        const resetDefaultBtn = pane.getByRole('button', { name: /Reset to Default|Restablecer a Default/i }).first();
         await resetDefaultBtn.scrollIntoViewIfNeeded();
-        await assertVisibleAndClickableRect(resetDefaultBtn, 'Restablecer a Default button');
+        await assertVisibleAndClickableRect(resetDefaultBtn, 'Reset to Default button');
         await resetDefaultBtn.click();
         await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'hidden', timeout: 8_000 });
         await page.waitForTimeout(140);
@@ -497,6 +560,7 @@ export async function run(ctx) {
       await pane.locator('[data-testid="mod-card-quotas"]').waitFor({ state: 'visible', timeout: 5_000 });
       await pane.locator('[data-testid="mod-card-skills"]').waitFor({ state: 'visible', timeout: 5_000 });
       await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="mod-card-project-roadmap"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.evaluate(() => {
         const scrollEl = document.querySelector(
           'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
@@ -587,7 +651,7 @@ export async function run(ctx) {
       await page.keyboard.press('Escape');
       await modQuickModal.waitFor({ state: 'hidden', timeout: 5_000 });
       await page.waitForTimeout(120);
-      const modsGallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: 'Galería' });
+      const modsGallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Gallery|Galería)$/i });
       await modsGallerySubTabBtn.scrollIntoViewIfNeeded();
       await page.waitForTimeout(100);
       await assertVisibleAndClickableRect(modsGallerySubTabBtn, 'Settings Mods Gallery sub-tab');
@@ -650,7 +714,7 @@ export async function run(ctx) {
         throw new Error(`Expected surface-slots-section to be removed, found ${removedSlotsCount}`);
       }
 
-      const installedBtn = pane.locator('button.ui-segmented__item', { hasText: 'Instalados' });
+      const installedBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Installed|Instalados)$/i });
       await installedBtn.scrollIntoViewIfNeeded();
       await installedBtn.click();
       await page.setViewportSize({ width: 960, height: 680 });
@@ -675,12 +739,13 @@ export async function run(ctx) {
 
       await modsPillarBtn.scrollIntoViewIfNeeded();
       await modsPillarBtn.click();
-      const modsInstalledCompactBtn = pane.locator('button.ui-segmented__item', { hasText: 'Instalados' });
+      const modsInstalledCompactBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Installed|Instalados)$/i });
       await modsInstalledCompactBtn.scrollIntoViewIfNeeded();
       await modsInstalledCompactBtn.click();
       await pane.locator('[data-testid="mod-card-quotas"]').waitFor({ state: 'visible', timeout: 5_000 });
       await pane.locator('[data-testid="mod-card-skills"]').waitFor({ state: 'visible', timeout: 5_000 });
       await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await pane.locator('[data-testid="mod-card-project-roadmap"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.evaluate(() => {
         const scrollEl = document.querySelector(
           'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
@@ -713,13 +778,13 @@ export async function run(ctx) {
 
     if (tab.id === 'subagents') {
       const orchHeading = pane.locator('h3', {
-        hasText: 'Modelo predeterminado de orquestador (Threads grandes)',
+        hasText: /Default orchestrator model \(Large threads\)|Modelo predeterminado de orquestador \(Threads grandes\)/i,
       });
       await orchHeading.waitFor({ state: 'visible', timeout: 10_000 });
       await orchHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(120);
 
-      const orchProviderCombo = pane.getByRole('combobox', { name: 'Proveedor de orquestador' });
+      const orchProviderCombo = pane.getByRole('combobox', { name: /Orchestrator provider|Proveedor de orquestador/i });
       await assertVisibleAndClickableRect(orchProviderCombo, 'Orchestrator provider combobox');
 
       const ctxResult = await page.evaluate(async () => {
@@ -770,13 +835,19 @@ export async function run(ctx) {
       }
       await openMenu.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
 
-      const orchModelCombo = pane.getByRole('combobox', { name: 'Modelo de orquestador' });
+      const orchModelCombo = pane.getByRole('combobox', { name: /Orchestrator model|Modelo de orquestador/i });
       await assertVisibleAndClickableRect(orchModelCombo, 'Orchestrator model combobox');
       await page
         .waitForFunction(
           () => {
-            const btn = document.querySelector('button[aria-label="Modelo de orquestador"]');
-            return Boolean(btn && !btn.textContent?.includes('Cargando modelos...'));
+            const btn = document.querySelector(
+              'button[aria-label="Orchestrator model"], button[aria-label="Modelo de orquestador"]'
+            );
+            return Boolean(
+              btn &&
+                !btn.textContent?.includes('Loading models...') &&
+                !btn.textContent?.includes('Cargando modelos...')
+            );
           },
           null,
           { timeout: 4_000 }
@@ -802,11 +873,11 @@ export async function run(ctx) {
       );
       await captureArtifactScreenshot(page, artifactsDir, '04c-settings-subagents-active-1366x840');
 
-      // Restore Automático cleanly
+      // Restore Automatic / Automático cleanly
       await assertVisibleAndClickableRect(orchProviderCombo, 'Orchestrator provider combobox (restore)');
       await orchProviderCombo.click();
       await openMenu.waitFor({ state: 'visible', timeout: 5_000 });
-      await openMenu.locator('[role="option"]', { hasText: /^Automático/i }).first().click();
+      await openMenu.locator('[role="option"]', { hasText: /^(Automatic|Automático)/i }).first().click();
       await openMenu.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
       await orchModelCombo.waitFor({ state: 'hidden', timeout: 5_000 });
       await page.waitForTimeout(150);
@@ -841,7 +912,7 @@ export async function run(ctx) {
 
   // 4. Open Kite Tasks (TicketsView) via RightDock tab navigation.
   await openTasksRightDockTab(page);
-  const ticketsPane = page.locator('section.tickets-pane[aria-label="Tasks"]');
+  const ticketsPane = page.locator('section.tickets-pane[aria-label="Tasks"], section.tickets-pane[aria-label="Tareas"]');
   await ticketsPane.waitFor({ state: 'visible', timeout: 10_000 });
   await page.waitForTimeout(180);
 
@@ -868,7 +939,7 @@ export async function run(ctx) {
   await page.waitForTimeout(150);
 
   // Confirm legacy built-in Apps section and all 4 mini-apps are absent from New tab by default
-  const cleanNewTabBtn = page.locator('button[aria-label="New tab"]').first();
+  const cleanNewTabBtn = page.locator('button[aria-label="New tab"], button[aria-label="Nueva pestaña"]').first();
   if (!(await cleanNewTabBtn.isVisible().catch(() => false))) {
     const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
     await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
@@ -876,7 +947,7 @@ export async function run(ctx) {
     await cleanNewTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
   }
   await cleanNewTabBtn.click();
-  const cleanMenu = page.locator('[role="menu"][aria-label="New tab"]');
+  const cleanMenu = page.locator('[role="menu"][aria-label="New tab"], [role="menu"][aria-label="Nueva pestaña"]');
   await cleanMenu.waitFor({ state: 'visible', timeout: 5_000 });
   const legacyAppMatches = await cleanMenu
     .locator('.ui-menu__heading, .ui-menu__row-title')
@@ -884,7 +955,7 @@ export async function run(ctx) {
       els
         .map((el) => (el.textContent || '').trim())
         .filter((txt) =>
-          /^(Apps|Focus timer|Focus Timer|Focus Timer y Sprints|Scratchpad|Tablero del Workspace|Bomb Sprint|KiteVerse|KiteVerse \(Showcase\))$/i.test(
+          /^(Apps|Focus timer|Focus Timer|Focus Timer & Sprints|Focus Timer y Sprints|Scratchpad|Workspace Pinboard|Tablero del Workspace|Bomb Sprint|KiteVerse|KiteVerse \(Showcase\))$/i.test(
             txt
           )
         )
@@ -895,7 +966,7 @@ export async function run(ctx) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(120);
 
-  await openRightDockTabByKind(page, 'quotas', /^Cuotas y Costo$/, 'Cuotas y Costo');
+  await openRightDockTabByKind(page, 'quotas', /^(Quotas & Cost|Cuotas y Costo)$/i, 'Quotas & Cost');
   await page.locator('[data-testid="quotas-mode-bars"], [data-testid="quotas-empty-state"], .quotas-panel').first().waitFor({
     state: 'visible',
     timeout: 8_000,
@@ -924,7 +995,7 @@ export async function run(ctx) {
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '05-dock-quotas-radial-1366x840');
 
-  await openRightDockTabByKind(page, 'skills', /^Skills$/, 'Skills');
+  await openRightDockTabByKind(page, 'skills', /^(Skills|Habilidades)$/, 'Skills');
   await page.locator('[data-testid="skills-launcher-panel"]').first().waitFor({ state: 'visible', timeout: 8_000 });
   await page.waitForTimeout(150);
   await assertNoHorizontalOverflow(page, 'Skills Dock panel (1366x840)', [
@@ -933,7 +1004,7 @@ export async function run(ctx) {
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '06-dock-skills-1366x840');
 
-  await openRightDockTabByKind(page, 'odd-tracker', /^ODD Tracker$/, 'ODD Tracker');
+  await openRightDockTabByKind(page, 'odd-tracker', /^(ODD Tracker|Seguimiento ODD)$/, 'ODD Tracker');
   await page.locator('[data-testid="odd-tracker-summary"]').first().waitFor({ state: 'visible', timeout: 8_000 });
   await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 8_000 });
   await page.locator('[data-testid="odd-card-strip-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
@@ -974,24 +1045,26 @@ export async function run(ctx) {
   await assertOddTrackerFillsDock('ODD Tracker Abiertos (1366x840)');
 
   // Exercise wide/fullscreen RightDock: Completados -> Abiertos + empty state must keep 100% width
-  const fullscreenBtn = page.locator('[data-testid="app-browser-sidebar"] button[title="Full screen"]').first();
+  const fullscreenBtn = page.locator(
+    '[data-testid="app-browser-sidebar"] button[title="Full screen"], [data-testid="app-browser-sidebar"] button[title="Pantalla completa"]'
+  ).first();
   if (await fullscreenBtn.isVisible().catch(() => false)) {
     await fullscreenBtn.click();
     await page.waitForTimeout(200);
   }
 
   const oddPanelRoot = page.locator('[data-testid="odd-tracker-panel"]');
-  await oddPanelRoot.getByRole('tab', { name: /Completados/i }).click();
+  await oddPanelRoot.getByRole('tab', { name: /Completed|Completados/i }).click();
   await page.locator('[data-testid="odd-card-icon-system-baseline"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.waitForTimeout(140);
   await assertOddTrackerFillsDock('ODD Tracker Completados wide (1366x840)', '[data-testid="odd-card-icon-system-baseline"]');
 
-  await oddPanelRoot.getByRole('tab', { name: /Abiertos/i }).click();
+  await oddPanelRoot.getByRole('tab', { name: /Open|Abiertos/i }).click();
   await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.waitForTimeout(140);
   await assertOddTrackerFillsDock('ODD Tracker Completados->Abiertos wide (1366x840)', '[data-testid="odd-tracker-summary"]');
 
-  const oddSearch = oddPanelRoot.getByRole('searchbox', { name: 'Buscar ODDs o tareas' });
+  const oddSearch = oddPanelRoot.getByRole('searchbox', { name: /Search ODDs or tasks|Buscar ODDs o tareas/i });
   await oddSearch.fill('zzz-no-match-odd');
   await page.locator('[data-testid="odd-tracker-empty"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.waitForTimeout(160);
@@ -1005,7 +1078,9 @@ export async function run(ctx) {
 
   await oddSearch.fill('');
   await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
-  const exitFullscreenBtn = page.locator('[data-testid="app-browser-sidebar"] button[title="Exit full screen"]').first();
+  const exitFullscreenBtn = page.locator(
+    '[data-testid="app-browser-sidebar"] button[title="Exit full screen"], [data-testid="app-browser-sidebar"] button[title="Salir de pantalla completa"]'
+  ).first();
   if (await exitFullscreenBtn.isVisible().catch(() => false)) {
     await exitFullscreenBtn.click();
     await page.waitForTimeout(200);
@@ -1034,7 +1109,7 @@ export async function run(ctx) {
   await modsPillarReopen.scrollIntoViewIfNeeded();
   await modsPillarReopen.click();
   await page.waitForTimeout(140);
-  const modsGalleryReopen = custPane.locator('button.ui-segmented__item', { hasText: 'Galería' });
+  const modsGalleryReopen = custPane.locator('button.ui-segmented__item', { hasText: /^(Gallery|Galería)$/i });
   await modsGalleryReopen.scrollIntoViewIfNeeded();
   await modsGalleryReopen.click();
   const catalogGridReopen = custPane.locator('[data-testid="mods-catalog-grid"]');
@@ -1043,19 +1118,19 @@ export async function run(ctx) {
   const interactiveModsToVerify = [
     {
       id: 'focus-timer',
-      label: /^Focus Timer y Sprints$/,
+      label: /^(Focus Timer & Sprints|Focus Timer y Sprints)$/,
       testId: 'mod-focus-timer',
       shot: '06e-dock-mod-focus-timer-1366x840',
     },
     {
       id: 'scratchpad',
-      label: /^Tablero del Workspace$/,
+      label: /^(Workspace Pinboard|Tablero del Workspace)$/,
       testId: 'mod-scratchpad',
       shot: '06f-dock-mod-scratchpad-1366x840',
     },
     {
       id: 'approvals-triage',
-      label: /^Cola de Aprobaciones$/,
+      label: /^(Approvals Triage|Cola de Aprobaciones)$/,
       testId: 'approvals-triage-dock',
       shot: '06g-dock-mod-approvals-triage-1366x840',
     },
@@ -1083,10 +1158,10 @@ export async function run(ctx) {
   await page.waitForTimeout(160);
 
   for (const modSpec of interactiveModsToVerify) {
-    const addBtn = page.locator('button[aria-label="New tab"]').first();
+    const addBtn = page.locator('button[aria-label="New tab"], button[aria-label="Nueva pestaña"]').first();
     await assertVisibleAndClickableRect(addBtn, `New tab for Mod ${modSpec.id}`);
     await addBtn.click();
-    const menu = page.locator('[role="menu"][aria-label="New tab"]');
+    const menu = page.locator('[role="menu"][aria-label="New tab"], [role="menu"][aria-label="Nueva pestaña"]');
     await menu.waitFor({ state: 'visible', timeout: 5_000 });
     const row = menu.locator('[role="menuitem"]', { hasText: modSpec.label }).first();
     await row.waitFor({ state: 'visible', timeout: 5_000 });
@@ -1358,12 +1433,34 @@ export async function run(ctx) {
     'img.mkt-tile__img',
     'Marketplace Mods grid real WebP thumbnails (09d)'
   );
+  await assertAllVisiblePreviewImagesHealthy(
+    page,
+    '[data-testid="marketplace-mods-grid"]',
+    'img.mkt-tile__img',
+    'Marketplace Mods grid zero broken images (1366x840)'
+  );
   await assertNoHorizontalOverflow(page, 'MarketplaceView Mods (1366x840)', [
     '.titlebar',
     '[data-testid="marketplace-view"]',
     '[data-testid="marketplace-mods-grid"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '09d-marketplace-mods-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertAllVisiblePreviewImagesHealthy(
+    page,
+    '[data-testid="marketplace-mods-grid"]',
+    'img.mkt-tile__img',
+    'Marketplace Mods grid zero broken images (960x680)'
+  );
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Mods compact (960x680)', [
+    '.titlebar',
+    '[data-testid="marketplace-view"]',
+    '[data-testid="marketplace-mods-grid"]',
+  ]);
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(140);
 
   // Verify Composer variant tab + Spotlight / En contexto toggle at 1366x840 & 960x680 on prompt-deck
   const promptDeckTrigger = mktModsGrid
@@ -1389,6 +1486,12 @@ export async function run(ctx) {
     '[data-testid="gallery-quick-preview-modal"]',
     'img[data-testid="mod-real-preview-img"]',
     'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight (09h)'
+  );
+  await assertAllVisiblePreviewImagesHealthy(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="mod-real-preview-img"]',
+    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight unclipped (1366x840)'
   );
   const contextToggleBtn = mktDetailModal.locator('[data-testid="mod-preview-frame-context"]');
   if (await contextToggleBtn.isVisible().catch(() => false)) {
@@ -1418,6 +1521,12 @@ export async function run(ctx) {
     '[data-testid="gallery-quick-preview-modal"]',
     'img[data-testid="mod-real-preview-img"]',
     'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight compact (09i)'
+  );
+  await assertAllVisiblePreviewImagesHealthy(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="mod-real-preview-img"]',
+    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight unclipped (960x680)'
   );
   await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod Compositor Spotlight (960x680)', [
     '[data-testid="gallery-quick-preview-modal"]',
@@ -1546,9 +1655,9 @@ export async function run(ctx) {
   await dialog.waitFor({ state: 'visible', timeout: 8_000 });
   const restoreCustPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
   await restoreCustPane.waitFor({ state: 'visible', timeout: 8_000 });
-  const restoreDefaultBtn = restoreCustPane.getByRole('button', { name: 'Restablecer a Default' }).first();
+  const restoreDefaultBtn = restoreCustPane.getByRole('button', { name: /Reset to Default|Restablecer a Default/i }).first();
   await restoreDefaultBtn.scrollIntoViewIfNeeded();
-  await assertVisibleAndClickableRect(restoreDefaultBtn, 'Restablecer a Default button (teardown)');
+  await assertVisibleAndClickableRect(restoreDefaultBtn, 'Reset to Default button (teardown)');
   await restoreDefaultBtn.click();
   await page.locator('[data-testid="workspace-status-bar"][data-active-layout="agent-kanban"]').waitFor({ state: 'hidden', timeout: 8_000 });
   await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 8_000 });

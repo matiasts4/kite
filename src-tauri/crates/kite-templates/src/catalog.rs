@@ -530,12 +530,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/agent-kanban.json",
       "downloadSizeBytes": 4245,
-      "sha256": "ea5f56e00d92321b361771dcf305815adab5878e4fa4722d51ea71376cb89e35",
+      "sha256": "236d3a348771ae2a3ccdc2e6d269c974dd88268a07b96694aafc29803a3fa43b",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/agent-kanban.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/agent-kanban.webp"
       },
-      "previewImageSha256": "a2a88cd037341244a746e3b9d81dbde224e323c6a0c4cedb21c66087d1471cbd",
+      "previewImageSha256": "3771702460a8367cc3d670f8cd2c9992cb78639d47f0af8fa8e24dac299c0682",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -591,13 +591,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/code-cockpit.json",
       "downloadSizeBytes": 4510,
-      "sha256": "708371cce20fdb9a414030554a2dd69408752d2bbdbd37b3a4783fcc1f42ef73",
+      "sha256": "d17a91d242462dc1f2eea18396dcb34d30ef54394a2f9629531c64bc7a0ab5fa",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/code-cockpit.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/code-cockpit.webp",
         "code": "https://templates.kitecode.dev/v1/previews/layouts/code-cockpit--code.webp"
       },
-      "previewImageSha256": "1297ca37953fe9f6cd2d17e758333c84edd0aed04a3a582b1b1d74106d0e9fa0",
+      "previewImageSha256": "9e7b1890928acfd9a0af3ea16525738da5185e2969aafde1fb67bd9d44c479f1",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -652,12 +652,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/focus-studio.json",
       "downloadSizeBytes": 4174,
-      "sha256": "feb1f3b5da2aeed1027ec3b3f7918f72d7ecc47dcb0b1dc123d47881461f8a68",
+      "sha256": "d2515fb566cf0140484d2f033057e6bcd9ca1ac6fbb48b3360b7af9096d30d7d",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/focus-studio.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/focus-studio.webp"
       },
-      "previewImageSha256": "d7df03ff24512f05fa55900eace85b1dbd261a80c5fd3553ae0d73e8b17a2a8b",
+      "previewImageSha256": "7f4b78ffc54bc8969e4ce783508bab9ff4c9489c4d35c7df7e770c4f9728de84",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "bottom",
@@ -711,12 +711,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/ide-workbench.json",
       "downloadSizeBytes": 4569,
-      "sha256": "0b8b8f34af505c060315291f2442e13937c3f40fb1ef8f452b584e0da10e9f11",
+      "sha256": "42876faa62d10bda01340878ade46440b973301a3d05a7847784b717eb4f2f0c",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/ide-workbench.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/ide-workbench.webp"
       },
-      "previewImageSha256": "51c63110f168a74677ba056ef64bbfc7cd01fc3481339b733eb5799b1d284d13",
+      "previewImageSha256": "10b9e694b447d39afeb4501eea1bf44f753247296e4f50def961db19ad0c1557",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -771,12 +771,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/mission-control.json",
       "downloadSizeBytes": 4191,
-      "sha256": "4831d09b761bb239cc4a30d6ac2a951865ad048d4d1ae0a5b11bdbefffabcb1b",
+      "sha256": "f74ec5e8aaf881759f1ca4da1dc7ae81b79ddf9d08860e453f0cf9276f8bd19c",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/mission-control.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/mission-control.webp"
       },
-      "previewImageSha256": "43159948bdc200f438c63b70c8ac331b37c346ad2cf94de3faf3f23dcf0d86ca",
+      "previewImageSha256": "04118a4bc40e15e48b3c65d2995ecc83748abba1cd6ce239185609e9a7ec5c7b",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -831,12 +831,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans-workspace.json",
       "downloadSizeBytes": 4186,
-      "sha256": "d2b80a4996063a28aeb92fd9ce3223ca9ef00d5d2d9c35ee3de6272eee314cdf",
+      "sha256": "1c8a7e1ea7e9dd44f247abc508900e80d654503e8c07d94f3771db7d41fd9fca",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans-workspace.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/plans-workspace.webp"
       },
-      "previewImageSha256": "ce61b6d3bae8fbeaa3a13ae7c6fc6a1ad14eaf4ded365d033b9351d266868a2b",
+      "previewImageSha256": "d3a0e0442fdbb756b9fc780e65f683b9291adc00249a6411b402701bcb48f870",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "bottom",
@@ -890,12 +890,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/review-studio.json",
       "downloadSizeBytes": 4434,
-      "sha256": "9a3a64807469cf4d08f48f4eea1c801766057a547043d9f586a484a504b2e1f2",
+      "sha256": "67fd784cf18356391f4b0c2e6a5a44a81af568bbcc241035c1a190040fb0086e",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review-studio.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/review-studio.webp"
       },
-      "previewImageSha256": "9c24c42e8053a88827aae5c091c69788874f38d8fc02a10a4c6c9ba46ea9593a",
+      "previewImageSha256": "cfa489bb3ed3d7ae941397ad6751ef6ac843493f95fe5d5d900a7ff68db25c2a",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -951,12 +951,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/swarm-deck.json",
       "downloadSizeBytes": 3990,
-      "sha256": "772645477b945d40f557ed4e8403902d295e6774c99fb99975b518a087e18a81",
+      "sha256": "1bce8ae8a03007425d98aa62f2ec16f62cf074db510413bbd2845794110f99ed",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/swarm-deck.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/swarm-deck.webp"
       },
-      "previewImageSha256": "f6d513c720b92f3fbd9e1c1492445acd917eb65a6f65c15788979d6adc3deb87",
+      "previewImageSha256": "81e30b3a1259df7b02499a15dca5083d3b34812664282e425f2fdb7d68a0928d",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -1011,12 +1011,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads-inbox.json",
       "downloadSizeBytes": 4372,
-      "sha256": "8de06eb04e1a8e34c695c14a7eb3c14dcd63203ebde803d639db8a300db01efb",
+      "sha256": "946a20a664b8ae8530bf458b5d31a99f19ba3374562f66c801d969cc50f54579",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads-inbox.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/threads-inbox.webp"
       },
-      "previewImageSha256": "1e9bfd1e3b3afa55a977a1dea1611e19870d1cb369ef92cf07c5c8952376f15b",
+      "previewImageSha256": "51a7df3f6442aeec773a7d859c247db5bee4baf7fdadf357d98c7f863269ead1",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -1074,20 +1074,26 @@ pub(crate) fn find_dev_dist_file(filename: &str) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn find_bundled_dist_file_in_exe_dir(exe_dir: &Path, filename: &str) -> Option<PathBuf> {
+    let rel_path = Path::new(filename);
+    for root in [
+        exe_dir.join("template-packs").join("dist"),
+        exe_dir.join("resources").join("template-packs").join("dist"),
+        exe_dir.join("_up_").join("template-packs").join("dist"),
+    ] {
+        let candidate = root.join(rel_path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 pub(crate) fn find_bundled_dist_file(filename: &str) -> Option<PathBuf> {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
-            for candidate in [
-                exe_dir.join("template-packs").join("dist").join(filename),
-                exe_dir
-                    .join("resources")
-                    .join("template-packs")
-                    .join("dist")
-                    .join(filename),
-            ] {
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+            if let Some(found) = find_bundled_dist_file_in_exe_dir(exe_dir, filename) {
+                return Some(found);
             }
         }
     }

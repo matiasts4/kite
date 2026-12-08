@@ -33,7 +33,7 @@ const VALID_MOD_CONFIG_KINDS = new Set(['boolean', 'enum', 'number', 'string']);
 const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar', 'composer', 'context'];
 const PREVIEW_EXTS = ['.webp', '.png'];
 const BUILTIN_LAYOUT_IDS = ['default'];
-const BUILTIN_MOD_IDS = ['show', 'odd-tracker', 'quotas', 'skills'];
+const BUILTIN_MOD_IDS = ['show', 'odd-tracker', 'project-roadmap', 'quotas', 'skills'];
 
 function normalizeCoarseModRegion(slot) {
   if (slot === 'right-dock' || slot === 'bottom-drawer') return 'right-dock';

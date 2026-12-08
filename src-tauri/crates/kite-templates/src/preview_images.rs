@@ -131,14 +131,34 @@ fn is_webp_or_png(name: &str) -> bool {
     lower.ends_with(".webp") || lower.ends_with(".png")
 }
 
+pub(crate) fn resolve_dist_previews_dir_in_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
+    for candidate in [
+        exe_dir.join("template-packs").join("dist").join("previews"),
+        exe_dir
+            .join("resources")
+            .join("template-packs")
+            .join("dist")
+            .join("previews"),
+        exe_dir
+            .join("_up_")
+            .join("template-packs")
+            .join("dist")
+            .join("previews"),
+    ] {
+        if candidate.is_dir() {
+            return fs::canonicalize(candidate).ok();
+        }
+    }
+    None
+}
+
 fn resolve_dist_previews_dir(roots: &PreviewImageRoots) -> Option<PathBuf> {
     if let Some(custom) = roots.dist_previews_root.as_ref() {
         return custom.is_dir().then(|| fs::canonicalize(custom).ok()).flatten();
     }
     if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        for sub in ["template-packs/dist/previews", "resources/template-packs/dist/previews"] {
-            let candidate = exe_dir.join(sub);
-            if candidate.is_dir() { return fs::canonicalize(candidate).ok(); }
+        if let Some(found) = resolve_dist_previews_dir_in_exe_dir(&exe_dir) {
+            return Some(found);
         }
     }
     #[cfg(debug_assertions)]

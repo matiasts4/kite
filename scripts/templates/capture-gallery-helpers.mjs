@@ -153,6 +153,44 @@ async function seedOddSpecsAndSkills(workspaceDir) {
     await fs.writeFile(path.join(kiteTasksDir, name), content, 'utf8');
   }
 
+  const roadmapContent = [
+    '# Quota API Product Roadmap',
+    '',
+    'WIP Limit: 2',
+    'Active Focus: quota-rollout-guard',
+    '',
+    '## Modules',
+    '',
+    '### Quota Engine & Soft Burst (`quota-rollout-guard`)',
+    '',
+    '- Status: active',
+    '- Priority: high',
+    '- Definition of Done: Ship 10% soft-burst headroom, deterministic HTTP 429 Retry-After headers, and live Show Canvas telemetry.',
+    '- ODDs: quota-rollout-guard',
+    '- Next Milestone: Complete T4 Growth tier load-test fixtures and T5 staging alert rules.',
+    '- Lifecycle: Active (3/5 tasks complete).',
+    '',
+    '### Workspace Telemetry HUD (`workspace-telemetry-hud`)',
+    '',
+    '- Status: active',
+    '- Priority: medium',
+    '- Definition of Done: Surface compact branch, dirty counter, and agent latency pills with tabular numerals.',
+    '- ODDs: workspace-telemetry-hud',
+    '- Next Milestone: Implement telemetry selector hook and compact viewport alignment.',
+    '- Lifecycle: Active (0/3 tasks complete).',
+    '',
+    '### Edge Cache Baseline (`edge-cache-tuning`)',
+    '',
+    '- Status: completed',
+    '- Priority: medium',
+    '- Definition of Done: Keep per-tenant quota lookups under 12 ms p95 with bounded LRU caching.',
+    '- ODDs: edge-cache-tuning',
+    '- Next Milestone: Maintenance only.',
+    '- Lifecycle: Completed (2/2 tasks complete).',
+    '',
+  ].join('\n');
+  await fs.writeFile(path.join(workspaceDir, 'odd', 'roadmap.md'), roadmapContent, 'utf8');
+
   const skills = [
     ['plan', 'Design a bounded implementation plan before editing files.'],
     ['review', 'Inspect active git diffs for regressions and contract drift.'],
@@ -316,16 +354,10 @@ function buildSeededAppState(workspaceDir) {
       makeThread('sub-thread-gate', 'Staging Gate Verifier', 16_000, [
         { id: 'u-sub-2', kind: 'user', text: 'Verify staging 429 dry-run', createdAtUnixMs: nowTs - 38_000 },
       ], {
-        parentThreadId: SEEDED_THREAD_ID,
-        status: 'needs_approval',
+        parentThreadId: 'thread-rate-tests',
+        status: 'waiting',
         isSettled: false,
         updatedAtUnixMs: nowTs - 1_500,
-        pendingApproval: {
-          requestId: 'appr-sub-429',
-          toolName: 'Run staging dry-run',
-          kind: 'command',
-          reason: 'Executes non-destructive dry-run against staging fixture.',
-        },
       }),
       makeThread('sub-thread-audit', 'Schema Contract Audit', 17_000, [
         { id: 'u-sub-3', kind: 'user', text: 'Audit QuotaDecision contract', createdAtUnixMs: nowTs - 175_000 },
@@ -484,13 +516,17 @@ export async function installQuotaMockAndSeedScratchpad(page) {
     const reset2h = new Date(nowMs + 135 * 60_000).toISOString();
     const reset4h = new Date(nowMs + 250 * 60_000).toISOString();
     const reset6h = new Date(nowMs + 360 * 60_000).toISOString();
+    const mockAuthBootstrap = {
+      user: { id: 'kite-builder', name: 'Kite Builder', email: 'builder@kitecode.local' },
+      subscriptionTier: 'pro',
+    };
     const mockQuotas = {
       claude: {
         providerId: 'claude', displayName: 'Claude Code', isAvailable: true, isAuth: true,
         primaryUsagePercent: 22, primaryRemainingPercent: 78, primaryResetAt: reset2h, timeUntilResetMs: 135 * 60_000,
         windows: [
-          { name: 'Sesión 5h', usagePercent: 22, remainingFraction: 0.78, resetsAt: reset2h, timeUntilResetMs: 135 * 60_000, isExhausted: false },
-          { name: 'Semanal', usagePercent: 16, remainingFraction: 0.84, resetsAt: reset6h, timeUntilResetMs: 360 * 60_000, isExhausted: false },
+          { name: '5h Session', usagePercent: 22, remainingFraction: 0.78, resetsAt: reset2h, timeUntilResetMs: 135 * 60_000, isExhausted: false },
+          { name: 'Weekly', usagePercent: 16, remainingFraction: 0.84, resetsAt: reset6h, timeUntilResetMs: 360 * 60_000, isExhausted: false },
         ],
         metadata: { planName: 'Max 5x' }, lastUpdatedMs: nowMs, error: null,
       },
@@ -498,7 +534,7 @@ export async function installQuotaMockAndSeedScratchpad(page) {
         providerId: 'codex', displayName: 'Codex', isAvailable: true, isAuth: true,
         primaryUsagePercent: 14, primaryRemainingPercent: 86, primaryResetAt: reset4h, timeUntilResetMs: 250 * 60_000,
         windows: [
-          { name: 'Ventana 5h', usagePercent: 14, remainingFraction: 0.86, resetsAt: reset4h, timeUntilResetMs: 250 * 60_000, isExhausted: false },
+          { name: '5h Window', usagePercent: 14, remainingFraction: 0.86, resetsAt: reset4h, timeUntilResetMs: 250 * 60_000, isExhausted: false },
         ],
         metadata: { planName: 'Pro' }, lastUpdatedMs: nowMs, error: null,
       },
@@ -506,7 +542,7 @@ export async function installQuotaMockAndSeedScratchpad(page) {
         providerId: 'antigravity', displayName: 'Antigravity', isAvailable: true, isAuth: true,
         primaryUsagePercent: 8, primaryRemainingPercent: 92, primaryResetAt: reset6h, timeUntilResetMs: 360 * 60_000,
         windows: [
-          { name: 'Diaria', usagePercent: 8, remainingFraction: 0.92, resetsAt: reset6h, timeUntilResetMs: 360 * 60_000, isExhausted: false },
+          { name: 'Daily', usagePercent: 8, remainingFraction: 0.92, resetsAt: reset6h, timeUntilResetMs: 360 * 60_000, isExhausted: false },
         ],
         metadata: { planName: 'AI Pro' }, lastUpdatedMs: nowMs, error: null,
       },
@@ -611,6 +647,12 @@ export async function installQuotaMockAndSeedScratchpad(page) {
           const u = new URL(rawUrl, window.location.href);
           if (u.hostname === 'ipc.localhost' || u.protocol === 'ipc:') {
             const cmdName = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+            if (cmdName === 'auth_bootstrap') {
+              return new Response(JSON.stringify(mockAuthBootstrap), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'Tauri-Response': 'ok' },
+              });
+            }
             if (cmdName === 'get_subscription_quotas') {
               return new Response(JSON.stringify(mockQuotas), {
                 status: 200,
@@ -630,6 +672,7 @@ export async function installQuotaMockAndSeedScratchpad(page) {
       if (internals && typeof internals.invoke === 'function') {
         const origInvoke = internals.invoke.bind(internals);
         internals.invoke = (cmd, args, options) => {
+          if (cmd === 'auth_bootstrap') return Promise.resolve(mockAuthBootstrap);
           if (cmd === 'get_subscription_quotas') return Promise.resolve(mockQuotas);
           if (cmd === 'list_all_subagent_runs') return Promise.resolve(mockSubagentRuns);
           return origInvoke(cmd, args, options);
@@ -676,9 +719,9 @@ export async function installQuotaMockAndSeedScratchpad(page) {
     const customMacros = [
       {
         id: 'custom-quota-audit',
-        title: 'Auditar Burst 10%',
+        title: 'Audit 10% Burst',
         category: 'review',
-        template: 'Revisa {{branch}} en {{workspace}} y valida los edge-cases de {{file}}.',
+        template: 'Review {{branch}} in {{workspace}} and validate edge cases in {{file}}.',
       },
     ];
     await internals.invoke('write_mod_state', { modId: 'prompt-deck', workspaceId: wsId, values: { macros: customMacros } }).catch(() => {});
@@ -820,6 +863,41 @@ export async function applyRegionFocusOverlay(page, selectors, options = {}) {
   }, { sels: list, showScrim: scrim, padPx: padding });
 }
 
+export async function applyCaptureLocaleAndAnonymize(page) {
+  await page.evaluate(async () => {
+    try {
+      localStorage.setItem('kite.locale', 'en');
+    } catch {}
+    try {
+      const { setAppLocale } = await import('/src/lib/i18n/core.ts');
+      setAppLocale('en');
+    } catch {}
+
+    const scrubAccountIdentity = () => {
+      for (const el of document.querySelectorAll('.account-row__name')) {
+        if (el.textContent !== 'Kite Builder') el.textContent = 'Kite Builder';
+      }
+      for (const el of document.querySelectorAll('.account-row__avatar')) {
+        if (el.textContent !== 'K') el.textContent = 'K';
+      }
+      for (const el of document.querySelectorAll('.account-row__identity')) {
+        if (el.getAttribute('title') !== 'Account & Settings (Kite Builder)') {
+          el.setAttribute('title', 'Account & Settings (Kite Builder)');
+        }
+      }
+    };
+
+    scrubAccountIdentity();
+    if (!window.__kitePreviewAnonymizerInstalled && document.body) {
+      window.__kitePreviewAnonymizerInstalled = true;
+      const observer = new MutationObserver(() => {
+        scrubAccountIdentity();
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+  });
+}
+
 export async function clearRegionFocusOverlay(page) {
   await page.evaluate(() => {
     document.getElementById('kite-preview-focus-overlay')?.remove();
@@ -836,6 +914,21 @@ export async function captureWebp(page, outPath, options = {}) {
     skipScrim = false,
   } = options;
   const isTightPanelClip = clipMode === 'right-dock' || clipMode === 'bottom-drawer';
+  const isSidebarClip = clipMode === 'sidebar' || clipMode === 'sidebar-top' || clipMode === 'sidebar-full' || clipMode === 'sidebar-composer';
+  if (isSidebarClip && clipSelector) {
+    await page.evaluate((rawSel) => {
+      const sels = Array.isArray(rawSel) ? rawSel : [rawSel];
+      for (const s of sels) {
+        if (!s) continue;
+        const el = document.querySelector(s);
+        if (el instanceof HTMLElement) {
+          el.scrollIntoView({ block: 'center', inline: 'nearest' });
+          break;
+        }
+      }
+    }, clipSelector).catch(() => {});
+    await page.waitForTimeout(120);
+  }
   const resolvedClip = clip ?? (clipMode ? await computeRegionClip(page, clipMode, clipSelector) : null);
 
   if (focusSelectors && !isTightPanelClip) {
@@ -843,6 +936,20 @@ export async function captureWebp(page, outPath, options = {}) {
   }
   try {
     await page.evaluate(() => {
+      try {
+        if (localStorage.getItem('kite.locale') !== 'en') localStorage.setItem('kite.locale', 'en');
+      } catch {}
+      for (const el of document.querySelectorAll('.account-row__name')) {
+        if (el.textContent !== 'Kite Builder') el.textContent = 'Kite Builder';
+      }
+      for (const el of document.querySelectorAll('.account-row__avatar')) {
+        if (el.textContent !== 'K') el.textContent = 'K';
+      }
+      for (const el of document.querySelectorAll('.account-row__identity')) {
+        if (el.getAttribute('title') !== 'Account & Settings (Kite Builder)') {
+          el.setAttribute('title', 'Account & Settings (Kite Builder)');
+        }
+      }
       for (const sel of ['.toast-stack', '.notification-toast', '[data-testid="routine-toast"]', '[data-testid="update-detail-card"]']) {
         for (const el of document.querySelectorAll(sel)) {
           if (el instanceof HTMLElement) el.style.display = 'none';
@@ -988,18 +1095,31 @@ export async function computeRegionClip(page, mode, selector) {
 
     if (m === 'status-bar') {
       const tr = queryUnionBox(sel || '[data-testid="workspace-status-bar"]');
-      const clipW = Math.min(640, vw);
-      const clipH = Math.min(400, Math.round((clipW * 10) / 16), vh);
-      const centerX = tr ? tr.left + tr.width / 2 : vw / 2;
-      return clamp(centerX - clipW / 2, vh - clipH, clipW, clipH);
+      const minW = tr ? Math.ceil(tr.width + 72) : 640;
+      const clipW = Math.min(vw, Math.max(640, minW));
+      const clipH = Math.min(vh, Math.round((clipW * 10) / 16));
+      let x = tr ? tr.left + tr.width / 2 - clipW / 2 : vw / 2 - clipW / 2;
+      if (tr) {
+        if (x > tr.left - 28) x = tr.left - 28;
+        if (x + clipW < tr.right + 28) x = tr.right + 28 - clipW;
+      }
+      return clamp(x, vh - clipH, clipW, clipH);
     }
 
     if (m === 'composer') {
       const tr = queryUnionBox(sel || '[data-testid="composer-mod-toolbar"]');
-      const clipW = Math.min(640, vw);
-      const clipH = Math.min(400, Math.round((clipW * 10) / 16), vh);
-      const centerX = tr ? tr.left + tr.width / 2 : vw / 2;
-      return clamp(centerX - clipW / 2, vh - clipH, clipW, clipH);
+      const composerBox = queryUnionBox('.chat-composer, [data-testid="chat-composer"]');
+      const minW = tr ? Math.ceil(tr.width + 64) : 640;
+      const clipW = Math.min(vw, Math.max(640, minW));
+      const clipH = Math.min(vh, Math.round((clipW * 10) / 16));
+      let x = tr ? tr.left + tr.width / 2 - clipW / 2 : vw / 2 - clipW / 2;
+      if (tr) {
+        if (x > tr.left - 28) x = tr.left - 28;
+        if (x + clipW < tr.right + 28) x = tr.right + 28 - clipW;
+      }
+      const targetBottom = composerBox ? composerBox.bottom + 24 : vh;
+      const y = Math.min(vh - clipH, Math.round(targetBottom - clipH));
+      return clamp(x, y, clipW, clipH);
     }
 
     return { x: 0, y: 0, width: vw, height: vh };

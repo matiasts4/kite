@@ -99,6 +99,25 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(roadmap?.manifest.allowedRegions).toEqual(['right-dock', 'sidebar', 'status-bar']);
     expect(roadmap?.manifest.defaultRegion).toBe('right-dock');
     expect(roadmap?.builtInPanelId).toBe('project-roadmap');
+    expect(roadmap?.manifest.previewImages?.['status-bar']).toBe(
+      'https://templates.kitecode.dev/v1/previews/mods/project-roadmap--status-bar.webp'
+    );
+
+    for (const id of ['quotas', 'skills', 'odd-tracker', 'project-roadmap', 'show'] as const) {
+      const mod = getRegisteredModById(id);
+      expect(mod?.manifest.previewImageUrl).toBe(
+        `https://templates.kitecode.dev/v1/previews/mods/${id}.webp`
+      );
+      expect(mod?.manifest.previewImages?.default).toBe(
+        `https://templates.kitecode.dev/v1/previews/mods/${id}.webp`
+      );
+      expect(mod?.manifest.previewImages?.sidebar).toBe(
+        `https://templates.kitecode.dev/v1/previews/mods/${id}--sidebar.webp`
+      );
+      expect(mod?.manifest.previewImages?.context).toBe(
+        `https://templates.kitecode.dev/v1/previews/mods/${id}--context.webp`
+      );
+    }
 
     const show = getRegisteredModById('show');
     expect(show?.manifest.schemaVersion).toBe(2);

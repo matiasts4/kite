@@ -38,6 +38,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../template-packs/previews/layouts/*.webp": "template-packs/dist/previews/layouts/",
+      "../template-packs/previews/mods/*.webp": "template-packs/dist/previews/mods/"
+    },
     "createUpdaterArtifacts": true,
     "windows": {
       "nsis": {

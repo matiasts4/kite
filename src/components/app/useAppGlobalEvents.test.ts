@@ -1060,4 +1060,47 @@ describe('useAppGlobalEvents Hook', () => {
       resetAppLocaleForTests();
     }
   });
+
+  it('subscribes and bridges kite:context-monitor-updated to window', async () => {
+    (window as any).__TAURI_INTERNALS__ = {};
+    const received: unknown[] = [];
+    const onContextUpdated = (ev: Event) => {
+      received.push((ev as CustomEvent).detail);
+    };
+    window.addEventListener('kite:context-monitor-updated', onContextUpdated);
+
+    try {
+      renderHook(() =>
+        useAppGlobalEvents({
+          setWorkMode: vi.fn(),
+          setSettingsOpen: vi.fn(),
+          setRoutinesOpen: vi.fn(),
+          setSelectedWorkspaceId: vi.fn(),
+          setSelectedAgentId: vi.fn(),
+          setSelectedThreadId: vi.fn(),
+          setRightDockVisible: vi.fn(),
+          setIsCommandPaletteOpen: vi.fn(),
+          onAddWorkspace: vi.fn(),
+          loadBootstrap: vi.fn(),
+          loadThreads: vi.fn(),
+          setAgents: vi.fn(),
+          selectedAgentId: null,
+        })
+      );
+
+      await waitFor(() => {
+        expect(tauriMocks.listeners.get('kite:context-monitor-updated')?.length).toBeGreaterThan(0);
+      });
+
+      act(() => {
+        for (const h of tauriMocks.listeners.get('kite:context-monitor-updated') ?? []) {
+          h({ payload: { reason: 'ledger_record' } });
+        }
+      });
+
+      expect(received).toEqual([{ reason: 'ledger_record' }]);
+    } finally {
+      window.removeEventListener('kite:context-monitor-updated', onContextUpdated);
+    }
+  });
 });

@@ -465,7 +465,7 @@ describe('AgentChatSurface thread transitions', () => {
     expect(screen.getByRole('combobox', { name: /model/i })).not.toBeDisabled();
 
     // Launching Voice Mode while running opens a fresh voice thread via onNew
-    fireEvent.click(screen.getByLabelText('Iniciar sesión de voz'));
+    fireEvent.click(screen.getByLabelText('Start voice session'));
     await waitFor(() => {
       expect(onNew).toHaveBeenCalledTimes(1);
       expect(voiceSessionStore.getSnapshot().boundThreadId).toBe('agent-voice-thread-new');
@@ -1228,6 +1228,85 @@ describe('AgentChatSurface inline proactive briefing', () => {
     });
   });
 
+  it('renders up to 3 proposals inline in draft and overflows 4+ proposals to the inspector panel', async () => {
+    const ipc = await import('../../../lib/ipc');
+    const makeSuggestion = (idx: number) => ({
+      id: `sug-${idx}`,
+      agentId: 'agent-1',
+      title: `Proposal ${idx}`,
+      why: `Reason ${idx}`,
+      ask: `Run proposal ${idx}`,
+      status: 'pending' as const,
+      createdAtUnixMs: idx * 1000,
+    });
+
+    let suggestions = [makeSuggestion(1), makeSuggestion(2), makeSuggestion(3)];
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'list_agent_work_items') {
+        return { agentId: 'agent-1', items: [] };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions,
+          dismissedTitles: [],
+          pendingCount: suggestions.length,
+        };
+      }
+      return null;
+    });
+
+    const { rerender } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, makeProps({ isDraft: true })),
+      ),
+    );
+
+    const toggle3 = await screen.findByTestId('agent-proactive-briefing-toggle');
+    expect(toggle3).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByTestId('briefing-suggestion-sug-3')).toBeInTheDocument();
+    expect(screen.getByTestId('briefing-suggestion-sug-2')).toBeInTheDocument();
+    expect(screen.getByTestId('briefing-suggestion-sug-1')).toBeInTheDocument();
+
+    // 4 proposals exceed MAX_INLINE_BRIEFING_CARDS = 3 and overflow to the inspector panel
+    suggestions = [makeSuggestion(1), makeSuggestion(2), makeSuggestion(3), makeSuggestion(4)];
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-suggestions-changed', { detail: { agentId: 'agent-1' } }),
+      );
+    });
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, makeProps({ isDraft: true })),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-proactive-briefing-toggle')).toHaveTextContent('4 proposals');
+    });
+    const toggle4 = screen.getByTestId('agent-proactive-briefing-toggle');
+    expect(toggle4).not.toHaveAttribute('aria-expanded');
+    expect(screen.queryByTestId('briefing-suggestion-sug-4')).not.toBeInTheDocument();
+
+    const inspectorListener = vi.fn();
+    window.addEventListener('kite:open-agent-inspector', inspectorListener);
+    try {
+      fireEvent.click(toggle4);
+      expect(inspectorListener).toHaveBeenCalledTimes(1);
+      const event = inspectorListener.mock.calls[0][0] as CustomEvent<{
+        tab?: string;
+        suggestion?: unknown;
+      }>;
+      expect(event.detail).toEqual({ tab: 'suggestions', suggestion: undefined });
+    } finally {
+      window.removeEventListener('kite:open-agent-inspector', inspectorListener);
+    }
+  });
+
   it('includes current-turn subagent changes in AgentChatSurface ChangedFilesCard', () => {
     const t1 = createAgentThread('agent-sub-changes', 'Agent With Subagents');
     t1.items = [
@@ -1501,7 +1580,7 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
     expect(await screen.findByTestId('voice-transcript-card')).toBeInTheDocument();
 
     // Start Voice Mode -> binds agent identity on voiceSessionStore & shows VoiceTeleprompterDock
-    const startBtn = screen.getByLabelText('Iniciar sesión de voz');
+    const startBtn = screen.getByLabelText('Start voice session');
     await act(async () => {
       fireEvent.click(startBtn);
       await Promise.resolve();

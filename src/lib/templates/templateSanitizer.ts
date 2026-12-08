@@ -2,6 +2,7 @@ import { isDarkThemeId, isLightThemeId } from '../themeCustomizations';
 import {
   CHAT_COMPOSER_VARIANTS,
   DEFAULT_KITE_TEMPLATE,
+  GALLERY_PREVIEW_VARIANTS,
   KNOWN_DOCK_PANEL_IDS,
   LAYOUT_PROPORTIONS_BOUNDS,
   LAYOUT_REGION_DIRECTIONS,
@@ -31,6 +32,9 @@ import {
   TEMPLATE_SIDEBAR_POSITIONS,
   TEMPLATE_SURFACE_STYLES,
   TEMPLATE_TAB_STYLES,
+  TRUSTED_GALLERY_PREVIEW_HOSTS,
+  type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
   type KiteTemplateManifest,
   type TemplateAssetsConfig,
   type TemplateLayoutProportions,
@@ -60,6 +64,9 @@ const TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[0-9.%\s,/]+\s*\))$/;
 const RELATIVE_ASSET_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
+const PREVIEW_RASTER_EXT_RE = /\.(?:webp|png)$/i;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const TRUSTED_PREVIEW_HOST_SET = new Set<string>(TRUSTED_GALLERY_PREVIEW_HOSTS);
 const INJECTION_RE =
   /(?:url\s*\(|@import|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|data\s*:\s*image\/svg\+xml|[;{}<>]|[\x00-\x1f\x7f])/i;
 
@@ -117,6 +124,37 @@ function isSafeAssetPath(value: unknown): value is string {
     return false;
   }
   return RELATIVE_ASSET_PATH_RE.test(trimmed);
+}
+
+function isSafePreviewRef(value: unknown): value is string {
+  if (isSafeHttpsUrl(value)) {
+    try {
+      const parsed = new URL(value.trim());
+      return TRUSTED_PREVIEW_HOST_SET.has(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+  if (!isSafeAssetPath(value)) return false;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('previews/') || trimmed.includes(':') || /\s/.test(trimmed)) {
+    return false;
+  }
+  const segments = trimmed.split('/');
+  if (segments.some((seg) => !seg || seg.startsWith('.'))) return false;
+  return PREVIEW_RASTER_EXT_RE.test(trimmed);
+}
+
+function sanitizePreviewImagesMap(raw: unknown): GalleryPreviewImagesMap | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const clean: GalleryPreviewImagesMap = {};
+  for (const variant of GALLERY_PREVIEW_VARIANTS) {
+    const val = raw[variant];
+    if (isSafePreviewRef(val)) {
+      clean[variant as GalleryPreviewVariant] = val.trim();
+    }
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
 function isEnumValue<T extends string>(value: unknown, allowed: readonly T[]): value is T {
@@ -256,6 +294,28 @@ export function sanitizeTemplateManifest(
     : undefined;
 
   const rawTheme = isPlainObject(input.themeDefaults) ? input.themeDefaults : null;
+  const rawSurfaceTranslucent = rawTheme
+    ? typeof rawTheme.surfaceTranslucent === 'boolean'
+      ? rawTheme.surfaceTranslucent
+      : typeof rawTheme.translucent === 'boolean'
+        ? rawTheme.translucent
+        : undefined
+    : undefined;
+  const rawSurfaceOpacity = rawTheme
+    ? rawTheme.surfaceOpacity !== undefined
+      ? rawTheme.surfaceOpacity
+      : rawTheme.opacity
+    : undefined;
+  const rawSurfaceBlur = rawTheme
+    ? rawTheme.surfaceBlur !== undefined
+      ? rawTheme.surfaceBlur
+      : rawTheme.blur
+    : undefined;
+  const rawSurfaceContrast = rawTheme
+    ? rawTheme.surfaceContrast !== undefined
+      ? rawTheme.surfaceContrast
+      : rawTheme.contrast
+    : undefined;
   const themeDefaults: TemplateThemeDefaults | undefined = rawTheme
     ? {
         ...(isEnumValue(rawTheme.appearanceMode, ['dark', 'light', 'system'] as const)
@@ -267,17 +327,17 @@ export function sanitizeTemplateManifest(
         ...(typeof rawTheme.lightThemeId === 'string' && isLightThemeId(rawTheme.lightThemeId)
           ? { lightThemeId: rawTheme.lightThemeId }
           : {}),
-        ...(typeof rawTheme.surfaceTranslucent === 'boolean'
-          ? { surfaceTranslucent: rawTheme.surfaceTranslucent }
+        ...(rawSurfaceTranslucent !== undefined
+          ? { surfaceTranslucent: rawSurfaceTranslucent }
           : {}),
-        ...(rawTheme.surfaceOpacity !== undefined
-          ? { surfaceOpacity: clampInt(rawTheme.surfaceOpacity, 15, 95, 56) }
+        ...(rawSurfaceOpacity !== undefined
+          ? { surfaceOpacity: clampInt(rawSurfaceOpacity, 15, 95, 56) }
           : {}),
-        ...(rawTheme.surfaceBlur !== undefined
-          ? { surfaceBlur: clampInt(rawTheme.surfaceBlur, 0, 32, 20) }
+        ...(rawSurfaceBlur !== undefined
+          ? { surfaceBlur: clampInt(rawSurfaceBlur, 0, 32, 20) }
           : {}),
-        ...(rawTheme.surfaceContrast !== undefined
-          ? { surfaceContrast: clampInt(rawTheme.surfaceContrast, 0, 100, 50) }
+        ...(rawSurfaceContrast !== undefined
+          ? { surfaceContrast: clampInt(rawSurfaceContrast, 0, 100, 50) }
           : {}),
         ...(rawTheme.accent !== undefined
           ? { accent: isSafeColor(rawTheme.accent) ? rawTheme.accent.trim() : null }
@@ -340,6 +400,13 @@ export function sanitizeTemplateManifest(
       ? (input.schemaVersion as TemplateSchemaVersion)
       : 1;
 
+  const sanitizedPreviewImages = sanitizePreviewImagesMap(rawPreview.previewImages);
+  const sanitizedPreviewSha256 =
+    typeof rawPreview.previewImageSha256 === 'string' &&
+    SHA256_HEX_RE.test(rawPreview.previewImageSha256.trim())
+      ? rawPreview.previewImageSha256.trim().toLowerCase()
+      : undefined;
+
   return {
     schemaVersion,
     id: input.id,
@@ -365,9 +432,11 @@ export function sanitizeTemplateManifest(
         : DEFAULT_KITE_TEMPLATE.preview.wireframe,
       swatches:
         rawSwatches.length > 0 ? rawSwatches : [...DEFAULT_KITE_TEMPLATE.preview.swatches],
-      ...(isSafeHttpsUrl(rawPreview.previewImageUrl)
+      ...(isSafePreviewRef(rawPreview.previewImageUrl)
         ? { previewImageUrl: rawPreview.previewImageUrl.trim() }
         : {}),
+      ...(sanitizedPreviewImages ? { previewImages: sanitizedPreviewImages } : {}),
+      ...(sanitizedPreviewSha256 ? { previewImageSha256: sanitizedPreviewSha256 } : {}),
       ...(isSafeAssetPath(rawPreview.previewAssetPath)
         ? { previewAssetPath: rawPreview.previewAssetPath.trim() }
         : {}),

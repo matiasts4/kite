@@ -1,4 +1,6 @@
 import React from 'react';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import { evaluateModShowWhen, resolveModToneRules } from '../../lib/mods/modHostContext';
 import { dispatchModIntent, resolveModIntentTemplate } from '../../lib/mods/modIntentDispatcher';
 import { getManifestDataSlices } from '../../lib/mods/modSchema';
@@ -46,7 +48,8 @@ function resolveIntent(widget: ModWidgetConfig | undefined, item: Record<string,
 
 function deriveThreadBadge(
   mod: ActiveRegionMod, entityId: string, snapshot: ModHostSnapshot,
-  widget: ModWidgetConfig | undefined, config: Record<string, unknown>
+  widget: ModWidgetConfig | undefined, config: Record<string, unknown>,
+  locale: AppLocale
 ): RowBadge | null {
   const thread = snapshot.threads.find((t) => t.id === entityId);
   const asks = snapshot.asks.filter((a) => a.threadId === entityId);
@@ -58,8 +61,8 @@ function deriveThreadBadge(
     const tone = resolveModToneRules(widget?.toneRules, snapshot, urgent ? 'danger' : 'warn', config);
     return {
       modId: mod.manifest.id,
-      label: `${asks.length} ask`,
-      title: asks[0].title || `${asks.length} pending`,
+      label: translate(modsPrimaryMessages, 'badgeAskCount', { count: asks.length }, locale),
+      title: asks[0].title || translate(modsPrimaryMessages, 'badgePendingCount', { count: asks.length }, locale),
       tone,
       intent: resolveIntent(widget, { id: entityId, threadId: entityId }, fallback),
     };
@@ -70,7 +73,7 @@ function deriveThreadBadge(
     return {
       modId: mod.manifest.id,
       label: `${pct}%`,
-      title: `${mod.manifest.name}: Context ${pct}%`,
+      title: translate(modsPrimaryMessages, 'badgeContextTitle', { name: mod.manifest.name, pct }, locale),
       tone,
       intent: resolveIntent(widget, { id: entityId, threadId: entityId, contextPct: pct }, fallback),
     };
@@ -78,8 +81,8 @@ function deriveThreadBadge(
   if (thread?.needsYou) {
     return {
       modId: mod.manifest.id,
-      label: 'Input',
-      title: `${thread.title}: Needs input`,
+      label: translate(modsPrimaryMessages, 'badgeInputLabel', undefined, locale),
+      title: translate(modsPrimaryMessages, 'badgeNeedsInputTitle', { title: thread.title }, locale),
       tone: 'warn',
       intent: resolveIntent(widget, { id: entityId, threadId: entityId }, fallback),
     };
@@ -89,7 +92,8 @@ function deriveThreadBadge(
 
 function deriveWorkspaceBadge(
   mod: ActiveRegionMod, entityId: string, snapshot: ModHostSnapshot,
-  widget: ModWidgetConfig | undefined, config: Record<string, unknown>
+  widget: ModWidgetConfig | undefined, config: Record<string, unknown>,
+  locale: AppLocale
 ): RowBadge | null {
   const slices = new Set(getManifestDataSlices(mod.manifest));
   const isActiveGit = snapshot.git.workspaceId === entityId;
@@ -126,9 +130,33 @@ function deriveWorkspaceBadge(
   if ((snapshot.session.workspaceId === entityId || isActiveGit) && (slices.has('tasks') || slices.has('oddSpecs'))) {
     const blocked = snapshot.tasks.items.filter((t) => t.status === 'blocked').length;
     const intent = widget?.intent ?? widget?.action ?? 'panel.open:tasks';
-    if (blocked > 0) return { modId: mod.manifest.id, label: `${blocked} fail`, title: `${mod.manifest.name}: ${blocked} blocked`, tone: 'danger', intent };
-    if (snapshot.tasks.inProgressCount > 0) return { modId: mod.manifest.id, label: `${snapshot.tasks.inProgressCount} run`, title: `${mod.manifest.name}: active`, tone: 'accent', intent };
-    if (snapshot.tasks.completedCount > 0 && snapshot.tasks.pendingCount === 0) return { modId: mod.manifest.id, label: 'PASS', title: `${mod.manifest.name}: passing`, tone: 'ok', intent };
+    if (blocked > 0) {
+      return {
+        modId: mod.manifest.id,
+        label: translate(modsPrimaryMessages, 'badgeFailCount', { count: blocked }, locale),
+        title: translate(modsPrimaryMessages, 'badgeBlockedTitle', { name: mod.manifest.name, count: blocked }, locale),
+        tone: 'danger',
+        intent,
+      };
+    }
+    if (snapshot.tasks.inProgressCount > 0) {
+      return {
+        modId: mod.manifest.id,
+        label: translate(modsPrimaryMessages, 'badgeRunCount', { count: snapshot.tasks.inProgressCount }, locale),
+        title: translate(modsPrimaryMessages, 'badgeActiveTitle', { name: mod.manifest.name }, locale),
+        tone: 'accent',
+        intent,
+      };
+    }
+    if (snapshot.tasks.completedCount > 0 && snapshot.tasks.pendingCount === 0) {
+      return {
+        modId: mod.manifest.id,
+        label: translate(modsPrimaryMessages, 'badgePassLabel', undefined, locale),
+        title: translate(modsPrimaryMessages, 'badgePassingTitle', { name: mod.manifest.name }, locale),
+        tone: 'ok',
+        intent,
+      };
+    }
   }
   return null;
 }
@@ -174,6 +202,7 @@ interface ActiveProps extends RosterRowDecoratorBadgesProps {
 const ActiveRosterRowDecoratorBadges: React.FC<ActiveProps> = ({
   slot, entityId, workspaceId, maxBadges = 2, onAction, enabledMods, getConfig,
 }) => {
+  const { locale } = useMessages(modsPrimaryMessages);
   const snapshot = useModHostSnapshot();
   const badges: RowBadge[] = [];
 
@@ -186,9 +215,9 @@ const ActiveRosterRowDecoratorBadges: React.FC<ActiveProps> = ({
 
     const badge =
       slot === 'thread-row.badge'
-        ? deriveThreadBadge(mod, entityId, snapshot, widget, config)
+        ? deriveThreadBadge(mod, entityId, snapshot, widget, config, locale)
         : slot === 'workspace-row.badge'
-          ? deriveWorkspaceBadge(mod, entityId, snapshot, widget, config)
+          ? deriveWorkspaceBadge(mod, entityId, snapshot, widget, config, locale)
           : deriveAgentBadge(mod, entityId, snapshot, widget, config);
     if (badge) badges.push(badge);
   }

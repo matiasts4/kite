@@ -1,5 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import {
   computeNiceTicks,
   computeZoomWindow,
@@ -13,11 +15,12 @@ import type { ShowChartBlock as ShowChartBlockType, ShowTableCell } from '../../
 import './show-blocks-data.css';
 
 type CartesianChartMode = 'line' | 'area' | 'bar';
+type ModsPrimaryKey = keyof typeof modsPrimaryMessages.en;
 
-const CARTESIAN_MODES: ReadonlyArray<{ mode: CartesianChartMode; label: string }> = [
-  { mode: 'line', label: 'Líneas' },
-  { mode: 'area', label: 'Área' },
-  { mode: 'bar', label: 'Barras' },
+const CARTESIAN_MODES: ReadonlyArray<{ mode: CartesianChartMode; labelKey: ModsPrimaryKey }> = [
+  { mode: 'line', labelKey: 'showChartModeLine' },
+  { mode: 'area', labelKey: 'showChartModeArea' },
+  { mode: 'bar', labelKey: 'showChartModeBar' },
 ];
 
 function toCsvCell(val: unknown): ShowTableCell {
@@ -126,6 +129,7 @@ const DonutView: React.FC<{
   hoverSlice: number | null;
   onHoverSlice: (idx: number | null) => void;
 }> = ({ slices, unit, hoverSlice, onHoverSlice }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const total = slices.reduce((sum, s) => sum + s.value, 0);
   const formatter = useMemo(() => createUnitFormatter(unit, total), [unit, total]);
   const active = hoverSlice !== null ? slices[hoverSlice] ?? null : null;
@@ -141,7 +145,7 @@ const DonutView: React.FC<{
 
   return (
     <div className="show-chart__donut-wrap" data-testid="show-chart-donut">
-      <svg className="show-chart__donut-svg" viewBox="0 0 180 180" role="img" aria-label="Donut chart">
+      <svg className="show-chart__donut-svg" viewBox="0 0 180 180" role="img" aria-label={t('showChartDonutAria')}>
         {arcs.map(({ slice, idx, start, end, sweep }) => {
           const dimmed = hoverSlice !== null && hoverSlice !== idx;
           const cls = `show-chart__donut-arc show-series--${slice.colorIndex % 8}${dimmed ? ' show-chart__donut-arc--dim' : ''}`;
@@ -172,7 +176,7 @@ const DonutView: React.FC<{
           {active ? `${active.percent.toFixed(1)}%` : formatter.format(total)}
         </text>
         <text x="90" y="103" className="show-chart__donut-center-lbl">
-          {active ? active.label.slice(0, 16) : 'Total'}
+          {active ? active.label.slice(0, 16) : t('total')}
         </text>
       </svg>
 
@@ -203,6 +207,7 @@ const DonutView: React.FC<{
 };
 
 export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const uid = useId().replace(/:/g, '');
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [windowRange, setWindowRange] = useState<[number, number] | null>(null);
@@ -334,8 +339,8 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
             })}
 
           {canSwitchCartesianMode ? (
-            <div className="show-segmented" role="group" aria-label="Tipo de gráfico">
-              {CARTESIAN_MODES.map(({ mode, label }) => (
+            <div className="show-segmented" role="group" aria-label={t('showChartTypeAria')}>
+              {CARTESIAN_MODES.map(({ mode, labelKey }) => (
                 <button
                   key={mode}
                   type="button"
@@ -344,20 +349,20 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
                   onClick={() => setOverrideKind(mode)}
                   data-testid={`show-chart-mode-${mode}`}
                 >
-                  {label}
+                  {t(labelKey)}
                 </button>
               ))}
             </div>
           ) : null}
 
           {canZoom ? (
-            <div className="show-zoom-group" role="group" aria-label="Zoom de gráfico">
+            <div className="show-zoom-group" role="group" aria-label={t('showChartZoomAria')}>
               <button
                 type="button"
                 className="show-zoom-btn"
                 onClick={() => setWindowRange((cur) => computeZoomWindow(cur, prepared.totalPoints, false))}
                 disabled={windowRange === null}
-                aria-label="Alejar gráfico"
+                aria-label={t('showChartZoomOut')}
               >
                 −
               </button>
@@ -365,7 +370,7 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
                 type="button"
                 className="show-zoom-btn"
                 onClick={() => setWindowRange((cur) => computeZoomWindow(cur, prepared.totalPoints, true))}
-                aria-label="Acercar gráfico"
+                aria-label={t('showChartZoomIn')}
               >
                 +
               </button>
@@ -375,7 +380,7 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
                 onClick={() => setWindowRange(null)}
                 disabled={windowRange === null}
               >
-                Restablecer
+                {t('reset')}
               </button>
             </div>
           ) : null}
@@ -388,7 +393,7 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
             data-testid="show-chart-copy-csv"
           >
             {copiedCsv ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-            <span>{copiedCsv ? 'Copiado' : 'Copiar CSV'}</span>
+            <span>{copiedCsv ? t('copied') : t('copyCsv')}</span>
           </button>
         </div>
       </header>
@@ -396,7 +401,7 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
       {prepared.kind === 'donut' ? (
         <div className="show-chart__stage">
           {prepared.donutSlices.length === 0 ? (
-            <div className="show-blueprint__meta">Sin datos positivos para mostrar.</div>
+            <div className="show-blueprint__meta">{t('showChartNoPositiveData')}</div>
           ) : (
             <DonutView
               slices={prepared.donutSlices}
@@ -442,7 +447,7 @@ export const ShowChartBlock: React.FC<ShowChartBlockProps> = ({ block }) => {
             className="show-chart__svg"
             viewBox={`0 0 ${SVG_W} ${svgHeight}`}
             role="img"
-            aria-label={block.title || `${prepared.kind} chart`}
+            aria-label={block.title || t('showChartKindAria', { kind: prepared.kind })}
             data-testid={`show-chart-svg-${prepared.kind}`}
           >
             <defs>

@@ -79,6 +79,7 @@ export const CANONICAL_DOCK_PANEL_LIST = [
   'quotas',
   'skills',
   'odd-tracker',
+  'project-roadmap',
   'show',
   'sidecar',
   'mcp-app',

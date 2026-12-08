@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Maximize2, MoveHorizontal, X } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { readShowLocalImage } from '../../../lib/ipc/showCanvas';
 import type {
   ShowCompareBlock as ShowCompareBlockType,
@@ -44,6 +46,7 @@ function useResolvedImageSrc(src: string): {
 }
 
 export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ block }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const { resolvedUrl, loading, error } = useResolvedImageSrc(block.src);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
@@ -58,24 +61,24 @@ export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ bl
 
   return (
     <section className="show-block show-media__frame" data-testid="show-image-block">
-      {loading ? <p className="show-muted-note">Cargando imagen...</p> : null}
+      {loading ? <p className="show-muted-note">{t('showImageLoading')}</p> : null}
       {error ? (
         <div className="show-toast show-toast--error">
-          No se pudo cargar la imagen: {error}
+          {t('showImageError', { error })}
         </div>
       ) : null}
       {resolvedUrl ? (
         <div className="show-media__img-wrap">
           <img
             src={resolvedUrl}
-            alt={block.alt ?? block.title ?? block.caption ?? 'Imagen generada'}
+            alt={block.alt ?? block.title ?? block.caption ?? t('showImageGeneratedAlt')}
             className="show-media__img"
             onClick={() => setLightboxOpen(true)}
           />
           <button
             type="button"
             className="show-btn show-btn--icon show-media__zoom-btn"
-            aria-label="Ampliar imagen"
+            aria-label={t('showImageZoomAria')}
             onClick={() => setLightboxOpen(true)}
           >
             <Maximize2 size={12} aria-hidden="true" />
@@ -89,18 +92,18 @@ export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ bl
           className="show-lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label={block.alt ?? block.title ?? 'Vista ampliada'}
+          aria-label={block.alt ?? block.title ?? t('showImageLightboxAria')}
           onClick={() => setLightboxOpen(false)}
         >
           <div className="show-lightbox__card" onClick={(e) => e.stopPropagation()}>
             <div className="show-row--between">
               <span className="show-card-frame__title">
-                {block.title ?? block.caption ?? block.alt ?? 'Imagen'}
+                {block.title ?? block.caption ?? block.alt ?? t('showBlockTypeImage')}
               </span>
               <button
                 type="button"
                 className="show-btn show-btn--icon"
-                aria-label="Cerrar vista ampliada"
+                aria-label={t('showImageCloseLightboxAria')}
                 onClick={() => setLightboxOpen(false)}
               >
                 <X size={13} aria-hidden="true" />
@@ -108,7 +111,7 @@ export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ bl
             </div>
             <img
               src={resolvedUrl}
-              alt={block.alt ?? block.title ?? 'Imagen ampliada'}
+              alt={block.alt ?? block.title ?? t('showImageEnlargedAlt')}
               className="show-lightbox__img"
             />
           </div>
@@ -119,6 +122,7 @@ export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ bl
 };
 
 export const ShowCompareBlockView: React.FC<{ block: ShowCompareBlockType }> = ({ block }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const beforeRes = useResolvedImageSrc(block.before.src);
   const afterRes = useResolvedImageSrc(block.after.src);
   const [splitPct, setSplitPct] = useState(50);
@@ -140,7 +144,7 @@ export const ShowCompareBlockView: React.FC<{ block: ShowCompareBlockType }> = (
     <section className="show-block show-media__frame" data-testid="show-compare-block">
       {beforeRes.error || afterRes.error ? (
         <div className="show-toast show-toast--error">
-          Error al cargar comparación: {beforeRes.error ?? afterRes.error}
+          {t('showCompareError', { error: beforeRes.error ?? afterRes.error ?? '' })}
         </div>
       ) : null}
 
@@ -165,7 +169,7 @@ export const ShowCompareBlockView: React.FC<{ block: ShowCompareBlockType }> = (
         {afterRes.resolvedUrl ? (
           <img
             src={afterRes.resolvedUrl}
-            alt={block.after.alt ?? block.after.label ?? 'Después'}
+            alt={block.after.alt ?? block.after.label ?? t('showCompareAfter')}
             className="show-compare__img"
           />
         ) : null}
@@ -174,17 +178,17 @@ export const ShowCompareBlockView: React.FC<{ block: ShowCompareBlockType }> = (
           {beforeRes.resolvedUrl ? (
             <img
               src={beforeRes.resolvedUrl}
-              alt={block.before.alt ?? block.before.label ?? 'Antes'}
+              alt={block.before.alt ?? block.before.label ?? t('showCompareBefore')}
               className="show-compare__img"
             />
           ) : null}
         </div>
 
         <span className="show-compare__badge show-compare__badge--left">
-          {block.before.label ?? 'Antes'}
+          {block.before.label ?? t('showCompareBefore')}
         </span>
         <span className="show-compare__badge show-compare__badge--right">
-          {block.after.label ?? 'Después'}
+          {block.after.label ?? t('showCompareAfter')}
         </span>
 
         <div className="show-compare__handle" aria-hidden="true">
@@ -198,7 +202,7 @@ export const ShowCompareBlockView: React.FC<{ block: ShowCompareBlockType }> = (
           min={0}
           max={100}
           value={splitPct}
-          aria-label="Comparador Antes y Después"
+          aria-label={t('showCompareSliderAria')}
           className="show-compare__range"
           onChange={(e) => setSplitPct(Number(e.target.value))}
           onKeyDown={(e) => {
@@ -363,6 +367,7 @@ function parseMarkdownBlocks(body: string): MdAstNode[] {
 }
 
 const MarkdownCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -383,11 +388,11 @@ const MarkdownCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, cod
         <button
           type="button"
           className="show-btn"
-          aria-label="Copiar bloque de código"
+          aria-label={t('showMarkdownCopyCodeAria')}
           onClick={() => void handleCopy()}
         >
           {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-          <span>{copied ? 'Copiado' : 'Copiar'}</span>
+          <span>{copied ? t('copied') : t('copy')}</span>
         </button>
       </div>
       <pre className="show-markdown__pre">

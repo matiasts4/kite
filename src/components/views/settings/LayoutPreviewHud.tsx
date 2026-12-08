@@ -1,4 +1,6 @@
 import React from 'react';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCustomizationMessages } from '../../../lib/i18n/messages/settingsCustomization';
 import { CheckIcon, RotateCcwIcon } from './icons';
 import './layout-preview-hud.css';
 
@@ -38,13 +40,15 @@ export const LayoutPreviewHud: React.FC<LayoutPreviewHudProps> = ({
   onReturnToGallery,
   onRevert,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
+
   if (!active) return null;
 
-  const displayName = layoutName?.trim() || layoutId || 'Layout';
+  const displayName = layoutName?.trim() || layoutId || t('previewHudFallbackName');
 
   return (
     <div
-      aria-label="Barra de vista previa de layout"
+      aria-label={t('previewHudRegionAria')}
       className="layout-preview-hud"
       data-layout-id={layoutId ?? ''}
       data-testid="layout-preview-hud"
@@ -52,7 +56,7 @@ export const LayoutPreviewHud: React.FC<LayoutPreviewHudProps> = ({
     >
       <div className="layout-preview-hud__identity">
         <span aria-hidden="true" className="layout-preview-hud__dot" />
-        <span className="layout-preview-hud__prefix">Vista previa:</span>
+        <span className="layout-preview-hud__prefix">{t('previewHudPrefix')}</span>
         <strong className="layout-preview-hud__name">{displayName}</strong>
       </div>
 
@@ -67,7 +71,7 @@ export const LayoutPreviewHud: React.FC<LayoutPreviewHudProps> = ({
           type="button"
         >
           <CheckIcon aria-hidden="true" size={12} />
-          <span>Confirmar</span>
+          <span>{t('previewHudConfirm')}</span>
         </button>
 
         <button
@@ -77,7 +81,7 @@ export const LayoutPreviewHud: React.FC<LayoutPreviewHudProps> = ({
           onClick={onReturnToGallery}
           type="button"
         >
-          <span>Volver a Galería</span>
+          <span>{t('previewHudReturn')}</span>
         </button>
 
         <button
@@ -85,11 +89,11 @@ export const LayoutPreviewHud: React.FC<LayoutPreviewHudProps> = ({
           data-testid="preview-hud-revert"
           disabled={busy}
           onClick={onRevert}
-          title="Revertir vista previa (Esc)"
+          title={t('previewHudRevertTitle')}
           type="button"
         >
           <RotateCcwIcon aria-hidden="true" size={12} />
-          <span>Revertir</span>
+          <span>{t('previewHudRevert')}</span>
         </button>
       </div>
     </div>

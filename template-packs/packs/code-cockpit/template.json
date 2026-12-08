@@ -3,7 +3,7 @@
   "id": "code-cockpit",
   "name": "Code Cockpit",
   "version": "1.0.0",
-  "description": "Cabina para modo Code con lista de proyectos de 208 px, vista dividida en paralelo, dock derecho al 36% y drawer inferior de diffs y tareas.",
+  "description": "Cabina para modo Code con lista de proyectos de 208 px, vista dividida en paralelo, dock derecho dividido al 38% y tira inferior de diffs y tareas.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["code", "cockpit", "split-pair", "browser", "bottom-drawer"],
@@ -18,9 +18,9 @@
       "statusBar": "visible",
       "sidebarVariant": "compact-rail",
       "sidebarMode": "workspace-tree",
-      "sideDockSplit": false,
-      "bottomDrawerVisibility": "open",
-      "dockRatioPct": 36,
+      "sideDockSplit": true,
+      "bottomDrawerVisibility": "peek-strip",
+      "dockRatioPct": 38,
       "recommendedMods": ["local-ports-watcher", "git-worktree-pulse"],
       "accent": "#2dd4bf",
       "surface": "#0b1117",
@@ -51,16 +51,16 @@
     "sidebarVisibility": "visible",
     "dockPosition": "right",
     "dockVisibility": "visible",
-    "sideDockSplit": false,
+    "sideDockSplit": true,
     "bottomDrawer": {
-      "visibility": "open",
+      "visibility": "peek-strip",
       "heightPx": 200,
       "defaultPanels": ["diffs", "odd-tracker", "tasks"]
     },
     "statusBar": "visible",
     "proportions": {
       "sidebarWidthPx": 208,
-      "dockRatioPct": 36,
+      "dockRatioPct": 38,
       "bottomDockHeightPx": 200
     },
     "recommendedMods": ["local-ports-watcher", "git-worktree-pulse"],
@@ -68,8 +68,8 @@
       "direction": "row",
       "regions": [
         { "role": "sidebar", "weight": 16 },
-        { "role": "main-stage", "weight": 48 },
-        { "role": "right-dock", "weight": 36, "panelIds": ["browser", "show", "mcp-app"] },
+        { "role": "main-stage", "weight": 46 },
+        { "role": "right-dock", "weight": 38, "panelIds": ["browser", "show", "mcp-app"] },
         { "role": "bottom-drawer", "weight": 24, "panelIds": ["diffs", "odd-tracker", "tasks"] }
       ]
     },
@@ -102,23 +102,23 @@
       "id": "bottom-drawer",
       "label": "Drawer inferior",
       "kind": "choice",
-      "defaultValue": "open",
+      "defaultValue": "peek-strip",
       "choices": [
-        {
-          "value": "open",
-          "label": "Abierto",
-          "patch": {
-            "bottomDrawer": {
-              "visibility": "open"
-            }
-          }
-        },
         {
           "value": "peek-strip",
           "label": "Peek",
           "patch": {
             "bottomDrawer": {
               "visibility": "peek-strip"
+            }
+          }
+        },
+        {
+          "value": "open",
+          "label": "Abierto",
+          "patch": {
+            "bottomDrawer": {
+              "visibility": "open"
             }
           }
         }
@@ -129,9 +129,9 @@
     "appearanceMode": "dark",
     "darkThemeId": "tokyo-night",
     "accent": "#2dd4bf",
-    "translucent": false,
-    "opacity": 90,
-    "blur": 0,
-    "contrast": 60
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 90,
+    "surfaceBlur": 0,
+    "surfaceContrast": 60
   }
 }

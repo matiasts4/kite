@@ -131,9 +131,9 @@
     "appearanceMode": "dark",
     "darkThemeId": "catppuccin-mocha",
     "accent": "#34d399",
-    "translucent": false,
-    "opacity": 94,
-    "blur": 0,
-    "contrast": 64
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 94,
+    "surfaceBlur": 0,
+    "surfaceContrast": 64
   }
 }

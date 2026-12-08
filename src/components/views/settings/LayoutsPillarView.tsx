@@ -1,4 +1,6 @@
 import React from 'react';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCustomizationMessages } from '../../../lib/i18n/messages/settingsCustomization';
 import type {
   InstalledTemplateDto,
   TemplateCatalogEntryDto,
@@ -72,8 +74,11 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
   onMarkImageFailed,
   onQuickPreview,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
+
   if (subTab === 'installed') {
     const legacyPacks = filterLegacyV1InstalledLayouts(installedLayouts);
+    const legacyNames = legacyPacks.map((p) => p.name).join(', ');
     return (
       <div className="tpl-marketplace">
         {legacyPacks.length > 0 && (
@@ -85,12 +90,11 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
             <div className="tpl-marketplace__banner-copy">
               <span className="tpl-marketplace__banner-title">
                 <AlertCircleIcon aria-hidden="true" size={14} />{' '}
-                {`Detectamos ${legacyPacks.length} pack${legacyPacks.length === 1 ? '' : 's'} legacy v1 (${legacyPacks.map((p) => p.name).join(', ')})`}
+                {legacyPacks.length === 1
+                  ? t('legacyDetectedSingle', { names: legacyNames })
+                  : t('legacyDetectedPlural', { count: legacyPacks.length, names: legacyNames })}
               </span>
-              <span>
-                Fueron retirados y reemplazados por los layouts estructurales v2 con vista previa
-                real. Puedes eliminarlos en un clic para mantener tu lista limpia.
-              </span>
+              <span>{t('legacyBannerDesc')}</span>
             </div>
             {onCleanupLegacyLayouts && (
               <div className="tpl-marketplace__banner-actions">
@@ -102,7 +106,7 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
                   type="button"
                 >
                   <TrashIcon aria-hidden="true" size={12} />
-                  <span>Limpiar packs legacy</span>
+                  <span>{t('cleanupLegacyBtn')}</span>
                 </button>
               </div>
             )}
@@ -110,7 +114,7 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
         )}
         <div className="tpl-marketplace__grid" data-testid="template-installed-grid">
           <DefaultTemplateCard
-            applyLabel={selectedScope === 'global' ? 'Restablecer a Default' : 'Aplicar Default'}
+            applyLabel={selectedScope === 'global' ? t('resetToDefault') : t('applyDefault')}
             busy={busyPackId !== null}
             isActive={isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)}
             onApply={() => onApplyLayout(DEFAULT_KITE_TEMPLATE.id)}
@@ -143,7 +147,7 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
             />
           ))}
           {installedLayoutsLoading && installedLayouts.length === 0 && (
-            <div className="tpl-marketplace__empty">Cargando layouts locales...</div>
+            <div className="tpl-marketplace__empty">{t('loadingLocalLayouts')}</div>
           )}
         </div>
       </div>
@@ -160,19 +164,19 @@ export const LayoutsPillarView: React.FC<LayoutsPillarViewProps> = ({
           <div className="tpl-marketplace__banner-copy">
             <AlertCircleIcon aria-hidden="true" size={14} />
             <span>
-              Modo sin conexión: mostrando wireframes estructurales.{' '}
+              {t('offlineLayoutsNotice')}{' '}
               {layoutCatalog.error ? `(${layoutCatalog.error})` : ''}
             </span>
           </div>
         </div>
       )}
       {layoutCatalogLoading && !layoutCatalog ? (
-        <div className="tpl-marketplace__empty">Consultando catálogo de layouts...</div>
+        <div className="tpl-marketplace__empty">{t('fetchingLayoutCatalog')}</div>
       ) : layoutCatalog && layoutCatalog.entries.length === 0 ? (
         <div className="tpl-marketplace__empty">
           {layoutCatalog.offline
-            ? 'No se pudo conectar con la Galería. Tus layouts locales siguen disponibles en Instalados.'
-            : 'No hay layouts disponibles en el catálogo en este momento.'}
+            ? t('offlineLayoutCatalogEmpty')
+            : t('emptyLayoutCatalog')}
         </div>
       ) : (
         <div className="tpl-marketplace__grid" data-testid="template-marketplace-grid">

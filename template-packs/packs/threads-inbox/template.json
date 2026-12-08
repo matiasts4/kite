@@ -129,9 +129,9 @@
     "appearanceMode": "dark",
     "darkThemeId": "kite-dark",
     "accent": "#5c8fff",
-    "translucent": false,
-    "opacity": 64,
-    "blur": 18,
-    "contrast": 54
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 64,
+    "surfaceBlur": 18,
+    "surfaceContrast": 54
   }
 }

@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { ComposerModToolbar } from './ComposerModToolbar';
 import { registerInstalledMod, resetModRegistryForTests } from '../../lib/mods/modRegistry';
 import { enableMod, resetRegionModsState } from '../../lib/mods/modRuntime';
@@ -89,9 +90,14 @@ const SKILLS_COMPOSER_MOD: KiteModManifest = {
 describe('ComposerModToolbar', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests();
     resetModRegistryForTests();
     resetRegionModsState();
     resetModHostStoreForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('returns null (0 DOM nodes) when no enabled mod projects into composer.toolbar', () => {
@@ -170,5 +176,46 @@ describe('ComposerModToolbar', () => {
     expect(promptEvents[1]).toMatchObject({ text: '@src/App.tsx ', sourceModId: 'pinned-skills-composer' });
 
     window.removeEventListener(MOD_INSERT_PROMPT_EVENT, onPrompt);
+  });
+
+  it('switches toolbar aria-label and fallback dock tooltip live between en and es', () => {
+    const dockOnlyMod: KiteModManifest = {
+      ...QUALITY_COMPOSER_MOD,
+      id: 'dock-only-composer',
+      name: 'Focus Dock',
+      allowedRegions: ['right-dock'],
+      defaultRegion: 'right-dock',
+      allowedSlots: ['composer.toolbar', 'right-dock'],
+      defaultSlots: ['composer.toolbar'],
+      widgets: [
+        {
+          id: 'dock-stat',
+          kind: 'metric-row',
+          label: 'Dock Metric',
+          dataKey: 'workspace.changedCount',
+          slots: ['right-dock'],
+        },
+      ],
+    };
+    expect(registerInstalledMod(dockOnlyMod).ok).toBe(true);
+    enableMod(dockOnlyMod.id, 'composer.toolbar');
+
+    render(<ComposerModToolbar workspaceId="ws-1" threadId="t-1" />);
+
+    expect(screen.getByRole('toolbar', { name: 'Mod quick actions' })).toBeTruthy();
+    expect(screen.getByTitle('Open Focus Dock')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('toolbar', { name: 'Acciones rápidas de mods' })).toBeTruthy();
+    expect(screen.getByTitle('Abrir Focus Dock')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('toolbar', { name: 'Mod quick actions' })).toBeTruthy();
   });
 });

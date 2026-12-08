@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Puzzle } from 'lucide-react';
+import { useMessages } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
 import { reorderRegionMod } from '../../lib/mods/modRuntime';
 import type { ActiveRegionMod, ModWidgetAction } from '../../lib/mods/modTypes';
@@ -66,6 +68,7 @@ const SidebarModStripBody: React.FC<SidebarModStripBodyProps> = ({
   effectiveMode,
   showViews,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const derivedData = useLegacyModRuntimeData();
   const resolvedData = data ?? derivedData;
   const resolvedAction =
@@ -93,13 +96,13 @@ const SidebarModStripBody: React.FC<SidebarModStripBodyProps> = ({
               <div
                 className="kite-sidebar-mod-item__reorder"
                 role="group"
-                aria-label={`Reorder ${mod.manifest.name}`}
+                aria-label={t('reorderModAria', { name: mod.manifest.name })}
               >
                 <button
                   type="button"
                   className="kite-sidebar-mod-item__reorder-btn"
-                  aria-label={`Move ${mod.manifest.name} up`}
-                  title={`Move ${mod.manifest.name} up`}
+                  aria-label={t('moveModUp', { name: mod.manifest.name })}
+                  title={t('moveModUp', { name: mod.manifest.name })}
                   data-testid={`sidebar-mod-move-up-${mod.manifest.id}`}
                   disabled={!canMoveUp}
                   onClick={() => reorderRegionMod('sidebar', mod.manifest.id, 'up')}
@@ -109,8 +112,8 @@ const SidebarModStripBody: React.FC<SidebarModStripBodyProps> = ({
                 <button
                   type="button"
                   className="kite-sidebar-mod-item__reorder-btn"
-                  aria-label={`Move ${mod.manifest.name} down`}
-                  title={`Move ${mod.manifest.name} down`}
+                  aria-label={t('moveModDown', { name: mod.manifest.name })}
+                  title={t('moveModDown', { name: mod.manifest.name })}
                   data-testid={`sidebar-mod-move-down-${mod.manifest.id}`}
                   disabled={!canMoveDown}
                   onClick={() => reorderRegionMod('sidebar', mod.manifest.id, 'down')}
@@ -149,6 +152,7 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
   onOpenFile,
   effectiveMode,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const { enabledMods } = useRegionModsForSlot('sidebar.mod-dock', {
     workspaceId,
     mode: effectiveMode,
@@ -207,7 +211,7 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
     <section
       className="kite-sidebar-mod-strip"
       data-testid="sidebar-mod-strip"
-      aria-label="Mods activos"
+      aria-label={t('activeMods')}
     >
       <div className="kite-sidebar-mod-strip__header-row">
         <button
@@ -224,7 +228,7 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
               <ChevronDown size={12} aria-hidden="true" />
             )}
             <Puzzle size={12} aria-hidden="true" />
-            <span>Mods activos</span>
+            <span>{t('activeMods')}</span>
           </span>
           <span className="kite-sidebar-mod-strip__count">{visibleMods.length}</span>
         </button>
@@ -232,8 +236,8 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
         <button
           type="button"
           className="kite-sidebar-mod-strip__add-btn"
-          title="Explorar mods"
-          aria-label="Explorar mods"
+          title={t('exploreMods')}
+          aria-label={t('exploreMods')}
           data-testid="sidebar-mod-strip-explore"
           onClick={handleExploreMods}
         >

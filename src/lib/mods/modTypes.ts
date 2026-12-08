@@ -245,6 +245,7 @@ export const MOD_WIDGET_ACTIONS = [
   'panel.open:quotas',
   'panel.open:skills',
   'panel.open:odd-tracker',
+  'panel.open:project-roadmap',
   'panel.open:show',
   'panel.open:browser',
   'panel.open:terminal',
@@ -584,7 +585,7 @@ export type ModOrigin = 'built-in' | 'installed';
 export interface RegisteredModEntry {
   manifest: KiteModManifest;
   origin: ModOrigin;
-  builtInPanelId?: 'quotas' | 'skills' | 'odd-tracker' | 'show';
+  builtInPanelId?: 'quotas' | 'skills' | 'odd-tracker' | 'project-roadmap' | 'show';
   installedAtMs?: number;
   sha256?: string;
 }

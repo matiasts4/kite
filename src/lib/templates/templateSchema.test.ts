@@ -8,6 +8,7 @@ import {
   validateTemplateManifest,
   type KiteTemplateManifest,
 } from './templateSchema';
+import { buildGalleryQuickPreviewItems } from '../../components/views/settings/buildGalleryQuickPreviewItems';
 
 const fsSpecifier = ['node', 'fs'].join(':');
 const pathSpecifier = ['node', 'path'].join(':');
@@ -84,6 +85,13 @@ describe('templateSchema (S1)', () => {
       sidebarPosition: 'left',
       dockPosition: 'right',
       defaultDockPanels: ['agents'],
+    });
+    expect(result.manifest.preview.previewImageUrl).toBe(
+      'https://templates.kitecode.dev/v1/previews/layouts/default.webp'
+    );
+    expect(result.manifest.preview.previewImages).toEqual({
+      default: 'https://templates.kitecode.dev/v1/previews/layouts/default.webp',
+      code: 'https://templates.kitecode.dev/v1/previews/layouts/default--code.webp',
     });
   });
 
@@ -303,6 +311,80 @@ describe('templateSchema (S1)', () => {
     expect(sanitized.themeDefaults?.surfaceOpacity).toBe(95);
     expect(sanitized.themeDefaults?.surfaceBlur).toBe(0);
     expect(sanitized.themeDefaults?.accent).toBeNull();
+  });
+
+  it('sanitizeTemplateManifest preserves safe relative previews/* refs, previewImages, previewImageSha256, and legacy themeDefaults keys', () => {
+    const validSha = 'C'.repeat(64);
+    const sanitized = sanitizeTemplateManifest({
+      ...makeValidCustomManifest(),
+      preview: {
+        wireframe: 'split-islands',
+        swatches: ['#090a0c'],
+        previewImageUrl: 'previews/layouts/editorial-slate.webp',
+        previewImages: {
+          default: 'previews/layouts/editorial-slate.webp',
+          composer: 'https://templates.kitecode.dev/v1/previews/layouts/editorial-slate--composer.png',
+          context: 'previews/layouts/editorial-slate--context.png',
+          unknown: 'previews/layouts/ignored.webp',
+          sidebar: '../escape.webp',
+          code: 'previews\\backslash.webp',
+          thread: 'previews/layouts/query.webp?v=1',
+          'right-dock': 'assets/not-previews.webp',
+          'status-bar': 'https://evil.example/untrusted.webp',
+        },
+        previewImageSha256: validSha,
+      },
+      themeDefaults: {
+        translucent: true,
+        opacity: 72,
+        blur: 14,
+        contrast: 65,
+      },
+    });
+
+    expect(sanitized.preview.previewImageUrl).toBe('previews/layouts/editorial-slate.webp');
+    expect(sanitized.preview.previewImages).toEqual({
+      default: 'previews/layouts/editorial-slate.webp',
+      composer: 'https://templates.kitecode.dev/v1/previews/layouts/editorial-slate--composer.png',
+      context: 'previews/layouts/editorial-slate--context.png',
+    });
+    expect(sanitized.preview.previewImageSha256).toBe(validSha.toLowerCase());
+    expect(sanitized.themeDefaults).toEqual({
+      surfaceTranslucent: true,
+      surfaceOpacity: 72,
+      surfaceBlur: 14,
+      surfaceContrast: 65,
+    });
+  });
+
+  it('buildGalleryQuickPreviewItems resolves default layout in both layouts-installed and layouts-catalog', () => {
+    const baseParams = {
+      installedLayouts: [],
+      manifestById: new Map(),
+      isLayoutActiveForScope: (id: string) => id === DEFAULT_KITE_TEMPLATE.id,
+      layoutCatalogById: new Map(),
+      layoutCatalog: null,
+      availableMods: [],
+      installedModSizeById: new Map(),
+      isModEnabled: () => false,
+      modCatalogById: new Map(),
+    };
+
+    const installedItems = buildGalleryQuickPreviewItems({
+      ...baseParams,
+      quickPreview: { source: 'layouts-installed', orderedIds: ['default'], activeId: 'default' },
+    });
+    expect(installedItems).toHaveLength(1);
+    expect(installedItems[0]?.id).toBe('default');
+    expect(installedItems[0]?.kind).toBe('layout');
+
+    const catalogItems = buildGalleryQuickPreviewItems({
+      ...baseParams,
+      quickPreview: { source: 'layouts-catalog', orderedIds: ['default'], activeId: 'default' },
+    });
+    expect(catalogItems).toHaveLength(1);
+    expect(catalogItems[0]?.id).toBe('default');
+    expect(catalogItems[0]?.kind).toBe('layout');
   });
 
   it('exports a deterministic KITE_TEMPLATE_JSON_SCHEMA v2-compatible contract', () => {

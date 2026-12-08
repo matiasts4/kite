@@ -49,6 +49,7 @@ import {
   buildGalleryQuickPreviewItems,
   type QuickPreviewState,
 } from '../settings/buildGalleryQuickPreviewItems';
+import { clearGalleryPreviewImageCache } from '../settings/useGalleryPreviewImage';
 import { dispatchSettingsPreviewHud } from '../settings/LayoutPreviewHud';
 import type { GalleryPillar, GallerySubTab } from '../settings/ModGalleryToolbar';
 
@@ -610,6 +611,8 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
 
   const handleRefreshAll = useCallback(() => {
     setActionError(null);
+    setFailedImages({});
+    clearGalleryPreviewImageCache();
     if (pillar === 'layouts') {
       void refreshInstalledLayouts();
       void loadLayoutCatalog();

@@ -232,6 +232,10 @@ export interface BackendTemplateManifestDto {
     diffAdded?: string | null;
     diffRemoved?: string | null;
     daltonizedDiffs?: boolean | null;
+    surfaceTranslucent?: boolean | null;
+    surfaceOpacity?: number | null;
+    surfaceBlur?: number | null;
+    surfaceContrast?: number | null;
     translucent?: boolean | null;
     opacity?: number | null;
     blur?: number | null;
@@ -385,18 +389,26 @@ export function normalizeBackendTemplateManifest(
           : {}),
         ...(raw.themeDefaults.darkThemeId ? { darkThemeId: raw.themeDefaults.darkThemeId } : {}),
         ...(raw.themeDefaults.lightThemeId ? { lightThemeId: raw.themeDefaults.lightThemeId } : {}),
-        ...(typeof raw.themeDefaults.translucent === 'boolean'
-          ? { surfaceTranslucent: raw.themeDefaults.translucent }
-          : {}),
-        ...(typeof raw.themeDefaults.opacity === 'number'
-          ? { surfaceOpacity: raw.themeDefaults.opacity }
-          : {}),
-        ...(typeof raw.themeDefaults.blur === 'number'
-          ? { surfaceBlur: raw.themeDefaults.blur }
-          : {}),
-        ...(typeof raw.themeDefaults.contrast === 'number'
-          ? { surfaceContrast: raw.themeDefaults.contrast }
-          : {}),
+        ...(typeof raw.themeDefaults.surfaceTranslucent === 'boolean'
+          ? { surfaceTranslucent: raw.themeDefaults.surfaceTranslucent }
+          : typeof raw.themeDefaults.translucent === 'boolean'
+            ? { surfaceTranslucent: raw.themeDefaults.translucent }
+            : {}),
+        ...(typeof raw.themeDefaults.surfaceOpacity === 'number'
+          ? { surfaceOpacity: raw.themeDefaults.surfaceOpacity }
+          : typeof raw.themeDefaults.opacity === 'number'
+            ? { surfaceOpacity: raw.themeDefaults.opacity }
+            : {}),
+        ...(typeof raw.themeDefaults.surfaceBlur === 'number'
+          ? { surfaceBlur: raw.themeDefaults.surfaceBlur }
+          : typeof raw.themeDefaults.blur === 'number'
+            ? { surfaceBlur: raw.themeDefaults.blur }
+            : {}),
+        ...(typeof raw.themeDefaults.surfaceContrast === 'number'
+          ? { surfaceContrast: raw.themeDefaults.surfaceContrast }
+          : typeof raw.themeDefaults.contrast === 'number'
+            ? { surfaceContrast: raw.themeDefaults.contrast }
+            : {}),
         ...(raw.themeDefaults.accent === null
           ? { accent: null }
           : typeof raw.themeDefaults.accent === 'string'

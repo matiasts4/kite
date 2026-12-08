@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Send, Sparkles, Trash2 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { readModState, writeModState } from '../../../lib/ipc/modCatalog';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
@@ -18,44 +20,40 @@ interface PromptMacro {
   builtIn?: boolean;
 }
 
-const BUILTIN_MACROS: readonly PromptMacro[] = [
+const BUILTIN_MACRO_SPECS = [
   {
     id: 'builtin-diff-review',
-    title: 'Auditar diff actual',
+    titleKey: 'promptDeckBuiltinDiffTitle',
     category: 'review',
-    template: 'Revisa los cambios en la rama `{{branch}}` del workspace {{workspace}} buscando regresiones, casos borde y riesgos de seguridad.',
-    builtIn: true,
+    templateKey: 'promptDeckBuiltinDiffTemplate',
   },
   {
     id: 'builtin-fix-tests',
-    title: 'Correr tests y corregir',
+    titleKey: 'promptDeckBuiltinTestsTitle',
     category: 'tests',
-    template: 'Ejecuta los tests relevantes de {{workspace}}, analiza cualquier fallo y aplica el fix con pruebas de regresión.',
-    builtIn: true,
+    templateKey: 'promptDeckBuiltinTestsTemplate',
   },
   {
     id: 'builtin-odd-plan',
-    title: 'Diseñar ODD limpio',
+    titleKey: 'promptDeckBuiltinOddTitle',
     category: 'odd',
-    template: 'Releva los archivos impactados en {{workspace}} y redacta un plan ODD claro con specs verificables y riesgos antes de editar código.',
-    builtIn: true,
+    templateKey: 'promptDeckBuiltinOddTemplate',
   },
   {
     id: 'builtin-refactor-audit',
-    title: 'Revisar arquitectura',
+    titleKey: 'promptDeckBuiltinArchTitle',
     category: 'architecture',
-    template: 'Analiza el acoplamiento y tamaño de módulos modificados en `{{branch}}` y propone una descomposición limpia sin romper contratos.',
-    builtIn: true,
+    templateKey: 'promptDeckBuiltinArchTemplate',
   },
-];
+] as const;
 
-const CATEGORY_LABELS: Record<'all' | MacroCategory, string> = {
-  all: 'Todos',
-  review: 'Revisión',
-  tests: 'Tests',
-  architecture: 'Arquitectura',
-  odd: 'ODD',
-};
+const CATEGORY_LABEL_KEYS = {
+  all: 'promptDeckCatAll',
+  review: 'promptDeckCatReview',
+  tests: 'promptDeckCatTests',
+  architecture: 'promptDeckCatArchitecture',
+  odd: 'promptDeckCatOdd',
+} as const satisfies Record<'all' | MacroCategory, string>;
 
 export const PromptDeckMod: React.FC<ModRendererProps> = ({
   region,
@@ -65,6 +63,7 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const git = useModHostSlice('git');
   const session = useModHostSlice('session');
   const showBuiltInPresets = config?.showBuiltInPresets !== false;
@@ -96,9 +95,21 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
     };
   }, [workspaceId]);
 
+  const builtInMacros: readonly PromptMacro[] = useMemo(
+    () =>
+      BUILTIN_MACRO_SPECS.map((spec) => ({
+        id: spec.id,
+        title: t(spec.titleKey),
+        category: spec.category,
+        template: t(spec.templateKey),
+        builtIn: true,
+      })),
+    [t]
+  );
+
   const allMacros = useMemo(
-    () => [...customMacros, ...(showBuiltInPresets ? BUILTIN_MACROS : [])],
-    [customMacros, showBuiltInPresets]
+    () => [...customMacros, ...(showBuiltInPresets ? builtInMacros : [])],
+    [customMacros, showBuiltInPresets, builtInMacros]
   );
 
   const visibleMacros = useMemo(
@@ -108,8 +119,8 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
 
   const expandTemplate = (raw: string): string => {
     const branch = git.branch || 'main';
-    const wsName = git.workspaceName || session.workspaceName || 'el proyecto';
-    const topFile = git.modifiedFiles[0]?.path || 'los archivos activos';
+    const wsName = git.workspaceName || session.workspaceName || t('promptDeckFallbackWorkspace');
+    const topFile = git.modifiedFiles[0]?.path || t('promptDeckFallbackFile');
     return raw
       .replace(/\{\{\s*branch\s*\}\}/gi, branch)
       .replace(/\{\{\s*workspace\s*\}\}/gi, wsName)
@@ -176,11 +187,11 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
         <div className="imv3-sidebar-head">
           <span className="imv3-sidebar-title">
             <Sparkles aria-hidden="true" size={12} />
-            <span>Prompts ({allMacros.length})</span>
+            <span>{t('promptDeckSidebarTitle', { count: allMacros.length })}</span>
           </span>
           {onOpenInDock && (
             <button className="imv3-link-btn" onClick={onOpenInDock} type="button">
-              Editar
+              {t('edit')}
             </button>
           )}
         </div>
@@ -212,30 +223,30 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
             type="button"
           >
             <Plus aria-hidden="true" size={12} />
-            <span>{adding ? 'Cancelar' : 'Nuevo'}</span>
+            <span>{adding ? t('cancel') : t('promptDeckNewBtn')}</span>
           </button>
         }
         icon={<Sparkles size={15} />}
-        subtitle="Variables: {{branch}}, {{workspace}}, {{file}}"
-        title="Biblioteca de Prompts"
+        subtitle={t('promptDeckSubtitle')}
+        title={t('promptDeckTitle')}
       />
 
       {adding && (
         <form className="imv3-macro-form" onSubmit={handleSaveMacro}>
           <input
-            aria-label="Título del macro"
+            aria-label={t('promptDeckMacroTitleAria')}
             className="imv3-input"
             onChange={(e) => setDraftTitle(e.target.value)}
-            placeholder="Ej: Auditoría de rendimiento"
+            placeholder={t('promptDeckMacroTitlePlaceholder')}
             required
             type="text"
             value={draftTitle}
           />
           <textarea
-            aria-label="Plantilla del prompt"
+            aria-label={t('promptDeckMacroTemplateAria')}
             className="imv3-textarea"
             onChange={(e) => setDraftTemplate(e.target.value)}
-            placeholder="Escribe el prompt usando {{branch}} o {{workspace}}..."
+            placeholder={t('promptDeckMacroTemplatePlaceholder')}
             required
             rows={3}
             value={draftTemplate}
@@ -250,18 +261,18 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
                   onClick={() => setDraftCategory(cat)}
                   type="button"
                 >
-                  {CATEGORY_LABELS[cat]}
+                  {t(CATEGORY_LABEL_KEYS[cat])}
                 </button>
               ))}
             </div>
             <button className="hum-btn hum-btn--approve" type="submit">
-              Guardar macro
+              {t('promptDeckSaveMacroBtn')}
             </button>
           </div>
         </form>
       )}
 
-      <div className="hum-filter-row" role="group" aria-label="Filtrar categoría de prompt">
+      <div className="hum-filter-row" role="group" aria-label={t('promptDeckFilterCategoryAria')}>
         {(['all', 'review', 'tests', 'architecture', 'odd'] as const).map((cat) => (
           <button
             key={cat}
@@ -270,7 +281,7 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
             onClick={() => setCategory(cat)}
             type="button"
           >
-            {CATEGORY_LABELS[cat]}
+            {t(CATEGORY_LABEL_KEYS[cat])}
           </button>
         ))}
       </div>
@@ -282,11 +293,11 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
               <div className="hum-item__top">
                 <div className="hum-item__titles">
                   <span className="hum-item__title">{macro.title}</span>
-                  <span className="hum-badge hum-tone--accent">{CATEGORY_LABELS[macro.category]}</span>
+                  <span className="hum-badge hum-tone--accent">{t(CATEGORY_LABEL_KEYS[macro.category])}</span>
                 </div>
                 {!macro.builtIn && (
                   <button
-                    aria-label={`Eliminar macro ${macro.title}`}
+                    aria-label={t('promptDeckDeleteMacroAria', { title: macro.title })}
                     className="imv3-mini-icon-btn"
                     onClick={() => handleDeleteMacro(macro.id)}
                     type="button"
@@ -303,7 +314,7 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
                   type="button"
                 >
                   <Send aria-hidden="true" size={11} />
-                  <span>Insertar en compositor</span>
+                  <span>{t('promptDeckInsertBtn')}</span>
                 </button>
               </div>
             </li>

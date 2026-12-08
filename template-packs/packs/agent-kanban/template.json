@@ -85,16 +85,12 @@
         {
           "value": "4-col",
           "label": "4 columnas (Triage)",
-          "patch": {
-            "readingMeasure": "fluid"
-          }
+          "patch": {}
         },
         {
           "value": "3-col",
           "label": "3 columnas (Compacto)",
-          "patch": {
-            "readingMeasure": "focused"
-          }
+          "patch": {}
         }
       ]
     },
@@ -127,9 +123,9 @@
     "appearanceMode": "dark",
     "darkThemeId": "tokyo-night",
     "accent": "#38bdf8",
-    "translucent": false,
-    "opacity": 92,
-    "blur": 0,
-    "contrast": 66
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 92,
+    "surfaceBlur": 0,
+    "surfaceContrast": 66
   }
 }

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import * as showCanvasIpc from '../../lib/ipc/showCanvas';
 import * as oddTrackerIpc from '../../lib/ipc/oddTracker';
 import * as ticketsIpc from '../../lib/ipc/tickets';
@@ -138,6 +139,7 @@ const SIDEBAR_CUSTOM_MOD: KiteModManifest = {
 describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests();
     clearShowViewsCache();
     resetModRegistryForTests();
     resetRegionModsState();
@@ -147,6 +149,7 @@ describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   it('returns null on sidebar and status-bar when no mods are enabled (zero DOM footprint)', () => {
@@ -665,5 +668,37 @@ describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
       decision: 'approve',
       threadId: 'thread-1',
     });
+  });
+
+  it('switches sandboxed status-bar tooltip in RegionModHost live between en and es', () => {
+    const mcpManifest: KiteModManifest = {
+      ...SIDEBAR_CUSTOM_MOD,
+      id: 'sandboxed-status-mod',
+      name: 'MCP Tool',
+      runtimeKind: 'sandboxed-mcp',
+      allowedRegions: ['status-bar'],
+      defaultRegion: 'status-bar',
+      sandboxRef: { mcpServerName: 'kite-tasks', mcpToolName: 'list' },
+    };
+    act(() => {
+      registerInstalledMod(mcpManifest);
+      enableMod('sandboxed-status-mod', 'status-bar');
+    });
+
+    render(<RegionModHost region="status-bar" data={TEST_DATA} onAction={vi.fn()} />);
+
+    expect(screen.getByTitle('Open MCP Tool in Dock')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTitle('Abrir MCP Tool en Dock')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByTitle('Open MCP Tool in Dock')).toBeTruthy();
   });
 });

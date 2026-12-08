@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import rigManifestJson from '../../../public/assets/pack/rig/rig-manifest.json';
 import {
   PACK_GAIT_CYCLE_SECONDS,
@@ -82,6 +83,7 @@ function createMockCanvasContext() {
 
 afterEach(() => {
   document.documentElement.removeAttribute('data-window-state');
+  resetAppLocaleForTests();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -513,5 +515,32 @@ describe('<PackRigCanvas />', () => {
     unmount();
     expect(clearTimeoutSpy).toHaveBeenCalledWith(100);
     expect(cancelRafSpy).not.toHaveBeenCalled();
+  });
+
+  it('switches PackRigCanvas aria-label gait text live between en and es', async () => {
+    resetAppLocaleForTests('en');
+    const { ctx } = createMockCanvasContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('offline-test')))
+    );
+
+    const { getByTestId } = render(<PackRigCanvas breed="b1-prowl" gait="run" size={96} />);
+    const canvas = getByTestId('pack-rig-canvas-b1-prowl');
+    await waitFor(() => {
+      expect(canvas.getAttribute('data-pack-status')).not.toBe('loading');
+    });
+    expect(canvas.getAttribute('aria-label')).toMatch(/\(Run\)$/);
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(canvas.getAttribute('aria-label')).toMatch(/\(Corriendo\)$/);
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(canvas.getAttribute('aria-label')).toMatch(/\(Run\)$/);
   });
 });

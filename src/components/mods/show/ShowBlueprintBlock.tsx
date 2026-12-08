@@ -1,7 +1,10 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Map as MapIcon, Send } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { layoutDiagramGraph, parseMermaidFlowchart } from '../../../lib/show/diagramLayout';
-import { formatRelativeTime, type ShowBlueprintBlock as ShowBlueprintBlockType } from '../../../lib/show/types';
+import type { ShowBlueprintBlock as ShowBlueprintBlockType } from '../../../lib/show/types';
+import { formatLocalizedRelativeTime } from './ShowBlockRenderer';
 import {
   DiagramToolbarControls,
   renderDiagramNodeShape,
@@ -25,6 +28,7 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
   onSubmitNodeRequest,
   submitting = false,
 }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const uid = useId().replace(/:/g, '');
   const arrowId = `${uid}-bp-arrow`;
   const composerRef = useRef<HTMLFormElement | null>(null);
@@ -52,20 +56,20 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
     const percent = total > 0 ? Math.round((done / total) * 100) : 0;
     return {
       layout: laidOut,
-      title: block.title || graph.title || viewTitle || 'Plan vivo',
+      title: block.title || graph.title || viewTitle || t('showBlockTypeBlueprint'),
       doneCount: done,
       totalCount: total,
       pct: percent,
       activeNode: active,
     };
-  }, [block.code, block.title, viewTitle]);
+  }, [block.code, block.title, t, viewTitle]);
 
   const selectedNode = useMemo(
     () => layout.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [layout.nodes, selectedNodeId]
   );
 
-  const relUpdated = formatRelativeTime(block.updatedAt ?? viewAt ?? Date.now());
+  const relUpdated = formatLocalizedRelativeTime(block.updatedAt ?? viewAt ?? Date.now(), locale);
   const svgW = Math.max(240, Math.round(layout.width * zoom));
   const svgH = Math.max(120, Math.round(layout.height * zoom));
   const busy = submitting || localSubmitting;
@@ -93,7 +97,7 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
       setRequestText('');
       setSelectedNodeId(null);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'No se pudo enviar la solicitud.');
+      setSubmitError(err instanceof Error ? err.message : t('showBlueprintSubmitError'));
     } finally {
       setLocalSubmitting(false);
     }
@@ -109,8 +113,8 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
           <div>
             <h3 className="show-block__title">{title}</h3>
             <div className="show-blueprint__meta" data-testid="show-blueprint-meta">
-              {`actualizado ${relUpdated} · ${doneCount} de ${totalCount} listos`}
-              {activeNode ? ` · ahora: ${activeNode.title}` : ''}
+              {t('showBlueprintMeta', { updated: relUpdated, done: doneCount, total: totalCount })}
+              {activeNode ? t('showBlueprintNowSuffix', { title: activeNode.title }) : ''}
             </div>
           </div>
         </div>
@@ -123,9 +127,9 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
           onCopySvg={() => void handleCopySvg()}
           copiedSvg={copiedSvg}
           copyTestId="show-blueprint-copy-svg"
-          groupLabel="Zoom de blueprint"
-          outLabel="Alejar blueprint"
-          inLabel="Acercar blueprint"
+          groupLabel={t('showBlueprintZoomGroup')}
+          outLabel={t('showBlueprintZoomOut')}
+          inLabel={t('showBlueprintZoomIn')}
         />
       </header>
 
@@ -133,15 +137,15 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
         <div className="show-blueprint__legend">
           <span className="show-blueprint__legend-item">
             <span className="show-blueprint__dot show-blueprint__dot--done" />
-            <span>Completado</span>
+            <span>{t('showBlueprintLegendDone')}</span>
           </span>
           <span className="show-blueprint__legend-item">
             <span className="show-blueprint__dot show-blueprint__dot--active" />
-            <span>En progreso</span>
+            <span>{t('showBlueprintLegendActive')}</span>
           </span>
           <span className="show-blueprint__legend-item">
             <span className="show-blueprint__dot show-blueprint__dot--todo" />
-            <span>Pendiente</span>
+            <span>{t('showBlueprintLegendTodo')}</span>
           </span>
         </div>
 
@@ -228,7 +232,7 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
                 role="button"
                 tabIndex={0}
                 aria-pressed={isSelected}
-                aria-label={`Nodo ${node.title}`}
+                aria-label={t('showBlueprintNodeAria', { title: node.title })}
                 className={nodeCls}
                 data-testid={`show-blueprint-node-${node.id}`}
                 onClick={() => handleSelectNode(node.id)}
@@ -277,14 +281,14 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
           data-testid="show-blueprint-composer"
         >
           <label className="show-blueprint__composer-label" htmlFor={`${uid}-bp-input`}>
-            {`¿Qué debería cambiar en «${selectedNode.title}»?`}
+            {t('showBlueprintPromptLabel', { title: selectedNode.title })}
           </label>
           <div className="show-blueprint__composer-row">
             <input
               id={`${uid}-bp-input`}
               type="text"
               className="show-blueprint__composer-input"
-              placeholder="Describe el ajuste o nueva condición para este paso..."
+              placeholder={t('showBlueprintInputPlaceholder')}
               value={requestText}
               onChange={(e) => setRequestText(e.target.value)}
               disabled={busy}
@@ -295,7 +299,7 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
               disabled={busy || !requestText.trim()}
             >
               <Send size={13} aria-hidden="true" />
-              <span>Enviar</span>
+              <span>{t('send')}</span>
             </button>
             <button
               type="button"
@@ -307,7 +311,7 @@ export const ShowBlueprintBlock: React.FC<ShowBlueprintBlockProps> = ({
               }}
               disabled={busy}
             >
-              Cancelar
+              {t('cancel')}
             </button>
           </div>
           {submitError ? <p className="show-blueprint__error">{submitError}</p> : null}

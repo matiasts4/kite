@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useMessages } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import {
   PACK_GAIT_CYCLE_SECONDS,
   blendPackRigPoses,
@@ -104,6 +106,7 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
   className = '',
   ariaLabel,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loaded, setLoaded] = useState<{
@@ -326,9 +329,16 @@ export const PackRigCanvas: React.FC<PackRigCanvasProps> = ({
     };
   }, [loaded, gait, size, speed, targetFps, isLoopActive, separateHead, headExtraDeg, showGroundGuide]);
 
+  const gaitLabel =
+    gait === 'idle'
+      ? t('packRigGaitIdle')
+      : gait === 'run'
+        ? t('packRigGaitRun')
+        : t('packRigGaitWalk');
+
   return (
     <canvas
-      aria-label={ariaLabel ?? loaded?.manifest.label ?? breed}
+      aria-label={ariaLabel ?? t('packRigCanvasAria', { label: loaded?.manifest.label ?? breed, gait: gaitLabel })}
       className={className}
       data-pack-active={isLoopActive ? 'true' : 'false'}
       data-pack-breed={breed}

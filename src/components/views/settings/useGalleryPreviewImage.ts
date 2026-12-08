@@ -7,7 +7,8 @@ import {
   type ReadGalleryPreviewImageParams,
 } from '../../../lib/ipc/galleryPreviews';
 
-export const MAX_GALLERY_PREVIEW_CACHE_ENTRIES = 64;
+export const MAX_GALLERY_PREVIEW_CACHE_ENTRIES = 128;
+export const GALLERY_PREVIEW_MISS_TTL_MS = 10_000;
 
 export type GalleryPreviewLoadStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'error';
 
@@ -16,6 +17,7 @@ export interface UseGalleryPreviewImageOptions {
   id: string;
   variant?: GalleryPreviewVariant;
   previewUrl?: string | null;
+  expectedSha256?: string | null;
   eager?: boolean;
   enabled?: boolean;
 }
@@ -30,6 +32,7 @@ export interface UseGalleryPreviewImageResult {
 
 interface CacheEntry {
   image: GalleryPreviewImageDto | null;
+  expiresAt?: number;
 }
 
 interface LoadState {
@@ -40,9 +43,21 @@ interface LoadState {
 
 const previewImageCache = new Map<string, CacheEntry>();
 const inFlightRequests = new Map<string, Promise<GalleryPreviewImageDto | null>>();
+const cacheClearListeners = new Set<() => void>();
+let cacheEpoch = 0;
+
+function readValidCacheEntry(key: string): CacheEntry | undefined {
+  const entry = previewImageCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt !== undefined && Date.now() >= entry.expiresAt) {
+    previewImageCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
 
 function touchCacheEntry(key: string): CacheEntry | undefined {
-  const entry = previewImageCache.get(key);
+  const entry = readValidCacheEntry(key);
   if (!entry) return undefined;
   previewImageCache.delete(key);
   previewImageCache.set(key, entry);
@@ -51,7 +66,11 @@ function touchCacheEntry(key: string): CacheEntry | undefined {
 
 function writeCacheEntry(key: string, image: GalleryPreviewImageDto | null): void {
   if (previewImageCache.has(key)) previewImageCache.delete(key);
-  previewImageCache.set(key, { image });
+  const entry: CacheEntry =
+    image === null
+      ? { image: null, expiresAt: Date.now() + GALLERY_PREVIEW_MISS_TTL_MS }
+      : { image };
+  previewImageCache.set(key, entry);
   while (previewImageCache.size > MAX_GALLERY_PREVIEW_CACHE_ENTRIES) {
     const oldestKey = previewImageCache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -80,9 +99,17 @@ function fetchPreviewDeduplicated(
   return pending;
 }
 
-export function clearGalleryPreviewImageCacheForTests(): void {
+export function clearGalleryPreviewImageCache(): void {
   previewImageCache.clear();
   inFlightRequests.clear();
+  cacheEpoch += 1;
+  for (const listener of cacheClearListeners) {
+    listener();
+  }
+}
+
+export function clearGalleryPreviewImageCacheForTests(): void {
+  clearGalleryPreviewImageCache();
 }
 
 export function getGalleryPreviewImageCacheSizeForTests(): number {
@@ -90,32 +117,46 @@ export function getGalleryPreviewImageCacheSizeForTests(): number {
 }
 
 /**
- * Loads a gallery preview image with module-level bounded LRU caching (max 64),
- * in-flight IPC deduplication, and optional IntersectionObserver lazy activation.
+ * Loads a gallery preview image with module-level bounded LRU caching (max 128,
+ * 10s transient TTL for null misses), in-flight IPC deduplication, and optional
+ * IntersectionObserver lazy activation.
  */
 export function useGalleryPreviewImage({
   kind,
   id,
   variant = 'default',
   previewUrl = null,
+  expectedSha256 = null,
   eager = false,
   enabled = true,
 }: UseGalleryPreviewImageOptions): UseGalleryPreviewImageResult {
   const cleanId = id.trim();
   const normalizedPreviewUrl = previewUrl?.trim() ?? '';
-  const cacheKey = `${kind}::${cleanId}::${variant}::${normalizedPreviewUrl}`;
+  const normalizedExpectedSha256 = expectedSha256?.trim().toLowerCase() ?? '';
+  const cacheKey = `${kind}::${cleanId}::${variant}::${normalizedPreviewUrl}::${normalizedExpectedSha256}`;
 
+  const [cacheEpochState, setCacheEpochState] = useState<number>(() => cacheEpoch);
   const [targetNode, setTargetNode] = useState<Element | null>(null);
   const [intersected, setIntersected] = useState<boolean>(
     () => eager || typeof IntersectionObserver === 'undefined'
   );
   const [loadState, setLoadState] = useState<LoadState>(() => {
-    const cached = enabled && cleanId ? previewImageCache.get(cacheKey) : undefined;
+    const cached = enabled && cleanId ? readValidCacheEntry(cacheKey) : undefined;
     if (cached !== undefined) {
       return { key: cacheKey, image: cached.image, status: cached.image ? 'ready' : 'missing' };
     }
     return { key: cacheKey, image: null, status: 'idle' };
   });
+
+  useEffect(() => {
+    const handleCacheCleared = () => {
+      setCacheEpochState(cacheEpoch);
+    };
+    cacheClearListeners.add(handleCacheCleared);
+    return () => {
+      cacheClearListeners.delete(handleCacheCleared);
+    };
+  }, []);
 
   const containerRef = useCallback((node: Element | null) => {
     setTargetNode(node);
@@ -158,6 +199,7 @@ export function useGalleryPreviewImage({
       id: cleanId,
       variant,
       previewUrl: normalizedPreviewUrl || null,
+      expectedSha256: normalizedExpectedSha256 || null,
     })
       .then((dto) => {
         if (!cancelled) {
@@ -174,13 +216,23 @@ export function useGalleryPreviewImage({
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, cleanId, enabled, kind, normalizedPreviewUrl, shouldActivate, variant]);
+  }, [
+    cacheEpochState,
+    cacheKey,
+    cleanId,
+    enabled,
+    kind,
+    normalizedExpectedSha256,
+    normalizedPreviewUrl,
+    shouldActivate,
+    variant,
+  ]);
 
   if (!enabled || !cleanId) {
     return { dataUrl: null, image: null, status: 'idle', loading: false, containerRef };
   }
 
-  const cachedSync = previewImageCache.get(cacheKey);
+  const cachedSync = readValidCacheEntry(cacheKey);
   if (cachedSync !== undefined) {
     return {
       dataUrl: cachedSync.image?.dataUrl ?? null,

@@ -1,5 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
 import { getRegisteredModById } from '../../lib/mods/modRegistry';
 import {
@@ -83,8 +85,9 @@ function renderSandboxedRuntimeMod(params: {
   workspaceId?: string | null;
   threadId?: string | null;
   onOpenFile?: (relativePath: string, line?: number) => void;
+  locale: AppLocale;
 }): React.ReactNode {
-  const { manifest, region, workspaceId, threadId, onOpenFile } = params;
+  const { manifest, region, workspaceId, threadId, onOpenFile, locale } = params;
 
   if (region === 'status-bar') {
     const Icon = getModIconComponent(manifest.iconName);
@@ -100,7 +103,7 @@ function renderSandboxedRuntimeMod(params: {
           type="button"
           className="kite-mod-statusbar-chip"
           onClick={() => openInstalledModInDock(manifest.id)}
-          title={`Abrir ${manifest.name} en Dock`}
+          title={translate(modsPrimaryMessages, 'openModInDockTitle', { name: manifest.name }, locale)}
         >
           <ShieldCheck size={11} aria-hidden="true" />
           <Icon size={12} aria-hidden="true" />
@@ -152,6 +155,7 @@ interface RenderItemParams {
   threadId?: string | null;
   onOpenFile?: (relativePath: string, line?: number) => void;
   effectiveMode?: 'code' | 'chat';
+  locale: AppLocale;
 }
 
 function renderRegionModItem(params: RenderItemParams): React.ReactNode {
@@ -166,6 +170,7 @@ function renderRegionModItem(params: RenderItemParams): React.ReactNode {
     threadId,
     onOpenFile,
     effectiveMode,
+    locale,
   } = params;
 
   const config = getModConfig(manifest.id, manifest, workspaceId);
@@ -199,6 +204,7 @@ function renderRegionModItem(params: RenderItemParams): React.ReactNode {
       workspaceId,
       threadId,
       onOpenFile,
+      locale,
     });
   }
 
@@ -232,6 +238,7 @@ export const RegionModHost: React.FC<RegionModHostProps> = ({
   effectiveMode,
   prefetchedShowViews,
 }) => {
+  const { locale } = useMessages(modsPrimaryMessages);
   const { enabledMods } = useRegionMods(region);
   const liveLegacyData = useLegacyModRuntimeData();
   const resolvedData = data ?? liveLegacyData;
@@ -326,6 +333,7 @@ export const RegionModHost: React.FC<RegionModHostProps> = ({
             threadId,
             onOpenFile,
             effectiveMode,
+            locale,
           })}
         </div>
       </ShowPrefetchedViewsContext.Provider>
@@ -354,6 +362,7 @@ export const RegionModHost: React.FC<RegionModHostProps> = ({
             threadId,
             onOpenFile,
             effectiveMode,
+            locale,
           })
         )}
       </div>

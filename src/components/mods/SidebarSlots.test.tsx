@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { batchPublishModHostSlices, resetModHostStoreForTests } from '../../lib/mods/modHostContext';
 import {
   MOD_INTENT_EVENT, MOD_OPEN_SETTINGS_EVENT, type ModIntentEventDetail,
@@ -51,6 +52,7 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+    resetAppLocaleForTests();
     resetModRegistryForTests();
     resetRegionModsState();
     resetModHostStoreForTests();
@@ -58,6 +60,7 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   it('SidebarTopBarSlot returns null when empty or showWhen is false, and renders max 1 strip when active', () => {
@@ -139,7 +142,7 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
       fireEvent.click(screen.getByTestId('sidebar-mod-move-down-mod-beta'));
       expect(getOrder()).toEqual(['mod-alpha', 'mod-beta']);
 
-      fireEvent.click(screen.getByTitle('Explorar mods'));
+      fireEvent.click(screen.getByTitle('Explore mods'));
       expect(sessionStorage.getItem('kite.gallery.initialPillar')).toBe('mods');
       expect(sessionStorage.getItem('kite.gallery.initialSubTab')).toBe('gallery');
       expect(onAction).toHaveBeenCalledWith('settings.open:customizations');
@@ -259,5 +262,43 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
     } finally {
       window.removeEventListener(MOD_INTENT_EVENT, onIntent);
     }
+  });
+
+  it('switches SidebarModStrip and SidebarFooterSlot UI labels live between en and es', () => {
+    act(() => {
+      registerSlotMod('mod-alpha', 'Alpha Mod', ['sidebar.mod-dock'], [
+        { id: 'a-w', kind: 'metric-row', label: 'Alpha', dataKey: 'workspace.changedCount' },
+      ]);
+      registerSlotMod('footer-run', 'Run Meter', ['sidebar.footer-slot'], [
+        { id: 'r-chip', kind: 'status-pill', label: 'Running', dataKey: 'agents.runningCount', slots: ['sidebar.footer-slot'] },
+      ]);
+      enableMod('mod-alpha', 'sidebar.mod-dock');
+      enableMod('footer-run', 'sidebar.footer-slot');
+    });
+
+    render(
+      <>
+        <SidebarModStrip data={TEST_DATA} onAction={vi.fn()} workspaceId="ws-1" effectiveMode="chat" />
+        <SidebarFooterSlot workspaceId="ws-1" effectiveMode="chat" />
+      </>
+    );
+
+    expect(screen.getByText('Active Mods')).toBeTruthy();
+    expect(screen.getByTitle('Explore mods')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Sidebar footer mods' })).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Mods activos')).toBeTruthy();
+    expect(screen.getByTitle('Explorar mods')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Mods del pie de la barra lateral' })).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Active Mods')).toBeTruthy();
   });
 });

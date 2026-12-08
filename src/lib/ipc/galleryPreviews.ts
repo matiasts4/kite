@@ -30,6 +30,62 @@ export interface ReadGalleryPreviewImageParams {
   id: string;
   variant?: GalleryPreviewVariant;
   previewUrl?: string | null;
+  expectedSha256?: string | null;
+}
+
+const SIDEBAR_PREVIEW_SLOTS = new Set<string>([
+  'sidebar',
+  'sidebar.top-bar',
+  'sidebar.mod-dock',
+  'sidebar.footer-slot',
+  'thread-row.badge',
+  'workspace-row.badge',
+  'agent-row.badge',
+]);
+
+/**
+ * Resolves the primary preview variant for a mod based on its default region/slots
+ * and available previewImages map.
+ */
+export function resolvePrimaryModPreviewVariant(params: {
+  defaultRegion?: string | null;
+  allowedSlots?: readonly string[] | null;
+  previewImages?: GalleryPreviewImagesMap | null;
+}): GalleryPreviewVariant {
+  const region = params.defaultRegion?.trim() ?? '';
+  if (region === 'composer.toolbar' || region === 'composer') {
+    if (!params.previewImages || params.previewImages.composer) {
+      return 'composer';
+    }
+    return 'default';
+  }
+  if (SIDEBAR_PREVIEW_SLOTS.has(region)) {
+    return params.previewImages?.sidebar ? 'sidebar' : 'default';
+  }
+  if (region === 'status-bar') {
+    return params.previewImages?.['status-bar'] ? 'status-bar' : 'default';
+  }
+  return 'default';
+}
+
+/**
+ * Returns the expected SHA-256 digest only when verifying the primary preview image,
+ * so secondary variant captures never falsely fail against the primary image digest.
+ */
+export function resolveExpectedPreviewSha256(params: {
+  variant?: GalleryPreviewVariant;
+  resolvedUrl?: string | null;
+  previewImageUrl?: string | null;
+  previewImageSha256?: string | null;
+}): string | null {
+  const sha = params.previewImageSha256?.trim().toLowerCase() ?? '';
+  if (!sha) return null;
+  const variant = params.variant ?? 'default';
+  if (variant === 'default') return sha;
+  const resolved = params.resolvedUrl?.trim() ?? '';
+  const primary = params.previewImageUrl?.trim() ?? '';
+  if (resolved && primary && resolved === primary) return sha;
+  return null;
 }
 
 /**
@@ -81,5 +137,6 @@ export async function readGalleryPreviewImage(
     id: params.id,
     variant: params.variant ?? 'default',
     previewUrl: params.previewUrl ?? null,
+    expectedSha256: params.expectedSha256 ?? null,
   });
 }

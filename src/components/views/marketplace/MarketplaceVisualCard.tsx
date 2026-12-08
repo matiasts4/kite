@@ -1,23 +1,36 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, LayoutTemplate, Sparkles } from 'lucide-react';
 import {
   pickGalleryPreviewUrl,
+  resolveExpectedPreviewSha256,
+  resolvePrimaryModPreviewVariant,
   type GalleryPreviewImagesMap,
 } from '../../../lib/ipc/galleryPreviews';
 import type { TemplateWireframeDto } from '../../../lib/ipc/templateCatalog';
-import type { ModCategory, ModIconName, ModRegion, ModRuntimeKind } from '../../../lib/mods/modTypes';
+import type {
+  ModCategory,
+  ModExtensionSlot,
+  ModIconName,
+  ModRegion,
+  ModRuntimeKind,
+} from '../../../lib/mods/modTypes';
 import type { EffectiveLayoutStructure, TemplateLayoutConfig } from '../../../lib/templates/templateSchema';
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
 import { ModGlyph } from '../settings/ModGalleryCards';
 import { ModPreviewMini } from '../settings/ModPreviewMini';
 import { WireframePreview } from '../settings/TemplateWireframePreview';
 import { useGalleryPreviewImage } from '../settings/useGalleryPreviewImage';
+import { useMessages } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 
-const MOD_CATEGORY_SHORT: Record<ModCategory, string> = {
-  telemetry: 'Telemetría',
-  workflow: 'Flujo',
-  navigation: 'Navegación',
-  extension: 'Extensión',
+const MOD_CATEGORY_SHORT_KEYS: Record<ModCategory, BrowserMarketplacePanelsMessageKey> = {
+  telemetry: 'mktFilterModCatTelemetry',
+  workflow: 'mktFilterModCatWorkflow',
+  navigation: 'mktFilterModCatNavigation',
+  extension: 'mktFilterModCatExtension',
 };
 
 export interface MarketplaceLayoutTileProps {
@@ -33,6 +46,7 @@ export interface MarketplaceLayoutTileProps {
   swatches?: string[];
   previewImageUrl?: string | null;
   previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
   onOpenDetail: () => void;
 }
 
@@ -49,8 +63,10 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
   swatches,
   previewImageUrl,
   previewImages,
+  previewImageSha256,
   onOpenDetail,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const preferredVariant = id === 'code-cockpit' && previewImages?.code ? 'code' : 'default';
   const resolvedUrl = pickGalleryPreviewUrl({
     kind: 'layout',
@@ -58,13 +74,27 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
     previewImages,
     previewImageUrl,
   });
+  const expectedSha256 = resolveExpectedPreviewSha256({
+    variant: preferredVariant,
+    resolvedUrl,
+    previewImageUrl,
+    previewImageSha256,
+  });
 
   const { containerRef, dataUrl } = useGalleryPreviewImage({
     kind: 'layout',
     id,
     variant: preferredVariant,
     previewUrl: resolvedUrl,
+    expectedSha256,
   });
+  const [failedDataUrl, setFailedDataUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFailedDataUrl(null);
+  }, [dataUrl]);
+
+  const showRealImg = Boolean(dataUrl && failedDataUrl !== dataUrl);
 
   return (
     <article
@@ -76,16 +106,18 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
         type="button"
         className="mkt-tile__trigger"
         onClick={onOpenDetail}
-        aria-label={`Ver vista previa y detalle de ${name}`}
+        aria-label={t('mktTilePreviewAria', { name })}
       >
         <div className="mkt-tile__media">
-          {dataUrl ? (
+          {showRealImg ? (
             <img
-              alt={`Vista previa implementada de ${name}`}
+              alt={t('mktTilePreviewImgAlt', { name })}
               className="mkt-tile__img"
+              data-preview-variant={preferredVariant}
               decoding="async"
               loading="lazy"
-              src={dataUrl}
+              onError={() => setFailedDataUrl(dataUrl)}
+              src={dataUrl!}
             />
           ) : (
             <div className="mkt-tile__fallback">
@@ -110,7 +142,7 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
           )}
 
           <span className="mkt-tile__hover-cta" aria-hidden="true">
-            <span>Inspeccionar</span>
+            <span>{t('mktTileInspect')}</span>
             <ArrowUpRight size={12} />
           </span>
         </div>
@@ -142,11 +174,13 @@ export interface MarketplaceModTileProps {
   runtimeKind: ModRuntimeKind;
   iconName: ModIconName;
   allowedRegions: readonly ModRegion[];
+  allowedSlots?: readonly ModExtensionSlot[];
   defaultRegion: ModRegion;
   badge?: string | null;
   badgeTone?: 'active' | 'installed' | 'update' | 'official';
   previewImageUrl?: string | null;
   previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
   onOpenDetail: () => void;
 }
 
@@ -158,26 +192,48 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
   runtimeKind,
   iconName,
   allowedRegions,
+  allowedSlots,
   defaultRegion,
   badge,
   badgeTone = 'official',
   previewImageUrl,
   previewImages,
+  previewImageSha256,
   onOpenDetail,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
+  const preferredVariant = resolvePrimaryModPreviewVariant({
+    defaultRegion,
+    allowedSlots,
+    previewImages,
+  });
   const resolvedUrl = pickGalleryPreviewUrl({
     kind: 'mod',
-    variant: 'default',
+    variant: preferredVariant,
     previewImages,
     previewImageUrl,
+  });
+  const expectedSha256 = resolveExpectedPreviewSha256({
+    variant: preferredVariant,
+    resolvedUrl,
+    previewImageUrl,
+    previewImageSha256,
   });
 
   const { containerRef, dataUrl } = useGalleryPreviewImage({
     kind: 'mod',
     id,
-    variant: 'default',
+    variant: preferredVariant,
     previewUrl: resolvedUrl,
+    expectedSha256,
   });
+  const [failedDataUrl, setFailedDataUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFailedDataUrl(null);
+  }, [dataUrl]);
+
+  const showRealImg = Boolean(dataUrl && failedDataUrl !== dataUrl);
 
   const runtimeLabel =
     runtimeKind === 'sandboxed-mcp'
@@ -185,8 +241,8 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
       : runtimeKind === 'sandboxed-sidecar'
         ? 'Sidecar'
         : hasModRenderer(id) || id === 'show'
-          ? 'Interactivo'
-          : 'Declarativo';
+          ? t('mktRuntimeInteractive')
+          : t('mktRuntimeDeclarative');
 
   return (
     <article
@@ -205,25 +261,29 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
             onOpenDetail();
           }
         }}
-        aria-label={`Ver vista previa y detalle de ${name}`}
+        aria-label={t('mktTilePreviewAria', { name })}
       >
         <div className="mkt-tile__media">
-          {dataUrl ? (
+          {showRealImg ? (
             <img
-              alt={`Vista previa implementada de ${name}`}
-              className="mkt-tile__img"
+              alt={t('mktTilePreviewImgAlt', { name })}
+              className="mkt-tile__img mkt-tile__img--spotlight"
+              data-preview-variant={preferredVariant}
               decoding="async"
               loading="lazy"
-              src={dataUrl}
+              onError={() => setFailedDataUrl(dataUrl)}
+              src={dataUrl!}
             />
           ) : (
             <div className="mkt-tile__fallback mkt-tile__fallback--mod" aria-hidden="true">
               <ModPreviewMini
                 allowedRegions={allowedRegions}
+                allowedSlots={allowedSlots}
                 category={category}
                 defaultRegion={defaultRegion}
                 modId={id}
                 name={name}
+                previewImageSha256={previewImageSha256}
                 runtimeKind={runtimeKind}
               />
             </div>
@@ -238,7 +298,7 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
           )}
 
           <span className="mkt-tile__hover-cta" aria-hidden="true">
-            <span>Inspeccionar</span>
+            <span>{t('mktTileInspect')}</span>
             <ArrowUpRight size={12} />
           </span>
         </div>
@@ -251,7 +311,7 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
             <span className="mkt-tile__title">{name}</span>
             <div className="mkt-tile__subrow">
               <span className="mkt-tile__author">
-                {author} · {MOD_CATEGORY_SHORT[category]}
+                {author} · {t(MOD_CATEGORY_SHORT_KEYS[category])}
               </span>
               <span className="mkt-tile__meta-pill">{runtimeLabel}</span>
             </div>

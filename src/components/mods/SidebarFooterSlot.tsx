@@ -1,4 +1,6 @@
 import React from 'react';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import {
   deriveLegacyModRuntimeData, evaluateModShowWhen, resolveModToneRules,
 } from '../../lib/mods/modHostContext';
@@ -29,17 +31,24 @@ interface FooterChip {
   intent: ModIntent;
 }
 
-function readLegacyChipVal(key: ModDataKey | undefined, legacy: ModRuntimeDataContext): string {
+function readLegacyChipVal(
+  key: ModDataKey | undefined,
+  legacy: ModRuntimeDataContext,
+  locale: AppLocale
+): string {
   if (!key) return '';
   const map: Record<ModDataKey, string> = {
     'workspace.name': legacy.workspaceName,
     'workspace.changedCount': `${legacy.workspaceChangedCount}Δ`,
     'agents.totalCount': `${legacy.agentsTotalCount}a`,
-    'agents.runningCount': `${legacy.agentsRunningCount} run`,
-    'agents.needsYouCount': `${legacy.agentsNeedsYouCount} ask`,
+    'agents.runningCount': translate(modsPrimaryMessages, 'footerRunCount', { count: legacy.agentsRunningCount }, locale),
+    'agents.needsYouCount': translate(modsPrimaryMessages, 'badgeAskCount', { count: legacy.agentsNeedsYouCount }, locale),
     'threads.totalCount': String(legacy.threadsTotalCount),
     'threads.activeTitle': legacy.threadsActiveTitle,
-    'quotas.summaryPct': legacy.quotasSummaryPct === null ? 'N/A' : `${Math.round(legacy.quotasSummaryPct)}%`,
+    'quotas.summaryPct':
+      legacy.quotasSummaryPct === null
+        ? translate(modsPrimaryMessages, 'notAvailableShort', undefined, locale)
+        : `${Math.round(legacy.quotasSummaryPct)}%`,
     'quotas.statusTone': legacy.quotasStatusTone,
     'quotas.activeLabel': legacy.quotasActiveLabel,
     'tasks.pendingCount': String(legacy.tasksPendingCount),
@@ -56,6 +65,7 @@ function deriveChip(
   snapshot: ModHostSnapshot,
   legacy: ModRuntimeDataContext,
   config: Record<string, unknown>,
+  locale: AppLocale,
   workspaceId?: string | null
 ): FooterChip | null {
   const slotWidgets = mod.manifest.widgets.filter(
@@ -64,7 +74,7 @@ function deriveChip(
   const widget = slotWidgets.find((w) => !w.showWhen || evaluateModShowWhen(w.showWhen, snapshot, config));
   if (slotWidgets.length > 0 && !widget) return null;
 
-  let text = readLegacyChipVal(widget?.dataKey, legacy);
+  let text = readLegacyChipVal(widget?.dataKey, legacy, locale);
   let fallbackTone: ModTone = widget?.tone ?? 'neutral';
   let intent: ModIntent | undefined = widget?.intent ?? widget?.action;
 
@@ -109,19 +119,20 @@ interface ActiveProps extends SidebarFooterSlotProps {
 }
 
 const ActiveSidebarFooterSlot: React.FC<ActiveProps> = ({ enabledMods, getConfig, workspaceId, onAction }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const snapshot = useModHostSnapshot();
   const legacy = deriveLegacyModRuntimeData(snapshot);
   const chips: FooterChip[] = [];
 
   for (const mod of enabledMods) {
     if (chips.length >= MAX_FOOTER_CHIPS) break;
-    const chip = deriveChip(mod, snapshot, legacy, getConfig(mod.manifest.id, workspaceId), workspaceId);
+    const chip = deriveChip(mod, snapshot, legacy, getConfig(mod.manifest.id, workspaceId), locale, workspaceId);
     if (chip) chips.push(chip);
   }
   if (chips.length === 0) return null;
 
   return (
-    <div className="kite-sidebar-footer-slot" data-testid="sidebar-footer-slot" role="group" aria-label="Sidebar footer mods">
+    <div className="kite-sidebar-footer-slot" data-testid="sidebar-footer-slot" role="group" aria-label={t('sidebarFooterModsAria')}>
       {chips.map((chip) => (
         <button
           key={chip.modId}

@@ -85,6 +85,8 @@ export const GALLERY_PREVIEW_VARIANTS = [
   'right-dock',
   'sidebar',
   'status-bar',
+  'composer',
+  'context',
 ] as const;
 export type GalleryPreviewVariant = (typeof GALLERY_PREVIEW_VARIANTS)[number];
 export type GalleryPreviewImagesMap = Partial<Record<GalleryPreviewVariant, string>>;
@@ -273,6 +275,12 @@ export const DEFAULT_KITE_TEMPLATE: KiteTemplateManifest = {
   preview: {
     wireframe: 'split-islands',
     swatches: ['#090a0c', '#0d0f12', '#5c8fff', '#f3f4f6'],
+    previewImageUrl: 'https://templates.kitecode.dev/v1/previews/layouts/default.webp',
+    previewImages: {
+      default: 'https://templates.kitecode.dev/v1/previews/layouts/default.webp',
+      code: 'https://templates.kitecode.dev/v1/previews/layouts/default--code.webp',
+    },
+    previewImageSha256: '25c73badcda27a6a0109932fb61c941e6d276a3ec9868d1b46b6c03f38a916b9',
   },
   shapes: {
     profile: 'default',
@@ -351,6 +359,8 @@ export const KITE_TEMPLATE_JSON_SCHEMA = {
             'right-dock': { type: 'string', minLength: 1, maxLength: 512 },
             sidebar: { type: 'string', minLength: 1, maxLength: 512 },
             'status-bar': { type: 'string', minLength: 1, maxLength: 512 },
+            composer: { type: 'string', minLength: 1, maxLength: 512 },
+            context: { type: 'string', minLength: 1, maxLength: 512 },
           },
         },
         previewImageSha256: { type: 'string', pattern: '^[0-9a-fA-F]{64}$' },

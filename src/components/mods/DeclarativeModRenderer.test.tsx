@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   batchPublishModHostSlices,
   publishModHostSlice,
@@ -107,7 +108,12 @@ const ALL_WIDGETS_MANIFEST: KiteModManifest = {
 
 describe('DeclarativeModRenderer (S4)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     resetModHostStoreForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('resolves all 15 ModDataKey values deterministically', () => {
@@ -541,5 +547,49 @@ describe('DeclarativeModRenderer (S4)', () => {
       window.removeEventListener(MOD_INSERT_PROMPT_EVENT, onPrompt);
       window.removeEventListener(MOD_FOCUS_THREAD_EVENT, onThread);
     }
+  });
+
+  it('switches DeclarativeModRenderer kv-grid and empty list labels live between en and es', () => {
+    batchPublishModHostSlices({
+      git: {
+        workspaceId: 'ws-1',
+        workspaceName: 'kite',
+        branch: 'main',
+        ahead: 0,
+        behind: 0,
+        changedCount: 2,
+        modifiedFiles: [],
+        worktrees: [],
+      },
+      asks: [],
+    });
+
+    const manifest: KiteModManifest = {
+      ...ALL_WIDGETS_MANIFEST,
+      schemaVersion: 2,
+      id: 'bilingual-renderer-mod',
+      widgets: [
+        { id: 'git-kv', kind: 'kv-grid', label: 'Git', itemsSource: 'git' },
+        { id: 'empty-asks', kind: 'item-list', label: 'Asks', itemsSource: 'asks' },
+      ],
+    };
+
+    render(<DeclarativeModRenderer manifest={manifest} region="right-dock" onAction={vi.fn()} />);
+
+    expect(screen.getByText('Branch')).toBeTruthy();
+    expect(screen.getByText('No active items')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Rama')).toBeTruthy();
+    expect(screen.getByText('Sin elementos activos')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Branch')).toBeTruthy();
   });
 });

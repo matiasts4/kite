@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight, Layers, Wrench } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import type { ModAgentItem, ModTone } from '../../../lib/mods/modTypes';
@@ -64,6 +66,7 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const agents = useModHostSlice('agents');
   const threads = useModHostSlice('threads');
   const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>({});
@@ -113,13 +116,13 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
         className={`hum-status-chip hum-tone--${tone}`}
         data-testid="swarm-mini-tree-statusbar"
         onClick={openDockView}
-        title="Abrir Árbol de Subagentes"
+        title={t('swarmTreeOpenTitle')}
       >
         <span className="hum-dot" aria-hidden="true" />
         <span>
           {totals.running > 0
-            ? `${totals.running} activos`
-            : `${totals.total} agentes`}
+            ? t('swarmTreeStatusActive', { count: totals.running })
+            : t('swarmTreeStatusAgents', { count: totals.total })}
         </span>
         {totals.attention > 0 && (
           <span className="hum-badge hum-tone--warn">{totals.attention}!</span>
@@ -151,7 +154,11 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
           <button
             type="button"
             className="hum-icon-btn"
-            aria-label={opts.isCollapsed ? `Expandir ${agent.name}` : `Contraer ${agent.name}`}
+            aria-label={
+              opts.isCollapsed
+                ? t('swarmTreeExpandAria', { name: agent.name })
+                : t('swarmTreeCollapseAria', { name: agent.name })
+            }
             aria-expanded={!opts.isCollapsed}
             onClick={() => toggleGroup(agent.id)}
           >
@@ -193,7 +200,9 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
                 className="hum-badge hum-tone--warn"
                 data-testid={`swarm-attention-${agent.id}`}
               >
-                {opts.attentionCount} alerta{opts.attentionCount === 1 ? '' : 's'}
+                {opts.attentionCount === 1
+                  ? t('swarmTreeAlertOne')
+                  : t('swarmTreeAlertMany', { count: opts.attentionCount })}
               </span>
             )}
             {agent.elapsedMs != null && agent.elapsedMs >= 1000 && (
@@ -206,8 +215,8 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
             type="button"
             className="hum-icon-btn"
             data-testid={`swarm-thread-${agent.id}`}
-            title="Ir al hilo del agente"
-            aria-label={`Ir al hilo de ${agent.name}`}
+            title={t('swarmTreeGoThreadTitle')}
+            aria-label={t('swarmTreeGoThreadAria', { name: agent.name })}
             onClick={() => focusThread(agent.threadId!)}
           >
             <ArrowUpRight size={12} aria-hidden="true" />
@@ -222,17 +231,17 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
       <section
         className="hum-sidebar-card"
         data-testid="swarm-mini-tree-sidebar"
-        aria-label="Árbol de Subagentes"
+        aria-label={t('swarmTreeTitle')}
       >
         <div className="hum-sidebar-head">
           <button
             type="button"
             className="hum-sidebar-title-btn"
             onClick={openDockView}
-            title="Abrir Árbol de Subagentes en Dock"
+            title={t('swarmTreeOpenDockTitle')}
           >
             <Layers size={13} aria-hidden="true" />
-            <span className="hum-sidebar-title-text">Árbol de Subagentes</span>
+            <span className="hum-sidebar-title-text">{t('swarmTreeTitle')}</span>
           </button>
           <span className={`hum-badge hum-tone--${totals.attention > 0 ? 'warn' : 'ok'}`}>
             {totals.running}/{totals.total}
@@ -241,7 +250,7 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
 
         {groups.length === 0 ? (
           <div className="hum-empty" data-testid="swarm-mini-tree-empty">
-            <span>Sin subagentes activos</span>
+            <span>{t('swarmTreeEmpty')}</span>
           </div>
         ) : (
           <div className="hum-list" data-testid="swarm-mini-tree-groups">
@@ -279,25 +288,29 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
       <PanelHeader
         compact
         icon={<Layers size={14} aria-hidden="true" />}
-        title="Árbol de Subagentes"
-        subtitle="Coordinador y workers activos en tiempo real"
+        title={t('swarmTreeTitle')}
+        subtitle={t('swarmTreeSubtitle')}
       />
 
       <div className="hum-summary-row">
-        <span className="hum-summary-pill hum-tone--ok">{totals.running} activos</span>
+        <span className="hum-summary-pill hum-tone--ok">
+          {t('swarmTreeActivePill', { count: totals.running })}
+        </span>
         {totals.attention > 0 && (
           <span className="hum-summary-pill hum-tone--warn">
-            {totals.attention} con atención
+            {t('swarmTreeAttentionPill', { count: totals.attention })}
           </span>
         )}
-        <span className="hum-summary-pill hum-tone--neutral">{totals.total} total</span>
+        <span className="hum-summary-pill hum-tone--neutral">
+          {t('swarmTreeTotalPill', { count: totals.total })}
+        </span>
       </div>
 
       <div className="hum-body">
         {groups.length === 0 ? (
           <div className="hum-empty" data-testid="swarm-mini-tree-empty">
             <Wrench size={18} aria-hidden="true" />
-            <span>Sin subagentes activos</span>
+            <span>{t('swarmTreeEmpty')}</span>
           </div>
         ) : (
           <div className="hum-list" data-testid="swarm-mini-tree-groups">

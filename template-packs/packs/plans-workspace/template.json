@@ -126,9 +126,9 @@
     "appearanceMode": "dark",
     "darkThemeId": "ember-editorial",
     "accent": "#e07a5f",
-    "translucent": true,
-    "opacity": 72,
-    "blur": 22,
-    "contrast": 54
+    "surfaceTranslucent": true,
+    "surfaceOpacity": 72,
+    "surfaceBlur": 22,
+    "surfaceContrast": 54
   }
 }

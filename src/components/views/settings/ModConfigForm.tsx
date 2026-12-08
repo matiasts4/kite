@@ -1,4 +1,6 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCustomizationMessages } from '../../../lib/i18n/messages/settingsCustomization';
 import { readModState, writeModState } from '../../../lib/ipc/modCatalog';
 import { getModConfig, getModScope, setModConfigValue, setModScope } from '../../../lib/mods/modRuntime';
 import { validateModConfigValue } from '../../../lib/mods/modSchema';
@@ -17,6 +19,7 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
   workspaceId,
   disabled = false,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const formUid = useId();
   const fields = manifest.configSchema ?? [];
   const wsContext = useMemo(() => readWorkspaceContextInfo(), []);
@@ -33,7 +36,7 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
   );
   const [draftInputs, setDraftInputs] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncErrorKey, setSyncErrorKey] = useState<'modConfigReadErr' | 'modConfigWriteErr' | null>(null);
 
   useEffect(() => {
     const localSnapshot = getModConfig(manifest.id, manifest, targetWs);
@@ -60,7 +63,7 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
       })
       .catch((err) => {
         console.warn(`[ModConfigForm] Failed reading persisted state for '${manifest.id}':`, err);
-        if (!cancelled) setSyncError('No se pudo leer el estado guardado del mod; usando valores locales.');
+        if (!cancelled) setSyncErrorKey('modConfigReadErr');
       });
 
     return () => {
@@ -72,7 +75,7 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
 
   const handleScopeChange = (nextScope: ModScope) => {
     if (nextScope === 'workspace' && !resolvedWorkspaceId) return;
-    setSyncError(null);
+    setSyncErrorKey(null);
     setScopeState(nextScope);
     setModScope(manifest.id, nextScope);
   };
@@ -89,7 +92,7 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
       delete next[field.key];
       return next;
     });
-    setSyncError(null);
+    setSyncErrorKey(null);
 
     const nextValues = { ...values, [field.key]: check.value };
     setValues(nextValues);
@@ -97,15 +100,19 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
 
     void writeModState(manifest.id, nextValues, targetWs).catch((err) => {
       console.warn(`[ModConfigForm] Failed writing persisted state for '${manifest.id}':`, err);
-      setSyncError('Cambio aplicado localmente, pero falló la escritura en mods/state.json.');
+      setSyncErrorKey('modConfigWriteErr');
     });
   };
 
   return (
     <div className="mod-config" data-scope={scope} data-testid={`mod-config-form-${manifest.id}`}>
       <div className="mod-config__scope-row">
-        <span className="mod-config__scope-label">Alcance</span>
-        <div aria-label={`Alcance de configuración de ${manifest.name}`} className="mod-config__scope-group" role="group">
+        <span className="mod-config__scope-label">{t('modConfigScopeLabel')}</span>
+        <div
+          aria-label={t('modConfigScopeAria', { name: manifest.name })}
+          className="mod-config__scope-group"
+          role="group"
+        >
           <button
             aria-pressed={scope === 'global'}
             className="mod-config__scope-btn"
@@ -113,17 +120,21 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
             onClick={() => handleScopeChange('global')}
             type="button"
           >
-            Global
+            {t('modConfigGlobal')}
           </button>
           <button
             aria-pressed={scope === 'workspace'}
             className="mod-config__scope-btn"
             disabled={disabled || !resolvedWorkspaceId}
             onClick={() => handleScopeChange('workspace')}
-            title={workspaceLabel ? `Guardar valores para ${workspaceLabel}` : 'Abre un workspace para configurar valores dedicados'}
+            title={
+              workspaceLabel
+                ? t('modConfigWorkspaceTitle', { name: workspaceLabel })
+                : t('modConfigWorkspaceDisabledTitle')
+            }
             type="button"
           >
-            Workspace
+            {t('modConfigWorkspace')}
           </button>
         </div>
       </div>
@@ -230,7 +241,11 @@ export const ModConfigForm: React.FC<ModConfigFormProps> = ({
         })}
       </div>
 
-      {syncError && <p className="mod-config__error" role="alert">{syncError}</p>}
+      {syncErrorKey && (
+        <p className="mod-config__error" role="alert">
+          {t(syncErrorKey)}
+        </p>
+      )}
     </div>
   );
 };

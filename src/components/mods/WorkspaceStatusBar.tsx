@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGrid, X } from 'lucide-react';
+import { useMessages } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import {
   evaluateModShowWhen,
   resolveModToneRules,
@@ -203,6 +205,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
   workspaceId,
   effectiveMode,
 }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const { enabledMods } = useRegionMods('status-bar');
   const snapshot = useModHostSnapshot();
   const liveLegacyData = useLegacyModRuntimeData();
@@ -273,7 +276,8 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
     ? extractModSliceItems(
         activePopover.widget.itemsSource,
         snapshot,
-        activePopover.widget.maxItems
+        activePopover.widget.maxItems,
+        locale
       )
     : [];
 
@@ -283,7 +287,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
       className="kite-status-bar"
       data-testid="workspace-status-bar"
       data-active-layout={activeLayoutId}
-      aria-label="Workspace status bar"
+      aria-label={t('workspaceStatusBarAria')}
     >
       <div className="kite-status-bar__mods">
         {visibleMods.length > 0 ? (
@@ -311,7 +315,8 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
                 const items = extractModSliceItems(
                   popoverEntry.widget.itemsSource,
                   snapshot,
-                  popoverEntry.widget.maxItems
+                  popoverEntry.widget.maxItems,
+                  locale
                 );
                 const tone = resolveModToneRules(
                   popoverEntry.widget.toneRules,
@@ -364,17 +369,17 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
         ) : (
           <div className="kite-mod-statusbar-strip" data-testid="status-bar-baseline-telemetry">
             <span className="kite-mod-statusbar-chip kite-statusbar-shed--high">
-              <span>{resolvedData.workspaceName || 'Workspace'}</span>
+              <span>{resolvedData.workspaceName || t('workspaceFallback')}</span>
               {resolvedData.workspaceChangedCount > 0 && (
                 <span className="kite-mod-statusbar-chip__val">
-                  {resolvedData.workspaceChangedCount} changed
+                  {t('statusBarChangedCount', { count: resolvedData.workspaceChangedCount })}
                 </span>
               )}
             </span>
             {resolvedData.agentsRunningCount > 0 && (
               <span className="kite-mod-statusbar-chip kite-statusbar-shed--high kite-mod-tone--ok">
                 <span className="kite-mod-pill__dot" aria-hidden="true" />
-                <span>{resolvedData.agentsRunningCount} running</span>
+                <span>{t('statusBarRunningCount', { count: resolvedData.agentsRunningCount })}</span>
               </span>
             )}
             <span className="kite-mod-statusbar-chip kite-statusbar-shed--medium">
@@ -390,7 +395,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
           className="kite-mod-statusbar-chip"
           data-testid="workspace-status-bar-layout-pill"
           onClick={() => onAction('settings.open:customizations')}
-          title="Open Layouts & Mods customization"
+          title={t('statusBarOpenCustomizationsTitle')}
         >
           <LayoutGrid size={12} aria-hidden="true" />
           <span className="kite-status-bar__layout-label">{activeLayoutName}</span>
@@ -418,13 +423,13 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
                     setOpenPopoverModId(null);
                   }}
                 >
-                  Abrir en Dock
+                  {t('openInDock')}
                 </button>
               )}
               <button
                 type="button"
                 className="kite-status-bar__popover-close"
-                aria-label="Cerrar vista previa"
+                aria-label={t('closePreviewAria')}
                 onClick={() => setOpenPopoverModId(null)}
               >
                 <X size={12} aria-hidden="true" />
@@ -433,7 +438,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
           </div>
 
           {activePopoverItems.length === 0 ? (
-            <div className="kite-mod-list__empty">Sin elementos activos</div>
+            <div className="kite-mod-list__empty">{t('noActiveItems')}</div>
           ) : (
             <ul className="kite-status-bar__popover-list">
               {activePopoverItems.map((item, idx) => {

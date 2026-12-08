@@ -11,9 +11,16 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { pickLocale, useMessages, type AppLocale, type MessageParams } from '../../../lib/i18n';
+import {
+  settingsCustomizationMessages,
+  type SettingsCustomizationMessageKey,
+} from '../../../lib/i18n/messages/settingsCustomization';
 import {
   pickGalleryPreviewUrl,
+  resolveExpectedPreviewSha256,
   type GalleryPreviewImagesMap,
+  type GalleryPreviewVariant,
 } from '../../../lib/ipc/galleryPreviews';
 import type { ModCatalogEntryDto } from '../../../lib/ipc/modCatalog';
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
@@ -32,7 +39,7 @@ import { ShowBlueprintBlock } from '../../mods/show/ShowBlueprintBlock';
 import { ShowChartBlock } from '../../mods/show/ShowChartBlock';
 import { ShowSidebarWidget } from '../../mods/show/ShowSidebarWidget';
 import { ShowStatsBlock } from '../../mods/show/ShowStatsBlock';
-import { SLOT_LABELS, SOURCE_LABELS } from './ModGalleryCards';
+import { getModCategoryLabel, getSlotLabel, getSourceLabel } from './ModGalleryCards';
 import { resolvePreviewRegions, type PreviewRegionKey } from './ModPreviewMini';
 import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 
@@ -52,6 +59,7 @@ export interface ModQuickPreviewItem {
   sizeLabel: string;
   previewImageUrl?: string | null;
   previewImages?: GalleryPreviewImagesMap | null;
+  previewImageSha256?: string | null;
   isOfficial: boolean;
   isInstalled: boolean;
   isEnabled: boolean;
@@ -60,144 +68,263 @@ export interface ModQuickPreviewItem {
   catalogEntry?: ModCatalogEntryDto;
 }
 
-const REGION_LABELS: Record<PreviewRegionKey, string> = {
-  'right-dock': 'Dock derecho',
-  sidebar: 'Barra lateral',
-  'status-bar': 'Barra de estado',
+const REGION_KEYS: Record<PreviewRegionKey, SettingsCustomizationMessageKey> = {
+  'right-dock': 'slotRightDock',
+  sidebar: 'slotSidebar',
+  composer: 'slotCompactComposer',
+  'status-bar': 'slotStatusBar',
 };
 
-const CATEGORY_LABELS: Record<ModCategory, string> = {
-  telemetry: 'Telemetría',
-  workflow: 'Flujo',
-  navigation: 'Navegación',
-  extension: 'Extensión',
-};
+type TranslatorFn = (key: SettingsCustomizationMessageKey, params?: MessageParams) => string;
 
-function resolvePreviewRuntimeLabel(kind: ModRuntimeKind, modId: string): string {
-  if (kind === 'sandboxed-mcp') return 'MCP aislado';
-  if (kind === 'sandboxed-sidecar') return 'Sidecar aislado';
-  if (modId === 'show' || hasModRenderer(modId)) return 'Interactivo';
-  return 'Declarativo';
+function resolvePreviewRuntimeLabel(kind: ModRuntimeKind, modId: string, t: TranslatorFn): string {
+  if (kind === 'sandboxed-mcp') return t('runtimeMcp');
+  if (kind === 'sandboxed-sidecar') return t('runtimeSidecar');
+  if (modId === 'show' || hasModRenderer(modId)) return t('runtimeInteractive');
+  return t('runtimeDeclarative');
 }
 
-const SHOW_SAMPLE_STATS = {
-  type: 'stats' as const,
-  title: 'Telemetría del pipeline',
-  items: [
-    { label: 'Latencia p95', value: '142 ms', delta: '-18%', good: true, note: 'Últimos 15 min', spark: [210, 188, 174, 156, 142] },
-    { label: 'Gate OK', value: '98.4%', delta: '+2.1%', good: true, note: '42/42 checks', spark: [91, 93, 95, 97, 98.4] },
-    { label: 'Tokens', value: '48.2k', delta: '+34%', good: true, note: 'Ahorro kite-ctx', spark: [18, 24, 31, 39, 48.2] },
-  ],
-};
-
-const SHOW_SAMPLE_CHART = {
-  type: 'chart' as const,
-  title: 'Latencia vs Cache Hit',
-  kind: 'area' as const,
-  x: 'paso',
-  y: ['Cache %', 'Latencia'],
-  rows: [
-    { paso: '10:00', 'Cache %': 62, Latencia: 190 },
-    { paso: '10:05', 'Cache %': 71, Latencia: 172 },
-    { paso: '10:10', 'Cache %': 79, Latencia: 160 },
-    { paso: '10:15', 'Cache %': 85, Latencia: 148 },
-    { paso: '10:20', 'Cache %': 91, Latencia: 142 },
-  ],
-};
-
-const SHOW_SAMPLE_BLUEPRINT = {
-  type: 'blueprint' as const,
-  title: 'Plan vivo de entrega',
-  code: [
-    'flowchart LR',
-    '  A[Captura]:::done --> B[Análisis]:::done',
-    '  B --> C[Validación]:::active',
-    '  C --> D[Despliegue]:::todo',
-  ].join('\n'),
-};
-
-const SHOW_PREVIEW_VIEWS: ShowViewSpec[] = [
-  {
-    threadId: 'preview',
-    pane: 'telemetria',
-    title: 'Telemetría del pipeline',
-    placement: 'right',
-    at: 1700000000,
-    updatedAt: 1700000000,
-    blocks: [SHOW_SAMPLE_STATS, SHOW_SAMPLE_CHART],
-  },
-  {
-    threadId: 'preview',
-    pane: 'decision',
-    title: 'Confirmar despliegue',
-    placement: 'right',
-    at: 1700000000,
-    updatedAt: 1700000000,
-    blocks: [
-      {
-        type: 'choice',
-        id: 'deploy-target',
-        prompt: '¿En qué entorno deseas validar este paquete?',
-        options: [
-          { id: 'local', label: 'Local CDP' },
-          { id: 'staging', label: 'Staging' },
-        ],
-      },
+function buildShowSampleStats(t: TranslatorFn) {
+  return {
+    type: 'stats' as const,
+    title: t('showSampleStatsTitle'),
+    items: [
+      { label: t('showSampleLatencyLabel'), value: '142 ms', delta: '-18%', good: true, note: t('showSampleLatencyNote'), spark: [210, 188, 174, 156, 142] },
+      { label: 'Gate OK', value: '98.4%', delta: '+2.1%', good: true, note: '42/42 checks', spark: [91, 93, 95, 97, 98.4] },
+      { label: 'Tokens', value: '48.2k', delta: '+34%', good: true, note: t('showSampleTokensNote'), spark: [18, 24, 31, 39, 48.2] },
     ],
-  },
-];
+  };
+}
 
-const CURATED_SUMMARIES: Record<string, { sidebarLine: string; sidebarPill: string; statusText: string }> = {
-  'approvals-triage': { sidebarLine: '2 aprobaciones pendientes', sidebarPill: 'Triage', statusText: '2 aprobaciones · Triage' },
-  'git-worktree-pulse': { sidebarLine: 'feat/agents-v4 · 2 worktrees', sidebarPill: '+4M', statusText: 'feat/v4 ↑2 · 4M' },
-  'swarm-mini-tree': { sidebarLine: 'coord → 3 workers activos', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Activo' },
-  'quality-gate-pulse': { sidebarLine: 'Gate PASS · 42/42 checks', sidebarPill: 'OK', statusText: 'Gate ✓ · 0 err' },
-  'context-cost-meter': { sidebarLine: 'Contexto 64% · 128k/200k', sidebarPill: '64%', statusText: 'Ctx 64% · /compact' },
-  'local-ports-watcher': { sidebarLine: ':5173 Vite · :3000 API', sidebarPill: '3 activos', statusText: '3 puertos · :5173' },
-  'focus-timer': { sidebarLine: '25:00 · Sesión de enfoque', sidebarPill: 'Sprint', statusText: '25:00 · Sprint' },
-  scratchpad: { sidebarLine: '3 notas fijadas · @file', sidebarPill: 'Pins', statusText: '3 notas · 2 pins' },
-  'odd-tracker': { sidebarLine: 'ODD 7/10 tareas · S1', sidebarPill: '70%', statusText: 'ODD 7/10 · S1' },
-  quotas: { sidebarLine: 'Cuota 78% · Reinicia 2h 15m', sidebarPill: 'OK', statusText: 'Cuota 78% · OK' },
-  skills: { sidebarLine: '6 skills fijados (/plan, /review)', sidebarPill: 'Skills', statusText: '6 skills listas' },
-  'kite-verse': { sidebarLine: 'Observatorio · 3 pods en vivo', sidebarPill: '3', statusText: 'Observatorio · 3 pods' },
-  'scripts-runner': { sidebarLine: 'dev · test · verify:gate (npm/cargo)', sidebarPill: 'Scripts', statusText: 'Scripts · 4 detectados' },
-  'git-timeline': { sidebarLine: 'feat/agents-v4 · 16 commits · ↑2', sidebarPill: 'Git', statusText: 'feat/v4 · 16 commits' },
-  'prompt-deck': { sidebarLine: '4 macros con {{branch}} y {{file}}', sidebarPill: 'Prompts', statusText: '4 macros listos' },
-  'agent-trail': { sidebarLine: '3 agentes · 5 archivos tocados', sidebarPill: 'Trail', statusText: 'Trail · 5 archivos' },
-  'session-radar': { sidebarLine: 'Ctx 42% · Cuota 78% · 18m', sidebarPill: '78%', statusText: 'Ctx 42% · Cuota 78%' },
-};
+function buildShowSampleChart(t: TranslatorFn) {
+  const xKey = t('showSampleChartX');
+  const latKey = t('showSampleChartYLatency');
+  return {
+    type: 'chart' as const,
+    title: t('showSampleChartTitle'),
+    kind: 'area' as const,
+    x: xKey,
+    y: ['Cache %', latKey],
+    rows: [
+      { [xKey]: '10:00', 'Cache %': 62, [latKey]: 190 },
+      { [xKey]: '10:05', 'Cache %': 71, [latKey]: 172 },
+      { [xKey]: '10:10', 'Cache %': 79, [latKey]: 160 },
+      { [xKey]: '10:15', 'Cache %': 85, [latKey]: 148 },
+      { [xKey]: '10:20', 'Cache %': 91, [latKey]: 142 },
+    ],
+  };
+}
+
+function buildShowSampleBlueprint(t: TranslatorFn) {
+  return {
+    type: 'blueprint' as const,
+    title: t('showSampleBlueprintTitle'),
+    code: t('showSampleBlueprintCode'),
+  };
+}
+
+function buildShowPreviewViews(t: TranslatorFn): ShowViewSpec[] {
+  return [
+    {
+      threadId: 'preview',
+      pane: t('showSamplePaneTelemetry'),
+      title: t('showSampleStatsTitle'),
+      placement: 'right',
+      at: 1700000000,
+      updatedAt: 1700000000,
+      blocks: [buildShowSampleStats(t), buildShowSampleChart(t)],
+    },
+    {
+      threadId: 'preview',
+      pane: t('showSamplePaneDecision'),
+      title: t('showSampleDecisionTitle'),
+      placement: 'right',
+      at: 1700000000,
+      updatedAt: 1700000000,
+      blocks: [
+        {
+          type: 'choice',
+          id: 'deploy-target',
+          prompt: t('showSampleDecisionPrompt'),
+          options: [
+            { id: 'local', label: 'Local CDP' },
+            { id: 'staging', label: 'Staging' },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+function getCuratedSummary(
+  modId: string,
+  locale: AppLocale
+): { sidebarLine: string; sidebarPill: string; statusText: string } | null {
+  switch (modId) {
+    case 'approvals-triage':
+      return pickLocale(
+        {
+          en: { sidebarLine: '2 pending approvals', sidebarPill: 'Triage', statusText: '2 approvals · Triage' },
+          es: { sidebarLine: '2 aprobaciones pendientes', sidebarPill: 'Triage', statusText: '2 aprobaciones · Triage' },
+        },
+        locale
+      );
+    case 'git-worktree-pulse':
+      return { sidebarLine: 'feat/agents-v4 · 2 worktrees', sidebarPill: '+4M', statusText: 'feat/v4 ↑2 · 4M' };
+    case 'swarm-mini-tree':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'coord → 3 active workers', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Active' },
+          es: { sidebarLine: 'coord → 3 workers activos', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Activo' },
+        },
+        locale
+      );
+    case 'quality-gate-pulse':
+      return { sidebarLine: 'Gate PASS · 42/42 checks', sidebarPill: 'OK', statusText: 'Gate ✓ · 0 err' };
+    case 'context-cost-meter':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Context 64% · 128k/200k', sidebarPill: '64%', statusText: 'Ctx 64% · /compact' },
+          es: { sidebarLine: 'Contexto 64% · 128k/200k', sidebarPill: '64%', statusText: 'Ctx 64% · /compact' },
+        },
+        locale
+      );
+    case 'local-ports-watcher':
+      return pickLocale(
+        {
+          en: { sidebarLine: ':5173 Vite · :3000 API', sidebarPill: '3 active', statusText: '3 ports · :5173' },
+          es: { sidebarLine: ':5173 Vite · :3000 API', sidebarPill: '3 activos', statusText: '3 puertos · :5173' },
+        },
+        locale
+      );
+    case 'focus-timer':
+      return pickLocale(
+        {
+          en: { sidebarLine: '25:00 · Focus session', sidebarPill: 'Sprint', statusText: '25:00 · Sprint' },
+          es: { sidebarLine: '25:00 · Sesión de enfoque', sidebarPill: 'Sprint', statusText: '25:00 · Sprint' },
+        },
+        locale
+      );
+    case 'scratchpad':
+      return pickLocale(
+        {
+          en: { sidebarLine: '3 pinned notes · @file', sidebarPill: 'Pins', statusText: '3 notes · 2 pins' },
+          es: { sidebarLine: '3 notas fijadas · @file', sidebarPill: 'Pins', statusText: '3 notas · 2 pins' },
+        },
+        locale
+      );
+    case 'odd-tracker':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'ODD 7/10 tasks · S1', sidebarPill: '70%', statusText: 'ODD 7/10 · S1' },
+          es: { sidebarLine: 'ODD 7/10 tareas · S1', sidebarPill: '70%', statusText: 'ODD 7/10 · S1' },
+        },
+        locale
+      );
+    case 'project-roadmap':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Roadmap · WIP 2/2 modules', sidebarPill: 'Focus', statusText: 'Roadmap: 4/9 modules · WIP 2/2' },
+          es: { sidebarLine: 'Roadmap · WIP 2/2 módulos', sidebarPill: 'Foco', statusText: 'Roadmap: 4/9 módulos · WIP 2/2' },
+        },
+        locale
+      );
+    case 'quotas':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Quota 78% · Resets 2h 15m', sidebarPill: 'OK', statusText: 'Quota 78% · OK' },
+          es: { sidebarLine: 'Cuota 78% · Reinicia 2h 15m', sidebarPill: 'OK', statusText: 'Cuota 78% · OK' },
+        },
+        locale
+      );
+    case 'skills':
+      return pickLocale(
+        {
+          en: { sidebarLine: '6 pinned skills (/plan, /review)', sidebarPill: 'Skills', statusText: '6 skills ready' },
+          es: { sidebarLine: '6 skills fijados (/plan, /review)', sidebarPill: 'Skills', statusText: '6 skills listas' },
+        },
+        locale
+      );
+    case 'kite-verse':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Observatory · 3 live pods', sidebarPill: '3', statusText: 'Observatory · 3 pods' },
+          es: { sidebarLine: 'Observatorio · 3 pods en vivo', sidebarPill: '3', statusText: 'Observatorio · 3 pods' },
+        },
+        locale
+      );
+    case 'scripts-runner':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'dev · test · verify:gate (npm/cargo)', sidebarPill: 'Scripts', statusText: 'Scripts · 4 detected' },
+          es: { sidebarLine: 'dev · test · verify:gate (npm/cargo)', sidebarPill: 'Scripts', statusText: 'Scripts · 4 detectados' },
+        },
+        locale
+      );
+    case 'git-timeline':
+      return { sidebarLine: 'feat/agents-v4 · 16 commits · ↑2', sidebarPill: 'Git', statusText: 'feat/v4 · 16 commits' };
+    case 'prompt-deck':
+      return pickLocale(
+        {
+          en: { sidebarLine: '4 macros with {{branch}} & {{file}}', sidebarPill: 'Prompts', statusText: '4 macros ready' },
+          es: { sidebarLine: '4 macros con {{branch}} y {{file}}', sidebarPill: 'Prompts', statusText: '4 macros listos' },
+        },
+        locale
+      );
+    case 'agent-trail':
+      return pickLocale(
+        {
+          en: { sidebarLine: '3 agents · 5 files touched', sidebarPill: 'Trail', statusText: 'Trail · 5 files' },
+          es: { sidebarLine: '3 agentes · 5 archivos tocados', sidebarPill: 'Trail', statusText: 'Trail · 5 archivos' },
+        },
+        locale
+      );
+    case 'session-radar':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Ctx 42% · Quota 78% · 18m', sidebarPill: '78%', statusText: 'Ctx 42% · Quota 78%' },
+          es: { sidebarLine: 'Ctx 42% · Cuota 78% · 18m', sidebarPill: '78%', statusText: 'Ctx 42% · Cuota 78%' },
+        },
+        locale
+      );
+    default:
+      return null;
+  }
+}
 
 const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const [approvals, setApprovals] = useState(['bash: npm run verify:gate', 'write: src/App.tsx']);
   const [worktree, setWorktree] = useState<'feat/v4' | 'main'>('feat/v4');
-  const [gatePulse, setGatePulse] = useState('PASS');
+  const [gateVerified, setGateVerified] = useState(false);
   const [copiedPort, setCopiedPort] = useState<string | null>(null);
   const [timerRunning, setTimerRunning] = useState(false);
-  const [timerMode, setTimerMode] = useState<'Foco' | 'Descanso'>('Foco');
-  const [pins, setPins] = useState([
-    { label: 'App.tsx:42 — Revisar layout shell', done: false },
-    { label: 'odd/tasks/gallery-quick-preview.md', done: true },
+  const [timerMode, setTimerMode] = useState<'focus' | 'break'>('focus');
+  const [pins, setPins] = useState<Array<{ id: 'pin1' | 'pin2'; done: boolean }>>([
+    { id: 'pin1', done: false },
+    { id: 'pin2', done: true },
   ]);
   const [quotaView, setQuotaView] = useState<'bars' | 'compact'>('bars');
   const [selectedSkill, setSelectedSkill] = useState('/review');
   const [selectedPod, setSelectedPod] = useState('orchestrator');
-  const [showToast, setShowToast] = useState<string | null>(null);
+  const [showToastLabel, setShowToastLabel] = useState<string | null>(null);
 
   if (item.id === 'show') {
+    const statsBlock = buildShowSampleStats(t);
+    const chartBlock = buildShowSampleChart(t);
+    const blueprintBlock = buildShowSampleBlueprint(t);
     return (
       <div className="show-panel gqp-show-dock-preview" data-testid="quick-preview-show-native">
-        {showToast && (
+        {showToastLabel && (
           <div className="gqp-show-toast" role="status">
-            {showToast}
+            {t('showSampleSimulatedToast', { label: showToastLabel })}
           </div>
         )}
-        <ShowStatsBlock block={SHOW_SAMPLE_STATS} />
-        <ShowChartBlock block={SHOW_SAMPLE_CHART} />
+        <ShowStatsBlock block={statsBlock} />
+        <ShowChartBlock block={chartBlock} />
         <ShowBlueprintBlock
-          block={SHOW_SAMPLE_BLUEPRINT}
-          onSubmitNodeRequest={(_nodeId, nodeLabel) =>
-            setShowToast(`Vista previa: ajuste simulado para «${nodeLabel}»`)
-          }
+          block={blueprintBlock}
+          onSubmitNodeRequest={(_nodeId, nodeLabel) => setShowToastLabel(nodeLabel)}
         />
       </div>
     );
@@ -209,9 +336,9 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         <div className="gqp-mod-list">
           {approvals.length === 0 ? (
             <div className="gqp-mod-row">
-              <span className="gqp-mod-row__title">Sin aprobaciones pendientes</span>
+              <span className="gqp-mod-row__title">{t('modDockNoApprovals')}</span>
               <button className="gqp-mini-btn" onClick={() => setApprovals(['bash: npm run verify:gate', 'write: src/App.tsx'])} type="button">
-                <RotateCcw size={11} /> Restablecer
+                <RotateCcw size={11} /> {t('modDockResetBtn')}
               </button>
             </div>
           ) : (
@@ -219,7 +346,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
               <div key={req} className="gqp-mod-row">
                 <div className="gqp-mod-row__copy">
                   <span className="gqp-mod-row__title">{req}</span>
-                  <span className="gqp-mod-row__sub">Esperando confirmación del usuario</span>
+                  <span className="gqp-mod-row__sub">{t('modDockAwaitingUser')}</span>
                 </div>
                 <div className="gqp-mod-row__actions">
                   <button
@@ -227,7 +354,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
                     onClick={() => setApprovals((prev) => prev.filter((x) => x !== req))}
                     type="button"
                   >
-                    <Check size={11} /> Aprobar
+                    <Check size={11} /> {t('modDockApproveBtn')}
                   </button>
                 </div>
               </div>
@@ -239,7 +366,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
     case 'git-worktree-pulse':
       return (
         <div className="gqp-mod-list">
-          <div className="gqp-segmented" role="group" aria-label="Worktree de ejemplo">
+          <div className="gqp-segmented" role="group" aria-label={t('modDockWorktreeAria')}>
             {(['feat/v4', 'main'] as const).map((branch) => (
               <button
                 key={branch}
@@ -254,11 +381,11 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           </div>
           <div className="gqp-mod-row">
             <span className="gqp-mod-row__title">{worktree === 'feat/v4' ? 'App.tsx · +42 -8' : 'README.md · +4 -1'}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">{worktree === 'feat/v4' ? '↑2 commits' : 'Sincronizado'}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{worktree === 'feat/v4' ? t('modDockUpCommits') : t('modDockSynced')}</span>
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{worktree === 'feat/v4' ? 'modRuntime.ts · +14 -3' : 'package.json · 0 cambios'}</span>
-            <span className="gqp-meta-chip">Worktree activo</span>
+            <span className="gqp-mod-row__title">{worktree === 'feat/v4' ? 'modRuntime.ts · +14 -3' : t('modDockNoChanges')}</span>
+            <span className="gqp-meta-chip">{t('modDockActiveWorktree')}</span>
           </div>
         </div>
       );
@@ -268,18 +395,18 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">coordinator · Orquestador principal</span>
-              <span className="gqp-mod-row__sub">3 subagentes coordinados</span>
+              <span className="gqp-mod-row__title">{t('modDockMainOrchestrator')}</span>
+              <span className="gqp-mod-row__sub">{t('modDockCoordinatedSubagents')}</span>
             </div>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">Activo</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockActiveChip')}</span>
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">↳ worker-ui · Galería y modales</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">En curso</span>
+            <span className="gqp-mod-row__title">{t('modDockWorkerUi')}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockInProgress')}</span>
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">↳ verifier · Revisión visual</span>
-            <span className="gqp-meta-chip">En espera</span>
+            <span className="gqp-mod-row__title">{t('modDockVerifier')}</span>
+            <span className="gqp-meta-chip">{t('modDockWaiting')}</span>
           </div>
         </div>
       );
@@ -289,15 +416,15 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">IPC · Tokens de diseño · TypeScript</span>
-              <span className="gqp-mod-row__sub">42/42 pruebas Vitest superadas</span>
+              <span className="gqp-mod-row__title">{t('modDockQualityChecks')}</span>
+              <span className="gqp-mod-row__sub">{t('modDockVitestPassed')}</span>
             </div>
             <button
               className="gqp-mini-btn gqp-mini-btn--accent"
-              onClick={() => setGatePulse((prev) => (prev === 'PASS' ? 'VERIFICADO' : 'PASS'))}
+              onClick={() => setGateVerified((prev) => !prev)}
               type="button"
             >
-              {gatePulse}
+              {gateVerified ? t('modDockVerified') : 'PASS'}
             </button>
           </div>
         </div>
@@ -307,15 +434,15 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
       return (
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">Ventana de contexto</span>
+            <span className="gqp-mod-row__title">{t('modDockContextWindow')}</span>
             <span className="gqp-meta-chip gqp-meta-chip--accent">64% · 128k / 200k</span>
           </div>
           <div className="gqp-meter-track">
             <span className="gqp-meter-fill gqp-meter-fill--warn" style={{ '--gqp-pct': '64%' } as React.CSSProperties} />
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__sub">Sistema 18% · Código 32% · Historial 14%</span>
-            <span className="gqp-meta-chip">/compact listo</span>
+            <span className="gqp-mod-row__sub">{t('modDockContextBreakdown')}</span>
+            <span className="gqp-meta-chip">{t('modDockCompactReady')}</span>
           </div>
         </div>
       );
@@ -330,52 +457,59 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
             <div key={srv.port} className="gqp-mod-row">
               <div className="gqp-mod-row__copy">
                 <span className="gqp-mod-row__title">{`${srv.port} · ${srv.label}`}</span>
-                <span className="gqp-mod-row__sub">{copiedPort === srv.port ? 'URL copiada en vista previa' : 'Escuchando en localhost'}</span>
+                <span className="gqp-mod-row__sub">{copiedPort === srv.port ? t('modDockUrlCopied') : t('modDockListeningLocalhost')}</span>
               </div>
               <button className="gqp-mini-btn" onClick={() => setCopiedPort(srv.port)} type="button">
-                <Copy size={11} /> {copiedPort === srv.port ? 'Copiado' : 'Copiar'}
+                <Copy size={11} /> {copiedPort === srv.port ? t('modDockCopied') : t('modDockCopy')}
               </button>
             </div>
           ))}
         </div>
       );
 
-    case 'focus-timer':
+    case 'focus-timer': {
+      const timerModeLabel = timerMode === 'focus' ? t('modDockTimerFocus') : t('modDockTimerBreak');
       return (
         <div className="gqp-mod-list">
           <div className="gqp-timer-display">
             <div>
-              <div className="gqp-timer-clock">{timerMode === 'Foco' ? '25:00' : '05:00'}</div>
-              <div className="gqp-mod-row__sub">{timerRunning ? `${timerMode} en curso · 3 ciclos hoy` : `${timerMode} en pausa · 3 ciclos hoy`}</div>
+              <div className="gqp-timer-clock">{timerMode === 'focus' ? '25:00' : '05:00'}</div>
+              <div className="gqp-mod-row__sub">
+                {t(timerRunning ? 'modDockTimerRunning' : 'modDockTimerPaused', { mode: timerModeLabel })}
+              </div>
             </div>
             <div className="gqp-mod-row__actions">
               <button className="gqp-mini-btn gqp-mini-btn--accent" onClick={() => setTimerRunning((v) => !v)} type="button">
                 {timerRunning ? <Pause size={11} /> : <Play size={11} />}
-                <span>{timerRunning ? 'Pausar' : 'Iniciar'}</span>
+                <span>{timerRunning ? t('modDockTimerPauseBtn') : t('modDockTimerStartBtn')}</span>
               </button>
-              <button className="gqp-mini-btn" onClick={() => setTimerMode((m) => (m === 'Foco' ? 'Descanso' : 'Foco'))} type="button">
-                {timerMode === 'Foco' ? 'Descanso' : 'Foco'}
+              <button className="gqp-mini-btn" onClick={() => setTimerMode((m) => (m === 'focus' ? 'break' : 'focus'))} type="button">
+                {timerMode === 'focus' ? t('modDockTimerBreak') : t('modDockTimerFocus')}
               </button>
             </div>
           </div>
         </div>
       );
+    }
 
     case 'scratchpad':
       return (
         <div className="gqp-mod-list">
-          {pins.map((pin) => (
-            <div key={pin.label} className="gqp-mod-row">
-              <span className="gqp-mod-row__title">{pin.done ? `✓ ${pin.label}` : pin.label}</span>
-              <button
-                className="gqp-mini-btn"
-                onClick={() => setPins((prev) => prev.map((p) => (p.label === pin.label ? { ...p, done: !p.done } : p)))}
-                type="button"
-              >
-                {pin.done ? 'Reabrir' : 'Marcar'}
-              </button>
-            </div>
-          ))}
+          {pins.map((pin) => {
+            const pinLabel = pin.id === 'pin1' ? t('modDockPin1') : 'odd/tasks/gallery-quick-preview.md';
+            return (
+              <div key={pin.id} className="gqp-mod-row">
+                <span className="gqp-mod-row__title">{pin.done ? `✓ ${pinLabel}` : pinLabel}</span>
+                <button
+                  className="gqp-mini-btn"
+                  onClick={() => setPins((prev) => prev.map((p) => (p.id === pin.id ? { ...p, done: !p.done } : p)))}
+                  type="button"
+                >
+                  {pin.done ? t('modDockReopenBtn') : t('modDockMarkBtn')}
+                </button>
+              </div>
+            );
+          })}
         </div>
       );
 
@@ -383,15 +517,32 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
       return (
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">Progreso ODD activo</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">7 / 10 tareas</span>
+            <span className="gqp-mod-row__title">{t('modDockOddProgress')}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockOddTasks')}</span>
           </div>
           <div className="gqp-meter-track">
             <span className="gqp-meter-fill gqp-meter-fill--ok" style={{ '--gqp-pct': '70%' } as React.CSSProperties} />
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">S1 · Vista rápida en galerías</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">En curso</span>
+            <span className="gqp-mod-row__title">{t('modDockOddSpec')}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockInProgress')}</span>
+          </div>
+        </div>
+      );
+
+    case 'project-roadmap':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">Context Engine & QA</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockRoadmapFocus')}</span>
+          </div>
+          <div className="gqp-meter-track">
+            <span className="gqp-meter-fill gqp-meter-fill--ok" style={{ '--gqp-pct': '86%' } as React.CSSProperties} />
+          </div>
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">{t('modDockRoadmapMemory')}</span>
+            <span className="gqp-meta-chip">{t('modDockSynced')}</span>
           </div>
         </div>
       );
@@ -399,17 +550,17 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
     case 'quotas':
       return (
         <div className="gqp-mod-list">
-          <div className="gqp-segmented" role="group" aria-label="Estilo de cuotas">
+          <div className="gqp-segmented" role="group" aria-label={t('modDockQuotaStyleAria')}>
             <button aria-pressed={quotaView === 'bars'} className="gqp-segmented__btn" onClick={() => setQuotaView('bars')} type="button">
-              Barras
+              {t('modDockQuotaBars')}
             </button>
             <button aria-pressed={quotaView === 'compact'} className="gqp-segmented__btn" onClick={() => setQuotaView('compact')} type="button">
-              Compacto
+              {t('modDockQuotaCompact')}
             </button>
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">Sesión (5h)</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">78% disponible</span>
+            <span className="gqp-mod-row__title">{t('modDockSession5h')}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockSessionAvail')}</span>
           </div>
           {quotaView === 'bars' && (
             <div className="gqp-meter-track">
@@ -417,8 +568,8 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
             </div>
           )}
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">Cuota semanal</span>
-            <span className="gqp-meta-chip">32% · Reinicia 2h 15m</span>
+            <span className="gqp-mod-row__title">{t('modDockWeeklyQuota')}</span>
+            <span className="gqp-meta-chip">{t('modDockWeeklyReset')}</span>
           </div>
         </div>
       );
@@ -441,8 +592,8 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
             ))}
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{`Macro seleccionado: ${selectedSkill}`}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">Listo para insertar</span>
+            <span className="gqp-mod-row__title">{t('modDockSelectedMacro', { skill: selectedSkill })}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockReadyToInsert')}</span>
           </div>
         </div>
       );
@@ -450,16 +601,16 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
     case 'kite-verse':
       return (
         <div className="gqp-mod-list">
-          <svg aria-label="Observatorio KiteVerse" className="gqp-diorama-svg" viewBox="0 0 320 110">
+          <svg aria-label={t('modDockObservatoryAria')} className="gqp-diorama-svg" viewBox="0 0 320 110">
             <line className="gqp-diorama-link" x1="70" x2="160" y1="68" y2="34" />
             <line className="gqp-diorama-link" x1="160" x2="250" y1="34" y2="68" />
             <g className="gqp-diorama-pod" onClick={() => setSelectedPod('telemetry')}>
               <circle className="gqp-diorama-pod--ok" cx="70" cy="68" r="18" />
-              <text className="gqp-diorama-label" x="70" y="72">Telemetría</text>
+              <text className="gqp-diorama-label" x="70" y="72">{t('modDockPodTelemetry')}</text>
             </g>
             <g className="gqp-diorama-pod" onClick={() => setSelectedPod('orchestrator')}>
               <circle className="gqp-diorama-pod--accent" cx="160" cy="34" r="22" />
-              <text className="gqp-diorama-label" x="160" y="38">Orquestador</text>
+              <text className="gqp-diorama-label" x="160" y="38">{t('modDockPodOrchestrator')}</text>
             </g>
             <g className="gqp-diorama-pod" onClick={() => setSelectedPod('sandbox')}>
               <circle className="gqp-diorama-pod--warn" cx="250" cy="68" r="18" />
@@ -467,8 +618,8 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
             </g>
           </svg>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{`Pod seleccionado: ${selectedPod}`}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">3 pods en vivo</span>
+            <span className="gqp-mod-row__title">{t('modDockSelectedPod', { pod: selectedPod })}</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockLivePods')}</span>
           </div>
         </div>
       );
@@ -486,7 +637,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
                 <span className="gqp-mod-row__sub">{`${sc.runner} · ${sc.cmd}`}</span>
               </div>
               <button className="gqp-mini-btn gqp-mini-btn--accent" type="button">
-                <Play size={11} /> Ejecutar
+                <Play size={11} /> {t('modDockRunBtn')}
               </button>
             </div>
           ))}
@@ -503,9 +654,9 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
               <span className="gqp-mod-row__title">61b49f0 · fix(acp): harden places isolation</span>
-              <span className="gqp-mod-row__sub">hace 12m · HEAD</span>
+              <span className="gqp-mod-row__sub">{t('modDockAgo12m')}</span>
             </div>
-            <span className="gqp-meta-chip">Analizar</span>
+            <span className="gqp-meta-chip">{t('modDockAnalyzeChip')}</span>
           </div>
         </div>
       );
@@ -515,17 +666,17 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">Auditar diff actual</span>
-              <span className="gqp-mod-row__sub">{'Rama {{branch}} · {{workspace}}'}</span>
+              <span className="gqp-mod-row__title">{t('modDockAuditDiff')}</span>
+              <span className="gqp-mod-row__sub">{t('modDockBranchVars')}</span>
             </div>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">Insertar</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockInsertChip')}</span>
           </div>
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">Correr tests y corregir</span>
-              <span className="gqp-mod-row__sub">Preset de pruebas</span>
+              <span className="gqp-mod-row__title">{t('modDockRunTestsFix')}</span>
+              <span className="gqp-mod-row__sub">{t('modDockTestPreset')}</span>
             </div>
-            <span className="gqp-meta-chip">Insertar</span>
+            <span className="gqp-meta-chip">{t('modDockInsertChip')}</span>
           </div>
         </div>
       );
@@ -535,14 +686,14 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">coordinator · Editando MarketplaceView.tsx</span>
-              <span className="gqp-mod-row__sub">En curso · 1m 24s</span>
+              <span className="gqp-mod-row__title">{t('modDockTrailEditing')}</span>
+              <span className="gqp-mod-row__sub">{t('modDockTrailInProgress')}</span>
             </div>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">Activo</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockActiveChip')}</span>
           </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">5 archivos tocados en la sesión</span>
-            <span className="gqp-meta-chip">Abrir</span>
+            <span className="gqp-mod-row__title">{t('modDockTrailTouched')}</span>
+            <span className="gqp-meta-chip">{t('modDockOpenChip')}</span>
           </div>
         </div>
       );
@@ -551,7 +702,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
       return (
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">Presión de contexto · 42%</span>
+            <span className="gqp-mod-row__title">{t('modDockContextPressure')}</span>
             <span className="gqp-meta-chip gqp-meta-chip--accent">/compact</span>
           </div>
           <div className="gqp-meter-track">
@@ -559,7 +710,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           </div>
           <div className="gqp-mod-row">
             <span className="gqp-mod-row__title">Claude 78% · Antigravity 91%</span>
-            <span className="gqp-meta-chip">Cuotas OK</span>
+            <span className="gqp-meta-chip">{t('modDockQuotasOk')}</span>
           </div>
         </div>
       );
@@ -570,10 +721,10 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">
               <span className="gqp-mod-row__title">{item.name}</span>
-              <span className="gqp-mod-row__sub">{resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}</span>
+              <span className="gqp-mod-row__sub">{resolvePreviewRuntimeLabel(item.runtimeKind, item.id, t)}</span>
             </div>
             <span className="gqp-meta-chip gqp-meta-chip--accent">
-              {item.runtimeKind === 'declarative' ? 'Widgets en vivo' : 'Aislado CSP'}
+              {item.runtimeKind === 'declarative' ? t('liveWidgetsLabel') : t('isolatedCspLabel')}
             </span>
           </div>
           {(item.widgets ?? []).slice(0, 3).map((w) => (
@@ -588,12 +739,14 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
 };
 
 type ModPreviewViewMode = 'image' | 'interactive';
+type ModPreviewFrameMode = 'spotlight' | 'context';
 
 export interface GalleryModPreviewStageProps {
   item: ModQuickPreviewItem;
 }
 
 export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ item }) => {
+  const { locale, t } = useMessages(settingsCustomizationMessages);
   const regions = useMemo(
     () => resolvePreviewRegions(item.allowedRegions, item.allowedSlots, item.defaultRegion),
     [item.allowedRegions, item.allowedSlots, item.defaultRegion]
@@ -603,30 +756,46 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
     : regions[0];
   const [selectedRegion, setSelectedRegion] = useState<PreviewRegionKey>(initialRegion);
   const [userViewMode, setUserViewMode] = useState<ModPreviewViewMode | null>(null);
+  const [frameMode, setFrameMode] = useState<ModPreviewFrameMode>('spotlight');
   const [isZoomed, setIsZoomed] = useState(false);
   const [failedDataUrl, setFailedDataUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedRegion(initialRegion);
     setUserViewMode(null);
+    setFrameMode('spotlight');
     setIsZoomed(false);
     setFailedDataUrl(null);
   }, [item.id, initialRegion]);
 
   const previewImages = item.previewImages ?? item.catalogEntry?.previewImages ?? null;
   const previewImageUrl = item.previewImageUrl ?? item.catalogEntry?.previewImageUrl ?? null;
+  const previewImageSha256 =
+    item.previewImageSha256 ?? item.catalogEntry?.previewImageSha256 ?? null;
+  const hasContextPreview = Boolean(
+    typeof previewImages?.context === 'string' && previewImages.context.trim().length > 0
+  );
+  const activeVariant: GalleryPreviewVariant =
+    frameMode === 'context' && hasContextPreview ? 'context' : selectedRegion;
   const previewUrl = pickGalleryPreviewUrl({
     kind: 'mod',
-    variant: selectedRegion,
+    variant: activeVariant,
     previewImages,
     previewImageUrl,
+  });
+  const expectedSha256 = resolveExpectedPreviewSha256({
+    variant: activeVariant,
+    resolvedUrl: previewUrl,
+    previewImageUrl,
+    previewImageSha256,
   });
 
   const preview = useGalleryPreviewImage({
     kind: 'mod',
     id: item.id,
-    variant: selectedRegion,
+    variant: activeVariant,
     previewUrl,
+    expectedSha256,
     eager: true,
   });
 
@@ -638,6 +807,7 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
 
   const handleSelectRegion = (nextRegion: PreviewRegionKey) => {
     setSelectedRegion(nextRegion);
+    setFrameMode('spotlight');
     setIsZoomed(false);
     setFailedDataUrl(null);
   };
@@ -647,31 +817,34 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
     setIsZoomed(false);
   };
 
-  const summary = CURATED_SUMMARIES[item.id] ?? {
-    sidebarLine: `${item.name} · ${resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}`,
-    sidebarPill: item.runtimeKind === 'declarative' ? 'OK' : 'Aislado',
-    statusText: `${item.name} · ${resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}`,
+  const handleSelectFrameMode = (nextFrame: ModPreviewFrameMode) => {
+    setFrameMode(nextFrame);
+    setIsZoomed(false);
+    setFailedDataUrl(null);
   };
+
+  const summary = getCuratedSummary(item.id, locale) ?? {
+    sidebarLine: `${item.name} · ${resolvePreviewRuntimeLabel(item.runtimeKind, item.id, t)}`,
+    sidebarPill: item.runtimeKind === 'declarative' ? 'OK' : t('isolatedLabel'),
+    statusText: `${item.name} · ${resolvePreviewRuntimeLabel(item.runtimeKind, item.id, t)}`,
+  };
+  const showPreviewViews = useMemo(() => buildShowPreviewViews(t), [t]);
 
   return (
     <div className="gqp-stage" data-testid="gallery-mod-preview-stage">
       <div className="gqp-stage__bar">
-        <div aria-label="Tipo de vista previa del mod" className="gqp-segmented" role="group">
+        <div aria-label={t('modPreviewTypeAria')} className="gqp-segmented" role="group">
           <button
             aria-pressed={effectiveView === 'image'}
             className="gqp-segmented__btn"
             data-testid="mod-preview-view-image"
             disabled={!hasRealImage}
             onClick={() => handleSelectViewMode('image')}
-            title={
-              hasRealImage
-                ? 'Ver captura real del mod en esta región'
-                : 'Captura real no disponible para esta región'
-            }
+            title={hasRealImage ? t('modRealAvailableTitle') : t('modRealUnavailableTitle')}
             type="button"
           >
             <ImageIcon aria-hidden="true" size={12} />
-            <span>Captura real</span>
+            <span>{t('realCaptureBtn')}</span>
           </button>
           <button
             aria-pressed={effectiveView === 'interactive'}
@@ -681,11 +854,11 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
             type="button"
           >
             <SlidersHorizontal aria-hidden="true" size={12} />
-            <span>Vista interactiva</span>
+            <span>{t('interactiveViewBtn')}</span>
           </button>
         </div>
 
-        <div aria-label={`Regiones de vista previa para ${item.name}`} className="gqp-segmented" role="tablist">
+        <div aria-label={t('modPreviewRegionsAria', { name: item.name })} className="gqp-segmented" role="tablist">
           {regions.map((region) => (
             <button
               key={region}
@@ -696,7 +869,7 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
               role="tab"
               type="button"
             >
-              {REGION_LABELS[region]}
+              {t(REGION_KEYS[region])}
             </button>
           ))}
         </div>
@@ -713,16 +886,42 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
             <div className="gqp-real-frame__head">
               <div className="gqp-real-frame__head-left">
                 <span className="gqp-real-frame__title">
-                  {`${REGION_LABELS[selectedRegion]} · ${item.name}`}
+                  {`${t(REGION_KEYS[selectedRegion])} · ${item.name}`}
                 </span>
                 <span className="gqp-meta-chip gqp-meta-chip--accent">
-                  {resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}
+                  {resolvePreviewRuntimeLabel(item.runtimeKind, item.id, t)}
                 </span>
               </div>
 
               <div className="gqp-real-frame__head-right">
+                {hasContextPreview && (
+                  <div
+                    aria-label={t('modFrameModeAria')}
+                    className="gqp-frame-toggle"
+                    role="group"
+                  >
+                    <button
+                      aria-pressed={frameMode === 'spotlight'}
+                      className="gqp-frame-toggle__btn"
+                      data-testid="mod-preview-frame-spotlight"
+                      onClick={() => handleSelectFrameMode('spotlight')}
+                      type="button"
+                    >
+                      {t('frameSpotlightBtn')}
+                    </button>
+                    <button
+                      aria-pressed={frameMode === 'context'}
+                      className="gqp-frame-toggle__btn"
+                      data-testid="mod-preview-frame-context"
+                      onClick={() => handleSelectFrameMode('context')}
+                      type="button"
+                    >
+                      {t('frameContextBtn')}
+                    </button>
+                  </div>
+                )}
                 <button
-                  aria-label={isZoomed ? 'Restaurar zoom 1x' : 'Acercar captura 1.5x'}
+                  aria-label={isZoomed ? t('zoomResetAria') : t('zoomInAria')}
                   aria-pressed={isZoomed}
                   className="gqp-zoom-btn"
                   data-testid="mod-preview-zoom-toggle"
@@ -739,9 +938,11 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
               className={`gqp-real-frame__viewport${isZoomed ? ' gqp-real-frame__viewport--zoomed' : ''}`}
             >
               <img
-                alt={`Vista previa real del mod ${item.name} en ${REGION_LABELS[selectedRegion]}`}
+                alt={t('realModRegionAlt', { name: item.name, region: t(REGION_KEYS[selectedRegion]) })}
                 className={`gqp-real-frame__img${isZoomed ? ' gqp-real-frame__img--zoomed' : ''}`}
+                data-preview-frame-mode={frameMode}
                 data-preview-region={selectedRegion}
+                data-preview-variant={activeVariant}
                 data-testid="mod-real-preview-img"
                 decoding="async"
                 onClick={() => setIsZoomed((z) => !z)}
@@ -758,10 +959,10 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
             <div className="gqp-chrome-frame">
               <div className="gqp-chrome-frame__head">
                 <span className="gqp-chrome-frame__head-left">
-                  <span>Dock derecho · {item.name}</span>
+                  <span>{`${t('slotRightDock')} · ${item.name}`}</span>
                 </span>
                 <span className="gqp-meta-chip gqp-meta-chip--accent">
-                  {resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}
+                  {resolvePreviewRuntimeLabel(item.runtimeKind, item.id, t)}
                 </span>
               </div>
               <div className="gqp-chrome-frame__body">
@@ -776,7 +977,7 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
                 <span className="gqp-ghost-bar" />
                 <span className="gqp-ghost-bar gqp-ghost-bar--short" />
                 {item.id === 'show' ? (
-                  <ShowSidebarWidget effectiveMode="chat" prefetchedViews={SHOW_PREVIEW_VIEWS} region="sidebar" />
+                  <ShowSidebarWidget effectiveMode="chat" prefetchedViews={showPreviewViews} region="sidebar" />
                 ) : (
                   <div className="gqp-mod-row">
                     <span className="gqp-mod-row__title">{summary.sidebarLine}</span>
@@ -793,6 +994,24 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
             </div>
           )}
 
+          {selectedRegion === 'composer' && (
+            <div className="gqp-statusbar-shell">
+              <div aria-hidden="true" className="gqp-statusbar-canvas">
+                <span className="gqp-ghost-bar" />
+                <span className="gqp-ghost-bar gqp-ghost-bar--short" />
+              </div>
+              <div className="gqp-statusbar-bar">
+                <div className="gqp-statusbar-group">
+                  <span className="gqp-meta-chip gqp-meta-chip--accent">
+                    {`${t('slotCompactComposer')} · ${item.name}`}
+                  </span>
+                  <span className="gqp-meta-chip">{summary.sidebarPill}</span>
+                </div>
+                <span className="gqp-meta-chip">{t('sendKeyLabel')}</span>
+              </div>
+            </div>
+          )}
+
           {selectedRegion === 'status-bar' && (
             <div className="gqp-statusbar-shell">
               <div aria-hidden="true" className="gqp-statusbar-canvas">
@@ -802,7 +1021,7 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
               <div className="gqp-statusbar-bar">
                 <div className="gqp-statusbar-group">
                   {item.id === 'show' ? (
-                    <ShowSidebarWidget effectiveMode="chat" prefetchedViews={SHOW_PREVIEW_VIEWS} region="status-bar" />
+                    <ShowSidebarWidget effectiveMode="chat" prefetchedViews={showPreviewViews} region="status-bar" />
                   ) : (
                     <span className="gqp-meta-chip gqp-meta-chip--accent">{summary.statusText}</span>
                   )}
@@ -816,16 +1035,16 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
 
         <aside className="gqp-detail-card">
           <div className="gqp-detail-section">
-            <span className="gqp-detail-label">Descripción</span>
+            <span className="gqp-detail-label">{t('descriptionLabel')}</span>
             <p className="gqp-detail-text">{item.description}</p>
           </div>
 
           <div className="gqp-detail-section">
-            <span className="gqp-detail-label">Regiones y slots</span>
+            <span className="gqp-detail-label">{t('regionsSlotsLabel')}</span>
             <div className="gqp-chip-list">
               {item.allowedSlots.map((slot) => (
                 <span key={slot} className="gqp-meta-chip">
-                  {SLOT_LABELS[slot] ?? slot}
+                  {getSlotLabel(slot, locale)}
                 </span>
               ))}
             </div>
@@ -833,11 +1052,11 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
 
           {item.dataSlices.length > 0 && (
             <div className="gqp-detail-section">
-              <span className="gqp-detail-label">Fuentes de datos</span>
+              <span className="gqp-detail-label">{t('dataSourcesLabel')}</span>
               <div className="gqp-chip-list">
                 {item.dataSlices.map((src) => (
                   <span key={src} className="gqp-meta-chip">
-                    {SOURCE_LABELS[src] ?? src}
+                    {getSourceLabel(src, locale)}
                   </span>
                 ))}
               </div>
@@ -845,12 +1064,12 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
           )}
 
           <div className="gqp-detail-section">
-            <span className="gqp-detail-label">Runtime y peso</span>
+            <span className="gqp-detail-label">{t('runtimeSizeLabel')}</span>
             <div className="gqp-chip-list">
               <span className="gqp-meta-chip gqp-meta-chip--accent">
-                {resolvePreviewRuntimeLabel(item.runtimeKind, item.id)}
+                {resolvePreviewRuntimeLabel(item.runtimeKind, item.id, t)}
               </span>
-              <span className="gqp-meta-chip">{CATEGORY_LABELS[item.category]}</span>
+              <span className="gqp-meta-chip">{getModCategoryLabel(item.category, locale)}</span>
               <span className="gqp-meta-chip">{item.sizeLabel}</span>
             </div>
           </div>

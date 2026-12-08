@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { batchPublishModHostSlices, resetModHostStoreForTests } from '../../../lib/mods/modHostContext';
 import { MOD_INTENT_EVENT, type ModIntentEventDetail } from '../../../lib/mods/modIntentDispatcher';
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
@@ -84,6 +85,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
 
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests();
     resetModHostStoreForTests();
     registerBuiltInModRenderers();
 
@@ -179,6 +181,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
 
   afterEach(() => {
     window.removeEventListener(MOD_INTENT_EVENT, intentListener);
+    resetAppLocaleForTests();
     vi.clearAllMocks();
   });
 
@@ -225,7 +228,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       expect(within(dock).queryByTestId('scripts-runner-item-dev')).not.toBeInTheDocument();
 
       // Favorite persistence via writeModState
-      await user.click(within(dock).getByRole('button', { name: 'Fijar test' }));
+      await user.click(within(dock).getByRole('button', { name: 'Pin test' }));
       expect(modCatalogIpcMocks.writeModState).toHaveBeenCalledWith(
         'scripts-runner',
         { favorites: ['npm:test'] },
@@ -238,7 +241,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       expect(terminalEvents).toContainEqual({ command: 'npm run test', workspacePath: 'C:/repo/kite' });
 
       // Ask agent -> prompt.insert
-      await user.click(within(dock).getByRole('button', { name: 'Pedir al agente' }));
+      await user.click(within(dock).getByRole('button', { name: 'Ask agent' }));
       expect(capturedIntents).toContainEqual(
         expect.objectContaining({ type: 'prompt.insert', text: expect.stringContaining('npm run test') })
       );
@@ -293,13 +296,13 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     await waitFor(() => {
       expect(within(dock).getByText('feat(marketplace): visual-first gallery')).toBeInTheDocument();
       expect(within(dock).getByText('abc1234')).toBeInTheDocument();
-      expect(within(dock).getByText('Worktrees activos (2)')).toBeInTheDocument();
+      expect(within(dock).getByText('Active worktrees (2)')).toBeInTheDocument();
     });
 
     await user.click(within(dock).getByRole('button', { name: 'Diffs' }));
     expect(capturedIntents).toContainEqual({ type: 'panel.open', panelId: 'diffs' });
 
-    await user.click(within(dock).getByRole('button', { name: 'Analizar commit abc1234' }));
+    await user.click(within(dock).getByRole('button', { name: 'Analyze commit abc1234' }));
     expect(capturedIntents).toContainEqual(
       expect.objectContaining({ type: 'prompt.insert', text: expect.stringContaining('abc1234') })
     );
@@ -348,7 +351,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(diffMacro).toHaveTextContent('feat/agents-platform-v4');
     expect(diffMacro).toHaveTextContent('kite');
 
-    await user.click(within(diffMacro).getByRole('button', { name: 'Insertar en compositor' }));
+    await user.click(within(diffMacro).getByRole('button', { name: 'Insert in composer' }));
     expect(capturedIntents).toContainEqual(
       expect.objectContaining({
         type: 'prompt.insert',
@@ -358,11 +361,11 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
 
     // Create a custom macro -> persisted via writeModState
     await user.click(within(dock).getByTestId('prompt-deck-new-btn'));
-    await user.type(within(dock).getByLabelText('Título del macro'), 'Check File');
-    fireEvent.change(within(dock).getByLabelText('Plantilla del prompt'), {
+    await user.type(within(dock).getByLabelText('Macro title'), 'Check File');
+    fireEvent.change(within(dock).getByLabelText('Prompt template'), {
       target: { value: 'Inspect {{file}} on {{branch}}' },
     });
-    fireEvent.submit(within(dock).getByRole('button', { name: 'Guardar macro' }).closest('form')!);
+    fireEvent.submit(within(dock).getByRole('button', { name: 'Save macro' }).closest('form')!);
 
     await waitFor(() => {
       expect(within(dock).getByText('Check File')).toBeInTheDocument();
@@ -377,7 +380,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     );
 
     // Delete custom macro -> persisted via writeModState
-    await user.click(within(dock).getByRole('button', { name: 'Eliminar macro Check File' }));
+    await user.click(within(dock).getByRole('button', { name: 'Delete macro Check File' }));
     expect(screen.queryByText('Check File')).not.toBeInTheDocument();
     expect(modCatalogIpcMocks.writeModState).toHaveBeenLastCalledWith(
       'prompt-deck',
@@ -432,7 +435,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(within(dock).getByText('edit_file')).toBeInTheDocument();
     expect(within(dock).getByText('src/MarketplaceView.tsx')).toBeInTheDocument();
 
-    await user.click(within(dock).getAllByRole('button', { name: /Foco/i })[0]);
+    await user.click(within(dock).getAllByRole('button', { name: /Focus/i })[0]);
     expect(capturedIntents).toContainEqual({ type: 'thread.focus', threadId: 'th-1' });
 
     await user.click(within(dock).getByRole('button', { name: /src\/MarketplaceView\.tsx/i }));
@@ -448,7 +451,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
         slot="status-bar"
       />
     );
-    expect(screen.getByTestId('agent-trail-statusbar')).toHaveTextContent('1 en curso · 1 archivos');
+    expect(screen.getByTestId('agent-trail-statusbar')).toHaveTextContent('1 running · 1 files');
 
     rerender(
       <AgentTrailMod
@@ -477,7 +480,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     );
 
     const dock = screen.getByTestId('session-radar-dock');
-    expect(within(dock).getByLabelText('Contexto al 82%')).toBeInTheDocument();
+    expect(within(dock).getByLabelText('Context at 82%')).toBeInTheDocument();
     expect(dock.querySelector('svg.imv3-ring__svg circle.imv3-ring__fill')).not.toBeNull();
     expect(within(dock).getByText('Claude')).toBeInTheDocument();
     expect(within(dock).getByText('68% · 2h')).toBeInTheDocument();
@@ -486,7 +489,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     await user.click(within(dock).getByTestId('session-radar-compact-btn'));
     expect(capturedIntents).toContainEqual({ type: 'prompt.insert', text: '/compact' });
 
-    await user.click(within(dock).getByRole('button', { name: 'Actualizar cuotas' }));
+    await user.click(within(dock).getByRole('button', { name: 'Refresh quotas' }));
     expect(capturedIntents).toContainEqual({ type: 'command.run', commandId: 'quotas.refresh' });
 
     // Compact projections: status-bar, sidebar.footer-slot, thread-row.badge
@@ -499,7 +502,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
         slot="status-bar"
       />
     );
-    expect(screen.getByTestId('session-radar-statusbar')).toHaveTextContent('Ctx 82% · Cuota 68% · 22m');
+    expect(screen.getByTestId('session-radar-statusbar')).toHaveTextContent('Ctx 82% · Quota 68% · 22m');
 
     rerender(
       <SessionRadarMod
@@ -522,5 +525,50 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       />
     );
     expect(screen.getByTestId('session-radar-thread-badge')).toHaveTextContent('Ctx 82%');
+  });
+
+  it('switches v3 interactive widget labels live between en and es', async () => {
+    const [scriptsM, gitM, promptM, trailM, radarM] = await Promise.all([
+      loadValidatedManifest('scripts-runner'),
+      loadValidatedManifest('git-timeline'),
+      loadValidatedManifest('prompt-deck'),
+      loadValidatedManifest('agent-trail'),
+      loadValidatedManifest('session-radar'),
+    ]);
+
+    render(
+      <div>
+        <ScriptsRunnerMod data={BASE_DATA} manifest={scriptsM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
+        <GitTimelineMod data={BASE_DATA} manifest={gitM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
+        <PromptDeckMod data={BASE_DATA} manifest={promptM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
+        <AgentTrailMod data={BASE_DATA} manifest={trailM} onAction={vi.fn()} region="right-dock" slot="right-dock" />
+        <SessionRadarMod data={BASE_DATA} manifest={radarM} onAction={vi.fn()} region="right-dock" slot="right-dock" />
+      </div>
+    );
+
+    expect(screen.getByText('Scripts Runner')).toBeInTheDocument();
+    expect(screen.getByText('Git Timeline')).toBeInTheDocument();
+    expect(screen.getByText('Prompt Deck')).toBeInTheDocument();
+    expect(screen.getByText('Agent Trail')).toBeInTheDocument();
+    expect(screen.getByText('Session Radar')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText('Active worktrees (2)')).toBeInTheDocument();
+    });
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Ejecutor de Scripts')).toBeInTheDocument();
+    expect(screen.getByText('Historial y Ramas Git')).toBeInTheDocument();
+    expect(screen.getByText('Biblioteca de Prompts')).toBeInTheDocument();
+    expect(screen.getByText('Mapa de Actividad')).toBeInTheDocument();
+    expect(screen.getByText('Radar de Sesión y Cuotas')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('Scripts Runner')).toBeInTheDocument();
   });
 });

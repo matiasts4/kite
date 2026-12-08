@@ -16,6 +16,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import {
   exportShowBrowserPage,
   getShowVersion,
@@ -25,7 +27,6 @@ import {
 } from '../../../lib/ipc/showCanvas';
 import { useThreadShowViews } from '../../../lib/show/showStore';
 import {
-  formatRelativeTime,
   hasPendingQuestion,
   isBrowserExportable,
   type ShowAnswerRequest,
@@ -34,7 +35,7 @@ import {
   type ShowViewSpec,
   type ShowViewVersionSummary,
 } from '../../../lib/show/types';
-import { ShowBlockFrame } from './ShowBlockRenderer';
+import { formatLocalizedRelativeTime, ShowBlockFrame } from './ShowBlockRenderer';
 import './show-blocks-data.css';
 import './show-panel.css';
 
@@ -54,21 +55,27 @@ interface StageState {
   blockIndex: number | null;
 }
 
-const EMPTY_QUICK_PROMPTS: ReadonlyArray<{ id: string; label: string; prompt: string }> = [
+type ModsPrimaryKey = keyof typeof modsPrimaryMessages.en;
+
+const EMPTY_QUICK_PROMPTS: ReadonlyArray<{
+  id: string;
+  labelKey: ModsPrimaryKey;
+  promptKey: ModsPrimaryKey;
+}> = [
   {
     id: 'diagram',
-    label: 'Diagramar arquitectura',
-    prompt: 'Dibuja en Show un diagrama de arquitectura del flujo actual.',
+    labelKey: 'showEmptyPromptDiagramLabel',
+    promptKey: 'showEmptyPromptDiagramText',
   },
   {
     id: 'metrics',
-    label: 'Tabla y gráfico de métricas',
-    prompt: 'Muestra en Show una tabla y un gráfico con las métricas principales.',
+    labelKey: 'showEmptyPromptMetricsLabel',
+    promptKey: 'showEmptyPromptMetricsText',
   },
   {
     id: 'blueprint',
-    label: 'Armar plan vivo (blueprint)',
-    prompt: 'Crea un plan vivo (blueprint) en Show con los pasos e hitos del trabajo.',
+    labelKey: 'showEmptyPromptBlueprintLabel',
+    promptKey: 'showEmptyPromptBlueprintText',
   },
 ];
 
@@ -86,6 +93,7 @@ function isResultDelivered(res: ShowAnswerResult): boolean {
 }
 
 export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const {
     views,
     loading,
@@ -252,19 +260,19 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
           setFocusedBlockIdx(0);
         } else {
           showToast({
-            message: `No se encontró la versión v${version}.`,
+            message: t('showVersionNotFound', { version }),
             isError: true,
           });
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn('[ShowPanel] Failed loading Show version:', err);
-        showToast({ message: `Error cargando v${version}: ${msg}`, isError: true });
+        showToast({ message: t('showVersionLoadError', { version, error: msg }), isError: true });
       } finally {
         setLoadingVersion(false);
       }
     },
-    [activeView, latestVersion, showToast]
+    [activeView, latestVersion, showToast, t]
   );
 
   const dispatchAnswer = useCallback(
@@ -281,22 +289,22 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
         });
         updateViewLocal(res.view);
         if (isResultDelivered(res)) {
-          showToast({ message: 'Respuesta enviada al hilo.' });
+          showToast({ message: t('showAnswerSent') });
         } else {
           showToast({
-            message: 'Guardado localmente (no entregado al hilo activo).',
+            message: t('showAnswerSavedLocally'),
             undeliveredText: res.formattedMessage,
           });
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn('[ShowPanel] Failed submitting Show answer:', err);
-        showToast({ message: `No se pudo enviar: ${msg}`, isError: true });
+        showToast({ message: t('showAnswerSendError', { error: msg }), isError: true });
       } finally {
         setSubmittingKey(null);
       }
     },
-    [activeView, isHistorical, showToast, updateViewLocal]
+    [activeView, isHistorical, showToast, t, updateViewLocal]
   );
 
   useEffect(() => {
@@ -358,11 +366,11 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
       } else {
         window.open(exported.url, '_blank', 'noopener,noreferrer');
       }
-      showToast({ message: 'Abierto en navegador.' });
+      showToast({ message: t('showOpenedInBrowser') });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[ShowPanel] Failed exporting browser page:', err);
-      showToast({ message: `Error al abrir en navegador: ${msg}`, isError: true });
+      showToast({ message: t('showOpenBrowserError', { error: msg }), isError: true });
     } finally {
       setExportingBrowser(false);
     }
@@ -409,7 +417,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
         detail: { text: promptText, sourceModId: 'show', threadId: threadId ?? undefined },
       })
     );
-    showToast({ message: 'Prompt insertado en el chat.' });
+    showToast({ message: t('showPromptInserted') });
   };
 
   const toggleBlockCollapsed = (idx: number) => {
@@ -441,7 +449,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
       <div
         className="show-version-strip"
         role="group"
-        aria-label="Historial de versiones"
+        aria-label={t('showVersionHistoryAria')}
         data-testid="show-version-switcher"
       >
         <span className="show-version-strip__icon" aria-hidden="true">
@@ -457,7 +465,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
               aria-pressed={isSelected}
               disabled={loadingVersion}
               onClick={() => void handleSelectVersion(item.version)}
-              title={`${item.title || activeView?.title || 'Versión'} · ${formatRelativeTime(item.updatedAt)}`}
+              title={`${item.title || activeView?.title || t('showVersionFallbackTitle')} · ${formatLocalizedRelativeTime(item.updatedAt, locale)}`}
               data-testid={`show-version-pill-${item.version}`}
             >
               {`v${item.version}`}
@@ -479,7 +487,10 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
         <div className="show-row">
           <History size={13} aria-hidden="true" />
           <span>
-            {`Viendo versión v${displayedVersion} (${formatRelativeTime(inspectedVersionView.updatedAt)}) · Solo lectura`}
+            {t('showHistoricalBannerText', {
+              version: displayedVersion,
+              updated: formatLocalizedRelativeTime(inspectedVersionView.updatedAt, locale),
+            })}
           </span>
         </div>
         <button
@@ -489,7 +500,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
           data-testid="show-version-return-latest"
         >
           <RotateCcw size={12} aria-hidden="true" />
-          <span>{`Volver a la última (v${latestVersion})`}</span>
+          <span>{t('showReturnToLatest', { version: latestVersion })}</span>
         </button>
       </div>
     );
@@ -531,7 +542,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
   const renderTabs = () => {
     if (views.length === 0) return null;
     return (
-      <nav className="show-tabs" aria-label="Vistas del hilo en Show">
+      <nav className="show-tabs" aria-label={t('showThreadViewsAria')}>
         {views.map((view) => {
           const isActive = activeView?.pane === view.pane;
           const pending = hasPendingQuestion(view);
@@ -549,7 +560,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                 {pending ? (
                   <span
                     className="show-pending-dot"
-                    aria-label="Pregunta pendiente"
+                    aria-label={t('showPendingQuestionAria')}
                   />
                 ) : null}
                 <span>{view.title}</span>
@@ -557,7 +568,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
               <button
                 type="button"
                 className="show-tab__close"
-                aria-label={`Cerrar vista ${view.title}`}
+                aria-label={t('showCloseViewAria', { title: view.title })}
                 onClick={() => void removeView(view.pane)}
               >
                 <X size={11} aria-hidden="true" />
@@ -580,7 +591,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
         data-escape-layer="nested"
         role="dialog"
         aria-modal="true"
-        aria-label={displayedView.title || 'Show Canvas Focus Stage'}
+        aria-label={displayedView.title || t('showStageFallbackAria')}
         data-testid="show-stage-overlay"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
@@ -598,13 +609,19 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                 <h2 className="show-panel__title">{displayedView.title}</h2>
                 <div className="show-panel__meta">
                   <span className="show-panel__pane-chip">{displayedView.pane}</span>
-                  <span>{formatRelativeTime(displayedView.updatedAt)}</span>
+                  <span>{formatLocalizedRelativeTime(displayedView.updatedAt, locale)}</span>
                   <span>
                     {focusedOnlyBlock
-                      ? `Bloque ${(stageState.blockIndex ?? 0) + 1} de ${displayedView.blocks.length}`
-                      : `${displayedView.blocks.length} ${
-                          displayedView.blocks.length === 1 ? 'bloque' : 'bloques'
-                        }`}
+                      ? t('showStageBlockOf', {
+                          current: (stageState.blockIndex ?? 0) + 1,
+                          total: displayedView.blocks.length,
+                        })
+                      : t(
+                          displayedView.blocks.length === 1
+                            ? 'showBlockCountOne'
+                            : 'showBlockCountMany',
+                          { count: displayedView.blocks.length }
+                        )}
                   </span>
                 </div>
               </div>
@@ -619,7 +636,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                   onClick={() => setStageState({ open: true, blockIndex: null })}
                 >
                   <Layers size={12} aria-hidden="true" />
-                  <span>Ver todos los bloques</span>
+                  <span>{t('showStageViewAllBlocks')}</span>
                 </button>
               ) : null}
               <button
@@ -629,7 +646,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                 data-testid="show-stage-close-btn"
               >
                 <Minimize2 size={12} aria-hidden="true" />
-                <span>Cerrar (Esc)</span>
+                <span>{t('showStageCloseEsc')}</span>
               </button>
             </div>
           </header>
@@ -673,16 +690,18 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
             {displayedView ? (
               <div className="show-panel__meta">
                 <span className="show-panel__pane-chip">{displayedView.pane}</span>
-                <span>{formatRelativeTime(displayedView.updatedAt)}</span>
+                <span>{formatLocalizedRelativeTime(displayedView.updatedAt, locale)}</span>
                 <span>
-                  {displayedView.blocks.length}{' '}
-                  {displayedView.blocks.length === 1 ? 'bloque' : 'bloques'}
+                  {t(
+                    displayedView.blocks.length === 1 ? 'showBlockCountOne' : 'showBlockCountMany',
+                    { count: displayedView.blocks.length }
+                  )}
                 </span>
                 {displayedView.blocks.length > 1 ? (
                   <span
                     className="show-panel__pos-pill"
                     data-testid="show-block-position"
-                    title="Navegar bloques con j / k"
+                    title={t('showNavigateBlocksHint')}
                   >
                     {`${Math.min(focusedBlockIdx + 1, displayedView.blocks.length)} / ${displayedView.blocks.length}`}
                   </span>
@@ -690,7 +709,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
               </div>
             ) : (
               <div className="show-panel__meta">
-                <span>Lienzo visual de la conversación</span>
+                <span>{t('showSubtitle')}</span>
               </div>
             )}
           </div>
@@ -717,7 +736,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                 ) : (
                   <Maximize2 size={12} aria-hidden="true" />
                 )}
-                <span>{zoomed ? 'Restablecer' : 'Ampliar'}</span>
+                <span>{zoomed ? t('reset') : t('showExpandBtn')}</span>
               </button>
 
               {isBrowserExportable(activeView) ? (
@@ -729,7 +748,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                   data-testid="show-open-browser-btn"
                 >
                   <Globe size={12} aria-hidden="true" />
-                  <span>Abrir en navegador</span>
+                  <span>{t('showOpenInBrowserBtn')}</span>
                 </button>
               ) : null}
 
@@ -737,7 +756,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                 <button
                   type="button"
                   className="show-btn show-btn--icon"
-                  aria-label="Abrir URL externa"
+                  aria-label={t('showOpenExternalUrlAria')}
                   title={activeView.url}
                   onClick={handleOpenExternalUrl}
                 >
@@ -750,7 +769,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
           <button
             type="button"
             className="show-btn show-btn--icon"
-            aria-label="Actualizar vistas Show"
+            aria-label={t('showRefreshViewsAria')}
             disabled={loading}
             onClick={() => void refresh()}
           >
@@ -764,9 +783,9 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
 
       {error ? (
         <div className="show-toast show-toast--error" role="alert">
-          <span>Error cargando Show: {error}</span>
+          <span>{t('showLoadError', { error })}</span>
           <button type="button" className="show-btn" onClick={() => void refresh()}>
-            Reintentar
+            {t('retry')}
           </button>
         </div>
       ) : null}
@@ -791,7 +810,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                   ) : (
                     <Copy size={12} aria-hidden="true" />
                   )}
-                  <span>{copiedToastText ? 'Copiado' : 'Copiar'}</span>
+                  <span>{copiedToastText ? t('copied') : t('copy')}</span>
                 </button>
                 <button
                   type="button"
@@ -799,14 +818,14 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                   onClick={handleInsertComposer}
                 >
                   <Send size={12} aria-hidden="true" />
-                  <span>Insertar en chat</span>
+                  <span>{t('showInsertInChat')}</span>
                 </button>
               </>
             ) : null}
             <button
               type="button"
               className="show-btn show-btn--icon"
-              aria-label="Cerrar aviso"
+              aria-label={t('showCloseNoticeAria')}
               onClick={() => setToast(null)}
             >
               <X size={12} aria-hidden="true" />
@@ -820,22 +839,21 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
           <div className="show-empty__icon">
             <Presentation size={18} aria-hidden="true" />
           </div>
-          <h3 className="show-empty__title">Sin lienzos en este hilo todavía</h3>
+          <h3 className="show-empty__title">{t('showEmptyTitle')}</h3>
           <p className="show-empty__desc">
-            Los gráficos, tablas, diagramas, planos vivos, diffs y preguntas interactivas
-            que los agentes dibujen en esta conversación aparecerán aquí automáticamente.
+            {t('showEmptyDesc')}
           </p>
-          <div className="show-empty__prompts" aria-label="Sugerencias rápidas para Show">
+          <div className="show-empty__prompts" aria-label={t('showQuickPromptsAria')}>
             {EMPTY_QUICK_PROMPTS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 className="show-empty__chip"
-                onClick={() => handleQuickPromptClick(item.prompt)}
+                onClick={() => handleQuickPromptClick(t(item.promptKey))}
                 data-testid={`show-empty-prompt-${item.id}`}
               >
                 <Sparkles size={12} aria-hidden="true" />
-                <span>{item.label}</span>
+                <span>{t(item.labelKey)}</span>
               </button>
             ))}
           </div>

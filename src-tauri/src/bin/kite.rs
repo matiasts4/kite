@@ -79,6 +79,15 @@ mod agent_suggestions {
     pub fn create_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
         Err(UNSUPPORTED.to_string())
     }
+    pub fn update_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn resolve_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn delete_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
     pub fn dismiss_agent_suggestion_at(_root: &Path, _req: &Value) -> Result<Value, String> {
         Err(UNSUPPORTED.to_string())
     }

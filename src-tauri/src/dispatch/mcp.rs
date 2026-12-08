@@ -763,21 +763,21 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_agent_suggest",
-            "description": "List, emit, or dismiss proactive Look-Around suggestions for an agent. Write all user-facing fields (title, why, ask) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
+            "description": "List, create, update, resolve, delete, or dismiss proactive Look-Around suggestions for an agent. Use update/resolve/delete for agent self-maintenance without adding to user dismissed_titles; use dismiss only for user rejections. Write all user-facing fields (title, why, ask) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "dismiss"],
-                        "description": "Suggestion operation."
+                        "enum": ["list", "create", "update", "resolve", "delete", "dismiss"],
+                        "description": "Suggestion operation: list, create, update, resolve, delete (agent self-maintenance without suppressing title), or dismiss (user rejection)."
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID (defaults to caller KITE_AGENT_ID)." },
-                    "suggestion_id": { "type": "string", "description": "Suggestion ID (for dismiss)." },
-                    "title": { "type": "string", "description": "Short suggestion title (for create)." },
-                    "why": { "type": "string", "description": "Rationale explaining why this matters now (for create)." },
-                    "ask": { "type": "string", "description": "Suggested kickoff prompt if accepted (for create)." },
-                    "link": { "type": "string", "description": "Optional related URL or path." }
+                    "suggestion_id": { "type": "string", "description": "Suggestion ID (for update, resolve, delete, or dismiss)." },
+                    "title": { "type": "string", "description": "Short suggestion title (required for create; optional non-empty for update)." },
+                    "why": { "type": "string", "description": "Rationale explaining why this matters now (for create or update)." },
+                    "ask": { "type": "string", "description": "Suggested kickoff prompt if accepted (for create or update)." },
+                    "link": { "type": "string", "description": "Optional related URL or path (pass empty string or null on update to clear)." }
                 },
                 "required": ["action"]
             }
@@ -4081,9 +4081,12 @@ pub(crate) fn call_kite_agent_suggest_at(
     let res = match action {
         "list" => crate::agent_suggestions::list_agent_suggestions_at(root, &req),
         "create" => crate::agent_suggestions::create_agent_suggestion_at(root, &req),
+        "update" => crate::agent_suggestions::update_agent_suggestion_at(root, &req),
+        "resolve" => crate::agent_suggestions::resolve_agent_suggestion_at(root, &req),
+        "delete" => crate::agent_suggestions::delete_agent_suggestion_at(root, &req),
         "dismiss" => crate::agent_suggestions::dismiss_agent_suggestion_at(root, &req),
         other => Err(format!(
-            "Unknown kite_agent_suggest action '{other}'. Expected: list, create, dismiss."
+            "Unknown kite_agent_suggest action '{other}'. Expected: list, create, update, resolve, delete, dismiss."
         )),
     };
     match res {
@@ -9400,12 +9403,84 @@ mod tests {
             serde_json::from_str(created_sug["content"][0]["text"].as_str().unwrap()).unwrap();
         let sug_id = sug_payload["suggestion"]["id"].as_str().unwrap().to_string();
 
+        let updated_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "update",
+                "agent_id": "agent-mcp-1",
+                "suggestion_id": sug_id,
+                "title": "Add MCP snake_case update test",
+                "why": "Updated rationale",
+                "link": ""
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(updated_sug["isError"], false, "res={updated_sug:?}");
+        let updated_payload: Value =
+            serde_json::from_str(updated_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(updated_payload["updated"], true);
+        assert_eq!(
+            updated_payload["suggestion"]["title"],
+            "Add MCP snake_case update test"
+        );
+        assert!(updated_payload["suggestion"]["updatedAtUnixMs"].as_i64().is_some());
+
+        let resolved_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "resolve",
+                "agent_id": "agent-mcp-1",
+                "suggestion_id": sug_id
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(resolved_sug["isError"], false, "res={resolved_sug:?}");
+        let resolved_payload: Value =
+            serde_json::from_str(resolved_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(resolved_payload["resolved"], true);
+        assert_eq!(resolved_payload["suggestion"]["status"], "resolved");
+
+        let deleted_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "delete",
+                "agent_id": "agent-mcp-1",
+                "suggestion_id": sug_id
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(deleted_sug["isError"], false, "res={deleted_sug:?}");
+        let deleted_payload: Value =
+            serde_json::from_str(deleted_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(deleted_payload["deleted"], true);
+
+        // Recreate after resolve/delete succeeds because dismissed_titles was not polluted
+        let recreated_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "create",
+                "agent_id": "agent-mcp-1",
+                "title": "Add MCP snake_case update test",
+                "why": "Fresh proposal",
+                "ask": "Run cargo test"
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(recreated_sug["isError"], false, "res={recreated_sug:?}");
+        let recreated_payload: Value =
+            serde_json::from_str(recreated_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(recreated_payload["created"], true);
+        let sug_id2 = recreated_payload["suggestion"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
         let dismissed_sug = call_kite_agent_suggest_at(
             &root,
             &json!({
                 "action": "dismiss",
                 "agent_id": "agent-mcp-1",
-                "suggestion_id": sug_id
+                "suggestion_id": sug_id2
             }),
             &ToolPermissions::default(),
         );

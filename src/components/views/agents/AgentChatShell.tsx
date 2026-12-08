@@ -15,6 +15,7 @@ import {
 import { AgentAutoPilot } from './AgentAutoPilot';
 import { AgentProactiveBriefing } from './AgentProactiveBriefing';
 import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from '../chat/ChatItemRow';
+import { isWorkItemAnswerItem } from '../chat/chatItemHelpers';
 import { dedupeSubagentRuns, SubagentGroupRow } from '../chat/SubagentActivityCard';
 import { TurnActivityStatus } from '../chat/TurnActivityStatus';
 import { QueuedRunsControl, type QueuedRunRow } from '../chat/QueuedRunsControl';
@@ -410,7 +411,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
                   subagentRuns={subagentRuns}
                   swarmState={swarmState}
                   enter={enterFor(row.item.id)}
-                  onEditUserMessage={onEditUserMessage}
+                  onEditUserMessage={isWorkItemAnswerItem(row.item) ? undefined : onEditUserMessage}
                 />
                 {row.item.kind === 'assistant' && !row.item.streaming && row.item.text
                   ? parseAgentOfferBlocks(row.item.text).map((block, offerIdx) => {

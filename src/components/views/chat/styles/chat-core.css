@@ -1027,3 +1027,77 @@ html[data-motion='reduce'] .chat-voice-prompt-chip__arrow {
   animation: none !important;
   transition: none !important;
 }
+
+/* Synthetic Work Item Decision Event Chip */
+.chat-turn--work-item-answer {
+  display: flex;
+  justify-content: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  margin-block: var(--space-1, 4px);
+}
+
+.chat-work-item-answer-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(
+    --glass-elevated-bg,
+    var(--vl-surface-raised, color-mix(in srgb, var(--composer, #1c1c1c) 88%, transparent))
+  );
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 12px);
+  line-height: var(--leading-caption, 1.35);
+  box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+[data-theme='light'] .chat-work-item-answer-chip {
+  background: var(
+    --glass-elevated-bg,
+    var(--vl-surface-raised, color-mix(in srgb, var(--composer, #ffffff) 92%, transparent))
+  );
+}
+
+.chat-work-item-answer-chip__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-work-item-answer-chip__eyebrow {
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.chat-work-item-answer-chip__title {
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium, 500);
+  overflow-wrap: anywhere;
+}
+
+.chat-work-item-answer-chip__decision {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}

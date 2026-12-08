@@ -51,6 +51,18 @@ function formatCreatedAt(ts: number, t: TranslateFn): string {
   return t('timeDaysAgo', { count: diffDays });
 }
 
+function formatUpdatedAt(ts: number, t: TranslateFn): string {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return t('suggestionsUpdatedJustNow');
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return t('suggestionsUpdatedMinutesAgo', { count: diffMin });
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return t('suggestionsUpdatedHoursAgo', { count: diffHr });
+  const diffDays = Math.floor(diffHr / 24);
+  return t('suggestionsUpdatedDaysAgo', { count: diffDays });
+}
+
 export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
   agentId,
   embedded = false,
@@ -176,7 +188,14 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
     }
   };
 
-  const pendingSuggestions = suggestions.filter((s) => s.status === 'pending');
+  const pendingSuggestions = suggestions
+    .filter((s) => s.status === 'pending')
+    .slice()
+    .sort(
+      (a, b) =>
+        (b.updatedAtUnixMs ?? b.createdAtUnixMs ?? 0) -
+        (a.updatedAtUnixMs ?? a.createdAtUnixMs ?? 0),
+    );
 
   return (
     <section
@@ -314,11 +333,18 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
                       </span>
                       <span>{t('suggestionsProposalBadge')}</span>
                     </span>
-                    {item.createdAtUnixMs > 0 && (
+                    {item.updatedAtUnixMs && item.updatedAtUnixMs > item.createdAtUnixMs ? (
+                      <span
+                        className="agent-suggestions__card-time"
+                        data-testid={`suggestion-updated-${item.id}`}
+                      >
+                        {formatUpdatedAt(item.updatedAtUnixMs, t)}
+                      </span>
+                    ) : item.createdAtUnixMs > 0 ? (
                       <span className="agent-suggestions__card-time">
                         {formatCreatedAt(item.createdAtUnixMs, t)}
                       </span>
-                    )}
+                    ) : null}
                   </div>
 
                   <h3 className="agent-suggestions__card-title">{item.title}</h3>

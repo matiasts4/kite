@@ -1306,6 +1306,25 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
 
     let (subagent_count, live_subagent_count, waiting_subagent_count) =
         subagent_summary_counts(thread);
+    let empty_slice: &[Value] = &[];
+    let items_slice = thread
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(empty_slice, Vec::as_slice);
+    let runs_slice = thread
+        .get("subagentRuns")
+        .and_then(Value::as_array)
+        .map_or(empty_slice, Vec::as_slice);
+    let changed_files_summary = crate::chat::subagents::summarize_changed_files_from_items_and_runs(
+        items_slice,
+        runs_slice,
+    )
+    .or_else(|| {
+        thread
+            .get("changedFilesSummary")
+            .filter(|v| !v.is_null())
+            .cloned()
+    });
 
     let raw_title = thread.get("title").and_then(Value::as_str).unwrap_or("");
     let has_routine_id = thread
@@ -1352,6 +1371,7 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
         "subagentCount": subagent_count,
         "liveSubagentCount": live_subagent_count,
         "waitingSubagentCount": waiting_subagent_count,
+        "changedFilesSummary": changed_files_summary.unwrap_or(Value::Null),
         "lastTurnAtUnixMs": last_turn_at_unix_ms(thread),
         "lastCompletedAtUnixMs": last_completed_at_unix_ms(thread),
         "createdAtUnixMs": thread.get("createdAtUnixMs").cloned().unwrap_or(json!(now_ms())),

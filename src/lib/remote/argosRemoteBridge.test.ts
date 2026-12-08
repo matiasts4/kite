@@ -10,9 +10,14 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 import {
   REMOTE_ARGOS_TURN_REQUEST_EVENT,
+  REMOTE_LOCALE_CHANGED_EVENT,
+  REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT,
   handleArgosRemoteTurnRequest,
+  handleRemoteLocaleChangedEvent,
+  handleRemoteProactiveResolveRequest,
   initArgosRemoteBridge,
 } from './argosRemoteBridge';
+import { getAppLocale, setAppLocale } from '../i18n/core';
 import type { OperatorTurnResult } from '../operator/index';
 import type { DraftTaskProposal, VoiceSessionState } from '../operator/voice/voiceSessionStore';
 
@@ -318,8 +323,10 @@ describe('argosRemoteBridge', () => {
   it('deduplicates concurrent in-flight requestIds across reconnect/replay in initArgosRemoteBridge', async () => {
     let listenerCb: ((event: { payload: any }) => void) | null = null;
     const unlistenSpy = vi.fn();
-    mockListen.mockImplementation(async (_eventName: string, cb: (event: { payload: any }) => void) => {
-      listenerCb = cb;
+    mockListen.mockImplementation(async (eventName: string, cb: (event: { payload: any }) => void) => {
+      if (eventName === REMOTE_ARGOS_TURN_REQUEST_EVENT) {
+        listenerCb = cb;
+      }
       return unlistenSpy;
     });
 
@@ -365,14 +372,16 @@ describe('argosRemoteBridge', () => {
     });
 
     cleanup();
-    expect(unlistenSpy).toHaveBeenCalledTimes(1);
+    expect(unlistenSpy).toHaveBeenCalledTimes(3);
   });
 
   it('subscribes to remote:argos-turn-request via Tauri listen and cleans up cleanly', async () => {
     let listenerCb: ((event: { payload: any }) => void) | null = null;
     const unlistenSpy = vi.fn();
-    mockListen.mockImplementation(async (_eventName: string, cb: (event: { payload: any }) => void) => {
-      listenerCb = cb;
+    mockListen.mockImplementation(async (eventName: string, cb: (event: { payload: any }) => void) => {
+      if (eventName === REMOTE_ARGOS_TURN_REQUEST_EVENT) {
+        listenerCb = cb;
+      }
       return unlistenSpy;
     });
 
@@ -408,6 +417,106 @@ describe('argosRemoteBridge', () => {
     });
 
     cleanup();
-    expect(unlistenSpy).toHaveBeenCalledTimes(1);
+    expect(unlistenSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('handles remote:locale-changed without echoing and bridges proactive voice reports once', async () => {
+    setAppLocale('en');
+    handleRemoteLocaleChangedEvent({ locale: 'es' });
+    expect(getAppLocale()).toBe('es');
+    handleRemoteLocaleChangedEvent({ locale: 'fr' as unknown as 'es' });
+    expect(getAppLocale()).toBe('es');
+
+    const listeners = new Map<string, (event: { payload: any }) => void>();
+    const storeListeners = new Set<() => void>();
+    const unlistenSpy = vi.fn();
+    mockListen.mockImplementation(async (eventName: string, cb: (event: { payload: any }) => void) => {
+      listeners.set(eventName, cb);
+      return unlistenSpy;
+    });
+
+    const publishProactive = vi.fn().mockResolvedValue(true);
+    const executeResolve = vi.fn().mockResolvedValue({
+      actionIdx: 0,
+      type: 'resolve_proactive_item',
+      ok: true,
+      summaryEs: 'Sugerencia aceptada.',
+    });
+    const sendResolveReply = vi.fn().mockResolvedValue(true);
+
+    const cleanup = initArgosRemoteBridge({
+      getSnapshot: () => makeBaseSnapshot({ boundThreadId: 'thread-proactive' }),
+      getThreadVoiceTurns: () => [
+        {
+          turnId: 'turn-pro-1',
+          userPrompt: '',
+          source: 'voz',
+          isProactiveReport: true,
+          reply: 'Subagente completado.',
+          receipts: [],
+          createdAt: 1000,
+          completedAt: 1200,
+        },
+      ],
+      subscribeVoiceStore: (fn) => {
+        storeListeners.add(fn);
+        return () => storeListeners.delete(fn);
+      },
+      publishRemoteProactiveEvent: publishProactive,
+      executeResolveProactiveAction: executeResolve,
+      replyRemoteProactiveResolve: sendResolveReply,
+    });
+
+    for (const fn of storeListeners) fn();
+    for (const fn of storeListeners) fn();
+
+    await vi.waitFor(() => {
+      expect(publishProactive).toHaveBeenCalledTimes(1);
+    });
+    expect(publishProactive).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turnId: 'turn-pro-1',
+        threadId: 'thread-proactive',
+        reply: 'Subagente completado.',
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(listeners.has(REMOTE_LOCALE_CHANGED_EVENT)).toBe(true);
+      expect(listeners.has(REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT)).toBe(true);
+    });
+
+    listeners.get(REMOTE_LOCALE_CHANGED_EVENT)!({ payload: { locale: 'en' } });
+    expect(getAppLocale()).toBe('en');
+
+    listeners.get(REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT)!({
+      payload: {
+        requestId: 'req-pro-1',
+        action: { type: 'resolve_proactive_item', operation: 'accept_suggestion', suggestionId: 'sug-1' },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(sendResolveReply).toHaveBeenCalledWith(
+        'req-pro-1',
+        expect.objectContaining({ ok: true })
+      );
+    });
+
+    const forbiddenRes = await handleRemoteProactiveResolveRequest(
+      {
+        requestId: 'req-forbidden',
+        action: {
+          type: 'resolve_proactive_item',
+          operation: 'accept_campaign_slice' as any,
+          targetQuery: 'slice-1',
+        },
+      },
+      { replyRemoteProactiveResolve: sendResolveReply }
+    );
+    expect(forbiddenRes?.ok).toBe(false);
+    expect(forbiddenRes?.errorCode).toBe('forbidden_operation');
+
+    cleanup();
+    expect(unlistenSpy).toHaveBeenCalledTimes(3);
   });
 });

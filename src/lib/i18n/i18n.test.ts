@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
+  applyAppLocaleFromRemote,
   LOCALE_CHANGED_EVENT,
   commonGlossary,
   defineMessages,
@@ -171,5 +172,13 @@ describe('i18n core engine and message parity', () => {
         ).toEqual(extractPlaceholders(enVal));
       }
     }
+  });
+
+  it('applyAppLocaleFromRemote updates locale state without throwing outside Tauri', () => {
+    setAppLocale('en');
+    expect(getAppLocale()).toBe('en');
+    applyAppLocaleFromRemote('es');
+    expect(getAppLocale()).toBe('es');
+    expect(document.documentElement.getAttribute('lang')).toBe('es');
   });
 });

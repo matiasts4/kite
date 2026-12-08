@@ -3938,6 +3938,7 @@ async fn ws_voice_realtime_start_rejects_when_desktop_session_active_and_isolate
         Some("xai-test-key".to_string()),
         None,
         Some(false),
+        None,
     )
     .await;
     assert_eq!(connect_res["ok"], json!(true), "connect_res={connect_res}");
@@ -3997,4 +3998,315 @@ async fn ws_voice_realtime_start_rejects_when_desktop_session_active_and_isolate
 
     let _ = close_tx.send(());
     mock_rt_server.abort();
+}
+
+fn make_rpc_test_ctx() -> crate::remote::rpc::RpcContext {
+    crate::remote::rpc::RpcContext {
+        auth: Arc::new(AuthStore::new(
+            std::env::temp_dir().join(format!("kite_rpc_v2_{}.json", uuid::Uuid::new_v4())),
+        )),
+        events: RemoteEventBus::new(),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: "test-device-v2".to_string(),
+        preview_sessions: Arc::new(crate::remote::preview_proxy::PreviewSessionStore::new()),
+    }
+}
+
+#[tokio::test]
+async fn v2_locale_sync_bootstrap_and_set_locale_validation() {
+    let ctx = make_rpc_test_ctx();
+    let _ = crate::remote::set_app_locale("en", "test");
+    let mut rx = ctx.events.subscribe_events();
+
+    let boot = crate::remote::rpc::dispatch_method(&ctx, "system.bootstrap", json!({}))
+        .await
+        .expect("system.bootstrap should succeed");
+    assert_eq!(boot["locale"], json!("en"));
+    assert_eq!(boot["voiceCapabilities"]["sttStreaming"], json!(true));
+    assert_eq!(boot["voiceCapabilities"]["voiceModeV2"], json!(true));
+    assert_eq!(boot["voiceCapabilities"]["proactiveRadar"], json!(true));
+
+    let invalid = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "system.set_locale",
+        json!({ "locale": "fr" }),
+    )
+    .await;
+    assert!(invalid.is_err());
+    assert_eq!(invalid.unwrap_err().code, "invalid_params");
+
+    let res = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "system.set_locale",
+        json!({ "locale": "es" }),
+    )
+    .await
+    .expect("system.set_locale es should succeed");
+    assert_eq!(res, json!({ "ok": true, "locale": "es" }));
+    assert_eq!(crate::remote::current_app_locale(), "es");
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+        .await
+        .expect("event timeout")
+        .expect("broadcast recv");
+    assert_eq!(ev.event, "system.locale_changed");
+    assert_eq!(ev.payload["locale"], json!("es"));
+    assert_eq!(ev.payload["source"], json!("remote"));
+
+    let _ = crate::remote::set_app_locale("en", "test");
+}
+
+#[tokio::test]
+async fn v2_context_summary_and_throttled_context_updated() {
+    let ctx = make_rpc_test_ctx();
+    let mut rx = ctx.events.subscribe_events();
+
+    let summary = crate::remote::rpc::dispatch_method(&ctx, "context.summary", json!({}))
+        .await
+        .expect("context.summary should succeed");
+    assert!(summary.get("ledger").is_some(), "summary={summary}");
+    assert!(summary["ledger"].get("totalRequests").is_some());
+    assert!(summary["ledger"].get("totalTokensSaved").is_some());
+    assert!(summary["ledger"].get("activeCcrCount").is_some());
+    assert!(summary["ledger"].get("savedTokens30d").is_some());
+
+    assert!(ctx
+        .events
+        .publish_context_updated_at(Some("ws-1"), json!({ "reason": "a" }), 10_000));
+    assert!(!ctx
+        .events
+        .publish_context_updated_at(Some("ws-1"), json!({ "reason": "b" }), 10_500));
+    assert!(ctx
+        .events
+        .publish_context_updated_at(Some("ws-2"), json!({ "reason": "c" }), 10_500));
+    assert!(ctx
+        .events
+        .publish_context_updated_at(Some("ws-1"), json!({ "reason": "d" }), 13_001));
+
+    let ev1 = rx.recv().await.unwrap();
+    let ev2 = rx.recv().await.unwrap();
+    let ev3 = rx.recv().await.unwrap();
+    assert_eq!(ev1.event, "context.updated");
+    assert_eq!(ev1.payload["workspaceId"], json!("ws-1"));
+    assert_eq!(ev2.payload["workspaceId"], json!("ws-2"));
+    assert_eq!(ev3.payload["reason"], json!("d"));
+}
+
+#[tokio::test]
+async fn v2_roadmap_snapshot_and_project_memory_rpcs() {
+    struct RegisterWorkspacePathGuard(String);
+    impl Drop for RegisterWorkspacePathGuard {
+        fn drop(&mut self) {
+            let mut map = crate::persist::paths().lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&self.0);
+        }
+    }
+
+    let temp = TempDirGuard::new();
+    let outside = TempDirGuard::new();
+    let ws_id = format!("remote-v2-ws-{}", uuid::Uuid::new_v4());
+    {
+        let mut map = crate::persist::paths().lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(ws_id.clone(), temp.0.to_string_lossy().to_string());
+    }
+    let _ws_guard = RegisterWorkspacePathGuard(ws_id);
+
+    std::fs::create_dir_all(temp.0.join("odd").join("tasks")).unwrap();
+    std::fs::write(
+        temp.0.join("odd").join("tasks").join("demo.md"),
+        "# Demo ODD\n\nStatus: in_progress\nModule: core\n\n## Tasks\n\n- [ ] **T1**: Do thing\n",
+    )
+    .unwrap();
+    let ctx = make_rpc_test_ctx();
+    let cwd_str = temp.0.to_string_lossy().to_string();
+
+    let outside_err = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "roadmap.snapshot",
+        json!({ "cwd": outside.0.to_string_lossy().to_string() }),
+    )
+    .await;
+    assert!(outside_err.is_err());
+    assert_eq!(outside_err.unwrap_err().code, "invalid_params");
+
+    let compact = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "roadmap.snapshot",
+        json!({ "cwd": cwd_str }),
+    )
+    .await
+    .expect("roadmap.snapshot default should succeed");
+    assert_eq!(compact["includeOdds"], json!(false));
+    if let Some(mods) = compact["modules"].as_array() {
+        for m in mods {
+            assert_eq!(m["linkedOdds"], json!([]));
+        }
+    }
+
+    let full = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "roadmap.snapshot",
+        json!({ "cwd": temp.0.to_string_lossy().to_string(), "includeOdds": true }),
+    )
+    .await
+    .expect("roadmap.snapshot includeOdds=true should succeed");
+    assert_eq!(full["includeOdds"], json!(true));
+
+    let mem_ctx = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "project_memory.context",
+        json!({ "cwd": temp.0.to_string_lossy().to_string(), "maxChars": 999999 }),
+    )
+    .await
+    .expect("project_memory.context should succeed");
+    assert!(mem_ctx.get("projectKey").is_some());
+    assert!(mem_ctx.get("markdown").is_some());
+
+    let mem_search = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "project_memory.search",
+        json!({ "cwd": temp.0.to_string_lossy().to_string(), "query": "demo", "limit": 200 }),
+    )
+    .await
+    .expect("project_memory.search should succeed");
+    assert!(mem_search.get("observations").is_some());
+}
+
+#[tokio::test]
+async fn v2_thread_summary_changed_files_mark_read_and_fast_load() {
+    let tid = format!("remote-v2-thread-{}", uuid::Uuid::new_v4());
+    let _cleanup = RemoveThreadGuard(Some(tid.clone()));
+    let thread_json = json!({
+        "id": tid,
+        "title": "Fast Load V2",
+        "revision": "rev-v2-1",
+        "status": "idle",
+        "unread": true,
+        "provider": "antigravity",
+        "items": [
+            { "id": "i1", "kind": "user", "text": "hello" },
+            { "id": "i2", "kind": "assistant", "text": "working" },
+            {
+                "id": "i3",
+                "kind": "diff",
+                "filePath": "src/app.ts",
+                "diff": "diff --git a/src/app.ts b/src/app.ts\n+const a = 1;\n-const a = 0;\n"
+            }
+        ],
+        "subagentRuns": [
+            {
+                "subagentId": "sub-1",
+                "status": "finished",
+                "changedFilesSummary": {
+                    "filesCount": 1,
+                    "addedLines": 2,
+                    "removedLines": 1,
+                    "paths": ["src/sub.ts"],
+                    "files": [{ "path": "src/sub.ts", "additions": 2, "deletions": 1 }]
+                }
+            }
+        ],
+        "createdAtUnixMs": 1000,
+        "updatedAtUnixMs": 2000
+    });
+    {
+        let mut threads = crate::persist::threads().lock().unwrap();
+        threads.push(thread_json.clone());
+    }
+
+    let summary = crate::chat::summary_of(&thread_json).expect("summary_of should succeed");
+    assert!(
+        summary.get("changedFilesSummary").is_some_and(|v| !v.is_null()),
+        "summary_of must include aggregated changedFilesSummary: {summary}"
+    );
+    assert!(summary["changedFilesSummary"]["filesCount"].as_u64().unwrap_or(0) >= 1);
+
+    let ctx = make_rpc_test_ctx();
+    let mut rx = ctx.events.subscribe_events();
+
+    let fast = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "thread.load",
+        json!({ "threadId": tid, "tailItems": 1, "includeSubagentFiles": false }),
+    )
+    .await
+    .expect("thread.load fast should succeed");
+    assert_eq!(fast["truncated"], json!(true));
+    assert_eq!(fast["totalItems"], json!(3));
+    assert_eq!(fast["items"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(fast["items"][0]["id"], json!("i3"));
+    assert!(fast["subagentRuns"][0]["changedFilesSummary"].get("files").is_none());
+    assert_eq!(
+        fast["subagentRuns"][0]["changedFilesSummary"]["filesCount"],
+        json!(1)
+    );
+
+    let full = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "thread.load",
+        json!({ "threadId": tid }),
+    )
+    .await
+    .expect("thread.load full should succeed");
+    assert_eq!(full["truncated"], json!(false));
+    assert_eq!(full["totalItems"], json!(3));
+    assert_eq!(full["items"].as_array().map(|a| a.len()), Some(3));
+    assert!(full["subagentRuns"][0]["changedFilesSummary"].get("files").is_some());
+
+    let mark_res = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "thread.mark_read",
+        json!({ "threadId": tid }),
+    )
+    .await
+    .expect("thread.mark_read should succeed");
+    assert_eq!(mark_res["ok"], json!(true));
+    assert_eq!(mark_res["unread"], json!(false));
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+        .await
+        .expect("event timeout")
+        .expect("broadcast recv");
+    assert_eq!(ev.event, "thread.summary_updated");
+    assert_eq!(ev.payload["threadId"], json!(tid));
+}
+
+#[tokio::test]
+async fn v2_voice_proactive_resolve_and_realtime_rpcs() {
+    let ctx = make_rpc_test_ctx();
+    let forbidden = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "voice.proactive.resolve",
+        json!({ "operation": "accept_campaign_slice", "sliceId": "s1" }),
+    )
+    .await;
+    assert!(forbidden.is_err());
+    assert_eq!(forbidden.unwrap_err().code, "invalid_params");
+
+    let unconfirmed = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "voice.proactive.resolve",
+        json!({ "operation": "approve_campaign_proposal", "sliceId": "s1" }),
+    )
+    .await;
+    assert!(unconfirmed.is_err());
+    assert_eq!(unconfirmed.unwrap_err().code, "invalid_params");
+
+    let send_text = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "voice.realtime.send_text",
+        json!({ "text": "hello" }),
+    )
+    .await
+    .expect("voice.realtime.send_text should return structured response");
+    assert_eq!(send_text["ok"], json!(false));
+
+    let tool_res = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "voice.realtime.tool_result",
+        json!({ "callId": "call-1", "outputJson": "{}" }),
+    )
+    .await
+    .expect("voice.realtime.tool_result should return structured response");
+    assert_eq!(tool_res["ok"], json!(false));
 }

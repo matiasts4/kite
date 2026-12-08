@@ -45,6 +45,7 @@ pub fn now_unix_secs() -> i64 {
 pub struct ContextStore {
     conn: Arc<Mutex<Connection>>,
     path: Option<PathBuf>,
+    on_savings_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 impl ContextStore {
@@ -61,6 +62,7 @@ impl ContextStore {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: Some(path_ref.to_path_buf()),
+            on_savings_hook: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -76,7 +78,31 @@ impl ContextStore {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: None,
+            on_savings_hook: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Register (or clear) a thread-safe callback invoked after savings/cost mutations commit.
+    pub fn set_on_savings_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let mut guard = self
+            .on_savings_hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = hook;
+    }
+
+    /// Invoke the registered post-mutation savings hook (if any) outside any mutex lock.
+    pub fn notify_savings_recorded(&self) {
+        let hook = {
+            let guard = self
+                .on_savings_hook
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.clone()
+        };
+        if let Some(cb) = hook {
+            cb();
+        }
     }
 
     pub fn db_path(&self) -> Option<&Path> {

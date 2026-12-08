@@ -1028,15 +1028,12 @@ pub fn launch_provider(
             is_attached_workspace,
             &disabled_plugin_ids,
         );
-        let shared_project_memory = if profile_id.is_none()
-            && is_attached_workspace
-            && !crate::plugins::is_plugin_disabled(&disabled_plugin_ids, "kite-ctx")
-            && std::env::var("KITE_CTX_DISABLED").ok().as_deref() != Some("1")
-        {
-            crate::chat::recipe::render_shared_project_memory_block(&cwd, 1000)
-        } else {
-            None
-        };
+        let shared_project_memory =
+            if should_inject_shared_project_memory(is_attached_workspace, &disabled_plugin_ids) {
+                crate::chat::recipe::render_shared_project_memory_block(&cwd, 1000)
+            } else {
+                None
+            };
         let compiled_instructions = merge_instructions_with_plugin_context(
             merge_instructions_with_plugin_context(
                 merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
@@ -1784,6 +1781,15 @@ pub fn format_instruction_envelope(instructions: &str, prompt: &str) -> String {
         "--- Agent Instructions & Context ---\n{}\n--- End Agent Instructions ---\n\n{}",
         trimmed, prompt
     )
+}
+
+pub(crate) fn should_inject_shared_project_memory(
+    is_attached_workspace: bool,
+    disabled_plugin_ids: &[String],
+) -> bool {
+    is_attached_workspace
+        && !crate::plugins::is_plugin_disabled(disabled_plugin_ids, "kite-ctx")
+        && std::env::var("KITE_CTX_DISABLED").ok().as_deref() != Some("1")
 }
 
 fn build_turn0_workspace_snapshot(
@@ -3192,5 +3198,30 @@ mod tests {
             prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, Some(&fp2), "All good?"),
             "All good?"
         );
+    }
+
+    #[test]
+    fn shared_project_memory_applies_to_workspace_bound_autonomous_profiles() {
+        let _guard = crate::context_monitor::ctx_db_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("KITE_CTX_DISABLED").ok();
+        std::env::remove_var("KITE_CTX_DISABLED");
+
+        assert!(should_inject_shared_project_memory(true, &[]));
+        assert!(!should_inject_shared_project_memory(false, &[]));
+        assert!(!should_inject_shared_project_memory(
+            true,
+            &["kite-ctx".to_string()],
+        ));
+
+        std::env::set_var("KITE_CTX_DISABLED", "1");
+        assert!(!should_inject_shared_project_memory(true, &[]));
+
+        if let Some(val) = prev {
+            std::env::set_var("KITE_CTX_DISABLED", val);
+        } else {
+            std::env::remove_var("KITE_CTX_DISABLED");
+        }
     }
 }

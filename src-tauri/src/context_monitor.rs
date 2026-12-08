@@ -5,7 +5,8 @@
 //! external HTTP proxies.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kite_ctx::{
@@ -15,6 +16,56 @@ use kite_ctx::{
 use serde_json::{json, Value};
 
 const HOST_SCAN_CACHE_TTL: Duration = Duration::from_secs(30);
+const CONTEXT_MONITOR_EVENT: &str = "kite:context-monitor-updated";
+const CONTEXT_MONITOR_DEBOUNCE: Duration = Duration::from_millis(450);
+
+static DEBOUNCE_DIRTY: AtomicBool = AtomicBool::new(false);
+static DEBOUNCE_EMIT_COUNT: AtomicU64 = AtomicU64::new(0);
+
+fn debounce_signal() -> &'static (Mutex<bool>, Condvar) {
+    static SIGNAL: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+    SIGNAL.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+fn ensure_debounce_worker() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("kite-ctx-monitor-debounce".to_string())
+            .spawn(|| loop {
+                let (lock, cvar) = debounce_signal();
+                let mut wake = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*wake && !DEBOUNCE_DIRTY.load(Ordering::Acquire) {
+                    wake = cvar.wait(wake).unwrap_or_else(|e| e.into_inner());
+                }
+                *wake = false;
+                drop(wake);
+
+                std::thread::sleep(CONTEXT_MONITOR_DEBOUNCE);
+                DEBOUNCE_DIRTY.store(false, Ordering::Release);
+                emit_context_monitor_updated();
+            });
+    });
+}
+
+fn schedule_context_monitor_updated() {
+    ensure_debounce_worker();
+    DEBOUNCE_DIRTY.store(true, Ordering::Release);
+    let (lock, cvar) = debounce_signal();
+    if let Ok(mut wake) = lock.lock() {
+        *wake = true;
+        cvar.notify_one();
+    }
+}
+
+fn emit_context_monitor_updated() {
+    DEBOUNCE_EMIT_COUNT.fetch_add(1, Ordering::SeqCst);
+    let ts = crate::chat::utils::now_ms();
+    if let Some(app) = crate::get_app_handle() {
+        use tauri::Emitter;
+        let _ = app.emit(CONTEXT_MONITOR_EVENT, json!({ "ts": ts }));
+    }
+}
 
 /// Process-wide shared `Arc<ContextEngine>` keyed by the resolved SQLite DB path so
 /// production callers reuse a single pooled engine while isolated tests using `KITE_CTX_DB_PATH`
@@ -34,6 +85,7 @@ pub fn shared_context_engine() -> Result<Arc<ContextEngine>, String> {
         ContextEngine::open(&target_path)
             .map_err(|e| format!("failed to open kite-ctx store: {e}"))?,
     );
+    opened.set_on_savings_hook(Some(Arc::new(schedule_context_monitor_updated)));
     if let Ok(mut guard) = lock.lock() {
         *guard = Some((target_path, Arc::clone(&opened)));
     }
@@ -116,12 +168,29 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
             snapshot.discovery = discovery;
             snapshot.audit = audit;
             snapshot.benchmark = benchmark;
-            serde_json::to_value(snapshot).unwrap_or_else(|err| {
-                json!({
+            let android_cost = engine
+                .browser_cost()
+                .summary_for_origin_prefix(
+                    "android://",
+                    snapshot.active_session_id.as_deref(),
+                    20,
+                )
+                .ok();
+            match serde_json::to_value(snapshot) {
+                Ok(mut val) => {
+                    if let (Some(obj), Some(android_summary)) = (val.as_object_mut(), android_cost)
+                    {
+                        if let Ok(android_val) = serde_json::to_value(android_summary) {
+                            obj.insert("android_cost".to_string(), android_val);
+                        }
+                    }
+                    val
+                }
+                Err(err) => json!({
                     "ok": false,
                     "error": format!("serialize_failed: {err}")
-                })
-            })
+                }),
+            }
         }
         Err(err) => json!({
             "ok": false,
@@ -131,14 +200,28 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
 }
 
 #[tauri::command]
-pub fn fetch_context_monitor() -> Value {
-    build_context_monitor_payload(false)
+pub async fn fetch_context_monitor() -> Value {
+    tauri::async_runtime::spawn_blocking(|| build_context_monitor_payload(false))
+        .await
+        .unwrap_or_else(|err| {
+            json!({
+                "ok": false,
+                "error": format!("context_monitor_join_failed: {err}")
+            })
+        })
 }
 
 #[tauri::command]
-pub fn refresh_context_monitor() -> Value {
+pub async fn refresh_context_monitor() -> Value {
     invalidate_scan_cache();
-    build_context_monitor_payload(true)
+    tauri::async_runtime::spawn_blocking(|| build_context_monitor_payload(true))
+        .await
+        .unwrap_or_else(|err| {
+            json!({
+                "ok": false,
+                "error": format!("context_monitor_join_failed: {err}")
+            })
+        })
 }
 
 #[tauri::command]
@@ -155,7 +238,10 @@ pub fn reset_context_monitor() -> Value {
     };
 
     match engine.ledger().reset() {
-        Ok(()) => json!({ "ok": true }),
+        Ok(()) => {
+            schedule_context_monitor_updated();
+            json!({ "ok": true })
+        }
         Err(err) => json!({
             "ok": false,
             "error": format!("reset_failed: {err}")
@@ -295,11 +381,14 @@ pub fn save_model_pricing(request: Option<Value>) -> Value {
     };
 
     match engine.browser_cost().summary(None, 20) {
-        Ok(summary) => json!({
-            "ok": true,
-            "saved": saved,
-            "summary": summary
-        }),
+        Ok(summary) => {
+            schedule_context_monitor_updated();
+            json!({
+                "ok": true,
+                "saved": saved,
+                "summary": summary
+            })
+        }
         Err(err) => json!({
             "ok": false,
             "error": format!("browser_cost_failed: {err}")
@@ -372,19 +461,21 @@ mod tests {
             })
             .unwrap();
 
-        let payload = fetch_context_monitor();
+        let payload = tauri::async_runtime::block_on(fetch_context_monitor());
         assert_eq!(payload["ok"], true);
         assert_eq!(payload["lifetime"]["tokens_saved"], 1800);
         assert_eq!(payload["session"]["requests"], 1);
         assert_eq!(payload["agents"][0]["agent"], "Orion");
+        assert!(payload["android_cost"].is_object());
 
-        let refreshed = refresh_context_monitor();
+        let refreshed = tauri::async_runtime::block_on(refresh_context_monitor());
         assert_eq!(refreshed["ok"], true);
         assert!(refreshed["audit"].is_object());
+        assert!(refreshed["android_cost"].is_object());
 
         let reset = reset_context_monitor();
         assert_eq!(reset["ok"], true);
-        let after = fetch_context_monitor();
+        let after = tauri::async_runtime::block_on(fetch_context_monitor());
         assert_eq!(after["lifetime"]["requests"], 0);
 
         if let Some(val) = prev {
@@ -437,6 +528,67 @@ mod tests {
         assert_eq!(updated["ok"], true);
         assert_eq!(updated["saved"]["modelPattern"], "flash");
         assert_eq!(updated["saved"]["imageTokensPerShot"], 900);
+
+        if let Some(val) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, val);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+    }
+
+    #[test]
+    fn includes_android_cost_and_debounces_savings_hook() {
+        let _guard = env_lock().lock().unwrap();
+        let dir = TestDir::new("ctx_android_debounce");
+        let db = dir.path().join("android_debounce.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let before_emits = DEBOUNCE_EMIT_COUNT.load(Ordering::SeqCst);
+        let engine = shared_context_engine().unwrap();
+        engine
+            .browser_cost()
+            .record_op(&kite_ctx::BrowserCostOpInput {
+                session_id: "and-1".to_string(),
+                thread_id: Some("t-and".to_string()),
+                agent: "android".to_string(),
+                provider: "google".to_string(),
+                model: "gemini-2.5-flash".to_string(),
+                origin: "android://com.example.app".to_string(),
+                op_kind: "layout".to_string(),
+                raw_tokens: 3000,
+                delivered_tokens: 300,
+                is_ax_diff: true,
+                ..Default::default()
+            })
+            .unwrap();
+        engine
+            .ledger()
+            .record(&LedgerEventInput {
+                session_id: "and-1".to_string(),
+                agent: "android".to_string(),
+                provider: "google".to_string(),
+                model: "gemini-2.5-flash".to_string(),
+                category: "android".to_string(),
+                command_or_tool: "android:layout_diff".to_string(),
+                raw_tokens: 3000,
+                compressed_tokens: 300,
+                cache_hit: true,
+                overhead_ms: 3,
+            })
+            .unwrap();
+
+        let payload = tauri::async_runtime::block_on(fetch_context_monitor());
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["android_cost"]["session"]["rawTokens"], 3000);
+        assert_eq!(payload["android_cost"]["session"]["deliveredTokens"], 300);
+
+        std::thread::sleep(Duration::from_millis(650));
+        let after_emits = DEBOUNCE_EMIT_COUNT.load(Ordering::SeqCst);
+        assert!(
+            after_emits > before_emits,
+            "debounced savings hook should emit after burst (before={before_emits}, after={after_emits})"
+        );
 
         if let Some(val) = prev {
             std::env::set_var(kite_ctx::ENV_DB_PATH, val);

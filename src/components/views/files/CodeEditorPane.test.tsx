@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { CodeEditorPane, type OpenFileTab } from './CodeEditorPane';
 import { rebindOpenFileTabAfterRename } from '../FilesView';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 function makeTextTab(overrides: Partial<OpenFileTab> = {}): OpenFileTab {
   return {
@@ -18,6 +19,14 @@ function makeTextTab(overrides: Partial<OpenFileTab> = {}): OpenFileTab {
 }
 
 describe('CodeEditorPane unified header & media integration', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders a single unified header row with breadcrumbs, metadata, and actions', () => {
     const onReveal = vi.fn();
     const onOpenDefault = vi.fn();
@@ -236,5 +245,62 @@ describe('CodeEditorPane unified header & media integration', () => {
     expect(rebound.mediaInfo?.src).toContain('new-entry');
     expect(rebound.mediaInfo?.src).toContain('intro.mp4');
     expect(rebound.mediaInfo?.src).not.toContain('old-entry');
+  });
+
+  it('updates header metadata, copy path tooltip, and action labels live when switching between en and es', () => {
+    const tab = makeTextTab();
+    render(
+      <CodeEditorPane
+        openFiles={[tab]}
+        activeFileId={tab.entryId}
+        activeTab={tab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+        onRevealInExplorer={vi.fn()}
+        onOpenInDefaultApp={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('3 lines');
+    expect(screen.getByRole('button', { name: 'Copy relative path' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('3 líneas');
+    expect(screen.getByRole('button', { name: 'Copiar ruta relativa' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Editar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mostrar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar ruta relativa' }));
+    expect(screen.getByRole('button', { name: 'Copiar ruta relativa' })).toHaveAttribute(
+      'title',
+      'Ruta copiada'
+    );
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('3 lines');
+    expect(screen.getByRole('button', { name: 'Copy relative path' })).toHaveAttribute(
+      'title',
+      'Copied path'
+    );
   });
 });

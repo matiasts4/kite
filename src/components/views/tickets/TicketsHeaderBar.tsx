@@ -19,6 +19,11 @@ import {
 } from './ticketIcons';
 import { StateGlyph } from './TicketCard';
 import { TicketIssue, TicketState, COLUMNS } from './types';
+import { useMessages } from '../../../lib/i18n';
+import {
+  getTicketStateLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface TicketsHeaderBarProps {
   activeView: 'board' | 'list';
@@ -53,6 +58,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
   onRestoreBackup,
   onNewTask,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
@@ -76,34 +82,34 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
     return [
       {
         id: 'all',
-        title: 'All statuses',
+        title: t('ticketsAllStatuses'),
         badge: String(allCount),
       },
       ...COLUMNS.map((col, idx) => ({
         id: col,
-        title: col,
+        title: getTicketStateLabel(col, locale),
         badge: String(filteredIssues.filter((i) => i.state === col).length),
         icon: <StateGlyph state={col} />,
         ruleBefore: idx === 0,
       })),
     ];
-  }, [filteredIssues]);
+  }, [filteredIssues, locale, t]);
 
   return (
     <header className="tickets-header">
-      <nav aria-label="Breadcrumb" className="tickets-crumb">
+      <nav aria-label={t('ticketsBreadcrumbAria')} className="tickets-crumb">
         <span className="tickets-crumb__root">Kite</span>
         <ChevronRightGlyph className="tickets-crumb__chevron" size={12} strokeWidth={2} />
-        <span className="tickets-crumb__current">Tasks</span>
+        <span className="tickets-crumb__current">{t('tasksModuleTitle')}</span>
       </nav>
 
       {activeView === 'list' && !hasSelectedIssue ? (
         <div className="tickets-status">
           <SelectMenu
-            help="Filter tasks by status"
-            label="Status filter"
-            panelDetail="Filter tasks by workflow status"
-            panelTitle="Status"
+            help={t('ticketsStatusFilterHelp')}
+            label={t('ticketsStatusFilterLabel')}
+            panelDetail={t('ticketsStatusFilterPanelDetail')}
+            panelTitle={t('ticketsStatusLabel')}
             rows={statusFilterRows}
             triggerIcon={
               statusFilter === 'all' ? (
@@ -117,9 +123,12 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                 ? String(filteredIssues.length)
                 : String(filteredIssues.filter((i) => i.state === statusFilter).length)
             }
-            triggerLabel={`Status: ${
-              statusFilter === 'all' ? 'All statuses' : statusFilter
-            }`}
+            triggerLabel={t('ticketsStatusTrigger', {
+              status:
+                statusFilter === 'all'
+                  ? t('ticketsAllStatuses')
+                  : getTicketStateLabel(statusFilter, locale),
+            })}
             value={statusFilter}
             variant="toolbar"
             onSelect={(id) =>
@@ -138,8 +147,8 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
             <SearchGlyph size={13} strokeWidth={1.8} />
             <input
               ref={searchInputRef}
-              aria-label="Search tasks"
-              placeholder="Search tasks"
+              aria-label={t('ticketsSearchAria')}
+              placeholder={t('ticketsSearchPlaceholder')}
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
               onKeyDown={(e) => {
@@ -157,8 +166,8 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                 onSearchQueryChange('');
                 setIsSearchOpen(false);
               }}
-              title="Close search"
-              aria-label="Close search"
+              title={t('ticketsCloseSearch')}
+              aria-label={t('ticketsCloseSearch')}
             >
               <CloseGlyph size={12} />
             </button>
@@ -168,8 +177,8 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
             type="button"
             className="chrome-button"
             onClick={() => setIsSearchOpen(true)}
-            title="Search tasks"
-            aria-label="Search"
+            title={t('ticketsSearchPlaceholder')}
+            aria-label={t('ticketsSearchOpenAria')}
           >
             <SearchGlyph size={14} />
           </button>
@@ -183,8 +192,8 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
           aria-expanded={isMenuOpen}
           aria-haspopup="menu"
           onClick={() => setIsMenuOpen((v) => !v)}
-          title="More"
-          aria-label="More"
+          title={t('ticketsMore')}
+          aria-label={t('ticketsMore')}
         >
           <MoreHorizontalGlyph size={14} />
         </button>
@@ -199,7 +208,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
               />
               <div
                 role="menu"
-                aria-label="More"
+                aria-label={t('ticketsMore')}
                 className="ui-menu scroll-quiet"
                 style={(() => {
                   const rect = menuButtonRef.current?.getBoundingClientRect();
@@ -229,7 +238,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                   </span>
                   <span className="ui-menu__label">
                     <span className="ui-menu__row-title">
-                      {activeView === 'board' ? 'View as list' : 'View as board'}
+                      {activeView === 'board' ? t('ticketsViewAsList') : t('ticketsViewAsBoard')}
                     </span>
                   </span>
                 </div>
@@ -248,7 +257,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                   </span>
                   <span className="ui-menu__label">
                     <span className="ui-menu__row-title">
-                      {showArchived ? 'Hide archived' : 'Show archived'}
+                      {showArchived ? t('ticketsHideArchived') : t('ticketsShowArchived')}
                     </span>
                   </span>
                 </div>
@@ -269,7 +278,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                     <TagGlyph size={14} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Labels & projects…</span>
+                    <span className="ui-menu__row-title">{t('ticketsLabelsProjectsMenu')}</span>
                   </span>
                 </div>
 
@@ -286,7 +295,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                     <PlugGlyph size={14} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Connect MCP…</span>
+                    <span className="ui-menu__row-title">{t('ticketsConnectMcpMenu')}</span>
                   </span>
                 </div>
 
@@ -306,7 +315,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
                     <RotateCcwClockGlyph size={14} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Restore backup…</span>
+                    <span className="ui-menu__row-title">{t('ticketsRestoreBackupMenu')}</span>
                   </span>
                 </div>
               </div>
@@ -323,7 +332,7 @@ export const TicketsHeaderBar: React.FC<TicketsHeaderBarProps> = ({
           <span className="action-button__icon">
             <PlusGlyph size={14} />
           </span>
-          <span>New task</span>
+          <span>{t('ticketsNewTask')}</span>
         </button>
       </div>
     </header>

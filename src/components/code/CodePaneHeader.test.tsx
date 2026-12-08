@@ -1,10 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CodePaneHeader } from './CodePaneHeader';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import type { PaneOccupant, PaneOccupantTerminal } from './types';
 
 describe('CodePaneHeader - Behavioral Tests', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   const terminalOccupant: PaneOccupant = {
     kind: 'terminal',
     sessionId: 'session-1',
@@ -642,5 +650,59 @@ describe('CodePaneHeader - Behavioral Tests', () => {
       />
     );
     expect(screen.queryByTestId('pane-account-pill')).toBeNull();
+  });
+
+  it('switches header tooltips, aria-labels, and menu labels live between en and es', () => {
+    render(
+      <CodePaneHeader
+        nodeId="leaf-1"
+        occupant={terminalOccupant}
+        displayName="Terminal 1"
+        workspaceName="Core App"
+        canSwap={true}
+        isFullscreen={false}
+        isMenuOpen={true}
+        paneMenuKind="actions"
+        renamingLeafId={null}
+        renameValue=""
+        availableEngines={[]}
+        onOpenMenu={vi.fn()}
+        onCloseMenu={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+        onClosePane={vi.fn()}
+        onSplit={vi.fn()}
+        onSwap={vi.fn()}
+        onExtractToTab={vi.fn()}
+        onEqualize={vi.fn()}
+        onStartRename={vi.fn()}
+        onChangeRename={vi.fn()}
+        onCommitRename={vi.fn()}
+        onCancelRename={vi.fn()}
+        onLaunchTerminal={vi.fn()}
+        onLaunchAgent={vi.fn()}
+        onNewTab={vi.fn()}
+        onNewSession={vi.fn()}
+        onPointerDownHeader={vi.fn()}
+        onTerminalCommand={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Terminal 1 pane actions' })).toBeInTheDocument();
+    expect(screen.getByText('Split Right')).toBeInTheDocument();
+    expect(screen.getByText('Close Pane')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Acciones del panel Terminal 1' })).toBeInTheDocument();
+    expect(screen.getByText('Dividir a la derecha')).toBeInTheDocument();
+    expect(screen.getByText('Cerrar panel')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Split Right')).toBeInTheDocument();
   });
 });

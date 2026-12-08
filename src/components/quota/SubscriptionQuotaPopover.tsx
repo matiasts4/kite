@@ -19,6 +19,8 @@ import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { ArrowRightIcon } from '../titlebar/TopbarPopoverIcons';
 import { QuotaPopoverHeader } from './popover/QuotaPopoverHeader';
 import { QuotaPopoverContent } from './popover/QuotaPopoverContent';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import '../titlebar/topbar-popovers.css';
 import './quota-popover.css';
 
@@ -47,6 +49,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
   anchorRect,
   phase = 'in',
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
   const accountsDropdownRef = useRef<HTMLDivElement>(null);
   const [isAccountsExpanded, setIsAccountsExpanded] = useState(false);
@@ -201,7 +204,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
       {...surfaceMotion('popover', { exitMs: MOTION_EXIT_MS })}
       ref={popoverRef}
       role="dialog"
-      aria-label="AI subscription quotas"
+      aria-label={t('aiSubscriptionQuotas')}
       className="tp-popover subscription-quota-popover"
       style={{
         top: `${position.top}px`,
@@ -272,7 +275,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
             type="button"
             role="switch"
             aria-checked={prefs.autoDetectActive}
-            aria-label="Auto-detect active agent"
+            aria-label={t('autoDetectActiveAgent')}
             className="ui-switch"
             onClick={() => {
               saveQuotaPreferences({ autoDetectActive: !prefs.autoDetectActive });
@@ -280,7 +283,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
           >
             <span aria-hidden="true" className="ui-switch__knob" />
           </button>
-          <span>Auto-detect</span>
+          <span>{t('autoDetectLabel')}</span>
         </div>
 
         {onOpenTokenUsage && (
@@ -292,7 +295,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
               onOpenTokenUsage();
             }}
           >
-            <span>Token heatmap</span>
+            <span>{t('tokenHeatmap')}</span>
             <ArrowRightIcon size={11} />
           </button>
         )}

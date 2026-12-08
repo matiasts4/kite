@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import type { PaneDropEdge } from './treeUtils';
 import { calculateDropZone, type PaneRect, DRAG_ACTIVATION_THRESHOLD_PX } from './paneDragUtils';
 import { GripDotsIcon } from './codeIcons';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 
 export interface PaneDragOverlayProps {
   sourceLeafId: string;
@@ -14,12 +16,14 @@ export interface PaneDragOverlayProps {
 
 export const PaneDragOverlay: React.FC<PaneDragOverlayProps> = ({
   sourceLeafId,
-  sourceTitle = 'Terminal',
+  sourceTitle,
   initialPointerX,
   initialPointerY,
   onDrop,
   onCancel,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
+  const resolvedSourceTitle = sourceTitle ?? t('terminalLabel');
   const [isDragging, setIsDragging] = useState(false);
   const [currentPos, setCurrentPos] = useState({ x: initialPointerX, y: initialPointerY });
   const [dropTarget, setDropTarget] = useState<{
@@ -169,8 +173,14 @@ export const PaneDragOverlay: React.FC<PaneDragOverlayProps> = ({
             }}
           >
             {dropTarget.edge === null
-              ? 'Swap Panes'
-              : `Split ${dropTarget.edge.toUpperCase()}`}
+              ? t('swapPanes')
+              : dropTarget.edge === 'left'
+              ? t('splitEdgeLeft')
+              : dropTarget.edge === 'right'
+              ? t('splitEdgeRight')
+              : dropTarget.edge === 'top'
+              ? t('splitEdgeTop')
+              : t('splitEdgeBottom')}
           </div>
         </div>
       )}
@@ -201,7 +211,7 @@ export const PaneDragOverlay: React.FC<PaneDragOverlayProps> = ({
         }}
       >
         <GripDotsIcon size={12} style={{ color: 'var(--accent, #6366f1)' }} />
-        <span>{sourceTitle}</span>
+        <span>{resolvedSourceTitle}</span>
       </div>
     </div>
   );

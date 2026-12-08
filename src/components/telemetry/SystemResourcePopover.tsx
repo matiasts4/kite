@@ -30,6 +30,8 @@ import {
 } from '../titlebar/TopbarPopoverIcons';
 import '../titlebar/topbar-popovers.css';
 import './telemetry-popover.css';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface SystemResourcePopoverProps {
   snapshot: SystemMetricsSnapshot;
@@ -62,6 +64,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
   anchorRect,
   phase = 'in',
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<ResourceTab>('overview');
   const [uiFps, setUiFps] = useState<number>(60);
@@ -196,9 +199,9 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
 
   const intervals: Array<2000 | 3000 | 5000 | 10000> = [2000, 3000, 5000, 10000];
   const badgeModes: Array<{ id: BadgeMetricDisplayMode; label: string }> = [
-    { id: 'ram_only', label: 'RAM Only' },
-    { id: 'ram_and_cpu', label: 'RAM + CPU' },
-    { id: 'ram_percent', label: 'System %' },
+    { id: 'ram_only', label: t('badgeModeRamOnly') },
+    { id: 'ram_and_cpu', label: t('badgeModeRamAndCpu') },
+    { id: 'ram_percent', label: t('badgeModeSystemPct') },
   ];
 
   const breakdownItems = snapshot.runtime.breakdown.map((group) => {
@@ -218,7 +221,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
       {...surfaceMotion('popover', { exitMs: MOTION_EXIT_MS })}
       ref={popoverRef}
       role="dialog"
-      aria-label="System and Application Resource Monitor"
+      aria-label={t('telemetryDialogAria')}
       className="tp-popover tp-popover--opaque system-resource-popover"
       style={{
         top: `${position.top}px`,
@@ -246,7 +249,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
           </div>
           <div className="tp-popover__title-group">
             <div className="tp-popover__title-row">
-              <h3 className="tp-popover__title">Resource Monitor</h3>
+              <h3 className="tp-popover__title">{t('resourceMonitorTitle')}</h3>
               <span
                 className="tm-pressure-pill"
                 style={{
@@ -260,8 +263,11 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
               </span>
             </div>
             <div className="tp-popover__subtitle">
-              PID {snapshot.pid} · Uptime {formatUptime(snapshot.uptimeSeconds)} · IPC{' '}
-              {snapshot.ipcLatencyMs}ms
+              {t('telemetryHeaderMeta', {
+                pid: snapshot.pid,
+                uptime: formatUptime(snapshot.uptimeSeconds),
+                latency: snapshot.ipcLatencyMs,
+              })}
             </div>
           </div>
         </div>
@@ -272,8 +278,8 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
             type="button"
             className="tp-icon-btn"
             onClick={onRefresh}
-            title="Refresh metrics now"
-            aria-label="Refresh metrics now"
+            title={t('refreshMetricsNow')}
+            aria-label={t('refreshMetricsNow')}
           >
             <RefreshIcon size={13} className={isRefreshing ? 'tp-spin' : undefined} />
           </button>
@@ -282,8 +288,8 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
             type="button"
             className="tp-icon-btn"
             onClick={onClose}
-            title="Close"
-            aria-label="Close resource monitor"
+            title={t('close')}
+            aria-label={t('closeResourceMonitor')}
           >
             <CloseIcon size={14} />
           </button>
@@ -294,16 +300,16 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
       <div className="tm-tabs-wrap">
         <div
           role="tablist"
-          aria-label="Resource categories"
+          aria-label={t('resourceCategoriesAria')}
           className="tp-segmented tm-tabs"
         >
           {(
             [
-              { id: 'overview', label: 'Overview' },
-              { id: 'memory', label: 'RAM' },
-              { id: 'cpu', label: 'CPU' },
-              { id: 'disk', label: 'Disk' },
-              { id: 'context', label: 'Context' },
+              { id: 'overview', label: t('tabOverview') },
+              { id: 'memory', label: t('tabRam') },
+              { id: 'cpu', label: t('tabCpu') },
+              { id: 'disk', label: t('tabDisk') },
+              { id: 'context', label: t('tabContext') },
             ] as const
           ).map((tab) => {
             const isSelected = activeTab === tab.id;
@@ -344,23 +350,25 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
                   label={`${Math.round(snapshot.memory.systemUsagePercent)}%`}
                 />
                 <div>
-                  <div className="tm-hero-kicker">App Total RAM</div>
+                  <div className="tm-hero-kicker">{t('appTotalRam')}</div>
                   <div className="tm-hero-value">
                     {formatBytes(snapshot.memory.appTotalBytes)}
                   </div>
                   <div className="tm-hero-sub">
-                    {snapshot.memory.appShareOfSystemPercent}% of{' '}
-                    {formatBytes(snapshot.memory.systemTotalBytes, 0)} system RAM
+                    {t('pctOfSystemRam', {
+                      pct: snapshot.memory.appShareOfSystemPercent,
+                      total: formatBytes(snapshot.memory.systemTotalBytes, 0),
+                    })}
                     {snapshot.memory.appPrivateBytes != null && (
                       <span className="tm-hero-sub--accent">
-                        · {formatBytes(snapshot.memory.appPrivateBytes)} priv.
+                        · {formatBytes(snapshot.memory.appPrivateBytes)} {t('privShort')}
                       </span>
                     )}
                   </div>
                   <div className="tm-hero-sub">
-                    UI + Core: <strong>{formatBytes(snapshot.memory.appCoreBytes)}</strong>
+                    {t('uiPlusCoreColon')} <strong>{formatBytes(snapshot.memory.appCoreBytes)}</strong>
                     {' · '}
-                    Agents:{' '}
+                    {t('agentsColon')}{' '}
                     <strong>
                       {formatBytes(
                         snapshot.memory.appAgentsBytes ?? snapshot.memory.appTerminalsBytes
@@ -387,7 +395,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
                   height={34}
                 />
                 <span className="tm-hero-spark__caption">
-                  Live trend ({history.length} samples)
+                  {t('liveTrendSamples', { count: history.length })}
                 </span>
               </div>
             </div>
@@ -397,9 +405,9 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
               <div className="tm-callout">
                 <InfoCircleIcon size={13} />
                 <div>
-                  <strong>Why does usage vary?</strong> <em>Private Memory</em> is exclusive RAM
-                  reserved by Kite and agents. <em>Working Set</em> counts shared Windows and
-                  Chromium pages per process, shifting when build or test subprocesses spawn.
+                  <strong>{t('whyDoesUsageVary')}</strong> <em>{t('memoryExplainPrivateLabel')}</em>{' '}
+                  {t('memoryExplainPart1')} <em>{t('memoryExplainWorkingSetLabel')}</em>{' '}
+                  {t('memoryExplainPart2')}
                 </div>
               </div>
             )}
@@ -424,7 +432,9 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
                     <div className="tm-breakdown-left">
                       <span className={`tm-dot tm-dot--${group.tone}`} aria-hidden="true" />
                       <span className="tm-breakdown-label">{group.label}</span>
-                      <span className="tm-breakdown-count">({group.processCount} proc)</span>
+                      <span className="tm-breakdown-count">
+                        {t('procCountParens', { count: group.processCount })}
+                      </span>
                     </div>
                     <div className="tm-breakdown-value">
                       {formatBytes(group.memoryBytes)}{' '}
@@ -442,8 +452,9 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
                   onClick={() => setActiveTab('memory')}
                 >
                   <span>
-                    View subprocess breakdown (
-                    {snapshot.runtime.processes?.length || snapshot.runtime.processCount} active)
+                    {t('viewSubprocessBreakdown', {
+                      count: snapshot.runtime.processes?.length || snapshot.runtime.processCount,
+                    })}
                   </span>
                   <span className="tm-nav-row__cta">
                     <ArrowRightIcon size={12} />
@@ -454,7 +465,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
               {/* System Host RAM & JS Heap Spec Sheet */}
               <div className="tm-spec-sheet">
                 <div className="tm-spec-row">
-                  <span className="tm-spec-label">Host Physical RAM:</span>
+                  <span className="tm-spec-label">{t('hostPhysicalRamColon')}</span>
                   <span className="tm-spec-val">
                     {formatBytes(snapshot.memory.systemUsedBytes)} /{' '}
                     {formatBytes(snapshot.memory.systemTotalBytes)} (
@@ -464,7 +475,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
 
                 {snapshot.memory.jsHeapUsedBytes != null && (
                   <div className="tm-spec-row">
-                    <span className="tm-spec-label">JS Heap Memory (V8 UI):</span>
+                    <span className="tm-spec-label">{t('jsHeapMemoryColon')}</span>
                     <span className="tm-spec-val">
                       {formatBytes(snapshot.memory.jsHeapUsedBytes)}
                       {snapshot.memory.jsHeapLimitBytes
@@ -533,7 +544,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
       {/* Footer Controls: Update Frequency & Badge Display Mode */}
       <div className="tm-footer">
         <div className="tm-footer__row">
-          <span className="tm-footer__label">Top bar display:</span>
+          <span className="tm-footer__label">{t('topBarDisplayColon')}</span>
           <div className="tm-footer-seg">
             {badgeModes.map((m) => {
               const active = prefs.badgeMode === m.id;
@@ -552,7 +563,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
         </div>
 
         <div className="tm-footer__row">
-          <span className="tm-footer__label">Refresh interval:</span>
+          <span className="tm-footer__label">{t('refreshIntervalColon')}</span>
           <div className="tm-footer-seg">
             {intervals.map((ms) => {
               const active = prefs.refreshIntervalMs === ms;

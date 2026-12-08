@@ -1,6 +1,8 @@
 import React, { useMemo } from 'react';
 import type { FilesEntry } from '../../../types';
 import type { OpenFileTab } from './CodeEditorPane';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface BreadcrumbSegment {
   name: string;
@@ -37,8 +39,9 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
   onSetActiveFolderPath,
   onToggleFolder,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const breadcrumbSegments: BreadcrumbSegment[] = useMemo(() => {
-    const rootName = workspaceName || (rootEntry ? rootEntry.displayName : 'Workspace');
+    const rootName = workspaceName || (rootEntry ? rootEntry.displayName : t('workspaceFallback'));
     const rootSeg: BreadcrumbSegment = {
       name: rootName,
       path: '',
@@ -71,7 +74,7 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
     }
 
     return segs;
-  }, [workspaceName, rootEntry, activeTab, activeFolderPath, pathToEntryId]);
+  }, [workspaceName, rootEntry, activeTab, activeFolderPath, pathToEntryId, t]);
 
   const handleBreadcrumbClick = (seg: BreadcrumbSegment) => {
     if (seg.isFile && activeTab) {
@@ -95,7 +98,7 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
 
   return (
     <nav
-      aria-label="Breadcrumbs"
+      aria-label={t('breadcrumbsAria')}
       className={inline ? 'files-breadcrumbs files-breadcrumbs--inline' : 'files-breadcrumbs'}
     >
       {breadcrumbSegments.map((seg, idx) => {
@@ -116,7 +119,7 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
               title={seg.path || seg.name}
             >
               {seg.isFile && isModified && (
-                <span className="files-tab-dot" title="Modified" />
+                <span className="files-tab-dot" title={t('modifiedTitle')} />
               )}
               <span className="files-breadcrumb-label">{seg.name}</span>
             </button>

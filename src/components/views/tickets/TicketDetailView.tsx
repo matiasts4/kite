@@ -14,6 +14,13 @@ import { TagGlyph } from './ticketIcons';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ChevronLeftGlyph, ChevronRightGlyph, MoreHorizontalGlyph } from '../../dockIcons';
+import { useMessages } from '../../../lib/i18n';
+import {
+  getExecutionStateLabel,
+  getTicketPriorityLabel,
+  getTicketStateLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 const ODD_PATH_SPLIT_RE = /((?:odd|\.kite)\/tasks\/[a-z0-9._-]+\.md)/g;
 
@@ -73,12 +80,12 @@ export interface TicketDetailViewProps {
   onDispatch?: (issue: TicketIssue) => void;
 }
 
-const PRIORITY_ROWS = [
-  { id: '0', title: 'No priority', priority: 0 },
-  { id: '1', title: 'Urgent', priority: 1 },
-  { id: '2', title: 'High', priority: 2 },
-  { id: '3', title: 'Normal', priority: 3 },
-  { id: '4', title: 'Low', priority: 4 },
+const PRIORITY_ROWS: Array<{ id: string; value: string; priority: number }> = [
+  { id: '0', value: 'No priority', priority: 0 },
+  { id: '1', value: 'Urgent', priority: 1 },
+  { id: '2', value: 'High', priority: 2 },
+  { id: '3', value: 'Normal', priority: 3 },
+  { id: '4', value: 'Low', priority: 4 },
 ];
 
 function getPriorityId(priority: TicketPriority): string {
@@ -95,41 +102,6 @@ function getPriorityId(priority: TicketPriority): string {
       return '4';
     default:
       return '0';
-  }
-}
-
-function getPriorityTitle(priority: TicketPriority): string {
-  const id = getPriorityId(priority);
-  return PRIORITY_ROWS.find((r) => r.id === id)?.title ?? 'No priority';
-}
-
-function getExecutionStateLabel(state: string): string {
-  switch (state) {
-    case 'preparing':
-      return 'Preparing workspace and assignments';
-    case 'queued':
-      return 'Queued';
-    case 'running':
-      return 'Implementation in progress';
-    case 'validating':
-      return 'Independent review in progress';
-    case 'waitingForInput':
-      return 'Waiting for your input — open the agent session';
-    case 'cancelRequested':
-      return 'Stopping — waiting for the agent';
-    case 'succeeded':
-    case 'done':
-      return 'Completed with reported verification';
-    case 'needsReview':
-      return 'Needs review — acceptance evidence is incomplete';
-    case 'failed':
-      return 'Failed — workspace retained';
-    case 'cancelled':
-      return 'Stopped — workspace retained';
-    case 'interrupted':
-      return 'Interrupted when the app closed — resume when ready';
-    default:
-      return state;
   }
 }
 
@@ -203,6 +175,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
   onRestore,
   onDispatch,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [title, setTitle] = useState(issue.title);
   const [description, setDescription] = useState(issue.description || '');
   const [isEditingDescription, setIsEditingDescription] = useState(false);
@@ -216,12 +189,13 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
   const actionsBtnRef = useRef<HTMLButtonElement>(null);
 
   const [comments, setComments] = useState<
-    Array<{ id: string; author: string; text: string; time: string }>
+    Array<{ id: string; author: string; text: string; time: string; isSystemCreated?: boolean; isCurrentUser?: boolean; isJustNow?: boolean }>
   >([
     {
       id: 'c1',
       author: 'Kite',
-      text: `created this task · status ${issue.state}`,
+      text: '',
+      isSystemCreated: true,
       time: new Date(issue.createdAt).toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
@@ -264,7 +238,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
 
   const handlePriorityChange = (newPrioId: string) => {
     const row = PRIORITY_ROWS.find((r) => r.id === newPrioId);
-    const next = row ? row.title : 'Normal';
+    const next = row ? row.value : 'Normal';
     setPriority(next as TicketPriority);
     void onSave('save_issue', { id: issue.id, priority: next });
   };
@@ -297,8 +271,10 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
       {
         id: `c-${Date.now()}`,
         author: 'You',
+        isCurrentUser: true,
         text: commentText.trim(),
         time: 'now',
+        isJustNow: true,
       },
     ]);
     void onSave('save_comment', { issueId: issue.id, body: commentText.trim() });
@@ -348,13 +324,13 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         <header className="ticket-detail__bar">
           <button type="button" className="ticket-detail__back" onClick={onBack}>
             <ChevronLeftGlyph size={14} strokeWidth={2} />
-            Tasks
+            {t('tasksModuleTitle')}
           </button>
           <span className="ticket-detail__crumb">
             <ChevronRightGlyph size={11} strokeWidth={2} />
             <span className="ticket-detail__id">{issue.id}</span>
             {issue.archivedAt ? (
-              <span className="ticket-detail__archived">Archived</span>
+              <span className="ticket-detail__archived">{t('ticketsDetailArchivedBadge')}</span>
             ) : null}
           </span>
           <span className="ticket-row__spacer" />
@@ -365,12 +341,12 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
               className="secondary-button action-button--row"
               disabled={busy}
               onClick={() => onDispatch(issue)}
-              title="Have a saved Agent work on this task in its own branch"
+              title={t('ticketsDetailDispatchTitle')}
             >
               <span className="action-button__icon">
                 <BotGlyph size={12} />
               </span>
-              Dispatch
+              {t('ticketsDispatchButton')}
             </button>
           ) : null}
 
@@ -382,8 +358,8 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
             aria-haspopup="menu"
             disabled={busy}
             onClick={() => setActionsMenuOpen((v) => !v)}
-            title="Task actions"
-            aria-label="Task actions"
+            title={t('ticketsTaskActionsAria')}
+            aria-label={t('ticketsTaskActionsAria')}
           >
             <MoreHorizontalGlyph size={14} />
           </button>
@@ -398,7 +374,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                 />
                 <div
                   role="menu"
-                  aria-label="Task actions"
+                  aria-label={t('ticketsTaskActionsAria')}
                   className="ui-menu scroll-quiet"
                   style={(() => {
                     const rect = actionsBtnRef.current?.getBoundingClientRect();
@@ -423,7 +399,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                         <ArchiveRestoreGlyph size={13} />
                       </span>
                       <span className="ui-menu__label">
-                        <span className="ui-menu__row-title">Restore task</span>
+                        <span className="ui-menu__row-title">{t('ticketsActionRestore')}</span>
                       </span>
                     </div>
                   ) : (
@@ -440,7 +416,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                         <ArchiveGlyph size={13} />
                       </span>
                       <span className="ui-menu__label">
-                        <span className="ui-menu__row-title">Archive task</span>
+                        <span className="ui-menu__row-title">{t('ticketsActionArchive')}</span>
                       </span>
                     </div>
                   )}
@@ -452,11 +428,11 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
 
         <p className="ticket-detail__state">
           <StateGlyph state={state} size={14} />
-          {state}
+          {getTicketStateLabel(state, locale)}
         </p>
 
         <input
-          aria-label="Title"
+          aria-label={t('ticketsTitleLabel')}
           className="ticket-detail__title"
           disabled={busy}
           maxLength={512}
@@ -474,14 +450,14 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         />
 
         {(issue.oddPath || issue.sourceAgent || parsedThread) ? (
-          <div aria-label="Traceability" className="ticket-traceability">
+          <div aria-label={t('ticketsDetailTraceabilityAria')} className="ticket-traceability">
             {issue.oddPath ? (
               <span className="ticket-traceability__item">
                 <span className="ticket-traceability__label">ODD</span>
                 <button
                   type="button"
                   className="ticket-traceability__btn ticket-traceability__btn--path"
-                  title={`Open ${issue.oddPath} in RightDock Files`}
+                  title={t('ticketsDetailOpenOddTitle', { path: issue.oddPath })}
                   onClick={() => openFileInRightDock({ candidate: issue.oddPath! })}
                 >
                   <span className="ticket-traceability__btn-text">{issue.oddPath}</span>
@@ -491,19 +467,19 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
 
             {issue.sourceAgent ? (
               <span className="ticket-traceability__item">
-                <span className="ticket-traceability__label">Agent</span>
+                <span className="ticket-traceability__label">{t('ticketsAgentLabel')}</span>
                 <span className="ticket-traceability__badge">{issue.sourceAgent}</span>
               </span>
             ) : null}
 
             {parsedThread ? (
               <span className="ticket-traceability__item">
-                <span className="ticket-traceability__label">Thread</span>
+                <span className="ticket-traceability__label">{t('ticketsDetailThreadLabel')}</span>
                 {parsedThread.isKiteThread ? (
                   <button
                     type="button"
                     className="ticket-traceability__btn"
-                    title={`Open thread ${parsedThread.threadId}`}
+                    title={t('ticketsDetailOpenThreadTitle', { threadId: parsedThread.threadId })}
                     onClick={() => {
                       window.dispatchEvent(new CustomEvent('kite:navigate-mode', { detail: 'chat' }));
                       window.dispatchEvent(
@@ -513,7 +489,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                       );
                     }}
                   >
-                    Open thread
+                    {t('ticketsDetailOpenThread')}
                   </button>
                 ) : (
                   <>
@@ -525,7 +501,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                       className="ticket-traceability__btn"
                       onClick={() => void handleCopySourceThread(parsedThread.raw)}
                     >
-                      {copiedThread ? 'Copied' : 'Copy'}
+                      {copiedThread ? t('commonCopied') : t('commonCopy')}
                     </button>
                   </>
                 )}
@@ -534,11 +510,11 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
           </div>
         ) : null}
 
-        <section aria-label="Description" className="ticket-description">
+        <section aria-label={t('ticketsDescriptionLabel')} className="ticket-description">
           {isEditingDescription ? (
             <>
               <textarea
-                aria-label="Description"
+                aria-label={t('ticketsDescriptionLabel')}
                 disabled={busy}
                 maxLength={65536}
                 rows={6}
@@ -555,7 +531,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                     setIsEditingDescription(false);
                   }}
                 >
-                  Cancel description
+                  {t('ticketsDetailCancelDescription')}
                 </button>
                 <button
                   type="button"
@@ -563,7 +539,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                   disabled={busy || description === (issue.description || '')}
                   onClick={() => void handleSaveDescription()}
                 >
-                  Save description
+                  {t('ticketsDetailSaveDescription')}
                 </button>
               </div>
             </>
@@ -574,7 +550,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                   description ? '' : ' ticket-detail__body--empty'
                 }`}
               >
-                {description ? renderDescriptionWithOddLinks(description) : 'No description.'}
+                {description ? renderDescriptionWithOddLinks(description) : t('ticketsDetailNoDescription')}
               </p>
               <button
                 type="button"
@@ -582,7 +558,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                 disabled={busy}
                 onClick={() => setIsEditingDescription(true)}
               >
-                Edit description
+                {t('ticketsDetailEditDescription')}
               </button>
             </>
           )}
@@ -591,42 +567,49 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         {/* Execution Status Block (if a run exists for this task) */}
         {run ? (
           <section
-            aria-label={`Execution of ${issue.id}`}
+            aria-label={t('ticketsDetailExecutionAria', { id: issue.id })}
             className="task-execution"
             style={{ marginBottom: 'var(--space-6)' }}
           >
             <p className="task-execution__title">
-              Execution · Attempt {run.attempt ?? 1}
+              {t('ticketsDetailExecutionAttempt', { attempt: run.attempt ?? 1 })}
             </p>
-            <p className="task-execution__state">{getExecutionStateLabel(run.state)}</p>
+            <p className="task-execution__state">{getExecutionStateLabel(run.state, locale)}</p>
             {run.branch ? <p className="task-execution__branch">{run.branch}</p> : null}
             {run.summary ? <p className="task-execution__summary">{run.summary}</p> : null}
           </section>
         ) : null}
 
         {/* Activity & Comments Stream */}
-        <section aria-label="Activity" className="ticket-activity">
-          <h2>Activity</h2>
+        <section aria-label={t('ticketsDetailActivityHeading')} className="ticket-activity">
+          <h2>{t('ticketsDetailActivityHeading')}</h2>
           <ol className="ticket-activity__list">
-            {comments.map((c) => (
-              <li key={c.id} className="ticket-activity__entry">
-                <TicketAvatar name={c.author} kind="Assignee" size={20} />
-                <div className="ticket-activity__content">
-                  <p className="ticket-activity__meta">
-                    <strong>{c.author}</strong>
-                    <time>{c.time}</time>
-                  </p>
-                  <p className="ticket-activity__body">{c.text}</p>
-                </div>
-              </li>
-            ))}
+            {comments.map((c) => {
+              const displayAuthor = c.isCurrentUser ? t('ticketsDetailAuthorYou') : c.author;
+              const displayTime = c.isJustNow ? t('ticketsDetailTimeNow') : c.time;
+              const displayText = c.isSystemCreated
+                ? t('ticketsDetailCreatedActivity', { status: getTicketStateLabel(issue.state, locale) })
+                : c.text;
+              return (
+                <li key={c.id} className="ticket-activity__entry">
+                  <TicketAvatar name={displayAuthor} kind="Assignee" size={20} />
+                  <div className="ticket-activity__content">
+                    <p className="ticket-activity__meta">
+                      <strong>{displayAuthor}</strong>
+                      <time>{displayTime}</time>
+                    </p>
+                    <p className="ticket-activity__body">{displayText}</p>
+                  </div>
+                </li>
+              );
+            })}
           </ol>
 
           <form className="ticket-composer" onSubmit={handleAddComment}>
             <textarea
-              aria-label="Comment"
+              aria-label={t('ticketsDetailCommentLabel')}
               maxLength={65536}
-              placeholder="Leave a comment…"
+              placeholder={t('ticketsDetailCommentPlaceholder')}
               rows={3}
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
@@ -637,7 +620,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                 className="primary-button action-button--row"
                 disabled={busy || !commentText.trim()}
               >
-                Comment
+                {t('ticketsDetailCommentButton')}
               </button>
             </div>
           </form>
@@ -645,23 +628,23 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
       </div>
 
       {/* Properties Sidebar */}
-      <aside aria-label="Properties" className="ticket-properties">
-        <h2>Properties</h2>
+      <aside aria-label={t('ticketsDetailPropertiesHeading')} className="ticket-properties">
+        <h2>{t('ticketsDetailPropertiesHeading')}</h2>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Status</span>
+          <span className="ticket-properties__label">{t('ticketsStatusLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy}
-              label="Status"
+              label={t('ticketsStatusLabel')}
               variant="field"
               minWidth={220}
               value={state}
               triggerIcon={<StateGlyph state={state} />}
-              triggerLabel={state}
+              triggerLabel={getTicketStateLabel(state, locale)}
               rows={COLUMNS.map((col) => ({
                 id: col,
-                title: col,
+                title: getTicketStateLabel(col, locale),
                 icon: <StateGlyph state={col} />,
               }))}
               onSelect={handleStateChange}
@@ -670,19 +653,19 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Priority</span>
+          <span className="ticket-properties__label">{t('ticketsPriorityLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy}
-              label="Priority"
+              label={t('ticketsPriorityLabel')}
               variant="field"
               minWidth={220}
               value={getPriorityId(priority)}
               triggerIcon={<PriorityGlyph priority={priority} />}
-              triggerLabel={getPriorityTitle(priority)}
+              triggerLabel={getTicketPriorityLabel(priority, locale)}
               rows={PRIORITY_ROWS.map((r) => ({
                 id: r.id,
-                title: r.title,
+                title: getTicketPriorityLabel(r.id, locale),
                 icon: <PriorityGlyph priority={r.priority} />,
               }))}
               onSelect={handlePriorityChange}
@@ -691,16 +674,16 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Assignee</span>
+          <span className="ticket-properties__label">{t('ticketsAssigneeLabel')}</span>
           <span className="ticket-properties__value">
             <span className="ticket-inline">
               <TicketAvatar name={assignee || null} kind="Assignee" size={18} />
               <input
-                aria-label="Assignee"
+                aria-label={t('ticketsAssigneeLabel')}
                 className="ticket-inline__input"
                 disabled={busy}
                 maxLength={160}
-                placeholder="Nobody"
+                placeholder={t('ticketsDetailNobody')}
                 value={assignee}
                 onChange={(e) => setAssignee(e.target.value)}
                 onBlur={handleAssigneeBlur}
@@ -710,16 +693,16 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Delegate</span>
+          <span className="ticket-properties__label">{t('ticketsDetailDelegateLabel')}</span>
           <span className="ticket-properties__value">
             <span className="ticket-inline">
               <TicketAvatar name={delegate || null} kind="Delegate" size={18} />
               <input
-                aria-label="Delegate"
+                aria-label={t('ticketsDetailDelegateLabel')}
                 className="ticket-inline__input"
                 disabled={busy}
                 maxLength={160}
-                placeholder="No agent"
+                placeholder={t('ticketsDetailNoAgent')}
                 value={delegate}
                 onChange={(e) => setDelegate(e.target.value)}
                 onBlur={handleDelegateBlur}
@@ -729,17 +712,17 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Labels</span>
+          <span className="ticket-properties__label">{t('ticketsLabelsLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy}
-              label="Labels"
+              label={t('ticketsLabelsLabel')}
               variant="field"
               minWidth={220}
               closeOnSelect={false}
               value=""
               triggerLabel={
-                (issue.labels ?? []).length > 0 ? issue.labels.join(', ') : 'Add label'
+                (issue.labels ?? []).length > 0 ? issue.labels.join(', ') : t('ticketsDetailAddLabel')
               }
               rows={availableLabels.map((lbl) => ({
                 id: lbl.name,
@@ -753,17 +736,17 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Project</span>
+          <span className="ticket-properties__label">{t('ticketsProjectLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy}
-              label="Project"
+              label={t('ticketsProjectLabel')}
               variant="field"
               minWidth={220}
               value={issue.projectId ?? ''}
-              triggerLabel={activeProject?.name ?? 'No project'}
+              triggerLabel={activeProject?.name ?? t('ticketsNoProject')}
               rows={[
-                { id: '', title: 'No project' },
+                { id: '', title: t('ticketsNoProject') },
                 ...availableProjects.map((p) => ({ id: p.id, title: p.name })),
               ]}
               onSelect={(id) =>
@@ -774,15 +757,15 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Due date</span>
+          <span className="ticket-properties__label">{t('ticketsDueDateLabel')}</span>
           <span className="ticket-properties__value">
             <span className="ticket-inline">
               <input
-                aria-label="Due date"
+                aria-label={t('ticketsDueDateLabel')}
                 className="ticket-inline__input"
                 disabled={busy}
                 maxLength={160}
-                placeholder="YYYY-MM-DD"
+                placeholder={t('ticketsDueDatePlaceholder')}
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
                 onBlur={handleDueDateBlur}
@@ -794,17 +777,17 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         <div aria-hidden="true" className="ticket-properties__rule" />
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Parent</span>
+          <span className="ticket-properties__label">{t('ticketsDetailParentLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy || otherIssues.length === 0}
-              label="Parent"
+              label={t('ticketsDetailParentLabel')}
               variant="field"
               minWidth={220}
               value={issue.parentId ?? ''}
-              triggerLabel={issue.parentId ?? 'No parent'}
+              triggerLabel={issue.parentId ?? t('ticketsDetailNoParent')}
               rows={[
-                { id: '', title: 'No parent' },
+                { id: '', title: t('ticketsDetailNoParent') },
                 ...otherIssues.map((t) => ({
                   id: t.id,
                   title: t.id,
@@ -820,11 +803,11 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Blocks</span>
+          <span className="ticket-properties__label">{t('ticketsDetailBlocksLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy || otherIssues.length === 0}
-              label="Blocks"
+              label={t('ticketsDetailBlocksLabel')}
               variant="field"
               minWidth={220}
               closeOnSelect={false}
@@ -832,7 +815,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
               triggerLabel={
                 (issue.blocks ?? []).length > 0
                   ? (issue.blocks ?? []).join(', ')
-                  : 'Nothing'
+                  : t('ticketsDetailNothing')
               }
               rows={otherIssues.map((t) => ({
                 id: t.id,
@@ -853,22 +836,22 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Blocked by</span>
+          <span className="ticket-properties__label">{t('ticketsDetailBlockedByLabel')}</span>
           <span className="ticket-properties__value">
             <span className="ticket-properties__static">
               {blockedByIssues.length > 0
                 ? blockedByIssues.map((t) => t.id).join(', ')
-                : 'Nothing'}
+                : t('ticketsDetailNothing')}
             </span>
           </span>
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Related</span>
+          <span className="ticket-properties__label">{t('ticketsDetailRelatedLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy || otherIssues.length === 0}
-              label="Related"
+              label={t('ticketsDetailRelatedLabel')}
               variant="field"
               minWidth={220}
               closeOnSelect={false}
@@ -876,7 +859,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
               triggerLabel={
                 (issue.relatedTo ?? []).length > 0
                   ? (issue.relatedTo ?? []).join(', ')
-                  : 'Nothing'
+                  : t('ticketsDetailNothing')
               }
               rows={otherIssues.map((t) => ({
                 id: t.id,
@@ -897,17 +880,17 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
         </div>
 
         <div className="ticket-properties__row">
-          <span className="ticket-properties__label">Duplicate of</span>
+          <span className="ticket-properties__label">{t('ticketsDetailDuplicateOfLabel')}</span>
           <span className="ticket-properties__value">
             <SelectMenu
               disabled={busy || otherIssues.length === 0}
-              label="Duplicate of"
+              label={t('ticketsDetailDuplicateOfLabel')}
               variant="field"
               minWidth={220}
               value={issue.duplicateOf ?? ''}
-              triggerLabel={issue.duplicateOf ?? 'Not a duplicate'}
+              triggerLabel={issue.duplicateOf ?? t('ticketsDetailNotDuplicate')}
               rows={[
-                { id: '', title: 'Not a duplicate' },
+                { id: '', title: t('ticketsDetailNotDuplicate') },
                 ...otherIssues.map((t) => ({
                   id: t.id,
                   title: t.id,

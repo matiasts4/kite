@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import {
   pickPluginInstallPath,
   type PluginRecordDto,
@@ -19,16 +21,10 @@ export interface InstallPluginModalProps {
   onInstallArchive: (path: string) => Promise<PluginRecordDto | unknown>;
 }
 
-const TAB_ITEMS: TabItem[] = [
-  { id: 'folder', label: 'Carpeta local' },
-  { id: 'git', label: 'Repositorio Git' },
-  { id: 'archive', label: 'Archivo .zip' },
-];
-
-function formatInstallError(err: unknown): string {
+function formatInstallError(err: unknown, locale?: AppLocale): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
-  return 'No se pudo completar la instalación de la extensión.';
+  return translate(routinesPluginsNotificationsMessages, 'installErrorFallback', undefined, locale);
 }
 
 export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
@@ -38,6 +34,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
   onInstallGit,
   onInstallArchive,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [activeTab, setActiveTab] = useState<InstallSourceTab>('folder');
   const [folderPath, setFolderPath] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
@@ -47,6 +44,15 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const tabItems = useMemo<TabItem[]>(
+    () => [
+      { id: 'folder', label: t('installTabFolder') },
+      { id: 'git', label: t('installTabGit') },
+      { id: 'archive', label: t('installTabArchive') },
+    ],
+    [t],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -76,7 +82,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
         }
       }
     } catch (err) {
-      setError(formatInstallError(err));
+      setError(formatInstallError(err, locale));
     } finally {
       setPicking(false);
     }
@@ -89,7 +95,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
     if (activeTab === 'folder') {
       const trimmed = folderPath.trim();
       if (!trimmed) {
-        setError('Ingresa o selecciona una carpeta local válida.');
+        setError(t('installErrorInvalidFolder'));
         return;
       }
       setSubmitting(true);
@@ -97,7 +103,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
         await onInstallFolder(trimmed);
         onClose();
       } catch (err) {
-        setError(formatInstallError(err));
+        setError(formatInstallError(err, locale));
       } finally {
         setSubmitting(false);
       }
@@ -107,7 +113,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
     if (activeTab === 'git') {
       const trimmedUrl = repoUrl.trim();
       if (!trimmedUrl) {
-        setError('Ingresa la URL del repositorio Git.');
+        setError(t('installErrorMissingGitUrl'));
         return;
       }
       setSubmitting(true);
@@ -118,7 +124,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
         });
         onClose();
       } catch (err) {
-        setError(formatInstallError(err));
+        setError(formatInstallError(err, locale));
       } finally {
         setSubmitting(false);
       }
@@ -127,7 +133,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
 
     const trimmedArchive = archivePath.trim();
     if (!trimmedArchive) {
-      setError('Ingresa o selecciona un archivo .zip válido.');
+      setError(t('installErrorInvalidArchive'));
       return;
     }
     setSubmitting(true);
@@ -135,7 +141,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
       await onInstallArchive(trimmedArchive);
       onClose();
     } catch (err) {
-      setError(formatInstallError(err));
+      setError(formatInstallError(err, locale));
     } finally {
       setSubmitting(false);
     }
@@ -152,9 +158,9 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
       onClose={() => {
         if (!submitting) onClose();
       }}
-      title="Instalar extensión"
-      description="Agrega un plugin bundle local, desde Git o desde un paquete .zip al runtime de Kite."
-      closeLabel="Cerrar diálogo de instalación"
+      title={t('installModalTitle')}
+      description={t('installModalDesc')}
+      closeLabel={t('installModalCloseLabel')}
       size="md"
       footer={
         <>
@@ -164,7 +170,7 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
             disabled={submitting}
             onClick={onClose}
           >
-            Cancelar
+            {t('commonCancel')}
           </button>
           <button
             type="button"
@@ -173,20 +179,20 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
             aria-busy={submitting}
             onClick={() => void handleInstall()}
           >
-            {submitting ? 'Instalando...' : 'Instalar extensión'}
+            {submitting ? t('installModalSubmittingBtn') : t('installModalSubmitBtn')}
           </button>
         </>
       }
     >
       <div className="install-plugin-modal">
         <Tabs
-          items={TAB_ITEMS}
+          items={tabItems}
           value={activeTab}
           onChange={(id) => {
             setActiveTab(id as InstallSourceTab);
             setError(null);
           }}
-          ariaLabel="Método de instalación"
+          ariaLabel={t('installMethodTabsAria')}
           size="sm"
         />
 
@@ -203,14 +209,14 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                 className="install-plugin-modal__label"
                 htmlFor="install-plugin-folder"
               >
-                Ruta de la carpeta local
+                {t('installFolderLabel')}
               </label>
               <div className="install-plugin-modal__picker-row">
                 <input
                   id="install-plugin-folder"
                   type="text"
                   className="install-plugin-modal__input"
-                  placeholder="C:\ruta\a\mi-extension"
+                  placeholder={t('installFolderPlaceholder')}
                   value={folderPath}
                   disabled={submitting}
                   onChange={(e) => {
@@ -224,11 +230,11 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                   disabled={picking || submitting}
                   onClick={() => void handleBrowse('folder')}
                 >
-                  {picking ? 'Abriendo...' : 'Examinar...'}
+                  {picking ? t('installPickingBtn') : t('installBrowseBtn')}
                 </button>
               </div>
               <p className="install-plugin-modal__hint">
-                La carpeta debe incluir un manifiesto compatible y será copiada al almacenamiento administrado de Kite.
+                {t('installFolderHint')}
               </p>
             </div>
           ) : null}
@@ -240,13 +246,13 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                   className="install-plugin-modal__label"
                   htmlFor="install-plugin-git-url"
                 >
-                  URL del repositorio Git
+                  {t('installGitUrlLabel')}
                 </label>
                 <input
                   id="install-plugin-git-url"
                   type="text"
                   className="install-plugin-modal__input"
-                  placeholder="https://github.com/usuario/mi-extension.git"
+                  placeholder={t('installGitUrlPlaceholder')}
                   value={repoUrl}
                   disabled={submitting}
                   onChange={(e) => {
@@ -262,13 +268,13 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                     className="install-plugin-modal__label"
                     htmlFor="install-plugin-git-ref"
                   >
-                    Rama o tag (opcional)
+                    {t('installGitRefLabel')}
                   </label>
                   <input
                     id="install-plugin-git-ref"
                     type="text"
                     className="install-plugin-modal__input"
-                    placeholder="main"
+                    placeholder={t('installGitRefPlaceholder')}
                     value={gitRef}
                     disabled={submitting}
                     onChange={(e) => setGitRef(e.currentTarget.value)}
@@ -280,13 +286,13 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                     className="install-plugin-modal__label"
                     htmlFor="install-plugin-git-subdir"
                   >
-                    Subcarpeta (opcional)
+                    {t('installGitSubdirLabel')}
                   </label>
                   <input
                     id="install-plugin-git-subdir"
                     type="text"
                     className="install-plugin-modal__input"
-                    placeholder="plugins/android-cli"
+                    placeholder={t('installGitSubdirPlaceholder')}
                     value={subdir}
                     disabled={submitting}
                     onChange={(e) => setSubdir(e.currentTarget.value)}
@@ -302,14 +308,14 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                 className="install-plugin-modal__label"
                 htmlFor="install-plugin-archive"
               >
-                Ruta del archivo .zip
+                {t('installArchiveLabel')}
               </label>
               <div className="install-plugin-modal__picker-row">
                 <input
                   id="install-plugin-archive"
                   type="text"
                   className="install-plugin-modal__input"
-                  placeholder="C:\ruta\a\extension.zip"
+                  placeholder={t('installArchivePlaceholder')}
                   value={archivePath}
                   disabled={submitting}
                   onChange={(e) => {
@@ -323,11 +329,11 @@ export const InstallPluginModal: React.FC<InstallPluginModalProps> = ({
                   disabled={picking || submitting}
                   onClick={() => void handleBrowse('archive')}
                 >
-                  {picking ? 'Abriendo...' : 'Examinar...'}
+                  {picking ? t('installPickingBtn') : t('installBrowseBtn')}
                 </button>
               </div>
               <p className="install-plugin-modal__hint">
-                Selecciona un paquete comprimido .zip que contenga la extensión en la raíz o en una subcarpeta única.
+                {t('installArchiveHint')}
               </p>
             </div>
           ) : null}

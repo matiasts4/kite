@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useCallback, useDeferredValue, useEffect, useRef } from 'react';
+import { useMessages } from '../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../lib/i18n/messages/routinesPluginsNotifications';
 import type {
   ActivePlugin,
   OfficialPlugin,
@@ -132,6 +134,7 @@ export function filterInstalledPlugins(
 }
 
 export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) => {
+  const { t } = useMessages(routinesPluginsNotificationsMessages);
   const [activeMode, setActiveMode] = useState<'extensions' | 'catalog' | 'connectors'>('connectors');
   const userSelectedModeRef = useRef(false);
   const didAutoSwitchRef = useRef(false);
@@ -259,7 +262,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
       <div className="plugin-mode-bar">
         <div
           role="tablist"
-          aria-label="Secciones de plugins"
+          aria-label={t('pluginsSectionsAria')}
           className="plugin-mode-switcher"
         >
           <button
@@ -271,7 +274,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
             }`}
             onClick={() => handleSelectMode('extensions')}
           >
-            Extensiones ({installedRuntime.plugins.length})
+            {t('pluginsTabExtensions', { count: installedRuntime.plugins.length })}
           </button>
           <button
             type="button"
@@ -282,7 +285,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
             }`}
             onClick={() => handleSelectMode('catalog')}
           >
-            Catálogo
+            {t('pluginsTabCatalog')}
           </button>
           <button
             type="button"
@@ -293,7 +296,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
             }`}
             onClick={() => handleSelectMode('connectors')}
           >
-            Conectores ({OFFICIAL_PLUGINS.length})
+            {t('pluginsTabConnectors', { count: OFFICIAL_PLUGINS.length })}
           </button>
         </div>
 
@@ -303,7 +306,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
           onClick={() => setIsInstallModalOpen(true)}
         >
           <PlusIcon />
-          <span>+ Instalar extensión</span>
+          <span>{t('pluginsInstallExtensionBtn')}</span>
         </button>
       </div>
 
@@ -315,7 +318,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               <label className="plugin-search plugin-toolbar__search">
                 <SearchIcon size={13} />
                 <input
-                  aria-label="Buscar extensiones"
+                  aria-label={t('pluginsSearchExtensionsAria')}
                   onChange={(e) => setExtensionSearchQuery(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape' && extensionSearchQuery) {
@@ -323,13 +326,13 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                       setExtensionSearchQuery('');
                     }
                   }}
-                  placeholder="Buscar extensiones por nombre, descripción o capacidades..."
+                  placeholder={t('pluginsSearchExtensionsPlaceholder')}
                   type="search"
                   value={extensionSearchQuery}
                 />
                 {extensionSearchQuery ? (
                   <button
-                    aria-label="Limpiar búsqueda de extensiones"
+                    aria-label={t('pluginsClearExtensionsSearchAria')}
                     onClick={() => setExtensionSearchQuery('')}
                     type="button"
                   >
@@ -340,11 +343,11 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
 
               <div className="plugin-extensions-actions">
                 <div className="plugin-roots-toggle">
-                  <span>Raíces compartidas del sistema</span>
+                  <span>{t('pluginsSharedRootsLabel')}</span>
                   <button
                     type="button"
                     role="switch"
-                    aria-label="Activar raíces compartidas del sistema"
+                    aria-label={t('pluginsSharedRootsAria')}
                     aria-checked={installedRuntime.settings.enableSharedSystemRoots}
                     className="ui-switch"
                     disabled={savingRoots}
@@ -361,7 +364,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                   onClick={() => void installedRuntime.refresh(true)}
                 >
                   <RefreshIcon size={12} />
-                  <span>Actualizar</span>
+                  <span>{t('commonRefresh')}</span>
                 </button>
               </div>
             </div>
@@ -380,11 +383,11 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               </span>
               <h3 className="plugin-empty-card__title">
                 {installedRuntime.loading
-                  ? 'Buscando extensiones instaladas...'
-                  : 'No hay extensiones instaladas todavía'}
+                  ? t('pluginsExtensionsLoadingTitle')
+                  : t('pluginsExtensionsEmptyTitle')}
               </h3>
               <p className="plugin-empty-card__copy">
-                Instala bundles locales, repositorios Git o paquetes .zip con sidecars Web UI, herramientas MCP, skills, reglas y perfiles de agente.
+                {t('pluginsExtensionsEmptyDesc')}
               </p>
               {!installedRuntime.loading ? (
                 <button
@@ -392,13 +395,13 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                   className="primary-button plugin-install-btn"
                   onClick={() => setIsInstallModalOpen(true)}
                 >
-                  + Instalar extensión
+                  {t('pluginsInstallExtensionBtn')}
                 </button>
               ) : null}
             </div>
           ) : filteredExtensions.length === 0 ? (
             <p className="plugin-grid__empty">
-              {`Ninguna extensión coincide con “${extensionSearchQuery.trim()}”.`}
+              {t('pluginsExtensionsSearchEmpty', { query: extensionSearchQuery.trim() })}
             </p>
           ) : (
             <div className="installed-plugin-grid">
@@ -436,7 +439,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               <label className="plugin-search plugin-toolbar__search">
                 <SearchIcon size={13} />
                 <input
-                  aria-label="Buscar plugins"
+                  aria-label={t('pluginsSearchConnectorsAria')}
                   onChange={(e) => setConnectorSearchQuery(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape' && connectorSearchQuery) {
@@ -444,13 +447,13 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                       setConnectorSearchQuery('');
                     }
                   }}
-                  placeholder="Buscar plugins por nombre, proveedor o capacidades..."
+                  placeholder={t('pluginsSearchConnectorsPlaceholder')}
                   type="search"
                   value={connectorSearchQuery}
                 />
                 {connectorSearchQuery ? (
                   <button
-                    aria-label="Limpiar búsqueda"
+                    aria-label={t('commonClearSearch')}
                     onClick={() => setConnectorSearchQuery('')}
                     type="button"
                   >
@@ -463,9 +466,9 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               <div className="plugin-status-chips">
                 {(
                   [
-                    { id: 'all', label: `Todos (${OFFICIAL_PLUGINS.length})` },
-                    { id: 'installed', label: `Instalados (${installedCount})` },
-                    { id: 'available', label: 'Disponibles' },
+                    { id: 'all', label: t('pluginsStatusAll', { count: OFFICIAL_PLUGINS.length }) },
+                    { id: 'installed', label: t('pluginsStatusInstalled', { count: installedCount }) },
+                    { id: 'available', label: t('pluginsStatusAvailable') },
                   ] as const
                 ).map((s) => {
                   const active = statusFilter === s.id;
@@ -489,12 +492,12 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
             <div className="plugin-category-strip">
               {(
                 [
-                  { id: 'all', label: 'Todas las categorías' },
-                  { id: 'developer', label: 'Herramientas de desarrollo' },
-                  { id: 'productivity', label: 'Productividad' },
-                  { id: 'creative', label: 'Creatividad y 3D' },
-                  { id: 'marketing', label: 'Redes y marketing' },
-                  { id: 'finance', label: 'Finanzas y comercio' },
+                  { id: 'all', label: t('pluginsCatAll') },
+                  { id: 'developer', label: t('pluginsCatDeveloper') },
+                  { id: 'productivity', label: t('pluginsCatProductivity') },
+                  { id: 'creative', label: t('pluginsCatCreative') },
+                  { id: 'marketing', label: t('pluginsCatMarketing') },
+                  { id: 'finance', label: t('pluginsCatFinance') },
                 ] as const
               ).map((cat) => {
                 const active = selectedCategory === cat.id;
@@ -524,8 +527,8 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
           {filteredPlugins.length === 0 ? (
             <p className="plugin-grid__empty">
               {connectorSearchQuery.trim()
-                ? `Ningún plugin coincide con “${connectorSearchQuery.trim()}”.`
-                : 'Ningún plugin coincide con el filtro seleccionado.'}
+                ? t('pluginsConnectorsSearchEmpty', { query: connectorSearchQuery.trim() })
+                : t('pluginsConnectorsFilterEmpty')}
             </p>
           ) : (
             <div className="plugin-grid plugin-grid--spaced">
@@ -543,7 +546,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
 
           {/* Canonical Footnote */}
           <p className="plugin-pane__footnote plugin-pane__footnote--spaced">
-            Conecta una sola vez en Kite. Elige los plugins de cada agente en Ajustes del Agente. Su modo de acceso controla las aprobaciones; Solo lectura mantiene los plugins en modo de solo lectura.
+            {t('pluginsFootnote')}
           </p>
 
           {/* Plugin Details & Settings Drawer */}
@@ -583,14 +586,14 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
           <PuzzleIcon size={16} />
         </span>
         <span className="pane-titlebar__copy">
-          <strong>Plugins</strong>
-          <small>Extensiones locales, sidecars y conectores.</small>
+          <strong>{t('pluginsTitle')}</strong>
+          <small>{t('pluginsSubtitle')}</small>
         </span>
 
         {/* Global info pill */}
         <span className="plugin-pane__count-pill">
           <LayersIcon size={12} />
-          <span>29 integraciones oficiales</span>
+          <span>{t('pluginsOfficialCountPill', { count: OFFICIAL_PLUGINS.length })}</span>
         </span>
       </header>
       <div className="plugin-pane__body">

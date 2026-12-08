@@ -40,6 +40,8 @@ import { collectActiveAgentNames } from './workspaceUtils';
 import { useWorkspaceLayoutState } from './useWorkspaceLayoutState';
 import { useWorkspaceEventListeners } from './useWorkspaceEventListeners';
 import { WorkspaceNotices } from './WorkspaceNotices';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 
 export { AGENT_CODENAMES, getNextAgentName, cleanAgentTitle, collectActiveAgentNames };
 
@@ -94,6 +96,7 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
   onTabRequestedHandled,
   newSessionRequest = 0,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const selectedWorkspace =
     workspaces.find((w) => w.id === selectedWorkspaceId) || workspaces[0] || null;
 
@@ -658,7 +661,7 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
     return (
       <section
         ref={containerRef}
-        aria-label={`${selectedWorkspace.displayName} workspace`}
+        aria-label={t('workspaceAria', { workspaceName: selectedWorkspace.displayName })}
         className="pane code-empty"
       >
         <header className="pane-titlebar workspace-empty__header">
@@ -672,9 +675,9 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
               ref={headerNewBtnRef}
               className="chrome-button"
               aria-haspopup="menu"
-              aria-label="New pane"
+              aria-label={t('newPaneShort')}
               data-pane-menu-trigger="newPane"
-              title="New pane — terminal or an agent"
+              title={t('newPaneTitle')}
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -707,7 +710,7 @@ const CodeWorkspaceInner: React.FC<CodeWorkspaceProps> = ({
   return (
     <section
       ref={canvasRef}
-      aria-label={`${selectedWorkspace.displayName} pane canvas`}
+      aria-label={t('workspacePaneCanvasAria', { workspaceName: selectedWorkspace.displayName })}
       className="workspace-pane-canvas"
       data-fullscreen={layout.fullscreenLeafId !== null || undefined}
     >

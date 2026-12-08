@@ -1,5 +1,7 @@
 import React from 'react';
 import { FolderIcon } from './FileIcons';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface FilesEmptyStateProps {
   workspacesList: Array<{ id: string; name: string }>;
@@ -12,10 +14,11 @@ export const FilesEmptyState: React.FC<FilesEmptyStateProps> = ({
   onSelectWorkspace,
   onSetCurrentWsId,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   return (
     <div className="files-pane files-empty-state">
       <FolderIcon size={36} className="files-empty-icon" />
-      <span style={{ fontWeight: 600, fontSize: '13px' }}>Select a workspace to view files</span>
+      <span style={{ fontWeight: 600, fontSize: '13px' }}>{t('selectWorkspaceToViewFiles')}</span>
       {workspacesList.length > 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '12px', width: '100%', maxWidth: '240px' }}>
           {workspacesList.map((ws) => (
@@ -39,7 +42,7 @@ export const FilesEmptyState: React.FC<FilesEmptyStateProps> = ({
         </div>
       ) : (
         <span style={{ fontSize: '11px', color: 'var(--text-secondary, #8b949e)', marginTop: '4px' }}>
-          Add a folder in Code mode to start browsing files
+          {t('addFolderInCodeModeToBrowse')}
         </span>
       )}
     </div>

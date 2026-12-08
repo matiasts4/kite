@@ -1,11 +1,15 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CodeWorkbenchTabBar } from './CodeWorkbenchTabBar';
 import { CodeHome } from './CodeHome';
 import { WorkspaceEmptyLauncher } from './WorkspaceEmptyLauncher';
+import { WorkspaceNotices } from './WorkspaceNotices';
+import { TerminalFindBar } from '../views/terminal/canvas/TerminalFindBar';
+import { TerminalToolbar } from '../views/terminal/TerminalToolbar';
 import { sanitizeWorkspaceLayout } from './workspaceUtils';
 import { createLeaf, createSplit } from './treeUtils';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import type { AgentEngineDescriptor, WorkspaceTab } from './types';
 import type { Workspace } from '../../types';
 
@@ -72,6 +76,13 @@ function makeTabs(): WorkspaceTab[] {
 }
 
 describe('CodeWorkbenchTabBar', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('renders workspace context chip, git branch, and clickable dirty count badge', async () => {
     const user = userEvent.setup();
     const onOpenDiffs = vi.fn();
@@ -281,6 +292,13 @@ describe('CodeWorkbenchTabBar', () => {
 });
 
 describe('CodeHome & WorkspaceEmptyLauncher (S3)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('renders structured CodeHome with E2E container classes, SSH dispatch, and overview cards', async () => {
     const user = userEvent.setup();
     const onAddWorkspace = vi.fn();
@@ -358,5 +376,94 @@ describe('CodeHome & WorkspaceEmptyLauncher (S3)', () => {
 
     expect(sanitized.tabs[0].title).toBe('Window 1');
     expect(sanitized.tabs[1].title).toBe('Window 2');
+  });
+
+  it('switches workbench tab bar, CodeHome, launcher, notices, and terminal controls live between en and es', () => {
+    render(
+      <>
+        <CodeWorkbenchTabBar
+          workspaceName="kite"
+          gitBranch="main"
+          changedFilesCount={2}
+          tabs={makeTabs()}
+          activeTabId="tab-1"
+          focusedLeafId="leaf-1"
+          availableEngines={sampleEngines}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onSplit={vi.fn()}
+          onEqualize={vi.fn()}
+          onLaunchTerminal={vi.fn()}
+          onLaunchAgent={vi.fn()}
+          onNewSession={vi.fn()}
+          onOpenDiffs={vi.fn()}
+          onOpenFiles={vi.fn()}
+        />
+        <CodeHome onAddWorkspace={vi.fn()} />
+        <WorkspaceEmptyLauncher
+          workspace={sampleWorkspace}
+          availableEngines={sampleEngines}
+          onLaunchAgent={vi.fn()}
+          onLaunchTerminal={vi.fn()}
+          onLaunchMore={vi.fn()}
+        />
+        <WorkspaceNotices
+          operationError="Error"
+          persistenceWarning="Warn"
+          failedSaveAttempts={2}
+          onDismissError={vi.fn()}
+          onRetrySave={vi.fn()}
+        />
+        <TerminalToolbar
+          status="running"
+          exitCode={null}
+          engine="powershell"
+          setEngine={vi.fn()}
+          onClear={vi.fn()}
+          onRestart={vi.fn()}
+          onTerminate={vi.fn()}
+          onLaunch={vi.fn()}
+        />
+        <TerminalFindBar
+          isOpen={true}
+          query=""
+          count={0}
+          index={0}
+          findInputRef={{ current: null }}
+          onChangeQuery={vi.fn()}
+          onStepFind={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </>
+    );
+
+    expect(screen.getByRole('tab', { name: /Window 1/i })).toBeInTheDocument();
+    expect(screen.getByText('Files')).toBeInTheDocument();
+    expect(screen.getByText('Open a workspace to begin')).toBeInTheDocument();
+    expect(screen.getByText('Start coding in kite')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry save' })).toBeInTheDocument();
+    expect(screen.getByText('Terminate')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Find…')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: /Ventana 1/i })).toBeInTheDocument();
+    expect(screen.getByText('Archivos')).toBeInTheDocument();
+    expect(screen.getByText('Abre un espacio de trabajo para comenzar')).toBeInTheDocument();
+    expect(screen.getByText('Empieza a programar en kite')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reintentar guardado' })).toBeInTheDocument();
+    expect(screen.getByText('Finalizar')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Buscar…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Anterior' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Siguiente' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Files')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Find…')).toBeInTheDocument();
   });
 });

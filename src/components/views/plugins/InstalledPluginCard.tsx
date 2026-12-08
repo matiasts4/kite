@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import type {
   PluginRecordDto,
   PluginSourceKind,
@@ -12,14 +14,14 @@ import { PuzzleIcon } from './pluginIcons';
 
 export { OPEN_RIGHT_DOCK_SIDECAR_EVENT };
 
-export function getPluginSourceLabel(source: PluginSourceKind): string {
+export function getPluginSourceLabel(source: PluginSourceKind, locale?: AppLocale): string {
   switch (source) {
     case 'globalKite':
-      return 'Kite';
+      return translate(routinesPluginsNotificationsMessages, 'pluginSourceKite', undefined, locale);
     case 'workspace':
-      return 'Workspace';
+      return translate(routinesPluginsNotificationsMessages, 'pluginSourceWorkspace', undefined, locale);
     case 'sharedSystem':
-      return 'Sistema';
+      return translate(routinesPluginsNotificationsMessages, 'pluginSourceSystem', undefined, locale);
   }
 }
 
@@ -58,6 +60,7 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
   onToggleEnabled,
   onOpenSidecar,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [logoError, setLogoError] = useState(false);
   const [toggling, setToggling] = useState(false);
 
@@ -66,7 +69,7 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
   }, [plugin.logoDataUri]);
 
   const title = plugin.displayName || plugin.name;
-  const sourceLabel = getPluginSourceLabel(plugin.source);
+  const sourceLabel = getPluginSourceLabel(plugin.source, locale);
   const uiSidecars = plugin.sidecars
     .filter((sidecar) => sidecar.hasWebUi)
     .sort((a, b) => {
@@ -154,7 +157,11 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
           type="button"
           role="switch"
           aria-checked={plugin.enabled}
-          aria-label={`${plugin.enabled ? 'Desactivar' : 'Activar'} ${title}`}
+          aria-label={
+            plugin.enabled
+              ? t('installedCardDisableAria', { title })
+              : t('installedCardEnableAria', { title })
+          }
           className="ui-switch installed-plugin-card__switch"
           disabled={toggling}
           onClick={handleToggle}
@@ -164,7 +171,7 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
       </div>
 
       <p className="installed-plugin-card__description">
-        {plugin.description || 'Extensión instalada en Kite Code.'}
+        {plugin.description || t('installedCardDefaultDesc')}
       </p>
 
       <div className="installed-plugin-card__footer">
@@ -176,29 +183,32 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
               }`}
             >
               {hasRunningSidecar ? <i aria-hidden="true" className="installed-plugin-card__dot" /> : null}
-              {plugin.sidecars.length}{' '}
-              {plugin.sidecars.length === 1 ? 'sidecar' : 'sidecars'}
+              {plugin.sidecars.length === 1
+                ? t('installedCardSidecarOne', { count: plugin.sidecars.length })
+                : t('installedCardSidecarMany', { count: plugin.sidecars.length })}
             </span>
           ) : null}
           {plugin.mcpServers.length > 0 ? (
             <span className="installed-plugin-card__badge">
-              {plugin.mcpServers.length} MCP
+              {t('installedCardMcpCount', { count: plugin.mcpServers.length })}
             </span>
           ) : null}
           {plugin.skills.length > 0 ? (
             <span className="installed-plugin-card__badge">
-              {plugin.skills.length}{' '}
-              {plugin.skills.length === 1 ? 'skill' : 'skills'}
+              {plugin.skills.length === 1
+                ? t('installedCardSkillOne', { count: plugin.skills.length })
+                : t('installedCardSkillMany', { count: plugin.skills.length })}
             </span>
           ) : null}
           {plugin.ruleNames.length > 0 ? (
             <span className="installed-plugin-card__badge">
-              {plugin.ruleNames.length}{' '}
-              {plugin.ruleNames.length === 1 ? 'regla' : 'reglas'}
+              {plugin.ruleNames.length === 1
+                ? t('installedCardRuleOne', { count: plugin.ruleNames.length })
+                : t('installedCardRuleMany', { count: plugin.ruleNames.length })}
             </span>
           ) : null}
           {plugin.hasHooks ? (
-            <span className="installed-plugin-card__badge">Hooks</span>
+            <span className="installed-plugin-card__badge">{t('installedCardHooksBadge')}</span>
           ) : null}
         </div>
 
@@ -208,7 +218,7 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
             className="secondary-button installed-plugin-card__open-btn"
             onClick={(event) => handleOpenPanel(event, uiSidecars[0])}
           >
-            Abrir panel
+            {t('installedCardOpenPanel')}
           </button>
         ) : plugin.enabled && uiSidecars.length > 1 ? (
           <div className="installed-plugin-card__open-group">
@@ -222,7 +232,7 @@ export const InstalledPluginCard: React.FC<InstalledPluginCardProps> = ({
                   key={sidecar.namespacedId}
                   type="button"
                   className="secondary-button installed-plugin-card__open-btn"
-                  title={`Abrir ${btnLabel} en la barra lateral`}
+                  title={t('installedCardOpenSidecarTitle', { label: btnLabel })}
                   onClick={(event) => handleOpenPanel(event, sidecar)}
                 >
                   {btnLabel}

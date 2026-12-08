@@ -10,6 +10,7 @@ import { ChatItemRow } from '../chat/ChatItemRow';
 import type { ChatItem } from '../../../types';
 import * as pluginRuntime from '../../../lib/ipc/pluginRuntime';
 import * as ipcCore from '../../../lib/ipc/core';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/ipc/pluginRuntime', () => ({
   pluginMcpAppReadResource: vi.fn(),
@@ -53,12 +54,14 @@ function dispatchFromFrame(iframe: HTMLIFrameElement, data: unknown) {
 describe('McpAppFrame', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests('en');
     document.documentElement.setAttribute('data-theme', 'dark');
     vi.mocked(ipcCore.isTauriEnvironment).mockReturnValue(false);
     vi.mocked(ipcCore.invokeCommand).mockResolvedValue(null);
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     vi.restoreAllMocks();
   });
 
@@ -396,6 +399,38 @@ describe('McpAppFrame', () => {
     expect(await screen.findByText('Resource offline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByTestId('mcp-app-iframe')).toBeInTheDocument();
+  });
+
+  it('switches McpAppFrame chrome labels live between en and es', async () => {
+    vi.mocked(pluginRuntime.pluginMcpAppReadResource).mockRejectedValueOnce(
+      new Error('Resource offline'),
+    );
+
+    render(
+      <McpAppFrame
+        serverName="alpha_widgets"
+        resourceUri="ui://widgets/chart.html"
+        title="Locale App"
+      />,
+    );
+
+    expect(await screen.findByText('Could not load Locale App')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reload MCP App' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('No se pudo cargar Locale App')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reintentar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Recargar aplicación MCP' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Could not load Locale App')).toBeInTheDocument();
   });
 
   it('renders inline McpAppFrame inside ChatItemRow for mcpApp and _meta.ui.resourceUri tool rows', async () => {

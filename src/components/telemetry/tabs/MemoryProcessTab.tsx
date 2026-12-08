@@ -14,6 +14,8 @@ import {
   SearchIcon,
   TerminalIcon,
 } from '../../titlebar/TopbarPopoverIcons';
+import { translate, useMessages } from '../../../lib/i18n';
+import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 export interface MemoryProcessTabProps {
   snapshot: SystemMetricsSnapshot;
@@ -29,7 +31,7 @@ export interface MemoryProcessTabProps {
 }
 
 function resolveWorkspaceName(workspaceId?: string | null): string {
-  if (!workspaceId) return 'General';
+  if (!workspaceId) return translate(rightDockChromeMessages, 'generalWorkspaceFallback');
   try {
     const raw = typeof window !== 'undefined'
       ? (localStorage.getItem('kite.cached_workspaces'))
@@ -79,6 +81,7 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
   expandedSections,
   setExpandedSections,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
 
   const toggleSection = (id: string) => {
     setExpandedSections((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -105,10 +108,10 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
       <div className="tm-orphan-banner__left">
         <AlertTriangleIcon size={13} />
         <span>
-          <strong>{orphans.length}</strong> orphan subprocesses ({formatBytes(orphanBytes)})
+          <strong>{orphans.length}</strong> {t('orphanSubprocesses')} ({formatBytes(orphanBytes)})
         </span>
       </div>
-      <span className="tm-orphan-banner__sub">Idle without active terminal</span>
+      <span className="tm-orphan-banner__sub">{t('idleWithoutActiveTerminal')}</span>
     </div>
   );
 
@@ -117,16 +120,26 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
       {/* Header: Title and View Switcher */}
       <div className="tm-proc-head">
         <div className="tm-proc-title">
-          Active Subprocesses ({snapshot.runtime.processes?.length || snapshot.runtime.processCount})
+          {t('activeSubprocessesCount', {
+            count: snapshot.runtime.processes?.length || snapshot.runtime.processCount,
+          })}
         </div>
 
         {/* View mode segmented switcher */}
         <div className="tp-segmented tp-segmented--inline">
           {(
             [
-              { id: 'projects', label: `By Project (${snapshot.runtime.workspaces?.length || 0})` },
-              { id: 'terminals', label: `By Terminal (${snapshot.runtime.terminals?.length || snapshot.runtime.activeTerminals})` },
-              { id: 'flat', label: 'Full List' },
+              {
+                id: 'projects',
+                label: t('byProjectCount', { count: snapshot.runtime.workspaces?.length || 0 }),
+              },
+              {
+                id: 'terminals',
+                label: t('byTerminalCount', {
+                  count: snapshot.runtime.terminals?.length || snapshot.runtime.activeTerminals,
+                }),
+              },
+              { id: 'flat', label: t('fullList') },
             ] as const
           ).map((mode) => {
             const isSel = procViewMode === mode.id;
@@ -175,7 +188,10 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                       <div className="tm-proc-group__meta">
                         <span className="tm-proc-group__name">{wsName}</span>
                         <span className="tm-proc-group__sub">
-                          {wsTerminals.length > 0 ? wsTerminals.length : ws.terminalCount} terminal(s) · {ws.processCount} process(es)
+                          {t('terminalsAndProcessesCount', {
+                            terminals: wsTerminals.length > 0 ? wsTerminals.length : ws.terminalCount,
+                            processes: ws.processCount,
+                          })}
                         </span>
                       </div>
                     </div>
@@ -184,8 +200,8 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                       <div className="tm-proc-group__mem">
                         <div className="tm-proc-group__mem-val">{formatBytes(ws.memoryBytes)}</div>
                         <div className="tm-proc-group__mem-sub">
-                          {pctOfApp}% app
-                          {ws.privateBytes != null && ` · ${formatBytes(ws.privateBytes)} priv`}
+                          {t('pctOfApp', { pct: pctOfApp })}
+                          {ws.privateBytes != null && ` · ${formatBytes(ws.privateBytes)} ${t('privShort')}`}
                         </div>
                       </div>
                       <ChevronRightIcon
@@ -208,10 +224,10 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                               <span className="tm-role-chip tm-role-chip--mcp">MCP</span>
                             )}
                             {p.role === 'agent' && (
-                              <span className="tm-role-chip tm-role-chip--agent">Agent</span>
+                              <span className="tm-role-chip tm-role-chip--agent">{t('roleAgent')}</span>
                             )}
                             {p.role === 'build' && (
-                              <span className="tm-role-chip tm-role-chip--build">Build</span>
+                              <span className="tm-role-chip tm-role-chip--build">{t('roleBuild')}</span>
                             )}
                           </div>
                           <span className="tm-breakdown-value">{formatBytes(p.memoryBytes)}</span>
@@ -231,15 +247,15 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                     <MonitorIcon size={13} />
                   </span>
                   <div className="tm-proc-group__meta">
-                    <div className="tm-proc-group__name">UI Engine (WebView2) &amp; Host</div>
-                    <div className="tm-proc-group__sub">React rendering, GPU, Rust Core</div>
+                    <div className="tm-proc-group__name">{t('uiEngineHostTitle')}</div>
+                    <div className="tm-proc-group__sub">{t('uiEngineHostSub')}</div>
                   </div>
                 </div>
                 <div className="tm-proc-group__mem">
                   <div className="tm-proc-group__mem-val tm-proc-group__mem-val--neutral">
                     {formatBytes(snapshot.memory.appCoreBytes)}
                   </div>
-                  <div className="tm-proc-group__mem-sub">UI base memory</div>
+                  <div className="tm-proc-group__mem-sub">{t('uiBaseMemory')}</div>
                 </div>
               </div>
             </div>
@@ -274,11 +290,11 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                         <div className="tm-proc-child__left">
                           <span className="tm-proc-group__name">{term.title}</span>
                           {term.isAgent && (
-                            <span className="tm-role-chip tm-role-chip--agent">AI Agent</span>
+                            <span className="tm-role-chip tm-role-chip--agent">{t('aiAgentBadge')}</span>
                           )}
                         </div>
                         <span className="tm-proc-group__sub">
-                          {wsLabel} · {term.processCount} process(es)
+                          {wsLabel} · {term.processCount} proc
                         </span>
                       </div>
                     </div>
@@ -288,7 +304,7 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                         <div className="tm-proc-group__mem-val">{formatBytes(term.memoryBytes)}</div>
                         <div className="tm-proc-group__mem-sub">
                           {term.agentBytes != null && term.agentBytes > 0 && (
-                            <span>Agent: {formatBytes(term.agentBytes)}</span>
+                            <span>{t('agentBytesColon', { bytes: formatBytes(term.agentBytes) })}</span>
                           )}
                           {term.mcpBytes != null && term.mcpBytes > 0 && (
                             <span className="tm-hero-sub--violet">
@@ -296,15 +312,15 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                             </span>
                           )}
                           {!term.agentBytes && !term.mcpBytes && term.privateBytes != null && (
-                            <span>{formatBytes(term.privateBytes)} priv</span>
+                            <span>{formatBytes(term.privateBytes)} {t('privShort')}</span>
                           )}
                         </div>
                       </div>
                       <button
                         type="button"
                         className="tp-icon-btn"
-                        title="Terminate terminal session"
-                        aria-label={`Terminate session ${term.title}`}
+                        title={t('terminateTerminalSession')}
+                        aria-label={t('terminateNamedSession', { title: term.title })}
                         onClick={() => handleTerminateSession(term.sessionId)}
                       >
                         <CloseIcon size={12} />
@@ -325,10 +341,10 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                               <span className="tm-role-chip tm-role-chip--mcp">MCP</span>
                             )}
                             {p.role === 'agent' && (
-                              <span className="tm-role-chip tm-role-chip--agent">Agent</span>
+                              <span className="tm-role-chip tm-role-chip--agent">{t('roleAgent')}</span>
                             )}
                             {p.role === 'build' && (
-                              <span className="tm-role-chip tm-role-chip--build">Build</span>
+                              <span className="tm-role-chip tm-role-chip--build">{t('roleBuild')}</span>
                             )}
                           </div>
                           <span className="tm-breakdown-value">{formatBytes(p.memoryBytes)}</span>
@@ -377,21 +393,21 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
         });
 
         const filterButtons: Array<{ id: 'all' | 'agents' | 'mcp' | 'terminals' | 'build' | 'webview' | 'core'; label: string }> = [
-          { id: 'all', label: `All (${allProcs.length})` },
+          { id: 'all', label: t('filterAllCount', { count: allProcs.length }) },
         ];
         if (agentCount > 0) {
-          filterButtons.push({ id: 'agents', label: `AI Agents (${agentCount})` });
+          filterButtons.push({ id: 'agents', label: t('filterAgentsCount', { count: agentCount }) });
         }
         if (mcpCount > 0) {
-          filterButtons.push({ id: 'mcp', label: `MCPs & Tools (${mcpCount})` });
+          filterButtons.push({ id: 'mcp', label: t('filterMcpCount', { count: mcpCount }) });
         }
-        filterButtons.push({ id: 'terminals', label: `PTY Shells (${termCount})` });
+        filterButtons.push({ id: 'terminals', label: t('filterTerminalsCount', { count: termCount }) });
         if (buildCount > 0) {
-          filterButtons.push({ id: 'build', label: `Build / Tests (${buildCount})` });
+          filterButtons.push({ id: 'build', label: t('filterBuildCount', { count: buildCount }) });
         }
         filterButtons.push(
-          { id: 'webview', label: `UI Engine (${webCount})` },
-          { id: 'core', label: `Core (${coreCount})` }
+          { id: 'webview', label: t('filterWebviewCount', { count: webCount }) },
+          { id: 'core', label: t('filterCoreCount', { count: coreCount }) }
         );
 
         return (
@@ -419,7 +435,7 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                 <input
                   type="text"
                   className="tp-field__input"
-                  placeholder="Filter by PID, name, or project..."
+                  placeholder={t('filterProcessesPlaceholder')}
                   value={procSearchQuery}
                   onChange={(e) => setProcSearchQuery(e.target.value)}
                 />
@@ -430,7 +446,7 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
             <div className="tm-proc-group-list">
               {filtered.length === 0 ? (
                 <div className="tm-proc-empty">
-                  No active subprocesses match this filter.
+                  {t('noMatchingSubprocesses')}
                 </div>
               ) : (
                 filtered.map((proc) => {
@@ -442,16 +458,16 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
                   const barColor = getProcessBarColor(tone);
                   const catBadge =
                     tone === 'mcp'
-                      ? 'MCP Server'
+                      ? t('badgeMcpServer')
                       : tone === 'build'
-                        ? 'Build / Test'
+                        ? t('badgeBuildTest')
                         : tone === 'agent'
-                          ? 'AI Agent'
+                          ? t('aiAgentBadge')
                           : tone === 'terminals'
-                            ? 'PTY Terminal'
+                            ? t('badgePtyTerminal')
                             : tone === 'webview'
-                              ? 'WebView2'
-                              : 'Host';
+                              ? t('badgeWebview')
+                              : t('badgeHost');
 
                   const wsTag = proc.workspaceId ? resolveWorkspaceName(proc.workspaceId) : null;
 
@@ -480,12 +496,12 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
 
                       <div className="tm-flat-row__meta">
                         <span>
-                          {pctOfApp}% of app
+                          {t('pctOfApp', { pct: pctOfApp })}
                           {proc.privateBytes != null && (
-                            <span> · {formatBytes(proc.privateBytes)} private</span>
+                            <span> · {formatBytes(proc.privateBytes)} {t('privateSuffix')}</span>
                           )}
                           {proc.isOrphan && (
-                            <span className="tm-orphan-banner__left"> · Orphan</span>
+                            <span className="tm-orphan-banner__left"> · {t('orphanLabel')}</span>
                           )}
                         </span>
                       </div>

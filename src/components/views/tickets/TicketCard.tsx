@@ -1,5 +1,7 @@
 import React from 'react';
 import { TicketIssue, TaskExecutionRun, getLabelColor } from './types';
+import { useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 
 // Priority icon
@@ -233,6 +235,13 @@ export const TicketAvatar: React.FC<{
   kind?: string;
   size?: number;
 }> = ({ name, kind = 'Assignee', size = 18 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
+  const localizedKind =
+    kind === 'Assignee'
+      ? t('ticketsRoleAssignee')
+      : kind === 'Delegate'
+        ? t('ticketsRoleDelegate')
+        : kind;
   const style: React.CSSProperties = {
     width: size,
     height: size,
@@ -245,22 +254,22 @@ export const TicketAvatar: React.FC<{
   if (!trimmed) {
     return (
       <span
-        aria-label={`${kind}: nobody`}
+        aria-label={`${localizedKind}: ${t('ticketsNobody')}`}
         className="ticket-avatar ticket-avatar--empty"
         role="img"
         style={style}
-        title={`${kind}: nobody`}
+        title={`${localizedKind}: ${t('ticketsNobody')}`}
       />
     );
   }
 
   return (
     <span
-      aria-label={`${kind}: ${trimmed}`}
+      aria-label={`${localizedKind}: ${trimmed}`}
       className="ticket-avatar"
       role="img"
       style={style}
-      title={`${kind}: ${trimmed}`}
+      title={`${localizedKind}: ${trimmed}`}
     >
       {initial}
     </span>
@@ -290,6 +299,7 @@ export const TicketCard: React.FC<TicketCardProps> = ({
   moving,
   tabStop = false,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   const isDone = issue.state === 'Done';
 
   return (
@@ -320,15 +330,15 @@ export const TicketCard: React.FC<TicketCardProps> = ({
             aria-hidden="true"
             className="ticket-card__run"
             data-waiting={run.state === 'waitingForInput' ? true : undefined}
-            title={`Run: ${run.state}`}
+            title={t('ticketsRunStatusTitle', { state: run.state })}
           />
         )}
         <span className="ticket-card__spacer" />
         <button
           type="button"
           className="ticket-card__run-btn"
-          aria-label="Run with Agent"
-          title="Run with Agent in Chat"
+          aria-label={t('ticketsRunWithAgentAria')}
+          title={t('ticketsRunWithAgentTitle')}
           onClick={(e) => {
             e.stopPropagation();
             window.dispatchEvent(new CustomEvent('kite:navigate-mode', { detail: 'chat' }));
@@ -373,20 +383,20 @@ export const TicketCard: React.FC<TicketCardProps> = ({
       </span>
 
       <span className="ticket-card__title">
-        {issue.title || 'Untitled task'}
+        {issue.title || t('untitledTask')}
       </span>
 
       {(issue.branch || issue.dueDate || (issue.labels && issue.labels.length > 0)) && (
         <span className="ticket-card__meta">
           {issue.branch && (
-            <span className="ticket-card__parent" title={`Branch: ${issue.branch}`}>
+            <span className="ticket-card__parent" title={t('ticketsBranchTitle', { branch: issue.branch })}>
               <BranchIcon size={11} />
               <span>{issue.branch}</span>
             </span>
           )}
           {issue.dueDate && (
             <span className="ticket-card__due">
-              Due {issue.dueDate}
+              {t('ticketsDueDatePrefix', { date: issue.dueDate })}
             </span>
           )}
           {issue.labels && issue.labels.length > 0 && (

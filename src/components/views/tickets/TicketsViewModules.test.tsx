@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   readStoredView,
   persistStoredView,
@@ -106,7 +107,15 @@ describe('ticketStorage module', () => {
 });
 
 describe('TicketsHeaderBar component', () => {
-  it('renders breadcrumb and action buttons', async () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('renders breadcrumb and action buttons and switches live between EN and ES', async () => {
     const user = userEvent.setup();
     const onNewTask = vi.fn();
     const onSearchChange = vi.fn();
@@ -134,11 +143,32 @@ describe('TicketsHeaderBar component', () => {
     const newTaskBtn = screen.getByRole('button', { name: /new task/i });
     await user.click(newTaskBtn);
     expect(onNewTask).toHaveBeenCalled();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Tareas')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /nueva tarea/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Tasks')).toBeInTheDocument();
   });
 });
 
 describe('TicketsBoardView component', () => {
-  it('renders columns and empty state hint', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('renders columns and empty state hint and switches live between EN and ES', () => {
     render(
       <TicketsBoardView
         filteredIssues={[]}
@@ -152,6 +182,18 @@ describe('TicketsBoardView component', () => {
     );
 
     expect(screen.getByText(/Create a task here or ask Kite by voice/i)).toBeInTheDocument();
+    expect(screen.getAllByText('To Do').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('In Progress').length).toBeGreaterThanOrEqual(1);
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText(/Crea una tarea aquí o pídeselo a Kite por voz/i)).toBeInTheDocument();
+    expect(screen.getAllByText('Por hacer').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('En progreso').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Revisión').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Completado').length).toBeGreaterThanOrEqual(1);
   });
 });
 

@@ -1,5 +1,7 @@
 import React from 'react';
 import { CloseIcon } from './codeIcons';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 
 export interface WorkspaceNoticesProps {
   operationError: string | null;
@@ -16,16 +18,17 @@ export const WorkspaceNotices: React.FC<WorkspaceNoticesProps> = ({
   onDismissError,
   onRetrySave,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   if (!operationError && !persistenceWarning) return null;
 
   return (
-    <section className="workspace-notices" aria-label="Workspace notices">
+    <section className="workspace-notices" aria-label={t('workspaceNoticesAria')}>
       {operationError ? (
         <div className="workspace-notice workspace-notice--error" role="alert">
           <span>{operationError}</span>
           <button
             type="button"
-            aria-label="Dismiss pane error"
+            aria-label={t('dismissPaneErrorAria')}
             onClick={onDismissError}
           >
             <CloseIcon size={11} />
@@ -37,14 +40,17 @@ export const WorkspaceNotices: React.FC<WorkspaceNoticesProps> = ({
           <span>
             {persistenceWarning}
             {failedSaveAttempts > 1 ? (
-              <small className="workspace-notice__attempts"> Retry {failedSaveAttempts - 1} also failed.</small>
+              <small className="workspace-notice__attempts">
+                {' '}
+                {t('retrySaveFailedNote', { count: failedSaveAttempts - 1 })}
+              </small>
             ) : null}
           </span>
           <button
             type="button"
             onClick={onRetrySave}
           >
-            Retry save
+            {t('retrySave')}
           </button>
         </div>
       ) : null}

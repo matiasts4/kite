@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import type { ActivePlugin, OfficialPlugin, PluginAction, PluginConfig, PluginConnection } from './types';
+import { useMessages } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
+import type { ActivePlugin, OfficialPlugin, PluginAction, PluginCategory, PluginConfig, PluginConnection } from './types';
 import type { AgentProfile } from '../../../types';
 import { Sheet } from '../../ui/Sheet';
 import { BrandLogo } from './PluginCard';
@@ -49,6 +51,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
   isPluginEnabledForAgent,
   onTogglePluginForAgent,
 }) => {
+  const { t } = useMessages(routinesPluginsNotificationsMessages);
   const [activeTab, setActiveTab] = useState<'config' | 'providers' | 'agents'>('config');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -108,13 +111,13 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
     setValidationError(null);
 
     if (plugin.authentication === 'apiKey' && !apiKey.trim()) {
-      setValidationError('Se requiere una clave de API válida para conectar este servicio.');
+      setValidationError(t('pluginDetailsErrorApiKeyRequired'));
       setActiveTab('config');
       return;
     }
 
     if (plugin.authentication === 'localMCP' && (!customPort || customPort <= 0)) {
-      setValidationError('Se requiere configurar un puerto local válido (ej. 8080).');
+      setValidationError(t('pluginDetailsErrorPortRequired'));
       setActiveTab('config');
       return;
     }
@@ -281,10 +284,19 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                 color: 'var(--accent)',
               }}
             >
-              {plugin.category}
+              {(() => {
+                const catMap: Record<PluginCategory, keyof typeof routinesPluginsNotificationsMessages.en> = {
+                  developer: 'pluginCategoryBadgeDeveloper',
+                  productivity: 'pluginCategoryBadgeProductivity',
+                  creative: 'pluginCategoryBadgeCreative',
+                  marketing: 'pluginCategoryBadgeMarketing',
+                  finance: 'pluginCategoryBadgeFinance',
+                };
+                return t(catMap[plugin.category] ?? 'pluginCategoryBadgeDeveloper');
+              })()}
             </span>
             <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
-              por {plugin.vendor} · {plugin.authentication}
+              {t('pluginDetailsMetaBy', { vendor: plugin.vendor, auth: plugin.authentication })}
             </span>
           </div>
 
@@ -316,23 +328,23 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                 backgroundColor: isInstalled ? '#4ade80' : 'var(--text-faint)',
               }}
             />
-            {isInstalled ? 'Conectado' : 'Desconectado'}
+            {isInstalled ? t('pluginDetailsStatusConnected') : t('pluginDetailsStatusDisconnected')}
           </span>
         </div>
       }
       secondary={{
-        label: 'Cerrar',
+        label: t('commonClose'),
         onClick: onClose,
       }}
       primary={
         isInstalled
           ? {
-              label: 'Desconectar',
+              label: t('pluginDetailsBtnDisconnect'),
               variant: 'danger',
               onClick: handleDisconnect,
             }
           : {
-              label: 'Conectar Servicio',
+              label: t('pluginDetailsBtnConnectService'),
               variant: 'primary',
               onClick: handleConnect,
             }
@@ -367,7 +379,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
               fontWeight: activeTab === 'config' ? 'var(--weight-semibold)' : 'var(--weight-regular)',
             }}
           >
-            Configuración y Credenciales
+            {t('pluginDetailsTabConfig')}
           </button>
           <button
             type="button"
@@ -385,7 +397,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
               fontWeight: activeTab === 'providers' ? 'var(--weight-semibold)' : 'var(--weight-regular)',
             }}
           >
-            Proveedores ({SUPPORTED_MCP_ENGINES.length})
+            {t('pluginDetailsTabProviders', { count: SUPPORTED_MCP_ENGINES.length })}
           </button>
           <button
             type="button"
@@ -403,7 +415,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
               fontWeight: activeTab === 'agents' ? 'var(--weight-semibold)' : 'var(--weight-regular)',
             }}
           >
-            Agentes ({agents.length})
+            {t('pluginDetailsTabAgents', { count: agents.length })}
           </button>
         </div>
 
@@ -441,7 +453,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
             }}
           >
             <CheckIcon size={14} />
-            <span>Configuración guardada correctamente.</span>
+            <span>{t('pluginDetailsSavedSuccess')}</span>
           </div>
         )}
 
@@ -461,7 +473,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                   marginBottom: 'var(--space-1)',
                 }}
               >
-                Descripción
+                {t('pluginDetailsDescLabel')}
               </label>
               <p style={{ margin: 0, fontSize: 'var(--text-body)', lineHeight: 'var(--leading-body)', color: 'var(--text-secondary)' }}>
                 {plugin.description}
@@ -484,7 +496,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                 }}
               >
                 <ShieldIcon size={13} style={{ color: 'var(--accent)' }} />
-                <span>Capacidades Otorgadas</span>
+                <span>{t('pluginDetailsCapabilitiesLabel')}</span>
               </label>
               <div
                 style={{
@@ -521,14 +533,14 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                 }}
               >
                 <KeyIcon size={13} style={{ color: 'var(--accent)' }} />
-                <span>Credenciales de Integración</span>
+                <span>{t('pluginDetailsCredentialsLabel')}</span>
               </label>
 
               {/* API Key field */}
               {plugin.authentication === 'apiKey' && (
                 <div>
                   <label style={{ display: 'block', fontSize: 'var(--text-meta)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    Clave de API / Token Secreto
+                    {t('pluginDetailsApiKeyLabel')}
                   </label>
                   <div style={{ display: 'flex', gap: '6px' }}>
                     <input
@@ -538,7 +550,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                         setApiKey(e.target.value);
                         if (validationError) setValidationError(null);
                       }}
-                      placeholder={`Ingresa tu clave de API para ${plugin.name}...`}
+                      placeholder={t('pluginDetailsApiKeyPlaceholder', { name: plugin.name })}
                       style={{
                         flex: 1,
                         height: '32px',
@@ -563,7 +575,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                         cursor: 'pointer',
                       }}
                     >
-                      {showKey ? 'Ocultar' : 'Mostrar'}
+                      {showKey ? t('pluginDetailsHideKey') : t('pluginDetailsShowKey')}
                     </button>
                   </div>
                 </div>
@@ -573,7 +585,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
               {plugin.authentication === 'localMCP' && (
                 <div>
                   <label style={{ display: 'block', fontSize: 'var(--text-meta)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    Puerto IPC Local
+                    {t('pluginDetailsLocalPortLabel')}
                   </label>
                   <input
                     type="number"
@@ -601,13 +613,13 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
               {plugin.authentication.startsWith('oauth') && (
                 <div>
                   <label style={{ display: 'block', fontSize: 'var(--text-meta)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    Cuenta u Organización Conectada
+                    {t('pluginDetailsAccountLabel')}
                   </label>
                   <input
                     type="text"
                     value={account}
                     onChange={(e) => setAccount(e.target.value)}
-                    placeholder="ej. workspace@empresa.com"
+                    placeholder={t('pluginDetailsAccountPlaceholder')}
                     style={{
                       width: '100%',
                       height: '32px',
@@ -639,10 +651,10 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                 <div>
                   <div style={{ fontSize: 'var(--text-row)', fontWeight: 'var(--weight-medium)', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <LockIcon size={13} />
-                    <span>Modo Solo Lectura</span>
+                    <span>{t('pluginDetailsReadOnlyTitle')}</span>
                   </div>
                   <div style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                    Impide que los agentes modifiquen registros o ejecuten acciones destructivas en este servicio.
+                    {t('pluginDetailsReadOnlyDesc')}
                   </div>
                 </div>
 
@@ -669,7 +681,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  Guardar Ajustes
+                  {t('pluginDetailsSaveSettingsBtn')}
                 </button>
 
                 {plugin.docUrl && (
@@ -687,7 +699,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                       textDecoration: 'none',
                     }}
                   >
-                    <span>Documentación del Proveedor</span>
+                    <span>{t('pluginDetailsProviderDocs')}</span>
                     <ExternalLinkIcon size={12} />
                   </a>
                 )}
@@ -701,7 +713,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
             <div>
               <p style={{ margin: 0, fontSize: 'var(--text-row)', color: 'var(--text-secondary)' }}>
-                Activa o desactiva este plugin para cada motor de IA. Al habilitar un motor, sus agentes tendrán acceso a las herramientas MCP de este plugin.
+                {t('pluginDetailsProvidersIntro')}
               </p>
             </div>
 
@@ -742,9 +754,11 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                               color: 'var(--text-secondary)',
                             }}
                           >
-                            {engineAgents.length > 0
-                              ? `${engineAgents.length} ${engineAgents.length === 1 ? 'agente' : 'agentes'}`
-                              : '0 agentes'}
+                            {engineAgents.length === 0
+                              ? t('pluginDetailsEngineAgentZero')
+                              : engineAgents.length === 1
+                                ? t('pluginDetailsEngineAgentOne', { count: engineAgents.length })
+                                : t('pluginDetailsEngineAgentMany', { count: engineAgents.length })}
                           </span>
                         </div>
                         <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
@@ -756,7 +770,10 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                     <button
                       type="button"
                       role="switch"
-                      aria-label={`Habilitar ${plugin.name} para ${name}`}
+                      aria-label={t('pluginDetailsEnableForEngineAria', {
+                        plugin: plugin.name,
+                        engine: name,
+                      })}
                       aria-checked={isEnabled}
                       onClick={() => handleToggleProvider(engineKey)}
                       className="ui-switch"
@@ -775,7 +792,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
             <div>
               <p style={{ margin: 0, fontSize: 'var(--text-row)', color: 'var(--text-secondary)' }}>
-                Control granular para encender o apagar este plugin individualmente en cada agente de tu espacio de trabajo.
+                {t('pluginDetailsAgentsIntro')}
               </p>
             </div>
 
@@ -791,7 +808,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                   fontSize: 'var(--text-row)',
                 }}
               >
-                No hay agentes registrados en este espacio de trabajo.
+                {t('pluginDetailsAgentsEmpty')}
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -834,7 +851,10 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
                       <button
                         type="button"
                         role="switch"
-                        aria-label={`Habilitar ${plugin.name} para ${agent.name}`}
+                        aria-label={t('pluginDetailsEnableForAgentAria', {
+                          plugin: plugin.name,
+                          agent: agent.name,
+                        })}
                         aria-checked={isEnabled}
                         onClick={() => handleToggleAgent(agent.id)}
                         className="ui-switch"

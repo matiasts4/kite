@@ -6,6 +6,8 @@ const ChatView = React.lazy(() =>
 );
 import { CodePaneHeader } from './CodePaneHeader';
 import { getAllLeaves } from './treeUtils';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import type {
   PaneNode,
   WorkspaceTab,
@@ -92,6 +94,7 @@ export const PaneNodeRenderer: React.FC<PaneNodeRendererProps> = ({
   onDragGripPointerDown,
   onOpenAccountSwitcher,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const registerSlotRef = React.useRef(onRegisterTerminalSlot);
   registerSlotRef.current = onRegisterTerminalSlot;
   const slotLeafId = node.type === 'leaf' ? node.id : '';
@@ -111,12 +114,12 @@ export const PaneNodeRenderer: React.FC<PaneNodeRendererProps> = ({
     const isMenuOpen = paneMenuOpenLeafId === node.id;
     const ownTitle =
       occupant.kind === 'terminal'
-        ? occupant.runtime?.workTitle || occupant.runtime?.displayName || 'Terminal'
-        : occupant.title || 'Thread';
+        ? occupant.runtime?.workTitle || occupant.runtime?.displayName || t('terminalLabel')
+        : occupant.title || t('threadLabel');
     const displayName =
       occupant.kind === 'terminal'
         ? occupant.label || ownTitle
-        : occupant.title || 'Thread';
+        : occupant.title || t('threadLabel');
     const canSwap = activeTab ? getAllLeaves(activeTab.root).length > 1 : false;
     const sessionStatus =
       occupant.kind === 'terminal' ? terminalStatus[occupant.sessionId] || 'idle' : 'idle';
@@ -124,7 +127,7 @@ export const PaneNodeRenderer: React.FC<PaneNodeRendererProps> = ({
     return (
       <section
         key={node.id}
-        aria-label={`${displayName} pane`}
+        aria-label={t('paneSectionAria', { name: displayName })}
         className={`code-pane-panel${isFocused ? ' code-pane-panel--focused' : ''}${isSpotlighted ? ' code-pane-panel--beacon-a' : ''}${occupant.kind === 'terminal' ? ' motion-terminal-in' : ''}${isFullscreen ? ' code-pane-panel--fullscreen' : ''}${isHiddenByFullscreen ? ' code-pane-panel--hidden-by-fullscreen' : ''}`}
         onClick={() => onFocusLeaf(node.id)}
         data-leaf-id={node.id}

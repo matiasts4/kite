@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Sheet } from '../../ui/Sheet';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { TicketConnection, TicketSnapshot, formatMcpToml } from './types';
+import { translate, useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface ConnectMcpModalProps {
   snapshot?: TicketSnapshot | null;
@@ -21,7 +23,10 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
   onRevoke,
   onClose,
 }) => {
-  const [name, setName] = useState('My coding agent');
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
+  const [name, setName] = useState(() =>
+    translate(ticketsPromptsWorkspacesMessages, 'ticketsMcpDefaultName')
+  );
   const [readOnly, setReadOnly] = useState(false);
   const [rawConfig, setRawConfig] = useState('');
   const [copied, setCopied] = useState(false);
@@ -67,7 +72,7 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
     <Sheet
       open={true}
       onCancel={onClose}
-      title="Connect MCP"
+      title={t('ticketsMcpTitle')}
       width={560}
       className="ticket-sheet ticket-mcp"
     >
@@ -85,16 +90,16 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
           className="secondary-button action-button--row ticket-sheet__done"
           onClick={onClose}
         >
-          Done
+          {t('commonDone')}
         </button>
 
         <p className="tickets-muted">
-          Your agent starts the included server when it needs it. Tasks stay in local JSON files, and the app can be closed.
+          {t('ticketsMcpIntro')}
         </p>
 
         <div className="ticket-mcp__form">
           <input
-            aria-label="Connection name"
+            aria-label={t('ticketsMcpConnectionNameAria')}
             className="ui-field"
             maxLength={160}
             value={name}
@@ -111,7 +116,7 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
             <button
               type="button"
               role="switch"
-              aria-label="Read only"
+              aria-label={t('ticketsMcpReadOnly')}
               aria-checked={readOnly}
               className="ui-switch"
               disabled={busy}
@@ -119,7 +124,7 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
             >
               <span aria-hidden="true" className="ui-switch__knob" />
             </button>
-            <span aria-hidden="true">Read only</span>
+            <span aria-hidden="true">{t('ticketsMcpReadOnly')}</span>
           </span>
 
           <button
@@ -128,13 +133,13 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
             disabled={busy || !name.trim()}
             onClick={() => void handleCreateConnection()}
           >
-            Create connection
+            {t('ticketsMcpCreateConnection')}
           </button>
         </div>
 
         {rawConfig ? (
           <div className="ticket-mcp__config">
-            <fieldset aria-label="Format" className="ui-segmented">
+            <fieldset aria-label={t('ticketsMcpFormatAria')} className="ui-segmented">
               <button
                 type="button"
                 aria-pressed={format === 'json'}
@@ -173,16 +178,16 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
               disabled={busy}
               onClick={() => void handleCopy()}
             >
-              {copied ? 'Copied' : 'Copy configuration'}
+              {copied ? t('commonCopied') : t('ticketsMcpCopyConfig')}
             </button>
 
             <p className="tickets-muted">
-              Paste into your MCP client’s server settings, then reconnect or restart that client.
+              {t('ticketsMcpConfigHint')}
             </p>
           </div>
         ) : null}
 
-        <h2>Connections</h2>
+        <h2>{t('ticketsMcpConnectionsHeading')}</h2>
         <ul className="ticket-mcp__grants">
           {activeConnections.map((conn) => (
             <li key={conn.id} className="ticket-mcp__grant">
@@ -190,33 +195,33 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
                 {conn.name}
                 <span className="tickets-muted">
                   {' '}
-                  · {conn.readOnly ? 'Read only' : 'Read & write'}
+                  · {conn.readOnly ? t('ticketsMcpReadOnly') : t('ticketsMcpReadWrite')}
                 </span>
               </span>
               <button
                 type="button"
-                aria-label={`Show configuration for ${conn.name}`}
+                aria-label={t('ticketsMcpShowConfigAria', { name: conn.name })}
                 className="secondary-button action-button--row"
                 disabled={busy}
                 onClick={() => void handleShowConfig(conn.id)}
               >
-                Show configuration
+                {t('ticketsMcpShowConfig')}
               </button>
               <button
                 type="button"
-                aria-label={`Revoke ${conn.name}`}
+                aria-label={t('ticketsMcpRevokeAria', { name: conn.name })}
                 className="secondary-button action-button--row"
                 disabled={busy}
                 onClick={() => void handleRevoke(conn.id)}
               >
-                Revoke
+                {t('ticketsMcpRevoke')}
               </button>
             </li>
           ))}
         </ul>
 
         <p className="tickets-muted">
-          Local storage does not control where your AI client sends the task content it reads.
+          {t('ticketsMcpPrivacyNote')}
         </p>
       </div>
     </Sheet>

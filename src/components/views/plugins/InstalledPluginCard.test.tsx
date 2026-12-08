@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   InstalledPluginCard,
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
 } from './InstalledPluginCard';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { PluginRecordDto } from '../../../lib/ipc/pluginRuntime';
 
 function makePlugin(overrides: Partial<PluginRecordDto> = {}): PluginRecordDto {
@@ -59,6 +60,14 @@ function makePlugin(overrides: Partial<PluginRecordDto> = {}): PluginRecordDto {
 }
 
 describe('InstalledPluginCard', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders title, version, source pill, capability badges, and PuzzleIcon fallback', () => {
     render(
       <InstalledPluginCard
@@ -74,7 +83,7 @@ describe('InstalledPluginCard', () => {
     expect(screen.getByText('1 sidecar')).toBeInTheDocument();
     expect(screen.getByText('1 MCP')).toBeInTheDocument();
     expect(screen.getByText('1 skill')).toBeInTheDocument();
-    expect(screen.getByText('1 regla')).toBeInTheDocument();
+    expect(screen.getByText('1 rule')).toBeInTheDocument();
     expect(screen.getByText('Hooks')).toBeInTheDocument();
   });
 
@@ -101,7 +110,7 @@ describe('InstalledPluginCard', () => {
         onToggleEnabled={vi.fn()}
       />
     );
-    expect(screen.getByText('Sistema')).toBeInTheDocument();
+    expect(screen.getByText('System')).toBeInTheDocument();
   });
 
   it('toggles enable switch without opening details drawer', async () => {
@@ -117,7 +126,7 @@ describe('InstalledPluginCard', () => {
       />
     );
 
-    const toggle = screen.getByRole('switch', { name: /Desactivar Android Device Tools/i });
+    const toggle = screen.getByRole('switch', { name: /Disable Android Device Tools/i });
     expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     await user.click(toggle);
@@ -125,7 +134,7 @@ describe('InstalledPluginCard', () => {
     expect(onOpenDetails).not.toHaveBeenCalled();
   });
 
-  it('dispatches kite:open-right-dock-sidecar when clicking Abrir panel on enabled UI sidecar', async () => {
+  it('dispatches kite:open-right-dock-sidecar when clicking Open panel on enabled UI sidecar', async () => {
     const user = userEvent.setup();
     const onOpenDetails = vi.fn();
     const received: Array<{ sidecarId: string; viewPath: string; title: string }> = [];
@@ -143,7 +152,7 @@ describe('InstalledPluginCard', () => {
         />
       );
 
-      const openBtn = screen.getByRole('button', { name: /Abrir panel/i });
+      const openBtn = screen.getByRole('button', { name: /Open panel/i });
       await user.click(openBtn);
 
       expect(received).toEqual([
@@ -162,10 +171,41 @@ describe('InstalledPluginCard', () => {
           onToggleEnabled={vi.fn()}
         />
       );
-      expect(screen.queryByRole('button', { name: /Abrir panel/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Open panel/i })).not.toBeInTheDocument();
     } finally {
       window.removeEventListener(OPEN_RIGHT_DOCK_SIDECAR_EVENT, listener);
     }
+  });
+
+  it('switches labels live between en and es without reload', () => {
+    render(
+      <InstalledPluginCard
+        plugin={makePlugin({ source: 'sharedSystem', enabled: true })}
+        onOpenDetails={vi.fn()}
+        onToggleEnabled={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('System')).toBeInTheDocument();
+    expect(screen.getByText('1 skill')).toBeInTheDocument();
+    expect(screen.getByText('1 rule')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open panel/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Sistema')).toBeInTheDocument();
+    expect(screen.getByText('1 habilidad')).toBeInTheDocument();
+    expect(screen.getByText('1 regla')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Abrir panel/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('System')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open panel/i })).toBeInTheDocument();
   });
 
   it('renders dedicated quick-open buttons prioritizing device-hub when a plugin exposes multiple UI sidecars', async () => {

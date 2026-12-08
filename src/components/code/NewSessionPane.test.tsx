@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { NewSessionPane } from './NewSessionPane';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import type { AgentEngineDescriptor } from './types';
 
 // Mock ipc
@@ -16,6 +17,11 @@ describe('NewSessionPane - Launch Presets Behavioral Tests', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('deduplicates presets when clicking New preset with same configuration', async () => {
@@ -72,5 +78,35 @@ describe('NewSessionPane - Launch Presets Behavioral Tests', () => {
     const saved = JSON.parse(localStorage.getItem('kite.launchPresets.ws-test-2') || '[]');
     expect(saved.length).toBe(0);
     expect(screen.queryByTitle('Delete preset')).toBeNull();
+  });
+
+  it('updates NewSessionPane headings and actions live when switching en <-> es', () => {
+    render(
+      <NewSessionPane
+        workspaceId="ws-test-3"
+        workspaceName="Test Workspace"
+        engines={dummyEngines}
+        onCancel={vi.fn()}
+        onLaunch={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('New session')).toBeInTheDocument();
+    expect(screen.getByText('New preset')).toBeInTheDocument();
+    expect(screen.getByText('Will launch')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Nueva sesión')).toBeInTheDocument();
+    expect(screen.getByText('Nuevo predefinido')).toBeInTheDocument();
+    expect(screen.getByText('Se iniciará')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('New session')).toBeInTheDocument();
   });
 });

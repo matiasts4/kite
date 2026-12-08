@@ -15,6 +15,8 @@ import {
 } from '../code/codeIcons';
 import type { Workspace } from '../../types';
 import { invokeCommand } from '../../lib/ipc';
+import { translate, useMessages } from '../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../lib/i18n/messages/ticketsPromptsWorkspaces';
 import './workspaces.css';
 
 export interface WorktreeLane {
@@ -44,6 +46,7 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
   onClose,
   onChanged,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [data, setData] = useState<WorktreeResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +63,7 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
       });
       setData(res);
     } catch {
-      setError('Worktrees could not be loaded. Choose a local Git repository root with a commit, then retry.');
+      setError(translate(ticketsPromptsWorkspacesMessages, 'workspacesWorktreesLoadError'));
       setData({
         schemaVersion: 1,
         lanes: [
@@ -100,7 +103,7 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
     } catch (err: unknown) {
       const message = typeof err === 'string' && err.length <= 240
         ? err
-        : 'The worktree could not be updated. Its files and branch have been preserved. Retry to review recovery options.';
+        : translate(ticketsPromptsWorkspacesMessages, 'workspacesWorktreeUpdateError');
       setError(message);
       await loadLanes();
     } finally {
@@ -122,7 +125,7 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
     } catch (err: unknown) {
       const message = typeof err === 'string' && err.length <= 240
         ? err
-        : 'Failed to recover worktree enrollment.';
+        : translate(ticketsPromptsWorkspacesMessages, 'workspacesWorktreeRecoverError');
       setError(message);
     } finally {
       setBusy(false);
@@ -144,7 +147,7 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
     } catch (err: unknown) {
       const message = typeof err === 'string' && err.length <= 240
         ? err
-        : 'Failed to remove worktree lane.';
+        : translate(ticketsPromptsWorkspacesMessages, 'workspacesWorktreeRemoveError');
       setError(message);
     } finally {
       setBusy(false);
@@ -165,20 +168,19 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
         <div className="ui-sheet__form">
           <header className="ui-sheet__heading">
             <h2 className="ui-sheet__title" id="worktree-sheet-title">
-              Worktree lanes {workspaceName ? `· ${workspaceName}` : ''}
+              {t('workspacesWorktreeLanesTitle')} {workspaceName ? `· ${workspaceName}` : ''}
             </h2>
           </header>
 
           <div className="ui-sheet__body">
             <section className="worktree-manager" aria-busy={busy}>
               <p>
-                Each lane is a separate checkout of this repository. New lanes start at the current
-                commit on a branch named <code>one/{laneName || 'lane-name'}</code>.
+                {t('workspacesWorktreeIntroBefore')} <code>one/{laneName || t('workspacesWorktreeLaneSlugDefault')}</code>.
               </p>
 
               <form onSubmit={handleCreateLane}>
                 <label htmlFor="lane-name-input" style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', fontWeight: 'var(--weight-medium)' }}>
-                  Lane name
+                  {t('workspacesWorktreeLaneNameLabel')}
                 </label>
                 <div className="worktree-manager__create" style={{ marginTop: 'var(--space-1)' }}>
                   <input
@@ -196,15 +198,13 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
                     className="primary-button"
                     disabled={busy || !data || !isSlugValid}
                   >
-                    Create lane
+                    {t('workspacesWorktreeCreateLane')}
                   </button>
                 </div>
               </form>
 
               <p className="worktree-manager__note">
-                Local ignored files are not copied. Removing a clean lane keeps its branch. Close Agent
-                terminals and stop Agent conversations before removal. Lanes with retained workspace
-                history or folder grants must be kept.
+                {t('workspacesWorktreeNote')}
               </p>
 
               {error && (
@@ -216,14 +216,14 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
                     className="secondary-button"
                     style={{ marginLeft: 'var(--space-2)' }}
                   >
-                    Retry
+                    {t('commonRetry')}
                   </button>
                 </div>
               )}
 
-              {!data && !error && <p role="status">Loading worktrees…</p>}
+              {!data && !error && <p role="status">{t('workspacesWorktreeLoading')}</p>}
 
-              {data?.lanes.length === 0 && <p>No lanes created here yet.</p>}
+              {data?.lanes.length === 0 && <p>{t('workspacesWorktreeEmpty')}</p>}
 
               {data?.lanes.map((lane) => (
                 <article className="worktree-manager__lane" key={lane.id}>
@@ -232,14 +232,14 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
                     <code>{lane.branch}</code>
                     <span>
                       {lane.status === 'ready'
-                        ? 'Created here · enrolled workspace'
+                        ? t('workspacesLaneStatusReady')
                         : lane.status === 'recoveryRequired'
-                        ? 'Checkout preserved · enrollment needed'
+                        ? t('workspacesLaneStatusRecovery')
                         : lane.status === 'missing'
-                        ? 'Checkout missing · review required'
+                        ? t('workspacesLaneStatusMissing')
                         : lane.status === 'locked'
-                        ? 'Locked · removal refused'
-                        : 'Branch changed · review required'}
+                        ? t('workspacesLaneStatusLocked')
+                        : t('workspacesLaneStatusChanged')}
                     </span>
                   </div>
                   <div className="worktree-manager__actions">
@@ -249,25 +249,25 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
                         onClick={() => void handleRecover(lane.id)}
                         className="secondary-button"
                       >
-                        Recover enrollment
+                        {t('workspacesWorktreeRecoverBtn')}
                       </button>
                     )}
                     {confirmRemoveId === lane.id ? (
                       <>
-                        <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>Remove checkout? The branch stays.</span>
+                        <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>{t('workspacesWorktreeRemoveConfirmPrompt')}</span>
                         <button
                           disabled={busy}
                           onClick={() => void handleRemove(lane.id)}
                           className="danger-button"
                         >
-                          Remove clean lane
+                          {t('workspacesWorktreeRemoveConfirmBtn')}
                         </button>
                         <button
                           disabled={busy}
                           onClick={() => setConfirmRemoveId(null)}
                           className="secondary-button"
                         >
-                          Cancel
+                          {t('commonCancel')}
                         </button>
                       </>
                     ) : (
@@ -276,7 +276,7 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
                         onClick={() => setConfirmRemoveId(lane.id)}
                         className="secondary-button"
                       >
-                        Remove…
+                        {t('workspacesWorktreeRemoveBtn')}
                       </button>
                     )}
                   </div>
@@ -285,18 +285,19 @@ export const WorktreeManager: React.FC<WorktreeManagerProps> = ({
 
               {data && data.externalCount > 0 && (
                 <p>
-                  {data.externalCount} other worktree{data.externalCount === 1 ? '' : 's'} detected.
-                  Only lanes created here can be enrolled or removed here.
+                  {data.externalCount === 1
+                    ? t('workspacesWorktreeExternalOne')
+                    : t('workspacesWorktreeExternalMany', { count: data.externalCount })}
                 </p>
               )}
 
-              {busy && <p role="status" style={{ fontSize: 'var(--text-caption)', color: 'var(--accent)' }}>Updating worktree… Keep this window open.</p>}
+              {busy && <p role="status" style={{ fontSize: 'var(--text-caption)', color: 'var(--accent)' }}>{t('workspacesWorktreeUpdating')}</p>}
             </section>
           </div>
 
           <footer className="ui-sheet__footer">
             <button className="secondary-button" onClick={onClose}>
-              Done
+              {t('commonDone')}
             </button>
           </footer>
         </div>
@@ -332,6 +333,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
   count,
   copiedId,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [lanes, setLanes] = useState<WorktreeLane[]>([]);
   const [loadingLanes, setLoadingLanes] = useState<boolean>(false);
 
@@ -363,7 +365,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
   }, [loadPreviewLanes]);
 
   return (
-    <section aria-label={`${workspace.displayName} pane canvas`} className="workspace-pane-canvas">
+    <section aria-label={t('workspacesPaneAria', { name: workspace.displayName })} className="workspace-pane-canvas">
       <div className="code-pane-panel">
         <header className="code-pane-header">
           <div className="code-pane-identity">
@@ -374,7 +376,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
             <span
               className="code-pane-identity__dot"
               data-status={workspace.available ? 'ready' : 'idle'}
-              title={workspace.available ? 'Available' : 'Unavailable'}
+              title={workspace.available ? t('workspacesAvailable') : t('workspacesUnavailable')}
             />
           </div>
 
@@ -385,32 +387,32 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
           <div className="code-pane-actions">
             <button
               onClick={() => void onTogglePin(workspace.id, workspace.pinned)}
-              title={workspace.pinned ? 'Unpin' : 'Pin'}
+              title={workspace.pinned ? t('workspacesUnpin') : t('workspacesPin')}
               style={workspace.pinned ? { color: 'var(--brand-amber)' } : undefined}
             >
               <Pin size={12} className={workspace.pinned ? 'fill-current' : ''} />
             </button>
             <button
               onClick={() => onStartRename(workspace)}
-              title="Rename workspace"
+              title={t('workspacesRenameWorkspaceTitle')}
             >
               <Edit2 size={12} />
             </button>
             <button
               onClick={() => void onCopyPath(workspace.id)}
-              title="Copy workspace path"
+              title={t('workspacesCopyPathTitle')}
             >
               {copiedId === workspace.id ? <Check size={12} style={{ color: 'var(--status-running)' }} /> : <Copy size={12} />}
             </button>
             <button
               onClick={() => onOpenWorktrees(workspace.id)}
-              title="Manage worktrees"
+              title={t('workspacesManageWorktreesTitle')}
             >
               <GitBranch size={12} />
             </button>
             <button
               onClick={() => void onRemove(workspace.id)}
-              title="Remove from list"
+              title={t('workspacesRemoveFromListTitle')}
               className="action-icon-btn action-icon-btn--danger"
             >
               <Trash2 size={12} />
@@ -426,7 +428,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
                 <span>{workspace.displayName}</span>
               </span>
               <span className="workspace-launcher__path">
-                {workspace.available ? 'Connected to Kite Engine' : 'Unavailable on disk'}
+                {workspace.available ? t('workspacesConnectedToEngine') : t('workspacesUnavailableOnDisk')}
               </span>
             </div>
 
@@ -434,9 +436,9 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
               <div className="workspace-launcher__form">
                 <div className="workspace-launcher__section">
                   <div className="workspace-launcher__section-head">
-                    <h2>Workspace Overview</h2>
+                    <h2>{t('workspacesOverviewHeading')}</h2>
                     <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
-                      {workspace.pinned ? 'Pinned Workspace' : 'Standard'}
+                      {workspace.pinned ? t('workspacesPinnedBadge') : t('workspacesStandardBadge')}
                     </span>
                   </div>
                   <strong>{workspace.displayName}</strong>
@@ -446,33 +448,37 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)', fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', marginTop: 'var(--space-2)', paddingTop: 'var(--space-2)', borderTop: '1px solid var(--block-stroke)' }}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: workspace.available ? 'var(--status-running)' : 'var(--status-failed)' }} />
-                      <span>{workspace.available ? 'Available' : 'Unavailable'}</span>
+                      <span>{workspace.available ? t('workspacesAvailable') : t('workspacesUnavailable')}</span>
                     </span>
                     <span>
-                      Last opened: {new Date(workspace.lastOpenedAtUnixMs).toLocaleDateString()}
+                      {t('workspacesLastOpened', {
+                        date: new Date(workspace.lastOpenedAtUnixMs).toLocaleDateString(
+                          locale === 'es' ? 'es' : 'en-US'
+                        ),
+                      })}
                     </span>
                   </div>
                 </div>
 
                 <div className="workspace-launcher__section">
                   <div className="workspace-launcher__section-head">
-                    <h2>Worktree Lanes</h2>
+                    <h2>{t('workspacesWorktreeLanesHeading')}</h2>
                     <button
                       onClick={() => onOpenWorktrees(workspace.id)}
                       style={{ fontSize: 'var(--text-caption)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'none', border: 'none', cursor: 'pointer' }}
                     >
                       <GitBranch size={12} />
-                      <span>Manage Lanes</span>
+                      <span>{t('workspacesManageLanes')}</span>
                     </button>
                   </div>
                   <small>
-                    Active checkouts connected to this repository root.
+                    {t('workspacesWorktreeLanesDesc')}
                   </small>
                   <div style={{ marginTop: 'var(--space-2)', display: 'grid', gap: 'var(--space-2)' }}>
                     {loadingLanes ? (
-                      <div style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>Loading lanes…</div>
+                      <div style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>{t('workspacesLoadingLanes')}</div>
                     ) : lanes.length === 0 ? (
-                      <div style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>No worktree lanes created yet.</div>
+                      <div style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>{t('workspacesNoLanesYet')}</div>
                     ) : (
                       lanes.map((lane) => (
                         <div
@@ -487,7 +493,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
                             </code>
                           </div>
                           <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
-                            {lane.status === 'ready' ? 'Enrolled' : lane.status}
+                            {lane.status === 'ready' ? t('workspacesLaneEnrolled') : lane.status}
                           </span>
                         </div>
                       ))
@@ -497,7 +503,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
 
                 <div className="workspace-launcher__section">
                   <div className="workspace-launcher__section-head">
-                    <h2>Actions & Integrations</h2>
+                    <h2>{t('workspacesActionsHeading')}</h2>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
                     <button
@@ -505,46 +511,46 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
                       className="secondary-button"
                     >
                       <Copy size={12} />
-                      <span>Copy Full Path</span>
+                      <span>{t('workspacesCopyFullPath')}</span>
                     </button>
                     <button
                       onClick={() => onOpenWorktrees(workspace.id)}
                       className="secondary-button"
                     >
                       <GitBranch size={12} />
-                      <span>Worktree Manager</span>
+                      <span>{t('workspacesWorktreeManager')}</span>
                     </button>
                     <button
                       onClick={() => onStartRename(workspace)}
                       className="secondary-button"
                     >
                       <Edit2 size={12} />
-                      <span>Rename</span>
+                      <span>{t('workspacesRename')}</span>
                     </button>
                     <button
                       onClick={() => void onReveal(workspace.id)}
                       className="secondary-button"
                       disabled={workspace.available === false}
-                      title="Reveal in File Explorer"
+                      title={t('workspacesRevealTitle')}
                     >
                       <Folder size={12} />
-                      <span>Reveal</span>
+                      <span>{t('workspacesReveal')}</span>
                     </button>
                     <button
                       onClick={() => void onMove(workspace.id, index - 1)}
                       className="secondary-button"
                       disabled={index <= 0}
-                      title="Move Up"
+                      title={t('workspacesMoveUp')}
                     >
-                      <span>Move Up</span>
+                      <span>{t('workspacesMoveUp')}</span>
                     </button>
                     <button
                       onClick={() => void onMove(workspace.id, index + 1)}
                       className="secondary-button"
                       disabled={index < 0 || index >= count - 1}
-                      title="Move Down"
+                      title={t('workspacesMoveDown')}
                     >
-                      <span>Move Down</span>
+                      <span>{t('workspacesMoveDown')}</span>
                     </button>
                   </div>
                 </div>
@@ -553,7 +559,11 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({
 
             <div className="workspace-launcher__footer">
               <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>
-                Repository enrolled at {new Date(workspace.createdAtUnixMs).toLocaleDateString()}
+                {t('workspacesEnrolledAt', {
+                  date: new Date(workspace.createdAtUnixMs).toLocaleDateString(
+                    locale === 'es' ? 'es' : 'en-US'
+                  ),
+                })}
               </span>
             </div>
           </div>
@@ -576,6 +586,7 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
   onSelectWorkspace,
   onRefresh,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -707,7 +718,7 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
   const handleOpenWorktrees = (id: string) => {
     const target = workspaces.find((w) => w.id === id);
     setActiveWorktreeWorkspaceId(id);
-    setActiveWorktreeWorkspaceName(target?.displayName || 'Workspace');
+    setActiveWorktreeWorkspaceName(target?.displayName || t('workspacesDefaultName'));
   };
 
   const filteredWorkspaces = workspaces.filter((w) => {
@@ -726,17 +737,17 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
       <div className="workspaces-list-panel">
         <div className="workspaces-top-bar">
           <div className="workspaces-top-bar__titles">
-            <h1>Workspaces Management</h1>
-            <p>Manage local code repositories enrolled in Kite Code</p>
+            <h1>{t('workspacesModuleTitle')}</h1>
+            <p>{t('workspacesModuleSubtitle')}</p>
           </div>
           <button
             onClick={handleAddWorkspace}
             disabled={isAdding}
             className="primary-button"
-            title="Open native folder picker to enroll repository"
+            title={t('workspacesAddTitle')}
           >
             <FolderPlus size={14} />
-            <span>{isAdding ? 'Enrolling…' : 'Add Workspace'}</span>
+            <span>{isAdding ? t('workspacesEnrolling') : t('workspacesAddWorkspace')}</span>
           </button>
         </div>
 
@@ -747,12 +758,13 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter workspaces by name or ID…"
+              placeholder={t('workspacesFilterPlaceholder')}
               className="workspaces-search-input"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
+                aria-label={t('workspacesClearFilterAria')}
                 style={{ position: 'absolute', right: '8px', color: 'var(--text-secondary)', background: 'none', border: 'none', cursor: 'pointer' }}
               >
                 <X size={12} />
@@ -765,20 +777,20 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
               onClick={() => setFilterPinned(false)}
               className={`workspaces-filter-btn ${!filterPinned ? 'workspaces-filter-btn--active' : ''}`}
             >
-              All ({workspaces.length})
+              {t('workspacesFilterAll', { count: workspaces.length })}
             </button>
             <button
               onClick={() => setFilterPinned(true)}
               className={`workspaces-filter-btn ${filterPinned ? 'workspaces-filter-btn--active' : ''}`}
             >
-              Pinned ({workspaces.filter((w) => w.pinned).length})
+              {t('workspacesFilterPinned', { count: workspaces.filter((w) => w.pinned).length })}
             </button>
           </div>
 
           <button
             onClick={() => void onRefresh()}
             className="action-icon-btn"
-            title="Refresh workspaces"
+            title={t('workspacesRefreshTitle')}
           >
             <RefreshCw size={13} />
           </button>
@@ -788,16 +800,16 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
           {copiedPath && (
             <div className="copied-banner">
               <Check size={14} />
-              <span>Copied path to clipboard: <code>{copiedPath}</code></span>
+              <span>{t('workspacesCopiedBanner')} <code>{copiedPath}</code></span>
             </div>
           )}
 
           {filteredWorkspaces.length === 0 ? (
             <div style={{ padding: 'var(--space-8)', textAlign: 'center', color: 'var(--text-secondary)' }}>
               <FolderGit2 size={32} style={{ margin: '0 auto var(--space-2)', opacity: 0.4 }} />
-              <p style={{ fontSize: 'var(--text-row)', fontWeight: 'var(--weight-medium)', color: 'var(--text-primary)' }}>No workspaces match your filter</p>
+              <p style={{ fontSize: 'var(--text-row)', fontWeight: 'var(--weight-medium)', color: 'var(--text-primary)' }}>{t('workspacesEmptyTitle')}</p>
               <p style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                {searchQuery ? 'Try clearing the search query or enroll a new folder.' : 'Enroll a workspace to begin.'}
+                {searchQuery ? t('workspacesEmptySearchHint') : t('workspacesEmptyEnrollHint')}
               </p>
             </div>
           ) : (
@@ -835,14 +847,14 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
                               onClick={() => void handleSaveRename(w.id)}
                               className="action-icon-btn"
                               style={{ color: 'var(--status-running)' }}
-                              title="Save name"
+                              title={t('workspacesSaveNameTitle')}
                             >
                               <Check size={13} />
                             </button>
                             <button
                               onClick={() => setEditingId(null)}
                               className="action-icon-btn action-icon-btn--danger"
-                              title="Cancel"
+                              title={t('commonCancel')}
                             >
                               <X size={13} />
                             </button>
@@ -854,7 +866,7 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
                               e.stopPropagation();
                               handleStartRename(w);
                             }}
-                            title="Double-click to rename"
+                            title={t('workspacesDoubleClickRename')}
                           >
                             {w.displayName}
                           </h3>
@@ -867,21 +879,21 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
                       <div className="workspace-card__actions" onClick={(e) => e.stopPropagation()}>
                         <button
                           onClick={() => void handleTogglePin(w.id, w.pinned)}
-                          title={w.pinned ? 'Unpin' : 'Pin'}
+                          title={w.pinned ? t('workspacesUnpin') : t('workspacesPin')}
                           className={`action-icon-btn ${w.pinned ? 'action-icon-btn--pinned' : ''}`}
                         >
                           <Pin size={13} className={w.pinned ? 'fill-current' : ''} />
                         </button>
                         <button
                           onClick={() => handleStartRename(w)}
-                          title="Rename"
+                          title={t('workspacesRename')}
                           className="action-icon-btn"
                         >
                           <Edit2 size={13} />
                         </button>
                         <button
                           onClick={() => void handleRemove(w.id)}
-                          title="Remove workspace"
+                          title={t('workspacesRemoveWorkspaceTitle')}
                           className="action-icon-btn action-icon-btn--danger"
                         >
                           <Trash2 size={13} />
@@ -896,10 +908,14 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
                             w.available ? 'workspace-status-dot--available' : 'workspace-status-dot--unavailable'
                           }`}
                         />
-                        <span>{w.available ? 'Available' : 'Unavailable'}</span>
+                        <span>{w.available ? t('workspacesAvailable') : t('workspacesUnavailable')}</span>
                       </span>
                       <span>
-                        Last opened: {new Date(w.lastOpenedAtUnixMs).toLocaleDateString()}
+                        {t('workspacesLastOpened', {
+                          date: new Date(w.lastOpenedAtUnixMs).toLocaleDateString(
+                            locale === 'es' ? 'es' : 'en-US'
+                          ),
+                        })}
                       </span>
                     </div>
 
@@ -907,26 +923,26 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({
                       <button
                         onClick={() => handleOpenWorktrees(w.id)}
                         className="worktrees-chip"
-                        title="Manage worktree lanes"
+                        title={t('workspacesManageLanesTitle')}
                       >
                         <GitBranch size={11} />
-                        <span>Worktrees</span>
+                        <span>{t('workspacesWorktreesBtn')}</span>
                       </button>
 
                       <button
                         onClick={() => void handleCopyPath(w.id)}
                         className="secondary-button"
-                        title="Copy workspace path to clipboard"
+                        title={t('workspacesCopyPathClipboardTitle')}
                       >
                         {copiedId === w.id ? (
                           <>
                             <Check size={11} style={{ color: 'var(--status-running)' }} />
-                            <span>Copied</span>
+                            <span>{t('commonCopied')}</span>
                           </>
                         ) : (
                           <>
                             <Copy size={11} />
-                            <span>Copy Path</span>
+                            <span>{t('workspacesCopyPath')}</span>
                           </>
                         )}
                       </button>

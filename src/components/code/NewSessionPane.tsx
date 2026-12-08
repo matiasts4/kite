@@ -4,6 +4,8 @@ import { invokeCommand } from '../../lib/ipc';
 import type { AgentEngineDescriptor } from './types';
 import { BrandLogo, getEngineDisplayName } from '../views/agents/engineMetadata';
 import { CloseIcon, FolderIcon, PlusIcon } from './codeIcons';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import './code-workbench.css';
 
 interface LaunchPreset {
@@ -42,6 +44,7 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
   onCancel,
   onLaunch,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const [presets, setPresets] = useState<LaunchPreset[]>(() => readPresets(workspaceId));
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [engineId, setEngineId] = useState(engines[0]?.wireId || 'claude-code');
@@ -156,19 +159,19 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
   };
 
   return (
-    <section className="pane workspace-launcher" aria-label={`New session in ${workspaceName}`}>
+    <section className="pane workspace-launcher" aria-label={t('newSessionInAria', { workspaceName })}>
       <header className="workspace-launcher__header">
         <span className="workspace-pill">
           <FolderIcon size={12} />
           {workspaceName}
         </span>
-        <span>New session</span>
+        <span>{t('newSessionHeader')}</span>
         <span className="pane-titlebar__spacer" />
         <button
           type="button"
           className="chrome-button"
-          aria-label="Cancel new session"
-          title="Cancel"
+          aria-label={t('cancelNewSessionAria')}
+          title={t('cancel')}
           onClick={onCancel}
         >
           <CloseIcon size={12} />
@@ -180,7 +183,7 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
           <section className="workspace-launcher__section" aria-labelledby="workspace-launch-presets">
             <div className="workspace-launcher__section-head">
               <h2 className="ui-eyebrow" id="workspace-launch-presets">
-                Preset
+                {t('presetHeading')}
               </h2>
             </div>
             <div className="workspace-launcher__presets">
@@ -205,8 +208,8 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
                   </button>
                   <button
                     type="button"
-                    aria-label={`Delete ${preset.name} preset`}
-                    title="Delete preset"
+                    aria-label={t('deleteNamedPresetAria', { name: preset.name })}
+                    title={t('deletePresetTitle')}
                     className="workspace-launcher__preset-delete"
                     onClick={(e) => deletePreset(preset.id, e)}
                   >
@@ -217,32 +220,36 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
               <button type="button" className="workspace-launcher__preset" onClick={savePreset}>
                 <span className="workspace-launcher__preset-title">
                   <PlusIcon size={12} />
-                  <span>New preset</span>
+                  <span>{t('newPreset')}</span>
                 </span>
-                <small>Save this lineup, or build one seat by seat.</small>
+                <small>{t('newPresetHelper')}</small>
               </button>
             </div>
             {missing.length > 0 ? (
-              <small role="status">Not installed: {missing.join(', ')}.</small>
+              <small role="status">{t('notInstalledList', { list: missing.join(', ') })}</small>
             ) : null}
           </section>
 
           <fieldset className="workspace-launcher__section">
-            <legend className="ui-eyebrow">Agent</legend>
+            <legend className="ui-eyebrow">{t('agentLegend')}</legend>
             <div className="workspace-launcher__agents">
               {engines.map((engine) => renderAgentChoice(engine.wireId, engine.displayName))}
-              {renderAgentChoice('terminal', 'Terminal')}
+              {renderAgentChoice('terminal', t('terminalLabel'))}
             </div>
           </fieldset>
 
           <fieldset className="workspace-launcher__section">
-            <legend className="ui-eyebrow">How many</legend>
+            <legend className="ui-eyebrow">{t('howManyLegend')}</legend>
             <div className="workspace-launcher__counts">
               {[1, 2, 3, 4, 5, 6].map((value) => (
                 <button
                   key={value}
                   type="button"
-                  aria-label={`${value} ${value === 1 ? 'session' : 'sessions'}`}
+                  aria-label={
+                    value === 1
+                      ? t('sessionCountOneAria')
+                      : t('sessionCountManyAria', { count: value })
+                  }
                   aria-pressed={count === value}
                   onClick={() => {
                     setSelectedPresetId(null);
@@ -252,17 +259,21 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
                   {value}
                 </button>
               ))}
-              <span>{count === 1 ? 'session' : 'parallel sessions'}</span>
+              <span>{count === 1 ? t('sessionSingular') : t('parallelSessionsPlural')}</span>
             </div>
           </fieldset>
 
           <section className="workspace-launcher__section" aria-labelledby="workspace-launch-lineup">
             <h2 className="ui-eyebrow" id="workspace-launch-lineup">
-              Will launch
+              {t('willLaunchHeading')}
             </h2>
             <div className="workspace-launcher__lineup">
               {Array.from({ length: count }, (_, index) => (
-                <div key={index} className="workspace-launcher__slot" title="Starts with no prompt">
+                <div
+                  key={index}
+                  className="workspace-launcher__slot"
+                  title={t('startsWithNoPromptTitle')}
+                >
                   <b>{index + 1}</b>
                   <BrandLogo engine={engineId} size={13} />
                   <span>{selectedName}</span>
@@ -275,10 +286,12 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
 
       <footer className="workspace-launcher__footer">
         <span>
-          {count} {count === 1 ? 'session' : 'sessions'} in {workspaceName}
+          {count === 1
+            ? t('sessionsInWorkspaceOne', { workspaceName })
+            : t('sessionsInWorkspaceMany', { count, workspaceName })}
         </span>
         <button type="button" className="secondary-button" onClick={onCancel}>
-          Cancel
+          {t('cancel')}
         </button>
         <button
           type="button"
@@ -288,7 +301,9 @@ export const NewSessionPane: React.FC<NewSessionPaneProps> = ({
           <span aria-hidden="true" className="action-button__icon">
             <Play size={12} fill="currentColor" aria-hidden="true" />
           </span>
-          {count === 1 ? `Launch ${selectedName}` : `Launch ${count} sessions`}
+          {count === 1
+            ? t('launchNamedOne', { name: selectedName })
+            : t('launchCountSessions', { count })}
         </button>
       </footer>
     </section>

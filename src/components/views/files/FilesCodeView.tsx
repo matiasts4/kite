@@ -1,6 +1,8 @@
 import React, { useMemo, useRef } from 'react';
 import { getFileIcon } from './FileIcons';
 import { tokenizeLine } from './syntax';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 const LANGUAGE_NAMES: Record<string, string> = {
   typescript: 'TypeScript',
@@ -12,7 +14,6 @@ const LANGUAGE_NAMES: Record<string, string> = {
   markdown: 'Markdown',
   python: 'Python',
   shell: 'Shell',
-  plaintext: 'Plain Text',
 };
 
 function detectLanguage(path: string): string {
@@ -51,8 +52,9 @@ export const SidePanelFileView: React.FC<{
   onClose?: () => void;
   onReload?: () => void;
 }> = ({ name, relativePath, text = '', onClose, onReload }) => {
+  const { t } = useMessages(filesDiffsMessages);
   return (
-    <section aria-label={`${name} file`} className="side-panel-file" data-testid="side-panel-file">
+    <section aria-label={t('sidePanelFileAria', { name })} className="side-panel-file" data-testid="side-panel-file">
       <header className="side-panel-file__header" title={relativePath}>
         <span aria-hidden="true" className="side-panel-file__glyph">
           {getFileIcon(name)}
@@ -72,7 +74,7 @@ export const SidePanelFileView: React.FC<{
                 onClick={onClose}
                 className="files-toolbar-btn"
               >
-                Close tab
+                {t('closeTab')}
               </button>
             )}
             {onReload && (
@@ -81,7 +83,7 @@ export const SidePanelFileView: React.FC<{
                 onClick={onReload}
                 className="files-toolbar-btn"
               >
-                Reload
+                {t('reload')}
               </button>
             )}
           </div>
@@ -98,8 +100,9 @@ export const FilesCodeView: React.FC<{
   isEditMode?: boolean;
   onTextChange?: (val: string) => void;
 }> = ({ path, text, language, isEditMode = false, onTextChange }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const langKey = language || detectLanguage(path);
-  const langName = LANGUAGE_NAMES[langKey] || 'Plain Text';
+  const langName = LANGUAGE_NAMES[langKey] || t('languagePlaintext');
   const lines = useMemo(() => text.split(/\r?\n/), [text]);
   const lineCount = lines.length;
 
@@ -167,7 +170,7 @@ export const FilesCodeView: React.FC<{
           {path}
         </span>
         <span className="files-status-position">
-          {lineCount} {lineCount === 1 ? 'line' : 'lines'} · {langName}
+          {lineCount === 1 ? t('lineCountOne') : t('lineCountMany', { count: lineCount })} · {langName}
         </span>
       </footer>
     </div>

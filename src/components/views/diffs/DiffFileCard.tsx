@@ -18,6 +18,17 @@ import { DiffStatBadge } from '../../diffs/DiffStatBadge';
 import { SpinnerIcon } from '../chat/ChatIcons';
 import { DiffCodeViewer } from './DiffCodeViewer';
 import type { DiffData } from '../chat/types';
+import { translate, useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+
+const STATUS_KEY_MAP: Record<string, keyof typeof filesDiffsMessages.en> = {
+  modified: 'gitStatus_modified',
+  added: 'gitStatus_added',
+  deleted: 'gitStatus_deleted',
+  renamed: 'gitStatus_renamed',
+  untracked: 'gitStatus_untracked',
+  conflicted: 'gitStatus_conflicted',
+};
 
 export interface DiffFileCardProps {
   file: GitFileChange;
@@ -54,6 +65,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
   onDiscard,
   onOpenFile,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [diff, setDiff] = useState<DiffData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +89,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
       .catch((err: unknown) => {
         if (!cancelled) {
           const msg = String((err as { message?: string })?.message || err || '');
-          setError(msg || 'Could not load diff for this file.');
+          setError(msg || translate(filesDiffsMessages, 'errLoadFileDiff'));
         }
       })
       .finally(() => {
@@ -127,19 +139,21 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
           role="button"
           tabIndex={0}
           aria-expanded={!collapsed}
-          title={collapsed ? 'Expand file diff' : 'Collapse file diff'}
+          title={collapsed ? t('expandFileDiff') : t('collapseFileDiff')}
         >
           <button
             type="button"
             className={`diff-chevron-btn ${collapsed ? 'collapsed' : ''}`}
-            aria-label={collapsed ? 'Expand' : 'Collapse'}
+            aria-label={collapsed ? t('expand') : t('collapse')}
           >
             <ChevronDownIcon size={12} />
           </button>
 
           <span
             className={`diff-status-pill ${file.status}`}
-            title={`Status: ${file.status}`}
+            title={t('statusPillTitle', {
+              status: STATUS_KEY_MAP[file.status] ? t(STATUS_KEY_MAP[file.status]) : file.status,
+            })}
           >
             {letter}
           </span>
@@ -166,8 +180,8 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
               type="button"
               className="diff-card-btn"
               onClick={() => onOpenFile(file.path)}
-              title="Open file in editor"
-              aria-label="Open file in editor"
+              title={t('openFileInEditor')}
+              aria-label={t('openFileInEditor')}
             >
               <FileTextIcon size={12} />
             </button>
@@ -180,8 +194,8 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
               className="diff-card-btn danger"
               disabled={busy}
               onClick={() => setShowDiscardConfirm(true)}
-              title="Discard changes"
-              aria-label="Discard changes"
+              title={t('discardChangesTitle')}
+              aria-label={t('discardChangesTitle')}
             >
               <Undo2Icon size={12} />
             </button>
@@ -193,8 +207,8 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
             className="diff-card-btn"
             disabled={busy}
             onClick={() => onToggleStage(file, file.staged)}
-            title={file.staged ? 'Unstage file' : 'Stage file'}
-            aria-label={file.staged ? 'Unstage file' : 'Stage file'}
+            title={file.staged ? t('unstageFile') : t('stageFile')}
+            aria-label={file.staged ? t('unstageFile') : t('stageFile')}
           >
             {file.staged ? <MinusIcon size={12} /> : <PlusIcon size={12} />}
           </button>
@@ -216,7 +230,8 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
           }}
         >
           <span>
-            Discard changes to <strong>{name}</strong>? Edits will be lost.
+            {t('discardChangesPrefix')} <strong>{name}</strong>
+            {t('discardEditsLostSuffix')}
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
@@ -224,7 +239,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
               className="diffs-text-btn"
               onClick={() => setShowDiscardConfirm(false)}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -235,7 +250,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
                 onDiscard(file);
               }}
             >
-              Confirm Discard
+              {t('confirmDiscardBtn')}
             </button>
           </div>
         </div>
@@ -257,7 +272,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
               }}
             >
               <SpinnerIcon size={13} />
-              <span>Loading diff…</span>
+              <span>{t('loadingDiffEllipsis')}</span>
             </div>
           ) : error ? (
             <div style={{ padding: '12px', color: 'var(--status-failed, #f43f5e)', fontSize: '11px' }}>

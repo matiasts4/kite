@@ -22,6 +22,8 @@ import {
   terminalOwner,
 } from './terminal/terminalSessionRegistry';
 import { useTerminalSession } from './terminal/useTerminalSession';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import './terminal.css';
 
 /** Arrival wave length when a thrown prompt lands in this terminal. */
@@ -109,6 +111,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   onClose,
   onStatusChange,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const surfaceHandleRef = useRef<TerminalSurfaceHandle>(null);
   const impactTimerRef = useRef<number | null>(null);
@@ -550,7 +553,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         {status === 'connecting' && (
           <div className="terminal-loading-overlay">
             <SpinnerIcon size={14} className="terminal-loading-spinner" />
-            <span>Starting ConPTY session...</span>
+            <span>{t('startingConptySession')}</span>
           </div>
         )}
 
@@ -562,7 +565,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                   exitCode === 0 ? 'terminal-exit-bar__dot--success' : 'terminal-exit-bar__dot--failed'
                 }`}
               />
-              <span>Process exited with code {exitCode ?? 0}</span>
+              <span>{t('processExitedWithCode', { code: exitCode ?? 0 })}</span>
             </div>
             <button
               onClick={() => startSession(engine, { restart: true })}
@@ -570,7 +573,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               type="button"
             >
               <RotateCwIcon size={12} />
-              <span>Restart</span>
+              <span>{t('restart')}</span>
             </button>
           </div>
         )}

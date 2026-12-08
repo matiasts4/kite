@@ -19,6 +19,8 @@ import {
 } from '../../lib/diffs/readableSyntaxTheme';
 import { PREFERRED_DIFF_HIGHLIGHTER } from '../../lib/diffs/syntaxHighlighting';
 import { useKiteThemeVisualState } from '../../lib/diffs/useKiteThemeMode';
+import { useMessages } from '../../lib/i18n';
+import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
 
 export interface KiteDiffViewProps {
   diff?: DiffData | string | null;
@@ -122,9 +124,10 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
   loadDiffFiles,
   truncated = false,
   className,
-  emptyMessage = 'No text diff available for this file.',
+  emptyMessage,
   expandUnchanged = false,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   ensureReadableLightDiffTheme();
 
   const themeState = useKiteThemeVisualState();
@@ -249,7 +252,7 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
   if (!resolvedFileDiff) {
     return (
       <div className={`kite-diff-surface kite-diff-surface--empty ${className ?? ''}`.trim()}>
-        <div className="kite-diff-empty">{emptyMessage}</div>
+        <div className="kite-diff-empty">{emptyMessage ?? t('diffNoTextAvailable')}</div>
       </div>
     );
   }
@@ -258,7 +261,7 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
     return (
       <div className={`kite-diff-surface kite-diff-surface--empty ${className ?? ''}`.trim()}>
         <div className="kite-diff-empty">
-          Only whitespace or indentation changes in this file.
+          {t('diffOnlyWhitespaceChanges')}
         </div>
       </div>
     );
@@ -281,7 +284,7 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
       ) : null}
       {isTruncated && (
         <div className="diff-truncated-banner">
-          Diff truncated to preserve interface responsiveness.
+          {t('diffTruncatedBanner')}
         </div>
       )}
     </div>

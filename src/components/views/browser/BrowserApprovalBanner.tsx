@@ -1,5 +1,7 @@
 import React from 'react';
 import type { BrowserApprovalDecision, PendingBrowserApproval } from '../../../types';
+import { useMessages } from '../../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 import { ShieldAlertIcon } from './browserIcons';
 
 export interface BrowserApprovalBannerProps {
@@ -13,6 +15,7 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
   busy = false,
   onResolve,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const current = approvals[0];
   if (!current) return null;
 
@@ -25,10 +28,10 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
       current.url.startsWith('blob:') ||
       current.url.startsWith('data:'));
   const kindLabel = isJsEval
-    ? 'JS Eval Approval'
+    ? t('browserApprovalJsEval')
     : isDownload
-      ? 'Download Approval'
-      : 'Domain Approval';
+      ? t('browserApprovalDownload')
+      : t('browserApprovalDomain');
   const remaining = approvals.length > 1 ? ` (+${approvals.length - 1})` : '';
 
   return (
@@ -58,7 +61,7 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
           disabled={busy}
           onClick={() => onResolve(current.id, 'allow_once')}
         >
-          Allow Once
+          {t('browserApprovalAllowOnce')}
         </button>
         {!isInlineDownload && (
           <button
@@ -68,7 +71,7 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
             disabled={busy}
             onClick={() => onResolve(current.id, 'allow_domain')}
           >
-            Allow Domain
+            {t('browserApprovalAllowDomain')}
           </button>
         )}
         <button
@@ -78,7 +81,7 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
           disabled={busy}
           onClick={() => onResolve(current.id, 'deny')}
         >
-          Deny
+          {t('commonDeny')}
         </button>
       </div>
     </div>

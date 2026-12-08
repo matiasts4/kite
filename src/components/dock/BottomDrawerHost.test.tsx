@@ -12,6 +12,7 @@ import {
   getLayoutResizeOverrides,
   resetLayoutPreferencesForTests,
 } from '../../lib/templates/layoutPreferences';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 const releaseTerminalMock = vi.fn();
 vi.mock('../views/terminal/terminalSessionRegistry', () => ({
@@ -209,5 +210,31 @@ describe('BottomDrawerHost', () => {
       toggleRegionDock('bottom-drawer', { visible: false });
     });
     expect(screen.queryByTestId('bottom-drawer-host')).toBeNull();
+  });
+
+  it('switches BottomDrawerHost labels live between English and Spanish', async () => {
+    resetAppLocaleForTests('en');
+    try {
+      openBottomDrawerTab('code', 'files', { activate: true, openDrawer: true });
+      render(
+        <BottomDrawerHost
+          scopeKey="code"
+          workspaceId="ws-1"
+          activeLayoutId="focus-studio"
+        />
+      );
+
+      expect(screen.getByRole('region', { name: 'Bottom drawer' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Close bottom Files' })).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByRole('region', { name: 'Panel inferior' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cerrar Archivos inferior' })).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StrictMode, useCallback, useState } from 'react';
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { DiffsView } from './DiffsView';
@@ -7,6 +7,7 @@ import { openDiffsInRightDock, consumePendingDiffPreview } from '../../../lib/di
 import type { WorkspaceChanges } from '../files/gitTypes';
 import type { DiffData } from '../chat/types';
 import { MOTION_EXIT_MS } from '../../../motion/contract';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 // Mock git service
 function getShadowCodeTexts(root: ParentNode): string[] {
@@ -113,6 +114,7 @@ vi.mock('../files/gitTypes', async () => {
 describe('DiffsView Component Tests', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('en');
     consumePendingDiffPreview();
     useWorkspaceGitSpy.mockReset();
     useWorkspaceGitSpy.mockImplementation(defaultWorkspaceGitState);
@@ -121,6 +123,10 @@ describe('DiffsView Component Tests', () => {
     readWorkspaceDiffFileContentsSpy.mockReset();
     readWorkspaceDiffFileContentsSpy.mockResolvedValue({ oldContent: null, newContent: null });
     clearCacheSpy.mockReset();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders top commit bar with draft message and commit buttons', () => {
@@ -632,6 +638,45 @@ describe('DiffsView Component Tests', () => {
       const texts = getShadowCodeTexts(container);
       expect(texts.some((t) => t.includes('<title>Refreshed Diff Content</title>'))).toBe(true);
     });
+  });
+
+  it('switches toolbar filters, file tree labels, and copy path buttons live between en and es', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(<DiffsView workspaceId="ws-test" />);
+
+    expect(screen.getByRole('button', { name: /^All/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Staged/ })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Filter files…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy path index.html' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: /^Todos/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Preparados/ })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Filtrar archivos…')).toBeInTheDocument();
+    const copyEsBtn = screen.getByRole('button', { name: 'Copiar ruta index.html' });
+    expect(copyEsBtn).toHaveAttribute('title', 'Copiar ruta: index.html');
+
+    fireEvent.click(copyEsBtn);
+    expect(writeText).toHaveBeenCalledWith('index.html');
+    expect(screen.getByRole('button', { name: 'Copiado index.html' })).toHaveAttribute(
+      'title',
+      'Copiado index.html'
+    );
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: /^All/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copied index.html' })).toBeInTheDocument();
   });
 });
 

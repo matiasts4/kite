@@ -1,5 +1,7 @@
 import React from 'react';
 import { FileDiff, FolderPlus, Server, Sparkles, Terminal } from 'lucide-react';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import { ThemeHeroFigure } from '../theme/ThemeHeroFigure';
 import './code-workbench.css';
 
@@ -14,6 +16,7 @@ export const CodeHome: React.FC<CodeHomeProps> = ({
   onConnectSsh,
   isAdding = false,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const handleConnectSsh = () => {
     if (onConnectSsh) {
       onConnectSsh();
@@ -26,13 +29,10 @@ export const CodeHome: React.FC<CodeHomeProps> = ({
     <section className="empty-surface pane empty-roster-surface code-home">
       <div className="code-home__card">
         <ThemeHeroFigure variant="hero" />
-        <span className="code-home__eyebrow">Code Workbench</span>
+        <span className="code-home__eyebrow">{t('codeHomeEyebrow')}</span>
         <div className="empty-surface__copy">
-          <h1>Open a workspace to begin</h1>
-          <p>
-            Add a local repository or connect over SSH to run multi-pane terminals, parallel
-            coding agents, and live git diffs.
-          </p>
+          <h1>{t('codeHomeTitle')}</h1>
+          <p>{t('codeHomeSubtitle')}</p>
         </div>
         <div className="code-home__actions">
           <button
@@ -42,7 +42,7 @@ export const CodeHome: React.FC<CodeHomeProps> = ({
             type="button"
           >
             <FolderPlus size={14} aria-hidden="true" />
-            {isAdding ? 'Opening picker…' : 'Add Workspace'}
+            {isAdding ? t('codeHomeAddingWorkspace') : t('codeHomeAddWorkspace')}
           </button>
           <button
             className="secondary-button"
@@ -50,7 +50,7 @@ export const CodeHome: React.FC<CodeHomeProps> = ({
             type="button"
           >
             <Server size={14} aria-hidden="true" />
-            Connect via SSH
+            {t('codeHomeConnectSsh')}
           </button>
         </div>
 
@@ -58,23 +58,23 @@ export const CodeHome: React.FC<CodeHomeProps> = ({
           <div className="code-home__feature">
             <div className="code-home__feature-head">
               <Terminal size={14} aria-hidden="true" />
-              <span>Multi-Pane Terminals</span>
+              <span>{t('codeHomeFeatureTerminalsTitle')}</span>
             </div>
-            <p>Split shells horizontally or vertically with drag-to-reorder and pane zoom.</p>
+            <p>{t('codeHomeFeatureTerminalsDesc')}</p>
           </div>
           <div className="code-home__feature">
             <div className="code-home__feature-head">
               <Sparkles size={14} aria-hidden="true" />
-              <span>Parallel Coding Agents</span>
+              <span>{t('codeHomeFeatureAgentsTitle')}</span>
             </div>
-            <p>Launch Claude Code, Codex, Cursor, Gemini, or Antigravity seats side-by-side.</p>
+            <p>{t('codeHomeFeatureAgentsDesc')}</p>
           </div>
           <div className="code-home__feature">
             <div className="code-home__feature-head">
               <FileDiff size={14} aria-hidden="true" />
-              <span>Live Git Diffs</span>
+              <span>{t('codeHomeFeatureDiffsTitle')}</span>
             </div>
-            <p>Track branch state, inspect dirty files, and jump into diffs from the workbench.</p>
+            <p>{t('codeHomeFeatureDiffsDesc')}</p>
           </div>
         </div>
       </div>

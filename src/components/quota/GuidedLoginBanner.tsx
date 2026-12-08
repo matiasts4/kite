@@ -3,9 +3,12 @@ import {
   guidedLoginCoordinator,
   useGuidedLoginState,
 } from '../../lib/accounts/guidedLoginCoordinator';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import './GuidedLoginBanner.css';
 
 export const GuidedLoginBanner: React.FC = () => {
+  const { t } = useMessages(rightDockChromeMessages);
   const state = useGuidedLoginState(true);
 
   if (state.phase === 'idle') {
@@ -18,33 +21,31 @@ export const GuidedLoginBanner: React.FC = () => {
 
   switch (state.phase) {
     case 'preparing':
-      title = 'Preparando inicio de sesión guiado…';
+      title = t('guidedLoginPreparing');
       break;
     case 'waiting':
       if (state.timedOut) {
         tone = 'warn';
-        title =
-          state.notice ||
-          'No se completó el inicio de sesión en 120s. Puedes reintentar o cancelar y restaurar tu sesión anterior.';
+        title = state.notice || t('guidedLoginTimeoutDefault');
       } else {
-        title = `Esperando inicio de sesión (${state.loginCommand || 'agy acp --login'})...`;
+        title = t('waitingForSignIn', { cmd: state.loginCommand || 'agy acp --login' });
         sub = state.notice;
       }
       break;
     case 'saving':
-      title = 'Autenticación detectada. Guardando credenciales en la bóveda…';
+      title = t('guidedLoginSaving');
       break;
     case 'done':
       tone = 'ok';
-      title = state.notice || 'Cuenta autenticada y guardada en la bóveda.';
+      title = state.notice || t('guidedLoginDoneDefault');
       break;
     case 'cancelled':
       tone = 'info';
-      title = state.notice || 'Inicio de sesión cancelado.';
+      title = state.notice || t('guidedLoginCancelledDefault');
       break;
     case 'error':
       tone = 'error';
-      title = state.error || 'No se pudo completar el inicio de sesión.';
+      title = state.error || t('guidedLoginErrorDefault');
       break;
   }
 
@@ -67,7 +68,7 @@ export const GuidedLoginBanner: React.FC = () => {
             className="guided-login-banner__btn guided-login-banner__btn--primary"
             onClick={() => void guidedLoginCoordinator.retryWaiting()}
           >
-            Reintentar
+            {t('retry')}
           </button>
         ) : null}
 
@@ -77,7 +78,7 @@ export const GuidedLoginBanner: React.FC = () => {
             className="guided-login-banner__btn"
             onClick={() => void guidedLoginCoordinator.cancelAndRestore()}
           >
-            Cancelar y restaurar
+            {t('cancelAndRestore')}
           </button>
         ) : null}
 
@@ -88,7 +89,7 @@ export const GuidedLoginBanner: React.FC = () => {
             className="guided-login-banner__btn guided-login-banner__btn--primary"
             onClick={() => void guidedLoginCoordinator.closeResidualProcessesAndRetry(state.provider!)}
           >
-            {state.closingProcesses ? 'Cerrando procesos…' : 'Cerrar procesos Antigravity'}
+            {state.closingProcesses ? t('closingProcessesEllipsis') : t('closeAntigravityProcesses')}
           </button>
         ) : null}
 
@@ -98,7 +99,7 @@ export const GuidedLoginBanner: React.FC = () => {
             className="guided-login-banner__btn guided-login-banner__btn--primary"
             onClick={() => void guidedLoginCoordinator.start(state.provider!, { force: true })}
           >
-            Forzar y continuar
+            {t('forceAndContinue')}
           </button>
         ) : null}
 
@@ -108,7 +109,7 @@ export const GuidedLoginBanner: React.FC = () => {
             className="guided-login-banner__btn"
             onClick={() => guidedLoginCoordinator.dismiss()}
           >
-            Cerrar
+            {t('close')}
           </button>
         ) : null}
       </div>

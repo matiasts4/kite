@@ -1,9 +1,17 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FilesTreePanel } from './FilesTreePanel';
 import type { FilesEntry } from '../../../types';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('FilesTreePanel Tests', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   const rootEntry: FilesEntry = {
     entryId: 'root',
     displayName: 'my-project',
@@ -353,5 +361,43 @@ describe('FilesTreePanel Tests', () => {
     const viewsBtn = screen.getByText('views').closest('button')!;
     expect(viewsBtn).toHaveClass('files-tree-row--folder-focused');
     expect(scrollIntoViewMock).toHaveBeenCalled();
+  });
+
+  it('switches filter placeholder, action tooltips, and empty notices live between en and es', () => {
+    render(
+      <FilesTreePanel
+        rootEntry={rootEntry}
+        folderChildren={new Map([['root', []]])}
+        expandedFolders={new Set(['root'])}
+        loadingFolders={new Set()}
+        activeFileId={null}
+        currentWsId="ws-1"
+        resourceId="res-1"
+        loading={false}
+        treeWidth={240}
+        onToggleFolder={vi.fn()}
+        onOpenFile={vi.fn()}
+        onSplitterPointerDown={vi.fn()}
+        onCreateEntry={vi.fn()}
+      />
+    );
+
+    expect(screen.getByPlaceholderText('Filter files…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New file' })).toBeInTheDocument();
+    expect(screen.getByText('Empty')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByPlaceholderText('Filtrar archivos…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Nuevo archivo' })).toBeInTheDocument();
+    expect(screen.getByText('Vacío')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByPlaceholderText('Filter files…')).toBeInTheDocument();
   });
 });

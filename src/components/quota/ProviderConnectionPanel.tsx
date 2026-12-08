@@ -11,6 +11,8 @@ import { getToolJobForEngine, useAgentUpdates } from '../../lib/agentUpdates';
 import { type ProviderDetectedSession } from '../../lib/quota/sessionDetection';
 import { type CredentialStatusItem } from '../../lib/ipc';
 import { Icon } from '../ui/Icon';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import {
   TerminalIcon,
   KeyIcon,
@@ -36,6 +38,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
   vaultCredential,
   onCredentialChanged,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const meta = getProviderConnectionMeta(providerId);
   const [activeTab, setActiveTab] = useState<'cli' | 'apikey' | 'portal'>('cli');
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -82,14 +85,14 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
     try {
       const ok = await saveVaultApiKey(providerId, apiKeyInput.trim());
       if (ok) {
-        setStatusMessage({ text: 'API key saved and encrypted in your vault.', tone: 'ok' });
+        setStatusMessage({ text: t('apiKeySavedSuccess'), tone: 'ok' });
         setApiKeyInput('');
         onCredentialChanged?.();
       } else {
-        setStatusMessage({ text: 'Could not save the key.', tone: 'error' });
+        setStatusMessage({ text: t('apiKeySaveFailed'), tone: 'error' });
       }
     } catch (err: any) {
-      setStatusMessage({ text: err?.message || 'Error saving key.', tone: 'error' });
+      setStatusMessage({ text: err?.message || t('apiKeySaveError'), tone: 'error' });
     } finally {
       setIsSaving(false);
       setTimeout(() => setStatusMessage(null), 4000);
@@ -101,13 +104,13 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
     try {
       const ok = await removeVaultApiKey(providerId);
       if (ok) {
-        setStatusMessage({ text: 'Key removed from vault.', tone: 'ok' });
+        setStatusMessage({ text: t('apiKeyRemovedSuccess'), tone: 'ok' });
         onCredentialChanged?.();
       } else {
-        setStatusMessage({ text: 'Could not remove the key.', tone: 'error' });
+        setStatusMessage({ text: t('apiKeyRemoveFailed'), tone: 'error' });
       }
     } catch (err: any) {
-      setStatusMessage({ text: err?.message || 'Error removing key.', tone: 'error' });
+      setStatusMessage({ text: err?.message || t('apiKeyRemoveError'), tone: 'error' });
     } finally {
       setIsSaving(false);
       setTimeout(() => setStatusMessage(null), 3500);
@@ -121,15 +124,15 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
     <div className="qt-conn-panel">
       <div className="qt-conn-panel__header">
         <div>
-          <h4 className="qt-conn-panel__title">Connection options for {meta.name}</h4>
+          <h4 className="qt-conn-panel__title">{t('connectionOptionsFor', { name: meta.name })}</h4>
           <p className="qt-hint" style={{ margin: '2px 0 0' }}>
-            You can connect this provider via a local session or save an API key directly.
+            {t('connectionOptionsDesc')}
           </p>
         </div>
       </div>
 
       {/* Tabs / Method Selector */}
-      <div className="qt-conn-panel__tabs" role="tablist" aria-label="Connection methods">
+      <div className="qt-conn-panel__tabs" role="tablist" aria-label={t('connectionMethodsAria')}>
         {meta.supportsCli ? (
           <button
             type="button"
@@ -140,11 +143,11 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
             onClick={() => setActiveTab('cli')}
           >
             <TerminalIcon size={14} />
-            <span>CLI / Terminal Session</span>
+            <span>{t('cliTerminalSessionTab')}</span>
             {isCliActive ? (
               <span className="qt-chip" data-tone="ok" style={{ padding: '0 4px', fontSize: '9px', height: '14px' }}>
                 <span className="qt-status-dot" data-tone="ok" />
-                Active
+                {t('active')}
               </span>
             ) : null}
           </button>
@@ -160,11 +163,11 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
             onClick={() => setActiveTab('apikey')}
           >
             <KeyIcon size={14} />
-            <span>API Key in Vault</span>
+            <span>{t('apiKeyInVaultTab')}</span>
             {isVaultConfigured ? (
               <span className="qt-chip" data-tone="ok" style={{ padding: '0 4px', fontSize: '9px', height: '14px' }}>
                 <span className="qt-status-dot" data-tone="ok" />
-                In Vault
+                {t('inVaultChip')}
               </span>
             ) : null}
           </button>
@@ -179,7 +182,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
           onClick={() => setActiveTab('portal')}
         >
           <GlobeIcon size={14} />
-          <span>Console & Links</span>
+          <span>{t('consoleAndLinksTab')}</span>
         </button>
       </div>
 
@@ -213,7 +216,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
               const failureMessage =
                 jobStartError ||
                 (job?.status === 'failed'
-                  ? job.error || 'Could not complete operation.'
+                  ? job.error || t('couldNotCompleteOperation')
                   : null);
 
               const runToolJob = async (action: 'update' | 'install') => {
@@ -228,7 +231,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   const message =
                     err instanceof Error
                       ? err.message
-                      : String(err || 'Could not start process.');
+                      : String(err || t('couldNotStartProcess'));
                   setJobStartError(message);
                 } finally {
                   setIsUpdating(false);
@@ -239,23 +242,23 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                 <div className="qt-lifecycle">
                   <div className="qt-lifecycle__head">
                     <span className="qt-spec-card__label qt-lifecycle__title">
-                      CLI / Agent Status
+                      {t('cliAgentStatus')}
                     </span>
 
                     {adv.state === 'outdated' ? (
                       <span className="qt-chip" data-tone="warn">
                         <span className="qt-status-dot" data-tone="warn" />
-                        Update available
+                        {t('updateAvailable')}
                       </span>
                     ) : adv.state === 'up_to_date' ? (
                       <span className="qt-chip" data-tone="ok">
                         <span className="qt-status-dot" data-tone="ok" />
-                        Up to date
+                        {t('upToDate')}
                       </span>
                     ) : adv.state === 'not_installed' ? (
                       <span className="qt-chip" data-tone="idle">
                         <span className="qt-status-dot" data-tone="idle" />
-                        Not installed
+                        {t('notInstalled')}
                       </span>
                     ) : null}
                   </div>
@@ -263,10 +266,10 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   {adv.state === 'outdated' && (
                     <div className="qt-lifecycle__body">
                       <p className="qt-lifecycle__desc">
-                        New version available for <strong>{meta.name}</strong>.
+                        {t('newVersionAvailableFor')} <strong>{meta.name}</strong>.
                         {adv.currentVersion && adv.latestVersion ? (
                           <span className="qt-lifecycle__ver">
-                            Installed: <code>v{adv.currentVersion}</code> → New:{' '}
+                            {t('installedColon')} <code>v{adv.currentVersion}</code> → {t('newColon')}{' '}
                             <strong className="qt-lifecycle__ver-next">v{adv.latestVersion}</strong>
                           </span>
                         ) : null}
@@ -282,22 +285,22 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                           {isRunning ? (
                             <>
                               <span className="qt-lifecycle__spinner" aria-hidden="true" />
-                              <span>Updating in background...</span>
+                              <span>{t('updatingInBackground')}</span>
                             </>
                           ) : isSucceeded ? (
                             <>
                               <CheckIcon size={13} />
-                              <span>Updated successfully!</span>
+                              <span>{t('updatedSuccessfully')}</span>
                             </>
                           ) : isFailed ? (
                             <>
                               <AlertCircleIcon size={13} />
-                              <span>Retry update</span>
+                              <span>{t('retryUpdate')}</span>
                             </>
                           ) : (
                             <>
                               <Icon icon={ArrowUp} size={13} strokeWidth={2.2} />
-                              <span>Update to v{adv.latestVersion}</span>
+                              <span>{t('updateToVersion', { version: adv.latestVersion })}</span>
                             </>
                           )}
                         </button>
@@ -306,17 +309,17 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                           type="button"
                           className="qt-button qt-button--ghost"
                           onClick={() => handleCopy(adv.updateCommand)}
-                          title="Copy update command"
+                          title={t('copyUpdateCommand')}
                         >
                           {copiedCmd === adv.updateCommand ? (
                             <>
                               <CheckIcon size={13} />
-                              <span>Copied</span>
+                              <span>{t('copied')}</span>
                             </>
                           ) : (
                             <>
                               <CopyIcon size={13} />
-                              <span>Copy command ({adv.updateCommand})</span>
+                              <span>{t('copyCommandWithText', { cmd: adv.updateCommand })}</span>
                             </>
                           )}
                         </button>
@@ -338,14 +341,14 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   {adv.state === 'up_to_date' && (
                     <div className="qt-lifecycle__uptodate">
                       <span className="qt-lifecycle__uptodate-ver">
-                        Installed version: <strong>v{adv.currentVersion || 'detected'}</strong>
+                        {t('installedVersionColon')} <strong>v{adv.currentVersion || t('detectedFallback')}</strong>
                       </span>
                       <button
                         type="button"
                         className="qt-button qt-button--ghost qt-lifecycle__check-btn"
                         onClick={() => refreshUpdates(true)}
                       >
-                        Check for updates
+                        {t('checkForUpdates')}
                       </button>
                     </div>
                   )}
@@ -353,7 +356,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   {adv.state === 'not_installed' && (
                     <div className="qt-lifecycle__body">
                       <p className="qt-lifecycle__install-copy">
-                        The <strong>{meta.name}</strong> binary was not detected on your system. You can install it in one click:
+                        {t('binaryNotDetectedBefore')} <strong>{meta.name}</strong> {t('binaryNotDetectedAfter')}
                       </p>
                       <button
                         type="button"
@@ -364,12 +367,12 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                         {isRunning ? (
                           <>
                             <span className="qt-lifecycle__spinner" aria-hidden="true" />
-                            <span>Installing in background...</span>
+                            <span>{t('installingInBackground')}</span>
                           </>
                         ) : isFailed ? (
-                          <span>Retry installation</span>
+                          <span>{t('retryInstallation')}</span>
                         ) : (
-                          <span>Install {meta.name} CLI</span>
+                          <span>{t('installProviderCli', { name: meta.name })}</span>
                         )}
                       </button>
 
@@ -390,22 +393,22 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
             })()}
 
             <div className="qt-cli-row">
-              <span className="qt-spec-card__label">Sign-in command</span>
+              <span className="qt-spec-card__label">{t('signInCommand')}</span>
               {isCliActive ? (
                 <span className="qt-chip" data-tone="ok">
                   <span className="qt-status-dot" data-tone="ok" />
-                  Session detected
+                  {t('sessionDetected')}
                 </span>
               ) : (
                 <span className="qt-chip" data-tone="idle">
                   <span className="qt-status-dot" data-tone="idle" />
-                  Not signed in
+                  {t('notSignedIn')}
                 </span>
               )}
             </div>
 
             <p style={{ margin: '6px 0 8px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-              Run the following command in your terminal to sign in with your {meta.name} account:
+              {t('runCommandToSignIn', { name: meta.name })}
             </p>
 
             <div className="qt-cmd">
@@ -419,12 +422,12 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   {copiedCmd === meta.cliCommand ? (
                     <>
                       <CheckIcon size={13} />
-                      <span>Copied</span>
+                      <span>{t('copied')}</span>
                     </>
                   ) : (
                     <>
                       <CopyIcon size={13} />
-                      <span>Copy command</span>
+                      <span>{t('copyCommand')}</span>
                     </>
                   )}
                 </button>
@@ -432,10 +435,10 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   type="button"
                   className="qt-button qt-button--ghost"
                   onClick={() => handleCopyAndNavigateTerminal(meta.cliCommand!)}
-                  title="Copies the command and switches to Kite terminal view"
+                  title={t('copyAndGoToTerminalTitle')}
                 >
                   <TerminalIcon size={13} />
-                  <span>Copy & go to Terminal</span>
+                  <span>{t('copyAndGoToTerminal')}</span>
                 </button>
               </div>
             </div>
@@ -443,9 +446,9 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
 
           {meta.cliInstallCommand ? (
             <div className="qt-spec-card" style={{ marginTop: '8px' }}>
-              <span className="qt-spec-card__label">Don&apos;t have {meta.name} installed?</span>
+              <span className="qt-spec-card__label">{t('dontHaveInstalled', { name: meta.name })}</span>
               <p style={{ margin: '4px 0 8px', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-                Install it with PowerShell by running:
+                {t('installWithPowershell')}
               </p>
               <div className="qt-cmd">
                 <code>{meta.cliInstallCommand}</code>
@@ -457,12 +460,12 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   {copiedCmd === meta.cliInstallCommand ? (
                     <>
                       <CheckIcon size={13} />
-                      <span>Copied</span>
+                      <span>{t('copied')}</span>
                     </>
                   ) : (
                     <>
                       <CopyIcon size={13} />
-                      <span>Copy install command</span>
+                      <span>{t('copyInstallCommand')}</span>
                     </>
                   )}
                 </button>
@@ -476,9 +479,9 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
       {activeTab === 'apikey' && meta.supportsApiKey ? (
         <div className="qt-conn-panel__body">
           <div className="qt-spec-card">
-            <span className="qt-spec-card__label">API key saved in Kite vault</span>
+            <span className="qt-spec-card__label">{t('apiKeySavedInKiteVault')}</span>
             <p style={{ margin: '4px 0 8px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-              {meta.apiKeyHelp} Encrypted locally on your machine and used to check limits or run agents.
+              {meta.apiKeyHelp} {t('apiKeyVaultHelpSuffix')}
             </p>
 
             {isVaultConfigured ? (
@@ -496,7 +499,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
               >
                 <div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                    Source: {vaultCredential?.source === 'vault' ? 'Kite local vault' : 'Environment variable'}
+                    {t('sourceColon')} {vaultCredential?.source === 'vault' ? t('kiteLocalVault') : t('environmentVariable')}
                   </div>
                   <code style={{ fontSize: '12px', fontWeight: 600 }}>
                     {vaultCredential?.preview || '••••••••••••••••'}
@@ -511,12 +514,12 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                     style={{ color: 'var(--status-failed)' }}
                   >
                     <TrashIcon size={13} />
-                    <span>Delete</span>
+                    <span>{t('delete')}</span>
                   </button>
                 ) : (
                   <span className="qt-chip" data-tone="ok">
                     <span className="qt-status-dot" data-tone="ok" />
-                    Defined on system
+                    {t('definedOnSystem')}
                   </span>
                 )}
               </div>
@@ -540,16 +543,16 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                 >
                   <KeyIcon size={13} />
                   <span>
-                    {isSaving ? 'Saving…' : isVaultConfigured ? 'Update key' : 'Save key to vault'}
+                    {isSaving ? t('saving') : isVaultConfigured ? t('updateKey') : t('saveKeyToVault')}
                   </span>
                 </button>
                 <button
                   type="button"
                   className="qt-button qt-button--ghost"
                   onClick={() => openProviderPortal(providerId)}
-                  title="Get key from official portal"
+                  title={t('getKeyFromOfficialPortal')}
                 >
-                  <span>Get key in {meta.portalLabel}</span>
+                  <span>{t('getKeyInPortal', { portal: meta.portalLabel })}</span>
                   <ExternalLinkIcon size={13} />
                 </button>
               </div>
@@ -558,9 +561,9 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
 
           {meta.envVars && meta.envVars.length > 0 ? (
             <div className="qt-spec-card" style={{ marginTop: '8px' }}>
-              <span className="qt-spec-card__label">Recognized environment variables</span>
+              <span className="qt-spec-card__label">{t('recognizedEnvVars')}</span>
               <p style={{ margin: '4px 0 6px', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-                If you prefer setting variables on your OS or <code>.env</code> file:
+                {t('envVarsHintBefore')} <code>.env</code> {t('envVarsHintAfter')}
               </p>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 {meta.envVars.map((v) => (
@@ -578,9 +581,9 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
       {activeTab === 'portal' ? (
         <div className="qt-conn-panel__body">
           <div className="qt-spec-card">
-            <span className="qt-spec-card__label">Official Console & Portal</span>
+            <span className="qt-spec-card__label">{t('officialConsolePortal')}</span>
             <p style={{ margin: '4px 0 10px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-              Go directly to the {meta.name} ({meta.vendor}) portal to manage your subscription, check billing, or generate access keys.
+              {t('officialPortalDesc', { name: meta.name, vendor: meta.vendor })}
             </p>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
@@ -588,7 +591,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                 className="qt-button qt-button--primary"
                 onClick={() => openProviderPortal(providerId)}
               >
-                <span>Open {meta.portalLabel}</span>
+                <span>{t('openPortal', { portal: meta.portalLabel })}</span>
                 <ExternalLinkIcon size={13} />
               </button>
               {meta.cliDocUrl ? (
@@ -597,7 +600,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                   className="qt-button qt-button--ghost"
                   onClick={() => openExternalLink(meta.cliDocUrl!)}
                 >
-                  <span>View official documentation</span>
+                  <span>{t('viewOfficialDocs')}</span>
                   <ExternalLinkIcon size={13} />
                 </button>
               ) : null}

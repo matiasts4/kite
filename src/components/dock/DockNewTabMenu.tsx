@@ -4,9 +4,11 @@ import type {
   SidecarStatusSnapshot,
 } from '../../lib/ipc/pluginRuntime';
 import type { ActiveRegionMod } from '../../lib/mods/modTypes';
-import { type StandardMenuTabKind } from './dockConfig';
+import { resolvePanelMenuLabel, type StandardMenuTabKind } from './dockConfig';
 import { builtInPanelRegistry, renderModIconGlyph } from '../../lib/panels/builtInPanels';
 import { PuzzleIcon } from '../views/plugins/pluginIcons';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import '../views/sidecar-panel.css';
 
 export interface DockNewTabMenuProps {
@@ -47,6 +49,8 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
   onExploreMods,
   menuRef,
 }) => {
+  const { locale, t } = useMessages(rightDockChromeMessages);
+
   if (!isOpen) return null;
 
   return (
@@ -58,7 +62,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
       <div
         ref={menuRef as any}
         role="menu"
-        aria-label="New tab"
+        aria-label={t('newTab')}
         className="ui-menu side-panel-add-menu scroll-quiet"
         onMouseLeave={() => setHighlightedMenuId(null)}
         style={{
@@ -69,7 +73,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
         }}
       >
         <div className="ui-menu__header" role="presentation">
-          <span className="ui-menu__title">New tab</span>
+          <span className="ui-menu__title">{t('newTab')}</span>
         </div>
         <div aria-hidden="true" className="ui-menu__rule" />
 
@@ -78,7 +82,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
           const id = `std-${kind}`;
           const isHighlighted = highlightedMenuId === id;
           const icon = builtInPanelRegistry.resolveTabDef({ id: def.id, kind: def.kind }).renderIcon();
-          const label = def.menuLabel ?? def.title;
+          const label = resolvePanelMenuLabel(def.id, def.menuLabel ?? def.title, locale);
           return (
             <div
               key={kind}
@@ -108,7 +112,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
           <>
             <div aria-hidden="true" className="ui-menu__rule" />
             <div className="ui-menu__heading" role="presentation">
-              Extensions
+              {t('extensions')}
             </div>
 
             {sidecars.map((sidecar) => {
@@ -148,7 +152,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
           <>
             <div aria-hidden="true" className="ui-menu__rule" />
             <div className="ui-menu__heading" role="presentation">
-              MCP Apps
+              {t('mcpApps')}
             </div>
 
             {mcpAppEntrypoints.map((entry) => {
@@ -181,7 +185,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
           <>
             <div aria-hidden="true" className="ui-menu__rule" />
             <div className="ui-menu__heading" role="presentation">
-              Mods
+              {t('mods')}
             </div>
 
             {regionMods.map((entry) => {
@@ -222,7 +226,7 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
                   <PuzzleIcon size={13} />
                 </span>
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Explorar mods...</span>
+                  <span className="ui-menu__row-title">{t('exploreMods')}</span>
                 </span>
               </div>
             )}

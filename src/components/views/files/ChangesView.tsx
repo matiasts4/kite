@@ -6,7 +6,6 @@ import type {
 } from './gitTypes';
 import {
   STATUS_LETTERS,
-  STATUS_LABELS,
   splitPath,
 } from './gitTypes';
 import {
@@ -21,6 +20,29 @@ import {
 import { UnifiedDiffView } from '../chat/UnifiedDiffView';
 import { SpinnerIcon } from '../chat/ChatIcons';
 import type { DiffData } from '../chat/types';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+
+const STATUS_KEY_MAP: Record<string, keyof typeof filesDiffsMessages.en> = {
+  modified: 'gitStatus_modified',
+  added: 'gitStatus_added',
+  deleted: 'gitStatus_deleted',
+  renamed: 'gitStatus_renamed',
+  untracked: 'gitStatus_untracked',
+  conflicted: 'gitStatus_conflicted',
+};
+
+const GIT_BUSY_KEYS: Record<string, keyof typeof filesDiffsMessages.en> = {
+  'Staging…': 'gitBusyStaging',
+  'Unstaging…': 'gitBusyUnstaging',
+  'Staging all…': 'gitBusyStagingAll',
+  'Unstaging all…': 'gitBusyUnstagingAll',
+  'Discarding…': 'gitBusyDiscarding',
+  'Committing all…': 'gitBusyCommittingAll',
+  'Committing…': 'gitBusyCommitting',
+  'Pulling…': 'gitBusyPulling',
+  'Pushing…': 'gitBusyPushing',
+};
 
 export interface ChangesViewProps {
   workspaceName?: string;
@@ -47,7 +69,7 @@ export interface ChangesViewProps {
 }
 
 export const ChangesView: React.FC<ChangesViewProps> = ({
-  workspaceName = 'Workspace',
+  workspaceName,
   changes,
   loading,
   error,
@@ -69,6 +91,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
   onClearWriteError,
   loadDiffFiles,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
+  const effectiveWorkspaceName = workspaceName || t('workspaceFallback');
+  const busyLabel = busy ? (GIT_BUSY_KEYS[busy] ? t(GIT_BUSY_KEYS[busy]) : busy) : null;
   const [discardCandidate, setDiscardCandidate] = useState<GitFileChange | null>(null);
 
   const { staged, unstaged, hasNoStaged } = useMemo(() => {
@@ -108,7 +133,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     return (
       <div className="_state" role="status">
         <span className="_stateSpinner icon-spin">⌛</span>
-        <span className="_stateDesc">Reading git…</span>
+        <span className="_stateDesc">{t('readingGitEllipsis')}</span>
       </div>
     );
   }
@@ -118,7 +143,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     return (
       <div className="_state" role="alert">
         <AlertCircleIcon size={28} className="_stateIconError" />
-        <h3 className="_stateTitle">Changes could not be read</h3>
+        <h3 className="_stateTitle">{t('changesCouldNotBeRead')}</h3>
         <p className="_stateDesc">{error}</p>
       </div>
     );
@@ -129,9 +154,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     return (
       <div className="_state">
         <FileTextIcon size={28} className="_stateIconMuted" />
-        <h3 className="_stateTitle">Not a git repository</h3>
+        <h3 className="_stateTitle">{t('notAGitRepoTitle')}</h3>
         <p className="_stateDesc">
-          {workspaceName} isn't inside a git repository, so there are no changes to show.
+          {t('notAGitRepoChangesDesc', { workspaceName: effectiveWorkspaceName })}
         </p>
       </div>
     );
@@ -145,12 +170,12 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
       {/* Commit Box */}
       <div className="_commitBox">
         <textarea
-          aria-label="Commit message"
+          aria-label={t('commitMessageAria')}
           className="_commitMessage commit-message"
           disabled={busy !== null}
           onChange={(e) => onCommitDraftChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Commit message (Ctrl+Enter to commit)"
+          placeholder={t('commitMessagePlaceholder')}
           rows={2}
           value={commitDraft}
         />
@@ -162,12 +187,12 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
             onClick={handleCommitSubmit}
             title={
               hasNoStaged
-                ? 'Stage every change in this folder and commit (Ctrl+Enter)'
-                : 'Commit the staged changes (Ctrl+Enter)'
+                ? t('commitAllChangesInFolderTitle')
+                : t('commitStagedChangesTitle')
             }
           >
             <CheckIcon size={12} />
-            <span>{hasNoStaged ? 'Commit All' : 'Commit'}</span>
+            <span>{hasNoStaged ? t('commitAllAction') : t('commitAction')}</span>
           </button>
           <button
             type="button"
@@ -176,14 +201,14 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
             onClick={() => {
               window.dispatchEvent(new CustomEvent('kite:open-right-dock-diffs'));
             }}
-            title="Abrir en pestaña Diffs de pantalla completa"
+            title={t('openInDiffsTitle')}
           >
-            Abrir en Diffs ↗
+            {t('openInDiffsLabel')}
           </button>
-          {busy !== null && (
+          {busyLabel !== null && (
             <span className="_busy" role="status">
               <SpinnerIcon size={12} />
-              <span>{busy}</span>
+              <span>{busyLabel}</span>
             </span>
           )}
         </div>
@@ -198,7 +223,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
             type="button"
             className="_problemDismiss"
             onClick={onClearWriteError}
-            aria-label="Dismiss"
+            aria-label={t('dismiss')}
           >
             <CloseIcon size={10} />
           </button>
@@ -209,8 +234,8 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
       {isClean ? (
         <div className="_state">
           <CheckIcon size={28} className="_stateIconSuccess" />
-          <h3 className="_stateTitle">No changes</h3>
-          <p className="_stateDesc">The working tree is clean.</p>
+          <h3 className="_stateTitle">{t('noChangesTitle')}</h3>
+          <p className="_stateDesc">{t('workingTreeCleanDesc')}</p>
         </div>
       ) : (
         <>
@@ -218,9 +243,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
           <div className="_changeList scroll-quiet" data-has-diff={Boolean(selectedPath)}>
             {/* Staged Changes Group */}
             {staged.length > 0 && (
-              <section aria-label="Staged Changes" className="_group">
+              <section aria-label={t('stagedChangesAria')} className="_group">
                 <header className="_groupHeader">
-                  <span className="_groupTitle">STAGED</span>
+                  <span className="_groupTitle">{t('stagedGroupTitle')}</span>
                   <span className="_groupCount">{staged.length}</span>
                   <button
                     type="button"
@@ -228,7 +253,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                     disabled={busy !== null}
                     onClick={onUnstageAll}
                   >
-                    Unstage all
+                    {t('unstageAll')}
                   </button>
                 </header>
                 <ul className="_rows">
@@ -259,9 +284,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
 
             {/* Unstaged Changes Group */}
             {unstaged.length > 0 && (
-              <section aria-label="Changes" className="_group">
+              <section aria-label={t('changesLabel')} className="_group">
                 <header className="_groupHeader">
-                  <span className="_groupTitle">CHANGES</span>
+                  <span className="_groupTitle">{t('changesGroupTitle')}</span>
                   <span className="_groupCount">{unstaged.length}</span>
                   <button
                     type="button"
@@ -269,7 +294,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                     disabled={busy !== null}
                     onClick={onStageAll}
                   >
-                    Stage all
+                    {t('stageAll')}
                   </button>
                 </header>
                 <ul className="_rows">
@@ -301,11 +326,11 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
 
           {/* Selected File Diff Section */}
           {selectedPath && (
-            <section aria-label={`Diff of ${selectedPath}`} className="_diff scroll-quiet">
+            <section aria-label={t('diffOfPathAria', { path: selectedPath })} className="_diff scroll-quiet">
               {diffLoading ? (
                 <div className="_state" role="status">
                   <SpinnerIcon size={18} />
-                  <span className="_stateDesc">Loading diff…</span>
+                  <span className="_stateDesc">{t('loadingDiffEllipsis')}</span>
                 </div>
               ) : diffError ? (
                 <p className="_diffError" role="alert">
@@ -328,14 +353,14 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
       {/* Discard Confirmation Dialog */}
       {discardCandidate && (
         <div
-          aria-label="Discard changes"
+          aria-label={t('discardChangesAria')}
           aria-modal="true"
           className="_confirm"
           role="alertdialog"
         >
           <p>
-            Discard changes to <strong>{splitPath(discardCandidate.path).name}</strong>? Your edits
-            are replaced with the staged or committed version.
+            {t('discardChangesPrefix')} <strong>{splitPath(discardCandidate.path).name}</strong>
+            {t('discardChangesChangesViewSuffix')}
           </p>
           <div className="_confirmActions">
             <button
@@ -343,7 +368,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
               className="files-toolbar-btn"
               onClick={() => setDiscardCandidate(null)}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -354,7 +379,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 onDiscardChanges(target);
               }}
             >
-              Discard Changes
+              {t('discardChangesBtn')}
             </button>
           </div>
         </div>
@@ -384,8 +409,9 @@ const ChangeRow: React.FC<ChangeRowProps> = ({
   onDiscard,
   onToggleStage,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const { name, directory } = splitPath(file.path);
-  const statusLabel = STATUS_LABELS[file.status] || file.status;
+  const statusLabel = STATUS_KEY_MAP[file.status] ? t(STATUS_KEY_MAP[file.status]) : file.status;
   const letter = STATUS_LETTERS[file.status] || 'M';
 
   return (
@@ -398,7 +424,7 @@ const ChangeRow: React.FC<ChangeRowProps> = ({
         onClick={onSelect}
         title={
           file.oldPath
-            ? `${statusLabel} from ${file.oldPath}`
+            ? t('statusFromOldPath', { status: statusLabel, oldPath: file.oldPath })
             : `${statusLabel} — ${file.path}`
         }
       >
@@ -422,9 +448,9 @@ const ChangeRow: React.FC<ChangeRowProps> = ({
           <button
             type="button"
             className="_verb"
-            aria-label={`Open ${name}`}
+            aria-label={t('openNamedFileAria', { name })}
             onClick={onOpen}
-            title="Open file"
+            title={t('openFileTitle')}
           >
             <FileTextIcon size={12} />
           </button>
@@ -435,10 +461,10 @@ const ChangeRow: React.FC<ChangeRowProps> = ({
             type="button"
             className="_verb"
             data-destructive="true"
-            aria-label={`Discard changes to ${name}`}
+            aria-label={t('discardChangesToNamedAria', { name })}
             disabled={busy}
             onClick={onDiscard}
-            title="Discard changes"
+            title={t('discardChangesTitle')}
           >
             <Undo2Icon size={12} />
           </button>
@@ -447,10 +473,10 @@ const ChangeRow: React.FC<ChangeRowProps> = ({
         <button
           type="button"
           className="_verb"
-          aria-label={`${isStaged ? 'Unstage' : 'Stage'} ${name}`}
+          aria-label={isStaged ? t('unstageNamedAria', { name }) : t('stageNamedAria', { name })}
           disabled={busy}
           onClick={onToggleStage}
-          title={isStaged ? 'Unstage' : 'Stage'}
+          title={isStaged ? t('unstageShort') : t('stageShort')}
         >
           {isStaged ? <MinusIcon size={12} /> : <PlusIcon size={12} />}
         </button>

@@ -7,6 +7,8 @@ import type {
   FailedSwitchState,
   OverwritePromptState,
 } from '../../lib/accounts/accountVaultStore';
+import { translate, useMessages } from '../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface CredentialHealthBadge {
   label: string;
@@ -18,13 +20,25 @@ export function resolveCredentialHealthBadge(
   profile: Pick<SavedAccountProfile, 'credentialStatus' | 'hasRefreshToken'>
 ): CredentialHealthBadge | null {
   if (profile.credentialStatus === 'valid') {
-    return { label: 'Lista', tone: 'ok', needsReauth: false };
+    return {
+      label: translate(ticketsPromptsWorkspacesMessages, 'vaultHealthReady'),
+      tone: 'ok',
+      needsReauth: false,
+    };
   }
   if (profile.credentialStatus && profile.credentialStatus.trim()) {
-    return { label: 'Sin token / Reautenticar', tone: 'error', needsReauth: true };
+    return {
+      label: translate(ticketsPromptsWorkspacesMessages, 'vaultHealthMissingToken'),
+      tone: 'error',
+      needsReauth: true,
+    };
   }
   if (profile.hasRefreshToken === false) {
-    return { label: 'Sin token / Reautenticar', tone: 'error', needsReauth: true };
+    return {
+      label: translate(ticketsPromptsWorkspacesMessages, 'vaultHealthMissingToken'),
+      tone: 'error',
+      needsReauth: true,
+    };
   }
   return null;
 }
@@ -38,7 +52,9 @@ export function resolveAuthModeLabel(
   }
   if (telemetry.authMode === 'oauth') return 'OAuth CLI';
   if (telemetry.authMode === 'api_key_override') return 'API Key';
-  if (telemetry.authMode === 'none') return 'Sin sesión CLI';
+  if (telemetry.authMode === 'none') {
+    return translate(ticketsPromptsWorkspacesMessages, 'vaultAuthModeNone');
+  }
   return telemetry.authMode ? String(telemetry.authMode) : null;
 }
 
@@ -97,6 +113,7 @@ export const AccountSwitchErrorActions: React.FC<AccountSwitchErrorActionsProps>
   onReauth,
   onRetry,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   if (!lastFailedSwitch) return null;
 
   const isCompact = variant === 'compact';
@@ -137,7 +154,7 @@ export const AccountSwitchErrorActions: React.FC<AccountSwitchErrorActionsProps>
               : undefined
           }
         >
-          {closingProcesses ? 'Cerrando procesos…' : 'Cerrar procesos Antigravity'}
+          {closingProcesses ? t('vaultClosingProcesses') : t('vaultCloseAntigravityProcesses')}
         </button>
       )}
       {showReauth && (
@@ -156,7 +173,7 @@ export const AccountSwitchErrorActions: React.FC<AccountSwitchErrorActionsProps>
               : undefined
           }
         >
-          Reautenticar
+          {t('vaultReauthenticate')}
         </button>
       )}
       <button
@@ -175,7 +192,7 @@ export const AccountSwitchErrorActions: React.FC<AccountSwitchErrorActionsProps>
             : undefined
         }
       >
-        Reintentar
+        {t('commonRetry')}
       </button>
     </div>
   );
@@ -199,6 +216,7 @@ export const GuidedLoginErrorActions: React.FC<GuidedLoginErrorActionsProps> = (
   onCloseResidualProcesses,
   onForceStart,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   if (!canCloseProcesses && !canForceStart) return null;
   return (
     <div style={{ display: 'flex', gap: '6px', flexShrink: 0, flexWrap: 'wrap' }}>
@@ -209,7 +227,7 @@ export const GuidedLoginErrorActions: React.FC<GuidedLoginErrorActionsProps> = (
           disabled={closingProcesses}
           onClick={() => void onCloseResidualProcesses()}
         >
-          {closingProcesses ? 'Cerrando procesos…' : 'Cerrar procesos Antigravity'}
+          {closingProcesses ? t('vaultClosingProcesses') : t('vaultCloseAntigravityProcesses')}
         </button>
       ) : null}
       {canForceStart ? (
@@ -218,7 +236,7 @@ export const GuidedLoginErrorActions: React.FC<GuidedLoginErrorActionsProps> = (
           className="qt-button qt-button--primary"
           onClick={() => void onForceStart()}
         >
-          Forzar y continuar
+          {t('vaultForceAndContinue')}
         </button>
       ) : null}
     </div>
@@ -256,6 +274,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
   onConfirmOverwriteRename,
   onCancelOverwrite,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const titleId = useId();
   const descId = useId();
   const activeKind = deleteConfirmProfile
@@ -313,20 +332,26 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
             <header className="qt-modal-header">
               <div>
                 <h3 id={titleId} className="qt-modal-title">
-                  Eliminar perfil guardado
+                  {t('vaultDeleteProfileTitle')}
                 </h3>
                 <p id={descId} className="qt-modal-desc">
-                  Esta acción solo quita el registro guardado en tu bóveda local.
+                  {t('vaultDeleteProfileDesc')}
                 </p>
               </div>
             </header>
             <div className="qt-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <p style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.5, color: 'var(--text-primary)' }}>
-                ¿Seguro que deseas eliminar el perfil <strong>«{deleteConfirmProfile.label}»</strong>
-                {deleteConfirmProfile.email ? ` (${deleteConfirmProfile.email})` : ''} de la bóveda?
+                {t('vaultDeleteProfileConfirmBefore')}
+                <strong>
+                  {locale === 'es'
+                    ? `«${deleteConfirmProfile.label}»`
+                    : `“${deleteConfirmProfile.label}”`}
+                </strong>
+                {deleteConfirmProfile.email ? ` (${deleteConfirmProfile.email})` : ''}
+                {t('vaultDeleteProfileConfirmAfter')}
               </p>
               <p style={{ margin: 0, fontSize: '11.5px', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                Solo se elimina la instantánea de credenciales guardada. No se cerrarán tus sesiones activas ni se detendrán tus terminales abiertas.
+                {t('vaultDeleteProfileNote')}
               </p>
             </div>
             <footer className="qt-modal-footer">
@@ -337,7 +362,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   className="qt-button qt-button--md"
                   onClick={onCancelDelete}
                 >
-                  Cancelar
+                  {t('commonCancel')}
                 </button>
                 <button
                   type="button"
@@ -345,7 +370,9 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   disabled={deletingId === deleteConfirmProfile.id}
                   onClick={() => void onConfirmDelete()}
                 >
-                  {deletingId === deleteConfirmProfile.id ? 'Eliminando…' : 'Eliminar perfil'}
+                  {deletingId === deleteConfirmProfile.id
+                    ? t('vaultDeletingProfile')
+                    : t('vaultDeleteProfileBtn')}
                 </button>
               </div>
             </footer>
@@ -357,10 +384,10 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
             <header className="qt-modal-header">
               <div>
                 <h3 id={titleId} className="qt-modal-title">
-                  Confirmar cambio con sesiones activas
+                  {t('vaultBusyTitle')}
                 </h3>
                 <p id={descId} className="qt-modal-desc">
-                  Hay agentes ejecutándose en este momento que se verán afectados al cambiar a «{busyConfirm.label}».
+                  {t('vaultBusyDesc', { label: busyConfirm.label })}
                 </p>
               </div>
             </header>
@@ -369,24 +396,30 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                 {busyConfirm.busySessions.length > 0 ? (
                   busyConfirm.busySessions.slice(0, 6).map((sess, idx) => (
                     <div key={sess.sessionId || idx} className="qt-busy-item">
-                      <span>{sess.cwd || sess.engine || sess.sessionId || 'Sesión activa'}</span>
+                      <span>{sess.cwd || sess.engine || sess.sessionId || t('vaultBusySessionFallback')}</span>
                       <span className="qt-chip" data-tone="warn">
-                        {sess.reasons?.[0] || (sess.busy ? 'Ocupada' : 'Activa')}
+                        {sess.reasons?.[0] || (sess.busy ? t('vaultBusyChipBusy') : t('vaultBusyChipActive'))}
                       </span>
                     </div>
                   ))
                 ) : (
                   <div className="qt-busy-item">
-                    <span>Sesiones ocupadas detectadas</span>
+                    <span>{t('vaultBusyDetectedFallback')}</span>
                   </div>
                 )}
               </div>
               <div className="qt-hint" style={{ lineHeight: 1.45 }}>
                 {busyConfirm.managedIdleCount > 0
-                  ? `${busyConfirm.managedIdleCount} terminal${busyConfirm.managedIdleCount === 1 ? '' : 'es'} en reposo se actualizarán automáticamente. `
+                  ? `${
+                      busyConfirm.managedIdleCount === 1
+                        ? t('vaultBusyIdleOne')
+                        : t('vaultBusyIdleMany', { count: busyConfirm.managedIdleCount })
+                    } `
                   : ''}
                 {busyConfirm.unaffectedTerminalsCount > 0
-                  ? `${busyConfirm.unaffectedTerminalsCount} terminal${busyConfirm.unaffectedTerminalsCount === 1 ? '' : 'es'} de otro tipo permanecerán intactas.`
+                  ? busyConfirm.unaffectedTerminalsCount === 1
+                    ? t('vaultBusyUnaffectedOne')
+                    : t('vaultBusyUnaffectedMany', { count: busyConfirm.unaffectedTerminalsCount })
                   : ''}
               </div>
             </div>
@@ -398,7 +431,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   className="qt-button qt-button--md"
                   onClick={onCancelBusy}
                 >
-                  Cancelar
+                  {t('commonCancel')}
                 </button>
                 <button
                   type="button"
@@ -406,7 +439,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   disabled={!!switchingId}
                   onClick={() => void onConfirmBusy()}
                 >
-                  {switchingId ? 'Cambiando…' : 'Cambiar de todas formas'}
+                  {switchingId ? t('vaultBusySwitching') : t('vaultBusySwitchAnyway')}
                 </button>
               </div>
             </footer>
@@ -418,18 +451,28 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
             <header className="qt-modal-header">
               <div>
                 <h3 id={titleId} className="qt-modal-title">
-                  Esta cuenta ya está guardada
+                  {t('vaultOverwriteTitle')}
                 </h3>
                 <p id={descId} className="qt-modal-desc">
-                  Esta cuenta ya está guardada como «{overwritePrompt.existingProfile.label}».
+                  {t('vaultOverwriteDesc', { label: overwritePrompt.existingProfile.label })}
                 </p>
               </div>
             </header>
             <div className="qt-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <p style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.5, color: 'var(--text-primary)' }}>
-                El correo actual ya pertenece al perfil <strong>«{overwritePrompt.existingProfile.label}»</strong>.
-                ¿Deseas actualizar sus credenciales manteniendo ese nombre o renombrarlo a{' '}
-                <strong>«{overwritePrompt.pendingLabel}»</strong>?
+                {t('vaultOverwriteBodyBefore')}
+                <strong>
+                  {locale === 'es'
+                    ? `«${overwritePrompt.existingProfile.label}»`
+                    : `“${overwritePrompt.existingProfile.label}”`}
+                </strong>
+                {t('vaultOverwriteBodyMiddle')}
+                <strong>
+                  {locale === 'es'
+                    ? `«${overwritePrompt.pendingLabel}»`
+                    : `“${overwritePrompt.pendingLabel}”`}
+                </strong>
+                {t('vaultOverwriteBodyAfter')}
               </p>
             </div>
             <footer className="qt-modal-footer">
@@ -440,7 +483,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   className="qt-button qt-button--md"
                   onClick={onCancelOverwrite}
                 >
-                  Cancelar
+                  {t('commonCancel')}
                 </button>
                 <button
                   type="button"
@@ -448,7 +491,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   disabled={saving}
                   onClick={() => void onConfirmOverwriteRename()}
                 >
-                  Renombrar perfil
+                  {t('vaultOverwriteRenameBtn')}
                 </button>
                 <button
                   type="button"
@@ -456,7 +499,7 @@ export const AccountConfirmDialogs: React.FC<AccountConfirmDialogsProps> = ({
                   disabled={saving}
                   onClick={() => void onConfirmOverwriteUpdate()}
                 >
-                  Actualizar credenciales
+                  {t('vaultOverwriteUpdateBtn')}
                 </button>
               </div>
             </footer>

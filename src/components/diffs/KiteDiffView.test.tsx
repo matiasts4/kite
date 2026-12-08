@@ -1,6 +1,7 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { render, waitFor, act } from '@testing-library/react';
 import { KiteDiffView } from './KiteDiffView';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   DEFAULT_THEME_CUSTOMIZATIONS,
   applyThemeCustomizationsToDocument,
@@ -31,10 +32,15 @@ function extractShadowCodeText(container: HTMLElement): string {
 describe('KiteDiffView', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('en');
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-palette');
     document.documentElement.removeAttribute('data-daltonized-diffs');
     document.documentElement.removeAttribute('style');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders single-column unified diff without raw diff --git meta headers', async () => {
@@ -87,6 +93,18 @@ describe('KiteDiffView', () => {
     const { getByText } = render(
       <KiteDiffView diff={wsOnly} filePath="ws.ts" ignoreWhitespace={true} />
     );
+    expect(getByText(/Only whitespace or indentation changes/i)).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(
+      getByText('Solo hay cambios de espacios en blanco o sangría en este archivo.')
+    ).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
     expect(getByText(/Only whitespace or indentation changes/i)).toBeInTheDocument();
   });
 

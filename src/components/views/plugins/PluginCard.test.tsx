@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { PluginCard, resolveCardCopy } from './PluginCard';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { ActivePlugin, PluginConnection } from './types';
 
 describe('PluginCard - Layout Integrity', () => {
@@ -100,6 +101,13 @@ describe('PluginCard - Layout Integrity', () => {
 });
 
 describe('PluginCard - Copy Resolution & Action States', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   const basePlugin: ActivePlugin = {
     id: 'stripe',
     name: 'Stripe',
@@ -287,5 +295,30 @@ describe('PluginCard - Copy Resolution & Action States', () => {
     const card = screen.getByRole('article', { name: /Stripe/i });
     await user.click(card);
     expect(onOpenDetails).toHaveBeenCalledWith(basePlugin);
+  });
+
+  it('switches card connection copy and buttons live between en and es', () => {
+    render(
+      <PluginCard
+        plugin={basePlugin}
+        connection={{ id: 'stripe', state: 'connected', account: null, message: null }}
+      />
+    );
+
+    expect(screen.getAllByText('Connected').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Disconnect')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getAllByText('Conectado').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Desconectar')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getAllByText('Connected').length).toBeGreaterThanOrEqual(2);
   });
 });

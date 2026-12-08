@@ -1,5 +1,7 @@
 import React from 'react';
 import type { BrowserSurfaceView } from '../../../types';
+import { useMessages } from '../../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 import { browserAddressLabel } from './browserAddress';
 import { BotIcon, EarthIcon, PlusIcon, ShieldAlertIcon, XIcon } from './browserIcons';
 
@@ -11,7 +13,11 @@ export interface BrowserTabBarProps {
   onNewTab: () => void;
 }
 
-function tabDisplayLabel(surface: BrowserSurfaceView): string {
+function tabDisplayLabel(
+  surface: BrowserSurfaceView,
+  agentTabFallback: string,
+  newTabFallback: string,
+): string {
   const title = surface.title?.trim();
   if (title && title.length > 0 && title !== 'about:blank') {
     return title;
@@ -19,7 +25,7 @@ function tabDisplayLabel(surface: BrowserSurfaceView): string {
   if (surface.displayUrl) {
     return browserAddressLabel(surface.displayUrl);
   }
-  return surface.ownerKind === 'agent' ? 'Agent tab' : 'New tab';
+  return surface.ownerKind === 'agent' ? agentTabFallback : newTabFallback;
 }
 
 export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
@@ -29,13 +35,14 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
   onCloseTab,
   onNewTab,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   if (surfaces.length === 0) return null;
 
   return (
     <div
       className="browser-tabbar"
       role="tablist"
-      aria-label="Browser tabs"
+      aria-label={t('browserTabsAria')}
       data-testid="browser-tabbar"
     >
       <div className="browser-tabbar__list">
@@ -46,7 +53,11 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
             surface.ownerKind === 'agent' && !surface.takeoverRequested && !isPaused;
           const isAgent = surface.ownerKind === 'agent' || Boolean(surface.agentActive) || isPaused;
           const showBadge = isPaused || isAgentControlled || Boolean(surface.takeoverRequested);
-          const label = tabDisplayLabel(surface);
+          const label = tabDisplayLabel(
+            surface,
+            t('browserTabAgentDefault'),
+            t('browserTabNewDefault'),
+          );
 
           return (
             <div
@@ -81,14 +92,18 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
                   <span
                     className={`browser-tabbar__badge${isAgentControlled ? ' browser-tabbar__badge--live' : ''}${isPaused ? ' browser-tabbar__badge--paused' : ''}`}
                   >
-                    {isPaused ? 'Auth' : isAgentControlled ? 'Agent' : 'Manual'}
+                    {isPaused
+                      ? t('browserTabBadgeAuth')
+                      : isAgentControlled
+                        ? t('browserTabBadgeAgent')
+                        : t('browserTabBadgeManual')}
                   </span>
                 )}
               </button>
               <button
                 type="button"
                 className="browser-tabbar__close"
-                aria-label={`Close tab ${label}`}
+                aria-label={t('browserTabCloseAria', { label })}
                 onClick={(event) => {
                   event.stopPropagation();
                   onCloseTab(surface);
@@ -103,8 +118,8 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
       <button
         type="button"
         className="browser-tabbar__new"
-        aria-label="New browser tab"
-        title="New browser tab"
+        aria-label={t('browserNewTabLabel')}
+        title={t('browserNewTabLabel')}
         data-testid="browser-new-tab-btn"
         onClick={onNewTab}
       >

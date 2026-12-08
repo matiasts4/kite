@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TicketDetailView } from './TicketDetailView';
 import { formatMcpToml, type TicketIssue } from './types';
 import { OPEN_RIGHT_DOCK_FILE_EVENT, consumePendingFilePreview } from '../../../lib/filePreviewNav';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 function makeIssue(overrides: Partial<TicketIssue> = {}): TicketIssue {
   return {
@@ -33,6 +34,11 @@ describe('TicketDetailView selectors & traceability', () => {
   beforeEach(() => {
     localStorage.clear();
     consumePendingFilePreview();
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('keeps Labels and Project selectors enabled with fallback defaults and saves updates', async () => {
@@ -172,5 +178,36 @@ describe('TicketDetailView selectors & traceability', () => {
   it('formats MCP TOML using kite command fallback', () => {
     expect(formatMcpToml('invalid-json')).toContain('command = "kite"');
     expect(formatMcpToml('{"mcpServers":{}}')).toContain('command = "kite"');
+  });
+
+  it('switches detail view labels live between English and Spanish', () => {
+    render(
+      <TicketDetailView
+        issue={makeIssue()}
+        onBack={vi.fn()}
+        onSave={vi.fn()}
+        onArchive={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Tasks' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Properties' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Activity' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open thread' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Tareas' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Propiedades' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Actividad' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir hilo' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Properties' })).toBeInTheDocument();
   });
 });

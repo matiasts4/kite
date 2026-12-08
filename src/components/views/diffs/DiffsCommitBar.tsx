@@ -1,6 +1,20 @@
 import React from 'react';
 import { CheckIcon, AlertCircleIcon, CloseIcon } from '../files/FileIcons';
 import { SpinnerIcon } from '../chat/ChatIcons';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+
+const GIT_BUSY_KEYS: Record<string, keyof typeof filesDiffsMessages.en> = {
+  'Staging…': 'gitBusyStaging',
+  'Unstaging…': 'gitBusyUnstaging',
+  'Staging all…': 'gitBusyStagingAll',
+  'Unstaging all…': 'gitBusyUnstagingAll',
+  'Discarding…': 'gitBusyDiscarding',
+  'Committing all…': 'gitBusyCommittingAll',
+  'Committing…': 'gitBusyCommitting',
+  'Pulling…': 'gitBusyPulling',
+  'Pushing…': 'gitBusyPushing',
+};
 
 export interface DiffsCommitBarProps {
   commitDraft: string;
@@ -35,18 +49,25 @@ export const DiffsCommitBar: React.FC<DiffsCommitBarProps> = ({
   gitWriteError,
   onDismissWriteError,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
+  const busyLabel = gitBusy ? (GIT_BUSY_KEYS[gitBusy] ? t(GIT_BUSY_KEYS[gitBusy]) : gitBusy) : null;
+  const changedFilesLabel =
+    totalFilesCount === 1
+      ? t('changedFilesOne')
+      : t('changedFilesMany', { count: totalFilesCount });
+
   return (
-    <section className="diffs-commit-bar" aria-label="Git commit">
+    <section className="diffs-commit-bar" aria-label={t('gitCommitAria')}>
       <div className="diffs-commit-input-row">
         <textarea
           className="diffs-commit-textarea"
-          placeholder="Commit message (Ctrl+Enter to commit)"
+          placeholder={t('commitMessagePlaceholder')}
           value={commitDraft}
           disabled={gitBusy !== null}
           onChange={(e) => setCommitDraft(e.target.value)}
           onKeyDown={onCommitKeyDown}
           rows={2}
-          aria-label="Commit message"
+          aria-label={t('commitMessageAria')}
         />
         <button
           type="button"
@@ -55,12 +76,12 @@ export const DiffsCommitBar: React.FC<DiffsCommitBarProps> = ({
           onClick={onCommitSubmit}
           title={
             hasNoStaged
-              ? 'Stage all changes and commit (Ctrl+Enter)'
-              : 'Commit staged changes (Ctrl+Enter)'
+              ? t('commitAllStagedTitle')
+              : t('commitStagedChangesTitle')
           }
         >
           <CheckIcon size={12} />
-          <span>{hasNoStaged ? 'Commit All' : 'Commit'}</span>
+          <span>{hasNoStaged ? t('commitAllAction') : t('commitAction')}</span>
         </button>
       </div>
 
@@ -72,7 +93,7 @@ export const DiffsCommitBar: React.FC<DiffsCommitBarProps> = ({
             disabled={gitBusy !== null || unstagedCount === 0}
             onClick={() => void onStageAll()}
           >
-            Stage all
+            {t('stageAll')}
           </button>
           <span style={{ opacity: 0.3 }}>•</span>
           <button
@@ -81,19 +102,19 @@ export const DiffsCommitBar: React.FC<DiffsCommitBarProps> = ({
             disabled={gitBusy !== null || stagedCount === 0}
             onClick={() => void onUnstageAll()}
           >
-            Unstage all
+            {t('unstageAll')}
           </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {gitBusy && (
+          {busyLabel && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--accent, #818cf8)' }}>
               <SpinnerIcon size={12} />
-              <span>{gitBusy}</span>
+              <span>{busyLabel}</span>
             </span>
           )}
           <span>
-            {totalFilesCount} changed {totalFilesCount === 1 ? 'file' : 'files'}
+            {changedFilesLabel}
           </span>
         </div>
       </div>
@@ -121,7 +142,7 @@ export const DiffsCommitBar: React.FC<DiffsCommitBarProps> = ({
             type="button"
             className="diffs-text-btn"
             onClick={onDismissWriteError}
-            aria-label="Dismiss error"
+            aria-label={t('dismissErrorAria')}
           >
             <CloseIcon size={10} />
           </button>

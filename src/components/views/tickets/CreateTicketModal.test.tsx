@@ -1,9 +1,17 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CreateTicketModal } from './CreateTicketModal';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('CreateTicketModal - Form & Behavioral Tests', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('disables "Create task" button until title is entered', async () => {
     const user = userEvent.setup();
     const onCreate = vi.fn();
@@ -115,5 +123,28 @@ describe('CreateTicketModal - Form & Behavioral Tests', () => {
         project: 'proj-kite',
       })
     );
+  });
+
+  it('switches labels and buttons live between English and Spanish', () => {
+    render(<CreateTicketModal onClose={vi.fn()} onCreate={vi.fn()} />);
+
+    expect(screen.getByText('New task')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task title')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create task' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Nueva tarea')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Título de la tarea')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Crear tarea' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('New task')).toBeInTheDocument();
   });
 });

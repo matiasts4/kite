@@ -13,6 +13,17 @@ import {
   ChevronDownIcon,
 } from '../files/FileIcons';
 import { useDiffsMenuPresence } from './diffsMotion';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+
+const STATUS_KEY_MAP: Record<string, keyof typeof filesDiffsMessages.en> = {
+  modified: 'gitStatus_modified',
+  added: 'gitStatus_added',
+  deleted: 'gitStatus_deleted',
+  renamed: 'gitStatus_renamed',
+  untracked: 'gitStatus_untracked',
+  conflicted: 'gitStatus_conflicted',
+};
 
 export interface DiffFocusedHeaderProps {
   activeSelectedFile: GitFileChange;
@@ -41,6 +52,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
   onToggleStage,
   onDiscardChanges,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState<boolean>(false);
   const quickJumpRef = useRef<HTMLDivElement>(null);
   const [quickJumpOpen, setQuickJumpOpen] = useState<boolean>(false);
@@ -88,8 +100,8 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                 className="diff-stepper-btn"
                 disabled={currentIndex <= 0}
                 onClick={onPrevFile}
-                title="Previous file (Alt+Left)"
-                aria-label="Previous file"
+                title={t('previousFileTitle')}
+                aria-label={t('previousFileAria')}
               >
                 <ChevronLeftIcon size={11} />
               </button>
@@ -98,8 +110,8 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                 className="diff-stepper-btn"
                 disabled={currentIndex >= displayedFiles.length - 1}
                 onClick={onNextFile}
-                title="Next file (Alt+Right)"
-                aria-label="Next file"
+                title={t('nextFileTitle')}
+                aria-label={t('nextFileAria')}
               >
                 <ChevronRightIcon size={11} />
               </button>
@@ -108,7 +120,11 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
 
           <span
             className={`diff-status-pill ${activeSelectedFile.status}`}
-            title={`Status: ${activeSelectedFile.status}`}
+            title={t('statusPillTitle', {
+              status: STATUS_KEY_MAP[activeSelectedFile.status]
+                ? t(STATUS_KEY_MAP[activeSelectedFile.status])
+                : activeSelectedFile.status,
+            })}
           >
             {letter}
           </span>
@@ -133,19 +149,24 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                 type="button"
                 className="diff-counter-pill"
                 onClick={() => setQuickJumpOpen((v) => !v)}
-                title="Jump to file"
-                aria-label="Open jump to file menu"
+                title={t('jumpToFile')}
+                aria-label={t('openJumpToFileMenuAria')}
               >
-                <span>{currentIndex >= 0 ? `${currentIndex + 1} of ${displayedFiles.length}` : `${displayedFiles.length} files`}</span>
+                <span>
+                  {currentIndex >= 0
+                    ? t('fileIndexOfTotal', { current: currentIndex + 1, total: displayedFiles.length })
+                    : t('filesCountMany', { count: displayedFiles.length })}
+                </span>
                 <ChevronDownIcon size={10} style={{ opacity: 0.6 }} />
               </button>
 
               {/* Hidden native select for test and screen reader compatibility */}
+              {/* kite-design-ok: hidden native select required for test and screen-reader quick-jump compatibility expires=2027-06-01 */}
               <select
                 className="diffs-stepper-file-selector"
                 value={activeSelectedFile.path}
                 onChange={(e) => onSelectDiffPath(e.target.value)}
-                aria-label="Jump to file"
+                aria-label={t('jumpToFile')}
               >
                 {displayedFiles.map((f, idx) => (
                   <option key={f.path} value={f.path}>
@@ -163,7 +184,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                   <input
                     type="text"
                     className="diff-quick-jump-search"
-                    placeholder="Search changed files…"
+                    placeholder={t('searchChangedFilesPlaceholder')}
                     value={quickJumpFilter}
                     onChange={(e) => setQuickJumpFilter(e.target.value)}
                     autoFocus
@@ -211,8 +232,8 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
               type="button"
               className="diff-card-btn"
               onClick={() => onOpenFileInEditor(activeSelectedFile.path)}
-              title="Open file in editor"
-              aria-label="Open file in editor"
+              title={t('openFileInEditor')}
+              aria-label={t('openFileInEditor')}
             >
               <FileTextIcon size={12} />
             </button>
@@ -224,8 +245,8 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
               className="diff-card-btn danger"
               disabled={gitBusy !== null}
               onClick={() => setShowDiscardConfirm(true)}
-              title="Discard changes"
-              aria-label="Discard changes"
+              title={t('discardChangesTitle')}
+              aria-label={t('discardChangesTitle')}
             >
               <Undo2Icon size={12} />
             </button>
@@ -236,8 +257,8 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
             className="diff-card-btn"
             disabled={gitBusy !== null}
             onClick={() => void onToggleStage(activeSelectedFile, activeSelectedFile.staged)}
-            title={activeSelectedFile.staged ? 'Unstage file' : 'Stage file'}
-            aria-label={activeSelectedFile.staged ? 'Unstage file' : 'Stage file'}
+            title={activeSelectedFile.staged ? t('unstageFile') : t('stageFile')}
+            aria-label={activeSelectedFile.staged ? t('unstageFile') : t('stageFile')}
           >
             {activeSelectedFile.staged ? <MinusIcon size={12} /> : <PlusIcon size={12} />}
           </button>
@@ -259,7 +280,8 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
           }}
         >
           <span>
-            Discard changes to <strong>{name}</strong>? Edits will be lost.
+            {t('discardChangesPrefix')} <strong>{name}</strong>
+            {t('discardEditsLostSuffix')}
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
@@ -267,7 +289,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
               className="diffs-text-btn"
               onClick={() => setShowDiscardConfirm(false)}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -278,7 +300,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                 void onDiscardChanges(activeSelectedFile);
               }}
             >
-              Confirm Discard
+              {t('confirmDiscardBtn')}
             </button>
           </div>
         </div>

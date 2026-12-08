@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { invokeCommand, isTauriEnvironment } from '../../../lib/ipc/core';
+import { useMessages } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import {
   pluginMcpAppCallTool,
   pluginMcpAppReadResource,
@@ -199,6 +201,7 @@ export const McpAppFrame: React.FC<McpAppFrameProps> = ({
   onOpenLink,
   className = '',
 }) => {
+  const { t } = useMessages(routinesPluginsNotificationsMessages);
   const generatedId = useId();
   const resolvedInstanceId = instanceId?.trim() || `mcp-app-${generatedId}`;
 
@@ -427,7 +430,7 @@ export const McpAppFrame: React.FC<McpAppFrameProps> = ({
         case 'ui/open-link': {
           const safeUrl = parseSafeHttpLink(params);
           if (!safeUrl) {
-            setBridgeNotice('Blocked non-http(s) link request from MCP App.');
+            setBridgeNotice(t('mcpAppBlockedLinkNotice'));
             replyError(-32602, 'Only http(s) URLs are allowed.');
             return;
           }
@@ -473,6 +476,7 @@ export const McpAppFrame: React.FC<McpAppFrameProps> = ({
     resolvedInstanceId,
     resourceUri,
     serverName,
+    t,
     toolName,
     workspaceId,
   ]);
@@ -502,14 +506,14 @@ export const McpAppFrame: React.FC<McpAppFrameProps> = ({
       data-instance-id={resolvedInstanceId}
     >
       <header className="mcp-app-frame__header">
-        <span className="mcp-app-frame__badge">App</span>
+        <span className="mcp-app-frame__badge">{t('mcpAppBadge')}</span>
         <span className="mcp-app-frame__title" title={resolvedTitle}>{resolvedTitle}</span>
         <span className="mcp-app-frame__server" title={serverName}>{serverName}</span>
         <button
           type="button"
           className="mcp-app-frame__refresh-btn"
-          aria-label="Reload MCP App"
-          title="Reload MCP App"
+          aria-label={t('mcpAppReloadLabel')}
+          title={t('mcpAppReloadLabel')}
           disabled={loading}
           onClick={() => setReloadNonce((n) => n + 1)}
         >
@@ -521,14 +525,20 @@ export const McpAppFrame: React.FC<McpAppFrameProps> = ({
         {loading ? (
           <div className="mcp-app-frame__state" role="status">
             <span className="loading-spinner" aria-hidden="true" />
-            <p className="mcp-app-frame__state-title">Loading {resolvedTitle}...</p>
+            <p className="mcp-app-frame__state-title">
+              {t('mcpAppLoadingTitle', { title: resolvedTitle })}
+            </p>
           </div>
         ) : loadError || !payload ? (
           <div className="mcp-app-frame__state" role="alert">
-            <p className="mcp-app-frame__state-title">Could not load {resolvedTitle}</p>
-            <p className="mcp-app-frame__state-error">{loadError || 'Empty MCP App resource payload.'}</p>
+            <p className="mcp-app-frame__state-title">
+              {t('mcpAppErrorTitle', { title: resolvedTitle })}
+            </p>
+            <p className="mcp-app-frame__state-error">
+              {loadError || t('mcpAppEmptyPayloadError')}
+            </p>
             <button type="button" className="mcp-app-frame__retry-btn" onClick={() => setReloadNonce((n) => n + 1)}>
-              Retry
+              {t('commonRetry')}
             </button>
           </div>
         ) : (
@@ -553,7 +563,7 @@ export const McpAppFrame: React.FC<McpAppFrameProps> = ({
         <div className="mcp-app-frame__notice" role="status">
           <span>{bridgeNotice}</span>
           <button type="button" className="mcp-app-frame__notice-close" onClick={() => setBridgeNotice(null)}>
-            Dismiss
+            {t('commonDismiss')}
           </button>
         </div>
       )}

@@ -6,6 +6,8 @@ import {
   formatTokenCount,
   formatUsdCompact,
 } from '../../../lib/contextMonitor';
+import { useMessages } from '../../../lib/i18n';
+import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 const DEFAULT_MODEL_PRESETS = [
   'flash',
@@ -30,11 +32,18 @@ export interface BrowserEconomicsSectionProps {
   onAfterSave?: () => void;
 }
 
+type PricingStatusState =
+  | null
+  | { kind: 'validation' }
+  | { kind: 'saveError'; custom?: string }
+  | { kind: 'saved'; pattern: string };
+
 export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = ({
   browserCost,
   onSaveModelPricing,
   onAfterSave,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const summary = browserCost ?? emptyBrowserCostSummary();
   const patterns = useMemo(() => {
     const merged = new Set<string>(DEFAULT_MODEL_PRESETS);
@@ -53,7 +62,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
   const [outputUsd, setOutputUsd] = useState<string>('1.20');
   const [imageTokens, setImageTokens] = useState<string>('800');
   const [saving, setSaving] = useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<PricingStatusState>(null);
 
   const loadPatternIntoForm = (pattern: string, pricingRows: ModelPricingRowView[]) => {
     const lower = pattern.trim().toLowerCase();
@@ -97,7 +106,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
       !Number.isFinite(parsedImage) ||
       parsedImage < 0
     ) {
-      setStatusMessage('Enter a model pattern and non-negative numbers.');
+      setStatusMessage({ kind: 'validation' });
       return;
     }
 
@@ -112,42 +121,56 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
         imageTokensPerShot: parsedImage,
       });
       if (!res?.ok) {
-        setStatusMessage(res?.error || 'Could not save pricing.');
+        setStatusMessage({ kind: 'saveError', custom: res?.error });
         return;
       }
-      setStatusMessage(`Saved pricing for "${cleanPattern}".`);
+      setStatusMessage({ kind: 'saved', pattern: cleanPattern });
       onAfterSave?.();
     } catch (err) {
       console.warn('[ContextTab] Failed to save model pricing:', err);
-      setStatusMessage('Could not save pricing.');
+      setStatusMessage({ kind: 'saveError' });
     } finally {
       setSaving(false);
     }
   };
 
+  const renderedStatus =
+    statusMessage == null
+      ? t('ctxPricingRetroactiveNote')
+      : statusMessage.kind === 'validation'
+        ? t('ctxPricingValidationError')
+        : statusMessage.kind === 'saveError'
+          ? statusMessage.custom || t('ctxPricingSaveError')
+          : t('ctxPricingSavedSuccess', { pattern: statusMessage.pattern });
+
   return (
     <>
       <div className="ctx-section ctx-section--divided" data-testid="ctx-browser-economics">
-        <div className="ctx-section-title">Browser Economics</div>
+        <div className="ctx-section-title">{t('ctxBrowserEconomics')}</div>
         <div className="ctx-metric-row">
-          <span className="ctx-metric-label">Lifetime spend (actual / baseline)</span>
+          <span className="ctx-metric-label">{t('ctxLifetimeSpend')}</span>
           <span className="ctx-metric-value">
             {formatUsdCompact(summary.lifetime.actualUsd)} / {formatUsdCompact(summary.lifetime.baselineUsd)} (-
             {formatPercent(summary.lifetime.costReductionPct)})
           </span>
         </div>
         <div className="ctx-metric-row">
-          <span className="ctx-metric-label">Active session (actual · saved)</span>
+          <span className="ctx-metric-label">{t('ctxActiveSessionSpend')}</span>
           <span className="ctx-metric-value">
-            {formatUsdCompact(summary.session.actualUsd)} · saved {formatUsdCompact(summary.session.savedUsd)}
+            {formatUsdCompact(summary.session.actualUsd)} ·{' '}
+            {t('ctxSavedAmount', { usd: formatUsdCompact(summary.session.savedUsd) })}
           </span>
         </div>
         <div className="ctx-metric-row">
-          <span className="ctx-metric-label">Savings mechanisms</span>
+          <span className="ctx-metric-label">{t('ctxSavingsMechanisms')}</span>
           <span className="ctx-metric-value">
-            {formatTokenCount(summary.lifetime.actionCount)} ops · {summary.lifetime.axDiffs} diffs ·{' '}
-            {summary.lifetime.axStubs} stubs · {summary.lifetime.recipeReplays} replays ·{' '}
-            {summary.lifetime.screenshotDedupHits} dedups
+            {t('ctxSavingsMechanismsVal', {
+              ops: formatTokenCount(summary.lifetime.actionCount),
+              diffs: summary.lifetime.axDiffs,
+              stubs: summary.lifetime.axStubs,
+              replays: summary.lifetime.recipeReplays,
+              dedups: summary.lifetime.screenshotDedupHits,
+            })}
           </span>
         </div>
         {summary.recentRuns.slice(0, 3).map((run) => (
@@ -164,8 +187,8 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
       </div>
 
       <div className="ctx-section ctx-section--divided" data-testid="ctx-model-pricing">
-        <div className="ctx-section-title">Model Pricing ($ / 1M tokens)</div>
-        <div className="ctx-pricing-pills" role="group" aria-label="Model pricing presets">
+        <div className="ctx-section-title">{t('ctxModelPricingTitle')}</div>
+        <div className="ctx-pricing-pills" role="group" aria-label={t('ctxModelPricingPresetsAria')}>
           {patterns.map((pattern) => (
             <button
               key={pattern}
@@ -180,7 +203,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
         </div>
         <div className="ctx-pricing-grid">
           <label className="ctx-pricing-field">
-            <span>Model pattern</span>
+            <span>{t('ctxModelPatternLabel')}</span>
             <input
               type="text"
               className="ctx-pricing-input"
@@ -190,7 +213,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
             />
           </label>
           <label className="ctx-pricing-field">
-            <span>Image tokens / shot</span>
+            <span>{t('ctxImageTokensPerShot')}</span>
             <input
               type="number"
               min={0}
@@ -202,7 +225,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
             />
           </label>
           <label className="ctx-pricing-field">
-            <span>Input $/1M</span>
+            <span>{t('ctxInputUsd1m')}</span>
             <input
               type="number"
               min={0}
@@ -214,7 +237,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
             />
           </label>
           <label className="ctx-pricing-field">
-            <span>Cached $/1M</span>
+            <span>{t('ctxCachedUsd1m')}</span>
             <input
               type="number"
               min={0}
@@ -226,7 +249,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
             />
           </label>
           <label className="ctx-pricing-field">
-            <span>Output $/1M</span>
+            <span>{t('ctxOutputUsd1m')}</span>
             <input
               type="number"
               min={0}
@@ -240,7 +263,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
         </div>
         <div className="ctx-pricing-actions">
           <span className="ctx-pricing-status" role="status">
-            {statusMessage ?? 'Applies retroactively to USD totals.'}
+            {renderedStatus}
           </span>
           <button
             type="button"
@@ -249,7 +272,7 @@ export const BrowserEconomicsSection: React.FC<BrowserEconomicsSectionProps> = (
             disabled={saving || !onSaveModelPricing}
             onClick={() => void handleSave()}
           >
-            {saving ? 'Saving...' : 'Save Pricing'}
+            {saving ? t('savingShort') : t('ctxSavePricing')}
           </button>
         </div>
       </div>

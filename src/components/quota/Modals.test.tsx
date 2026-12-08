@@ -1,9 +1,10 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AddProviderModal } from './AddProviderModal';
 import { AccountSwitcherModal } from './AccountSwitcherModal';
 import { guidedLoginCoordinator } from '../../lib/accounts/guidedLoginCoordinator';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 vi.mock('../../lib/quota/quotaManager', () => ({
   subscriptionQuotaManager: {
@@ -83,9 +84,11 @@ vi.mock('../../lib/ipc', () => {
 
 describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
   afterEach(() => {
+    resetAppLocaleForTests();
     guidedLoginCoordinator.reset();
   });
   it('renders AddProviderModal with search filter and multi-selection', async () => {
+    resetAppLocaleForTests('es');
     const user = userEvent.setup();
     const handleAdd = vi.fn();
     const handleClose = vi.fn();
@@ -128,6 +131,7 @@ describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
   });
 
   it('highlights detected sessions and supports "Solo con sesión detectada" in AddProviderModal', async () => {
+    resetAppLocaleForTests('es');
     const user = userEvent.setup();
     const handleAdd = vi.fn();
     const handleClose = vi.fn();
@@ -279,5 +283,35 @@ describe('AddProviderModal & AccountSwitcherModal (Unified Modals)', () => {
     window.removeEventListener('kite:spawn-agent-terminal', onSpawn);
     window.removeEventListener('kite:terminal-command', onLegacy);
     delete (window as unknown as { __kiteCodeWorkspaceMounted?: boolean }).__kiteCodeWorkspaceMounted;
+  });
+
+  it('switches AddProviderModal and AccountSwitcherModal live between English and Spanish', async () => {
+    resetAppLocaleForTests('en');
+    render(
+      <>
+        <AddProviderModal
+          isOpen={true}
+          onClose={vi.fn()}
+          availableProviders={['codex']}
+          quotas={{}}
+          onAdd={vi.fn()}
+        />
+        <AccountSwitcherModal
+          provider="antigravity"
+          providerLabel="Antigravity"
+          isOpen={true}
+          onClose={vi.fn()}
+        />
+      </>
+    );
+
+    expect(screen.getByText('Add AI providers')).toBeInTheDocument();
+    expect(screen.getByText('Antigravity Accounts')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText('Agregar proveedores de IA')).toBeInTheDocument();
+    expect(screen.getByText('Cuentas de Antigravity')).toBeInTheDocument();
   });
 });

@@ -355,11 +355,11 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
 
     // Inactive card in AccountVault does NOT copy active account's 90% quota
     expect(
-      within(quotasWrap).getByText(/Activa esta cuenta para consultar su cuota en vivo/i)
+      within(quotasWrap).getByText(/Activate this account to check its live quota/i)
     ).toBeInTheDocument();
 
     // Activate Work account from QuotasTab's AccountVault
-    const activateBtn = within(quotasWrap).getByRole('button', { name: /^Activar$/i });
+    const activateBtn = within(quotasWrap).getByRole('button', { name: /^Activate$/i });
     await user.click(activateBtn);
 
     await waitFor(() => {
@@ -398,13 +398,13 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     render(<AccountVault />);
     await screen.findByText('Personal');
 
-    const activateBtn = screen.getByRole('button', { name: /^Activar$/i });
+    const activateBtn = screen.getByRole('button', { name: /^Activate$/i });
     await user.click(activateBtn);
 
-    // While pending: button shows verification label and Activa has NOT moved to Work
-    expect(screen.getByRole('button', { name: /Cambiando y verificando/i })).toBeInTheDocument();
+    // While pending: button shows verification label and Active has NOT moved to Work
+    expect(screen.getByRole('button', { name: /Switching and verifying/i })).toBeInTheDocument();
     const workCard = screen.getByText('Work').closest('article')!;
-    expect(within(workCard).queryByText('Activa')).toBeNull();
+    expect(within(workCard).queryByText('Active')).toBeNull();
 
     // Backend responds with CONFIRM_BUSY_TERMINALS -> custom accessible dialog opens
     resolvePendingSwitch({
@@ -425,24 +425,24 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     });
 
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/Confirmar cambio con sesiones activas/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Confirm switch with active sessions/i)).toBeInTheDocument();
     expect(within(dialog).getByText('/repo/kite')).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('button', { name: /Cambiar de todas formas/i }));
+    await user.click(within(dialog).getByRole('button', { name: /Switch anyway/i }));
     await waitFor(() => {
       expect(ipc.switchAccountProfile).toHaveBeenLastCalledWith('antigravity', 'acc-2', {
         force: true,
       });
     });
 
-    // Now Work is active. Attempting to switch back to Personal fails cleanly without moving Activa.
-    const activatePersonalBtn = await screen.findByRole('button', { name: /^Activar$/i });
+    // Now Work is active. Attempting to switch back to Personal fails cleanly without moving Active.
+    const activatePersonalBtn = await screen.findByRole('button', { name: /^Activate$/i });
     await user.click(activatePersonalBtn);
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/tokens OAuth válidos/i);
-    expect(within(alert).getByRole('button', { name: /Reautenticar/i })).toBeInTheDocument();
-    expect(within(alert).getByRole('button', { name: /Reintentar/i })).toBeInTheDocument();
-    expect(within(screen.getByText('Work').closest('article')!).getByText('Activa')).toBeInTheDocument();
+    expect(within(alert).getByRole('button', { name: /Re-authenticate/i })).toBeInTheDocument();
+    expect(within(alert).getByRole('button', { name: /Retry/i })).toBeInTheDocument();
+    expect(within(screen.getByText('Work').closest('article')!).getByText('Active')).toBeInTheDocument();
   });
 
   it('supports inline rename, save overwrite guard, split-brain align button, and custom delete dialog without window.confirm', async () => {
@@ -477,37 +477,37 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     await screen.findByText('Personal');
 
     // Health & split-brain badges
-    expect(screen.getByText('Lista')).toBeInTheDocument();
-    expect(screen.getByText('Sin token / Reautenticar')).toBeInTheDocument();
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.getByText('Missing token / Re-authenticate')).toBeInTheDocument();
     expect(screen.getByText('OAuth CLI')).toBeInTheDocument();
-    expect(screen.getByText('IDE desincronizada')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Alinear IDE/i })).toBeInTheDocument();
+    expect(screen.getByText('IDE out of sync')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Align IDE/i })).toBeInTheDocument();
 
     // Inline rename
-    await user.click(screen.getByRole('button', { name: /Renombrar perfil Personal/i }));
-    const renameInput = screen.getByLabelText(/Nuevo nombre para Personal/i);
+    await user.click(screen.getByRole('button', { name: /Rename profile Personal/i }));
+    const renameInput = screen.getByLabelText(/New name for Personal/i);
     await user.clear(renameInput);
     await user.type(renameInput, 'Principal');
-    await user.click(screen.getByRole('button', { name: /^Guardar$/i }));
+    await user.click(screen.getByRole('button', { name: /^Save$/i }));
     expect(ipc.renameAccountProfile).toHaveBeenCalledWith('antigravity', 'acc-1', 'Principal');
     expect(await screen.findByText('Principal')).toBeInTheDocument();
 
     // Save overwrite guard when typing a new label for already-saved email
-    const labelInput = screen.getByPlaceholderText(/Nombre de la cuenta/i);
+    const labelInput = screen.getByPlaceholderText(/Account name/i);
     await user.type(labelInput, 'Alias Nuevo');
-    await user.click(screen.getByRole('button', { name: /^Guardar sesión$/i }));
+    await user.click(screen.getByRole('button', { name: /^Save session$/i }));
 
     const overwriteDialog = await screen.findByRole('dialog');
-    expect(overwriteDialog).toHaveTextContent(/Esta cuenta ya está guardada como «Principal»/i);
-    await user.click(within(overwriteDialog).getByRole('button', { name: /Actualizar credenciales/i }));
+    expect(overwriteDialog).toHaveTextContent(/This account is already saved as “Principal”/i);
+    await user.click(within(overwriteDialog).getByRole('button', { name: /Update credentials/i }));
     expect(ipc.saveCurrentAccountProfile).toHaveBeenCalledWith('antigravity', 'Principal');
 
     // Custom delete dialog (NEVER calls window.confirm)
-    const deleteButtons = screen.getAllByRole('button', { name: /^Eliminar$/i });
+    const deleteButtons = screen.getAllByRole('button', { name: /^Delete$/i });
     await user.click(deleteButtons[1]);
     const deleteDialog = await screen.findByRole('dialog');
-    expect(within(deleteDialog).getByText(/Eliminar perfil guardado/i)).toBeInTheDocument();
-    await user.click(within(deleteDialog).getByRole('button', { name: /Eliminar perfil/i }));
+    expect(within(deleteDialog).getByText(/Delete saved profile/i)).toBeInTheDocument();
+    await user.click(within(deleteDialog).getByRole('button', { name: /Delete profile/i }));
 
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(ipc.deleteAccountProfile).toHaveBeenCalledWith('antigravity', 'acc-2');
@@ -575,7 +575,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     const activateBtn = screen.getByRole('button', { name: /^Activate$/i });
     await user.click(activateBtn);
     expect(await screen.findByText(/Antigravity IDE está abierto/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Cerrar procesos Antigravity/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Close Antigravity processes/i })).not.toBeInTheDocument();
 
     // Case 2: Residual background processes remain -> button appears next to error and retries cleanly
     vi.mocked(ipc.switchAccountProfile)
@@ -593,8 +593,8 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
         terminalsRestarted: 1,
       });
 
-    await user.click(screen.getByRole('button', { name: /Reintentar/i }));
-    const closeBtn = await screen.findByRole('button', { name: /Cerrar procesos Antigravity/i });
+    await user.click(screen.getByRole('button', { name: /Retry/i }));
+    const closeBtn = await screen.findByRole('button', { name: /Close Antigravity processes/i });
     await user.click(closeBtn);
 
     expect(ipc.closeResidualProviderProcesses).toHaveBeenCalledWith('antigravity');
@@ -699,12 +699,12 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
         };
       });
 
-    // Popover compact switcher: click "Use" -> PROVIDER_BUSY -> "Cerrar procesos Antigravity" -> fires onRefresh
+    // Popover compact switcher: click "Use" -> PROVIDER_BUSY -> "Close Antigravity processes" -> fires onRefresh
     await user.click(within(popoverDialog).getByRole('button', { name: /^Switch account$/i }));
     await user.click(within(popoverDialog).getByRole('button', { name: /^Use$/i }));
 
     const popCloseBtn = await within(popoverDialog).findByRole('button', {
-      name: /Cerrar procesos Antigravity/i,
+      name: /Close Antigravity processes/i,
     });
     await user.click(popCloseBtn);
 
@@ -712,7 +712,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
       expect(onRefresh).toHaveBeenCalled();
     });
 
-    // AccountVault: switch back to Personal -> PROVIDER_BUSY -> "Cerrar procesos Antigravity" -> fires onChanged
+    // AccountVault: switch back to Personal -> PROVIDER_BUSY -> "Close Antigravity processes" -> fires onChanged
     vi.mocked(ipc.switchAccountProfile)
       .mockResolvedValueOnce({
         success: false,
@@ -731,9 +731,9 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
         };
       });
 
-    await user.click(within(vaultWrap).getByRole('button', { name: /^Activar$/i }));
+    await user.click(within(vaultWrap).getByRole('button', { name: /^Activate$/i }));
     const vaultCloseBtn = await within(vaultWrap).findByRole('button', {
-      name: /Cerrar procesos Antigravity/i,
+      name: /Close Antigravity processes/i,
     });
     await user.click(vaultCloseBtn);
 
@@ -794,7 +794,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     const popoverDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
 
     const vaultSwitch = await within(vaultWrap).findByRole('switch', {
-      name: /Cambio automático al 0%/i,
+      name: /Auto-switch at 0%/i,
     });
     expect(vaultSwitch).toHaveAttribute('aria-checked', 'false');
 
@@ -810,27 +810,27 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
 
     // Both AccountSwitcherModal switch and SubscriptionQuotaPopover badge reflect enabled state
     expect(
-      within(modalDialog).getByRole('switch', { name: /Cambio automático al 0%/i })
+      within(modalDialog).getByRole('switch', { name: /Auto-switch at 0%/i })
     ).toHaveAttribute('aria-checked', 'true');
     expect(within(popoverDialog).getByText(/Auto 0%: Active/i)).toBeInTheDocument();
 
     // Configure strategy, mismatch policy, busy terminals policy, and manual order in AccountVault
     await user.selectOptions(
-      within(vaultWrap).getByLabelText(/Estrategia de selección/i),
+      within(vaultWrap).getByLabelText(/Selection strategy/i),
       'priority_order'
     );
     await user.selectOptions(
-      within(vaultWrap).getByLabelText(/Si cambia el plan o modelo/i),
+      within(vaultWrap).getByLabelText(/If plan or model changes/i),
       'auto_fallback'
     );
     await user.selectOptions(
-      within(vaultWrap).getByLabelText(/Terminales ocupadas/i),
+      within(vaultWrap).getByLabelText(/Busy terminals/i),
       'ask'
     );
 
     // Move Work up in manual order and toggle Personal eligibility
-    await user.click(within(vaultWrap).getByRole('button', { name: /Subir prioridad de Work/i }));
-    await user.click(within(vaultWrap).getByRole('checkbox', { name: /Incluir Personal/i }));
+    await user.click(within(vaultWrap).getByRole('button', { name: /Move Work priority up/i }));
+    await user.click(within(vaultWrap).getByRole('checkbox', { name: /Include Personal/i }));
 
     await waitFor(() => {
       expect(mockAutoSwitchPolicy.priorityOrder[0]).toBe('acc-2');
@@ -851,14 +851,14 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     });
 
     expect(
-      await within(vaultWrap).findByText(/Auto-cambio pausado: todas las cuentas en 0%/i)
+      await within(vaultWrap).findByText(/Auto-switch paused: all accounts at 0%/i)
     ).toBeInTheDocument();
     expect(within(popoverDialog).getByText(/Auto 0%: Paused/i)).toBeInTheDocument();
 
     // Expand compact auto-switch drawer in AccountSwitcherModal & resume from modal
-    const modalExpandBtn = within(modalDialog).getByRole('button', { name: /Opciones/i });
+    const modalExpandBtn = within(modalDialog).getByRole('button', { name: /Options/i });
     await user.click(modalExpandBtn);
-    const resumeBtn = within(modalDialog).getByRole('button', { name: /^Reanudar$/i });
+    const resumeBtn = within(modalDialog).getByRole('button', { name: /^Resume$/i });
     await user.click(resumeBtn);
 
     await waitFor(() => {

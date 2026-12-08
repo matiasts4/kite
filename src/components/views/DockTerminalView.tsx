@@ -9,6 +9,8 @@ import {
 } from '../code/codeIcons';
 import { CheckGlyph } from '../dockIcons';
 import { markTerminalRead } from '../../lib/terminalRegistry';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import './dock-terminal.css';
 
 export interface DockTerminalEngineOption {
@@ -65,6 +67,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
   onChangeEngine,
   onNewTerminalTab,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'running' | 'exited' | 'terminated'>('idle');
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuRect, setMenuRect] = useState<DOMRect | null>(null);
@@ -147,6 +150,16 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
 
   const normalizedEngine = engine?.trim() || 'powershell';
   const engineLabel = getEngineLabel(normalizedEngine);
+  const statusLabel =
+    status === 'connecting'
+      ? t('statusConnecting')
+      : status === 'running'
+      ? t('statusRunning')
+      : status === 'exited'
+      ? t('statusExited')
+      : status === 'terminated'
+      ? t('statusTerminated')
+      : t('statusIdle');
   const menuStyle: React.CSSProperties = menuRect
     ? {
         top: `${Math.min(menuRect.bottom + 4, Math.max(12, window.innerHeight - 360))}px`,
@@ -157,7 +170,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
   return (
     <section
       className="dock-terminal"
-      aria-label={`${title} terminal`}
+      aria-label={t('dockTerminalAria', { title })}
       data-testid="dock-terminal-view"
       data-session-id={sessionId}
       data-engine={normalizedEngine}
@@ -175,7 +188,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
               autoFocus
               type="text"
               className="dock-terminal__rename-input"
-              aria-label="Terminal tab name"
+              aria-label={t('dockTerminalTabNameAria')}
               value={renameDraft}
               maxLength={48}
               onChange={(e) => setRenameDraft(e.target.value)}
@@ -194,7 +207,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
             <span
               className="dock-terminal__dot"
               data-status={status}
-              title={`Status: ${status}`}
+              title={t('dockTerminalStatusTitle', { status: statusLabel })}
               aria-hidden="true"
             />
             {isAgentCliEngine(normalizedEngine) ? (
@@ -204,7 +217,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
             )}
             <span
               className="dock-terminal__title"
-              title={`${title} · double-click to rename`}
+              title={t('dockTerminalDoubleClickRename', { title })}
               onDoubleClick={() => {
                 setRenameDraft(title);
                 setIsRenaming(true);
@@ -225,8 +238,8 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
             className={`dock-terminal__action-btn${menuOpen ? ' dock-terminal__action-btn--open' : ''}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            aria-label="Terminal actions"
-            title="Terminal actions"
+            aria-label={t('dockTerminalActionsAria')}
+            title={t('dockTerminalActionsAria')}
             onClick={openActionsMenu}
           >
             <MoreHorizontalIcon size={14} />
@@ -234,8 +247,8 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
           <button
             type="button"
             className="dock-terminal__action-btn"
-            aria-label="New terminal tab"
-            title="New terminal tab"
+            aria-label={t('dockNewTerminalTabAria')}
+            title={t('dockNewTerminalTabAria')}
             onClick={onNewTerminalTab}
           >
             <PlusIcon size={12} />
@@ -267,7 +280,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
             />
             <div
               role="menu"
-              aria-label="Terminal actions menu"
+              aria-label={t('dockTerminalActionsMenuAria')}
               className="ui-menu ui-menu--plain dock-terminal__menu"
               style={menuStyle}
               onPointerDown={(e) => e.stopPropagation()}
@@ -290,7 +303,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
                 }}
               >
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Bigger Text</span>
+                  <span className="ui-menu__row-title">{t('biggerText')}</span>
                 </span>
               </div>
               <div
@@ -302,7 +315,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
                 }}
               >
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Smaller Text</span>
+                  <span className="ui-menu__row-title">{t('smallerText')}</span>
                 </span>
               </div>
               <div
@@ -315,7 +328,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
                 }}
               >
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Rename…</span>
+                  <span className="ui-menu__row-title">{t('renameEllipsis')}</span>
                 </span>
               </div>
 
@@ -330,7 +343,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
                 }}
               >
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Clear Screen</span>
+                  <span className="ui-menu__row-title">{t('clearScreen')}</span>
                 </span>
               </div>
               <div
@@ -342,7 +355,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
                 }}
               >
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Interrupt</span>
+                  <span className="ui-menu__row-title">{t('interrupt')}</span>
                 </span>
                 <span className="ui-menu__shortcut">Ctrl+C</span>
               </div>
@@ -355,13 +368,13 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
                 }}
               >
                 <span className="ui-menu__label">
-                  <span className="ui-menu__row-title">Restart</span>
+                  <span className="ui-menu__row-title">{t('restart')}</span>
                 </span>
               </div>
 
               <div className="ui-menu__rule" aria-hidden="true" />
               <div className="ui-menu__heading" role="presentation">
-                Shell / Engine
+                {t('shellEngineHeading')}
               </div>
               {DOCK_TERMINAL_ENGINES.map((opt) => {
                 const isSelected = opt.id === normalizedEngine;

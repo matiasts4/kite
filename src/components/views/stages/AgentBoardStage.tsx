@@ -21,6 +21,11 @@ import type { ChatThreadSummary } from '../../sidebar/types';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { useLayoutOptions } from '../../../lib/templates/useSurfaceSlot';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './agent-board-stage.css';
 
 export interface AgentBoardStageProps {
@@ -52,38 +57,40 @@ interface BoardCardModel {
 
 const LANE_META: ReadonlyArray<{
   id: BoardLaneId;
-  title: string;
-  emptyHint: string;
+  titleKey: BrowserMarketplacePanelsMessageKey;
+  emptyHintKey: BrowserMarketplacePanelsMessageKey;
   tone: 'danger' | 'accent' | 'ok' | 'neutral';
 }> = [
   {
     id: 'needs-you',
-    title: 'Requiere atención',
-    emptyHint: 'Aprobaciones, preguntas de Show o errores esperando tu respuesta.',
+    titleKey: 'abLaneNeedsYouTitle',
+    emptyHintKey: 'abLaneNeedsYouHint',
     tone: 'danger',
   },
   {
     id: 'working',
-    title: 'Trabajando',
-    emptyHint: 'Hilos y subagentes ejecutando tareas activamente.',
+    titleKey: 'abLaneWorkingTitle',
+    emptyHintKey: 'abLaneWorkingHint',
     tone: 'accent',
   },
   {
     id: 'review',
-    title: 'Listos para revisar',
-    emptyHint: 'Hilos con cambios sin confirmar o diffs listos para auditar.',
+    titleKey: 'abLaneReviewTitle',
+    emptyHintKey: 'abLaneReviewHint',
     tone: 'ok',
   },
   {
     id: 'settled',
-    title: 'Resueltos',
-    emptyHint: 'Conversaciones recientes ya estabilizadas.',
+    titleKey: 'abLaneSettledTitle',
+    emptyHintKey: 'abLaneSettledHint',
     tone: 'neutral',
   },
 ];
 
-function formatRelativeAge(unixMs: number | undefined): string {
-  if (!unixMs || unixMs <= 0) return 'ahora';
+function formatRelativeAge(unixMs: number | undefined, locale: AppLocale): string {
+  if (!unixMs || unixMs <= 0) {
+    return translate(browserMarketplacePanelsMessages, 'abAgeNow', undefined, locale);
+  }
   const diffSec = Math.max(0, Math.floor((Date.now() - unixMs) / 1000));
   if (diffSec < 60) return `${diffSec}s`;
   const mins = Math.floor(diffSec / 60);
@@ -102,6 +109,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
   onOpenCommandCenter,
   onCloseStage,
 }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const layoutOptions = useLayoutOptions('agent-kanban');
   const compactColumns = layoutOptions.columns === '3-col';
 
@@ -158,7 +166,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
       const wsName =
         (wsId && workspaceNameById.get(wsId)) ||
         (selectedWorkspaceId && workspaceNameById.get(selectedWorkspaceId)) ||
-        'Workspace';
+        t('commonWorkspace');
       const changedFiles = live?.isActive && wsId === gitSlice.workspaceId ? gitSlice.changedCount : 0;
       const isNeedsYou =
         pendingAsks.length > 0 ||
@@ -177,11 +185,12 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
       else if (isWorking) lane = 'working';
       else if (changedFiles > 0) lane = 'review';
 
-      const fallbackAgent = agents[0]?.name ?? 'Kite Agent';
+      const fallbackAgent = agents[0]?.name ?? t('abAgentFallback');
+      const pendingCount = pendingAsks.length || 1;
       built.push({
         id: thread.id,
         threadId: thread.id,
-        title: thread.title?.trim() || 'Hilo sin título',
+        title: thread.title?.trim() || t('abUntitledThread'),
         workspaceId: wsId,
         workspaceName: wsName,
         lane,
@@ -190,13 +199,17 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
           liveAgent?.tool
             ? liveAgent.tool
             : isNeedsYou
-              ? `${pendingAsks.length || 1} pendiente`
+              ? t(pendingCount === 1 ? 'abStatusPendingOne' : 'abStatusPendingMany', {
+                  count: pendingCount,
+                })
               : isWorking
-                ? 'En ejecución'
+                ? t('abStatusRunning')
                 : changedFiles > 0
-                  ? `${changedFiles} cambios`
-                  : 'Listo',
-        elapsedLabel: formatRelativeAge(thread.updatedAtUnixMs),
+                  ? t(changedFiles === 1 ? 'abStatusChangesOne' : 'abStatusChangesMany', {
+                      count: changedFiles,
+                    })
+                  : t('abStatusReady'),
+        elapsedLabel: formatRelativeAge(thread.updatedAtUnixMs, locale),
         changedFiles,
         contextPct: typeof live?.contextPct === 'number' ? Math.round(live.contextPct) : null,
         pendingAsks,
@@ -219,11 +232,17 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
         threadId: lt.id,
         title: lt.title,
         workspaceId: selectedWorkspaceId,
-        workspaceName: (selectedWorkspaceId && workspaceNameById.get(selectedWorkspaceId)) || 'Workspace',
+        workspaceName:
+          (selectedWorkspaceId && workspaceNameById.get(selectedWorkspaceId)) ||
+          t('commonWorkspace'),
         lane,
-        agentLabel: liveAgent?.name || 'Agente',
-        statusLabel: lt.needsYou ? 'Requiere atención' : lt.isActive ? 'En ejecución' : 'Listo',
-        elapsedLabel: 'ahora',
+        agentLabel: liveAgent?.name || t('abAgentGeneric'),
+        statusLabel: lt.needsYou
+          ? t('abStatusNeedsAttention')
+          : lt.isActive
+            ? t('abStatusRunning')
+            : t('abStatusReady'),
+        elapsedLabel: t('abAgeNow'),
         changedFiles: 0,
         contextPct: typeof lt.contextPct === 'number' ? Math.round(lt.contextPct) : null,
         pendingAsks,
@@ -231,7 +250,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
     }
 
     return built;
-  }, [threads, liveThreads, liveThreadById, liveAgentByThreadId, asksByThreadId, workspaceNameById, selectedWorkspaceId, agents, gitSlice.workspaceId, gitSlice.changedCount]);
+  }, [threads, liveThreads, liveThreadById, liveAgentByThreadId, asksByThreadId, workspaceNameById, selectedWorkspaceId, agents, gitSlice.workspaceId, gitSlice.changedCount, locale, t]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleCards = useMemo(
@@ -291,7 +310,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
 
   return (
     <section
-      aria-label="Agent Board Kanban"
+      aria-label={t('abAria')}
       className="ab-stage"
       data-columns={compactColumns ? '3' : '4'}
       data-testid="agent-board-stage"
@@ -303,19 +322,17 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
           </div>
           <div className="ab-header__titles">
             <div className="ab-header__title-row">
-              <h1 className="ab-header__title">Agent Board</h1>
+              <h1 className="ab-header__title">{t('abTitle')}</h1>
               <span className="ab-pill ab-pill--danger">
                 <AlertTriangle aria-hidden="true" size={11} />
-                <span>{cardsByLane['needs-you'].length} atención</span>
+                <span>{t('abAttentionCount', { count: cardsByLane['needs-you'].length })}</span>
               </span>
               <span className="ab-pill ab-pill--accent">
                 <Activity aria-hidden="true" size={11} />
-                <span>{cardsByLane.working.length} activos</span>
+                <span>{t('abActiveCount', { count: cardsByLane.working.length })}</span>
               </span>
             </div>
-            <p className="ab-header__sub">
-              Triaje visual de hilos, aprobaciones y cambios por estado en todos tus workspaces.
-            </p>
+            <p className="ab-header__sub">{t('abSubtitle')}</p>
           </div>
         </div>
 
@@ -323,10 +340,10 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
           <label className="ab-search">
             <Search aria-hidden="true" size={13} />
             <input
-              aria-label="Filtrar tarjetas del tablero"
+              aria-label={t('abSearchAria')}
               className="ab-search__input"
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar hilo o agente..."
+              placeholder={t('abSearchPlaceholder')}
               type="search"
               value={query}
             />
@@ -338,7 +355,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
               type="button"
             >
               <Radar aria-hidden="true" size={13} />
-              <span>Command Center</span>
+              <span>{t('commonCommandCenter')}</span>
             </button>
           )}
           <button
@@ -348,20 +365,20 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
             type="button"
           >
             <ArrowLeft aria-hidden="true" size={13} />
-            <span>Volver a Threads</span>
+            <span>{t('abBackToThreads')}</span>
           </button>
         </div>
       </header>
 
       {workspaces.length > 1 && (
-        <div className="ab-ws-bar" role="group" aria-label="Filtrar por workspace">
+        <div className="ab-ws-bar" role="group" aria-label={t('abWorkspaceFilterAria')}>
           <button
             aria-pressed={workspaceFilter === 'all'}
             className={`ab-chip${workspaceFilter === 'all' ? ' ab-chip--active' : ''}`}
             onClick={() => setWorkspaceFilter('all')}
             type="button"
           >
-            Todos ({cards.length})
+            {t('abWorkspaceAllCount', { count: cards.length })}
           </button>
           {workspaces.slice(0, 6).map((ws) => (
             <button
@@ -390,7 +407,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
               >
                 <div className="ab-lane__head">
                   <span className="ab-lane__dot" aria-hidden="true" />
-                  <h2 className="ab-lane__title">{lane.title}</h2>
+                  <h2 className="ab-lane__title">{t(lane.titleKey)}</h2>
                   <span className="ab-lane__count">{laneCards.length}</span>
                 </div>
 
@@ -398,7 +415,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
                   {laneCards.length === 0 ? (
                     <div className="ab-lane__empty">
                       <Sparkles aria-hidden="true" size={14} />
-                      <span>{lane.emptyHint}</span>
+                      <span>{t(lane.emptyHintKey)}</span>
                     </div>
                   ) : (
                     laneCards.map((card) => {
@@ -432,10 +449,16 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
                             {(card.changedFiles > 0 || card.contextPct !== null) && (
                               <div className="ab-card__badges">
                                 {card.changedFiles > 0 && (
-                                  <span className="ab-micro-badge">{card.changedFiles} archivos</span>
+                                  <span className="ab-micro-badge">
+                                    {t(card.changedFiles === 1 ? 'abFilesOne' : 'abFilesMany', {
+                                      count: card.changedFiles,
+                                    })}
+                                  </span>
                                 )}
                                 {card.contextPct !== null && (
-                                  <span className="ab-micro-badge">Ctx {card.contextPct}%</span>
+                                  <span className="ab-micro-badge">
+                                    {t('abCtxPct', { pct: card.contextPct })}
+                                  </span>
                                 )}
                               </div>
                             )}
@@ -448,7 +471,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
                               type="button"
                             >
                               <MessageSquare aria-hidden="true" size={11} />
-                              <span>Abrir hilo</span>
+                              <span>{t('commonOpenThread')}</span>
                               <ArrowUpRight aria-hidden="true" size={11} />
                             </button>
                           </div>
@@ -470,7 +493,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
                 <h2 className="ab-inspector__title">{selectedCard.title}</h2>
               </div>
               <button
-                aria-label="Cerrar inspector"
+                aria-label={t('abInspectorCloseAria')}
                 className="ab-inspector__close"
                 onClick={() => setSelectedCardId(null)}
                 type="button"
@@ -482,18 +505,20 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
             <div className="ab-inspector__body">
               <div className="ab-inspector__stat-grid">
                 <div className="ab-inspector__stat">
-                  <span className="ab-inspector__stat-label">Agente</span>
+                  <span className="ab-inspector__stat-label">{t('abInspectorAgentLabel')}</span>
                   <span className="ab-inspector__stat-val">{selectedCard.agentLabel}</span>
                 </div>
                 <div className="ab-inspector__stat">
-                  <span className="ab-inspector__stat-label">Estado</span>
+                  <span className="ab-inspector__stat-label">{t('abInspectorStatusLabel')}</span>
                   <span className="ab-inspector__stat-val">{selectedCard.statusLabel}</span>
                 </div>
               </div>
 
               {selectedCard.pendingAsks.length > 0 ? (
                 <div className="ab-inspector__asks">
-                  <h3 className="ab-inspector__section-title">Solicitudes pendientes</h3>
+                  <h3 className="ab-inspector__section-title">
+                    {t('abInspectorPendingRequests')}
+                  </h3>
                   {selectedCard.pendingAsks.map((ask) => (
                     <div key={ask.id} className="ab-ask-card">
                       <span className="ab-ask-card__title">{ask.title}</span>
@@ -505,14 +530,14 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
                             onClick={() => handleResolveAsk(ask.id, selectedCard.threadId, 'approve')}
                             type="button"
                           >
-                            <Check size={12} /> Aprobar
+                            <Check size={12} /> {t('commonApprove')}
                           </button>
                           <button
                             className="ab-ask-btn ab-ask-btn--deny"
                             onClick={() => handleResolveAsk(ask.id, selectedCard.threadId, 'deny')}
                             type="button"
                           >
-                            <X size={12} /> Rechazar
+                            <X size={12} /> {t('commonDeny')}
                           </button>
                         </div>
                       )}
@@ -522,7 +547,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
               ) : (
                 <div className="ab-inspector__clean">
                   <CheckCircle2 aria-hidden="true" size={16} />
-                  <span>Sin bloqueos pendientes en este hilo.</span>
+                  <span>{t('abInspectorNoBlockers')}</span>
                 </div>
               )}
             </div>
@@ -534,7 +559,7 @@ export const AgentBoardStage: React.FC<AgentBoardStageProps> = ({
                 type="button"
               >
                 <MessageSquare aria-hidden="true" size={13} />
-                <span>Abrir hilo completo</span>
+                <span>{t('abInspectorOpenFullThread')}</span>
               </button>
             </footer>
           </aside>

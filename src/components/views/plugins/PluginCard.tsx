@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import type { ActivePlugin, OfficialPlugin, PluginAction, PluginConnection, PluginConnectionState, PluginLogo } from './types';
 import {
   PuzzleIcon,
@@ -17,24 +19,35 @@ export interface PluginCardProps {
 
 export function resolveCardCopy(
   plugin: { name: string; summary: string },
-  connection?: PluginConnection | null
+  connection?: PluginConnection | null,
+  locale?: AppLocale,
 ): { text: string; tone?: 'failed' } {
   if (connection?.message) {
     return { text: connection.message, tone: 'failed' };
   }
   const state = connection?.state;
   if (state === 'connected') {
-    return { text: connection?.account || 'Connected' };
+    return {
+      text:
+        connection?.account ||
+        translate(routinesPluginsNotificationsMessages, 'pluginCopyConnectedFallback', undefined, locale),
+    };
   }
   if (state === 'needsReauth') {
     const who = connection?.account || plugin.name;
-    return { text: `${who} — reconnect to keep using it.` };
+    return {
+      text: translate(routinesPluginsNotificationsMessages, 'pluginCopyNeedsReauth', { who }, locale),
+    };
   }
   if (state === 'connecting') {
-    return { text: 'Finish in your browser or local app, then return here.' };
+    return {
+      text: translate(routinesPluginsNotificationsMessages, 'pluginCopyConnecting', undefined, locale),
+    };
   }
   if (state === 'unavailable') {
-    return { text: 'Account setup is not available in this build.' };
+    return {
+      text: translate(routinesPluginsNotificationsMessages, 'pluginCopyUnavailable', undefined, locale),
+    };
   }
   return { text: plugin.summary };
 }
@@ -143,6 +156,7 @@ export const PluginCard: React.FC<PluginCardProps> = ({
   onOpenDetails,
   onConnectAction,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const effectiveState: PluginConnectionState =
     connection?.state ??
     ((plugin as any).status === 'installed'
@@ -156,7 +170,7 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     message: null,
   };
 
-  const copy = resolveCardCopy(plugin, effectiveConnection);
+  const copy = resolveCardCopy(plugin, effectiveConnection, locale);
 
   const handleAction = (act: PluginAction, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -169,7 +183,7 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     if (effectiveState === 'preview' || effectiveState === 'unavailable') {
       return (
         <span className="plugin-connect plugin-connect--chip">
-          {effectiveState === 'preview' ? 'Preview' : 'Unavailable'}
+          {effectiveState === 'preview' ? t('pluginChipPreview') : t('pluginChipUnavailable')}
         </span>
       );
     }
@@ -177,13 +191,13 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     if (effectiveState === 'connecting') {
       return (
         <button
-          aria-label={`Cancel ${plugin.name}`}
+          aria-label={t('pluginActionCancelAria', { name: plugin.name })}
           className="plugin-connect plugin-connect--quiet"
           onClick={(e) => handleAction('cancel', e)}
           type="button"
         >
           <span aria-hidden="true" className="button-spinner" />
-          Cancel
+          {t('pluginActionCancel')}
         </button>
       );
     }
@@ -191,18 +205,18 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     if (effectiveState === 'connected') {
       return (
         <button
-          aria-label={`Disconnect ${plugin.name}`}
+          aria-label={t('pluginActionDisconnectAria', { name: plugin.name })}
           className="plugin-connect plugin-connect--linked"
           onClick={(e) => handleAction('disconnect', e)}
-          title="Disconnect"
+          title={t('pluginActionDisconnect')}
           type="button"
         >
           <span aria-hidden="true" className="plugin-connect__swap">
             <span className="plugin-connect__rest">
               <i className="plugin-connect__dot" />
-              Connected
+              {t('pluginActionConnected')}
             </span>
-            <span className="plugin-connect__hover">Disconnect</span>
+            <span className="plugin-connect__hover">{t('pluginActionDisconnect')}</span>
           </span>
         </button>
       );
@@ -211,12 +225,12 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     if (effectiveState === 'needsReauth') {
       return (
         <button
-          aria-label={`Reconnect ${plugin.name}`}
+          aria-label={t('pluginActionReconnectAria', { name: plugin.name })}
           className="plugin-connect"
           onClick={(e) => handleAction('connect', e)}
           type="button"
         >
-          Reconnect
+          {t('pluginActionReconnect')}
         </button>
       );
     }
@@ -224,12 +238,12 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     if (effectiveState === 'disconnectPending') {
       return (
         <button
-          aria-label={`Disconnect ${plugin.name}`}
+          aria-label={t('pluginActionDisconnectAria', { name: plugin.name })}
           className="plugin-connect"
           onClick={(e) => handleAction('disconnect', e)}
           type="button"
         >
-          Disconnect
+          {t('pluginActionDisconnect')}
         </button>
       );
     }
@@ -237,12 +251,12 @@ export const PluginCard: React.FC<PluginCardProps> = ({
     // Default: disconnected
     return (
       <button
-        aria-label={`Connect ${plugin.name}`}
+        aria-label={t('pluginActionConnectAria', { name: plugin.name })}
         className="plugin-connect"
         onClick={(e) => handleAction('connect', e)}
         type="button"
       >
-        Connect
+        {t('pluginActionConnect')}
       </button>
     );
   };

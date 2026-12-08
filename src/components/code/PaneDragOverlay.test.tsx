@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import { PaneDragOverlay } from './PaneDragOverlay';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 describe('PaneDragOverlay', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     // Setup mock panels in DOM
     document.body.innerHTML = `
       <div class="workspace-tab-layer workspace-tab-layer--active">
@@ -44,6 +46,7 @@ describe('PaneDragOverlay', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   it('remains inactive when pointer movement is below the 4px deadband', () => {
@@ -179,5 +182,38 @@ describe('PaneDragOverlay', () => {
     });
 
     expect(onDrop).toHaveBeenCalledWith('leaf-1', 'leaf-2', null);
+  });
+
+  it('localizes drag drop zone labels live between en and es', () => {
+    render(
+      <PaneDragOverlay
+        sourceLeafId="leaf-1"
+        sourceTitle="Terminal 1"
+        initialPointerX={100}
+        initialPointerY={100}
+        onDrop={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 600, clientY: 200 }));
+    });
+    expect(screen.getByText('Swap Panes')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText('Intercambiar paneles')).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 780, clientY: 200 }));
+    });
+    expect(screen.getByText('Dividir DERECHA')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('Split RIGHT')).toBeInTheDocument();
   });
 });

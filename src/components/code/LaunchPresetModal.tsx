@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import type { AgentEngineDescriptor, LaunchPreset } from './types';
 import { SquareTerminalIcon, PlusIcon, TrashIcon } from './codeIcons';
 import { Sheet } from '../ui/Sheet';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 
 export interface LaunchPresetModalProps {
   open: boolean;
@@ -18,6 +20,7 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
   presets = [],
   onLaunch,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [customEngines, setCustomEngines] = useState<string[]>(() => {
     const defaultEng = availableEngines[0]?.wireId || 'terminal';
@@ -65,14 +68,17 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
       open={open}
       onCancel={onClose}
       width={580}
-      title="Launch Multi-Seat Lineup"
-      description="Select a multi-pane preset or configure customized terminal and agent seats."
+      title={t('launchModalTitle')}
+      description={t('launchModalDescription')}
       primary={{
-        label: `Launch ${customEngines.length} ${customEngines.length === 1 ? 'Session' : 'Sessions'}`,
+        label:
+          customEngines.length === 1
+            ? t('launchSessionOne')
+            : t('launchSessionMany', { count: customEngines.length }),
         onClick: handleCommitLaunch,
       }}
       secondary={{
-        label: 'Cancel',
+        label: t('cancel'),
         onClick: onClose,
       }}
     >
@@ -90,7 +96,7 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
                 marginBottom: 'var(--space-2)',
               }}
             >
-              Preset Layout
+              {t('presetLayoutLabel')}
             </label>
             <div
               style={{
@@ -136,7 +142,9 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
                           fontFamily: 'monospace',
                         }}
                       >
-                        {p.seats} {p.seats === 1 ? 'seat' : 'seats'}
+                        {p.seats === 1
+                          ? t('seatCountOne')
+                          : t('seatCountMany', { count: p.seats })}
                       </span>
                     </div>
                     <p
@@ -178,7 +186,7 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
                 letterSpacing: '0.08em',
               }}
             >
-              Seat Lineup ({customEngines.length} of 6)
+              {t('seatLineupHeading', { count: customEngines.length })}
             </label>
             {customEngines.length < 6 && (
               <button
@@ -197,7 +205,7 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
                 }}
               >
                 <PlusIcon size={12} />
-                <span>Add Seat</span>
+                <span>{t('addSeat')}</span>
               </button>
             )}
           </div>
@@ -252,7 +260,7 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
                     outline: 'none',
                   }}
                 >
-                  <option value="terminal">Interactive Terminal (ConPTY / PowerShell)</option>
+                  <option value="terminal">{t('interactiveTerminalOption')}</option>
                   {availableEngines.map((eng) => (
                     <option key={eng.wireId} value={eng.wireId}>
                       {eng.displayName} ({eng.vendor})
@@ -274,7 +282,8 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
                       justifyContent: 'center',
                       borderRadius: 'var(--radius-chip)',
                     }}
-                    title="Remove seat"
+                    title={t('removeSeatTitle')}
+                    aria-label={t('removeSeatTitle')}
                   >
                     <TrashIcon size={12} />
                   </button>
@@ -297,14 +306,14 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
               marginBottom: 'var(--space-1)',
             }}
           >
-            Shared Task Prompt (Optional)
+            {t('sharedTaskPromptLabel')}
           </label>
           <textarea
             id="task-prompt-input"
             value={taskPrompt}
             onChange={(e) => setTaskPrompt(e.target.value)}
             rows={3}
-            placeholder="Give your team an initial prompt or instruction to execute on startup…"
+            placeholder={t('sharedTaskPromptPlaceholder')}
             style={{
               width: '100%',
               fontSize: 'var(--text-row)',

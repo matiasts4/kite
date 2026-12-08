@@ -2,6 +2,11 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import { listPrompts, saveShellState, PromptItem as IpcPromptItem } from '../../lib/ipc';
 import { Sheet } from '../ui/Sheet';
+import { translate, useMessages } from '../../lib/i18n';
+import {
+  getPromptCategoryLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface PromptItem {
   id: string;
@@ -147,6 +152,7 @@ const CloseIcon: React.FC<{ size?: number; className?: string }> = ({ size = 12,
 );
 
 export const PromptsView: React.FC = () => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [prompts, setPrompts] = useState<PromptItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -171,7 +177,7 @@ export const PromptsView: React.FC = () => {
       if (Array.isArray(res) && res.length > 0) {
         loaded = res.map((item, idx) => ({
           id: item.id || `prompt-${idx}`,
-          title: item.title || 'Untitled prompt',
+          title: item.title || translate(ticketsPromptsWorkspacesMessages, 'promptsUntitled'),
           content: item.content || item.prompt || '',
           category: item.category || 'Code',
           createdAtUnixMs: item.createdAtUnixMs,
@@ -230,9 +236,9 @@ export const PromptsView: React.FC = () => {
   const handleCopyPrompt = async (item: PromptItem) => {
     try {
       await navigator.clipboard.writeText(item.content);
-      setFeedback('Copied.');
+      setFeedback(t('promptsCopied'));
     } catch {
-      setFeedback('The clipboard is unavailable. Open the prompt and copy its text.');
+      setFeedback(t('promptsClipboardUnavailable'));
     }
   };
 
@@ -267,7 +273,7 @@ export const PromptsView: React.FC = () => {
       await navigator.clipboard.writeText(item.content);
     } catch (_) {}
 
-    setFeedback(inserted ? 'Inserted into active input.' : 'Copied. Paste into any agent input.');
+    setFeedback(inserted ? t('promptsInsertedActive') : t('promptsCopiedPasteHint'));
   };
 
   const handleSavePrompt = async (e: React.FormEvent) => {
@@ -298,12 +304,12 @@ export const PromptsView: React.FC = () => {
           createdAtUnixMs: Date.now(),
         };
         updated = [newPrompt, ...prompts];
-        setFeedback('Prompt saved.');
+        setFeedback(t('promptsSaved'));
       } else {
         updated = prompts.map((p) =>
           p.id === editingPrompt.id ? { ...p, title, content, category } : p
         );
-        setFeedback('Prompt updated.');
+        setFeedback(t('promptsUpdated'));
       }
       setPrompts(updated);
       persistPrompts(updated);
@@ -311,7 +317,7 @@ export const PromptsView: React.FC = () => {
       setIsCreating(false);
     } catch (err) {
       console.error(err);
-      setError('Could not save prompt.');
+      setError(t('promptsSaveError'));
     }
   };
 
@@ -323,7 +329,7 @@ export const PromptsView: React.FC = () => {
       setEditingPrompt(null);
       setIsCreating(false);
     }
-    setFeedback('Prompt deleted.');
+    setFeedback(t('promptsDeleted'));
   };
 
   const availableCategories = useMemo(() => {
@@ -375,7 +381,7 @@ export const PromptsView: React.FC = () => {
             input.value = `${input.value}${input.value ? '\n' : ''}${item.content}`;
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.focus();
-            setFeedback('Prompt dropped into input.');
+            setFeedback(t('promptsDroppedIntoInput'));
           }
         }
       }
@@ -399,7 +405,7 @@ export const PromptsView: React.FC = () => {
       !contentOver;
 
     return (
-      <section aria-label="Prompts" className={k.panel}>
+      <section aria-label={t('promptsModuleTitle')} className={k.panel}>
         <form onSubmit={handleSavePrompt} className={k.editor}>
           <header className={k.editorHeader}>
             <button
@@ -409,12 +415,12 @@ export const PromptsView: React.FC = () => {
                 setIsCreating(false);
               }}
               className={k.iconButton}
-              title="Back to prompts"
-              aria-label="Back to prompts"
+              title={t('promptsBackToPrompts')}
+              aria-label={t('promptsBackToPrompts')}
             >
               <ChevronLeftIcon size={14} />
             </button>
-            <h2 className={k.heading}>{isCreating ? 'New prompt' : 'Edit prompt'}</h2>
+            <h2 className={k.heading}>{isCreating ? t('promptsNewPrompt') : t('promptsEditPrompt')}</h2>
           </header>
 
           {error && (
@@ -424,7 +430,7 @@ export const PromptsView: React.FC = () => {
           )}
 
           <label className={k.field} htmlFor="prompt-name">
-            <span className={k.label}>Name</span>
+            <span className={k.label}>{t('promptsNameLabel')}</span>
             <input
               id="prompt-name"
               ref={titleInputRef}
@@ -439,14 +445,14 @@ export const PromptsView: React.FC = () => {
                   category: prev?.category || categoryVal,
                 }))
               }
-              placeholder="e.g. Review the diff on this branch"
+              placeholder={t('promptsNamePlaceholder')}
               className="ui-field"
               style={{ borderColor: titleOver ? 'var(--status-failed)' : undefined }}
             />
           </label>
 
           <div className={k.field}>
-            <span className={k.label}>Category</span>
+            <span className={k.label}>{t('promptsCategoryLabel')}</span>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
               {PRESET_CATEGORIES.filter((c) => c !== 'All').map((cat) => {
                 const isSelected = categoryVal === cat;
@@ -479,7 +485,7 @@ export const PromptsView: React.FC = () => {
                       cursor: 'pointer',
                     }}
                   >
-                    <span>{cat}</span>
+                    <span>{getPromptCategoryLabel(cat, locale)}</span>
                   </button>
                 );
               })}
@@ -487,7 +493,7 @@ export const PromptsView: React.FC = () => {
           </div>
 
           <label className={`${k.field} ${k.fieldGrow}`} htmlFor="prompt-content">
-            <span className={k.label}>Prompt instructions</span>
+            <span className={k.label}>{t('promptsContentLabel')}</span>
             <textarea
               id="prompt-content"
               rows={10}
@@ -500,7 +506,7 @@ export const PromptsView: React.FC = () => {
                   category: prev?.category || categoryVal,
                 }))
               }
-              placeholder="Enter the instructions you give agents most frequently..."
+              placeholder={t('promptsContentPlaceholder')}
               className={`ui-field ui-field--area ${k.contentField}`}
               style={{ borderColor: contentOver ? 'var(--status-failed)' : undefined }}
             />
@@ -517,7 +523,7 @@ export const PromptsView: React.FC = () => {
                 onClick={() => setConfirmingDelete(editingPrompt)}
                 className="ghost-button"
               >
-                Delete
+                {t('commonDelete')}
               </button>
             ) : null}
 
@@ -531,10 +537,10 @@ export const PromptsView: React.FC = () => {
               }}
               className="secondary-button"
             >
-              Cancel
+              {t('commonCancel')}
             </button>
             <button type="submit" disabled={!isValid} className="primary-button">
-              Save prompt
+              {t('promptsSavePrompt')}
             </button>
           </footer>
         </form>
@@ -542,14 +548,15 @@ export const PromptsView: React.FC = () => {
         <Sheet
           open={Boolean(confirmingDelete)}
           onCancel={() => setConfirmingDelete(null)}
-          title="Delete this prompt?"
+          title={t('promptsDeleteSheetTitle')}
           description={
             <span>
-              <strong>{confirmingDelete?.title.trim() || 'This prompt'}</strong> leaves your prompts. This can’t be undone.
+              <strong>{confirmingDelete?.title.trim() || t('promptsThisPrompt')}</strong>
+              {t('promptsDeleteSheetDescSuffix')}
             </span>
           }
           primary={{
-            label: 'Delete prompt',
+            label: t('promptsDeletePrompt'),
             variant: 'danger',
             onClick: () => {
               if (confirmingDelete) handleDeletePrompt(confirmingDelete.id);
@@ -557,7 +564,7 @@ export const PromptsView: React.FC = () => {
             },
           }}
           secondary={{
-            label: 'Cancel',
+            label: t('commonCancel'),
             onClick: () => setConfirmingDelete(null),
           }}
         />
@@ -567,7 +574,7 @@ export const PromptsView: React.FC = () => {
 
   // Main Prompts View (List / Search / Filters / Cards)
   return (
-    <section aria-label="Prompts" className={k.panel}>
+    <section aria-label={t('promptsModuleTitle')} className={k.panel}>
       <div className={k.toolbar}>
         <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
           <span style={{ position: 'absolute', left: '10px', color: 'var(--text-secondary)', pointerEvents: 'none', display: 'inline-flex' }}>
@@ -575,12 +582,12 @@ export const PromptsView: React.FC = () => {
           </span>
           <input
             type="search"
-            aria-label="Search prompts"
+            aria-label={t('promptsSearchAria')}
             disabled={prompts.length === 0}
             maxLength={200}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search prompts"
+            placeholder={t('promptsSearchPlaceholder')}
             className={`${k.search} ui-field`}
             style={{ paddingLeft: '32px', paddingRight: '28px', width: '100%' }}
           />
@@ -600,7 +607,7 @@ export const PromptsView: React.FC = () => {
                 alignItems: 'center',
                 justifyContent: 'center',
               }}
-              aria-label="Clear search"
+              aria-label={t('promptsClearSearchAria')}
             >
               <CloseIcon size={12} />
             </button>
@@ -616,7 +623,7 @@ export const PromptsView: React.FC = () => {
           className="primary-button"
         >
           <PlusIcon size={12} />
-          <span>New prompt</span>
+          <span>{t('promptsNewPrompt')}</span>
         </button>
       </div>
 
@@ -624,7 +631,7 @@ export const PromptsView: React.FC = () => {
       {prompts.length > 0 && (
         <div
           role="toolbar"
-          aria-label="Filter prompts by category"
+          aria-label={t('promptsFilterByCategoryAria')}
           style={{
             display: 'flex',
             gap: '6px',
@@ -669,7 +676,7 @@ export const PromptsView: React.FC = () => {
                   transition: 'background-color 0.15s ease, color 0.15s ease',
                 }}
               >
-                <span>{cat}</span>
+                <span>{getPromptCategoryLabel(cat, locale)}</span>
                 <span
                   style={{
                     fontSize: '10px',
@@ -700,7 +707,7 @@ export const PromptsView: React.FC = () => {
       <div style={{ flex: 'auto', minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
         {loading ? (
           <p className={k.notice} role="status">
-            Loading prompts…
+            {t('promptsLoading')}
           </p>
         ) : prompts.length === 0 ? (
           <section className="empty-surface empty-surface--embedded">
@@ -708,9 +715,9 @@ export const PromptsView: React.FC = () => {
               <MessageSquareQuoteIcon size={34} />
             </span>
             <div className="empty-surface__copy">
-              <h1>No prompts yet</h1>
+              <h1>{t('promptsEmptyTitle')}</h1>
               <p>
-                Save the instructions you give agents most. Drag one onto a coding agent, a thread or an agent chat.
+                {t('promptsEmptyDesc')}
               </p>
             </div>
             <div className="empty-surface__action">
@@ -722,14 +729,16 @@ export const PromptsView: React.FC = () => {
                   setIsCreating(true);
                 }}
               >
-                New prompt
+                {t('promptsNewPrompt')}
               </button>
             </div>
           </section>
         ) : filteredPrompts.length === 0 ? (
           <div style={{ padding: '24px 16px', textAlign: 'center' }}>
             <p className={k.notice} role="status" style={{ marginBottom: '12px' }}>
-              No prompts match &ldquo;{searchQuery.trim() || selectedCategory}&rdquo;.
+              {t('promptsEmptyFiltered', {
+                query: searchQuery.trim() || getPromptCategoryLabel(selectedCategory, locale),
+              })}
             </p>
             <button
               type="button"
@@ -739,11 +748,11 @@ export const PromptsView: React.FC = () => {
                 setSelectedCategory('All');
               }}
             >
-              Reset filters
+              {t('promptsResetFilters')}
             </button>
           </div>
         ) : (
-          <ul aria-label="Saved prompts" className={k.list}>
+          <ul aria-label={t('promptsSavedListAria')} className={k.list}>
             {filteredPrompts.map((p) => (
               <li
                 key={p.id}
@@ -763,7 +772,7 @@ export const PromptsView: React.FC = () => {
                     setEditingPrompt(p);
                     setIsCreating(false);
                   }}
-                  title="Open, or drag onto an agent to insert"
+                  title={t('promptsRowOpenTitle')}
                   aria-label={p.title}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
@@ -779,7 +788,7 @@ export const PromptsView: React.FC = () => {
                           flexShrink: 0,
                         }}
                       >
-                        {p.category}
+                        {getPromptCategoryLabel(p.category, locale)}
                       </span>
                     )}
                   </div>
@@ -791,8 +800,8 @@ export const PromptsView: React.FC = () => {
                     type="button"
                     onClick={() => void handleInsertPrompt(p)}
                     className={k.iconButton}
-                    title="Insert where you last typed"
-                    aria-label={`Insert ${p.title} where you last typed`}
+                    title={t('promptsInsertTitle')}
+                    aria-label={t('promptsInsertAria', { title: p.title })}
                   >
                     <CornerDownLeftIcon size={13} />
                   </button>
@@ -800,8 +809,8 @@ export const PromptsView: React.FC = () => {
                     type="button"
                     onClick={() => void handleCopyPrompt(p)}
                     className={k.iconButton}
-                    title="Copy"
-                    aria-label={`Copy ${p.title}`}
+                    title={t('commonCopy')}
+                    aria-label={t('promptsCopyAria', { title: p.title })}
                   >
                     <CopyIcon size={13} />
                   </button>
@@ -809,8 +818,8 @@ export const PromptsView: React.FC = () => {
                     type="button"
                     onClick={() => setConfirmingDelete(p)}
                     className={k.iconButton}
-                    title="Delete"
-                    aria-label={`Delete ${p.title}`}
+                    title={t('commonDelete')}
+                    aria-label={t('promptsDeleteAria', { title: p.title })}
                   >
                     <TrashIcon size={13} />
                   </button>
@@ -823,7 +832,7 @@ export const PromptsView: React.FC = () => {
 
       {prompts.length > 0 && (
         <p className={k.hint}>
-          Drag a prompt onto an agent to insert it. Nothing sends until you press Enter.
+          {t('promptsDragHint')}
         </p>
       )}
 
@@ -851,14 +860,15 @@ export const PromptsView: React.FC = () => {
       <Sheet
         open={Boolean(confirmingDelete)}
         onCancel={() => setConfirmingDelete(null)}
-        title="Delete this prompt?"
+        title={t('promptsDeleteSheetTitle')}
         description={
           <span>
-            <strong>{confirmingDelete?.title.trim() || 'This prompt'}</strong> leaves your prompts. This can’t be undone.
+            <strong>{confirmingDelete?.title.trim() || t('promptsThisPrompt')}</strong>
+            {t('promptsDeleteSheetDescSuffix')}
           </span>
         }
         primary={{
-          label: 'Delete prompt',
+          label: t('promptsDeletePrompt'),
           variant: 'danger',
           onClick: () => {
             if (confirmingDelete) handleDeletePrompt(confirmingDelete.id);
@@ -866,7 +876,7 @@ export const PromptsView: React.FC = () => {
           },
         }}
         secondary={{
-          label: 'Cancel',
+          label: t('commonCancel'),
           onClick: () => setConfirmingDelete(null),
         }}
       />

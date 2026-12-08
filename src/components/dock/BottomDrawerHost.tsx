@@ -16,7 +16,14 @@ import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { Icon } from '../ui/Icon';
 import { CloseGlyph, PlusGlyph } from '../dockIcons';
 import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
-import { createTerminalDockTab, resolveTabDef, type DockTabItem } from './dockConfig';
+import {
+  createTerminalDockTab,
+  resolveLocalizedTabDef,
+  resolvePanelMenuLabel,
+  type DockTabItem,
+} from './dockConfig';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import {
   DEFAULT_BOTTOM_DRAWER_HEIGHT_PX, MAX_BOTTOM_DRAWER_HEIGHT_PX, MIN_BOTTOM_DRAWER_HEIGHT_PX,
   closeBottomDrawerTab, getDockScopeState, openBottomDrawerTab, setBottomDrawerActiveTab,
@@ -31,6 +38,7 @@ const DockTerminalView = React.lazy(() => import('../views/DockTerminalView').th
 const SubagentInspectorView = React.lazy(() => import('../views/subagents/SubagentInspectorView').then((m) => ({ default: m.SubagentInspectorView })));
 const QuotasTelemetryPanel = React.lazy(() => import('../views/panels/QuotasTelemetryPanel').then((m) => ({ default: m.QuotasTelemetryPanel })));
 const OddTrackerPanel = React.lazy(() => import('../views/panels/OddTrackerPanel').then((m) => ({ default: m.OddTrackerPanel })));
+const ProjectRoadmapPanel = React.lazy(() => import('../views/panels/ProjectRoadmapPanel').then((m) => ({ default: m.ProjectRoadmapPanel })));
 const ShowPanel = React.lazy(() => import('../mods/show/ShowPanel').then((m) => ({ default: m.ShowPanel })));
 const TicketsView = React.lazy(() => import('../views/TicketsView').then((m) => ({ default: m.TicketsView })));
 const BrowserView = React.lazy(() => import('../views/BrowserView').then((m) => ({ default: m.BrowserView })));
@@ -40,14 +48,6 @@ const RegionModHost = React.lazy(() => import('../mods/RegionModHost').then((m) 
 
 const COMPACT_VIEWPORT_HEIGHT_PX = 720;
 const RESIZE_STEP_PX = 16;
-
-const FALLBACK_MOD_DATA: ModRuntimeDataContext = {
-  workspaceName: 'Workspace', workspaceChangedCount: 0, agentsTotalCount: 0,
-  agentsRunningCount: 0, agentsNeedsYouCount: 0, threadsTotalCount: 0,
-  threadsActiveTitle: 'Sin hilo activo', quotasSummaryPct: null, quotasStatusTone: 'neutral',
-  quotasActiveLabel: 'Sin datos', tasksPendingCount: 0, tasksInProgressCount: 0,
-  tasksCompletedCount: 0, sessionElapsedLabel: '0m', skillsTotalCount: 0,
-};
 
 export interface BottomDrawerHostProps {
   scopeKey: DockScopeKey;
@@ -188,6 +188,7 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
   onSelectWorkspace, onStartAgent, activeLayoutId, seededHeightPx,
   layoutResizeHeightPx, isOccluded = false, modRuntimeData, onModAction,
 }) => {
+  const { locale, t } = useMessages(rightDockChromeMessages);
   const scopeState = useDockScopeState(scopeKey);
   const { bottomDrawerVisibility, bottomDrawerHeightPx, bottomDrawerTabs, bottomDrawerActiveTabId } = scopeState;
   const effectiveLayoutId = resolveCurrentLayoutId(activeLayoutId);
@@ -312,7 +313,27 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
     else if (event.key === 'ArrowDown') { event.preventDefault(); commitHeight(heightRef.current - RESIZE_STEP_PX); }
   }, [commitHeight]);
 
-  const resolvedModData = modRuntimeData ?? FALLBACK_MOD_DATA;
+  const fallbackModData = useMemo<ModRuntimeDataContext>(
+    () => ({
+      workspaceName: 'Workspace',
+      workspaceChangedCount: 0,
+      agentsTotalCount: 0,
+      agentsRunningCount: 0,
+      agentsNeedsYouCount: 0,
+      threadsTotalCount: 0,
+      threadsActiveTitle: t('noActiveThread'),
+      quotasSummaryPct: null,
+      quotasStatusTone: 'neutral',
+      quotasActiveLabel: t('noData'),
+      tasksPendingCount: 0,
+      tasksInProgressCount: 0,
+      tasksCompletedCount: 0,
+      sessionElapsedLabel: '0m',
+      skillsTotalCount: 0,
+    }),
+    [t]
+  );
+  const resolvedModData = modRuntimeData ?? fallbackModData;
   const resolvedModAction = useCallback((action: ModWidgetAction) => {
     if (onModAction) { onModAction(action); return; }
     if (action.startsWith('panel.open:')) {
@@ -361,6 +382,8 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
         return <TicketsView workspaces={workspaces} selectedWorkspaceId={effectiveWorkspaceId} />;
       case 'odd-tracker':
         return <OddTrackerPanel workspaceId={effectiveWorkspaceId} onOpenFile={(filePath) => openPanelInRegion('files', 'bottom-drawer', { source: 'odd-tracker-bottom', payload: { candidate: filePath, workspaceId: effectiveWorkspaceId } })} />;
+      case 'project-roadmap':
+        return <ProjectRoadmapPanel workspaceId={effectiveWorkspaceId} onOpenFile={(filePath) => openPanelInRegion('files', 'bottom-drawer', { source: 'project-roadmap-bottom', payload: { candidate: filePath, workspaceId: effectiveWorkspaceId } })} />;
       case 'agents':
         return <SubagentInspectorView workspaceId={effectiveWorkspaceId} workspaces={workspaces} selectedThreadId={selectedThreadId} onStartAgent={onStartAgent} />;
       case 'quotas':
@@ -389,7 +412,7 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
 
   return (
     <section
-      aria-label="Bottom drawer"
+      aria-label={t('bottomDrawer')}
       className={`bottom-drawer-host${isOpen ? ' bottom-drawer-host--open' : ' bottom-drawer-host--peek'}${dragging ? ' bottom-drawer-host--resizing' : ''}`}
       data-testid="bottom-drawer-host"
       data-bottom-drawer-state={effectiveVisibility}
@@ -398,18 +421,18 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
     >
       {dragging && <div aria-hidden="true" className="bottom-drawer__drag-overlay" />}
       {isOpen && (
-        <hr className="bottom-drawer__grip" data-testid="bottom-drawer-grip" aria-label="Resize bottom drawer"
+        <hr className="bottom-drawer__grip" data-testid="bottom-drawer-grip" aria-label={t('resizeBottomDrawer')}
           aria-orientation="horizontal" aria-valuemin={MIN_BOTTOM_DRAWER_HEIGHT_PX} aria-valuemax={MAX_BOTTOM_DRAWER_HEIGHT_PX}
           aria-valuenow={effectiveHeightPx} data-dragging={dragging ? 'true' : undefined}
           onPointerDown={onGripDown} onDoubleClick={handleResetHeight} onKeyDown={onGripKeyDown} tabIndex={0} />
       )}
       <div className="bottom-drawer__bar">
-        <div role="tablist" aria-label="Bottom drawer tabs" className="bottom-drawer__tabs">
+        <div role="tablist" aria-label={t('bottomDrawerTabs')} className="bottom-drawer__tabs">
           {bottomDrawerTabs.length === 0 ? (
-            <span className="bottom-drawer__empty-label">Bottom drawer</span>
+            <span className="bottom-drawer__empty-label">{t('bottomDrawer')}</span>
           ) : (
             bottomDrawerTabs.map((tab) => {
-              const def = resolveTabDef(tab);
+              const def = resolveLocalizedTabDef(tab, locale);
               const isSelected = isOpen && activeTab?.id === tab.id;
               return (
                 <div key={tab.id} className={`bottom-drawer__tab${isSelected ? ' bottom-drawer__tab--selected' : ''}`} data-kind={tab.kind}>
@@ -419,7 +442,7 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
                     <span>{terminalTitleOverrides[tab.id] || def.label}</span>
                   </button>
                   {isOpen && (
-                    <button type="button" className="bottom-drawer__tab-close" aria-label={`Close bottom ${def.label}`} title={`Close ${def.label}`}
+                    <button type="button" className="bottom-drawer__tab-close" aria-label={t('closeBottomTab', { label: def.label })} title={t('closeNamedTab', { label: def.label })}
                       onClick={(e) => { e.stopPropagation(); closeBottomTabWithCleanup(scopeKeyRef.current, tab.id); }}>
                       <CloseGlyph />
                     </button>
@@ -430,20 +453,20 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
           )}
         </div>
         <div className="bottom-drawer__actions" ref={addMenuRef}>
-          <button type="button" aria-label="Add bottom panel" aria-expanded={isAddMenuOpen} aria-haspopup="menu"
+          <button type="button" aria-label={t('addBottomPanel')} aria-expanded={isAddMenuOpen} aria-haspopup="menu"
             className={`bottom-drawer__action-btn${isAddMenuOpen ? ' bottom-drawer__action-btn--on' : ''}`}
-            onClick={() => setIsAddMenuOpen((v) => !v)} title="Add panel to bottom drawer">
+            onClick={() => setIsAddMenuOpen((v) => !v)} title={t('addPanelToBottomDrawer')}>
             <PlusGlyph />
           </button>
           {isAddMenuOpen && (
-            <div role="menu" aria-label="Add bottom panel" className="bottom-drawer__menu">
+            <div role="menu" aria-label={t('addBottomPanel')} className="bottom-drawer__menu">
               {addablePanels.map((def) => {
                 const resolved = builtInPanelRegistry.resolveTabDef({ id: def.id, kind: def.kind });
                 return (
                   <button key={def.id} type="button" role="menuitem" className="bottom-drawer__menu-row"
                     onClick={() => { setIsAddMenuOpen(false); setUserExpandedCompact(true); openPanelInRegion(def.id, 'bottom-drawer', { source: 'bottom-drawer-menu' }); }}>
                     {resolved.renderIcon()}
-                    <span>{def.menuLabel ?? def.title}</span>
+                    <span>{resolvePanelMenuLabel(def.id, def.menuLabel ?? def.title, locale)}</span>
                   </button>
                 );
               })}
@@ -451,17 +474,17 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
           )}
 
           {isOpen ? (
-            <button type="button" className="bottom-drawer__action-btn" aria-label="Collapse to peek strip" title="Collapse to peek strip"
+            <button type="button" className="bottom-drawer__action-btn" aria-label={t('collapseToPeekStrip')} title={t('collapseToPeekStrip')}
               onClick={() => { setUserExpandedCompact(false); setBottomDrawerVisibility(scopeKeyRef.current, 'peek-strip'); }}>
               <Icon icon={ChevronDown} size={14} strokeWidth={1.75} />
             </button>
           ) : (
-            <button type="button" className="bottom-drawer__action-btn" aria-label="Expand bottom drawer" title="Expand bottom drawer"
+            <button type="button" className="bottom-drawer__action-btn" aria-label={t('expandBottomDrawer')} title={t('expandBottomDrawer')}
               onClick={() => { setUserExpandedCompact(true); setBottomDrawerVisibility(scopeKeyRef.current, 'open'); }}>
               <Icon icon={ChevronUp} size={14} strokeWidth={1.75} />
             </button>
           )}
-          <button type="button" className="bottom-drawer__action-btn" aria-label="Close bottom drawer" title="Close bottom drawer"
+          <button type="button" className="bottom-drawer__action-btn" aria-label={t('closeBottomDrawer')} title={t('closeBottomDrawer')}
             onClick={() => { setUserExpandedCompact(false); setBottomDrawerVisibility(scopeKeyRef.current, 'closed'); }}>
             <CloseGlyph />
           </button>
@@ -472,12 +495,12 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
         <div className="bottom-drawer__body" data-testid="bottom-drawer-body">
           {activeTab ? (
             <ErrorBoundary name={`BottomDrawerView:${activeTab.kind}`}>
-              <React.Suspense fallback={<div className="bottom-drawer__fallback">Loading panel...</div>}>
+              <React.Suspense fallback={<div className="bottom-drawer__fallback">{t('loadingPanel')}</div>}>
                 {renderPanelBody(activeTab)}
               </React.Suspense>
             </ErrorBoundary>
           ) : (
-            <div className="bottom-drawer__fallback">Select or add a panel to open.</div>
+            <div className="bottom-drawer__fallback">{t('selectOrAddPanel')}</div>
           )}
         </div>
       )}

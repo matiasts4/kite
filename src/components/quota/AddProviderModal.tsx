@@ -15,6 +15,8 @@ import { type ProviderDetectedSession } from '../../lib/quota/sessionDetection';
 import { getProviderConnectionMeta } from '../../lib/quota/connectionMethods';
 import { XIcon } from '../views/settings/icons';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface AddProviderModalProps {
   isOpen: boolean;
@@ -25,6 +27,17 @@ export interface AddProviderModalProps {
   onAdd: (providerIds: string[]) => void;
 }
 
+function resolveProviderDesc(id: string, locale: AppLocale): string {
+  const key = `providerDesc_${id}` as keyof typeof rightDockChromeMessages.en;
+  if (key in rightDockChromeMessages.en) {
+    return translate(rightDockChromeMessages, key, undefined, locale);
+  }
+  return (
+    PROVIDER_CONFIGS_ES[id]?.desc ||
+    translate(rightDockChromeMessages, 'defaultProviderDesc', undefined, locale)
+  );
+}
+
 export const AddProviderModal: React.FC<AddProviderModalProps> = ({
   isOpen,
   onClose,
@@ -33,6 +46,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
   detectedSessions = {},
   onAdd,
 }) => {
+  const { locale, t } = useMessages(rightDockChromeMessages);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   useBrowserOverlayOcclusion(isOpen, 'add-provider');
@@ -54,11 +68,10 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
       const label = (PROVIDER_LABELS[id] || id).toLowerCase();
       const meta = ENGINE_METADATA[id];
       const vendor = (meta?.vendor || '').toLowerCase();
-      const cfg = PROVIDER_CONFIGS_ES[id];
-      const desc = (cfg?.desc || '').toLowerCase();
+      const desc = resolveProviderDesc(id, locale).toLowerCase();
       return id.toLowerCase().includes(q) || label.includes(q) || vendor.includes(q) || desc.includes(q);
     });
-  }, [availableProviders, deferredSearchQuery]);
+  }, [availableProviders, deferredSearchQuery, locale]);
 
   const detectedCount = useMemo(() => {
     return filteredProviders.filter((id) => {
@@ -158,10 +171,10 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
             </span>
             <div>
               <h2 id={titleId} className="qt-modal-title">
-                Agregar proveedores de IA
+                {t('addAiProvidersTitle')}
               </h2>
               <p id={descId} className="qt-modal-desc">
-                Selecciona los proveedores que deseas monitorear y conectar a Kite.
+                {t('addAiProvidersDesc')}
               </p>
             </div>
           </div>
@@ -169,7 +182,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
             type="button"
             className="qt-modal-close"
             onClick={onClose}
-            aria-label="Cerrar"
+            aria-label={t('close')}
           >
             <XIcon size={14} />
           </button>
@@ -185,7 +198,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
             <input
               type="text"
               className="qt-modal-search-input"
-              placeholder="Buscar por nombre, proveedor o modelo (ej. Claude, Grok, Codex)..."
+              placeholder={t('searchProvidersPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               autoFocus
@@ -195,7 +208,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                 type="button"
                 className="qt-modal-search-clear"
                 onClick={() => setSearchQuery('')}
-                aria-label="Limpiar búsqueda"
+                aria-label={t('clearSearch')}
               >
                 <XIcon size={13} />
               </button>
@@ -209,7 +222,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
               onClick={selectAll}
               disabled={filteredProviders.length === 0}
             >
-              Seleccionar todos ({filteredProviders.length})
+              {t('selectAllCount', { count: filteredProviders.length })}
             </button>
             <button
               type="button"
@@ -217,7 +230,9 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
               onClick={selectDetectedOnly}
               disabled={detectedCount === 0}
             >
-              Solo con sesión detectada {detectedCount > 0 ? `(${detectedCount})` : ''}
+              {detectedCount > 0
+                ? t('detectedSessionOnlyCount', { count: detectedCount })
+                : t('detectedSessionOnly')}
             </button>
             {selectedIds.length > 0 ? (
               <button
@@ -225,7 +240,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                 className="qt-button qt-button--ghost"
                 onClick={clearSelection}
               >
-                Deseleccionar todos
+                {t('deselectAll')}
               </button>
             ) : null}
           </div>
@@ -237,13 +252,13 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
             <div className="qt-empty" style={{ margin: '20px 0' }}>
               <strong>
                 {availableProviders.length === 0
-                  ? 'Todos los proveedores soportados ya están agregados'
-                  : 'No se encontraron proveedores que coincidan con la búsqueda'}
+                  ? t('allProvidersAddedTitle')
+                  : t('noProvidersMatchTitle')}
               </strong>
               <span>
                 {availableProviders.length === 0
-                  ? 'Puedes administrarlos y ordenarlos desde la lista superior.'
-                  : 'Prueba buscando con otro término.'}
+                  ? t('allProvidersAddedDesc')
+                  : t('noProvidersMatchDesc')}
               </span>
             </div>
           ) : (
@@ -254,9 +269,8 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                 const diag = diagnoseProvider(quotas[id]);
                 const meta = ENGINE_METADATA[id];
                 const metaMethod = getProviderConnectionMeta(id);
-                const cfg = PROVIDER_CONFIGS_ES[id];
                 const label = PROVIDER_LABELS[id] || id;
-                const vendor = meta?.vendor || 'IA';
+                const vendor = meta?.vendor || t('vendorAiFallback');
 
                 const tone = s
                   ? s.statusTone
@@ -269,10 +283,10 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                 const statusLabel = s
                   ? s.statusLabel
                   : diag.state === 'ok' || diag.state === 'detected'
-                  ? 'Sesión detectada'
+                  ? t('detectedSessionLabel')
                   : diag.state === 'not_installed'
-                  ? 'Conectar (CLI / API Key)'
-                  : 'Atención requerida';
+                  ? t('connectCliApiKey')
+                  : t('attentionRequired');
 
                 const accountHint = s?.email || s?.accountLabel || s?.terminalTitle;
 
@@ -289,7 +303,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => {}} // Controlled via card click
-                        aria-label={`Seleccionar ${label}`}
+                        aria-label={t('selectProviderAria', { label })}
                         tabIndex={-1}
                       />
                     </div>
@@ -304,7 +318,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                         <span className="qt-provider-pick-card__vendor">{vendor}</span>
                       </div>
                       <p className="qt-provider-pick-card__desc">
-                        {cfg?.desc || 'Integración con CLI y monitoreo de límites.'}
+                        {resolveProviderDesc(id, locale)}
                       </p>
                       <div className="qt-provider-pick-card__status-row">
                         <span className="qt-chip" data-tone={tone}>
@@ -316,9 +330,9 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                             {accountHint}
                           </span>
                         ) : (
-                          <div className="qt-provider-pick-card__methods-tags" title="Métodos disponibles">
+                          <div className="qt-provider-pick-card__methods-tags" title={t('availableMethodsTitle')}>
                             {metaMethod?.supportsCli ? <span className="qt-method-tag">CLI</span> : null}
-                            {metaMethod?.supportsApiKey ? <span className="qt-method-tag">API Key</span> : null}
+                            {metaMethod?.supportsApiKey ? <span className="qt-method-tag">{t('apiKeyTag')}</span> : null}
                           </div>
                         )}
                       </div>
@@ -335,10 +349,12 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
           <div className="qt-modal-footer__count">
             {selectedIds.length > 0 ? (
               <span>
-                <strong>{selectedIds.length}</strong> proveedor{selectedIds.length === 1 ? '' : 'es'} seleccionado{selectedIds.length === 1 ? '' : 's'}
+                {selectedIds.length === 1
+                  ? t('providersSelectedOne')
+                  : t('providersSelectedMany', { count: selectedIds.length })}
               </span>
             ) : (
-              <span className="qt-hint">Selecciona al menos un proveedor para continuar</span>
+              <span className="qt-hint">{t('selectAtLeastOneProvider')}</span>
             )}
           </div>
           <div className="qt-modal-footer__actions">
@@ -347,7 +363,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
               className="qt-button"
               onClick={onClose}
             >
-              Cancelar
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -355,9 +371,11 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
               disabled={selectedIds.length === 0}
               onClick={handleConfirm}
             >
-              {selectedIds.length > 0
-                ? `Agregar ${selectedIds.length} proveedor${selectedIds.length === 1 ? '' : 'es'}`
-                : 'Agregar proveedores'}
+              {selectedIds.length === 1
+                ? t('addProvidersButtonOne')
+                : selectedIds.length > 1
+                  ? t('addProvidersButtonMany', { count: selectedIds.length })
+                  : t('addProvidersButtonEmpty')}
             </button>
           </div>
         </footer>

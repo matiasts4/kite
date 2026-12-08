@@ -6,6 +6,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.116] - 2026-12-08
+
+> Agent Transcript Hygiene, 3-Up Proposals & Clean Routine Toasts
+
+### Changed
+- Display up to 3 proactive proposals inline in AgentProactiveBriefing and route 4 or more proposals directly to the side Control Panel
+
+### Fixed
+- Strip single-line and multi-line :::suggestion and kite-agent-offer protocol directives from rendered chat messages
+- Protect routine threads from auto-title overwrite, reject directive/markdown title noise, and self-heal corrupted :::suggestion routine tab titles
+- Sanitize and clamp routine and agent notification bodies so toasts show concise plain-text summaries instead of full raw markdown
+
+---
+
+## [0.1.115] - 2026-12-08
+
+> Shared Project Memory, ODD Roadmap Engine, Proactive Product Owner & Roadmap Mod
+
+### Added
+- Add native kite-ctx SQLite v6 Project Memory & Knowledge Graph with FTS5 search, topic_key revision history, relation tracking, secret scrubbing, and read-only external SQLite import
+- Introduce two-layer memory separation keeping per-agent SOUL/MEMORY role-isolated while syncing workspace ODDs once into shared Project Memory and thread prompts
+- Add canonical ODD lifecycle headers (active, completed, superseded, parked), reverse superseded_by links, stale signal suppression, and living odd/ROADMAP.md workspace engine
+- Add repo-agnostic proactive Product Owner template with product-roadmap-steward skill, workspace-scoped on_session_open pulse, and 6h look_around concordance routine
+- Add official Project Roadmap Region Mod with Roadmap and Memoria Base tabs, responsive KPI layout, graph detail inspection, and ODD Tracker Archivados lifecycle filter
+- Extend kite_tasks with project and odd_path support and add kite_memory target project MCP and kite agent memory CLI parity
+
+### Fixed
+- Enforce strict per-project ownership, read-only tool and role boundaries, odd_path traversal protection, atomic schema v6 migrations, and duplicate key safety in ODD Tracker
+
+---
+
+## [0.1.114] - 2026-12-08
+
+> Proactive Agents v3, Templates & Voice Context
+
+### Added
+- Add universal 3-level Proactive Posture (On Demand, Proactive, Autonomous) with Proactive Initiative Contract and profile/control-panel switchers
+- Add Proactive template category first with 4 repo-agnostic templates, multi-section Souls, and opt-in starter routine activation
+- Unify Voice Mode & Argos context with Autonomous Agents via idempotent sync_voice_turn_to_thread, stub thread hydration, get_agent_voice_context, and Agent Chat Voice Mode parity
+
+### Fixed
+- Isolate desktop active mic calls from mobile Voice Realtime RPCs and preserve stopSession interim transcripts and call receipts
+- Fix Safe Background routine precheckExpect inversion, guarded working-tree daily commits, on_session_open startup cooldown, warm mind deltas, and durable child proposal approvals
+- Fix RoutineEditorDrawer SelectMenu labels, voice tab close-button padding, compact 960x680 voice footer clearance, and Settings selector width truncation
+
+---
+
+## [0.1.113] - 2026-12-07
+
+> Approvals UI Overhaul, Explicit Unread Persistence, Rust Crate Modularization & Smaller Releases
+
+### Added
+- Wave 1 Rust Workspace Modularization: Extracted five standalone pure-Rust crates (`kite-vt`, `kite-templates`, `kite-native-agent`, `kite-browser-core`, `kite-cli-core`) to isolate native subsystems and accelerate incremental Cargo builds and tests.
+
+### Changed
+- Approvals UI Overhaul & Lateral Agent Control Hub: Redesigned thread and Agent approvals with dual inline/docked placement, recessed flush composer geometry, split Allow scope menu, floating capsule minimized briefing bar, editorial proposal cards, bespoke AgentControlPanel tabs and detail views, and removed the Teammate Inbox strip from Agent chats.
+- Build, Bundle & Release Pipeline Optimization: Compressed bundled wallpapers and installer payload, optimized `release:fast` incremental checks and artifact pruning, and synchronized companion `kite.exe` updates on local feed publishes.
+
+### Fixed
+- Explicit Unread Green-Dot Persistence: Stopped passive unread clearing when a turn settles inside the active thread or on window focus and visibility changes, so unread completion dots remain lit until explicitly clicked, switched, or resumed with a new prompt.
+
+---
+
+## [0.1.112] - 2026-12-07
+
+> ChangedFilesCard Subagent Aggregation, Proactive Agents v2, and Voice Simplification
+
+### Added
+- Proactive Agents v2 — Continuous Learning, Safe Background Presets & Approval Dots: Add structured per-agent `learned.json` ODD and prompt learning with the `Learned` memory panel and Overview summary, three `safe_background` worktree presets (Commit Security Audit, Reference Cleanup, Daily Safe Commits) with deterministic hygiene/secret guardrails, and mandatory `Needs You` approval dots before edits touch Swarm, Chat, or protected zones.
+- Argos Hands-Free Proactive Agent & Campaign Control: Extend live work radar, `peek_work_status`, and `resolve_proactive_item` across Cascaded and Realtime Voice Mode to inspect and act on Look-Around suggestions, Needs You decisions, and Evolution Campaign proposals with ambiguity and confirmation guards.
+
+### Changed
+- Simplified Voice Mode Bar & Live Subagent Parity: Replace stacked call bars, orb, and glow rings with a unified `VoiceModeFooterBar` and idle-clean `VoiceTeleprompterDock`, while projecting live `SubagentActivityCard` and `SubagentGroupRow` items inside Voice Mode timelines.
+
+### Fixed
+- Current-Turn Subagent Changed-Files Aggregation (`ChangedFilesCard`): Aggregate file edits across the main thread and current-turn subagents, swarm workers, worktrees, and nested child subagents across Threads and Agents views, preserving per-file diff stats (`SubagentChangedFilesSummary.files`), normalizing `.kite/worktrees/` paths, and maintaining focused Diffs navigation.
+
+---
+
+## [0.1.111] - 2026-12-07
+
+> Swarm ACP Sharding Fix, Rust Workspace Crates & Monolith Test Guardrails
+
+### Added
+- Pure-Rust Workspace Crate Extraction (`kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`): Extracted four standalone pure-Rust subsystems into workspace crates with test-isolated storage and MCP shims, eliminating eight duplicate `#[path]` module compilations from the companion `kite` CLI binary.
+
+### Changed
+- Rust Dev/Test Guardrails & Quality Gate Crate Routing: Configured `[profile.dev] codegen-units = 32`, reinforced agent role and workflow guardrails against unfiltered monolith workspace test runs, and upgraded `verify-gate` to route `src-tauri/crates/*` changes directly to fast `cargo test -p <crate>` checks.
+
+### Fixed
+- Swarm ACP Daemon Sharding & RAM Savings: Scrubbed `KITE_SUBAGENT_ROLE`, `KITE_SWARM_MEMBER`, and `KITE_ROLE` from shared ACP daemon environments and pool fingerprints while preserving per-session HTTP MCP headers (`X-Kite-Role`, `X-Kite-Swarm-Member`), allowing same-tier Swarm workers to multiplex onto shared ACP shards instead of spawning one daemon per worker.
+
+---
+
 ## [0.1.110] - 2026-12-06
 
 > UI Engine 121-Layouts/s Fix, RAM/GPU Cuts & Session-Scoped RightDock
